@@ -953,6 +953,12 @@ pub(crate) struct Composer {
     beat_page: usize,
     error: Option<String>,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DirtyExistingVisitNote {
+    pub(crate) visit_id: String,
+    pub(crate) baseline: String,
+    pub(crate) text: String,
+}
 impl Composer {
     pub(crate) fn new(accepted: Accepted) -> Self {
         Self {
@@ -998,6 +1004,79 @@ impl Composer {
             .as_ref()
             .filter(|f| f.note_editable())
             .and_then(|f| f.note.preedit().map(|(s, _)| s))
+    }
+    /// Return the one supported plain-text local draft. Recovery never
+    /// captures a new visit, a changed place, a pending action, or preedit.
+    pub(crate) fn single_dirty_existing_visit_note(&self) -> Option<DirtyExistingVisitNote> {
+        if self.in_flight.is_some() || self.draft.action().is_some() {
+            return None;
+        }
+        let form = self.form.as_ref()?;
+        let FormKind::EditVisit { visit_id } = &form.kind else {
+            return None;
+        };
+        if form.selection != Selection::Unchanged
+            || form.note.preedit().is_some()
+            || form.note.text.len() > MAX_NOTE_BYTES
+            || form.note.text == form.original_note
+            || !form.search.text.is_empty()
+            || form.search.preedit().is_some()
+        {
+            return None;
+        }
+        let mut visits = self
+            .accepted()
+            .visits()
+            .iter()
+            .filter(|visit| visit.id == *visit_id);
+        let visit = visits.next()?;
+        if visits.next().is_some() || visit.note != form.original_note {
+            return None;
+        }
+        Some(DirtyExistingVisitNote {
+            visit_id: visit_id.clone(),
+            baseline: form.original_note.clone(),
+            text: form.note.text.clone(),
+        })
+    }
+    /// Explicitly install a previously reviewed local note on its exact clean
+    /// existing visit. This only creates an edit form; it cannot submit.
+    pub(crate) fn restore_existing_visit_note(
+        &mut self,
+        guard: &ComposerGuard,
+        visit_id: &str,
+        baseline: &str,
+        text: &str,
+    ) -> bool {
+        if self.ensure(guard).is_err()
+            || self.form.is_some()
+            || self.in_flight.is_some()
+            || self.draft.is_dirty()
+            || text.len() > MAX_NOTE_BYTES
+            || text == baseline
+        {
+            return false;
+        }
+        let mut visits = self
+            .accepted()
+            .visits()
+            .iter()
+            .filter(|visit| visit.id == visit_id);
+        let Some(visit) = visits.next() else {
+            return false;
+        };
+        if visits.next().is_some() || visit.note != baseline {
+            return false;
+        }
+        let mut form = Form::new(
+            FormKind::EditVisit {
+                visit_id: visit_id.to_owned(),
+            },
+            baseline.to_owned(),
+        );
+        form.note.text = text.to_owned();
+        self.form = Some(form);
+        self.bump().is_ok()
     }
     fn ensure(&self, g: &ComposerGuard) -> Result<(), String> {
         if self.guard() == *g {
@@ -2603,6 +2682,119 @@ mod tests {
         c.event(&c.guard(), &stale_catalog, ComposerEvent::Cancel)
             .unwrap();
         assert!(!c.is_dirty());
+    }
+
+    #[test]
+    fn existing_visit_note_recovery_is_one_local_literal_and_never_submits() {
+        let mut c = composer();
+        let raw = c.accepted().raw().clone();
+        assert!(c.restore_existing_visit_note(
+            &c.guard(),
+            "visit-one",
+            "Private historical source",
+            "Recovered private note",
+        ));
+        assert_eq!(c.accepted().raw(), &raw);
+        assert!(c.pending().is_none() && !c.in_flight());
+        assert_eq!(
+            c.single_dirty_existing_visit_note(),
+            Some(DirtyExistingVisitNote {
+                visit_id: "visit-one".into(),
+                baseline: "Private historical source".into(),
+                text: "Recovered private note".into(),
+            })
+        );
+        assert!(!c.restore_existing_visit_note(
+            &c.guard(),
+            "visit-one",
+            "stale baseline",
+            "Other text",
+        ));
+    }
+
+    #[test]
+    fn existing_visit_note_recovery_rejects_new_mixed_and_composing_forms() {
+        let mut c = composer();
+        event(&mut c, ComposerEvent::Begin(FormKind::NewVisit));
+        c.input(&c.guard(), FormInput::Note).text = "new visit".into();
+        assert!(c.single_dirty_existing_visit_note().is_none());
+
+        let mut c = composer();
+        event(
+            &mut c,
+            ComposerEvent::Begin(FormKind::EditVisit {
+                visit_id: "visit-one".into(),
+            }),
+        );
+        c.input(&c.guard(), FormInput::Note).text = "changed".into();
+        c.input(&c.guard(), FormInput::Search).text = "quay".into();
+        assert!(c.single_dirty_existing_visit_note().is_none());
+
+        let mut c = composer();
+        event(
+            &mut c,
+            ComposerEvent::Begin(FormKind::EditVisit {
+                visit_id: "visit-one".into(),
+            }),
+        );
+        c.input(&c.guard(), FormInput::Note).text = "changed".into();
+        c.form.as_mut().unwrap().selection = Selection::Set(Place::Location {
+            location_id: "another-place".into(),
+        });
+        assert!(c.single_dirty_existing_visit_note().is_none());
+
+        let mut rt = rune::Runtime::new(
+            RuneFixture {
+                composer: composer(),
+                catalog: Arc::new(catalog()),
+                submitted: vec![],
+                blocked: false,
+            },
+            rune_view,
+            (1100., 1500.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "places-visit-0-edit");
+        tap(&mut rt, "places-note");
+        rt.paste(" changed ");
+        settle(&mut rt);
+        tap(&mut rt, "places-search");
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(
+            rt.state
+                .composer
+                .single_dirty_existing_visit_note()
+                .is_none()
+        );
+        assert!(rt.state.submitted.is_empty());
+
+        let mut rt_note = rune::Runtime::new(
+            RuneFixture {
+                composer: composer(),
+                catalog: Arc::new(catalog()),
+                submitted: vec![],
+                blocked: false,
+            },
+            rune_view,
+            (1100., 1500.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt_note);
+        tap(&mut rt_note, "places-visit-0-edit");
+        tap(&mut rt_note, "places-note");
+        rt_note.paste(" changed ");
+        settle(&mut rt_note);
+        rt_note.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt_note);
+        assert!(
+            rt_note
+                .state
+                .composer
+                .single_dirty_existing_visit_note()
+                .is_none()
+        );
     }
 
     struct RuneFixture {

@@ -5,7 +5,7 @@
 
 use crate::{
     note_image_authoring as media,
-    rich_notes::RichNoteDocument,
+    rich_notes::{NotePath, RichNoteDocument},
     rich_notes_view::{RichNotesEditor, retained_note_view, rich_notes_view_guarded_image},
     thread_origin_view::OriginRef,
 };
@@ -221,6 +221,12 @@ pub(crate) enum Event {
     CancelRemove,
     DiscardDetached,
 }
+/// Read-mode actions are deliberately disjoint from authoring actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ReadEvent {
+    Select(String),
+    Page(usize),
+}
 #[derive(Clone, Debug, PartialEq)]
 struct Removal {
     beat_id: String,
@@ -432,6 +438,170 @@ impl Editor {
             )
         })
     }
+    /// Return one literal title draft only when every other beat operation is clean.
+    pub(crate) fn single_dirty_title(&self) -> Option<(&str, &str, &str)> {
+        if self.removal.is_some()
+            || self.detached_dirty()
+            || self.composing()
+            || self.beats.len() != self.original["beats"].as_array()?.len()
+            || self
+                .beats
+                .iter()
+                .enumerate()
+                .any(|(index, beat)| beat.original_index != Some(index))
+        {
+            return None;
+        }
+        let mut dirty = self.beats.iter().filter(|beat| beat.title_dirty());
+        let beat = dirty.next()?;
+        if dirty.next().is_some()
+            || self
+                .beats
+                .iter()
+                .any(|other| other.id != beat.id && other.dirty())
+            || beat.original_index.is_none()
+            || !beat.title_editable
+            || beat.status != beat.original_status
+            || beat.notes.as_ref().is_some_and(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        Some((
+            beat.id.as_str(),
+            beat.initial_title.as_str(),
+            beat.title.text.as_str(),
+        ))
+    }
+    /// One existing literal beat leaf only, with unchanged beat identities,
+    /// ordering, metadata and other note editors. Unsupported structural/media
+    /// drafts remain generic private recovery review, never rehydrated.
+    pub(crate) fn single_dirty_note_leaf(&self) -> Option<(&str, NotePath, String, String)> {
+        if self.removal.is_some()
+            || self.detached_dirty()
+            || self.composing()
+            || self.image_edit_pending()
+            || self.range_edit_pending()
+            || self.beats.len() != self.original["beats"].as_array()?.len()
+            || self.beats.iter().enumerate().any(|(i, b)| {
+                b.original_index != Some(i) || b.title_dirty() || b.status != b.original_status
+            })
+        {
+            return None;
+        }
+        let mut dirty = self
+            .beats
+            .iter()
+            .filter(|b| b.notes.as_ref().is_some_and(RichNotesEditor::is_dirty));
+        let beat = dirty.next()?;
+        if dirty.next().is_some() {
+            return None;
+        }
+        let (path, baseline, text) = beat.notes.as_ref()?.single_dirty_literal_leaf()?;
+        Some((&beat.id, path, baseline, text))
+    }
+    /// Prepare a new clean editor from the exact accepted raw beat note,
+    /// prove the literal path and baseline, then adopt only that local buffer.
+    /// No other mounted beat or source record is changed.
+    pub(crate) fn restore_note_leaf(
+        &mut self,
+        id: &str,
+        path: &NotePath,
+        baseline: &str,
+        text: &str,
+    ) -> bool {
+        if self.is_dirty()
+            || self.composing()
+            || self.removal.is_some()
+            || self.image_edit_pending()
+            || self.range_edit_pending()
+        {
+            return false;
+        }
+        let Ok(index) = self.index(id) else {
+            return false;
+        };
+        let Some(original_index) = self.beats[index].original_index else {
+            return false;
+        };
+        if self.beats[index].notes.is_none()
+            && self.beats.iter().filter(|b| b.notes.is_some()).count() >= MAX_MOUNTED
+        {
+            return false;
+        }
+        let Ok(document) =
+            RichNoteDocument::from_value(self.original["beats"][original_index]["notes"].clone())
+        else {
+            return false;
+        };
+        let mut candidate = RichNotesEditor::new(document);
+        if !candidate.restore_literal_leaf(path, baseline, text) {
+            return false;
+        }
+        let Ok(notes) = candidate.candidate() else {
+            return false;
+        };
+        // Preview the entire accepted Session with exactly this one local
+        // note replacement before adopting any buffer or selection.
+        let Ok(whole) =
+            self.merge_override(&self.scope, &self.original, Some((id, notes.as_value())))
+        else {
+            return false;
+        };
+        if check_session_budget(&whole).is_err() || self.bump().is_err() {
+            return false;
+        }
+        self.selected = Some(id.to_owned());
+        self.page = index / PAGE;
+        self.beats[index].notes = Some(candidate);
+        true
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_note_leaf(&mut self, id: &str, text: &str) {
+        self.select(id).unwrap();
+        let i = self.index(id).unwrap();
+        self.beats[i]
+            .notes
+            .as_mut()
+            .unwrap()
+            .test_set_first_leaf_text(text);
+    }
+
+    /// Restore a reviewed title into an exact clean accepted beat. The baseline
+    /// may be nonempty, but must still equal both accepted and mounted values.
+    pub(crate) fn restore_title_draft(&mut self, id: &str, baseline: &str, text: &str) -> bool {
+        if self.is_dirty()
+            || self.composing()
+            || self.removal.is_some()
+            || text.chars().count() > MAX_TITLE
+            || text.chars().any(char::is_control)
+        {
+            return false;
+        }
+        let Ok(index) = self.index(id) else {
+            return false;
+        };
+        let beat = &self.beats[index];
+        if !beat.title_editable
+            || beat.initial_title != baseline
+            || beat.title.text != baseline
+            || text == baseline
+            || beat.original_index.is_none()
+        {
+            return false;
+        }
+        if self.bump().is_err() {
+            return false;
+        }
+        self.selected = Some(id.to_owned());
+        self.page = index / PAGE;
+        self.beats[index].title.replace_text(text.to_owned());
+        self.beats[index].title.text != baseline
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_title(&mut self, id: &str, text: &str) {
+        let index = self.index(id).expect("test beat");
+        self.beats[index].title.replace_text(text.to_owned());
+    }
     pub(crate) fn pending_removal(&self) -> Option<(&str, &Value)> {
         self.removal.as_ref().map(|r| (r.beat_id.as_str(), &r.raw))
     }
@@ -624,6 +794,64 @@ impl Editor {
         self.page = i / PAGE;
         Ok(())
     }
+    /// Browse one accepted note at a time without allocating an editor
+    /// draft history or changing the accepted beats. A stale or invisible
+    /// row may not switch selection after page/mount/owner replacement.
+    pub(crate) fn read_event(
+        &mut self,
+        current: &Scope,
+        g: &Guard,
+        event: ReadEvent,
+    ) -> Result<(), String> {
+        self.validate(current, g)?;
+        if self.is_dirty()
+            || self.composing()
+            || self.image_edit_pending()
+            || self.range_edit_pending()
+        {
+            return Err("Resolve the private beat draft before browsing accepted notes.".into());
+        }
+        match event {
+            ReadEvent::Page(page) => {
+                if page == self.page || page > self.beats.len().saturating_sub(1) / PAGE {
+                    return Err("Unavailable accepted beat page.".into());
+                }
+                self.bump()?;
+                self.page = page;
+                self.selected = None;
+            }
+            ReadEvent::Select(id) => {
+                let i = self.index(&id)?;
+                if i / PAGE != self.page {
+                    return Err("Accepted beat is no longer on the visible page.".into());
+                }
+                // Prepare before replacing the old clean read mount. A bad or
+                // over-budget note leaves the previous selection intact.
+                let note = if self.selected.as_deref() == Some(id.as_str()) {
+                    None
+                } else {
+                    Some(RichNotesEditor::new(
+                        RichNoteDocument::from_value(self.original["beats"][i]["notes"].clone())
+                            .map_err(|e| e.to_string())?,
+                    ))
+                };
+                self.bump()?;
+                // Read-only browsing must not consume the editable mounting
+                // budget or retain another beat's private raster/history.
+                for beat in &mut self.beats {
+                    beat.notes = None;
+                }
+                self.selected = note.as_ref().map(|_| id);
+                self.beats[i].notes = note;
+                return Ok(());
+            }
+        }
+        for beat in &mut self.beats {
+            beat.notes = None;
+        }
+        Ok(())
+    }
+
     /// Fresh ID source is injected. It is called only after explicit Add,
     /// never during render or mere selection. Reject malformed/colliding
     /// UUIDs, including an exact previously removed historical beat.
@@ -967,6 +1195,110 @@ fn muted(s: impl Into<String>) -> El {
         .color(tint("#a9bbc0"))
         .wrap()
 }
+/// Bounded accepted beat browser. The expanded note renderer has no edit
+/// lens; private mention navigation is the only note-content action.
+pub(crate) fn read_view<S: 'static>(
+    editor: &Editor,
+    kit: &Kit,
+    prefix: &str,
+    allowed: bool,
+    emit: impl Fn(&mut S, Guard, ReadEvent) + Copy + 'static,
+    navigation: Option<crate::rich_notes_view::MentionNavigation<S>>,
+) -> El {
+    let guard = editor.guard();
+    let button = |suffix: &str, label: &str, event: ReadEvent, enabled: bool, selected: bool| {
+        let g = guard.clone();
+        Button::new(label)
+            .variant(if selected {
+                ButtonVariant::Contrast
+            } else {
+                ButtonVariant::Ghost
+            })
+            .disabled(!allowed || !enabled)
+            .on_press(move |s: &mut S| emit(s, g.clone(), event.clone()))
+            .build(kit)
+            .key(format!("{prefix}-{suffix}"))
+    };
+    let total = editor.beats.len();
+    let start = editor.page * PAGE;
+    let end = (start + PAGE).min(total);
+    let mut panel = col().w_full().min_w(0.).gap(4.).child(muted(
+        "Read accepted private beat notes. Select again to close.",
+    ));
+    if total == 0 {
+        return panel.child(muted("No story beats yet."));
+    }
+    if total > PAGE {
+        panel = panel.child(
+            row()
+                .gap(4.)
+                .center_y()
+                .child(button(
+                    "prev",
+                    "Previous beats",
+                    ReadEvent::Page(editor.page.saturating_sub(1)),
+                    editor.page > 0,
+                    false,
+                ))
+                .child(muted(format!("{}–{} of {total}", start + 1, end)))
+                .child(button(
+                    "next",
+                    "Next beats",
+                    ReadEvent::Page(editor.page + 1),
+                    end < total,
+                    false,
+                )),
+        );
+    }
+    for (index, beat) in editor.beats.iter().enumerate().skip(start).take(PAGE) {
+        let title = if beat.title().is_empty() {
+            "Untitled beat".into()
+        } else {
+            display(beat.title())
+        };
+        let selected = editor.selected.as_ref() == Some(&beat.id);
+        panel = panel.child(button(
+            &format!("row-{index}"),
+            &format!(
+                "{}. {} · {} · {}",
+                index + 1,
+                title,
+                beat.status.wire(),
+                display(&beat.id),
+            ),
+            ReadEvent::Select(beat.id.clone()),
+            true,
+            selected,
+        ));
+    }
+    if let Some(id) = editor.selected.as_deref()
+        && let Ok(index) = editor.index(id)
+        && let Some(note) = &editor.beats[index].notes
+    {
+        panel = panel.child(
+            col()
+                .key(format!(
+                    "{prefix}-detail-{}-{}",
+                    guard.scope.owner_epoch, guard.nonce
+                ))
+                .w_full()
+                .min_w(0.)
+                .gap(4.)
+                .child(muted(format!(
+                    "Read-only private beat {} · {}",
+                    index + 1,
+                    id
+                )))
+                .child(crate::rich_notes_view::rich_notes_read_with_navigation(
+                    note,
+                    &format!("{prefix}-notes"),
+                    navigation,
+                )),
+        );
+    }
+    panel
+}
+
 /// The parent owner still owns Apply/Discard and the actual host operation.
 /// This view only emits local beat edits with exact owner/beat guards.
 pub(crate) fn editor_view<S: 'static, C: Copy + 'static>(
@@ -1318,6 +1650,98 @@ mod tests {
         let scope = scope();
         Editor::new(scope.clone(), fixture(), origins(scope), HashSet::new()).unwrap()
     }
+    #[test]
+    fn restored_literal_beat_note_checks_whole_session_budget_before_adopting() {
+        let s = scope();
+        let mut raw = fixture();
+        raw["future"] = json!("");
+        let overhead = serde_json::to_vec(&raw).unwrap().len();
+        raw["future"] = json!("x".repeat(MAX_SESSION_JSON_BYTES - overhead - 4));
+        assert!(check_session_budget(&raw).is_ok());
+        let mut e =
+            Editor::new(s.clone(), raw.clone(), origins(s.clone()), HashSet::new()).unwrap();
+        let guard = e.guard();
+        let path = NotePath::root(0).child(0);
+        assert!(!e.restore_note_leaf(
+            " remove ",
+            &path,
+            "",
+            "recovered text too long for whole session"
+        ));
+        assert_eq!(e.guard(), guard);
+        assert!(e.selected.is_none() && !e.is_dirty());
+        assert_eq!(e.merge(&s, &raw).unwrap(), raw);
+        // A replacement within the residual aggregate budget succeeds.
+        assert!(e.restore_note_leaf(" remove ", &path, "", "ok"));
+        let mut expected = raw.clone();
+        expected["beats"][1]["notes"][0]["children"][0]["text"] = json!("ok");
+        assert_eq!(e.merge(&s, &raw).unwrap(), expected);
+    }
+
+    #[test]
+    fn read_beats_keep_exact_accepted_notes_and_bound_clean_mounts_across_pages() {
+        let s = scope();
+        let mut raw = fixture();
+        let beats = raw["beats"].as_array_mut().unwrap();
+        // Beyond the old 256-row read summary, with identical titles and
+        // unambiguous identity. Browse every clean note without exhausting
+        // the editable mounting budget.
+        for i in 2..273 {
+            beats.push(json!({
+                "id": format!("historical-{i}"),
+                "title": "Duplicate title",
+                "status": "planned",
+                "notes": [{"type":"p","children":[{"text":format!("Private beat {i}")}]}],
+                "place": null
+            }));
+        }
+        let mut e =
+            Editor::new(s.clone(), raw.clone(), origins(s.clone()), HashSet::new()).unwrap();
+        let first = e.guard();
+        assert!(
+            e.read_event(&s, &first, ReadEvent::Select("historical-256".into()))
+                .is_err()
+        );
+        let mut wrong = s.clone();
+        wrong.mount.2 += 1;
+        assert!(
+            e.read_event(&wrong, &first, ReadEvent::Select(OLD.into()))
+                .is_err()
+        );
+        e.read_event(&s, &first, ReadEvent::Select(OLD.into()))
+            .unwrap();
+        let (id, nonce) = e.image_selection().unwrap();
+        assert_eq!(id, OLD);
+        assert_eq!(
+            e.image_notes(id, nonce).unwrap().document().as_value(),
+            &raw["beats"][0]["notes"]
+        );
+        assert!(e.read_event(&s, &first, ReadEvent::Page(1)).is_err());
+        e.read_event(&s, &e.guard(), ReadEvent::Select(OLD.into()))
+            .unwrap();
+        assert!(e.image_selection().is_none());
+        assert!(e.beats.iter().all(|b| b.notes.is_none()));
+        for page in 0..=17 {
+            if page > 0 {
+                e.read_event(&s, &e.guard(), ReadEvent::Page(page)).unwrap();
+            }
+            for index in (page * PAGE)..((page + 1) * PAGE).min(273) {
+                let id = raw["beats"][index]["id"].as_str().unwrap();
+                e.read_event(&s, &e.guard(), ReadEvent::Select(id.into()))
+                    .unwrap();
+                let (selected, nonce) = e.image_selection().unwrap();
+                assert_eq!(selected, id);
+                assert_eq!(
+                    e.image_notes(id, nonce).unwrap().document().as_value(),
+                    &raw["beats"][index]["notes"]
+                );
+                assert_eq!(e.beats.iter().filter(|b| b.notes.is_some()).count(), 1);
+                assert!(!e.is_dirty());
+            }
+        }
+        assert_eq!(e.merge(&s, &raw).unwrap(), raw);
+    }
+
     fn event(e: &mut Editor, a: Event) -> Result<(), String> {
         let scope = e.scope.clone();
         let g = e.guard();
@@ -1766,6 +2190,60 @@ mod tests {
                 .unwrap(),
             changed
         );
+    }
+
+    #[test]
+    fn single_beat_title_recovery_preserves_intentional_empty_buffer() {
+        let mut draft = editor();
+        let baseline = draft.beats[0].initial_title.clone();
+        assert!(!baseline.is_empty());
+        assert!(draft.restore_title_draft(OLD, &baseline, ""));
+        assert_eq!(
+            draft.single_dirty_title(),
+            Some((OLD, baseline.as_str(), ""))
+        );
+    }
+
+    #[test]
+    fn single_beat_title_recovery_rejects_structural_edits() {
+        let mut draft = editor();
+        draft.test_set_title(OLD, "Changed literal title");
+        assert!(draft.single_dirty_title().is_some());
+        draft.beats.swap(0, 1);
+        assert!(draft.single_dirty_title().is_none());
+        draft.beats.swap(0, 1);
+        assert!(draft.single_dirty_title().is_some());
+        draft.beats.remove(1);
+        assert!(draft.single_dirty_title().is_none());
+        add(&mut draft, &[FRESH]).unwrap();
+        assert!(draft.single_dirty_title().is_none());
+        let mut added = editor();
+        added.test_set_title(OLD, "Changed literal title");
+        add(&mut added, &[FRESH]).unwrap();
+        assert!(added.single_dirty_title().is_none());
+    }
+
+    #[test]
+    fn actual_rune_single_beat_title_buffer_refuses_composition() {
+        let mut rt = Runtime::new(
+            Fixture {
+                editor: editor(),
+                blocked: false,
+                error: None,
+            },
+            view,
+            (1200., 1900.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        tap(&mut rt, "beats-row-0");
+        tap(&mut rt, "beats-title");
+        rt.paste(" recovered");
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.single_dirty_title().unwrap().0, OLD);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        assert!(rt.state.editor.single_dirty_title().is_none());
     }
 
     #[test]

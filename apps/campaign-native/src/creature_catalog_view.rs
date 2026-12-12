@@ -779,6 +779,12 @@ pub(crate) struct MarkerIdentity {
     pub source_version: Option<String>,
 }
 impl MarkerIdentity {
+    /// Inspection may display only an exact accepted bounded placement.
+    pub(crate) fn matches_raw_placement(&self, raw: &Value) -> bool {
+        serde_json::from_value::<RawMarker>(raw.clone())
+            .is_ok_and(|record| record.valid() && record == self.raw())
+    }
+
     fn raw(&self) -> RawMarker {
         RawMarker {
             id: self.id.clone(),

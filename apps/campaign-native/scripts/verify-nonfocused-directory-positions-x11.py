@@ -22,6 +22,7 @@ if os.environ.get("CAMPAIGN_NONFOCUS_DIRECTORY_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -273,6 +274,15 @@ def proof():
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
+            def click_current(key,expected_name):
+                # Resolve the exact currently mounted accessible immediately
+                # before one Action/click. Never retry after dispatch.
+                ref=find_ref(key)
+                assert ref,(key,"missing current accessible")
+                r=node(access,ref)
+                assert r["name"]==expected_name and ENABLED in r["states"],r
+                assert r["role"] in (BUTTON,37,62) and "click" in r.get("actions",[]),r
+                do_click(access,r)
             def exists(key):return find_ref(key) is not None
             def enabled(key):return bool((ref:=find_ref(key)) and ENABLED in state(access,ref))
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
@@ -358,6 +368,7 @@ def proof():
             rpc_click("play","presentation.play")
             player_wid=wait(lambda:window("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             rpc_click("pause","presentation.pause")
             capture(player_wid,"held-before")
             screenshot("initial")
@@ -445,8 +456,42 @@ def proof():
             wait(lambda:enabled(f"directory-{SP}-story-0"))
             def fresh_elapsed_ack():
                 before=wire_count("presentation.heartbeat")
-                wait(lambda:wire_count("presentation.heartbeat")>before
-                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),10)
+                def settled_receipt():
+                    rows=wire()
+                    sent=[r for r in rows if r["method"]=="presentation.heartbeat" and r["phase"]=="sent"]
+                    acks=[r for r in rows if r["method"]=="presentation.heartbeat" and r["phase"]=="ack" and r.get("ok")]
+                    if len(acks)<=before or len(sent)!=len(acks) or not sent or not acks:
+                        return False
+                    request=sent[-1].get("params",{})
+                    receipt=acks[-1].get("result",{})
+                    elapsed=receipt.get("elapsedMs")
+                    if (receipt.get("campaignId")!=request.get("campaignId")
+                            or receipt.get("presentationRevision")!=request.get("expectedPresentationRevision")
+                            or receipt.get("checkpointed") is not True or type(elapsed) is not int or elapsed < 0):
+                        return False
+                    # The proxy logs ACK before forwarding response bytes to
+                    # the native worker. Wait until Rune's own rendered
+                    # checkpoint label reflects this exact receipt, then
+                    # require stable, fully paired counts across another poll.
+                    expected=f"Checkpoint elapsed: {elapsed//1000} s"
+                    try:
+                        label=keyed("presenter-elapsed")
+                    except AssertionError:
+                        return False
+                    if label["name"]!=expected:
+                        return False
+                    counts=(len(sent),len(acks),elapsed)
+                    time.sleep(.1)
+                    current=[r for r in wire() if r["method"]=="presentation.heartbeat"]
+                    now_sent=sum(r["phase"]=="sent" for r in current)
+                    now_acks=[r for r in current if r["phase"]=="ack" and r.get("ok")]
+                    if (now_sent, len(now_acks), now_acks[-1].get("result",{}).get("elapsedMs"))!=counts:
+                        return False
+                    try:
+                        return keyed("presenter-elapsed")["name"]==expected
+                    except AssertionError:
+                        return False
+                wait(settled_receipt,20)
             # Focus reveal during note input moved the local NPC viewport
             # but did not change its accepted scroll position (zero).
             # Bring the off-clip Cancel header into view using actual wheel.
@@ -533,7 +578,7 @@ def proof():
             assert position(ST)["scrollX"]==sx and position(ST)["scrollY"]==sy
             assert position(CT)["scrollX"]==cx and position(CT)["scrollY"]==cy
             clean_capture("mode-restored","clean-before-mode",sync_elapsed=True);unchanged_scope()
-            fresh_elapsed_ack();click("save-layout");wait(lambda:enabled("layout-confirm-confirm"))
+            fresh_elapsed_ack();click_current("save-layout","Save layout");wait(lambda:enabled("layout-confirm-confirm"))
             fresh_elapsed_ack();unchanged_scope()
             wait(lambda:20 in keyed("shell-mode-gm")["states"] and enabled("layout-confirm-confirm"))
             x,y,w,h=extents("layout-confirm-confirm")

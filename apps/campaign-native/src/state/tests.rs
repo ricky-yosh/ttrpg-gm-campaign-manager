@@ -1,6 +1,144 @@
 use super::*;
 
 #[test]
+fn exact_map_pin_selection_checkpoint_survives_open_back_and_preserves_position() {
+    use crate::workspace::{Action, Direction};
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic map selection checkpoint");
+    model.request_new().unwrap();
+    model
+        .create_dossier(DossierKind::Location, "Harbor".into())
+        .unwrap();
+    let location_id = model.campaign.as_ref().unwrap().locations[0].id.clone();
+    let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg==";
+    let prepared: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call(
+            "asset.prepareImage",
+            serde_json::json!({"base64":image.split_once(',').unwrap().1}),
+        )
+        .unwrap();
+    let revision = model.revision;
+    let created: serde_json::Value = model.host().unwrap().call(
+        "map.create",
+        serde_json::json!({
+            "expectedRevision":revision,"name":"Harbor map","kind":"City",
+            "image":{"type":"img","url":prepared["dataUrl"]},"width":4,"height":4,
+            "locationIds":[location_id.clone()],"pins":[{"id":"harbor-pin","locationId":location_id.clone(),"x":0.4,"y":0.6,"label":"Harbor","destinationMapId":null}],"party":null
+        }),
+    ).unwrap();
+    let map_id = created["map"]["id"].as_str().unwrap().to_owned();
+    let snapshot = model.host().unwrap().inspect().unwrap();
+    model.accept_snapshot(snapshot, false);
+    model.refresh_maps().unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Record {
+                record_kind: RecordKind::Map,
+                record_id: map_id.clone(),
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    let tab = model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .focused_tab()
+        .unwrap()
+        .clone();
+    let layout_id = model.workspace.as_ref().unwrap().state.active_layout;
+    model.sync_map_focus(Some(&tab), layout_id).unwrap();
+    let mut selected_position = tab.position.clone();
+    selected_position.scroll_x = 12.0;
+    selected_position.scroll_y = 34.0;
+    selected_position.camera = Some(crate::map_canvas::Camera {
+        x: 0.2,
+        y: 0.7,
+        zoom: 1.5,
+    });
+    selected_position.filter = "keep this map position".into();
+    model
+        .workspace_action(Action::SetPosition {
+            tab_id: tab.id,
+            position: selected_position.clone(),
+        })
+        .unwrap();
+    model
+        .active_map
+        .as_mut()
+        .unwrap()
+        .canvas
+        .select_accepted_pin(crate::map_canvas::AnchorKey {
+            kind: crate::map_canvas::AnchorKind::Pin,
+            id: "harbor-pin".into(),
+        })
+        .unwrap();
+    model
+        .workspace_action(Action::Open {
+            destination: Destination::Record {
+                record_kind: RecordKind::Location,
+                record_id: location_id.clone(),
+            },
+            pane_id: None,
+        })
+        .unwrap();
+    assert!(matches!(
+        &model.workspace.as_ref().unwrap().focused_tab().unwrap().destination,
+        Destination::Record { record_kind: RecordKind::Location, record_id } if record_id == &location_id
+    ));
+    model
+        .workspace_action(Action::Navigate {
+            direction: Direction::Back,
+            disposition: None,
+        })
+        .unwrap();
+    let reopened = model.workspace.as_ref().unwrap().focused_tab().unwrap();
+    assert_eq!(reopened.destination.map_id(), Some(map_id.as_str()));
+    let mut expected = selected_position;
+    expected.selected_pin_id = Some("harbor-pin".into());
+    assert_eq!(reopened.position, expected);
+    assert_eq!(
+        model
+            .active_map
+            .as_ref()
+            .unwrap()
+            .canvas
+            .selected()
+            .unwrap()
+            .id,
+        "harbor-pin"
+    );
+    let exact: serde_json::Value = model
+        .host()
+        .unwrap()
+        .call("workspace.status", serde_json::json!({}))
+        .unwrap();
+    fn exact_map_tab<'a>(
+        tree: &'a serde_json::Value,
+        map_id: &str,
+    ) -> Option<&'a serde_json::Value> {
+        if tree["kind"] == "pane" {
+            return tree["tabs"].as_array()?.iter().find(|tab| {
+                tab["destination"]["kind"] == "record"
+                    && tab["destination"]["recordKind"] == "map"
+                    && tab["destination"]["recordId"] == map_id
+            });
+        }
+        exact_map_tab(&tree["first"], map_id).or_else(|| exact_map_tab(&tree["second"], map_id))
+    }
+    let raw_tab = exact_map_tab(&exact["state"]["working"]["tree"], &map_id).unwrap();
+    assert_eq!(raw_tab["position"]["selectedPinId"], "harbor-pin");
+    assert_eq!(raw_tab["position"]["filter"], "keep this map position");
+    assert_eq!(raw_tab["position"]["scrollX"], 12.0);
+    assert_eq!(raw_tab["position"]["scrollY"], 34.0);
+    assert_eq!(raw_tab["position"]["camera"]["x"], 0.2);
+    assert_eq!(raw_tab["position"]["camera"]["y"], 0.7);
+    assert_eq!(raw_tab["position"]["camera"]["zoom"], 1.5);
+}
+
+#[test]
 fn actual_rune_player_hint_draws_only_public_subtree_and_holds_last_pixels() {
     let frame: PublicFrame = serde_json::from_value(serde_json::json!({
         "kind":"composition","base":{"kind":"blank"},
@@ -111,6 +249,94 @@ fn launch_candidate_prefill_requires_verified_initial_empty_host_and_never_resta
 }
 
 #[test]
+fn native_document_ingress_is_cold_strict_warm_guarded_and_never_acts() {
+    fn empty_ack(sequence: u64) -> Model {
+        let mut model = Model::empty();
+        model.host_baseline_ack = Some(reconciliation::Baseline {
+            cursor: reconciliation::Cursor {
+                host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+                sequence,
+            },
+            state: reconciliation::Vector::default(),
+        });
+        model
+    }
+    let first = PathBuf::from("/synthetic/ first 旅 %.campaign");
+    let second = PathBuf::from("/synthetic/second.campaign");
+    let mut cold = State::new();
+    cold.native_open_documents(&[first.clone(), second.clone()]);
+    assert!(cold.launch_candidate.is_none() && cold.open_path.text.is_empty());
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("exactly one")
+    );
+    cold.native_open_documents(std::slice::from_ref(&first));
+    cold.native_open_documents(std::slice::from_ref(&first));
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("already selected")
+    );
+    assert_eq!(cold.launch_candidate.as_ref().unwrap().path(), first);
+    assert!(cold.open_path.text.is_empty());
+    cold.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert_eq!(cold.open_path.text, first.to_str().unwrap());
+    assert!(cold.launch_candidate.is_none());
+    assert!(cold.campaign.is_none() && cold.active_path.is_none() && cold.worker.is_none());
+    assert!(cold.model.pending.is_none() && cold.model.player.is_none());
+
+    let mut rejected = State::new();
+    rejected.native_open_documents(std::slice::from_ref(&first));
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(1)));
+    assert!(rejected.failed && rejected.open_path.text.is_empty());
+    rejected.native_open_documents(std::slice::from_ref(&second));
+    assert!(rejected.open_path.text.is_empty());
+    assert_eq!(rejected.launch_candidate.as_ref().unwrap().path(), first);
+    rejected.generation = 2;
+    rejected.failed = false;
+    rejected.adopt_fresh_snapshot(success_outcome(empty_ack(0)));
+    assert!(rejected.launch_candidate.is_none() && rejected.open_path.text.is_empty());
+
+    // Warm selections update only the Open field. Keep other authoring state,
+    // and reject path editing, modal/pending switches and invalid batches.
+    cold.model.campaign_dirty = true;
+    cold.model.description = TextEdit::new("working draft");
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(cold.model.campaign_dirty && cold.model.description.text == "working draft");
+    assert!(cold.model.pending.is_none() && cold.model.host.is_none());
+    cold.model.open_path.mark_edited();
+    cold.native_open_documents(std::slice::from_ref(&second));
+    assert!(!cold.open_path.is_pristine());
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(
+        cold.document_open_notice
+            .as_ref()
+            .unwrap()
+            .contains("local editing")
+    );
+    cold.model.open_path = TextEdit::new(second.to_str().unwrap());
+    cold.model.pending = Some(PendingAction::Close);
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert!(matches!(cold.model.pending, Some(PendingAction::Close)));
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    cold.model.pending = None;
+    cold.stop_requested = true;
+    cold.native_open_documents(std::slice::from_ref(&first));
+    assert!(cold.stop_requested);
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    cold.stop_requested = false;
+    cold.native_open_documents(&[first.clone(), second.clone()]);
+    assert_eq!(cold.open_path.text, second.to_str().unwrap());
+    assert!(cold.campaign.is_none() && cold.model.host.is_none() && cold.worker.is_none());
+}
+
+#[test]
 fn verified_host_check_row_is_stable_but_blocked_during_worker_and_recovery() {
     let mut ui = State::new();
     assert!(!ui.host_check_visible() && !ui.can_check_host());
@@ -201,6 +427,7 @@ fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselec
         origin: (0, 0),
         size: (1600, 1000),
         scale: 1.0,
+        bounds: TopologyBounds::DesktopPixels,
     };
     let mut ui = State::new();
     ui.starting = false;
@@ -239,6 +466,56 @@ fn projector_disconnect_revokes_pending_generation_and_requires_explicit_reselec
     assert_eq!(ui.output_policy.output(), &Output::Unavailable);
 }
 #[test]
+fn projector_power_events_revoke_pending_output_and_never_restore_on_wake() {
+    let target = Monitor {
+        id: MonitorId::MacOs(8),
+        origin: (0, 0),
+        size: (2880, 1800),
+        scale: 2.0,
+        bounds: TopologyBounds::MacGlobalPoints([0.0, 0.0, 1440.0, 900.0]),
+    };
+    for event in [
+        rune::PowerEvent::WillSleep,
+        rune::PowerEvent::ScreenLocked,
+        rune::PowerEvent::SessionInactive,
+    ] {
+        let mut ui = State::new();
+        ui.starting = false;
+        ui.output_policy
+            .choose_projector(target.clone(), std::slice::from_ref(&target))
+            .unwrap();
+        let ticket = ui
+            .output_policy
+            .start(std::slice::from_ref(&target))
+            .unwrap();
+        ui.output_ticket = Some(ticket);
+        ui.projector_start = Some(ProjectorStart {
+            ticket,
+            guard: ui.guard(),
+            startup: Startup::new(target.clone(), Instant::now()).unwrap(),
+        });
+        ui.projector_power_event(event);
+        assert!(ui.stop_requested && ui.projector_start.is_none() && ui.output_ticket.is_none());
+        assert_eq!(ui.output_policy.publication(ticket), OutputDecision::Stale);
+        for resumed in [
+            rune::PowerEvent::DidWake { user: true },
+            rune::PowerEvent::ScreenUnlocked,
+            rune::PowerEvent::SessionActive,
+        ] {
+            ui.projector_power_event(resumed);
+            assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+        }
+    }
+    let mut ui = State::new();
+    ui.output_policy
+        .choose_projector(target.clone(), &[target])
+        .unwrap();
+    ui.projector_power_event(rune::PowerEvent::WillSleep);
+    assert_eq!(ui.output_policy.output(), &Output::Unavailable);
+    assert!(!ui.stop_requested);
+}
+
+#[test]
 fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_clears() {
     let valid = Arc::new(AtomicBool::new(true));
     let authorized = Arc::new(AtomicBool::new(false));
@@ -249,6 +526,7 @@ fn player_projector_gate_is_blank_until_both_placement_and_pixels_and_revoke_cle
             origin: (0, 0),
             size: (1600, 1000),
             scale: 1.0,
+            bounds: TopologyBounds::DesktopPixels,
         }),
         output_valid: Some(valid.clone()),
         output_authorized: Some(authorized.clone()),
@@ -1296,6 +1574,559 @@ fn success_outcome(model: Model) -> Outcome {
     }
 }
 
+fn thread_reminder_live_editor() -> State {
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic private reminder recovery");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Missing ship".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    // No host is present: these State-level tests can prove local recovery
+    // without any path capable of sending a mutation.
+    model.host = None;
+    let mut accepted = model.editor_record.clone().unwrap();
+    accepted.record["playerReminder"] = serde_json::json!("Existing GM reminder");
+    model.editor_record = Some(accepted);
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let read = ui.thread_page_scope().expect("focused clean Thread Read");
+    ui.begin_thread_edit(&read);
+    assert!(ui.thread_editing());
+    ui
+}
+
+fn thread_reminder_recovery_fixture(text: &str) -> State {
+    let mut ui = thread_reminder_live_editor();
+    ui.thread_editor.test_set_reminder(text);
+    let fields = ui
+        .capture_thread_reminder_recovery()
+        .expect("sole literal reminder");
+    ui.thread_editor.discard();
+    ui.thread_edit_scope = None;
+    let source_revision = ui.revision;
+    mark_recovered_text_review(&mut ui, fields);
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.model.presenter.as_mut().unwrap().campaign_id = campaign_id;
+    ui.recovered_review_revision = Some(source_revision);
+    ui
+}
+
+fn thread_note_leaf_live_editor(marked: bool) -> State {
+    use serde_json::json;
+    let mut model = Model::connect();
+    model.campaign_name = TextEdit::new("Synthetic private Thread leaf recovery");
+    model.request_new().unwrap();
+    model
+        .create_story(RecordKind::Thread, "Missing ship".into())
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    // This fixture deliberately retains no live worker/host mutation path.
+    model.host = None;
+    let mut accepted = model.editor_record.clone().unwrap();
+    accepted.record["playerReminder"] = json!("Existing GM reminder");
+    accepted.record["currentSituation"] = json!([
+        {"type":"p","children":[{"text":"Accepted current clue"}]}
+    ]);
+    if marked {
+        accepted.record["currentSituation"][0]["children"][0]["bold"] = json!(true);
+    }
+    accepted.record["gmPossibilities"] = json!([
+        {"type":"p","children":[{"text":"Accepted possibility"}]}
+    ]);
+    model.editor_record = Some(accepted);
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+    let scope = ui.thread_page_scope().expect("exact focused Thread Read");
+    ui.begin_thread_edit(&scope);
+    assert!(ui.thread_editing());
+    ui
+}
+
+fn thread_note_leaf_recovery_fixture(index: usize, text: &str) -> State {
+    let mut ui = thread_note_leaf_live_editor(false);
+    ui.thread_editor
+        .image_notes_mut(index)
+        .unwrap()
+        .test_set_first_leaf_text(text);
+    let fields = ui
+        .capture_thread_note_leaf_recovery()
+        .expect("sole literal Thread leaf");
+    ui.thread_editor.discard();
+    ui.thread_edit_scope = None;
+    let source_revision = ui.revision;
+    mark_recovered_text_review(&mut ui, fields);
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.model.presenter.as_mut().unwrap().campaign_id = campaign_id;
+    ui.recovered_review_revision = Some(source_revision);
+    ui
+}
+
+#[test]
+fn thread_note_leaf_recovery_captures_exact_current_and_rejects_mixed_drafts() {
+    use sha2::Digest;
+    let mut ui = thread_note_leaf_live_editor(false);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let text = "Recovered private current 🐉";
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text(text);
+    let fields = ui.capture_thread_note_leaf_recovery().unwrap();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: Where things stand note leaf",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    assert_eq!(fields[0].1, text);
+    assert!(State::is_thread_note_leaf_recovery_metadata(&fields[1].0));
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["threadId"], accepted["id"]);
+    assert_eq!(envelope["capturedRevision"], ui.revision);
+    assert_eq!(envelope["section"], "currentSituation");
+    assert_eq!(envelope["root"], 0);
+    assert_eq!(envelope["children"], serde_json::json!([0]));
+    assert_eq!(envelope["baseline"], "Accepted current clue");
+    assert_eq!(envelope["text"], text);
+    assert_eq!(
+        envelope["baselineRecordSha256"],
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&accepted).unwrap())
+        )
+    );
+    assert_eq!(ui.recovery_buffer_fields(), fields);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Mixed second section");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Accepted possibility");
+    ui.thread_editor.test_set_reminder("Mixed reminder");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_reminder("Existing GM reminder");
+    ui.thread_editor.test_set_title("Mixed title");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_title("Missing ship");
+    ui.thread_editor.test_change_status();
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_reset_status();
+    ui.thread_editor
+        .test_set_detached_input("Detached private text");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor.test_set_detached_input("");
+    ui.stale_thread_editor
+        .test_set_detached_input("Earlier owner callback");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.stale_thread_editor.test_set_detached_input("");
+    assert_eq!(ui.capture_thread_note_leaf_recovery(), Some(fields));
+    ui.thread_editor.test_preedit_reminder("未確定");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn thread_note_leaf_recovery_captures_possibilities_restores_only_local_and_cancels() {
+    let text = "Recovered possibility 🐉";
+    let mut ui = thread_note_leaf_recovery_fixture(1, text);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: GM possibilities note leaf",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["section"], "gmPossibilities");
+    assert_eq!(envelope["baseline"], "Accepted possibility");
+    let stale = ui.stale_thread_note_leaf_offer_for_test().unwrap();
+    ui.restore_thread_note_leaf_draft(&stale);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, fields);
+    let offer = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.restore_thread_note_leaf_draft(&offer);
+    assert!(ui.thread_editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_campaign.is_none() && ui.recovered_review_revision.is_none());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    assert!(ui.player_window.is_none());
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    let current = ui
+        .thread_editor
+        .image_notes(0)
+        .unwrap()
+        .candidate()
+        .unwrap();
+    let possibilities = ui
+        .thread_editor
+        .image_notes(1)
+        .unwrap()
+        .candidate()
+        .unwrap();
+    assert_eq!(current.as_value(), &accepted["currentSituation"]);
+    assert_eq!(possibilities.as_value()[0]["children"][0]["text"], text);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(ui.model.editor_record.as_ref().unwrap().record, accepted);
+    assert_eq!(ui.capture_thread_note_leaf_recovery().unwrap()[0].1, text);
+    let scope = ui.thread_page_scope().unwrap();
+    ui.cancel_thread_edit(&scope);
+    assert!(!ui.thread_editing());
+    assert!(!ui.draft_dirty());
+    assert!(ui.recovery_buffer_fields().is_empty());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(1)
+            .unwrap()
+            .document()
+            .as_value(),
+        &accepted["gmPossibilities"]
+    );
+}
+
+#[test]
+fn thread_note_leaf_recovery_rejects_stale_path_section_hash_and_replaced_review() {
+    let mut ui = thread_note_leaf_recovery_fixture(0, "Recovered current");
+    let fields = ui.retired_host_texts.clone();
+    ui.retired_host_texts[1].1 = fields[1].1.replace("\"root\":0", "\"root\":1");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    ui.retired_host_texts[0].0 = fields[0]
+        .0
+        .replace("Where things stand", "GM possibilities");
+    ui.retired_host_texts[1].1 = fields[1].1.replace("currentSituation", "gmPossibilities");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let source_revision = ui.recovered_review_revision.unwrap();
+    ui.recovered_review_revision = Some(source_revision.wrapping_add(1));
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.recovered_review_revision = Some(source_revision);
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    ui.retired_host_texts[1].1 = fields[1].1.replace(
+        envelope["baselineRecordSha256"].as_str().unwrap(),
+        &"cd".repeat(32),
+    );
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let offer = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.retired_host_texts[0].1 = "Exact changed review".into();
+    ui.retired_host_texts[1].1 = fields[1]
+        .1
+        .replace("Recovered current", "Exact changed review");
+    assert!(ui.thread_note_leaf_recovery_offer().is_some());
+    let replacement = ui.retired_host_texts.clone();
+    ui.restore_thread_note_leaf_draft(&offer);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, replacement);
+    ui.stale_thread_editor
+        .test_set_detached_input("Late disconnected input");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, replacement);
+    ui.stale_thread_editor.test_set_detached_input("");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fresh = ui.thread_note_leaf_recovery_offer().unwrap();
+    ui.restore_thread_note_leaf_draft(&fresh);
+    assert!(ui.thread_editing());
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(0)
+            .unwrap()
+            .candidate()
+            .unwrap()
+            .as_value()[0]["children"][0]["text"],
+        "Exact changed review"
+    );
+    assert_eq!(
+        ui.thread_editor
+            .image_notes(1)
+            .unwrap()
+            .candidate()
+            .unwrap()
+            .as_value(),
+        &accepted["gmPossibilities"]
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
+#[test]
+fn thread_note_leaf_recovery_rejects_wrong_owner_focus_and_archive() {
+    let mut ui = thread_note_leaf_recovery_fixture(0, "Recovered current");
+    let fields = ui.retired_host_texts.clone();
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    let thread_id = envelope["threadId"].as_str().unwrap();
+    ui.retired_host_texts[0].0 = fields[0].0.replace(thread_id, "other-owner");
+    ui.retired_host_texts[1].1 = fields[1].1.replace(thread_id, "other-owner");
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let prior_tree = ui
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"thread","recordId":"other"},"position":{}}]
+    })).unwrap();
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    ui.model.workspace.as_mut().unwrap().state.working.tree = prior_tree;
+    assert!(ui.thread_note_leaf_recovery_offer().is_some());
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.campaign = Some(serde_json::from_value(serde_json::json!({
+        "id":campaign_id,"name":"Synthetic","npcs":[],"threads":[{"id":thread_id,"title":"Missing ship"}],
+        "recordLifecycle":{"archived":[{"kind":"thread","id":thread_id}]}
+    })).unwrap());
+    assert!(ui.thread_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.thread_editing());
+}
+
+#[test]
+fn thread_note_leaf_recovery_refuses_marked_leaf_and_nonsingle_line() {
+    let mut ui = thread_note_leaf_live_editor(true);
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text("Changed marked leaf");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(0)
+        .unwrap()
+        .test_set_first_leaf_text("Accepted current clue");
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Two\nlines");
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+    ui.thread_editor
+        .image_notes_mut(1)
+        .unwrap()
+        .test_set_first_leaf_text("Changed literal possibility");
+    assert!(ui.capture_thread_note_leaf_recovery().is_some());
+    ui.thread_editor.test_change_origin();
+    assert!(ui.capture_thread_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn state_thread_reminder_recovery_capture_is_exact_and_excludes_other_drafts() {
+    use sha2::Digest;
+    let mut ui = thread_reminder_live_editor();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let source_revision = ui.revision;
+    ui.thread_editor
+        .test_set_reminder("  Read this privately 🐉\nREMINDER_CANARY  ");
+    let fields = ui
+        .capture_thread_reminder_recovery()
+        .expect("exact reminder capture");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(
+        fields[0].0,
+        format!(
+            "Thread {{ id: {:?} }}: Player reminder",
+            accepted["id"].as_str().unwrap()
+        )
+    );
+    assert_eq!(fields[0].1, "  Read this privately 🐉\nREMINDER_CANARY  ");
+    assert!(State::is_thread_reminder_recovery_metadata(&fields[1].0));
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["version"], 1);
+    assert_eq!(envelope["threadId"], accepted["id"]);
+    assert_eq!(envelope["capturedRevision"], source_revision);
+    assert_eq!(envelope["baselineReminder"], "Existing GM reminder");
+    assert_eq!(envelope["text"], fields[0].1);
+    assert_eq!(
+        envelope["baselineRecordSha256"],
+        format!(
+            "{:x}",
+            sha2::Sha256::digest(serde_json::to_vec(&accepted).unwrap())
+        )
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+
+    for disqualify in ["title", "status", "origin", "notes", "preedit", "too-long"] {
+        let mut draft = thread_reminder_live_editor();
+        draft.thread_editor.test_set_reminder("Local reminder");
+        match disqualify {
+            "title" => draft.thread_editor.test_set_title("Changed title"),
+            "status" => draft.thread_editor.test_change_status(),
+            "origin" => draft.thread_editor.test_change_origin(),
+            "notes" => draft.thread_editor.test_make_current_notes_dirty(),
+            "preedit" => draft.thread_editor.test_preedit_reminder("未確定"),
+            "too-long" => draft.thread_editor.test_set_reminder(&"x".repeat(16_385)),
+            _ => unreachable!(),
+        }
+        assert!(
+            draft.capture_thread_reminder_recovery().is_none(),
+            "admitted {disqualify}"
+        );
+    }
+}
+
+#[test]
+fn state_thread_reminder_recovery_restores_locally_and_rejects_stale_or_changed_review() {
+    let mut ui = thread_reminder_recovery_fixture("Recovered private 🐉\nexact");
+    // The provenance revision describes the source checkpoint; the accepted
+    // detached read is independently bound to its current revision.
+    let source_revision = ui.revision.wrapping_add(1);
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1].1.replace(
+        &format!("\"capturedRevision\":{}", ui.revision),
+        &format!("\"capturedRevision\":{source_revision}"),
+    );
+    ui.recovered_review_revision = Some(source_revision);
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let model_record = ui.model.editor_record.as_ref().unwrap().record.clone();
+    let raw_review = ui.retired_host_texts.clone();
+    let offer = ui
+        .thread_reminder_recovery_offer()
+        .expect("exact current clean Thread offer");
+    let stale = ui.stale_thread_reminder_offer_for_test().unwrap();
+    ui.restore_thread_reminder_draft(&stale);
+    assert!(!ui.thread_editing());
+    assert_eq!(ui.retired_host_texts, raw_review);
+    ui.restore_thread_reminder_draft(&offer);
+    assert!(ui.thread_editing());
+    assert_eq!(
+        ui.thread_editor.single_dirty_reminder(),
+        Some((
+            accepted["id"].as_str().unwrap().into(),
+            "Existing GM reminder".into(),
+            "Recovered private 🐉\nexact".into(),
+        ))
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.model.editor_record.as_ref().unwrap().record,
+        model_record
+    );
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_campaign.is_none() && ui.recovered_review_revision.is_none());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    let detached = ui.capture_thread_reminder_recovery().unwrap();
+    let detached_json: serde_json::Value = serde_json::from_str(&detached[1].1).unwrap();
+    assert_eq!(detached_json["capturedRevision"], ui.revision);
+    assert_eq!(detached_json["text"], "Recovered private 🐉\nexact");
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+
+    let mut changed = thread_reminder_recovery_fixture("Recovered reminder");
+    let offer = changed.thread_reminder_recovery_offer().unwrap();
+    changed.retired_host_texts[0].1.push('!');
+    let retained_after_change = changed.retired_host_texts.clone();
+    assert!(changed.thread_reminder_recovery_offer().is_none());
+    changed.restore_thread_reminder_draft(&offer);
+    assert!(!changed.thread_editing());
+    assert_eq!(changed.retired_host_texts, retained_after_change);
+
+    let mut digest_changed = thread_reminder_recovery_fixture("Recovered reminder");
+    let stale_digest_offer = digest_changed.thread_reminder_recovery_offer().unwrap();
+    let previous = digest_changed.retired_host_texts[0].1.clone();
+    let replacement = "New exact recovered reminder";
+    digest_changed.retired_host_texts[0].1 = replacement.into();
+    digest_changed.retired_host_texts[1].1 = digest_changed.retired_host_texts[1].1.replace(
+        &format!("\"text\":{}", serde_json::to_string(&previous).unwrap()),
+        &format!("\"text\":{}", serde_json::to_string(&replacement).unwrap()),
+    );
+    let exact_new_review = digest_changed.retired_host_texts.clone();
+    let fresh = digest_changed
+        .thread_reminder_recovery_offer()
+        .expect("updated complete envelope");
+    digest_changed.restore_thread_reminder_draft(&stale_digest_offer);
+    assert!(!digest_changed.thread_editing());
+    assert_eq!(digest_changed.retired_host_texts, exact_new_review);
+    digest_changed.restore_thread_reminder_draft(&fresh);
+    assert!(digest_changed.thread_editing());
+    assert_eq!(
+        digest_changed
+            .thread_editor
+            .single_dirty_reminder()
+            .unwrap()
+            .2,
+        replacement
+    );
+}
+
+#[test]
+fn state_thread_reminder_recovery_rejects_wrong_owner_revision_focus_archive_and_mixed_fields() {
+    for scenario in [
+        "wrong_owner",
+        "stale_source",
+        "stale_current",
+        "changed_baseline",
+        "wrong_focus",
+        "archived",
+        "mixed",
+    ] {
+        let mut ui = thread_reminder_recovery_fixture("Recovered reminder");
+        match scenario {
+            "wrong_owner" => {
+                ui.retired_host_texts[0].0 =
+                    "Thread { id: \"wrong-owner\" }: Player reminder".into();
+            }
+            "stale_source" => {
+                ui.recovered_review_revision = Some(ui.revision.wrapping_add(1));
+            }
+            "stale_current" => {
+                ui.revision = ui.revision.wrapping_add(1);
+            }
+            "changed_baseline" => {
+                let mut changed = ui.loaded_editor.as_ref().unwrap().record.clone();
+                changed["title"] = serde_json::json!("Changed elsewhere");
+                ui.loaded_editor.as_mut().unwrap().record = changed.clone();
+                ui.model.editor_record.as_mut().unwrap().record = changed;
+            }
+            "wrong_focus" => {
+                ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"thread","recordId":"other"},"position":{}}]
+    })).unwrap();
+            }
+            "archived" => {
+                let id = ui.loaded_editor.as_ref().unwrap().target.clone();
+                let thread_id = match id {
+                    EditorTarget::Thread { id } => id,
+                    _ => unreachable!(),
+                };
+                let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+                ui.campaign = Some(serde_json::from_value(serde_json::json!({
+        "id":campaign_id,"name":"Synthetic","npcs":[],"threads":[{"id":thread_id,"title":"Missing ship"}],
+        "recordLifecycle":{"archived":[{"kind":"thread","id":thread_id}]}
+    })).unwrap());
+            }
+            "mixed" => {
+                ui.retired_host_texts
+                    .push(("Thread composition".into(), "未確定".into()));
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            ui.thread_reminder_recovery_offer().is_none(),
+            "admitted {scenario}"
+        );
+    }
+}
+
 #[test]
 fn thread_page_owner_ime_stale_and_compound_receipt() {
     let mut model = Model::connect();
@@ -1526,6 +2357,7 @@ fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
     rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
     settle_inventory(&mut rt);
     assert!(rt.state.draft_dirty() && rt.state.candidate_editor().is_err());
+    assert!(rt.state.capture_item_recovery().is_none());
     assert!(
         rt.state
             .retained_item_fields()
@@ -1545,6 +2377,7 @@ fn item_compound_edit_is_one_undoable_host_mutation_and_rejects_wrong_defs() {
     tap(&mut rt, "item-new-kind-checkbox");
     tap(&mut rt, "item-stage");
     tap(&mut rt, "item-field-0-set");
+    assert!(rt.state.capture_item_recovery().is_none());
     let before = rt.state.revision;
     rt.state.save_with_draft();
     assert!(rt.state.status.contains("whole dossier draft before Save"));
@@ -1773,6 +2606,7 @@ fn actual_dossier_ime_preedit_blocks_candidate_and_artwork_open() {
     settle_inventory(&mut runtime);
     assert!(runtime.state.dossier.has_composition());
     assert!(runtime.state.draft_dirty() && runtime.state.candidate_editor().is_err());
+    assert!(runtime.state.capture_dossier_recovery().is_none());
     runtime
         .state
         .open_dossier_artwork(&scope, artwork::Slot::LocationBanner);
@@ -3487,6 +4321,80 @@ fn npc_editor_fixture() -> State {
     ui.npc_edit_scope = ui.npc_reference_scope();
     ui
 }
+
+#[test]
+fn recent_gm_tabs_are_private_scoped_and_missing_targets_are_not_admitted() {
+    let mut ui = npc_editor_fixture();
+    let recent = |tab_id, destination| {
+        serde_json::from_value(serde_json::json!({
+            "layoutId":1,"paneId":2,"tab":{"id":tab_id,"destination":destination,"position":{}}
+        }))
+        .unwrap()
+    };
+    ui.model.workspace.as_mut().unwrap().state.recently_closed = vec![
+        recent(
+            4,
+            serde_json::json!({"kind":"directory","directory":"characters"}),
+        ),
+        recent(
+            5,
+            serde_json::json!({"kind":"record","recordKind":"npc","recordId":"missing"}),
+        ),
+        recent(
+            6,
+            serde_json::json!({"kind":"directory","directory":"puzzles"}),
+        ),
+    ];
+    let scope = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&scope);
+    assert!(ui.recent_gm_tabs_open());
+    assert!(ui.recent_gm_tab_available(1, 4));
+    assert!(!ui.recent_gm_tab_available(1, 5));
+    assert!(!ui.recent_gm_tab_available(1, 6));
+    assert!(!ui.recent_gm_tab_available(2, 4));
+    {
+        let visits = &mut ui.model.workspace.as_mut().unwrap().state.recently_closed;
+        visits.push(visits[0].clone());
+    }
+    assert!(!ui.recent_gm_tab_available(1, 4));
+    assert!(
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .recently_closed
+            .pop()
+            .is_some()
+    );
+    assert!(ui.recent_gm_tab_available(1, 4));
+    let old_menu = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&old_menu);
+    let closed_menu = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&closed_menu);
+    assert!(ui.recent_gm_tabs_open());
+    ui.reopen_recent_gm_tab(&old_menu, 1, 4);
+    assert!(
+        ui.recent_gm_tabs_open(),
+        "old menu click cannot reopen a tab"
+    );
+    ui.generation += 1;
+    assert!(!ui.recent_gm_tabs_open());
+    ui.toggle_recent_gm_tabs(&scope);
+    ui.reopen_recent_gm_tab(&scope, 1, 4);
+    assert!(!ui.recent_gm_tabs_open());
+    assert!(ui.draft_transition.is_none());
+    let current = ui.recent_gm_tabs_scope().unwrap();
+    ui.toggle_recent_gm_tabs(&current);
+    assert!(ui.recent_gm_tabs_open());
+    ui.shell_mode = shell::Mode::Presenter;
+    ui.mode_generation += 1;
+    assert!(!ui.recent_gm_tabs_open());
+    assert!(ui.recent_gm_tabs_scope().is_none());
+    ui.reopen_recent_gm_tab(&current, 1, 4);
+    assert!(ui.draft_transition.is_none());
+}
+
 #[test]
 fn campaign_settings_exact_scope_read_only_and_dirty_priority() {
     let mut ui = npc_editor_fixture();
@@ -3677,6 +4585,424 @@ fn mark_test_elapsed(ui: &mut State) -> crate::host_worker::Ticket {
     });
     assert!(ui.elapsed_heartbeat_only());
     ticket
+}
+
+#[test]
+fn heartbeat_and_recovery_keep_only_local_layout_name_input_interactive_in_rune() {
+    for recovery in [false, true] {
+        let mut ui = npc_editor_fixture();
+        if !recovery {
+            held_edit_test_setup(&mut ui);
+        }
+        let release = hold_test_worker(&mut ui);
+        let ticket = if recovery {
+            let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+            ui.auto_recovery_pending = Some(ticket.clone());
+            ticket
+        } else {
+            mark_test_elapsed(&mut ui)
+        };
+        assert!(ui.workspace_toolbar_name_input_only());
+        assert!(!ui.workspace_action_controls_enabled());
+
+        let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        assert!(
+            rt.find("layout-name").is_some(),
+            "local name input remains mounted"
+        );
+        assert!(
+            rt.find("workspace-search").is_some(),
+            "toolbar remains mounted"
+        );
+        assert!(!rt.state.workspace_action_controls_enabled());
+        let (x, y) = rt.find("layout-name").expect("layout name input");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        rt.paste("held-checkpoint-layout-name");
+        settle_inventory(&mut rt);
+        assert_eq!(rt.state.layout_name.text, "held-checkpoint-layout-name");
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        assert!(rt.state.pending.is_none() && rt.state.pending_workspace.is_none());
+
+        rt.state
+            .request_workspace_action(crate::workspace::Action::SaveLayoutAs {
+                name: "must-not-dispatch".into(),
+            });
+        assert_eq!(
+            rt.state.worker.as_ref().unwrap().outstanding(),
+            Some(&ticket)
+        );
+        assert!(rt.state.pending.is_none() && rt.state.pending_workspace.is_none());
+        assert!(
+            rt.state
+                .model
+                .status
+                .contains("Background checkpoint in progress")
+        );
+
+        rt.state.heartbeat_pending = None;
+        rt.state.auto_recovery_pending = None;
+        release_test_worker(&mut rt.state, release);
+    }
+}
+
+#[test]
+fn workspace_action_controls_disable_without_inerting_local_editor_during_heartbeat() {
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    assert!(ui.workspace_action_controls_enabled());
+    assert!(!ui.workspace_input_blocked());
+
+    let release = hold_test_worker(&mut ui);
+    let ticket = mark_test_elapsed(&mut ui);
+    assert!(ui.blocked() && ui.elapsed_heartbeat_only());
+    assert!(
+        !ui.workspace_action_controls_enabled(),
+        "focus/close/move/reorder buttons must match request_workspace_action's rejection gate"
+    );
+    assert!(
+        !ui.workspace_input_blocked(),
+        "the workspace must stay mounted so local text remains editable"
+    );
+    assert!(ui.local_edit_entry_allowed());
+
+    let scope = ui.npc_reference_scope().expect("accepted NPC input scope");
+    ui.begin_npc_edit(&scope);
+    assert!(ui.npc_editing());
+    ui.npc_description_scoped_lens(&scope)
+        .replace_text("PRIVATE local during passive heartbeat");
+    assert_eq!(
+        ui.model.description.text,
+        "PRIVATE local during passive heartbeat"
+    );
+    assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+
+    ui.heartbeat_pending = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
+fn workspace_action_rejection_during_exact_checkpoint_is_visible_without_dispatch() {
+    use crate::workspace::Action;
+
+    for recovery in [false, true] {
+        let mut ui = npc_editor_fixture();
+        if !recovery {
+            held_edit_test_setup(&mut ui);
+        }
+        let release = hold_test_worker(&mut ui);
+        let ticket = if recovery {
+            let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+            ui.auto_recovery_pending = Some(ticket.clone());
+            assert!(ui.lifecycle_recovery_input_only());
+            ticket
+        } else {
+            mark_test_elapsed(&mut ui)
+        };
+        assert_eq!(
+            ui.worker.as_ref().and_then(|worker| worker.outstanding()),
+            Some(&ticket)
+        );
+        assert!(!ui.workspace_action_controls_enabled());
+        let before_workspace = format!("{:?}", ui.model.workspace);
+        let before_revision = ui.model.revision;
+        assert!(ui.pending_workspace.is_none());
+
+        ui.request_workspace_action(Action::SaveLayoutAs {
+            name: "Synthetic saved layout".into(),
+        });
+
+        assert_eq!(
+            format!("{:?}", ui.model.workspace),
+            before_workspace,
+            "rejected action must not change accepted workspace"
+        );
+        assert_eq!(ui.model.revision, before_revision);
+        assert!(ui.pending_workspace.is_none());
+        assert_eq!(
+            ui.worker.as_ref().and_then(|worker| worker.outstanding()),
+            Some(&ticket)
+        );
+        assert_eq!(
+            ui.model.status,
+            "Background checkpoint in progress; workspace action not sent. Try again when it completes."
+        );
+        ui.heartbeat_pending = None;
+        ui.auto_recovery_pending = None;
+        release_test_worker(&mut ui, release);
+    }
+}
+
+#[test]
+fn workspace_action_feedback_does_not_mask_pending_workspace_decision() {
+    use crate::workspace::Action;
+
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let release = hold_test_worker(&mut ui);
+    mark_test_elapsed(&mut ui);
+    ui.pending_workspace = Some(Action::SaveLayout {});
+    ui.model.status = "Resolve the existing workspace decision first.".into();
+    ui.request_workspace_action(Action::SaveLayoutAs {
+        name: "Synthetic saved layout".into(),
+    });
+    assert_eq!(
+        ui.model.status,
+        "Resolve the existing workspace decision first."
+    );
+    assert!(ui.pending_workspace.is_some());
+    ui.heartbeat_pending = None;
+    ui.pending_workspace = None;
+    release_test_worker(&mut ui, release);
+}
+
+#[test]
+fn rune_pending_workspace_cancel_remains_available_without_host_dispatch() {
+    use crate::workspace::Action;
+
+    let mut ui = npc_editor_fixture();
+    ui.pending_workspace = Some(Action::SaveLayout {});
+    ui.model.status = "Replace this named layout with the working arrangement?".into();
+    assert!(ui.model.host.is_none(), "fixture has no host connection");
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        || Ok(()),
+        |_, mut task: Task| {
+            (task.operation)(&mut task.model).unwrap();
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    ui.worker = Some(worker);
+    let before_workspace = format!("{:?}", ui.model.workspace);
+    let before_revision = ui.model.revision;
+
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("layout-confirm-cancel").is_some());
+    assert!(rt.accessibility_action(
+        "layout-confirm-cancel",
+        rune::accesskit::Action::Click,
+        None,
+    ));
+    settle_inventory(&mut rt);
+    assert!(rt.state.worker.as_ref().unwrap().outstanding().is_some());
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let worker = rt.state.worker.as_mut().unwrap();
+    let Some(Event::Completed(receipt)) = worker.poll().unwrap() else {
+        panic!("expected local workspace decision result")
+    };
+    rt.state.adopt(receipt.ticket, receipt.result.unwrap());
+    assert!(rt.state.pending_workspace.is_none());
+    assert_eq!(format!("{:?}", rt.state.model.workspace), before_workspace);
+    assert_eq!(rt.state.model.revision, before_revision);
+    assert!(
+        rt.state.model.host.is_none(),
+        "Keep editing did not contact a host"
+    );
+    assert_eq!(
+        rt.state.model.status,
+        "Layout operation canceled; working arrangement retained."
+    );
+    let worker = rt.state.worker.as_mut().unwrap();
+    worker.shutdown();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while worker.try_join().is_none() {
+        assert!(Instant::now() < deadline, "synthetic worker did not join");
+        std::thread::yield_now();
+    }
+}
+
+// Exercise actual composed Rune session controls rather than only testing the
+// State predicate. The held worker is a synthetic exact recovery/heartbeat;
+// the local note/editor mount remains present but its mode action does not.
+fn seed_session_mode_lifecycle(ui: &mut State) {
+    let scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            scope.clone(),
+            LifecycleRecordResponse {
+                revision: scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: scope.target,
+                    name: "Market".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+}
+
+fn assert_session_mode_control_held_then_available(editing: bool, recovery: bool) {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    if editing {
+        ui.edit_session_mode();
+    }
+    if !recovery {
+        held_edit_test_setup(&mut ui);
+    }
+    seed_session_mode_lifecycle(&mut ui);
+    assert_eq!(ui.session_editor.editing(), editing);
+    assert!(ui.session_mode_change_allowed());
+    let key = if editing {
+        "session-read"
+    } else {
+        "session-edit"
+    };
+    let release = hold_test_worker(&mut ui);
+    let ticket = if recovery {
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        ui.auto_recovery_pending = Some(ticket.clone());
+        assert!(ui.lifecycle_recovery_input_only());
+        ticket
+    } else {
+        mark_test_elapsed(&mut ui)
+    };
+    assert!(ui.blocked() && !ui.workspace_input_blocked());
+    assert!(!ui.session_mode_change_allowed());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1900.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find(key).is_some(), "mode control remains visible");
+    let node = rt
+        .accessibility_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.author_id() == Some(key))
+        .unwrap()
+        .1;
+    assert!(node.is_disabled());
+    assert!(!node.supports_action(rune::accesskit::Action::Click));
+    assert!(!rt.accessibility_action(key, rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.session_editor.editing(), editing);
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.update(|s, tx| {
+        s.heartbeat_pending = None;
+        s.auto_recovery_pending = None;
+        release_test_worker(s, release);
+        tx.instant();
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.state.session_mode_change_allowed());
+    let node = rt
+        .accessibility_tree()
+        .nodes
+        .into_iter()
+        .find(|(_, n)| n.author_id() == Some(key))
+        .unwrap()
+        .1;
+    assert!(!node.is_disabled());
+    assert!(node.supports_action(rune::accesskit::Action::Click));
+    assert!(rt.accessibility_action(key, rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.session_editor.editing(), !editing);
+}
+
+#[test]
+fn session_mode_read_affordance_matches_held_automatic_recovery_gate() {
+    assert_session_mode_control_held_then_available(true, true);
+}
+
+#[test]
+fn session_mode_edit_affordance_matches_held_automatic_recovery_gate() {
+    assert_session_mode_control_held_then_available(false, true);
+}
+
+#[test]
+fn session_mode_read_affordance_matches_held_heartbeat_gate() {
+    assert_session_mode_control_held_then_available(true, false);
+}
+
+#[test]
+fn session_mode_edit_affordance_matches_held_heartbeat_gate() {
+    assert_session_mode_control_held_then_available(false, false);
+}
+
+#[test]
+fn session_mode_gate_refuses_dirty_capture_and_stale_read_epoch() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.session_editor.test_set_capture("unsubmitted");
+    assert!(!ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(!ui.session_editor.editing());
+    ui.discard_capture();
+    ui.edit_session_mode();
+    assert!(ui.session_mode_change_allowed() && ui.session_editor.editing());
+    let old = ui.session_editor.mode_epoch().unwrap();
+    ui.session_editor.discard();
+    let current = ui.session_editor.mode_epoch().unwrap();
+    assert_ne!(old, current);
+    ui.read_session_mode_for_epoch(old);
+    assert!(ui.session_editor.editing());
+    ui.read_session_mode_for_epoch(current);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn session_mode_gate_refuses_dirty_metadata_without_discarding_it() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "not a number", "", false);
+    let before = ui.session_editor.dirty_metadata_changes().unwrap();
+    let epoch = ui.session_editor.mode_epoch().unwrap();
+    assert!(!ui.session_mode_change_allowed());
+    ui.read_session_mode_for_epoch(epoch);
+    assert!(ui.session_editor.editing());
+    assert_eq!(ui.session_editor.dirty_metadata_changes(), Some(before));
+    assert_eq!(ui.session_editor.mode_epoch(), Some(epoch));
+    assert_eq!(
+        ui.model.status,
+        "Apply or discard the current draft before changing session mode."
+    );
+}
+
+#[test]
+fn session_mode_gate_matches_queued_directory_position_checkpoint() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    seed_session_mode_lifecycle(&mut ui);
+    ui.begin_directory_scroll_render();
+    let w = ui.workspace.as_ref().unwrap();
+    let pane = w.state.working.focused_pane;
+    let tab = w.focused_tab().unwrap().clone();
+    let (scope, _, _, _) = ui.directory_scroll_view(pane, &tab).unwrap();
+    let mut event = rune::ScrollPos::default();
+    event.offset = [0., 180.];
+    event.max = [0., 600.];
+    event.source = rune::ScrollSource::Direct;
+    ui.directory_scroll_observer(scope)(event);
+    assert!(!ui.directory_scroll.borrow().is_empty());
+    assert!(!ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(!ui.session_editor.editing());
+    assert_eq!(
+        ui.model.status,
+        "Wait for the view position checkpoint before changing editor mode."
+    );
+    ui.directory_scroll.borrow_mut().clear();
+    assert!(ui.session_mode_change_allowed());
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
 }
 
 #[test]
@@ -4146,6 +5472,663 @@ fn npc_reference_fixture() -> State {
     ui.loaded_editor = None;
     ui.sync_editors(false).unwrap();
     ui
+}
+
+fn recovered_npc_text_fixture(fields: Vec<(String, String)>) -> State {
+    let mut ui = npc_reference_fixture();
+    ui.npc_edit_scope = None;
+    mark_recovered_text_review(&mut ui, fields);
+    ui
+}
+
+fn mark_recovered_text_review(ui: &mut State, fields: Vec<(String, String)>) {
+    let campaign_id = ui.campaign.as_ref().unwrap().id.clone();
+    ui.model.campaign_dirty = true;
+    ui.model.workspace.as_mut().unwrap().persisted = false;
+    ui.model.presenter = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":campaign_id,"presentationRevision":7,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,"liveSelection":{"kind":"blank"},
+            "nextSelection":{"kind":"blank"},"live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    ui.recovered_review_campaign = Some(campaign_id.clone());
+    ui.recovered_review_source_campaign_id = Some(campaign_id);
+    ui.recovered_review_revision = Some(7);
+    ui.retired_host_texts = fields;
+}
+
+fn dossier_recovery_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.revision = 7;
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({
+            "id":"campaign","name":"Fixture","npcs":[],
+            "locations":[{"id":"harbor","name":"Harbor","parentId":null}]
+        }))
+        .unwrap(),
+    );
+    ui.model.workspace = Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,
+        "canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+                    "destination":{"kind":"record","recordKind":"location","recordId":"harbor"},"position":{}}]}}}
+    })).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        revision: 7,
+        target: EditorTarget::Dossier {
+            kind: DossierKind::Location,
+            id: "harbor".into(),
+        },
+        record: json!({
+            "id":"harbor","name":"Harbor","parentId":null,"locationType":"",
+            "publicDescription":"Public place","gmNotes":"PRIVATE unchanged","image":null,
+            "gmReference":{"opaque":{"retain":true}},"associatedNpcs":[],"associatedFactions":[]
+        }),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    let scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            scope.clone(),
+            LifecycleRecordResponse {
+                revision: scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: scope.target,
+                    name: "Harbor".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+    ui
+}
+
+fn captured_dossier_name_fields(name: &str) -> Vec<(String, String)> {
+    let mut source = dossier_recovery_fixture();
+    let scope = source.dossier_page_scope().unwrap();
+    source.begin_dossier_edit(&scope);
+    let epoch = source.dossier.epoch().unwrap();
+    source.dossier.test_name_input(epoch).replace_text(name);
+    source.recovery_buffer_fields()
+}
+
+fn item_recovery_fixture() -> State {
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.model.revision = 7;
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({
+            "id":"campaign","name":"Fixture","npcs":[],
+            "items":[{"id":"item","name":"Original item","publicCard":null}]
+        }))
+        .unwrap(),
+    );
+    ui.model.workspace = Some(serde_json::from_value(json!({
+        "campaignId":"campaign","workspaceRevision":1,"persisted":true,"layoutDirty":false,
+        "canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+                    "destination":{"kind":"record","recordKind":"item","recordId":"item"},"position":{}}]}}}
+    })).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "campaign".into(),
+        revision: 7,
+        target: EditorTarget::Item { id: "item".into() },
+        record: json!({
+            "id":"item","name":"Original item","description":"Private description","gmNotes":"PRIVATE unchanged",
+            "image":null,"values":{"cost":0},"publicCard":null
+        }),
+        item_fields: Some(json!([{"id":"cost","label":"Cost","kind":"number","options":[]} ])),
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.sync_editors(false).unwrap();
+    let scope = ui.focused_record_scope().unwrap();
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            scope.clone(),
+            LifecycleRecordResponse {
+                revision: scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: scope.target,
+                    name: "Original item".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+    ui
+}
+
+fn captured_item_name_fields(name: &str) -> Vec<(String, String)> {
+    let mut source = item_recovery_fixture();
+    let scope = source.item_page_scope().unwrap();
+    source.begin_item_edit(&scope);
+    let epoch = source.item_editor.epoch().unwrap();
+    source
+        .item_editor
+        .test_recovery_name_input(epoch)
+        .replace_text(name);
+    source.recovery_buffer_fields()
+}
+
+#[test]
+fn exact_item_recovery_rehydrates_only_local_fields_and_revokes_old_edit_epoch() {
+    let fields = captured_item_name_fields("  Recovered item  ");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "  Recovered item  ");
+    assert!(State::is_item_recovery_metadata(&fields[1].0));
+    assert!(!fields[1].1.contains("PRIVATE unchanged"));
+    let mut ui = item_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let epoch = ui.item_editor.epoch().unwrap();
+    let offer = ui.item_recovery_offer().expect("exact detached item offer");
+    assert!(ui.npc_text_recovery_offer().is_none() && ui.dossier_recovery_offer().is_none());
+    ui.restore_item_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty() && ui.recovered_review_campaign.is_none());
+    assert!(ui.item_editing() && ui.draft_dirty() && !ui.blocked());
+    assert_ne!(ui.item_editor.epoch().unwrap(), epoch);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert_eq!(ui.revision, 7);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, 1);
+    assert_eq!(ui.presenter.as_ref().unwrap().presentation_revision, 7);
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    assert!(ui.player_window.is_none() && ui.model.saved_sources.is_none());
+    assert!(ui.campaign_dirty && ui.active_path.is_none());
+    let Some(EditorSubmission::Item(candidate)) = ui.candidate_editor().unwrap() else {
+        panic!("ordinary explicit Item Apply candidate unavailable");
+    };
+    let mut expected = accepted.record.clone();
+    expected["name"] = serde_json::json!("Recovered item");
+    assert_eq!(candidate.params()["item"], expected);
+    assert_eq!(candidate.params()["newFields"], serde_json::json!([]));
+    assert_eq!(candidate.original, accepted.record);
+    let scope = ui.item_page_scope().unwrap();
+    ui.cancel_item_edit(&scope);
+    assert!(!ui.item_editing() && !ui.draft_dirty());
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.campaign_dirty);
+}
+
+#[test]
+fn item_recovery_rejects_stale_offer_and_mixed_review_preserving_fields() {
+    let fields = captured_item_name_fields("");
+    let replacement = captured_item_name_fields("Replacement");
+    let mut ui = item_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    let stale = ui.item_recovery_offer().unwrap();
+    ui.retired_host_texts = replacement.clone();
+    ui.restore_item_draft(&stale);
+    assert_eq!(ui.retired_host_texts, replacement);
+    assert!(!ui.item_editing());
+    let fresh = ui.item_recovery_offer().unwrap();
+    ui.retired_host_texts
+        .insert(0, ("Mixed draft".into(), "PRIVATE other".into()));
+    let mixed = ui.retired_host_texts.clone();
+    assert!(ui.item_recovery_offer().is_none());
+    ui.restore_item_draft(&fresh);
+    assert_eq!(ui.retired_host_texts, mixed);
+    assert!(!ui.item_editing());
+}
+
+#[test]
+fn exact_dossier_recovery_rehydrates_local_owner_under_fresh_edit_epoch() {
+    let fields = captured_dossier_name_fields("  New Harbor  ");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "  New Harbor  ");
+    assert!(State::is_dossier_recovery_metadata(&fields[1].0));
+    assert!(!fields[1].1.contains("PRIVATE unchanged"));
+    let mut ui = dossier_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let epoch = ui.dossier.epoch().unwrap();
+    let offer = ui
+        .dossier_recovery_offer()
+        .expect("exact detached dossier offer");
+    ui.restore_dossier_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty() && ui.recovered_review_campaign.is_none());
+    assert!(ui.dossier_editing() && ui.draft_dirty() && !ui.blocked());
+    assert_ne!(ui.dossier.epoch().unwrap(), epoch);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert_eq!(ui.revision, 7);
+    assert_eq!(ui.workspace.as_ref().unwrap().workspace_revision, 1);
+    assert_eq!(ui.presenter.as_ref().unwrap().presentation_revision, 7);
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    assert!(ui.player_window.is_none() && ui.model.saved_sources.is_none());
+    assert!(ui.campaign_dirty && ui.active_path.is_none());
+    let Some(EditorSubmission::Dossier(candidate)) = ui.candidate_editor().unwrap() else {
+        panic!("ordinary explicit Apply candidate unavailable");
+    };
+    let mut expected = accepted.record.clone();
+    expected["name"] = serde_json::json!("  New Harbor  ");
+    assert_eq!(candidate.record, expected);
+    assert_eq!(candidate.original, accepted.record);
+    let scope = ui.dossier_page_scope().unwrap();
+    ui.cancel_dossier_edit(&scope);
+    assert!(!ui.dossier_editing() && !ui.draft_dirty());
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.campaign_dirty);
+}
+
+#[test]
+fn dossier_recovery_rejects_stale_digest_and_mixed_review_without_consuming_it() {
+    let fields = captured_dossier_name_fields("");
+    let replacement = captured_dossier_name_fields("Replacement");
+    let mut ui = dossier_recovery_fixture();
+    mark_recovered_text_review(&mut ui, fields);
+    let stale = ui.dossier_recovery_offer().unwrap();
+    ui.retired_host_texts = replacement.clone();
+    ui.restore_dossier_draft(&stale);
+    assert!(!ui.dossier_editing());
+    assert_eq!(ui.retired_host_texts, replacement);
+    let fresh = ui.dossier_recovery_offer().unwrap();
+    ui.retired_host_texts
+        .insert(0, ("Other draft".into(), "PRIVATE extra".into()));
+    let mixed = ui.retired_host_texts.clone();
+    assert!(ui.dossier_recovery_offer().is_none());
+    ui.restore_dossier_draft(&fresh);
+    assert_eq!(ui.retired_host_texts, mixed);
+    assert!(!ui.dossier_editing());
+    ui.retired_host_texts = replacement
+        .iter()
+        .map(|(label, value)| {
+            (
+                label.replace("harbor", "wrong"),
+                value.replace("harbor", "wrong"),
+            )
+        })
+        .collect();
+    assert!(ui.dossier_recovery_offer().is_none());
+}
+
+#[test]
+fn exact_npc_text_crash_recovery_rehydrates_only_local_fields() {
+    let mut original = npc_reference_fixture();
+    let scope = original.npc_reference_scope().unwrap();
+    original.begin_npc_edit(&scope);
+    let raw_name = "  Recovered Name  ";
+    let raw_description = "Recovered description\nSecond line.";
+    original
+        .npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text(raw_name);
+    original.model.description.replace_text(raw_description);
+    let fields = original.recovery_buffer_fields();
+    assert_eq!(fields.len(), 3);
+    assert_eq!(fields[0].1, raw_description);
+    assert_eq!(fields[1].1, raw_name);
+    assert!(State::is_npc_text_recovery_metadata(&fields[2].0));
+    assert!(!fields[2].1.contains("PRIVATE_OLD"));
+    let mut ui = recovered_npc_text_fixture(fields);
+    assert!(ui.blocked() && ui.draft_dirty());
+    let accepted = ui.model.editor_record.clone().unwrap();
+    let revision = ui.revision;
+    let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+    let presentation_revision = ui.presenter.as_ref().unwrap().presentation_revision;
+    let offer = ui
+        .npc_text_recovery_offer()
+        .expect("exact text recovery offer");
+    ui.restore_npc_text_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty() && ui.recovered_review_campaign.is_none());
+    assert!(ui.npc_editing() && ui.draft_dirty() && !ui.blocked());
+    assert_eq!(ui.npc_name_input().unwrap().text, raw_name);
+    assert_eq!(ui.description.text, raw_description);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert_eq!(ui.revision, revision);
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().workspace_revision,
+        workspace_revision
+    );
+    let presenter = ui.presenter.as_ref().unwrap();
+    assert_eq!(presenter.presentation_revision, presentation_revision);
+    assert_eq!(
+        presenter.live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+    assert!(ui.model.saved_sources.is_none() && ui.player_window.is_none());
+    assert_eq!(ui.model.active_path, None);
+    assert!(ui.model.campaign_dirty);
+    let Some(EditorSubmission::Npc(candidate)) = ui.candidate_editor().unwrap() else {
+        panic!("ordinary explicit Apply candidate unavailable");
+    };
+    assert_eq!(candidate.name_input, raw_name);
+    let proposed = candidate.expected_record().unwrap();
+    assert_eq!(proposed["name"], "Recovered Name");
+    assert_eq!(
+        proposed["presentation"]["playerDescription"],
+        raw_description
+    );
+    assert_eq!(proposed["notes"], accepted.record["notes"]);
+    assert_eq!(
+        proposed["presentation"]["gmReference"],
+        accepted.record["presentation"]["gmReference"]
+    );
+    // Cancel must still be the ordinary editor-local discard; accepted B is
+    // untouched and remains unsaved, as it was before rehydration.
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.cancel_npc_edit(&scope);
+    assert!(!ui.npc_editing() && !ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.model.campaign_dirty);
+}
+
+fn captured_npc_name_fields(raw_name: &str) -> Vec<(String, String)> {
+    let mut original = npc_reference_fixture();
+    let scope = original.npc_reference_scope().unwrap();
+    original.begin_npc_edit(&scope);
+    original
+        .npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text(raw_name);
+    original.recovery_buffer_fields()
+}
+
+fn npc_note_leaf_state(notes: serde_json::Value) -> State {
+    let mut ui = npc_reference_fixture();
+    let notes: Vec<serde_json::Value> = serde_json::from_value(notes).unwrap();
+    ui.model.selected.as_mut().unwrap().notes = serde_json::Value::Array(notes.clone());
+    ui.model.editor_record.as_mut().unwrap().record["notes"] = serde_json::json!(notes);
+    ui.loaded_editor.as_mut().unwrap().record["notes"] = serde_json::json!(notes);
+    ui.npc_notes.replace_document(
+        crate::rich_notes::RichNoteDocument::from_value(serde_json::json!(notes)).unwrap(),
+    );
+    ui
+}
+
+fn npc_note_leaf_recovery_fields(text: &str) -> Vec<(String, String)> {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.npc_notes.test_set_first_leaf_text(text);
+    ui.capture_npc_note_leaf_recovery()
+        .expect("sole exact private note leaf")
+}
+
+fn recovered_npc_note_leaf_fixture(fields: Vec<(String, String)>) -> State {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    mark_recovered_text_review(&mut ui, fields);
+    ui
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_captures_only_the_exact_single_leaf() {
+    let mut ui = npc_note_leaf_state(serde_json::json!([
+        {"type":"p","children":[{"text":"Accepted private note"}]}
+    ]));
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    ui.npc_notes
+        .test_set_first_leaf_text("Recovered GM clue 🐉");
+    let fields = ui
+        .capture_npc_note_leaf_recovery()
+        .expect("sole exact note input");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].0, "Npc { id: \"npc-1\" }: NPC private note leaf");
+    assert_eq!(fields[0].1, "Recovered GM clue 🐉");
+    ui.npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text("Mixed NPC name");
+    assert!(ui.capture_npc_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_restores_only_local_input_and_retains_stale_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue 🐉");
+    let mut ui = recovered_npc_note_leaf_fixture(fields.clone());
+    let stale = ui
+        .stale_npc_note_leaf_offer_for_test()
+        .expect("stale generation");
+    ui.restore_npc_note_leaf_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.npc_editing());
+    let offer = ui
+        .npc_note_leaf_recovery_offer()
+        .expect("current exact offer");
+    let accepted_notes = ui.loaded_editor.as_ref().unwrap().record["notes"].clone();
+    ui.restore_npc_note_leaf_draft(&offer);
+    assert!(ui.npc_editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.npc_notes.candidate().unwrap().as_value()[0]["children"][0]["text"],
+        "Recovered GM clue 🐉"
+    );
+    assert_eq!(
+        ui.loaded_editor.as_ref().unwrap().record["notes"],
+        accepted_notes
+    );
+    assert!(ui.worker.is_none());
+    assert!(ui.player_window.is_none());
+    assert_eq!(
+        ui.presenter.as_ref().unwrap().live,
+        PublicFrame::Base(crate::client::PublicBaseFrame::Blank {})
+    );
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_rejects_wrong_path_and_retains_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue");
+    let mut ui = recovered_npc_note_leaf_fixture(fields);
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"root\":0", "\"root\":1");
+    let retained = ui.retired_host_texts.clone();
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, retained);
+}
+
+#[test]
+fn npc_private_note_leaf_recovery_rejects_stale_hash_revision_and_changed_review() {
+    let fields = npc_note_leaf_recovery_fields("Recovered GM clue");
+    let mut ui = recovered_npc_note_leaf_fixture(fields.clone());
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let envelope: serde_json::Value = serde_json::from_str(&ui.retired_host_texts[1].1).unwrap();
+    let digest = envelope["baselineRecordSha256"].as_str().unwrap();
+    ui.retired_host_texts[1].1 = fields[1].1.replace(digest, &"cd".repeat(32));
+    assert!(ui.npc_note_leaf_recovery_offer().is_none());
+    ui.retired_host_texts = fields.clone();
+    let stale_offer = ui.npc_note_leaf_recovery_offer().unwrap();
+    let mut replacement = fields.clone();
+    replacement[0].1 = "Replacement private clue".into();
+    replacement[1].1 = replacement[1]
+        .1
+        .replace("Recovered GM clue", "Replacement private clue");
+    ui.retired_host_texts = replacement.clone();
+    assert!(ui.npc_note_leaf_recovery_offer().is_some());
+    ui.restore_npc_note_leaf_draft(&stale_offer);
+    assert_eq!(ui.retired_host_texts, replacement);
+    assert!(!ui.npc_editing());
+}
+
+#[test]
+fn npc_text_recovery_rejects_stale_generation_and_preserves_empty_input() {
+    // Empty intermediate name is a real local draft, even though ordinary
+    // Apply is not valid. Restore preserves it exactly, not an inferred name.
+    let fields = captured_npc_name_fields("");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "");
+    let mut ui = recovered_npc_text_fixture(fields.clone());
+    let offer = ui.npc_text_recovery_offer().unwrap();
+    ui.editor_generation += 1;
+    ui.restore_npc_text_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.npc_editing());
+    let offer = ui.npc_text_recovery_offer().unwrap();
+    ui.restore_npc_text_draft(&offer);
+    assert!(ui.npc_editing());
+    assert_eq!(ui.npc_name_input().unwrap().text, "");
+    assert!(ui.candidate_editor().is_err());
+}
+
+fn assert_npc_text_recovery_unqualified(
+    fields: Vec<(String, String)>,
+    change: impl FnOnce(&mut State),
+) {
+    // Keep only one large State fixture live per helper invocation. The
+    // native application's many mounted editor buffers must not exhaust the
+    // default Rust test-thread stack just to exercise independent cases.
+    let mut ui = recovered_npc_text_fixture(fields.clone());
+    change(&mut ui);
+    assert!(ui.npc_text_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+}
+
+#[test]
+fn npc_text_recovery_rejects_unqualified_review_and_owner() {
+    let fields = captured_npc_name_fields("");
+    let mut extra = fields.clone();
+    extra.insert(0, ("Detached other draft".into(), "PRIVATE_OTHER".into()));
+    let mut changed_value = fields.clone();
+    changed_value[0].1 = "mismatched review text".into();
+    let mut malformed = fields.clone();
+    malformed[1].1 = malformed[1].1.replace("\"version\":1", "\"version\":9");
+    for bad in [extra, changed_value, malformed, fields[..1].to_vec()] {
+        assert_npc_text_recovery_unqualified(bad, |_| {});
+    }
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        ui.recovered_review_campaign = Some("older-fork".into());
+    });
+    let wrong_owner = fields
+        .iter()
+        .map(|(label, value)| {
+            (
+                label.replace("npc-1", "npc-2"),
+                value.replace("npc-1", "npc-2"),
+            )
+        })
+        .collect();
+    assert_npc_text_recovery_unqualified(wrong_owner, |_| {});
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        let selected = ui.model.selected.as_mut().unwrap();
+        selected.name = "Changed accepted name".into();
+        let changed = serde_json::to_value(selected).unwrap();
+        ui.model.editor_record.as_mut().unwrap().record = changed.clone();
+        ui.loaded_editor.as_mut().unwrap().record = changed;
+    });
+    assert_npc_text_recovery_unqualified(fields.clone(), |ui| {
+        let selected = ui.model.selected.as_mut().unwrap();
+        selected.presentation["playerDescription"] = serde_json::json!("Changed baseline");
+        let changed = serde_json::to_value(selected).unwrap();
+        ui.model.editor_record.as_mut().unwrap().record = changed.clone();
+        ui.loaded_editor.as_mut().unwrap().record = changed;
+        ui.model.description.replace_text("Changed baseline");
+    });
+    assert_npc_text_recovery_unqualified(fields, |ui| {
+        ui.show_keyboard_help = true;
+    });
+}
+
+#[test]
+fn npc_text_recovery_rejects_replacement_digest() {
+    let fields = captured_npc_name_fields("");
+    let replacement = captured_npc_name_fields("Replacement");
+    let mut changed_review = recovered_npc_text_fixture(fields);
+    let stale_offer = changed_review.npc_text_recovery_offer().unwrap();
+    changed_review.retired_host_texts = replacement.clone();
+    assert!(changed_review.npc_text_recovery_offer().is_some());
+    changed_review.restore_npc_text_draft(&stale_offer);
+    assert_eq!(changed_review.retired_host_texts, replacement);
+    assert!(!changed_review.npc_editing());
+}
+
+#[test]
+fn npc_text_recovery_does_not_consume_mixed_or_composing_drafts() {
+    let mut rt = rune::Runtime::new(
+        npc_reference_fixture(),
+        npc_test_view,
+        (1500., 2200.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let scope = rt.state.npc_reference_scope().unwrap();
+    rt.state.begin_npc_edit(&scope);
+    rt.invalidate();
+    settle_inventory(&mut rt);
+    let (x, y) = rt.find("npc-identity-name").expect("explicit name field");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut rt);
+    let fields = rt.state.recovery_buffer_fields();
+    assert!(
+        fields
+            .iter()
+            .any(|(label, value)| label.contains("composition") && value == "未確定")
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|(label, _)| State::is_npc_text_recovery_metadata(label))
+    );
+    rt.ime(rune::Ime::Commit("確定".into()));
+    settle_inventory(&mut rt);
+    rt.state
+        .stale_description
+        .replace_text("Detached previous input");
+    assert!(rt.state.capture_npc_text_recovery().is_none());
+    rt.state
+        .npc_name_draft
+        .as_mut()
+        .unwrap()
+        .edit_mut()
+        .unwrap()
+        .replace_text("");
+    let fields = rt.state.recovery_buffer_fields();
+    assert!(
+        fields
+            .iter()
+            .any(|(label, value)| label.ends_with(": NPC name") && value.is_empty())
+    );
+    assert!(
+        !fields
+            .iter()
+            .any(|(label, _)| State::is_npc_text_recovery_metadata(label))
+    );
 }
 #[test]
 fn npc_page_artwork_staged_slots_share_one_exact_owner_candidate() {
@@ -4706,6 +6689,140 @@ fn docking_adapter_rejects_stale_geometry_and_hidden_mode_without_host_action() 
     assert!(!ui.dock_allowed());
 }
 #[test]
+fn gm_directory_controls_move_once_between_sidebar_and_toolbar_without_changing_dirty_admission() {
+    use crate::{draft_navigation::Intent, workspace::DirectoryKind};
+    let directory_keys = [
+        "workspace-search",
+        "workspace-archive",
+        "workspace-characters",
+        "workspace-maps",
+        "workspace-locations",
+        "workspace-factions",
+        "workspace-items",
+        "workspace-inventory",
+        "workspace-sessions",
+        "workspace-threads",
+        "workspace-scenes",
+    ];
+    for open in [true, false] {
+        let mut ui = npc_editor_fixture();
+        ui.model
+            .workspace
+            .as_mut()
+            .unwrap()
+            .state
+            .working
+            .sidebar
+            .open = open;
+        // A click must still invoke the existing dirty navigation transition,
+        // not dispatch an immediate host workspace action.
+        ui.model
+            .description
+            .replace_text("Private unresolved local draft");
+        assert!(ui.draft_dirty() && ui.workspace_action_controls_enabled());
+        let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+        settle_inventory(&mut rt);
+        let elements = rt.elements();
+        for key in directory_keys {
+            assert_eq!(
+                elements
+                    .iter()
+                    .filter(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                    .count(),
+                1,
+                "unique directory action {key}, sidebar open={open}"
+            );
+        }
+        assert_eq!(rt.find("gm-sidebar-directories").is_some(), open);
+        assert_eq!(rt.find("npc-name").is_some(), open);
+        for key in [
+            "workspace-reopen",
+            "workspace-status",
+            "layout-name",
+            "new-layout",
+        ] {
+            assert!(
+                rt.find(key).is_some(),
+                "existing non-directory toolbar action {key}"
+            );
+        }
+
+        let (x, y) = rt
+            .find("workspace-characters")
+            .expect("reachable directory navigation");
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        settle_inventory(&mut rt);
+        let transition = rt
+            .state
+            .draft_transition
+            .as_ref()
+            .expect("explicit dirty decision");
+        assert!(matches!(
+            &transition.intent,
+            Intent::Workspace(WorkspaceAction::Open {
+                destination: Destination::Directory {
+                    directory: DirectoryKind::Characters
+                },
+                pane_id: None,
+            })
+        ));
+        assert!(!transition.waiting());
+        let epoch = transition.epoch;
+        rt.state.confirm_draft_transition(epoch, Decision::Cancel);
+        settle_inventory(&mut rt);
+        assert!(rt.state.draft_transition.is_none());
+        assert_eq!(rt.state.model.revision, 7);
+        assert_eq!(rt.state.description.text, "Private unresolved local draft");
+        assert_eq!(
+            rt.state
+                .model
+                .workspace
+                .as_ref()
+                .unwrap()
+                .workspace_revision,
+            1
+        );
+    }
+}
+
+#[test]
+fn gm_sidebar_directory_actions_stay_mounted_but_reject_during_passive_checkpoint() {
+    let mut ui = npc_editor_fixture();
+    held_edit_test_setup(&mut ui);
+    let release = hold_test_worker(&mut ui);
+    let ticket = mark_test_elapsed(&mut ui);
+    assert!(!ui.workspace_action_controls_enabled());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("gm-sidebar-directories").is_some());
+    let (x, y) = rt
+        .find("workspace-characters")
+        .expect("mounted disabled sidebar action");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(rt.state.draft_transition.is_none());
+    assert_eq!(
+        rt.state
+            .model
+            .workspace
+            .as_ref()
+            .unwrap()
+            .workspace_revision,
+        1
+    );
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&ticket)
+    );
+    rt.state.heartbeat_pending = None;
+    release_test_worker(&mut rt.state, release);
+}
+
+#[test]
 fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default() {
     let mut ui = npc_editor_fixture();
     assert_eq!(ui.sidebar_preference().width, 240.);
@@ -4762,6 +6879,122 @@ fn sidebar_scope_rejects_stale_mode_and_dirty_text_and_uses_independent_default(
     assert!(ui.sidebar_scope().is_none());
     assert!(!ui.shell_mode_allowed());
 }
+#[test]
+fn stopped_play_prompts_before_output_and_ack_mode_switch_never_discards_late_draft() {
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic.campaign".into());
+    ui.model.presenter = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    let workspace_revision = ui.workspace.as_ref().unwrap().workspace_revision;
+    ui.model
+        .description
+        .replace_text("PRIVATE unresolved local description");
+    assert!(ui.draft_dirty());
+    assert!(ui.presenter_action_enabled(PresenterAction::Play));
+    ui.present(PresenterAction::Play);
+    let transition = ui.draft_transition.as_ref().unwrap();
+    assert!(matches!(
+        transition.intent,
+        crate::draft_navigation::Intent::Play
+    ));
+    let epoch = transition.epoch;
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+    assert!(!ui.model.active());
+    ui.confirm_draft_transition(epoch, Decision::Cancel);
+    assert!(ui.draft_transition.is_none());
+    assert_eq!(ui.description.text, "PRIVATE unresolved local description");
+    // An accepted output may race a late editor callback: mode adoption is
+    // still local and must not discard it. The actual Play acknowledgement
+    // and window guards are exercised in the independent GUI proof.
+    ui.model.status = "Accepted Play".into();
+    ui.transition_shell_after_output(shell::Mode::Presenter);
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert_eq!(ui.description.text, "PRIVATE unresolved local description");
+    assert!(ui.status.contains("Local draft retained"));
+    ui.discard_external_draft();
+    assert!(!ui.draft_dirty());
+    ui.model.status = "Accepted Play".into();
+    ui.transition_shell_after_output(shell::Mode::Presenter);
+    assert_eq!(ui.shell_mode, shell::Mode::Presenter);
+    assert_eq!(ui.status, "Accepted Play");
+    ui.model.status = "Accepted Stop".into();
+    ui.transition_shell_after_output(shell::Mode::Gm);
+    assert_eq!(ui.shell_mode, shell::Mode::Gm);
+    assert_eq!(ui.status, "Accepted Stop");
+    assert_eq!(
+        ui.workspace.as_ref().unwrap().workspace_revision,
+        workspace_revision
+    );
+    assert_eq!(ui.presenter.as_ref().unwrap().presentation_revision, 7);
+}
+
+#[test]
+fn sticky_stop_cancels_pending_play_prompt_and_drains_authorized_apply_or_save() {
+    use crate::draft_navigation::{Intent, Phase};
+    let mut ui = npc_editor_fixture();
+    ui.model.active_path = Some("/tmp/synthetic-stop-pending-play.campaign".into());
+    ui.model.presenter = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","presentationRevision":7,"status":"stopped",
+            "checkpointPaused":false,"elapsedMs":0,
+            "liveSelection":{"kind":"blank"},"nextSelection":{"kind":"blank"},
+            "live":{"kind":"blank"},"next":{"kind":"blank"}
+        }))
+        .unwrap(),
+    );
+    const DRAFT: &str = "PRIVATE retained despite Stop";
+    ui.model.description.replace_text(DRAFT);
+    ui.present(PresenterAction::Play);
+    assert!(
+        ui.draft_transition.as_ref().is_some_and(|t| {
+            matches!(t.intent, Intent::Play) && matches!(t.phase, Phase::Prompt)
+        })
+    );
+    ui.request_stop();
+    assert!(ui.draft_transition.is_none());
+    assert!(ui.stop_requested && ui.stop_canceled_play);
+    assert_eq!(ui.description.text, DRAFT);
+    assert!(ui.status.starts_with("Pending Play canceled."));
+    assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+    assert!(!ui.poll_draft_transition());
+
+    // Simulate a fresh already-authorized transition in the fixture. A
+    // real worker owns the accepted ticket and remains busy during Stop;
+    // the test transport intentionally has no host or persistence side effect.
+    for saving in [false, true] {
+        ui.stop_requested = false;
+        ui.stop_canceled_play = false;
+        ui.present(PresenterAction::Play);
+        assert!(ui.draft_transition.is_some());
+        let release = hold_test_worker(&mut ui);
+        let ticket = ui.worker.as_ref().unwrap().outstanding().unwrap().clone();
+        ui.draft_transition.as_mut().unwrap().phase = if saving {
+            Phase::Saving(ticket.clone())
+        } else {
+            Phase::Applying(ticket.clone())
+        };
+        ui.request_stop();
+        assert!(ui.draft_transition.is_none());
+        assert!(ui.stop_requested && ui.stop_canceled_play);
+        assert_eq!(ui.worker.as_ref().unwrap().outstanding(), Some(&ticket));
+        assert_eq!(ui.description.text, DRAFT);
+        assert!(ui.output_ticket.is_none() && ui.player_window.is_none());
+        release_test_worker(&mut ui, release);
+        assert!(
+            !ui.poll_draft_transition(),
+            "drained phase cannot dispatch Play or Save"
+        );
+    }
+}
+
 #[test]
 fn shell_modes_readiness_and_late_private_draft_stay_local() {
     use serde_json::json;
@@ -4827,6 +7060,59 @@ fn type_npc(runtime: &mut rune::Runtime<State>, key: &str, text: &str) {
     settle_inventory(runtime);
 }
 #[test]
+fn retained_trait_and_detached_input_are_visible_and_captured_privately() {
+    let mut ui = npc_reference_fixture();
+    let scope = ui.npc_reference_scope().unwrap();
+    ui.begin_npc_edit(&scope);
+    let draft = ui.npc_reference.as_mut().unwrap();
+    let id = draft.test_add_trait();
+    let input = draft.test_trait_name_input(id);
+    ui.npc_reference_input(&input)
+        .replace_text("PRIVATE retained trait");
+    ui.npc_reference.as_mut().unwrap().test_add_trait(); // retire old generation
+    let stale = ui.npc_reference_input(&input);
+    stale.replace_text("PRIVATE detached trait input");
+    stale.ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.npc_reference_dirty() && ui.npc_reference_detached_dirty());
+    let fields = ui.recovery_buffer_fields();
+    assert!(
+        fields
+            .iter()
+            .any(|(label, value)| label.contains("Private trait")
+                && value == "PRIVATE retained trait")
+    );
+    assert!(fields.iter().any(
+        |(label, value)| label.contains("Detached private reference input")
+            && value == "PRIVATE detached trait input"
+    ));
+    assert!(fields.iter().any(
+        |(label, value)| label.contains("Detached private reference input")
+            && label.contains("composition")
+            && value == "未確定"
+    ));
+    let unique = fields
+        .iter()
+        .map(|(label, _)| label)
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(unique.len(), fields.len());
+    ui.editor_conflict = Some("Retain private draft".into());
+    let mut rt = rune::Runtime::new(ui, npc_test_view, (1450., 2400.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    assert!(rt.find("retained-npc-trait-0").is_some());
+    assert!(
+        rt.find("retained-npc-reference-detached-0").is_some()
+            || rt.find("retained-npc-reference-detached-1").is_some()
+    );
+    assert!(
+        rt.find("retained-npc-reference-detached-preedit-0")
+            .is_some()
+            || rt
+                .find("retained-npc-reference-detached-preedit-1")
+                .is_some()
+    );
+}
+
+#[test]
 fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     let mut ui = npc_reference_fixture();
     assert!(!ui.npc_editing());
@@ -4836,6 +7122,10 @@ fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     settle_inventory(&mut rt);
     assert!(rt.find("npc-stacked-dossier").is_some());
     assert!(rt.find("description-read").is_some());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_none());
+    assert!(rt.find("npc-edit").is_some());
+    assert!(rt.find("apply").is_none());
     assert!(rt.find("description-field").is_none());
     assert!(rt.find("npc-reference-gm-background").is_none());
     assert!(rt.find("npc-notes-structure-toggle").is_none());
@@ -4846,27 +7136,36 @@ fn npc_page_read_default_explicit_edit_cancel_and_pane_measurement() {
     assert!(rt.find("npc-narrative-column").is_some());
     assert!(rt.find("npc-links-column").is_some());
     let scope = rt.state.npc_reference_scope().unwrap();
-    rt.state.begin_npc_edit(&scope);
-    rt.invalidate();
+    assert!(rt.accessibility_action("npc-edit", rune::accesskit::Action::Click, None));
     settle_inventory(&mut rt);
     assert!(rt.state.npc_editing());
     assert!(rt.find("description-field").is_some());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_some());
+    assert!(rt.find("npc-edit").is_none());
+    assert!(rt.find("apply").is_some());
     assert!(rt.find("npc-reference-gm-background").is_some());
     assert!(rt.find("npc-reference-stat-languages").is_some());
     rt.state
         .npc_description_scoped_lens(&scope)
         .replace_text("Local edit");
     assert!(rt.state.draft_dirty());
-    rt.state.cancel_npc_edit(&scope);
-    rt.invalidate();
+    assert!(rt.accessibility_action("discard", rune::accesskit::Action::Click, None));
     settle_inventory(&mut rt);
     assert!(!rt.state.npc_editing());
     assert!(!rt.state.draft_dirty());
+    assert!(rt.find("npc-page-actions").is_some());
+    assert!(rt.find("npc-name-edit-hint").is_none());
+    assert!(rt.find("npc-edit").is_some());
+    assert!(rt.find("apply").is_none());
     assert_eq!(rt.state.description.text, "Public");
     // Old callback cannot target the newly opened exact owner either.
     let next = rt.state.npc_reference_scope().unwrap();
     assert_ne!(scope, next);
-    rt.state.begin_npc_edit(&next);
+    assert!(rt.accessibility_action("npc-edit", rune::accesskit::Action::Click, None));
+    settle_inventory(&mut rt);
+    assert!(rt.state.npc_editing());
+    assert!(rt.find("apply").is_some());
     rt.state
         .npc_description_scoped_lens(&scope)
         .replace_text("Retained stale");
@@ -6140,4 +8439,2699 @@ fn display_gesture_ids_view_changes_and_stop_never_apply_fog_implicitly() {
     s.request_stop();
     assert!(s.display_pointer.is_none() && !s.map_tools.can_confirm());
     assert_eq!(s.model.active_map.as_ref().unwrap().raw_record, raw);
+}
+
+const CAPTURE_RECOVERY_FIXTURE_TEXT: &str = "  exact local C draft 🐉\n  ";
+
+fn session_capture_recovery_fixture(text: &str) -> State {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    ui.session_editor.test_set_capture(text);
+    let fields = ui.capture_session_capture_recovery().unwrap();
+    ui.session_editor.discard_capture();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+fn session_beat_edit_recovery_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+    crate::session_editor::session_view(
+        &state.session_editor,
+        &rune_kit::Kit::neutral(true),
+        "session",
+        State::session_lens,
+        crate::rich_notes_view::OwnerActions {
+            apply: State::apply_external_draft,
+            discard: State::discard_external_draft,
+            // The explicit Runtime is a synthetic owner with no host worker.
+            note_admission: |_| true,
+        },
+    )
+}
+
+fn session_beat_title_recovery_fixture(text: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = json!([{"id":"beat-1","title":"Existing accepted title","status":"planned",
+        "notes":[{"type":"p","children":[{"text":"Private note"}]}],"place":null}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
+    ui.session_editor.test_set_beat_title("beat-1", text);
+    let fields = ui
+        .capture_session_beat_title_recovery()
+        .expect("sole exact beat title");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+fn session_beat_note_leaf_fixture() -> State {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = serde_json::json!([
+        {"id":"beat-1","title":"Existing beat","status":"planned","notes":[{"type":"p","children":[{"text":"Accepted private"}]},{"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"exact":[false,0,null]}}],"place":null},
+        {"id":"beat-2","title":"Twin beat","status":"happened","notes":[{"type":"p","children":[{"text":"Other private","bold":true}]}],"place":null}
+    ]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    assert!(ui.session_editor.editing());
+    ui
+}
+fn recovered_session_beat_note_leaf_fixture() -> State {
+    let mut ui = session_beat_note_leaf_fixture();
+    ui.session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    let fields = ui
+        .capture_session_beat_note_leaf_recovery()
+        .expect("sole private beat leaf");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_only_one_literal_and_exact_local_restore() {
+    let mut ui = recovered_session_beat_note_leaf_fixture();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    let stale = ui.stale_session_beat_note_leaf_offer_for_test().unwrap();
+    ui.restore_session_beat_note_leaf_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    let offer = ui.session_beat_note_leaf_recovery_offer().unwrap();
+    ui.restore_session_beat_note_leaf_draft(&offer);
+    assert!(ui.session_editor.editing() && ui.retired_host_texts.is_empty());
+    let mut expected = accepted.clone();
+    expected["beats"][0]["notes"][0]["children"][0]["text"] =
+        serde_json::json!("Recovered private");
+    let candidate = ui
+        .session_editor
+        .candidate("campaign", ui.revision)
+        .unwrap();
+    assert_eq!(candidate.session(), &expected);
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    let recaptured = ui.capture_session_beat_note_leaf_recovery().unwrap();
+    assert_eq!(recaptured[0].1, "Recovered private");
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_mixed() {
+    let mut mixed = session_beat_note_leaf_fixture();
+    mixed
+        .session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    mixed
+        .session_editor
+        .test_set_beat_title("beat-1", "Changed title");
+    assert!(mixed.capture_session_beat_note_leaf_recovery().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_stale_mount() {
+    // Capture may not combine a stale mounted accepted owner with a fresh
+    // State raw record even when the exact target leaf itself is unchanged.
+    let mut stale_mount = session_beat_note_leaf_fixture();
+    stale_mount
+        .session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private");
+    stale_mount.loaded_editor.as_mut().unwrap().record["beats"][1]["title"] =
+        serde_json::json!("Changed accepted sibling");
+    assert!(
+        stale_mount
+            .capture_session_beat_note_leaf_recovery()
+            .is_none()
+    );
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_marked() {
+    let mut marked = session_beat_note_leaf_fixture();
+    marked
+        .session_editor
+        .test_set_beat_note_leaf("beat-2", "Changed marked leaf");
+    assert!(marked.capture_session_beat_note_leaf_recovery().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_changed_source() {
+    let mut wrong = recovered_session_beat_note_leaf_fixture();
+    let old = wrong.session_beat_note_leaf_recovery_offer().unwrap();
+    wrong.loaded_editor.as_mut().unwrap().record["beats"][1]["title"] =
+        serde_json::json!("Changed sibling");
+    assert!(wrong.session_beat_note_leaf_recovery_offer().is_none());
+    let retained = wrong.retired_host_texts.clone();
+    wrong.restore_session_beat_note_leaf_draft(&old);
+    assert_eq!(wrong.retired_host_texts, retained);
+    assert!(!wrong.session_editor.editing());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_rejects_wrong_revision() {
+    let mut bad = recovered_session_beat_note_leaf_fixture();
+    bad.recovered_review_revision = Some(6);
+    assert!(bad.session_beat_note_leaf_recovery_offer().is_none());
+}
+#[test]
+fn state_session_beat_note_leaf_recovery_actual_rune_input_and_ime_guard() {
+    let ui = session_beat_note_leaf_fixture();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 2200.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    for key in ["session-beats-row-0", "session-beats-notes-leaf-0-c0"] {
+        let (x, y) = runtime.find(key).unwrap();
+        runtime.pointer_move(x, y);
+        runtime.pointer_down(x, y);
+        runtime.pointer_up(x, y);
+        settle_inventory(&mut runtime);
+    }
+    runtime.paste(" recovered");
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_note_leaf_recovery()
+            .is_some()
+    );
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_note_leaf_recovery()
+            .is_none()
+    );
+}
+
+#[test]
+fn state_session_beat_note_leaf_recovery_actual_review_restore_click() {
+    let ui = recovered_session_beat_note_leaf_fixture();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let mut runtime = rune::Runtime::new(ui, crate::view, (1500., 2200.), rune::Env::new(true, 1.));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .find("restore-session-beat-note-leaf-draft")
+            .is_some()
+    );
+    assert!(runtime.accessibility_action(
+        "restore-session-beat-note-leaf-draft",
+        rune::accesskit::Action::Click,
+        None
+    ));
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.session_editor.editing());
+    assert!(runtime.state.retired_host_texts.is_empty());
+    assert!(
+        runtime
+            .find("restore-session-beat-note-leaf-draft")
+            .is_none()
+    );
+    let mut expected = accepted.clone();
+    expected["beats"][0]["notes"][0]["children"][0]["text"] =
+        serde_json::json!("Recovered private");
+    assert_eq!(
+        runtime
+            .state
+            .session_editor
+            .candidate("campaign", runtime.state.revision)
+            .unwrap()
+            .session(),
+        &expected
+    );
+    assert_eq!(
+        runtime.state.loaded_editor.as_ref().unwrap().record,
+        accepted
+    );
+    assert!(runtime.state.worker.is_none() && runtime.state.model.host.is_none());
+}
+
+#[test]
+fn state_session_beat_note_leaf_recovery_aggregate_refusal_retains_review_exactly() {
+    let mut ui = session_beat_note_leaf_fixture();
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["future"] = serde_json::json!("");
+    let overhead = serde_json::to_vec(&accepted.record).unwrap().len();
+    // Match the existing whole-session envelope limit without exporting
+    // unrelated editor constants. Leave only four extra encoded bytes.
+    let limit = 16 * 1024 * 1024 - 1024;
+    accepted.record["future"] = serde_json::json!("x".repeat(limit - overhead - 4));
+    ui.model.editor_record = Some(accepted.clone());
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_beat_note_leaf("beat-1", "Recovered private text too long");
+    // Capture preserves even an intermediate local value which ordinary
+    // Apply would reject, but this specialized restore must not adopt it.
+    let fields = ui
+        .capture_session_beat_note_leaf_recovery()
+        .expect("exact private recovery envelope");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields.clone());
+    ui.recovered_review_revision = Some(7);
+    let offer = ui
+        .session_beat_note_leaf_recovery_offer()
+        .expect("validated review before aggregate preflight");
+    ui.restore_session_beat_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted.record);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
+fn session_note_leaf_recovery_fixture(text: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["whereLeftOff"] = json!([{"type":"p","children":[{"text":"Accepted note"}]}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    ui.session_editor.test_set_where_left_off_text(text);
+    ui
+}
+
+fn session_place_note_recovery_fixture(text: &str) -> State {
+    session_place_note_recovery_fixture_for_campaign(text, "campaign")
+}
+
+fn session_place_note_recovery_fixture_for_campaign(text: &str, campaign_id: &str) -> State {
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    if campaign_id != "campaign" {
+        ui.model.campaign.as_mut().unwrap().id = campaign_id.into();
+        ui.model.workspace.as_mut().unwrap().campaign_id = campaign_id.into();
+        ui.model.editor_record.as_mut().unwrap().campaign_id = campaign_id.into();
+    }
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["visits"] = json!([{
+        "id":"visit-one","locationId":"loc","pin":null,"note":"Accepted private visit"
+    }]);
+    accepted.record["futureOpaque"] = json!({"keep":[false,0,null,"PRIVATE_OPAQUE"]});
+    accepted.places_inspection = Some(serde_json::from_value(json!({
+        "revision":7,"sessionId":"session","planned":[],"visits":[{
+            "visit":{"id":"visit-one","locationId":"loc","pin":null,"note":"Accepted private visit"},
+            "locationAvailable":true,"locationName":"Quay","pin":null
+        }]
+    })).unwrap());
+    ui.model.editor_record = Some(accepted.clone());
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.toggle_session_places();
+    assert!(ui.show_session_places);
+    let catalog = ui.session_places_catalog.clone().unwrap();
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Begin(
+            crate::session_places_view::FormKind::EditVisit {
+                visit_id: "visit-one".into(),
+            },
+        ),
+    );
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    ui.session_places_input(&guard, crate::session_places_view::FormInput::Note)
+        .text = text.into();
+    let fields = ui
+        .capture_session_place_note_recovery()
+        .expect("one exact existing visit note");
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Cancel,
+    );
+    assert!(!ui.session_places_dirty());
+    ui.toggle_session_places();
+    assert!(!ui.show_session_places);
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+fn detached_session_place_note_recovery_fixture(source_campaign_id: &str, text: &str) -> State {
+    let detached_id = "detached-B";
+    let mut ui = session_place_note_recovery_fixture_for_campaign(text, detached_id);
+    let original_envelope = ui.retired_host_texts[1].1.clone();
+    assert!(original_envelope.contains("\"campaignId\":\"detached-B\""));
+    ui.retired_host_texts[1].1 = original_envelope.replace(
+        "\"campaignId\":\"detached-B\"",
+        &format!("\"campaignId\":\"{source_campaign_id}\""),
+    );
+    assert!(
+        ui.retired_host_texts[1]
+            .1
+            .contains(&format!("\"campaignId\":\"{source_campaign_id}\""))
+    );
+    ui.recovered_review_campaign = Some(detached_id.into());
+    ui.recovered_review_source_campaign_id = Some(source_campaign_id.into());
+    ui
+}
+
+#[test]
+fn session_place_note_recovery_is_exact_and_restores_only_a_local_existing_visit_form() {
+    let mut ui = session_place_note_recovery_fixture("Recovered private visit note");
+    let offer = ui.session_place_note_recovery_offer().unwrap();
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    ui.restore_session_place_note_draft(&offer);
+    assert!(ui.show_session_places && ui.session_places_dirty());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().retained_note(),
+        Some("Recovered private visit note")
+    );
+    assert!(matches!(
+        ui.session_places.as_ref().unwrap().single_dirty_existing_visit_note(),
+        Some(ref note) if note.visit_id == "visit-one"
+            && note.baseline == "Accepted private visit"
+            && note.text == "Recovered private visit note"
+    ));
+    let guard = ui.session_places.as_ref().unwrap().guard();
+    let catalog = ui.session_places_catalog.clone().unwrap();
+    ui.session_places_event(
+        &guard,
+        &catalog,
+        crate::session_places_view::ComposerEvent::Cancel,
+    );
+    assert!(!ui.session_places_dirty());
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+}
+
+#[test]
+fn session_place_note_recovery_rejects_wrong_hash_owner_and_stale_offer() {
+    let mut wrong_hash = session_place_note_recovery_fixture("Recovered private visit note");
+    let mut changed = wrong_hash.loaded_editor.clone().unwrap();
+    changed.record["futureOpaque"]["keep"][0] = serde_json::json!(true);
+    wrong_hash.model.editor_record = Some(changed.clone());
+    wrong_hash.loaded_editor = Some(changed);
+    assert!(wrong_hash.session_place_note_recovery_offer().is_none());
+
+    let mut wrong_visit = session_place_note_recovery_fixture("Recovered private visit note");
+    wrong_visit.retired_host_texts[0].1 = "Different visit note".into();
+    assert!(wrong_visit.session_place_note_recovery_offer().is_none());
+
+    let mut wrong_owner = session_place_note_recovery_fixture("Recovered private visit note");
+    let mut envelope: serde_json::Value =
+        serde_json::from_str(&wrong_owner.retired_host_texts[1].1).unwrap();
+    envelope["campaignId"] = serde_json::json!("other-campaign");
+    wrong_owner.retired_host_texts[1].1 = envelope.to_string();
+    assert!(wrong_owner.session_place_note_recovery_offer().is_none());
+
+    let mut stale = session_place_note_recovery_fixture("Recovered private visit note");
+    let old = stale.stale_session_place_note_offer_for_test().unwrap();
+    stale.restore_session_place_note_draft(&old);
+    assert!(!stale.show_session_places && !stale.session_places_dirty());
+    assert!(!stale.retired_host_texts.is_empty());
+}
+
+#[test]
+fn session_place_note_recovery_keeps_source_identity_across_fresh_restore_and_recaptures_detached()
+{
+    let mut ui =
+        detached_session_place_note_recovery_fixture("source-A", "Recovered private visit note");
+    let offer = ui
+        .session_place_note_recovery_offer()
+        .expect("verified source A provenance for detached B");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    ui.restore_session_place_note_draft(&offer);
+    assert!(ui.show_session_places && ui.session_places_dirty());
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.recovered_review_source_campaign_id.is_none());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+
+    let recaptured = ui
+        .capture_session_place_note_recovery()
+        .expect("later local C checkpoint belongs to detached B");
+    assert_eq!(recaptured.len(), 2);
+    assert_eq!(recaptured[0].1, "Recovered private visit note");
+    let parsed: serde_json::Value = serde_json::from_str(&recaptured[1].1).unwrap();
+    assert_eq!(parsed["campaignId"], "detached-B");
+    assert_eq!(parsed["sessionId"], "session");
+    assert_eq!(parsed["visitId"], "visit-one");
+    assert_eq!(parsed["baseline"], "Accepted private visit");
+    assert_eq!(parsed["text"], "Recovered private visit note");
+    assert_eq!(
+        ui.session_places.as_ref().unwrap().accepted().raw(),
+        &accepted
+    );
+    assert!(ui.worker.is_none() && ui.places_pending.is_none());
+}
+
+#[test]
+fn session_place_note_recovery_rejects_unverified_source_identity() {
+    let mut ui =
+        detached_session_place_note_recovery_fixture("source-A", "Recovered private visit note");
+    ui.recovered_review_source_campaign_id = Some("wrong-source".into());
+    let retained = ui.retired_host_texts.clone();
+    assert!(ui.session_place_note_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, retained);
+    assert!(!ui.show_session_places && !ui.session_places_dirty());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_captures_only_one_literal_where_left_off_leaf() {
+    let ui = session_note_leaf_recovery_fixture("Recovered note 🐉");
+    let fields = ui
+        .capture_session_note_leaf_recovery()
+        .expect("one exact leaf");
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[0].1, "Recovered note 🐉");
+    let mixed = session_note_leaf_recovery_fixture("line one\nline two");
+    assert!(mixed.capture_session_note_leaf_recovery().is_none());
+    let mut multiline = session_note_leaf_recovery_fixture("Recovered note");
+    multiline.session_editor.test_set_capture("mixed capture");
+    assert!(multiline.capture_session_note_leaf_recovery().is_none());
+}
+
+fn recovered_session_note_leaf_fixture(text: &str) -> State {
+    let mut ui = session_note_leaf_recovery_fixture(text);
+    let fields = ui
+        .capture_session_note_leaf_recovery()
+        .expect("exact note recovery");
+    ui.session_editor.discard();
+    ui.read_session_mode();
+    mark_recovered_text_review(&mut ui, fields);
+    ui.recovered_review_revision = Some(7);
+    ui
+}
+
+#[test]
+fn state_session_note_leaf_recovery_binds_revision_hash_path_and_stale_offer() {
+    let mut ui = recovered_session_note_leaf_fixture("Recovered note");
+    let fields = ui.retired_host_texts.clone();
+    let stale_offer = ui
+        .stale_session_note_leaf_offer_for_test()
+        .expect("stale offer");
+    ui.restore_session_note_leaf_draft(&stale_offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    let offer = ui
+        .session_note_leaf_recovery_offer()
+        .expect("current exact offer");
+    ui.restore_session_note_leaf_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.session_editor
+            .candidate("campaign", ui.revision)
+            .unwrap()
+            .session()["whereLeftOff"],
+        serde_json::json!([{"type":"p","children":[{"text":"Recovered note"}]}])
+    );
+    assert!(ui.worker.is_none());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_changed_offer() {
+    let mut changed_review = recovered_session_note_leaf_fixture("Recovered note");
+    let old_offer = changed_review.session_note_leaf_recovery_offer().unwrap();
+    changed_review.retired_host_texts[0].1 = "Other valid text".into();
+    changed_review.retired_host_texts[1].1 = changed_review.retired_host_texts[1]
+        .1
+        .replace(r#""text":"Recovered note""#, r#""text":"Other valid text""#);
+    let changed_fields = changed_review.retired_host_texts.clone();
+    assert!(changed_review.session_note_leaf_recovery_offer().is_some());
+    changed_review.restore_session_note_leaf_draft(&old_offer);
+    assert_eq!(changed_review.retired_host_texts, changed_fields);
+    assert!(!changed_review.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_rejects_detached_input_after_offer() {
+    let mut ui = recovered_session_note_leaf_fixture("Recovered note");
+    let offer = ui.session_note_leaf_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    ui.session_editor.test_set_detached_input("late input");
+    assert!(ui.session_note_leaf_recovery_offer().is_none());
+    ui.restore_session_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+    assert!(ui.session_editor.detached_input_dirty());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_path() {
+    let mut wrong_path = recovered_session_note_leaf_fixture("Recovered note");
+    wrong_path.retired_host_texts[1].1 = wrong_path.retired_host_texts[1]
+        .1
+        .replace("\"root\":0", "\"root\":1");
+    let retained = wrong_path.retired_host_texts.clone();
+    assert!(wrong_path.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong_path.retired_host_texts, retained);
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_revision() {
+    let mut wrong_source_revision = recovered_session_note_leaf_fixture("Recovered note");
+    wrong_source_revision.retired_host_texts[1].1 = wrong_source_revision.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    let retained = wrong_source_revision.retired_host_texts.clone();
+    assert!(
+        wrong_source_revision
+            .session_note_leaf_recovery_offer()
+            .is_none()
+    );
+    assert_eq!(wrong_source_revision.retired_host_texts, retained);
+}
+
+#[test]
+fn state_session_note_leaf_recovery_changed_record() {
+    let mut changed_record = recovered_session_note_leaf_fixture("Recovered note");
+    changed_record.loaded_editor.as_mut().unwrap().record["title"] =
+        serde_json::json!("Changed accepted record");
+    assert!(changed_record.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_leaf_recovery_wrong_hash() {
+    let mut wrong_hash = recovered_session_note_leaf_fixture("Recovered note");
+    let envelope: serde_json::Value =
+        serde_json::from_str(&wrong_hash.retired_host_texts[1].1).unwrap();
+    let original = envelope["baselineRecordSha256"].as_str().unwrap();
+    let mut bad = original.to_owned();
+    bad.replace_range(..1, if original.starts_with("0") { "1" } else { "0" });
+    wrong_hash.retired_host_texts[1].1 = wrong_hash.retired_host_texts[1].1.replace(original, &bad);
+    let retained = wrong_hash.retired_host_texts.clone();
+    assert!(wrong_hash.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong_hash.retired_host_texts, retained);
+}
+
+fn session_note_sections_fixture(campaign_id: &str) -> State {
+    use crate::session_editor::NoteSection;
+    use serde_json::json;
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    ui.model.campaign.as_mut().unwrap().id = campaign_id.into();
+    ui.model.workspace.as_mut().unwrap().campaign_id = campaign_id.into();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.campaign_id = campaign_id.into();
+    for section in NoteSection::ALL {
+        let key = section.record_key();
+        accepted.record[key] = json!([
+            {"type":"p","children":[{"text":format!("Accepted {key}")}]},
+            {"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"raw":[false,0,null]}}
+        ]);
+    }
+    accepted.record["futureOpaque"] = json!({"keep":[false,0,null,"PRIVATE_OPAQUE"]});
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui
+}
+
+fn capture_session_metadata_fields() -> Vec<(String, String)> {
+    let mut source = session_note_sections_fixture("source-A");
+    source.edit_session_mode();
+    source
+        .session_editor
+        .test_set_metadata("  New title 🐉  ", "not numeric", "Next week", true);
+    source
+        .capture_session_metadata_recovery()
+        .expect("exact metadata recovery")
+}
+
+fn detached_session_metadata_fixture() -> State {
+    let fields = capture_session_metadata_fields();
+    let mut detached = session_note_sections_fixture("detached-B");
+    mark_recovered_text_review(&mut detached, fields);
+    detached.recovered_review_source_campaign_id = Some("source-A".into());
+    detached
+}
+
+#[test]
+fn session_metadata_recovery_is_exact_local_only_and_preserves_invalid_intermediate() {
+    let mut ui = detached_session_metadata_fixture();
+    let original = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let retained = ui.retired_host_texts.clone();
+    let offer = ui
+        .session_metadata_recovery_offer()
+        .expect("exact metadata offer");
+    ui.editor_generation = ui.editor_generation.wrapping_add(1);
+    ui.restore_session_metadata_draft(&offer);
+    assert!(!ui.session_editor.editing());
+    assert_eq!(ui.retired_host_texts, retained);
+    let offer = ui.session_metadata_recovery_offer().unwrap();
+    ui.restore_session_metadata_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert!(ui.retired_host_texts.is_empty());
+    let changes = ui.session_editor.dirty_metadata_changes().unwrap();
+    assert_eq!(changes.len(), 4);
+    assert!(
+        ui.candidate_editor().is_err(),
+        "invalid literal number must not become accepted"
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    ui.session_editor
+        .test_set_metadata("  New title 🐉  ", "3", "Next week", true);
+    let mut expected = original.clone();
+    expected["title"] = serde_json::json!("New title 🐉");
+    expected["number"] = serde_json::json!(3);
+    expected["date"] = serde_json::json!("Next week");
+    expected["previous"] = serde_json::json!(true);
+    assert_eq!(
+        ui.session_editor
+            .candidate("detached-B", ui.revision)
+            .unwrap()
+            .session(),
+        &expected
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    let fields = ui
+        .capture_session_metadata_recovery()
+        .expect("recapture under detached identity");
+    let envelope: serde_json::Value = serde_json::from_str(&fields.last().unwrap().1).unwrap();
+    assert_eq!(envelope["sourceCampaignId"], "detached-B");
+    assert_eq!(envelope["capturedRevision"], ui.revision);
+    ui.discard_external_draft();
+    assert!(!ui.session_editor.is_dirty());
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, original);
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_source() {
+    let mut wrong_source = detached_session_metadata_fixture();
+    wrong_source.recovered_review_source_campaign_id = Some("different".into());
+    assert!(wrong_source.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_revision() {
+    let mut wrong_revision = detached_session_metadata_fixture();
+    wrong_revision.recovered_review_revision = Some(6);
+    assert!(wrong_revision.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_changed_accepted_record() {
+    let mut changed = detached_session_metadata_fixture();
+    changed.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert!(changed.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_mixed_review_fields() {
+    let mut mixed = detached_session_metadata_fixture();
+    let offer = mixed.session_metadata_recovery_offer().unwrap();
+    mixed
+        .retired_host_texts
+        .push(("Other owner".into(), "late".into()));
+    let fields = mixed.retired_host_texts.clone();
+    mixed.restore_session_metadata_draft(&offer);
+    assert_eq!(mixed.retired_host_texts, fields);
+    assert!(!mixed.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_stale_workspace_offer() {
+    let mut remount = detached_session_metadata_fixture();
+    let old = remount.session_metadata_recovery_offer().unwrap();
+    remount.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert!(remount.session_metadata_recovery_offer().is_some());
+    remount.restore_session_metadata_draft(&old);
+    assert!(!remount.session_editor.editing());
+    assert!(!remount.retired_host_texts.is_empty());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_detached_input() {
+    let mut detached_input = detached_session_metadata_fixture();
+    detached_input
+        .session_editor
+        .test_set_detached_input("late input");
+    assert!(detached_input.session_metadata_recovery_offer().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_rejects_wrong_focused_or_archived_owner() {
+    let mut wrong = detached_session_metadata_fixture();
+    let offer = wrong.session_metadata_recovery_offer().unwrap();
+    let retained = wrong.retired_host_texts.clone();
+    let original_tree = wrong
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    wrong.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(
+        serde_json::json!({"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+            "destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]})
+    ).unwrap();
+    assert!(wrong.session_metadata_recovery_offer().is_none());
+    wrong.restore_session_metadata_draft(&offer);
+    assert_eq!(wrong.retired_host_texts, retained);
+    wrong.model.workspace.as_mut().unwrap().state.working.tree = original_tree;
+    wrong.model.campaign.as_mut().unwrap().record_lifecycle =
+        serde_json::from_value(serde_json::json!({"archived":[{"kind":"session","id":"session"}]}))
+            .unwrap();
+    assert!(wrong.session_metadata_recovery_offer().is_none());
+    wrong.restore_session_metadata_draft(&offer);
+    assert_eq!(wrong.retired_host_texts, retained);
+    assert!(!wrong.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_capture_rejects_stale_loaded_and_draft_versus_model_record() {
+    let mut ui = session_note_sections_fixture("source-A");
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "1", "", false);
+    let accepted = ui.loaded_editor.as_ref().unwrap().clone();
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.capture_session_metadata_recovery().is_some());
+    ui.model.editor_record.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.session_editor.matches_note_recovery_owner(
+        "source-A",
+        ui.revision,
+        "session",
+        &accepted.record,
+    ));
+    assert!(ui.capture_session_metadata_recovery().is_none());
+    assert!(ui.session_editor.dirty_metadata_changes().is_some());
+}
+
+#[test]
+fn session_metadata_offer_rejects_stale_loaded_and_draft_versus_model_record() {
+    let mut ui = detached_session_metadata_fixture();
+    let offer = ui.session_metadata_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    let accepted = ui.loaded_editor.as_ref().unwrap().clone();
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.model.editor_record.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(null);
+    assert_eq!(ui.loaded_editor.as_ref(), Some(&accepted));
+    assert!(ui.session_editor.matches_clean_capture_owner(
+        "detached-B",
+        ui.revision,
+        "session",
+        &accepted.record,
+    ));
+    assert!(ui.session_metadata_recovery_offer().is_none());
+    ui.restore_session_metadata_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn session_metadata_capture_rejects_workspace_campaign_mismatch() {
+    let mut ui = session_note_sections_fixture("source-A");
+    ui.edit_session_mode();
+    ui.session_editor
+        .test_set_metadata("Local title", "1", "", false);
+    assert!(ui.capture_session_metadata_recovery().is_some());
+    ui.model.workspace.as_mut().unwrap().campaign_id = "other".into();
+    assert!(ui.capture_session_metadata_recovery().is_none());
+}
+
+#[test]
+fn session_metadata_recovery_refuses_live_ime_preedit() {
+    let mut ui = session_note_sections_fixture("campaign");
+    ui.edit_session_mode();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 1900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-title").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.paste("Recovered title");
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.capture_session_metadata_recovery().is_some());
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(runtime.state.capture_session_metadata_recovery().is_none());
+}
+
+fn capture_session_note_section_fields(
+    section: crate::session_editor::NoteSection,
+    text: &str,
+) -> Vec<(String, String)> {
+    let mut source = session_note_sections_fixture("source-A");
+    source.edit_session_mode();
+    source.session_editor.test_set_note_leaf_text(section, text);
+    source
+        .capture_session_note_leaf_recovery()
+        .expect("exact section recovery")
+}
+
+fn detached_session_note_section_fixture(
+    section: crate::session_editor::NoteSection,
+    text: &str,
+) -> State {
+    let fields = capture_session_note_section_fields(section, text);
+    let mut detached = session_note_sections_fixture("detached-B");
+    mark_recovered_text_review(&mut detached, fields);
+    detached.recovered_review_source_campaign_id = Some("source-A".into());
+    detached
+}
+
+#[test]
+fn state_session_note_v2_restores_each_exact_detached_section_as_local_draft_only() {
+    use crate::session_editor::NoteSection;
+    for section in [
+        NoteSection::Prep,
+        NoteSection::Happened,
+        NoteSection::Summary,
+    ] {
+        let mut ui = detached_session_note_section_fixture(section, "Recovered 🐉");
+        let fields = ui.retired_host_texts.clone();
+        let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+        assert_eq!(envelope["version"], 2);
+        assert_eq!(envelope["campaignId"], "source-A");
+        assert_eq!(envelope["section"], section.record_key());
+        assert!(
+            fields[0]
+                .0
+                .ends_with(&format!("{} note leaf", section.label()))
+        );
+        let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+        let offer = ui
+            .session_note_leaf_recovery_offer()
+            .expect("exact detached offer");
+        assert_eq!(offer.section_label(), section.label());
+        let stale = ui.stale_session_note_leaf_offer_for_test().unwrap();
+        ui.restore_session_note_leaf_draft(&stale);
+        assert_eq!(ui.retired_host_texts, fields);
+        assert!(!ui.session_editor.editing());
+        ui.restore_session_note_leaf_draft(&offer);
+        assert!(ui.session_editor.editing() && ui.retired_host_texts.is_empty());
+        let mut expected = accepted.clone();
+        expected[section.record_key()][0]["children"][0]["text"] =
+            serde_json::json!("Recovered 🐉");
+        assert_eq!(
+            ui.session_editor
+                .candidate("detached-B", ui.revision)
+                .unwrap()
+                .session(),
+            &expected
+        );
+        assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+        assert!(ui.worker.is_none() && ui.player_window.is_none());
+        assert!(!ui.model.active());
+        // The same restarted local draft is recoverable with its own source ID,
+        // never by reusing the earlier detached review provenance.
+        let next = ui.capture_session_note_leaf_recovery().unwrap();
+        let next_envelope: serde_json::Value = serde_json::from_str(&next[1].1).unwrap();
+        assert_eq!(next_envelope["campaignId"], "detached-B");
+        assert_eq!(next_envelope["section"], section.record_key());
+        ui.session_editor.discard();
+        ui.read_session_mode();
+        assert!(!ui.session_editor.editing());
+        assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    }
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_source_without_consuming_review() {
+    use crate::session_editor::NoteSection;
+    let mut ui = detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    let offer = ui.session_note_leaf_recovery_offer().unwrap();
+    let fields = ui.retired_host_texts.clone();
+    ui.recovered_review_source_campaign_id = Some("different-source".into());
+    assert!(ui.session_note_leaf_recovery_offer().is_none());
+    ui.restore_session_note_leaf_draft(&offer);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_section_without_consuming_review() {
+    use crate::session_editor::NoteSection;
+    let mut wrong = detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    wrong.retired_host_texts[0].0 = wrong.retired_host_texts[0]
+        .0
+        .replace("Preparation note leaf", "What happened note leaf");
+    wrong.retired_host_texts[1].1 = wrong.retired_host_texts[1]
+        .1
+        .replace(r#""section":"prep""#, r#""section":"happened""#);
+    let fields = wrong.retired_host_texts.clone();
+    // Both human and machine labels now agree, but the exact accepted
+    // baseline leaf of the other typed section does not.
+    assert!(wrong.session_note_leaf_recovery_offer().is_none());
+    assert_eq!(wrong.retired_host_texts, fields);
+    assert!(!wrong.session_editor.editing());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_path() {
+    use crate::session_editor::NoteSection;
+    let mut wrong_path =
+        detached_session_note_section_fixture(NoteSection::Happened, "Recovered private");
+    wrong_path.retired_host_texts[1].1 = wrong_path.retired_host_texts[1]
+        .1
+        .replace(r#""root":0"#, r#""root":1"#);
+    assert!(wrong_path.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_v2_rejects_wrong_revision() {
+    use crate::session_editor::NoteSection;
+    let mut wrong_revision =
+        detached_session_note_section_fixture(NoteSection::Summary, "Recovered private");
+    wrong_revision.recovered_review_revision = Some(6);
+    assert!(wrong_revision.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_v2_rejects_changed_record() {
+    use crate::session_editor::NoteSection;
+    let mut changed_record =
+        detached_session_note_section_fixture(NoteSection::Prep, "Recovered private");
+    changed_record.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(42);
+    assert!(changed_record.session_note_leaf_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_note_sections_refuse_mixed_drafts_and_stale_accepted_owner() {
+    use crate::session_editor::NoteSection;
+    let mut mixed = session_note_sections_fixture("campaign");
+    mixed.edit_session_mode();
+    mixed
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Prep, "Changed prep");
+    mixed
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Summary, "Changed summary");
+    assert!(mixed.capture_session_note_leaf_recovery().is_none());
+
+    let mut stale = session_note_sections_fixture("campaign");
+    stale.edit_session_mode();
+    stale
+        .session_editor
+        .test_set_note_leaf_text(NoteSection::Happened, "Recovered");
+    stale.loaded_editor.as_mut().unwrap().record["futureOpaque"] = serde_json::json!(42);
+    assert!(stale.capture_session_note_leaf_recovery().is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_refuses_live_rune_preedit() {
+    let mut ui = session_place_fixture();
+    ui.toggle_session_places();
+    let mut accepted = ui.model.editor_record.clone().unwrap();
+    accepted.record["beats"] = serde_json::json!([{"id":"beat-1","title":"Existing accepted title","status":"planned",
+        "notes":[{"type":"p","children":[{"text":"Private note"}]}],"place":null}]);
+    ui.model.editor_record = Some(accepted);
+    ui.session_editor.clear().unwrap();
+    ui.loaded_editor = None;
+    ui.sync_editors(false).unwrap();
+    ui.edit_session_mode();
+    let mut runtime = rune::Runtime::new(
+        ui,
+        session_beat_edit_recovery_view,
+        (1200., 1900.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-beats-row-0").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-beats-title").unwrap();
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.paste("Recovered title");
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_title_recovery()
+            .is_some()
+    );
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert!(
+        runtime
+            .state
+            .session_editor
+            .single_dirty_beat_title()
+            .is_none()
+    );
+    assert!(
+        runtime
+            .state
+            .capture_session_beat_title_recovery()
+            .is_none()
+    );
+}
+
+#[test]
+fn state_session_beat_title_recovery_is_exact_local_only_and_source_revision_bound() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered exact beat title 🐉");
+    let accepted = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let offer = ui
+        .session_beat_title_recovery_offer()
+        .expect("exact detached title offer");
+    let stale = ui.stale_session_beat_title_offer_for_test().unwrap();
+    ui.restore_session_beat_title_draft(&stale);
+    assert!(!ui.session_editor.editing() && !ui.retired_host_texts.is_empty());
+    ui.restore_session_beat_title_draft(&offer);
+    assert!(ui.session_editor.editing());
+    assert_eq!(
+        ui.session_editor.single_dirty_beat_title(),
+        Some((
+            "beat-1".into(),
+            "Existing accepted title".into(),
+            "Recovered exact beat title 🐉".into()
+        ))
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, accepted);
+    assert!(ui.retired_host_texts.is_empty());
+    assert!(ui.worker.is_none() && ui.model.host.is_none());
+    // The reviewed source revision is distinct from the fresh detached host revision.
+    let mut fork = session_beat_title_recovery_fixture("Forked exact title");
+    fork.retired_host_texts[1].1 = fork.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    fork.recovered_review_revision = Some(6);
+    let offer = fork
+        .session_beat_title_recovery_offer()
+        .expect("source revision 6 binds detached 7");
+    fork.restore_session_beat_title_draft(&offer);
+    assert_eq!(
+        fork.session_editor.single_dirty_beat_title().unwrap().2,
+        "Forked exact title"
+    );
+    // Detached accepted state is intentionally not explicitly saved. The
+    // next automatic checkpoint must retain the exact local title with the
+    // new current revision, without an authoring mutation.
+    fork.model.campaign_dirty = true;
+    let fields = fork.capture_session_beat_title_recovery().unwrap();
+    let envelope: serde_json::Value = serde_json::from_str(&fields[1].1).unwrap();
+    assert_eq!(envelope["capturedRevision"], 7);
+    assert_eq!(envelope["text"], "Forked exact title");
+    assert!(fork.worker.is_none() && fork.model.host.is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_mixed_fields() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered title");
+    let offer = ui.session_beat_title_recovery_offer().unwrap();
+    ui.retired_host_texts
+        .push(("Session composition".into(), "preedit".into()));
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+    ui.restore_session_beat_title_draft(&offer);
+    assert!(!ui.session_editor.editing() && ui.retired_host_texts.len() == 3);
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_stale_field_digest() {
+    let mut changed_digest = session_beat_title_recovery_fixture("Recovered title");
+    let changed_offer = changed_digest.session_beat_title_recovery_offer().unwrap();
+    let changed_field = changed_digest.retired_host_texts[0].1.clone();
+    let new_title = "Replacement exact title";
+    changed_digest.retired_host_texts[0].1 = new_title.into();
+    changed_digest.retired_host_texts[1].1 = changed_digest.retired_host_texts[1].1.replace(
+        &format!("\"text\":\"{changed_field}\""),
+        &format!("\"text\":\"{new_title}\""),
+    );
+    changed_digest.restore_session_beat_title_draft(&changed_offer);
+    assert!(
+        !changed_digest.session_editor.editing()
+            && changed_digest.retired_host_texts[0].1 == new_title
+    );
+    let fresh = changed_digest.session_beat_title_recovery_offer().unwrap();
+    changed_digest.restore_session_beat_title_draft(&fresh);
+    assert!(changed_digest.session_editor.editing());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_places() {
+    let mut places = session_beat_title_recovery_fixture("Recovered title");
+    places.show_session_places = true;
+    assert!(places.session_beat_title_recovery_offer().is_none());
+    let mut places_dirty = session_beat_title_recovery_fixture("Recovered title");
+    // Model a late dirty Places composer alongside retained review. The
+    // ordinary UI gate correctly prevents starting it in this context.
+    let catalog = places_dirty
+        .session_places_catalog
+        .as_ref()
+        .unwrap()
+        .clone();
+    let composer = places_dirty.session_places.as_mut().unwrap();
+    let guard = composer.guard();
+    composer
+        .event(
+            &guard,
+            &catalog,
+            crate::session_places_view::ComposerEvent::Begin(
+                crate::session_places_view::FormKind::NewVisit,
+            ),
+        )
+        .unwrap();
+    assert!(places_dirty.session_places_dirty());
+    places_dirty.show_session_places = false;
+    assert!(places_dirty.session_beat_title_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_wrong_beat_and_focus() {
+    let mut wrong_beat = session_beat_title_recovery_fixture("Recovered title");
+    wrong_beat.retired_host_texts[0].0 = wrong_beat.retired_host_texts[0]
+        .0
+        .replace("beat-1", "other-beat");
+    assert!(wrong_beat.session_beat_title_recovery_offer().is_none());
+    let mut wrong_focus = session_beat_title_recovery_fixture("Recovered title");
+    let original_tree = wrong_focus
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    wrong_focus.model.workspace.as_mut().unwrap().state.working.tree=serde_json::from_value(serde_json::json!({
+        "kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]
+    })).unwrap();
+    assert!(wrong_focus.session_beat_title_recovery_offer().is_none());
+    wrong_focus
+        .model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .tree = original_tree;
+    wrong_focus.model.campaign = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":"campaign","name":"Synthetic","npcs":[],
+            "locations":[{"id":"loc","name":"Quay","parentId":null}],
+            "sessions":[{"id":"session","title":"Market","number":1}],
+            "recordLifecycle":{"archived":[{"kind":"session","id":"session"}]}
+        }))
+        .unwrap(),
+    );
+    assert!(wrong_focus.session_beat_title_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_beat_title_recovery_rejects_stale_revision_and_baseline() {
+    let mut ui = session_beat_title_recovery_fixture("Recovered title");
+    ui.recovered_review_revision = Some(6);
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+    ui.recovered_review_revision = Some(7);
+    let mut changed = ui.loaded_editor.as_ref().unwrap().record.clone();
+    changed["beats"][0]["title"] = serde_json::json!("Changed accepted baseline");
+    ui.loaded_editor.as_mut().unwrap().record = changed.clone();
+    ui.model.editor_record.as_mut().unwrap().record = changed;
+    assert!(ui.session_beat_title_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_capture_recovery_rejects_live_ime_composition() {
+    let mut composing = session_place_fixture();
+    composing.toggle_session_places();
+    // Mount the actual Session Read surface directly. The synthetic State
+    // fixture has no worker, so the full shell may hide owner controls.
+    fn capture_view(state: &State, _: &mut rune::Cx<State>) -> rune::El {
+        crate::session_editor::session_read_view(
+            &state.session_editor,
+            &rune_kit::Kit::neutral(true),
+            "session",
+            |state: &mut State| &mut state.session_editor,
+            |_| {},
+            |_| {},
+            |_| {},
+            |_| None,
+            true,
+            true,
+            |_, _, _, _| {},
+        )
+    }
+    let mut runtime = rune::Runtime::new(
+        composing,
+        capture_view,
+        (1000., 1800.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut runtime);
+    let (x, y) = runtime.find("session-capture-text").expect("capture input");
+    runtime.pointer_move(x, y);
+    runtime.pointer_down(x, y);
+    runtime.pointer_up(x, y);
+    settle_inventory(&mut runtime);
+    runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    settle_inventory(&mut runtime);
+    assert_eq!(
+        runtime.state.session_editor.retained_capture_preedit(),
+        Some("未確定")
+    );
+    assert!(runtime.state.capture_session_capture_recovery().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_requires_exact_detached_provenance_and_stays_local() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let before_record = ui.loaded_editor.as_ref().unwrap().record.clone();
+    let fields = ui.retired_host_texts.clone();
+    let offer = ui.session_capture_recovery_offer().expect("exact offer");
+    let stale = ui.stale_session_capture_offer_for_test().unwrap();
+    ui.restore_session_capture_draft(&stale);
+    assert_eq!(ui.retired_host_texts, fields);
+    assert!(!ui.session_editor.capture_dirty());
+    ui.restore_session_capture_draft(&offer);
+    assert!(ui.retired_host_texts.is_empty());
+    assert_eq!(
+        ui.session_editor.retained_capture(),
+        CAPTURE_RECOVERY_FIXTURE_TEXT
+    );
+    assert_eq!(ui.loaded_editor.as_ref().unwrap().record, before_record);
+    assert!(ui.worker.is_none());
+    assert!(ui.model.host.is_none());
+    assert!(ui.session_editor.capture_candidate("campaign", 7).is_ok());
+}
+
+#[test]
+fn state_session_capture_restore_distinguishes_source_and_detached_revision() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    // Preserve canonical field order; source revision 6 is independently
+    // carried by the validated recovery summary, host/editor is at revision 7.
+    assert!(
+        ui.retired_host_texts[1]
+            .1
+            .contains("\"capturedRevision\":7")
+    );
+    ui.retired_host_texts[1].1 = ui.retired_host_texts[1]
+        .1
+        .replace("\"capturedRevision\":7", "\"capturedRevision\":6");
+    ui.recovered_review_revision = Some(6);
+    let offer = ui
+        .session_capture_recovery_offer()
+        .expect("source@6 on detached@7");
+    ui.restore_session_capture_draft(&offer);
+    assert_eq!(
+        ui.session_editor.retained_capture(),
+        CAPTURE_RECOVERY_FIXTURE_TEXT
+    );
+}
+
+#[test]
+fn state_session_capture_restore_rejects_changed_source_revision() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let fields = ui.retired_host_texts.clone();
+    ui.recovered_review_revision = Some(6);
+    assert!(ui.session_capture_recovery_offer().is_none());
+    assert_eq!(ui.retired_host_texts, fields);
+}
+
+#[test]
+fn state_session_capture_restore_rejects_changed_loaded_owner() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    ui.loaded_editor.as_mut().unwrap().revision += 1;
+    assert!(ui.session_capture_recovery_offer().is_none());
+    ui.loaded_editor.as_mut().unwrap().revision -= 1;
+    ui.loaded_editor.as_mut().unwrap().record["opaque"] = serde_json::json!(true);
+    assert!(ui.session_capture_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_rejects_wrong_focus_and_archived_owner() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let original_tree = ui
+        .model
+        .workspace
+        .as_ref()
+        .unwrap()
+        .state
+        .working
+        .tree
+        .clone();
+    ui.model.workspace.as_mut().unwrap().state.working.tree = serde_json::from_value(
+        serde_json::json!({"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+            "destination":{"kind":"record","recordKind":"session","recordId":"other"},"position":{}}]})
+    ).unwrap();
+    assert!(ui.session_capture_recovery_offer().is_none());
+    ui.model.workspace.as_mut().unwrap().state.working.tree = original_tree;
+    ui.model.campaign = Some(
+        serde_json::from_value(serde_json::json!({
+            "id":"campaign","name":"Synthetic","npcs":[],
+            "locations":[{"id":"loc","name":"Quay","parentId":null}],
+            "sessions":[{"id":"session","title":"Market","number":1}],
+            "recordLifecycle":{"archived":[{"kind":"session","id":"session"}]}
+        }))
+        .unwrap(),
+    );
+    assert!(ui.session_capture_recovery_offer().is_none());
+}
+
+#[test]
+fn state_session_capture_restore_rejects_mixed_and_changed_digest() {
+    let mut ui = session_capture_recovery_fixture(CAPTURE_RECOVERY_FIXTURE_TEXT);
+    let offer = ui.session_capture_recovery_offer().expect("exact offer");
+    for extra in [
+        ("Unrelated detached field", "private"),
+        (
+            "Session { id: \"session\" }: Session quick capture (composition)",
+            "preedit",
+        ),
+    ] {
+        ui.retired_host_texts.push((extra.0.into(), extra.1.into()));
+        assert!(ui.session_capture_recovery_offer().is_none());
+        let retained = ui.retired_host_texts.clone();
+        ui.restore_session_capture_draft(&offer);
+        assert_eq!(ui.retired_host_texts, retained);
+        assert!(!ui.session_editor.capture_dirty());
+        ui.retired_host_texts.pop();
+    }
+    let mut changed = session_capture_recovery_fixture("replacement exact C draft");
+    let replacement = changed.retired_host_texts.clone();
+    changed.restore_session_capture_draft(&offer);
+    assert_eq!(changed.retired_host_texts, replacement);
+    assert!(!changed.session_editor.capture_dirty());
+}
+
+#[test]
+fn pending_resize_focus_scope_is_exact_and_stale_safe() {
+    let scope = super::ResizeFocusScope {
+        key: "split-handle-17".into(),
+        campaign_id: "campaign-a".into(),
+        workspace_revision: 4,
+        layout_id: 2,
+    };
+    assert_eq!(scope.key, "split-handle-17");
+    assert!(super::resize_focus_key_matches(
+        true,
+        Some("split-handle-17"),
+        17
+    ));
+    assert!(!super::resize_focus_key_matches(
+        false,
+        Some("split-handle-17"),
+        17
+    ));
+    assert!(!super::resize_focus_key_matches(true, None, 17));
+    assert!(!super::resize_focus_key_matches(
+        true,
+        Some("split-handle-18"),
+        17
+    ));
+    assert_ne!(scope.key, "split-handle-18");
+    let changed_campaign = super::ResizeFocusScope {
+        campaign_id: "campaign-b".into(),
+        ..scope.clone()
+    };
+    let changed_revision = super::ResizeFocusScope {
+        workspace_revision: 5,
+        ..scope.clone()
+    };
+    let changed_layout = super::ResizeFocusScope {
+        layout_id: 3,
+        ..scope.clone()
+    };
+    assert_ne!(scope, changed_campaign);
+    assert_ne!(scope, changed_revision);
+    assert_ne!(scope, changed_layout);
+    let current = || super::ResizeFocusCurrent {
+        split_id: 17,
+        focused_key: Some("split-handle-17"),
+        gm_mode: true,
+        camera_only: false,
+        blocked: false,
+        campaign_id: Some("campaign-a"),
+        workspace_revision: Some(4),
+        layout_id: Some(2),
+        split_present: true,
+    };
+    let matches = |current| super::resize_focus_scope_is_current(&scope, current);
+    assert!(matches(current()));
+    assert!(!matches(super::ResizeFocusCurrent {
+        gm_mode: false,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        camera_only: true,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        blocked: true,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        focused_key: Some("other-control"),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        campaign_id: Some("campaign-b"),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        workspace_revision: Some(5),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        layout_id: Some(3),
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        split_present: false,
+        ..current()
+    }));
+    assert!(!matches(super::ResizeFocusCurrent {
+        split_id: 18,
+        ..current()
+    }));
+}
+
+#[test]
+fn model_resize_records_keyboard_scope_and_pointer_or_invalid_handle_clears_it() {
+    let mut model = Model::empty();
+    model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign-a","workspaceRevision":4,"persisted":true,"layoutDirty":false,
+            "canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":2,"layouts":[{"id":2,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"split","id":17,"axis":"horizontal","ratio":0.5,
+                        "first":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"inventory"},"position":{}}]},
+                        "second":{"kind":"pane","id":4,"activeTab":5,"tabs":[{"id":5,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}}
+        })).unwrap(),
+    );
+    model.preview_split_resize(17, 0.6, Some("split-handle-17".into()));
+    let focus = model
+        .pending_resize
+        .as_ref()
+        .unwrap()
+        .keyboard_focus
+        .as_ref()
+        .unwrap();
+    assert_eq!(focus.key, "split-handle-17");
+    assert_eq!(focus.campaign_id, "campaign-a");
+    assert_eq!(focus.workspace_revision, 4);
+    assert_eq!(focus.layout_id, 2);
+
+    // A pointer-origin update replaces the debounce and deliberately drops the
+    // keyboard-origin focus lease.
+    model.preview_split_resize(17, 0.65, None);
+    assert!(
+        model
+            .pending_resize
+            .as_ref()
+            .unwrap()
+            .keyboard_focus
+            .is_none()
+    );
+
+    // A keyboard event cannot attach a focus lease to an absent/stale split.
+    model.preview_split_resize(99, 0.7, Some("split-handle-99".into()));
+    assert!(
+        model
+            .pending_resize
+            .as_ref()
+            .unwrap()
+            .keyboard_focus
+            .is_none()
+    );
+}
+
+// Keep large Model/Outcome receipt temporaries out of the scenario's stack
+// frame and out of Runtime::update's generic closure/transaction copies.
+// Explicit invalidation is Rune's documented mechanism for an external
+// state mutation; the next real frame rebuilds the captured separator scope.
+#[inline(never)]
+fn adopt_split_test_receipt(
+    rt: &mut rune::Runtime<State>,
+    events: &std::sync::mpsc::Receiver<()>,
+    expected_ticket: &crate::host_worker::Ticket,
+    comparison: bool,
+) {
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    let Some(Event::Completed(receipt)) = rt.state.worker.as_mut().unwrap().poll().unwrap() else {
+        panic!("expected exact split test worker receipt, comparison={comparison}");
+    };
+    assert_eq!(&receipt.ticket, expected_ticket);
+    let outcome = receipt.result.unwrap();
+    assert_eq!(outcome.model.comparison_result.is_some(), comparison);
+    assert_eq!(outcome.model.workspace.is_none(), comparison);
+    rt.state.adopt(receipt.ticket, outcome);
+    rt.invalidate();
+}
+
+#[test]
+fn rune_split_pointer_held_past_debounce_commits_only_release_and_cancels_stale() {
+    use crate::workspace::{Action, Axis, Node, Side};
+    use rune::{Key, KeyEvent, Mods, Runtime};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("pointer-split.campaign");
+    let mut model = Model::connect();
+    model.seed_fixture(&path).unwrap();
+    model.select(1).unwrap();
+    let workspace = model.workspace.as_ref().unwrap();
+    let tab_id = workspace.focused_tab().unwrap().id;
+    let target_pane_id = workspace.state.working.focused_pane;
+    model
+        .workspace_action(Action::Split {
+            tab_id,
+            target_pane_id,
+            axis: Axis::Horizontal,
+            side: Side::After,
+        })
+        .unwrap();
+    model.refresh_record_controls().unwrap();
+    let initial = model.workspace.as_ref().unwrap().clone();
+    let Node::Split { id: split_id, .. } = &initial.state.working.tree else {
+        panic!("expected real host split");
+    };
+    let split_id = *split_id;
+    let campaign_revision = model.revision;
+    let mut ui = State::new();
+    ui.starting = false;
+    let host = model.host.take().expect("exact synthetic host");
+    ui.model = model;
+    ui.sync_editors(false).unwrap();
+
+    // This is the same actual serial worker operation, executed against the
+    // synthetic host. Count only independently verified authoritative resize
+    // commits. Once a canceled local claim ends, the ordinary private
+    // comparison observer may legitimately fetch the other visible dossier.
+    let count = Arc::new(AtomicUsize::new(0));
+    let comparison_count = Arc::new(AtomicUsize::new(0));
+    let worker_count = Arc::clone(&count);
+    let worker_comparison_count = Arc::clone(&comparison_count);
+    let (wake, events) = std::sync::mpsc::channel();
+    let mut worker = Worker::start(
+        move || Ok(Some(host)),
+        move |host, mut task: Task| {
+            std::mem::swap(host, &mut task.model.host);
+            let before: serde_json::Value = task
+                .model
+                .host()
+                .unwrap()
+                .call("workspace.status", serde_json::json!({}))
+                .unwrap();
+            let had_workspace = task.model.workspace.is_some();
+            (task.operation)(&mut task.model).expect("exact real host operation");
+            let after: serde_json::Value = task
+                .model
+                .host()
+                .unwrap()
+                .call("workspace.status", serde_json::json!({}))
+                .unwrap();
+            if had_workspace {
+                // Only the exact genuine release is allowed to change the
+                // host. Compare the complete raw workspace, not a task count.
+                assert!(task.model.comparison_result.is_none());
+                let before_revision = before["workspaceRevision"].as_u64().unwrap();
+                let after_revision = after["workspaceRevision"].as_u64().unwrap();
+                let accepted = task.model.workspace.as_ref().expect("accepted resize");
+                let actual_ratio = after["state"]["working"]["tree"]["ratio"].as_f64().unwrap();
+                assert_eq!(after_revision, before_revision + 1);
+                assert_eq!(after_revision, accepted.workspace_revision);
+                assert_eq!(
+                    after["state"]["working"]["tree"]["id"],
+                    serde_json::json!(split_id)
+                );
+                assert_ne!(
+                    before["state"]["working"]["tree"]["ratio"],
+                    serde_json::json!(actual_ratio)
+                );
+                assert_eq!(
+                    accepted.state.working.tree.split_ratio(split_id),
+                    Some(actual_ratio)
+                );
+                let mut expected = before;
+                expected["workspaceRevision"] = serde_json::json!(after_revision);
+                expected["state"]["working"]["tree"]["ratio"] = serde_json::json!(actual_ratio);
+                assert_eq!(
+                    after, expected,
+                    "release changed non-resize workspace state"
+                );
+                worker_count.fetch_add(1, Ordering::SeqCst);
+            } else {
+                // poll_comparison deliberately uses Model::empty(); it is not
+                // a second resize and must not be mistaken for one. Prove its
+                // entire independent authoritative before/after readback.
+                assert!(task.model.workspace.is_none());
+                assert!(
+                    task.model.comparison_result.is_some(),
+                    "unexpected passive task"
+                );
+                assert_eq!(after, before, "comparison read mutated workspace");
+                worker_comparison_count.fetch_add(1, Ordering::SeqCst);
+            }
+            std::mem::swap(host, &mut task.model.host);
+            Ok(success_outcome(task.model))
+        },
+        move || {
+            let _ = wake.send(());
+        },
+    )
+    .unwrap();
+    events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(matches!(worker.poll().unwrap(), Some(Event::Ready)));
+    ui.worker = Some(worker);
+
+    let mut rt = Runtime::new(ui, crate::view, (1500., 1000.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.window_focus(true);
+    settle_inventory(&mut rt);
+    let key = format!("split-handle-{split_id}");
+    let press_and_move = |rt: &mut Runtime<State>, phase: &str, dx: f32| {
+        assert!(rt.window_focused(), "{phase}: GM window focus");
+        let current_scope = rt.state.split_pointer_scope(split_id).unwrap_or_else(|| {
+            panic!("{phase}: no current split scope: {}", rt.state.model.status)
+        });
+        assert_eq!(
+            current_scope.workspace_revision, initial.workspace_revision,
+            "{phase}"
+        );
+        assert_eq!(
+            current_scope.mode_generation, rt.state.mode_generation,
+            "{phase}"
+        );
+        assert!(
+            rt.state.worker.as_ref().unwrap().outstanding().is_none(),
+            "{phase}: worker busy"
+        );
+        assert_eq!(
+            rt.elements()
+                .iter()
+                .filter(|e| e.key.as_deref() == Some(key.as_str()) && !e.exiting)
+                .count(),
+            1,
+            "{phase}: exact live separator",
+        );
+        let (x, y) = rt
+            .find(&key)
+            .unwrap_or_else(|| panic!("{phase}: actual mounted separator"));
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.frame(0.0);
+        assert!(
+            rt.state.split_pointer_active(),
+            "{phase}: real pointer Down did not claim current divider; scope={current_scope:?}"
+        );
+        rt.pointer_move(x + dx, y);
+        settle_inventory(rt);
+        assert!(
+            rt.state.split_pointer_active(),
+            "{phase}: actual held divider claim after Move"
+        );
+        assert!(
+            rt.state.model.pending_resize.is_none(),
+            "{phase}: pointer preview escaped into model"
+        );
+        assert_ne!(
+            rt.state.split_render_ratio(split_id, 0.5),
+            0.5,
+            "{phase}: no local preview"
+        );
+        assert_eq!(
+            rt.state.workspace.as_ref().unwrap().workspace_revision,
+            initial.workspace_revision
+        );
+        (x + dx, y)
+    };
+    // Hold well beyond the old 150ms debounce, including multiple quiet
+    // periods between physical moves; the model has no flushable preview.
+    let (x, y) = press_and_move(&mut rt, "Escape", 45.);
+    for clock in [0.25, 0.8, 1.5] {
+        rt.update_if(|state, tx| state.poll(clock, tx));
+        rt.frame(0.25);
+        assert!(rt.state.split_pointer_active());
+        assert!(rt.state.worker.as_ref().unwrap().outstanding().is_none());
+        assert_eq!(count.load(Ordering::SeqCst), 0);
+    }
+    // Escape and subsequent late mouse-up are not a release commit.
+    rt.key(KeyEvent {
+        key: Key::Escape,
+        mods: Mods::default(),
+    });
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(rt.state.split_render_ratio(split_id, 0.5), 0.5);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+
+    // System focus-loss cancellation is equally fail-closed.
+    let (x, y) = press_and_move(&mut rt, "blur", 50.);
+    rt.window_focus(false);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.window_focus(true);
+    settle_inventory(&mut rt);
+
+    // An externally superseded mode generation invalidates this exact
+    // claim. Even an actual late release cannot submit against the new scope.
+    let (x, y) = press_and_move(&mut rt, "stale generation", 55.);
+    rt.update(|state, _| state.mode_generation = state.mode_generation.wrapping_add(1));
+    rt.update_if(|state, tx| state.poll(2.0, tx));
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(rt.state.split_render_ratio(split_id, 0.5), 0.5);
+    // The exact stale cancellation poll clears the local claim and admits the
+    // ordinary background Mira dossier read. Wait for that one closed,
+    // read-only receipt before admitting the next actual pointer gesture.
+    let comparison = rt
+        .state
+        .comparison_pending
+        .as_ref()
+        .expect("ordinary visible comparison after cancellation");
+    let comparison_ticket = comparison.ticket.clone();
+    assert_eq!(
+        rt.state.worker.as_ref().unwrap().outstanding(),
+        Some(&comparison_ticket)
+    );
+    adopt_split_test_receipt(&mut rt, &events, &comparison_ticket, true);
+    assert!(rt.state.comparison_pending.is_none());
+    assert!(rt.state.worker.as_ref().unwrap().outstanding().is_none());
+    assert_eq!(comparison_count.load(Ordering::SeqCst), 1);
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        rt.state.workspace.as_ref().unwrap().workspace_revision,
+        initial.workspace_revision
+    );
+    assert_eq!(
+        rt.state
+            .workspace
+            .as_ref()
+            .unwrap()
+            .state
+            .working
+            .tree
+            .split_ratio(split_id),
+        Some(0.5)
+    );
+    settle_inventory(&mut rt);
+
+    // Fresh explicit gesture, then a genuine release. Only this operation
+    // advances the exact authoritative workspace revision once.
+    let (x, y) = press_and_move(&mut rt, "qualified release", 60.);
+    rt.update_if(|state, tx| state.poll(3.0, tx));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.pointer_move(x + 20., y);
+    settle_inventory(&mut rt);
+    let preview = f64::from(rt.state.split_render_ratio(split_id, 0.5));
+    rt.update_if(|state, tx| state.poll(4.0, tx));
+    assert!(rt.state.split_pointer_active());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    rt.pointer_up(x + 20., y);
+    settle_inventory(&mut rt);
+    assert!(!rt.state.split_pointer_active());
+    let release_ticket = rt
+        .state
+        .worker
+        .as_ref()
+        .unwrap()
+        .outstanding()
+        .expect("exact release task")
+        .clone();
+    adopt_split_test_receipt(&mut rt, &events, &release_ticket, false);
+    settle_inventory(&mut rt);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+    assert_eq!(comparison_count.load(Ordering::SeqCst), 1);
+    let accepted = rt.state.workspace.as_ref().unwrap();
+    assert_eq!(accepted.workspace_revision, initial.workspace_revision + 1);
+    assert_eq!(
+        accepted.state.working.tree.split_ratio(split_id),
+        Some(preview)
+    );
+    assert_eq!(rt.state.revision, campaign_revision);
+    assert!(rt.state.model.pending_resize.is_none());
+}
+
+#[test]
+fn rune_waiting_split_focus_is_cancelled_by_user_key_and_pointer() {
+    use rune::{Cx, El, Env, Key, KeyEvent, Mods, Runtime, col, el};
+
+    #[derive(Default)]
+    struct WaitingFocus {
+        show_split: bool,
+        workspace_inert: bool,
+    }
+    fn view(state: &WaitingFocus, _: &mut Cx<WaitingFocus>) -> El {
+        let root = col().w_full().h_full().child(
+            el().key("other-control")
+                .size(100.0, 40.0)
+                .role("button")
+                .label("Other control")
+                .focusable(true)
+                .on_press(|_: &mut WaitingFocus| {}),
+        );
+        let root = if state.show_split {
+            root.child(
+                el().key("split-handle-17")
+                    .size(100.0, 40.0)
+                    .role("separator")
+                    .label("Resize panes")
+                    .focusable(true),
+            )
+        } else {
+            root
+        };
+        if state.workspace_inert {
+            root.inert()
+        } else {
+            root
+        }
+    }
+    fn focused_key(state: &Runtime<WaitingFocus>) -> Option<String> {
+        state
+            .elements()
+            .into_iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.key)
+    }
+    fn make_runtime() -> Runtime<WaitingFocus> {
+        let mut runtime = Runtime::new(
+            WaitingFocus::default(),
+            view,
+            (240.0, 120.0),
+            Env::new(true, 1.0),
+        );
+        runtime.frame(0.0);
+        runtime.update(|_, tx| tx.focus_when_shown("split-handle-17", true));
+        runtime.frame(0.0);
+        runtime
+    }
+
+    // Positive control: the exact target exists beneath an inert workspace;
+    // focus_when_shown waits until the workspace becomes interactive.
+    let mut shown = Runtime::new(
+        WaitingFocus {
+            show_split: true,
+            workspace_inert: true,
+        },
+        view,
+        (240.0, 120.0),
+        Env::new(true, 1.0),
+    );
+    shown.frame(0.0);
+    shown.update(|_, tx| tx.focus_when_shown("split-handle-17", true));
+    shown.frame(0.0);
+    assert_ne!(focused_key(&shown).as_deref(), Some("split-handle-17"));
+    shown.update(|state, _| state.workspace_inert = false);
+    shown.frame(0.0);
+    assert_eq!(focused_key(&shown).as_deref(), Some("split-handle-17"));
+
+    let mut by_key = make_runtime();
+    by_key.key(KeyEvent {
+        key: Key::Tab,
+        mods: Mods::default(),
+    });
+    by_key.frame(0.0);
+    by_key.update(|state, _| state.show_split = true);
+    by_key.frame(0.0);
+    assert_ne!(focused_key(&by_key).as_deref(), Some("split-handle-17"));
+
+    let mut by_pointer = make_runtime();
+    by_pointer.pointer_down(10.0, 10.0);
+    by_pointer.frame(0.0);
+    by_pointer.pointer_up(10.0, 10.0);
+    by_pointer.frame(0.0);
+    by_pointer.update(|state, _| state.show_split = true);
+    by_pointer.frame(0.0);
+    assert_ne!(focused_key(&by_pointer).as_deref(), Some("split-handle-17"));
+}
+
+#[test]
+fn state_resize_timer_only_restores_focus_for_current_scope_and_focus() {
+    let mut state = State::new();
+    state.starting = false;
+    state.shell_mode = crate::shell_shortcuts::Mode::Gm;
+    state.model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign-a","workspaceRevision":4,"persisted":true,"layoutDirty":false,
+            "canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":2,"layouts":[{"id":2,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"split","id":17,"axis":"horizontal","ratio":0.5,
+                        "first":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,"destination":{"kind":"inventory"},"position":{}}]},
+                        "second":{"kind":"pane","id":4,"activeTab":5,"tabs":[{"id":5,"destination":{"kind":"directory","directory":"characters"},"position":{}}]}}}}
+        })).unwrap(),
+    );
+    let pending = PendingResize {
+        split_id: 17,
+        ratio: 0.6,
+        due: 1.0,
+        keyboard_focus: Some(ResizeFocusScope {
+            key: "split-handle-17".into(),
+            campaign_id: "campaign-a".into(),
+            workspace_revision: 4,
+            layout_id: 2,
+        }),
+    };
+    assert_eq!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .as_deref(),
+        Some("split-handle-17"),
+    );
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("other-control"))
+            .is_none()
+    );
+
+    state.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .is_none()
+    );
+    state.model.workspace.as_mut().unwrap().workspace_revision -= 1;
+    state.model.workspace.as_mut().unwrap().state.active_layout += 1;
+    assert!(
+        state
+            .pending_resize_focus_restore_key(&pending, Some("split-handle-17"))
+            .is_none()
+    );
+}
+
+fn map_image_prepare_fixture() -> State {
+    let mut ui = inventory_editor_fixture();
+    ui.model.editor_record = None;
+    ui.model.workspace = Some(
+        serde_json::from_value(serde_json::json!({
+            "campaignId":"campaign","workspaceRevision":1,"persisted":true,
+            "layoutDirty":false,"canGoBack":false,"canGoForward":false,
+            "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+                "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                    "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[
+                        {"id":3,"destination":{"kind":"directory","directory":"maps"},"position":{}}]}}}
+        }))
+        .unwrap(),
+    );
+    ui.model.active_path = Some(PathBuf::from("/synthetic/exact.campaign"));
+    ui.host_baseline = Some(reconciliation::Baseline {
+        cursor: reconciliation::Cursor {
+            host_epoch: "00000000-0000-0000-0000-000000000001".into(),
+            sequence: 0,
+        },
+        state: reconciliation::Vector::default(),
+    });
+    ui.sync_editors(false).unwrap();
+    ui.begin_map_creation();
+    assert!(ui.map_create.is_dirty() && ui.model.maps_focused());
+    ui
+}
+
+fn seed_pending_map_image(ui: &mut State) {
+    let owner = ui.map_image_owner().unwrap();
+    let ticket = ui.map_create.begin_prepare().unwrap();
+    ui.pending_map_prepare = Some(PendingMapPrepare {
+        ticket,
+        path: ui.map_image_path.text.clone(),
+        owner,
+    });
+}
+
+#[test]
+fn map_image_prepare_survives_sticky_stop_focus_sync_but_not_literal_edits() {
+    fn view(ui: &State, _: &mut rune::Cx<State>) -> rune::El {
+        let panel = crate::map_view::create_map_panel(ui, &rune_kit::Kit::neutral(true));
+        if ui.workspace_input_blocked() {
+            panel.inert()
+        } else {
+            panel
+        }
+    }
+    const PATH: &str = "/synthetic/ exact artwork.png";
+    let mut rt = rune::Runtime::new(
+        map_image_prepare_fixture(),
+        view,
+        (1100., 1000.),
+        rune::Env::new(true, 1.),
+    );
+    settle_inventory(&mut rt);
+    let (x, y) = rt
+        .find("map-image-path")
+        .expect("actual artwork path input");
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    settle_inventory(&mut rt);
+    rt.paste(PATH);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    assert!(rt.state.map_image_path.focused);
+    assert_ne!(rt.state.map_image_content_generation, 0);
+    rt.update(|s, _| seed_pending_map_image(s));
+    settle_inventory(&mut rt);
+    let exact = rt.state.current_image_scope().unwrap();
+    let prior_editor = rt.state.editor_generation;
+    let prior_content = rt.state.map_image_content_generation;
+    assert!(rt.state.map_create.preparing());
+    // Sticky Stop intentionally makes the workspace inert until its ACK.
+    // Real Rune focus synchronization invokes the mutable input lens even
+    // when neither the artwork path nor its logical owner has changed.
+    rt.update(|s, _| s.stop_requested = true);
+    settle_inventory(&mut rt);
+    assert!(rt.state.workspace_input_blocked());
+    assert!(!rt.state.map_image_path.focused);
+    assert_ne!(rt.state.editor_generation, prior_editor);
+    assert_eq!(rt.state.map_image_content_generation, prior_content);
+    assert_eq!(rt.state.current_image_scope().as_ref(), Some(&exact));
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    rt.update(|s, _| s.stop_requested = false);
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.current_image_scope().as_ref(), Some(&exact));
+    // Both native text input and accessibility replacement must still
+    // invalidate the original job even if the same literal is restored.
+    assert!(rt.accessibility_action(
+        "map-image-path",
+        rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value(
+            "/synthetic/changed.png".into()
+        )),
+    ));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, "/synthetic/changed.png");
+    assert!(rt.state.current_image_scope().is_none());
+    assert!(rt.accessibility_action(
+        "map-image-path",
+        rune::accesskit::Action::SetValue,
+        Some(rune::accesskit::ActionData::Value(PATH.into())),
+    ));
+    settle_inventory(&mut rt);
+    assert_eq!(rt.state.map_image_path.text, PATH);
+    assert_ne!(rt.state.map_image_content_generation, prior_content);
+    assert_ne!(rt.state.current_image_scope().as_ref(), Some(&exact));
+}
+
+#[test]
+fn map_image_prepare_scope_rejects_exact_owner_ticket_and_revision_changes() {
+    let mut ui = map_image_prepare_fixture();
+    ui.map_image_path = TextEdit::new("/synthetic/exact.png");
+    seed_pending_map_image(&mut ui);
+    let exact = ui.current_image_scope().unwrap();
+    let epoch = ui.map_create.guard().unwrap().draft_epoch;
+    let before = ui.map_image_content_generation;
+    ui.map_image_path_changed(epoch.wrapping_add(1));
+    assert_eq!(ui.map_image_content_generation, before);
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    // A position-only workspace checkpoint does not change the owner.
+    ui.model.workspace.as_mut().unwrap().workspace_revision += 1;
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.workspace.as_mut().unwrap().state.active_layout += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace.as_mut().unwrap().state.active_layout -= 1;
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model
+        .workspace
+        .as_mut()
+        .unwrap()
+        .state
+        .working
+        .focused_pane -= 1;
+    let workspace = ui.model.workspace.as_ref().unwrap().clone();
+    let crate::workspace::Node::Pane {
+        active_tab, tabs, ..
+    } = &mut ui.model.workspace.as_mut().unwrap().state.working.tree
+    else {
+        panic!("fixture must have one exact map pane");
+    };
+    *active_tab = Some(4);
+    tabs[0].id = 4;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace = Some(workspace);
+    ui.mode_generation += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.mode_generation -= 1;
+    ui.model.workspace.as_mut().unwrap().campaign_id = "other".into();
+    assert!(ui.current_image_scope().is_none());
+    ui.model.workspace.as_mut().unwrap().campaign_id = "campaign".into();
+    ui.model.revision += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.model.revision -= 1;
+    ui.pending_map_prepare.as_mut().unwrap().ticket.request += 1;
+    assert!(ui.current_image_scope().is_none());
+    ui.pending_map_prepare.as_mut().unwrap().ticket.request -= 1;
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.map_image_path
+        .ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.current_image_scope().is_none());
+    ui.map_image_path.cancel_composition();
+    assert_eq!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.active_path = Some(PathBuf::from("/synthetic/other.campaign"));
+    assert_ne!(ui.current_image_scope().as_ref(), Some(&exact));
+    ui.model.active_path = Some(PathBuf::from("/synthetic/exact.campaign"));
+    ui.generation += 1;
+    assert_ne!(ui.current_image_scope().as_ref(), Some(&exact));
+}
+
+fn map_title_owner_fixture() -> State {
+    use base64::Engine as _;
+    use serde_json::json;
+    let mut ui = State::new();
+    ui.starting = false;
+    ui.shell_mode = shell::Mode::Gm;
+    ui.model.revision = 3;
+    ui.model.active_path = Some("/tmp/fictional-map.campaign".into());
+    ui.model.campaign = Some(
+        serde_json::from_value(json!({
+            "id":"synthetic-display","name":"Display fixture","npcs":[],
+            "maps":[{"id":"map","name":"PRIVATE garden"}]
+        }))
+        .unwrap(),
+    );
+    ui.model.workspace = Some(serde_json::from_value(json!({
+        "campaignId":"synthetic-display","workspaceRevision":1,"persisted":true,"layoutDirty":false,
+        "canGoBack":false,"canGoForward":false,
+        "state":{"activeLayout":1,"layouts":[{"id":1,"name":"Default"}],
+            "working":{"focusedPane":2,"sidebar":{"open":true,"width":240},
+                "tree":{"kind":"pane","id":2,"activeTab":3,"tabs":[{"id":3,
+                    "destination":{"kind":"record","recordKind":"map","recordId":"map"},"position":{}}]}}}
+    })).unwrap());
+    let raw = json!({"id":"map","name":"PRIVATE garden","kind":"Region","image":{"type":"img","url":"invalid-test-image"},"width":400,"height":300,
+      "locationIds":[],"pins":[],"party":null,"calibration":null,
+      "grid":{"mode":"none","visible":false,"size":64.0,"offsetX":0.0,"offsetY":0.0,"orientation":"pointy"},"snap":false,"tokens":[],"templates":[],
+      "visibility":{"fog":{"revealed":base64::engine::general_purpose::STANDARD.encode([0u8;8192])},"pins":{},"tokens":{},"partyVisible":false,"publicTitle":"Accepted title"}});
+    let response: MapResponse =
+        serde_json::from_value(json!({"revision":3,"map":raw.clone()})).unwrap();
+    let tokens: crate::maps::TokenList =
+        serde_json::from_value(json!({"revision":3,"mapId":"map","tokens":[]})).unwrap();
+    ui.model.active_map = Some(ActiveMap::new(3, 1, response, tokens, None, None).unwrap());
+    ui.model.editor_record = Some(AcceptedEditor {
+        campaign_id: "synthetic-display".into(),
+        revision: 3,
+        target: EditorTarget::Map { id: "map".into() },
+        record: raw.clone(),
+        item_fields: None,
+        origin_inspection: None,
+        places_inspection: None,
+        public_card_inspection: None,
+    });
+    ui.loaded_editor = ui.model.editor_record.clone();
+    ui.map_tools
+        .open("synthetic-display", 3, raw.clone())
+        .unwrap();
+    ui.map_editor.open("synthetic-display", 3, raw).unwrap();
+    ui.show_map_tools = true;
+    ui
+}
+
+#[test]
+fn archived_map_lifecycle_root_identity_never_reuses_active_authoring_tree() {
+    use serde_json::json;
+
+    fn install_lifecycle(ui: &mut State, archived: bool) {
+        let scope = ui.focused_record_scope().expect("exact map focus");
+        ui.model.campaign.as_mut().unwrap().record_lifecycle =
+            serde_json::from_value(json!({"archived":if archived {
+                json!([{"kind":"map","id":"map"}])
+            } else { json!([]) }}))
+            .unwrap();
+        ui.model.lifecycle_panel = Some(
+            LifecyclePanel::new(
+                scope.clone(),
+                LifecycleRecordResponse {
+                    revision: scope.revision,
+                    record: crate::record_lifecycle_view::LifecycleSummary {
+                        target: scope.target.clone(),
+                        name: "PRIVATE garden".into(),
+                        name_truncated: false,
+                        status: if archived {
+                            RecordStatus::Archived
+                        } else {
+                            RecordStatus::Active
+                        },
+                    },
+                },
+            )
+            .unwrap(),
+        );
+        ui.model.read_only_record = if archived {
+            let page = serde_json::from_value::<ConnectionPage>(json!({
+                "revision":scope.revision,
+                "record":{"kind":"map","id":"map","name":"PRIVATE garden",
+                    "nameTruncated":false,"available":true,"archived":true},
+                "offset":0,"limit":20,"total":0,"nextOffset":null,"edges":[]
+            }))
+            .unwrap();
+            Some(ReadOnlyRecord {
+                scope,
+                detail: "Private immutable map summary".into(),
+                references: page.clone(),
+                backlinks: page,
+            })
+        } else {
+            None
+        };
+    }
+
+    fn path(rt: &rune::Runtime<State>, key: &str) -> String {
+        let elements = rt.elements();
+        let matching = elements
+            .iter()
+            .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1, "exact live map lifecycle surface: {key}");
+        matching[0].path.clone()
+    }
+
+    // Isolate the view identity transition at the accepted map owner. The
+    // independent host lifecycle test still owns exact Archive/Restore ACKs.
+    let mut ui = map_title_owner_fixture();
+    ui.show_map_tools = false;
+    let raw = ui.model.active_map.as_ref().unwrap().raw_record.clone();
+    let exact_editor = ui.loaded_editor.clone();
+    install_lifecycle(&mut ui, true);
+    let mut rt = rune::Runtime::new(ui, crate::view, (1600., 1500.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let control = path(&rt, "record-lifecycle");
+    let archived = path(&rt, "pane-2-lifecycle-read-only-3");
+    let history = path(&rt, "pane-2-lifecycle-history-3");
+    assert_ne!(archived, history);
+    assert!(rt.find("record-restore").is_some());
+    assert!(rt.find("gm-map-root").is_none());
+    assert!(rt.find("toggle-map-tools").is_none());
+
+    rt.update(|s, _| install_lifecycle(s, false));
+    settle_inventory(&mut rt);
+    let active = path(&rt, "gm-map-root");
+    assert_ne!(active, archived);
+    assert_ne!(active, history);
+    assert_eq!(path(&rt, "record-lifecycle"), control);
+    assert!(rt.find("pane-2-lifecycle-read-only-3").is_none());
+    assert!(rt.find("pane-2-lifecycle-history-3").is_none());
+    assert!(rt.find("record-archive").is_some());
+    assert!(rt.find("record-restore").is_none());
+    let map_tools = path(&rt, "toggle-map-tools");
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "gm-map-root"), active);
+    assert_eq!(path(&rt, "toggle-map-tools"), map_tools);
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+
+    rt.update(|s, _| install_lifecycle(s, true));
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "record-lifecycle"), control);
+    assert_eq!(path(&rt, "pane-2-lifecycle-read-only-3"), archived);
+    assert_eq!(path(&rt, "pane-2-lifecycle-history-3"), history);
+    assert!(rt.find("gm-map-root").is_none());
+    assert!(rt.find("toggle-map-tools").is_none());
+    assert!(rt.find("record-restore").is_some());
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+    assert_eq!(rt.state.loaded_editor, exact_editor);
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.revision, 3);
+}
+
+#[test]
+fn map_details_root_identity_distinguishes_compound_authoring_and_ordinary_controls() {
+    use compound::{Choice, Event};
+
+    fn path(rt: &rune::Runtime<State>, key: &str) -> String {
+        let elements = rt.elements();
+        let matching = elements
+            .iter()
+            .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert_eq!(matching.len(), 1, "exact live map surface: {key}");
+        matching[0].path.clone()
+    }
+
+    let mut ui = map_title_owner_fixture();
+    ui.show_map_tools = false;
+    // The complete workspace view requires accepted lifecycle status before
+    // showing editable record controls. Use the exact focused map scope.
+    let lifecycle_scope = ui.focused_record_scope().expect("exact map focus");
+    ui.model.lifecycle_panel = Some(
+        LifecyclePanel::new(
+            lifecycle_scope.clone(),
+            LifecycleRecordResponse {
+                revision: lifecycle_scope.revision,
+                record: crate::record_lifecycle_view::LifecycleSummary {
+                    target: lifecycle_scope.target.clone(),
+                    name: "PRIVATE garden".into(),
+                    name_truncated: false,
+                    status: RecordStatus::Active,
+                },
+            },
+        )
+        .unwrap(),
+    );
+
+    let raw = ui.model.active_map.as_ref().unwrap().raw_record.clone();
+    let owner = ui.loaded_editor.clone();
+    let mount = ui.model.creature_mount().expect("exact map mount");
+    let scope = compound::Scope {
+        host_generation: ui.generation,
+        package_path: mount.path.clone(),
+        campaign_id: mount.campaign_id.clone(),
+        revision: ui.model.revision,
+        layout_id: mount.layout,
+        tab_id: mount.tab,
+        map_id: mount.map_id.clone().unwrap(),
+        mount_epoch: 1,
+    };
+    let catalog = compound::Catalog::new(
+        scope.clone(),
+        vec![],
+        vec![Choice {
+            id: "map".into(),
+            name: "PRIVATE garden".into(),
+            archived: false,
+        }],
+        HashSet::from(["map".into()]),
+    )
+    .unwrap();
+    let accepted = compound::AcceptedMap::new(scope, raw.clone(), catalog).unwrap();
+    let mut rt = rune::Runtime::new(ui, crate::view, (1600., 1500.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    let details = path(&rt, "map-details");
+    let fog = path(&rt, "map-fog-controls");
+    let reveal = path(&rt, "map-reveal-left");
+
+    rt.update(|s, _| {
+        s.model.compound_loaded = Some((mount, accepted));
+        s.sync_compound_draft();
+    });
+    settle_inventory(&mut rt);
+    let compound = path(&rt, "map-compound-panel");
+    assert_ne!(compound, details);
+    assert!(rt.find("map-details").is_none());
+    assert!(rt.find("map-reveal-left").is_none());
+    rt.update(|s, _| {
+        let guard = s.compound_view_data().unwrap().guard();
+        s.compound_event(guard, Event::Cancel);
+    });
+    settle_inventory(&mut rt);
+    assert!(rt.find("map-compound-panel").is_none());
+    assert_eq!(path(&rt, "map-details"), details);
+    assert_eq!(path(&rt, "map-fog-controls"), fog);
+    assert_eq!(path(&rt, "map-reveal-left"), reveal);
+
+    rt.update(|s, _| s.toggle_map_authoring());
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-details"), details);
+    let history = path(&rt, "map-history-controls");
+    let authoring = path(&rt, "map-authoring-panel");
+    assert_ne!(history, fog);
+    assert_ne!(authoring, fog);
+    assert_ne!(authoring, history);
+    assert!(rt.find("map-fog-controls").is_none());
+    assert!(rt.find("map-reveal-left").is_none());
+    assert!(rt.find("map-undo").is_some());
+    rt.update(|_, _| {});
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-authoring-panel"), authoring);
+    assert_eq!(path(&rt, "map-history-controls"), history);
+
+    rt.update(|s, _| s.toggle_map_authoring());
+    settle_inventory(&mut rt);
+    assert_eq!(path(&rt, "map-details"), details);
+    assert_eq!(path(&rt, "map-fog-controls"), fog);
+    assert_eq!(path(&rt, "map-reveal-left"), reveal);
+    assert!(rt.find("map-authoring-panel").is_none());
+    assert!(rt.find("map-history-controls").is_none());
+    assert_eq!(rt.state.model.active_map.as_ref().unwrap().raw_record, raw);
+    assert_eq!(rt.state.loaded_editor, owner);
+    assert!(!rt.state.draft_dirty());
+    assert_eq!(rt.state.revision, 3);
+}
+
+#[test]
+fn gm_recovery_root_keys_preserve_control_paths_focus_and_exact_owner() {
+    fn path(rt: &rune::Runtime<State>, key: &str) -> Option<String> {
+        let elements = rt.elements();
+        let matches = elements
+            .iter()
+            .filter(|e| !e.exiting && e.key.as_deref() == Some(key))
+            .collect::<Vec<_>>();
+        assert!(matches.len() <= 1, "duplicate live control {key}");
+        matches.first().map(|e| e.path.clone())
+    }
+    fn exact_panel(rt: &rune::Runtime<State>, root: &str, control: &str) -> String {
+        let panel = path(rt, root).expect(root);
+        let gm = path(rt, "gm-window").expect("exact GM root");
+        assert_eq!(panel.rsplit_once('/').unwrap().0, gm.as_str());
+        let child = path(rt, control).expect(control);
+        assert!(
+            child.starts_with(&format!("{panel}/")),
+            "{control} must remain in {root}"
+        );
+        child
+    }
+
+    let mut ui = map_title_owner_fixture();
+    let owner = ui.loaded_editor.clone().unwrap();
+    let active = ui.model.active_path.clone();
+    let revision = ui.model.revision;
+    let workspace = format!("{:?}", ui.model.workspace.as_ref().unwrap());
+    ui.recovery_draft = Some("Private retained description".into());
+    let mut rt = rune::Runtime::new(ui, crate::view, (1500., 2200.), rune::Env::new(true, 1.));
+    settle_inventory(&mut rt);
+    rt.window_focus(true);
+    rt.update(|_, tx| tx.focus_when_shown("dismiss-recovered-description", true));
+    settle_inventory(&mut rt);
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    let description = exact_panel(
+        &rt,
+        "recovered-description-panel",
+        "dismiss-recovered-description",
+    );
+    let shell = path(&rt, "shell-mode-bar").unwrap();
+    let workspace_path = path(&rt, "workspace").unwrap();
+
+    // Reconciliation appears before the recovered description. Later
+    // optional recovery roots also appear; neither may replace that
+    // already-focused control, or change the exact accepted editor.
+    rt.update(|s, _| {
+        s.reconcile_required = Some("Synthetic uncertain acknowledgement".into());
+        s.stale_compound_label
+            .replace_text("Private detached pin label");
+        s.editor_conflict = Some("Synthetic retained atlas owner conflict".into());
+    });
+    settle_inventory(&mut rt);
+    exact_panel(&rt, "host-reconcile-row", "refresh-host");
+    let atlas = exact_panel(&rt, "retained-atlas-review-panel", "discard-retained-atlas");
+    let conflict = exact_panel(&rt, "editor-conflict-row", "discard-record-recovery");
+    assert_eq!(
+        exact_panel(
+            &rt,
+            "recovered-description-panel",
+            "dismiss-recovered-description"
+        ),
+        description
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    assert_eq!(path(&rt, "shell-mode-bar"), Some(shell.clone()));
+    assert_eq!(path(&rt, "workspace"), Some(workspace_path.clone()));
+    assert!(rt.elements().iter().any(|e| {
+        !e.exiting
+            && e.text
+                .as_deref()
+                .is_some_and(|t| t.contains("Private detached pin label"))
+    }));
+
+    // Remove only the reconcile root. The still-retained panels and their
+    // nested controls keep their identities; no discard callback is sent.
+    rt.update(|s, _| s.reconcile_required = None);
+    settle_inventory(&mut rt);
+    assert!(path(&rt, "refresh-host").is_none());
+    assert_eq!(
+        exact_panel(&rt, "retained-atlas-review-panel", "discard-retained-atlas"),
+        atlas
+    );
+    assert_eq!(
+        exact_panel(&rt, "editor-conflict-row", "discard-record-recovery"),
+        conflict
+    );
+    assert_eq!(
+        exact_panel(
+            &rt,
+            "recovered-description-panel",
+            "dismiss-recovered-description"
+        ),
+        description
+    );
+    assert_eq!(
+        rt.presented_focus_key(),
+        Some("dismiss-recovered-description")
+    );
+    assert_eq!(path(&rt, "shell-mode-bar"), Some(shell));
+    assert_eq!(path(&rt, "workspace"), Some(workspace_path));
+    assert_eq!(
+        rt.state.recovery_draft.as_deref(),
+        Some("Private retained description")
+    );
+    assert_eq!(
+        rt.state.stale_compound_label.text,
+        "Private detached pin label"
+    );
+    assert_eq!(rt.state.loaded_editor.as_ref(), Some(&owner));
+    assert_eq!(rt.state.model.editor_record.as_ref(), Some(&owner));
+    assert_eq!(rt.state.model.active_path, active);
+    assert_eq!(rt.state.model.revision, revision);
+    assert_eq!(
+        format!("{:?}", rt.state.model.workspace.as_ref().unwrap()),
+        workspace
+    );
+    assert!(rt.state.worker.is_none());
+}
+
+#[test]
+fn map_title_draft_navigation_and_recovery_are_private_and_explicit() {
+    let mut ui = map_title_owner_fixture();
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let start = ui.map_title_start_guard().unwrap();
+    ui.begin_map_title(&start);
+    let guard = ui.map_tools.title_guard().unwrap();
+    ui.map_title_input(&guard).replace_text("Draft title");
+    ui.map_title_input(&guard)
+        .ime(&rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+    assert!(ui.draft_dirty());
+    assert!(ui.candidate_editor().is_err());
+    let fields = ui.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Public map title (GM-only review; map map; revision 3)")
+            && value == "Draft title"
+    }));
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Public map title") && label.contains("composition") && value == "未確定"
+    }));
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.save_with_draft();
+    assert!(ui.worker.is_none());
+    assert!(ui.draft_dirty());
+    assert!(ui.draft_navigation_prompt_available());
+    let epoch = ui
+        .begin_draft_transition(crate::draft_navigation::Intent::Mode(
+            shell::Mode::Presenter,
+        ))
+        .unwrap();
+    ui.confirm_draft_transition(epoch, Decision::Save);
+    assert!(ui.draft_transition.is_some());
+    assert!(ui.worker.is_none());
+    ui.confirm_draft_transition(epoch, Decision::Cancel);
+    assert!(ui.draft_transition.is_none());
+    assert!(ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    ui.discard_map_title(&guard);
+    assert!(!ui.draft_dirty());
+    assert!(ui.recovery_buffer_fields().is_empty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+}
+
+#[test]
+fn map_title_stale_owner_late_input_and_ack_retain_without_retry() {
+    let mut ui = map_title_owner_fixture();
+    let accepted = ui.loaded_editor.clone().unwrap();
+    let start = ui.map_title_start_guard().unwrap();
+    ui.begin_map_title(&start);
+    let guard = ui.map_tools.title_guard().unwrap();
+    ui.map_title_input(&guard).replace_text("Proposed title");
+    let submission = ui.candidate_editor().unwrap().unwrap();
+    let mut response = accepted.clone();
+    response.revision = 4;
+    response.record["visibility"]["publicTitle"] = serde_json::json!("Proposed title");
+    // Changing mode generation retires the title mount without deleting
+    // the local draft. An already queued callback must not target any map.
+    ui.mode_generation = ui.mode_generation.wrapping_add(1);
+    ui.map_title_input(&guard)
+        .replace_text("Detached late title");
+    ui.map_title_input(&guard)
+        .ime(&rune::Ime::Preedit("遅延".into(), None, Vec::new()));
+    assert_eq!(ui.map_tools.title_text().unwrap().text, "Proposed title");
+    assert!(ui.map_tools.detached_title_dirty());
+    assert!(ui.candidate_editor().is_err());
+    let fields = ui.recovery_buffer_fields();
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Detached public map title") && value == "Detached late title"
+    }));
+    assert!(fields.iter().any(|(label, value)| {
+        label.contains("Detached public map title")
+            && label.contains("composition")
+            && value == "遅延"
+    }));
+    assert!(
+        ui.retained_atlas_draft()
+            .iter()
+            .any(|v| v.contains("Proposed title"))
+    );
+    let path = ui.model.active_path.clone();
+    let ack = EditorAck {
+        first_saved_path: None,
+        submission,
+        accepted: response,
+    };
+    assert!(ui.accept_editor_ack(ack, "", path.as_ref(), None).is_err());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    assert!(ui.draft_dirty());
+    assert!(ui.worker.is_none());
+    ui.discard_detached_map_title(Some(guard.epoch));
+    assert!(!ui.draft_dirty());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
+    // Even after explicit old-draft discard, a late callback is detached
+    // and cannot re-open the previous title form.
+    ui.map_title_input(&guard).replace_text("Later still");
+    assert!(ui.map_tools.title_guard().is_none());
+    assert!(ui.map_tools.detached_title_dirty());
+    assert!(ui.candidate_editor().is_err());
+    assert_eq!(ui.model.editor_record.as_ref(), Some(&accepted));
 }

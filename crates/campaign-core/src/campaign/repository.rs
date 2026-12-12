@@ -743,7 +743,8 @@ fn reconcile_legacy_factions(
                             (Some(old), Some(new)) => Ok(old == new
                                 || (old.kind == new.kind
                                     && old.url.starts_with("assets/")
-                                    && assets::read_image_data_url(&old.url, folder)? == new.url)),
+                                    && assets::read_image_data_url(&old.url, folder)?
+                                        == new.url.as_str())),
                             (None, None) => Ok(true),
                             _ => Ok(false),
                         }

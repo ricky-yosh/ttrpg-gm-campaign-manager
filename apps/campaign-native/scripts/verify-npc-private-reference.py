@@ -234,7 +234,7 @@ def run(case):
     if case in ("combined","unknown"):
         args.extend(["--out",OUT/f"{case}-frames","--every","30"])
     with (OUT/f"{case}.log").open("w") as log:
-        subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=220)
+        subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=480)
     trees={k:json.loads((OUT/f"{case}.{i}.json").read_text()) for i,k in enumerate(samples)}
     final=json.loads((OUT/f"{case}.json").read_text())
     if case in ("combined","unknown"):

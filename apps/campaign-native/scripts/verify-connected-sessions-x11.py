@@ -2,6 +2,7 @@
 """Actual private connected-session browsing, synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_CONNECTED_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_CONNECTED_WIRE"],"w",buffering=1) as log:
         try:
@@ -20,13 +21,15 @@ if os.environ.get("CAMPAIGN_CONNECTED_PROXY"):
                         assert time.monotonic()<deadline,"heartbeat release timed out"
                         time.sleep(.025)
                     arm.unlink()
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -99,7 +102,7 @@ if AUDIT_ONLY:
     measurements=json.loads((OUT/"measurements.json").read_text())
     assert {k:measurements[k] for k in HASHES}==HASHES
     IDS,TABS,VISITS=[measurements[k] for k in ("ids","tabs","visits")]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
     CID=BASELINE["id"]
 else:
     CID,TABS,BASELINE,IDS,VISITS=seed()
@@ -305,8 +308,14 @@ def proof():
                 return descend(gm_ref)
             def keyed(key):return wait(lambda:node(access,ref) if (ref:=find_ref(key)) else None)
             def click(key):
-                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
-                do_click(access,r)
+                def actionable():
+                    ref=find_ref(key)
+                    if ref is None:return None
+                    r=node(access,ref)
+                    return r if ENABLED in r["states"] and ACTION in r["interfaces"] and "click" in r.get("actions",[]) else None
+                # A remounted enabled node can briefly lack Action. Only
+                # read-only observation may retry; dispatch exactly once.
+                do_click(access,wait(actionable))
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def wire():
@@ -362,7 +371,7 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
             click("play");wait(lambda:wire_count("presentation.play")==1)
             player=wait(lambda:window("Player preview"));xdo("windowmove",player,1700,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player,"held-before")
             load("npc")
             confirm(0,"a");confirm(1,"b");confirm(2,"archived",False)
@@ -371,9 +380,22 @@ def proof():
             # re-enter explicit browser; no write occurs.
             before=wire_count("workspace.apply",sent=True);settled();click("npc-edit");wait(lambda:exists("description-field"))
             assert not exists("connected-load")
-            r=keyed("description-field");assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
-            xdo("key","End");xdo("type"," PRIVATE DIRTY")
-            wait(lambda:keyed("description-field").get("text","").endswith(" PRIVATE DIRTY"))
+            # Edit may remount its field while a passive heartbeat settles.
+            # Observe the exact live editable reference and committed focus
+            # before the one physical key sequence; do not replay any input.
+            settled()
+            def field_ready(focused=False):
+                ref=find_ref("description-field")
+                if ref is None:return None
+                r=node(access,ref)
+                return r if ({EDITABLE,ENABLED,FOCUSED} if focused else {EDITABLE,ENABLED}) <= set(r["states"]) and r.get("text")=="Public guide" else None
+            r=wait(field_ready)
+            assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
+            focused=wait(lambda:field_ready(True))
+            assert focused["ref"]==r["ref"]
+            xdo("key","--clearmodifiers","End")
+            xdo("type","--clearmodifiers","--delay",40," PRIVATE DIRTY")
+            wait(lambda:keyed("description-field").get("text")=="Public guide PRIVATE DIRTY")
             assert not exists("connected-open-0") and wire_count("workspace.apply",sent=True)==before
             settled();click("discard");wait(lambda:enabled("connected-load"))
             load("npc")

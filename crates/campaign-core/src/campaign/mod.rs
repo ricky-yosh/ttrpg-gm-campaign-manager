@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::Deref, sync::Arc};
 
 mod assets;
 mod backup;
@@ -10,6 +10,7 @@ mod image_operations;
 mod items;
 mod map_geometry;
 mod map_templates;
+mod map_thumbnail;
 mod map_visibility;
 mod native_workspace;
 mod party_knowledge;
@@ -20,6 +21,7 @@ use items::{CampaignItem, ItemFieldDefinition};
 mod migrations;
 mod note_image_spotlight;
 mod note_mentions;
+mod overview;
 pub mod presentation;
 mod presenter;
 mod record_connections;
@@ -179,12 +181,136 @@ struct NpcRelationship {
     label: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+/// Immutable image URLs are shared when a campaign is cloned for its
+/// independent saved snapshot. The serialized/API representation remains a
+/// plain JSON string; replacing an image replaces this value without mutating
+/// either campaign snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SharedImageUrl(Arc<String>);
+
+impl SharedImageUrl {
+    fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl Deref for SharedImageUrl {
+    type Target = str;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_str()
+    }
+}
+
+impl From<String> for SharedImageUrl {
+    fn from(value: String) -> Self {
+        Self(Arc::new(value))
+    }
+}
+
+impl From<&str> for SharedImageUrl {
+    fn from(value: &str) -> Self {
+        Self(Arc::new(value.to_owned()))
+    }
+}
+
+impl serde::Serialize for SharedImageUrl {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SharedImageUrl {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct NpcImage {
     #[serde(rename = "type")]
     kind: String,
-    url: String,
+    #[schemars(with = "String")]
+    url: SharedImageUrl,
+}
+
+#[cfg(test)]
+mod shared_image_url_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn fixture() -> Campaign {
+        serde_json::from_value(json!({
+            "format":"ttrpg-campaign","schemaVersion":1,"id":"shared-image",
+            "name":"Fixture","createdAt":"2026-01-01","updatedAt":"2026-01-01",
+            "npcs":[],"workspace":null,"section":null,"sidebar":{"width":256,"open":true},
+            "maps":[{"id":"map-1","name":"Atlas","kind":"Region",
+                "image":{"type":"img","url":"data:image/webp;base64,QUJD"},
+                "width":3,"height":2,"locationIds":[],"pins":[],"party":null}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn campaign_clone_shares_image_url_and_replacement_is_independent() {
+        let original = fixture();
+        let mut copy = original.clone();
+        assert!(Arc::ptr_eq(
+            &original.maps[0].image.url.0,
+            &copy.maps[0].image.url.0
+        ));
+        copy.maps[0].image.url = "assets/replacement.webp".into();
+        assert_eq!(
+            original.maps[0].image.url.as_str(),
+            "data:image/webp;base64,QUJD"
+        );
+        assert_eq!(copy.maps[0].image.url.as_str(), "assets/replacement.webp");
+    }
+
+    #[test]
+    fn image_url_from_string_moves_the_existing_buffer_into_arc() {
+        let source = String::from("data:image/webp;base64,large-private-payload");
+        let source_ptr = source.as_ptr();
+        let shared = SharedImageUrl::from(source);
+        assert_eq!(shared.as_str().as_ptr(), source_ptr);
+    }
+
+    #[test]
+    fn image_url_serde_and_schema_remain_string_shaped() {
+        let image = NpcImage {
+            kind: "img".into(),
+            url: "data:image/webp;base64,QUJD".into(),
+        };
+        let json = serde_json::to_value(&image).unwrap();
+        assert_eq!(
+            json,
+            json!({"type":"img","url":"data:image/webp;base64,QUJD"})
+        );
+        assert_eq!(
+            serde_json::from_value::<NpcImage>(json.clone()).unwrap(),
+            image
+        );
+
+        #[allow(dead_code)]
+        #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        struct StringImage {
+            #[serde(rename = "type")]
+            kind: String,
+            url: String,
+        }
+        let actual = serde_json::to_value(schemars::schema_for!(NpcImage)).unwrap();
+        let expected = serde_json::to_value(schemars::schema_for!(StringImage)).unwrap();
+        assert_eq!(actual["properties"]["type"], expected["properties"]["type"]);
+        assert_eq!(actual["properties"]["url"], expected["properties"]["url"]);
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1061,6 +1187,12 @@ mod tests {
                 "data":{"armorClass":15,"actions":[{"name":"Track","description":"Follow a trail."}]}
             }
         });
+        let map: CampaignMap =
+            serde_json::from_value(json!({"id":"map-1","name":"Atlas","kind":"Region",
+            "image":{"type":"img","url":"data:image/png;base64,bWFw"},
+            "width":4,"height":4,"locationIds":[],"pins":[],"party":null}))
+            .unwrap();
+        value["maps"] = serde_json::to_value([map]).unwrap();
         let expected = value.clone();
         write_campaign(&path, serde_json::from_value(value).unwrap()).unwrap();
         let db = Connection::open(path.join("campaign.sqlite")).unwrap();
@@ -1072,7 +1204,7 @@ mod tests {
             )
             .unwrap();
         assert!(stored.contains("assets/"));
-        assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 4);
+        assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 5);
         assert_eq!(
             serde_json::to_value(read_campaign(&path).unwrap()).unwrap(),
             expected

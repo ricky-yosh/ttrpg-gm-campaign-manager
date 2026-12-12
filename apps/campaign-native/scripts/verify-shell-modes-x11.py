@@ -15,14 +15,17 @@ import tempfile
 import time
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play, wait_mode
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
-OUT = Path(sys.argv[1]).resolve() if len(sys.argv) == 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
+assert sys.argv[2:] in ([], ["--port-save-shortcut"]), "unexpected shell verifier argument"
+OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
 OUT.mkdir(parents=True, exist_ok=True)
 PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
+SAVE_SHORTCUT = "--port-save-shortcut" in sys.argv[2:] or os.environ.get("CAMPAIGN_PORT_SAVE_SHORTCUT") == "1"
 
 PRIVATE = ["PRIVATE_CAMPAIGN_CANARY", "PRIVATE_NOTES_CANARY", "PRIVATE_REFERENCE_CANARY",
            "PRIVATE_RELATIONSHIP_CANARY", "PRIVATE_TARGET_CANARY"]
@@ -325,6 +328,23 @@ def proof():
             xdo("key","Escape")
             time.sleep(.4)
             assert not any(r["id"]=="keyboard-help-close" for r in gm_rows())
+            if SAVE_SHORTCUT:
+                # Actual Linux primary shortcut counterpart to the pure Mac
+                # chord tests. An editor keeps its key; only the explicit
+                # shell action outside focused text may dispatch Save.
+                editor = pick(gm_rows(), "open-path")
+                assert call(access, tuple(editor["ref"]), COMPONENT, "GrabFocus")[0]
+                wait(lambda: FOCUSED in state(access, tuple(editor["ref"])))
+                xdo("key", "ctrl+s")
+                time.sleep(.5)
+                assert wire_count("campaign.save", sent=True) == 0
+                button = pick(gm_rows(), "shell-mode-gm")
+                assert call(access, tuple(button["ref"]), COMPONENT, "GrabFocus")[0]
+                wait(lambda: FOCUSED in state(access, tuple(button["ref"])))
+                xdo("key", "ctrl+s")
+                wait(lambda: wire_count("campaign.save") == 1)
+                assert wire_count("campaign.save", sent=True) == 1
+                capture(gm_wid, "guarded-keyboard-save")
             # Explicit stage/play/pause remains available in GM mode.
             click("stage-npc")
             wait(lambda:wire_count("presentation.stage")==1)
@@ -333,6 +353,8 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowactivate","--sync",gm_wid)
+            wait_mode(access,gm_ref,"presenter")
+            capture(gm_wid,"automatic-presenter-after-play")
             click("pause")
             wait(lambda:wire_count("presentation.pause")==1)
             time.sleep(.5)
@@ -349,10 +371,15 @@ def proof():
                 assert int(run(env,"identify","-format","%k",OUT/(name+".png")))>16,"Player screenshot blank"
                 xdo("windowactivate","--sync",gm_wid)
             capture_player("held-player",PUBLIC_NAME)
+            # Explicit return to GM after the acknowledged automatic entry.
+            # It must be a local mode choice, not a host workspace mutation.
             baseline={m:wire_count(m,sent=True) for m in ["presentation.stage","presentation.tabs.apply","workspace.apply","presentation.play","presentation.pause"]}
+            return_gm_after_play(access,gm_ref)
+            assert all(wire_count(m,sent=True)==n for m,n in baseline.items())
             # Mode transition is local only; navigation query is read-only.
+            prior_nav_reads=wire_count("presentation.tabs.navigation")
             click("shell-mode-presenter")
-            wait(lambda:wire_count("presentation.tabs.navigation")>=1)
+            wait(lambda:wire_count("presentation.tabs.navigation")>prior_nav_reads)
             time.sleep(.6)
             assert all(wire_count(m,sent=True)==n for m,n in baseline.items())
             mode=snapshot(access,gm_ref,"presenter-mode")
@@ -412,9 +439,14 @@ def proof():
             assert all(token not in json.dumps(player) for token in PRIVATE+[str(PACKAGE),GUIDE,HIDDEN])
             capture_player("resumed-player","Second Guide")
             xdo("windowactivate","--sync",gm_wid)
+            click("shell-mode-presenter")
+            wait_mode(access,gm_ref,"presenter")
             click("stop")
             wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            assert not wire_count("npc.update",sent=True) and not wire_count("campaign.save",sent=True)
+            wait_mode(access,gm_ref,"gm")
+            capture(gm_wid,"automatic-gm-after-stop")
+            assert not wire_count("npc.update",sent=True)
+            assert wire_count("campaign.save", sent=True) == int(SAVE_SHORTCUT)
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:

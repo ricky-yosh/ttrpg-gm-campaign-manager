@@ -2,6 +2,7 @@
 """Actual private selected-pin history, fixed recorded visits, exact composite identity and guarded whole-session Open."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,13 +13,15 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -319,7 +322,7 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
             click("play");wait(lambda:wire_count("presentation.play")==1)
             player=wait(lambda:window("Player preview"));xdo("windowmove",player,1700,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player,"held-before")
             map_a=destination("map","map-a");map_b=destination("map","map-b")
             def select_pin():
@@ -397,7 +400,7 @@ proof()
 requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaign.inspect",{}),("workspace.status",{}),("presentation.status",{}),("presentation.live",{})]
 rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests)).splitlines()]
 assert all("result" in row for row in rows),rows
-assert rows[1]["result"]["campaign"]==next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
+assert rows[1]["result"]["campaign"]==next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines()) if r["phase"]=="ack" and r["method"]=="campaign.open")
 assert rows[3]["result"]["status"]=="stopped" and rows[4]["result"] is None
 wire=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert len(wire)%2==0

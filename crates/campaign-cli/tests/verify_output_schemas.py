@@ -44,7 +44,7 @@ EXPECTED = {
     "workspace.status", "workspace.apply", "npc.list", "npc.get",
     "location.list", "location.get", "faction.list", "faction.get",
     "item.list", "item.get", "thread.list", "thread.get", "session.list", "session.get",
-    "map.list", "map.get", "scene.list", "scene.get",
+    "map.list", "map.get", "map.thumbnail", "scene.list", "scene.get",
     "creature.definition.list", "creature.definition.get",
     "creature.instance.list", "creature.instance.get", "inventory.get",
     "knowledge.list", "knowledge.get", "knowledge.set",
@@ -156,7 +156,7 @@ class Client:
 
 def main():
     with tempfile.TemporaryDirectory(prefix="campaign-output-schemas-") as tmp:
-        directory = Path(tmp)
+        directory = Path(tmp).resolve()
         source = str(directory / "source.campaign")
         copy_path = str(directory / "copy.campaign")
         draft_path = str(directory / "draft.campaign-recovery.json")
@@ -192,6 +192,17 @@ def main():
             malformed = copy.deepcopy(empty_inspect)
             del malformed["path"]
             c.reject("campaign.inspect", malformed)
+            assert c.call("campaign.inspect", responseView="full") == empty_inspect
+            compact_empty = c.call("campaign.inspect", responseView="overview")
+            assert compact_empty == dict(empty_inspect, view="overview")
+            malformed = dict(compact_empty, view="summary")
+            c.reject("campaign.inspect", malformed)
+            malformed = dict(compact_empty, view="full")
+            c.reject("campaign.inspect", malformed)
+            for method, bad in (("campaign.inspect", "summary"), ("map.list", "overview")):
+                validator = Draft202012Validator(c.inputs[method], registry=Registry(retrieve=no_retrieval))
+                for invalid in ({"responseView": bad}, {"responseView": None}, {"invented": True}):
+                    assert not validator.is_valid(invalid), (method, invalid)
             empty = c.call("campaign.close", expectedRevision=0)
             assert empty == {"revision": 0, "dirty": False, "path": None, "campaign": None}
             malformed = copy.deepcopy(empty)
@@ -390,7 +401,7 @@ def main():
             malformed = copy.deepcopy(members)
             del malformed["members"][0]["role"]
             c.reject("faction.members", malformed)
-            related = c.call("faction.create", name="Private hierarchy", expectedRevision=rev)
+            related = c.call("faction.create", name="Public Parent", expectedRevision=rev)
             structure = c.call("faction.structure.set", factionId=faction_id,
                                structure={"parentId": related["faction"]["id"], "allies": [], "rivals": []},
                                expectedRevision=related["revision"])
@@ -411,6 +422,25 @@ def main():
                                 party={"x": 0.25, "y": 0.75}, expectedRevision=rev)
             rev = map_record["revision"]
             map_id = map_record["map"]["id"]
+            thumb_before = c.call("campaign.inspect")
+            thumb_history = c.call("history.status")
+            thumb = c.call("map.thumbnail", campaignId=new["campaign"]["id"],
+                           expectedRevision=rev, mapId=map_id)
+            assert thumb["kind"] == "gmMapThumbnail" and thumb["revision"] == rev
+            assert thumb["mapId"] == map_id and thumb["campaignId"] == new["campaign"]["id"]
+            assert (thumb["sourceWidth"],thumb["sourceHeight"]) == (image["width"],image["height"])
+            import base64
+            assert thumb["sourceSha256"] == hashlib.sha256(base64.b64decode(image["dataUrl"].split(",",1)[1])).hexdigest()
+            assert set(thumb["image"]) == {"dataUrl","width","height"} and thumb["image"]["width"] == image["width"]
+            assert thumb["image"]["height"] == image["height"] and thumb["image"]["dataUrl"].startswith("data:image/webp;base64,")
+            assert c.call("campaign.inspect") == thumb_before and c.call("history.status") == thumb_history
+            assert c.call("presentation.live") is None
+            for field,value in (("kind","map"),("sourceSha256","INVALID"),("map",map_record["map"])):
+                malformed = dict(thumb, **{field:value})
+                c.reject("map.thumbnail", malformed)
+            malformed = copy.deepcopy(thumb)
+            malformed["image"]["width"] = 161
+            c.reject("map.thumbnail", malformed)
             compound = c.call("map.pin.createWithLocation", mapId=map_id,
                               location={"name": "Separate new place"}, pin={"point": {"x": 0.5, "y": 0.75}},
                               expectedRevision=rev)
@@ -640,6 +670,33 @@ def main():
             c.reject("history.redo", malformed)
 
             aggregate = c.call("campaign.inspect")["campaign"]
+            compact = c.call("campaign.inspect", responseView="overview")
+            assert compact["view"] == "overview" and compact["revision"] == rev
+            overview = compact["campaign"]
+            assert overview["npcs"] == aggregate["npcs"]
+            assert overview["recordLifecycle"] == aggregate["recordLifecycle"]
+            assert overview["maps"] == [
+                dict(id=m["id"], name=m["name"], locationIds=m["locationIds"],
+                     pins=[{key: pin[key] for key in ("id", "label", "locationId")} for pin in m["pins"]])
+                for m in aggregate["maps"]]
+            assert overview["scenes"] == [
+                {key:s[key] for key in ("id", "gmName", "publicTitle", "width", "height")}
+                for s in aggregate.get("scenes", [])]
+            malformed = copy.deepcopy(compact)
+            malformed["campaign"].pop("maps")
+            c.reject("campaign.inspect", malformed)
+            malformed = copy.deepcopy(compact)
+            malformed["campaign"]["maps"][0]["image"] = aggregate["maps"][0]["image"]
+            c.reject("campaign.inspect", malformed)
+            summary = c.call("map.list", responseView="summary")
+            assert summary == dict(view="summary", revision=rev, maps=[
+                {key:m[key] for key in ("id","name","kind","width","height")}
+                for m in c.call("map.list")["maps"]])
+            malformed = copy.deepcopy(summary)
+            malformed["maps"][0]["image"] = aggregate["maps"][0]["image"]
+            c.reject("map.list", malformed)
+            malformed = dict(summary, view="overview")
+            c.reject("map.list", malformed)
             record_cases = [
                 ("npc", "npcs", "npc", "npcId", npc, aggregate["npcs"][0]),
                 ("location", "locations", "location", "locationId", location["location"]["id"], aggregate["locations"][0]),
@@ -1107,6 +1164,59 @@ def main():
             assert "links" not in action("presentation.discard")["next"]
             assert "links" not in action("presentation.resume")["live"]
             action("presentation.stop")
+            rev = c.call("knowledge.set", target={"kind":"faction","id":related["faction"]["id"]},
+                         state="known", expectedRevision=rev)["revision"]
+            parent_link = {"kind":"factionParent","childId":faction_id,"parentId":related["faction"]["id"]}
+            rev = c.call("playerLink.set", link=parent_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("campaign.save", expectedRevision=rev)["revision"]
+            action("presentation.play")
+            faction_directory = stage({"kind":"directory","directoryKind":"factions"})
+            assert faction_directory["entries"][0]["links"] == [{"kind":"parent","name":"Public Parent"}]
+            assert faction_directory["entries"][1]["links"] == [{"kind":"child","name":"Wardens"}]
+            assert faction_id not in json.dumps(faction_directory)
+            assert related["faction"]["id"] not in json.dumps(faction_directory)
+            malformed = copy.deepcopy(faction_directory)
+            malformed["directoryKind"] = "characters"
+            c.reject("presentation.live", malformed)
+            for field in ("id", "role", "label"):
+                malformed = copy.deepcopy(faction_directory)
+                malformed["entries"][0]["links"][0][field] = "private"
+                c.reject("presentation.live", malformed)
+            action("presentation.stop")
+
+            # Location directory link summaries use the same exact saved
+            # per-edge authorization while carrying only public map titles.
+            location_id = location["location"]["id"]
+            rev = c.call("knowledge.set", target={"kind":"location","id":location_id},
+                         state="known", expectedRevision=rev)["revision"]
+            map_record = c.call("map.get", mapId=map_id)
+            map_edit = copy.deepcopy(map_record["map"])
+            map_edit["locationIds"] = [location_id]
+            map_record = c.call("map.update", map=map_edit, expectedRevision=rev)
+            rev = map_record["revision"]
+            rev = c.call("map.visibility.setTitle", mapId=map_id, publicTitle="Public Atlas",
+                         expectedRevision=rev)["revision"]
+            map_link = {"kind":"mapOf","locationId":location_id,"mapId":map_id}
+            pin_link = {"kind":"appearsOn","locationId":location_id,"mapId":map_id,"pinId":"PRIVATE_PIN"}
+            rev = c.call("playerLink.set", link=map_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("playerLink.set", link=pin_link, revealed=True, expectedRevision=rev)["revision"]
+            rev = c.call("campaign.save", expectedRevision=rev)["revision"]
+            action("presentation.play")
+            location_directory = stage({"kind":"directory","directoryKind":"locations"})
+            location_entry = next(row for row in location_directory["entries"] if row["name"] == "Harbor")
+            assert location_entry["links"] == [
+                {"kind":"mapOf","name":"Public Atlas"},
+                {"kind":"appearsOn","name":"Public Atlas"},
+            ]
+            for private in (location_id, map_id, "PRIVATE_PIN", "PRIVATE_PIN_LABEL", "Private location note"):
+                assert private not in json.dumps(location_directory)
+            malformed = copy.deepcopy(location_directory)
+            malformed["directoryKind"] = "factions"
+            c.reject("presentation.live", malformed)
+            malformed = copy.deepcopy(location_directory)
+            malformed["entries"][0]["links"][0]["kind"] = "parent"
+            c.reject("presentation.live", malformed)
+            action("presentation.stop")
             rev = c.call("npc.update", npcId=npc, name="Guide changed", expectedRevision=rev)["revision"]
             saved_draft = c.call("recovery.checkpoint", path=saved_draft_path, expectedRevision=rev)
             assert saved_draft["source"]["packagePath"] == str(Path(source).resolve())
@@ -1174,7 +1284,29 @@ def main():
             assert restored["campaign"]["id"] != saved["campaign"]["id"]
             assert restored["campaign"]["npcs"][0]["notes"] == raw_notes
             assert restored["campaign"]["npcs"][0]["presentation"]["statblock"]["data"] == raw_statblock
-            c.call("campaign.close", expectedRevision=restored["revision"], discardChanges=True)
+            closed = c.call("campaign.close", expectedRevision=restored["revision"], discardChanges=True)
+            # Explicit compact lifecycle branches must retain acknowledgement
+            # identity and revision, never become the only persistence source.
+            compact_package = str(directory / "compact.campaign")
+            created = c.call("campaign.new", name="Compact synthetic lifecycle",
+                             expectedRevision=closed["revision"], responseView="overview")
+            assert created == c.call("campaign.inspect", responseView="overview")
+            assert created["view"] == "overview" and created["dirty"] and created["path"] is None
+            saved_compact = c.call("campaign.save", path=compact_package,
+                                   expectedRevision=created["revision"], responseView="overview")
+            assert saved_compact == c.call("campaign.inspect", responseView="overview")
+            assert not saved_compact["dirty"] and saved_compact["path"] == str(Path(compact_package).resolve())
+            closed = c.call("campaign.close", expectedRevision=saved_compact["revision"])
+            reopened = c.call("campaign.open", path=compact_package,
+                              expectedRevision=closed["revision"], responseView="overview")
+            assert reopened == c.call("campaign.inspect", responseView="overview")
+            assert reopened["campaign"] == saved_compact["campaign"]
+            closed = c.call("campaign.close", expectedRevision=reopened["revision"])
+            recovered = c.call("recovery.restore", path=draft_path, expectedRevision=closed["revision"],
+                               expectedIntegritySha256=draft["integritySha256"], responseView="overview")
+            assert recovered == c.call("campaign.inspect", responseView="overview")
+            assert recovered["campaign"]["npcs"][0]["notes"] == raw_notes and recovered["dirty"]
+            c.call("campaign.close", expectedRevision=recovered["revision"], discardChanges=True)
             assert c.seen == EXPECTED, EXPECTED - c.seen
             print(f"Validated {c.validated} actual successful CLI results against all {len(c.seen)} advertised Draft 2020-12 schemas (local-only).")
         finally:

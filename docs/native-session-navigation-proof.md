@@ -119,3 +119,7 @@ Actual #1 screenshots:
 This bounded milestone does not add direct pin-side history, Locate from
 Session, nested beat destinations, new storage schema, new player content,
 physical projector or full cutover claims.
+
+The later [Session Locate proof](native-session-locate-proof.md) adds the
+explicit private map/pin center-and-select workflow; this historical Open
+proof retains its original position-preserving behavior and evidence.

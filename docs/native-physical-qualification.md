@@ -5,6 +5,8 @@ virtual display validates actual Rune input, rendering and process/window
 behavior, but is not evidence of a physically connected projector, mixed-DPI
 monitor, unplug/reconnect, or the user's Linux desktop configuration. The
 owner has selected Linux first; Windows and macOS are separate later gates.
+The [macOS engineering build preparation](native-macos-preparation.md)
+requires a native host and is not platform qualification.
 
 ## Preparation and preservation
 
@@ -21,6 +23,32 @@ owner has selected Linux first; Windows and macOS are separate later gates.
   Wayland), GPU/driver, screen count, resolutions and scale factors; record
   intended projector identity without exposing private campaign data.
 
+### Copy-only backend compatibility check
+
+On a closed independently verified backup, use the exact optimized staged
+host and a scratch parent outside every campaign package:
+
+```sh
+python scripts/verify-campaign-backup-copy.py \
+  --host /path/to/approved/stage/campaign \
+  --verified-backup /path/to/verified-copy.campaign \
+  --confirm-verified-backup
+```
+
+The source package is never opened by the host. The verifier copies its tree,
+hashes every original file and relative path, opens only the disposable
+working copy, explicitly saves (including migration), performs Save Copy,
+moves that copy and independently reopens it. It compares complete typed
+campaign, workspace and stopped Presenter state digests, referenced managed
+asset bytes and unchanged source bytes/paths before and after. Evidence
+contains only digests/counts, not private records. It fails closed on links,
+unexpected source changes or host failures. These typed comparisons cannot
+detect unknown legacy raw database fields omitted by the model before the
+initial read; independently inspect legacy raw fields/records where needed,
+compare actual GUI workflows on copies, and retain the backup. A synthetic
+asset-bearing v30 package passed using the consolidation stage; no
+representative owner campaign has been supplied or qualified.
+
 ## Required physical acceptance
 
 | Check | Pass criterion | Current evidence |
@@ -34,6 +62,13 @@ owner has selected Linux first; Windows and macOS are separate later gates.
 | Keyboard and accessibility | Actual keyboard routing, local text Undo, deliberate Save and record navigation; screen reader announces controls and valid focus; verify representative IME composition and scaling. | Native AT-SPI/keyboard synthetic scope; physical host and real IME open. |
 | Native dialogs and associations | Open/Save/Save Copy/Image picker and cancellation on selected desktop; installer/default association and package launch verified only on copies. | Historical Linux virtual/dialog proofs; final installation/Wayland open. |
 | Large neutral artwork and UI responsiveness | Observe loading, pan/zoom, visible grid, private marker selection and bounded image preparation on actual target GPU/driver; record timing and memory against documented budgets. | Bounded synthetic proofs; representative release hardware open. |
+
+Before running the checklist, record candidate source revision, exact
+host/native SHA-256 hashes, package-copy identity, tester, date, OS, GPU/driver,
+monitor identities and scale factors. For each row record PASS / FAIL /
+NOT-TESTABLE, exact steps, screenshot/log references and measured values if
+applicable. Keep owner records and any private canaries out of shared evidence;
+use synthetic content for screenshots.
 
 Capture timestamped screenshots or a recording of synthetic player frames,
 log exact relevant receipts and saved readbacks, and mark each check PASS,

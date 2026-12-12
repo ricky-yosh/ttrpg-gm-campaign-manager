@@ -2,6 +2,7 @@
 """Actual story thread read/edit, exact origin/rich notes and separate projection/Undo; private synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_THREAD_PAGE_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_THREAD_PAGE_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,13 +13,15 @@ if os.environ.get("CAMPAIGN_THREAD_PAGE_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.save',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -266,6 +269,47 @@ def proof():
             def click(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
                 do_click(access,r)
+            def final_save_once():
+                # Do not let an earlier enabled observation race a heartbeat or
+                # automatic recovery checkpoint. No click is retried.
+                heartbeat_before=wire_count("presentation.heartbeat")
+                wait(lambda:wire_count("presentation.heartbeat")>heartbeat_before
+                     and wire_count("presentation.heartbeat",sent=True)==wire_count("presentation.heartbeat"),12)
+                def latest_elapsed_ack():
+                    acks=[json.loads(line) for line in WIRE.read_text().splitlines() if line]
+                    acks=[row for row in acks if row.get("method")=="presentation.heartbeat"
+                          and row.get("phase")=="ack" and row.get("ok")]
+                    if not acks:return None
+                    elapsed=acks[-1].get("result",{}).get("elapsedMs")
+                    if type(elapsed) is not int:return None
+                    expected=f"Checkpoint elapsed: {elapsed//1000} s"
+                    current=keyed("presenter-elapsed")
+                    if current["name"]==expected:return (elapsed,expected)
+                    return None
+                elapsed,expected_label=wait(latest_elapsed_ack,12)
+                def settled_methods():
+                    counts={method:(wire_count(method,sent=True),wire_count(method)) for method in (
+                        "presentation.heartbeat","recovery.autoCheckpoint","campaign.save")}
+                    if any(sent!=ack for sent,ack in counts.values()):return None
+                    if counts["campaign.save"]!=(1,1):return None
+                    return counts
+                stable=wait(settled_methods,12)
+                time.sleep(.2)
+                assert settled_methods()==stable,(stable,settled_methods())
+                # Re-read the same exact Action ref immediately before the one
+                # dispatch, after heartbeat/checkpoint traffic has settled.
+                save=keyed("save-campaign")
+                ref=save["ref"]
+                current=node(access,tuple(ref))
+                assert current["id"]=="save-campaign" and current["ref"]==ref,(current,ref)
+                assert ENABLED in current["states"] and current["actions"].count("click")==1,current
+                before=wire_count("campaign.save",sent=True)
+                assert before==1,(before,wire_count("campaign.save"))
+                assert settled_methods()==stable,(stable,settled_methods())
+                do_click(access,current)
+                wait(lambda:wire_count("campaign.save",sent=True)==before+1
+                     and wire_count("campaign.save")==before+1,20)
+                return dict(elapsedMs=elapsed,elapsedLabel=expected_label,quiescent=stable)
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def replace(key,value):
@@ -354,6 +398,7 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,1700,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:CARD["title"] in player_text(player_ref))
             capture(player_wid,"held-before")
@@ -396,7 +441,8 @@ def proof():
             capture(player_wid,"resumed");compare("held-before","resumed")
             owner_button("story-history-undo");wait(lambda:wire_count("history.undo")==1 and read_default())
             assert_original_read()
-            click("save-campaign");wait(lambda:wire_count("campaign.save")==2)
+            save_admission=final_save_once();wait(lambda:wire_count("campaign.save")==2)
+            (OUT/"final-save-admission.json").write_text(json.dumps(save_admission,indent=2)+"\n")
             capture(player_wid,"live-restored");compare("held-before","live-restored")
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
             capture(gm_wid,"thread-restored")
@@ -448,7 +494,7 @@ i=calls.index("thread.update")
 assert calls[i-1]=="campaign.inspect" and calls[i+1:i+3]==["thread.get","campaign.inspect"],calls
 assert wire[2*(i+1)+1]["result"]["thread"]==updated
 new_threads=[updated if x["id"]==updated["id"] else x for x in BASELINE["threads"]]
-save_rows=[r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
+save_rows=[exact_result(r)["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save"]
 assert save_rows[0]==dict(BASELINE,threads=new_threads,updatedAt=save_rows[0]["updatedAt"])
 assert save_rows[1]==dict(BASELINE,updatedAt=save_rows[1]["updatedAt"])
 states=[r["result"] for r in wire if r["phase"]=="ack" and r["method"]=="presentation.status" and r["result"]["status"]=="paused"]

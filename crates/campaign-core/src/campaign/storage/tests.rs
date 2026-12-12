@@ -18,6 +18,46 @@ async fn example() -> Campaign {
 }
 
 #[tokio::test]
+async fn shared_map_image_url_survives_turso_open_and_full_map_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("shared-map-image.campaign");
+    const SOURCE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let mut campaign = example().await;
+    campaign.maps.push(
+        serde_json::from_value(json!({
+            "id":"map-image","name":"Atlas","kind":"Region",
+            "image":{"type":"img","url":SOURCE_URL},
+            "width":3,"height":2,"locationIds":[],"pins":[],"party":null
+        }))
+        .unwrap(),
+    );
+    let mut storage = Storage::open(&path, true).await.unwrap();
+    storage.save(&campaign).await.unwrap();
+    let loaded = storage.load().await.unwrap();
+    assert_eq!(loaded.maps[0].image.url.as_str(), SOURCE_URL);
+    let clone = loaded.clone();
+    assert!(std::sync::Arc::ptr_eq(
+        &loaded.maps[0].image.url.0,
+        &clone.maps[0].image.url.0
+    ));
+    drop(storage);
+
+    let mut session = Session::default();
+    session
+        .execute(
+            "campaign.open",
+            json!({"path":path,"expectedRevision":0,"responseView":"full"}),
+        )
+        .await
+        .unwrap();
+    let map = session
+        .execute("map.get", json!({"mapId":"map-image"}))
+        .await
+        .unwrap();
+    assert_eq!(map["map"]["image"]["url"], SOURCE_URL);
+}
+
+#[tokio::test]
 async fn backup_reference_inventory_covers_schema_json_columns() {
     use std::collections::BTreeSet;
 
@@ -1249,5 +1289,86 @@ async fn legacy_sqlite_v7_threads_items_and_workspace_round_trip_through_turso()
     assert_eq!(
         serde_json::to_value(&legacy).unwrap(),
         serde_json::to_value(&loaded).unwrap()
+    );
+}
+
+#[tokio::test]
+async fn repeated_and_unique_storage_assets_remain_exact_and_reverify_after_tampering() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("synthetic-repeated-assets.campaign");
+    let mut storage = Storage::open(&path, true).await.unwrap();
+    let mut campaign = example().await;
+    // Two valid synthetic raster URLs, with a repeated reference inside
+    // opaque nested note content that must survive byte-for-byte.
+    let duplicate = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+    let unique = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l1sAAAAASUVORK5CYII=";
+    let note_image = |url: &str| json!({"type":"img","url":url,"children":[{"text":""}]});
+    campaign.npcs[0].notes = vec![
+        note_image(duplicate),
+        json!({"type":"futureOpaqueContainer","children":[note_image(unique),note_image(duplicate)]}),
+        note_image(duplicate),
+    ];
+    storage.save(&campaign).await.unwrap();
+    let expected = serde_json::to_value(&campaign).unwrap();
+    assert_eq!(
+        serde_json::to_value(storage.load().await.unwrap()).unwrap(),
+        expected
+    );
+
+    let managed_asset = |data: &str| {
+        let (bytes, extension) = assets::decode_image_data_url(data).unwrap();
+        use sha2::{Digest, Sha256};
+        let filename = format!("{:x}.{extension}", Sha256::digest(&bytes));
+        (path.join("assets").join(filename), bytes)
+    };
+    assert_eq!(fs::read_dir(path.join("assets")).unwrap().count(), 2);
+    for image in [duplicate, unique] {
+        let (file, bytes) = managed_asset(image);
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        fs::write(&file, b"tampered synthetic asset").unwrap();
+        assert!(storage
+            .load()
+            .await
+            .unwrap_err()
+            .contains("Image hash mismatch"));
+        fs::write(&file, &bytes).unwrap();
+        assert_eq!(
+            serde_json::to_value(storage.load().await.unwrap()).unwrap(),
+            expected
+        );
+    }
+    // A missing duplicate and a missing unique reference are also rejected.
+    for image in [unique, duplicate] {
+        let (file, bytes) = managed_asset(image);
+        fs::remove_file(&file).unwrap();
+        assert!(storage
+            .load()
+            .await
+            .unwrap_err()
+            .contains("Missing or unreadable image"));
+        fs::write(&file, bytes).unwrap();
+    }
+    #[cfg(unix)]
+    {
+        // A matching hash alone is insufficient: even a repeated asset's
+        // first verified read must reject a symlink escaping this package.
+        let (file, bytes) = managed_asset(duplicate);
+        let outside = temp.path().join("outside-identical.png");
+        fs::write(&outside, &bytes).unwrap();
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        assert!(storage
+            .load()
+            .await
+            .unwrap_err()
+            .contains("Image resolves outside the campaign folder."));
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, bytes).unwrap();
+    }
+    drop(storage);
+    let reopened = Storage::open(&path, false).await.unwrap();
+    assert_eq!(
+        serde_json::to_value(reopened.load().await.unwrap()).unwrap(),
+        expected
     );
 }

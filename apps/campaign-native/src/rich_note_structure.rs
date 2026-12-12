@@ -9,7 +9,7 @@
 //! After a structural edit the UI remaps/rebuilds mounted field paths and
 //! rejects callbacks carrying the obsolete epoch.
 
-use crate::rich_notes::{NotePath, PathStep, RichNoteDocument};
+use crate::rich_notes::{DisplayWidth, NotePath, PathStep, RichNoteDocument};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -92,6 +92,73 @@ pub(crate) enum Action {
     RemoveImage {
         confirmed: bool,
     },
+    SetImageWidth(ImageWidth),
+    SetColumnRatio {
+        left_percent: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImageWidth {
+    Auto,
+    Percent(u8),
+    Pixels(u16),
+}
+impl ImageWidth {
+    fn value(self) -> Result<Option<Value>, String> {
+        match self {
+            Self::Auto => Ok(None),
+            Self::Percent(value @ 1..=100) => Ok(Some(json!(format!("{value}%")))),
+            Self::Pixels(value @ 1..=700) => Ok(Some(json!(value))),
+            _ => Err("Image width must be auto, 1–100%, or 1–700px.".into()),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WidthControl {
+    Image { current: String },
+    TwoColumns { left: String, right: String },
+}
+impl WidthControl {
+    pub(crate) fn parse(&self, input: &str) -> Result<Action, String> {
+        let input = input.trim();
+        match self {
+            Self::Image { .. } => {
+                let width = if input.eq_ignore_ascii_case("auto") {
+                    ImageWidth::Auto
+                } else if let Some(percent) = input.strip_suffix('%') {
+                    ImageWidth::Percent(
+                        percent
+                            .parse()
+                            .map_err(|_| "Enter a whole image width percent.")?,
+                    )
+                } else if let Some(px) = input.strip_suffix("px") {
+                    ImageWidth::Pixels(
+                        px.parse()
+                            .map_err(|_| "Enter a whole image width in pixels.")?,
+                    )
+                } else {
+                    return Err("Enter auto, 1–100%, or 1–700px (including the unit).".into());
+                };
+                width.value()?;
+                Ok(Action::SetImageWidth(width))
+            }
+            Self::TwoColumns { .. } => {
+                let left = input
+                    .strip_suffix('%')
+                    .unwrap_or(input)
+                    .parse::<u8>()
+                    .map_err(|_| "Enter a whole left-column percent.")?;
+                if !(5..=95).contains(&left) {
+                    return Err(
+                        "Left column must be 5–95%; the right column gets the remainder.".into(),
+                    );
+                }
+                Ok(Action::SetColumnRatio { left_percent: left })
+            }
+        }
+    }
 }
 
 /// Explicit formatting only; raw unknown marks are never interpreted.
@@ -157,6 +224,7 @@ pub(crate) struct SelectionInfo {
     pub removal: Removal,
     pub text_style: bool,
     pub label: String,
+    pub width: Option<WidthControl>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Guard {
@@ -174,11 +242,13 @@ impl Guard {
     }
 }
 
-/// Explicit collapsed caret in one root paragraph's concatenated literal
-/// leaves. Never derived from a flattened multi-node selection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Explicit collapsed caret in one canonical paragraph's concatenated literal
+/// leaves. `parent` is an exact recognized block container; ranges never cross
+/// sibling containers or infer endpoints from flattened multi-node selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RangeEndpoint {
-    pub root: usize,
+    pub parent: Vec<usize>,
+    pub index: usize,
     pub byte: usize,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -371,6 +441,125 @@ fn node_kind(value: &Value) -> Option<&str> {
     value.get("type").and_then(Value::as_str)
 }
 
+/// Store only width fields in local inverse history, never duplicate an
+/// embedded raster, caption, unknown metadata, or an entire column subtree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum WidthSnapshot {
+    Image(Option<Value>),
+    TwoColumns([Option<Value>; 2]),
+}
+fn checked_width(node: &Value) -> Option<Option<Value>> {
+    let Some(raw) = node.get("width") else {
+        return Some(None);
+    };
+    if raw.as_str().is_some_and(|s| s.len() > 32) {
+        return None;
+    }
+    DisplayWidth::from_value(Some(raw))?;
+    Some(Some(raw.clone()))
+}
+fn width_snapshot(raw: &Value) -> Option<WidthSnapshot> {
+    if crate::note_image_authoring::removable_image(raw) {
+        return Some(WidthSnapshot::Image(checked_width(raw)?));
+    }
+    if raw.get("text").is_some() || !matches!(node_kind(raw), Some("column_group" | "columnGroup"))
+    {
+        return None;
+    }
+    let columns = raw.get("children")?.as_array()?;
+    let [left, right] = columns.as_slice() else {
+        return None;
+    };
+    for column in [left, right] {
+        if node_kind(column) != Some("column")
+            || column.get("text").is_some()
+            || column.get("children")?.as_array()?.is_empty()
+        {
+            return None;
+        }
+    }
+    Some(WidthSnapshot::TwoColumns([
+        checked_width(left)?,
+        checked_width(right)?,
+    ]))
+}
+fn width_label(width: &Option<Value>) -> String {
+    match width {
+        None => "auto".into(),
+        Some(raw) => raw
+            .as_str()
+            .map_or_else(|| format!("{raw}px"), str::to_owned),
+    }
+}
+impl WidthSnapshot {
+    fn control(&self) -> WidthControl {
+        match self {
+            Self::Image(width) => WidthControl::Image {
+                current: width_label(width),
+            },
+            Self::TwoColumns([left, right]) => WidthControl::TwoColumns {
+                left: width_label(left),
+                right: width_label(right),
+            },
+        }
+    }
+    fn changed(&self, action: Action) -> Result<Self, String> {
+        match (self, action) {
+            (Self::Image(_), Action::SetImageWidth(width)) => Ok(Self::Image(width.value()?)),
+            (
+                Self::TwoColumns(_),
+                Action::SetColumnRatio {
+                    left_percent: left @ 5..=95,
+                },
+            ) => Ok(Self::TwoColumns([
+                Some(json!(format!("{left}%"))),
+                Some(json!(format!("{}%", 100 - left))),
+            ])),
+            _ => Err("Width control does not match this exact supported block or ratio.".into()),
+        }
+    }
+    fn install(&self, raw: &mut Value) -> Result<(), String> {
+        fn set(node: &mut Value, width: &Option<Value>) -> Result<(), String> {
+            let object = node
+                .as_object_mut()
+                .ok_or("Width block is no longer an object.")?;
+            if let Some(width) = width {
+                object.insert("width".into(), width.clone());
+            } else {
+                object.remove("width");
+            }
+            Ok(())
+        }
+        match self {
+            Self::Image(width) => set(raw, width),
+            Self::TwoColumns(widths) => {
+                let columns = raw
+                    .get_mut("children")
+                    .and_then(Value::as_array_mut)
+                    .ok_or("Column group changed.")?;
+                if columns.len() != 2 {
+                    return Err("Exact two-column group changed.".into());
+                }
+                for (column, width) in columns.iter_mut().zip(widths) {
+                    set(column, width)?;
+                }
+                Ok(())
+            }
+        }
+    }
+    fn retained_bytes(&self) -> Result<usize, String> {
+        let values: &[Option<Value>] = match self {
+            Self::Image(width) => std::slice::from_ref(width),
+            Self::TwoColumns(widths) => widths,
+        };
+        values.iter().flatten().try_fold(0usize, |bytes, value| {
+            bytes
+                .checked_add(fingerprint(value)?.1)
+                .ok_or_else(|| "Width history budget exceeded.".into())
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Container {
     Blocks,
@@ -433,6 +622,21 @@ fn siblings_mut<'a>(
     Ok(nodes)
 }
 
+/// Continuous text runs use the same recognized block-container traversal
+/// as existing structural editing. Only root or a chain of recognized
+/// column-group/column children is admissible, never an opaque element or
+/// a classic list's item/leaf container.
+pub(crate) fn continuous_block_siblings<'a>(
+    document: &'a RichNoteDocument,
+    parent: &[usize],
+) -> Result<&'a [Value], String> {
+    let (nodes, kind) = siblings(document.as_value(), parent)?;
+    if kind != Container::Blocks {
+        return Err("Continuous text requires a recognized block container.".into());
+    }
+    Ok(nodes.as_slice())
+}
+
 fn split_node(path: &[usize]) -> Result<(&[usize], usize), String> {
     let (index, parent) = path.split_last().ok_or("Missing structural node path.")?;
     Ok((parent, *index))
@@ -464,6 +668,20 @@ fn exact_element<'a>(value: &'a Value, kind: &str) -> Option<&'a Vec<Value>> {
 /// boolean text marks. Copy mode never crosses an opaque node or mark.
 pub(crate) fn canonical_paragraph_leaves(value: &Value) -> Option<&[Value]> {
     let leaves = exact_element(value, "p")?;
+    leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
+/// Canonical direct text quote accepted by the bounded continuous body editor.
+/// Nested or metadata-bearing quote elements stay outside this projection.
+pub(crate) fn canonical_quote_leaves(value: &Value) -> Option<&[Value]> {
+    let leaves = exact_element(value, "blockquote")?;
+    leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
+}
+/// Canonical heading block accepted by the bounded continuous heading editor.
+pub(crate) fn canonical_heading_leaves<'a>(value: &'a Value, heading: &str) -> Option<&'a [Value]> {
+    if !matches!(heading, "h1" | "h2" | "h3") {
+        return None;
+    }
+    let leaves = exact_element(value, heading)?;
     leaves.iter().all(simple_leaf).then_some(leaves.as_slice())
 }
 /// A narrow mutation subset of copyable paragraphs: every direct leaf
@@ -586,6 +804,105 @@ pub(crate) fn decode_rich_fragment(bytes: Vec<u8>) -> Result<(Vec<Value>, String
     }
     let text = validate_rich_fragment(&blocks)?;
     Ok((blocks, text))
+}
+
+/// Deterministic interoperable projection for a validated native rich range.
+/// The exact private JSON format remains authoritative; HTML is omitted when
+/// explicit-false marks or normalization-sensitive whitespace would be lost
+/// by a standard HTML paste.
+pub(crate) fn rich_fragment_html(blocks: &[Value]) -> Option<Vec<u8>> {
+    validate_rich_fragment(blocks).ok()?;
+    if blocks.iter().any(|block| {
+        canonical_paragraph_leaves(block).is_none_or(|leaves| {
+            let mut paragraph = String::new();
+            for leaf in leaves {
+                let Some(text) = leaf["text"].as_str() else {
+                    return true;
+                };
+                if leaf.as_object().is_some_and(|object| {
+                    object.iter().any(|(key, value)| {
+                        key != "text" && value.as_bool() == Some(false)
+                    })
+                }) || (text.contains('\n') && leaf.as_object().is_some_and(|object| {
+                    // HTML <br> imports as an unmarked soft break, even
+                    // inside an inline style tag. Preserve marked newlines
+                    // exactly in the private MIME; omit the lossy projection.
+                    object.iter().any(|(key, value)| key != "text" && value.as_bool() == Some(true))
+                })) || text.chars().any(|character| character.is_control() && character != '\n')
+                    // Leading/trailing spaces at a leaf boundary can be
+                    // normalized away when HTML consumers reopen inline tags.
+                    || text.starts_with(' ')
+                    || text.ends_with(' ')
+                    || text.contains("  ")
+                    || text
+                        .split('\n')
+                        .any(|line| line.starts_with(' ') || line.ends_with(' '))
+                {
+                    return true;
+                }
+                paragraph.push_str(text);
+            }
+            paragraph
+                .split('\n')
+                .any(|line| line.starts_with(' ') || line.ends_with(' ') || line.contains("  "))
+        })
+    }) {
+        return None;
+    }
+
+    fn escape(text: &str, html: &mut String) {
+        for character in text.chars() {
+            match character {
+                '&' => html.push_str("&amp;"),
+                '<' => html.push_str("&lt;"),
+                '>' => html.push_str("&gt;"),
+                '"' => html.push_str("&quot;"),
+                '\'' => html.push_str("&#39;"),
+                '\n' => html.push_str("<br>"),
+                _ => html.push(character),
+            }
+        }
+    }
+
+    let mut html = String::new();
+    for block in blocks {
+        html.push_str("<p>");
+        for leaf in canonical_paragraph_leaves(block)? {
+            let marks = [
+                ("bold", "strong"),
+                ("italic", "em"),
+                ("underline", "u"),
+                ("strikethrough", "s"),
+                ("code", "code"),
+            ];
+            let active: Vec<_> = marks
+                .iter()
+                .filter(|(mark, _)| leaf[*mark].as_bool() == Some(true))
+                .map(|(_, tag)| *tag)
+                .collect();
+            for tag in &active {
+                html.push('<');
+                html.push_str(tag);
+                html.push('>');
+            }
+            escape(leaf["text"].as_str()?, &mut html);
+            for tag in active.iter().rev() {
+                html.push_str("</");
+                html.push_str(tag);
+                html.push('>');
+            }
+        }
+        html.push_str("</p>");
+        if html.len() > MAX_RICH_FRAGMENT_BYTES {
+            return None;
+        }
+    }
+    Some(html.into_bytes())
+}
+
+pub(crate) fn rich_fragment_html_from_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (blocks, _) = decode_rich_fragment(bytes.to_vec()).ok()?;
+    rich_fragment_html(&blocks)
 }
 
 fn range_after(
@@ -873,10 +1190,17 @@ enum Patch {
         before: Arc<Value>,
         after: Arc<Value>,
     },
-    ReplaceRootRange {
+    ReplaceBlockRange {
+        parent: Indices,
         index: usize,
         before: Arc<Vec<Value>>,
         after: Arc<Vec<Value>>,
+    },
+    WidthFields {
+        parent: Indices,
+        index: usize,
+        before: WidthSnapshot,
+        after: WidthSnapshot,
     },
     MarkLeaf {
         path: NotePath,
@@ -948,7 +1272,8 @@ impl Patch {
                 *node = replacement.as_ref().clone();
                 Ok(Self::node_path(parent, *index))
             }
-            Self::ReplaceRootRange {
+            Self::ReplaceBlockRange {
+                parent,
                 index,
                 before,
                 after,
@@ -958,10 +1283,17 @@ impl Patch {
                 } else {
                     (after, before)
                 };
-                let nodes = siblings_mut(document, &[])?;
+                // The exact validated parent remains a block container on
+                // both replay directions; neither column membership nor
+                // metadata is reconstructed.
+                let (_, kind) = siblings(document, parent)?;
+                if kind != Container::Blocks {
+                    return Err("Replacement range is not in a block container.".into());
+                }
+                let nodes = siblings_mut(document, parent)?;
                 let end = index
                     .checked_add(expected.len())
-                    .ok_or("Range exceeds root bounds.")?;
+                    .ok_or("Range exceeds block container bounds.")?;
                 if expected.is_empty()
                     || replacement.is_empty()
                     || nodes.get(*index..end) != Some(expected.as_slice())
@@ -969,7 +1301,31 @@ impl Patch {
                     return Err("Exact replacement paragraph range changed.".into());
                 }
                 nodes.splice(*index..end, replacement.iter().cloned());
-                Ok(NotePath::root(*index))
+                Ok(Self::node_path(parent, *index))
+            }
+            Self::WidthFields {
+                parent,
+                index,
+                before,
+                after,
+            } => {
+                let (expected, replacement) = if forward {
+                    (before, after)
+                } else {
+                    (after, before)
+                };
+                let (_, kind) = siblings(document, parent)?;
+                if kind != Container::Blocks {
+                    return Err("Private width target is not in a block container.".into());
+                }
+                let raw = siblings_mut(document, parent)?
+                    .get_mut(*index)
+                    .ok_or("Private width target is unavailable.")?;
+                if width_snapshot(raw).as_ref() != Some(expected) {
+                    return Err("Exact private width target or values changed.".into());
+                }
+                replacement.install(raw)?;
+                Ok(Self::node_path(parent, *index))
             }
             Self::MarkLeaf {
                 path,
@@ -1002,8 +1358,10 @@ impl Patch {
             Self::Insert { parent, .. }
             | Self::Remove { parent, .. }
             | Self::Move { parent, .. }
-            | Self::ReplaceBlock { parent, .. } => parent,
-            Self::MarkLeaf { .. } | Self::ReplaceRootRange { .. } => &[],
+            | Self::ReplaceBlock { parent, .. }
+            | Self::ReplaceBlockRange { parent, .. }
+            | Self::WidthFields { parent, .. } => parent,
+            Self::MarkLeaf { .. } => &[],
         }
     }
     fn path_index(&self, index: usize) -> Option<usize> {
@@ -1027,10 +1385,11 @@ impl Patch {
                     Some(index)
                 }
             }
-            Self::ReplaceRootRange {
+            Self::ReplaceBlockRange {
                 index: at,
                 before,
                 after,
+                ..
             } => {
                 if index < *at {
                     Some(index)
@@ -1040,11 +1399,16 @@ impl Patch {
                     Some(index - before.len() + after.len())
                 }
             }
-            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } => Some(index),
+            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } | Self::WidthFields { .. } => {
+                Some(index)
+            }
         }
     }
     fn remap_created(&self, created: &CreatedPaths) -> Result<CreatedPaths, String> {
-        if matches!(self, Self::MarkLeaf { .. } | Self::ReplaceBlock { .. }) {
+        if matches!(
+            self,
+            Self::MarkLeaf { .. } | Self::ReplaceBlock { .. } | Self::WidthFields { .. }
+        ) {
             return Ok(created.clone());
         }
         let parent = self.parent();
@@ -1072,8 +1436,27 @@ impl Patch {
         Ok(out)
     }
     fn retained_bytes(&self) -> Result<usize, String> {
-        if let Self::ReplaceRootRange { before, after, .. } = self {
-            let mut bytes = 128usize;
+        if let Self::WidthFields {
+            parent,
+            before,
+            after,
+            ..
+        } = self
+        {
+            return before
+                .retained_bytes()?
+                .checked_add(after.retained_bytes()?)
+                .and_then(|n| n.checked_add(std::mem::size_of_val(parent.as_slice()) + 128))
+                .ok_or("Width history budget exceeded.".into());
+        }
+        if let Self::ReplaceBlockRange {
+            parent,
+            before,
+            after,
+            ..
+        } = self
+        {
+            let mut bytes = 128usize + std::mem::size_of_val(parent.as_slice());
             for node in before.iter().chain(after.iter()) {
                 bytes = bytes
                     .checked_add(fingerprint(node)?.1)
@@ -1318,7 +1701,43 @@ impl StructureHistory {
                 .chars()
                 .take(80)
                 .collect(),
+            width: (container == Container::Blocks)
+                .then(|| width_snapshot(raw).map(|width| width.control()))
+                .flatten(),
         })
+    }
+    fn width_patch(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+        action: Action,
+    ) -> Result<Patch, String> {
+        let (path, container, raw, _) = self.current(document, guard)?;
+        if container != Container::Blocks {
+            return Err("Private width edits require a root or recognized column block.".into());
+        }
+        let (parent, index) = split_node(&path)?;
+        let before = width_snapshot(raw)
+            .ok_or("Unsupported private width values or block shape; original retained.")?;
+        let after = before.changed(action)?;
+        Ok(Patch::WidthFields {
+            parent: parent.to_vec(),
+            index,
+            before,
+            after,
+        })
+    }
+    pub(crate) fn preview_width_edit(
+        &self,
+        document: &RichNoteDocument,
+        guard: &Guard,
+        action: Action,
+    ) -> Result<Value, String> {
+        let patch = self.width_patch(document, guard, action)?;
+        let mut raw = document.as_value().clone();
+        patch.apply(&mut raw, true)?;
+        fingerprint(&raw)?;
+        Ok(raw)
     }
     pub(crate) fn apply(
         &mut self,
@@ -1330,8 +1749,16 @@ impl StructureHistory {
         let (parent, index) = split_node(&path)?;
         let patch = match action {
             Action::InsertBefore(block) | Action::InsertAfter(block) => {
-                if block == NewBlock::TwoColumns && !parent.is_empty() {
-                    return Err("Insert a new column group only at the root; existing column structure is preserved.".into());
+                if block == NewBlock::TwoColumns && container != Container::Blocks {
+                    return Err("Insert a new column group only beside a document or recognized column block.".into());
+                }
+                // A canonical group adds column, paragraph, and text-leaf
+                // path steps to its insertion path. Keep its editable leaves
+                // within the same path budget enforced by `indices`.
+                if block == NewBlock::TwoColumns && guard.path.steps.len() + 3 >= MAX_PATH_DEPTH {
+                    return Err(
+                        "This column depth leaves no room for editable nested column text.".into(),
+                    );
                 }
                 if (container == Container::ListItems) != (block == NewBlock::ListItem) {
                     return Err("Insert a list item only in a classic list; insert a block in a document or column.".into());
@@ -1409,6 +1836,9 @@ impl StructureHistory {
                     index,
                     node: Arc::clone(&guard.expected),
                 }
+            }
+            Action::SetImageWidth(_) | Action::SetColumnRatio { .. } => {
+                self.width_patch(document, guard, action)?
             }
         };
         self.commit_patch(document, guard.document, guard.path.clone(), patch)
@@ -1549,25 +1979,33 @@ impl StructureHistory {
         start: RangeEndpoint,
         end: RangeEndpoint,
     ) -> Result<RangeGuard, String> {
-        if start.root > end.root
-            || (start.root == end.root && start.byte >= end.byte)
-            || end.root - start.root >= MAX_RANGE_PARAGRAPHS
+        if start.parent != end.parent
+            || !(start.parent.is_empty() || start.parent.len() == 2 || start.parent.len() == 4)
+            || start.index > end.index
+            || (start.index == end.index && start.byte >= end.byte)
+            || end.index - start.index >= MAX_RANGE_PARAGRAPHS
         {
             return Err(
-                "Choose two ordered, distinct caret endpoints in the same or adjacent canonical paragraphs.".into(),
+                "Choose ordered endpoints in one root, direct-column, or one-level nested-column run."
+                    .into(),
             );
         }
         let document_hash = fingerprint(document.as_value())?.0;
-        let roots = document
+        let root_count = document
             .as_value()
             .as_array()
-            .ok_or("Private note unavailable.")?;
-        if roots.len() > MAX_RANGE_ROOTS {
+            .ok_or("Private note unavailable.")?
+            .len();
+        if root_count > MAX_RANGE_ROOTS {
             return Err("Note exceeds replacement root bounds.".into());
         }
+        let roots = continuous_block_siblings(document, &start.parent)?;
+        if roots.len() > MAX_RANGE_ROOTS {
+            return Err("Sibling container exceeds replacement bounds.".into());
+        }
         let raw = roots
-            .get(start.root..=end.root)
-            .ok_or("Selected root paragraphs unavailable.")?;
+            .get(start.index..=end.index)
+            .ok_or("Selected canonical paragraphs unavailable.")?;
         let mut bytes = 0usize;
         let mut leaf_count = 0usize;
         let mut removed = String::new();
@@ -1605,8 +2043,8 @@ impl StructureHistory {
         Ok(RangeGuard {
             epoch: self.epoch,
             document: document_hash,
-            start,
-            end,
+            start: start.clone(),
+            end: end.clone(),
             before: Arc::new(raw.to_vec()),
             removed,
         })
@@ -1618,10 +2056,9 @@ impl StructureHistory {
     ) -> Result<(), String> {
         if guard.epoch != self.epoch
             || fingerprint(document.as_value())?.0 != guard.document
-            || document
-                .as_value()
-                .as_array()
-                .and_then(|r| r.get(guard.start.root..=guard.end.root))
+            || continuous_block_siblings(document, &guard.start.parent)
+                .ok()
+                .and_then(|r| r.get(guard.start.index..=guard.end.index))
                 != Some(guard.before.as_slice())
         {
             return Err("Private range changed; choose exact endpoints again.".into());
@@ -1711,8 +2148,9 @@ impl StructureHistory {
         Ok(plan)
     }
     fn range_patch(plan: &RangePlan) -> Patch {
-        Patch::ReplaceRootRange {
-            index: plan.guard.start.root,
+        Patch::ReplaceBlockRange {
+            parent: plan.guard.start.parent.clone(),
+            index: plan.guard.start.index,
             before: plan.guard.before.clone(),
             after: plan.after.clone(),
         }
@@ -1747,6 +2185,74 @@ impl StructureHistory {
         }
         self.apply_range_plan(document, plan)
     }
+    /// Continuous native rich editing is a local replacement of exactly one
+    /// previously admitted canonical paragraph/quote run or single H1–H3
+    /// in a recognized root or column block container. It never reconstructs
+    /// sibling blocks or parent metadata or weakens the exact raw + epoch checks.
+    fn continuous_patch(
+        &self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Patch, String> {
+        if self.epoch != expected_epoch || self.range_identity(document)? != baseline {
+            return Err("Private note changed since the continuous editor opened.".into());
+        }
+        let choices = crate::rich_notes_view::continuous::choices(document)?;
+        if !choices.contains(&crate::rich_notes_view::continuous::Choice {
+            parent: run.parent.clone(),
+            kind: run.kind,
+            start: run.start,
+            count: run.before.len(),
+        }) {
+            return Err("The exact canonical text run is unavailable.".into());
+        }
+        Ok(Patch::ReplaceBlockRange {
+            parent: run.parent.clone(),
+            index: run.start,
+            before: Arc::new(run.before.clone()),
+            after: Arc::new(run.replacement()?),
+        })
+    }
+    pub(crate) fn preview_continuous(
+        &self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Value, String> {
+        let patch = self.continuous_patch(document, expected_epoch, baseline, run)?;
+        let mut candidate = document.as_value().clone();
+        patch.apply(&mut candidate, true)?;
+        fingerprint(&candidate)?;
+        let checked = RichNoteDocument::from_value(candidate).map_err(|e| e.to_string())?;
+        if checked != *document
+            && (checked
+                .as_value()
+                .as_array()
+                .is_none_or(|roots| roots.len() > MAX_RANGE_ROOTS)
+                || checked.text_leaves().len() > MAX_RANGE_LEAVES)
+        {
+            return Err("Continuous edit exceeds native note root/leaf editing bounds.".into());
+        }
+        Ok(checked.into_value())
+    }
+    pub(crate) fn apply_continuous(
+        &mut self,
+        document: &RichNoteDocument,
+        expected_epoch: u64,
+        baseline: Fingerprint,
+        run: &crate::rich_notes_view::continuous::Run,
+    ) -> Result<Change, String> {
+        self.preview_continuous(document, expected_epoch, baseline, run)?;
+        self.commit_patch(
+            document,
+            baseline,
+            Patch::node_path(&run.parent, run.start),
+            self.continuous_patch(document, expected_epoch, baseline, run)?,
+        )
+    }
     /// Caller has verified the exact clipboard ticket and its successful
     /// write receipt, plus the current compound owner budget.
     pub(crate) fn apply_acknowledged_cut(
@@ -1768,7 +2274,7 @@ impl StructureHistory {
         self.commit_patch(
             document,
             plan.guard.document,
-            NotePath::root(plan.guard.start.root),
+            Patch::node_path(&plan.guard.start.parent, plan.guard.start.index),
             Self::range_patch(plan),
         )
     }
@@ -1929,11 +2435,13 @@ mod tests {
         let original = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut history = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 1,
+            parent: vec![],
+            index: 1,
             byte: "left α".len(),
         };
         let end = RangeEndpoint {
-            root: 3,
+            parent: vec![],
+            index: 3,
             byte: "END β".len(),
         };
         let guard = history.range_guard(&original, start, end).unwrap();
@@ -1994,11 +2502,13 @@ line tail kept"
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut h = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 1,
+            parent: vec![],
+            index: 1,
             byte: "left α".len(),
         };
         let end = RangeEndpoint {
-            root: 3,
+            parent: vec![],
+            index: 3,
             byte: "END β".len(),
         };
         let guard = h.range_guard(&doc, start, end).unwrap();
@@ -2024,9 +2534,14 @@ line tail kept"
         let full = h
             .range_guard(
                 &undone.document,
-                RangeEndpoint { root: 1, byte: 0 },
                 RangeEndpoint {
-                    root: 3,
+                    parent: vec![],
+                    index: 1,
+                    byte: 0,
+                },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 3,
                     byte: "END β tail kept".len(),
                 },
             )
@@ -2043,10 +2558,15 @@ line tail kept"
             .range_guard(
                 &undone.document,
                 RangeEndpoint {
-                    root: 1,
+                    parent: vec![],
+                    index: 1,
                     byte: "left αXSTART".len(),
                 },
-                RangeEndpoint { root: 2, byte: 0 },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 0,
+                },
             )
             .unwrap();
         assert_eq!(join.removed(), "\n");
@@ -2056,6 +2576,228 @@ line tail kept"
             json!({
                 "type":"p","children":[{"text":"left αX","bold":true},{"text":"START","italic":false},{"text":"MIDDLE","code":true}]
             })
+        );
+    }
+
+    #[test]
+    fn exact_same_column_range_preserves_group_metadata_and_rejects_other_columns() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"outside"}]},
+            {"type":"column_group","metadata":{"keep":[null,7]},"gap":13,"children":[
+                {"type":"column","width":"41%","extra":{"left":true},"children":[
+                    {"type":"p","children":[{"text":"left αX","bold":true},{"text":"CUT","italic":false}]},
+                    {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+                    {"type":"futureBlock","children":[{"text":"opaque barrier"}],"future":{"stay":true}},
+                    {"type":"p","children":[{"text":"after barrier"}]}
+                ]},
+                {"type":"column","width":"59%","extra":{"right":[null,"retain"]},"children":[
+                    {"type":"p","children":[{"text":"right private sentinel"}]}
+                ]}
+            ]}
+        ]);
+        let document = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut history = StructureHistory::default();
+        let parent = vec![1, 0];
+        let start = RangeEndpoint {
+            parent: parent.clone(),
+            index: 0,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            parent: parent.clone(),
+            index: 1,
+            byte: "END β".len(),
+        };
+        let guard = history
+            .range_guard(&document, start.clone(), end.clone())
+            .unwrap();
+        assert_eq!(guard.removed(), "XCUT\nEND β");
+        let plan = history.review_range_deletion(&document, guard).unwrap();
+        let expected = json!([
+            raw[0],
+            {"type":"column_group","metadata":{"keep":[null,7]},"gap":13,"children":[
+                {"type":"column","width":"41%","extra":{"left":true},"children":[
+                    {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+                    raw[1]["children"][0]["children"][2],
+                    raw[1]["children"][0]["children"][3]
+                ]},
+                raw[1]["children"][1]
+            ]}
+        ]);
+        assert_eq!(history.preview_range(&document, &plan).unwrap(), expected);
+        let changed = history.apply_range(&document, &plan).unwrap();
+        assert_eq!(changed.document.as_value(), &expected);
+        let undone = history.undo(&changed.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = history.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+
+        let right = RangeEndpoint {
+            parent: vec![1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), right)
+                .is_err()
+        );
+        let through_barrier = RangeEndpoint {
+            parent,
+            index: 2,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, end, through_barrier)
+                .is_err()
+        );
+        let unsupported_container = RangeEndpoint {
+            parent: vec![1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(
+                    &document,
+                    unsupported_container.clone(),
+                    unsupported_container
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn exact_nested_column_range_preserves_both_group_metadata_and_rejects_barriers() {
+        let raw = json!([
+            {"type":"p","children":[{"text":"root sentinel"}]},
+            {"type":"column_group","outerMeta":{"keep":[true,null]},"children":[
+                {"type":"column","width":"42%","outerColumn":{"keep":1},"children":[
+                    {"type":"p","children":[{"text":"before nested"}]},
+                    {"type":"columnGroup","innerMeta":{"retain":"yes"},"gap":17,"children":[
+                        {"type":"column","width":"35%","innerColumn":"left","children":[
+                            {"type":"p","children":[{"text":"left αX","bold":true},{"text":"CUT","italic":false}]},
+                            {"type":"p","children":[{"text":"END β tail","underline":true},{"text":" kept","code":false}]},
+                            {"type":"futureBlock","children":[{"text":"opaque barrier"}],"future":{"keep":true}},
+                            {"type":"p","children":[{"text":"after barrier"}]}
+                        ]},
+                        {"type":"column","width":"65%","innerColumn":"right","children":[
+                            {"type":"p","children":[{"text":"right nested sentinel"}]}
+                        ]}
+                    ]},
+                    {"type":"p","children":[{"text":"after nested group"}]}
+                ]},
+                {"type":"column","width":"58%","children":[
+                    {"type":"p","children":[{"text":"outer right sentinel"}]}
+                ]}
+            ]},
+            {"type":"p","children":[{"text":"root after"}]}
+        ]);
+        let document = RichNoteDocument::from_value(raw.clone()).unwrap();
+        let mut history = StructureHistory::default();
+        let parent = vec![1, 0, 1, 0];
+        let start = RangeEndpoint {
+            parent: parent.clone(),
+            index: 0,
+            byte: "left α".len(),
+        };
+        let end = RangeEndpoint {
+            parent: parent.clone(),
+            index: 1,
+            byte: "END β".len(),
+        };
+        let guard = history
+            .range_guard(&document, start.clone(), end.clone())
+            .unwrap();
+        assert_eq!(guard.removed(), "XCUT\nEND β");
+        let plan = history.review_range_deletion(&document, guard).unwrap();
+        let expected = json!([
+            raw[0],
+            {"type":"column_group","outerMeta":{"keep":[true,null]},"children":[
+                {"type":"column","width":"42%","outerColumn":{"keep":1},"children":[
+                    raw[1]["children"][0]["children"][0],
+                    {"type":"columnGroup","innerMeta":{"retain":"yes"},"gap":17,"children":[
+                        {"type":"column","width":"35%","innerColumn":"left","children":[
+                            {"type":"p","children":[{"text":"left α","bold":true},{"text":" tail","underline":true},{"text":" kept","code":false}]},
+                            raw[1]["children"][0]["children"][1]["children"][0]["children"][2],
+                            raw[1]["children"][0]["children"][1]["children"][0]["children"][3]
+                        ]},
+                        raw[1]["children"][0]["children"][1]["children"][1]
+                    ]},
+                    raw[1]["children"][0]["children"][2]
+                ]},
+                raw[1]["children"][1]
+            ]},
+            raw[2]
+        ]);
+        assert_eq!(history.preview_range(&document, &plan).unwrap(), expected);
+        let changed = history.apply_range(&document, &plan).unwrap();
+        assert_eq!(changed.document.as_value(), &expected);
+        let undone = history.undo(&changed.document).unwrap();
+        assert_eq!(undone.document.as_value(), &raw);
+        let redone = history.redo(&undone.document).unwrap();
+        assert_eq!(redone.document.as_value(), &expected);
+
+        let other_inner = RangeEndpoint {
+            parent: vec![1, 0, 1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), other_inner)
+                .is_err()
+        );
+        let outer_sibling = RangeEndpoint {
+            parent: vec![1, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), outer_sibling)
+                .is_err()
+        );
+        let barrier = RangeEndpoint {
+            parent: parent.clone(),
+            index: 2,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, end.clone(), barrier)
+                .is_err()
+        );
+        let unsupported = RangeEndpoint {
+            parent: vec![1, 0, 1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, unsupported.clone(), unsupported)
+                .is_err()
+        );
+        let cross_group = RangeEndpoint {
+            parent: vec![1, 0, 2, 0],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, start.clone(), cross_group)
+                .is_err()
+        );
+        let malformed_depth = RangeEndpoint {
+            parent: vec![1, 0, 1],
+            index: 0,
+            byte: 1,
+        };
+        assert!(
+            history
+                .range_guard(&document, malformed_depth.clone(), malformed_depth)
+                .is_err()
         );
     }
 
@@ -2072,11 +2814,13 @@ line tail kept"
             .range_guard(
                 &doc,
                 RangeEndpoint {
-                    root: 0,
+                    parent: vec![],
+                    index: 0,
                     byte: "α".len(),
                 },
                 RangeEndpoint {
-                    root: 0,
+                    parent: vec![],
+                    index: 0,
                     byte: "αLEFTRIGHT".len(),
                 },
             )
@@ -2092,8 +2836,16 @@ line tail kept"
         let target = h
             .range_guard(
                 &doc,
-                RangeEndpoint { root: 2, byte: 1 },
-                RangeEndpoint { root: 2, byte: 7 },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 1,
+                },
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 7,
+                },
             )
             .unwrap();
         let plan = h.review_rich_range(&doc, target, &fragment).unwrap();
@@ -2130,6 +2882,64 @@ line tail kept"
     }
 
     #[test]
+    fn canonical_rich_fragment_html_is_escaped_bounded_and_loss_aware() {
+        let supported = json!([
+            {"type":"p","children":[{"text":"α<&\"'","bold":true,"italic":true,"underline":true,"strikethrough":true,"code":true},{"text":"soft\nbreak"}]},
+            {"type":"p","children":[{"text":"second"}]}
+        ]);
+        assert_eq!(
+            rich_fragment_html(supported.as_array().unwrap()).unwrap(),
+            b"<p><strong><em><u><s><code>\xce\xb1&lt;&amp;&quot;&#39;</code></s></u></em></strong>soft<br>break</p><p>second</p>"
+        );
+        assert!(
+            rich_fragment_html(
+                json!([
+                    {"type":"p","children":[{"text":"literal","bold":false}]}
+                ])
+                .as_array()
+                .unwrap()
+            )
+            .is_none()
+        );
+        for unsupported in [
+            json!([{"type":"p","children":[{"text":"x","future":true}]}]),
+            json!([{"type":"p","children":[{"text":"x"}],"metadata":{}}]),
+            json!([{"type":"img","children":[{"text":"x"}]}]),
+        ] {
+            assert!(
+                rich_fragment_html(unsupported.as_array().unwrap()).is_none(),
+                "{unsupported}"
+            );
+        }
+        let whitespace_ambiguous = [
+            json!([{"type":"p","children":[{"text":"two  spaces"}]}]),
+            json!([{"type":"p","children":[{"text":" leading"}]}]),
+            json!([{"type":"p","children":[{"text":"trailing "}]}]),
+            json!([{"type":"p","children":[{"text":"before \nafter"}]}]),
+            json!([{"type":"p","children":[{"text":"before\n after"}]}]),
+            json!([{"type":"p","children":[{"text":"marked ","bold":true},{"text":"boundary"}]}]),
+            json!([{"type":"p","children":[{"text":"a\tb"}]}]),
+            json!([{"type":"p","children":[{"text":"marked\nsoft break","italic":true}]}]),
+            json!([{"type":"p","children":[{"text":"line "}]},{"type":"p","children":[{"text":" next"}]}]),
+        ];
+        for ambiguous in whitespace_ambiguous {
+            assert!(
+                rich_fragment_html(ambiguous.as_array().unwrap()).is_none(),
+                "{ambiguous}"
+            );
+        }
+        // The input is valid and within the exact private fragment budget,
+        // but escaping quotes and adding all five tags per leaf expands HTML
+        // beyond that output budget.
+        let leaf = json!({"text":"\"".repeat(16),"bold":true,"italic":true,
+            "underline":true,"strikethrough":true,"code":true});
+        let oversized_html = vec![json!({"type":"p","children":vec![leaf; MAX_RANGE_LEAVES]})];
+        assert!(validate_rich_fragment(&oversized_html).is_ok());
+        assert!(serde_json::to_vec(&oversized_html).unwrap().len() < MAX_RICH_FRAGMENT_BYTES);
+        assert!(rich_fragment_html(&oversized_html).is_none());
+    }
+
+    #[test]
     fn explicit_boundary_range_preserves_both_leaves_and_rejects_ambiguities() {
         let raw = json!([
             {"type":"p","children":[{"text":"α","bold":false}]},
@@ -2141,11 +2951,16 @@ line tail kept"
         let doc = RichNoteDocument::from_value(raw.clone()).unwrap();
         let mut h = StructureHistory::default();
         let start = RangeEndpoint {
-            root: 0,
+            parent: vec![],
+            index: 0,
             byte: "α".len(),
         };
-        let end = RangeEndpoint { root: 1, byte: 0 };
-        let g = h.range_guard(&doc, start, end).unwrap();
+        let end = RangeEndpoint {
+            parent: vec![],
+            index: 1,
+            byte: 0,
+        };
+        let g = h.range_guard(&doc, start.clone(), end.clone()).unwrap();
         assert_eq!(g.removed(), "\n");
         let plan = h.review_range(&doc, g, " + ").unwrap();
         let changed = h.apply_range(&doc, &plan).unwrap();
@@ -2159,11 +2974,46 @@ line tail kept"
         let original = h.undo(&changed.document).unwrap();
         assert_eq!(original.document.as_value(), &raw);
         for (a, b) in [
-            (RangeEndpoint { root: 0, byte: 1 }, end),
-            (start, RangeEndpoint { root: 1, byte: 1 }),
-            (start, RangeEndpoint { root: 2, byte: 2 }),
-            (start, RangeEndpoint { root: 4, byte: 2 }),
-            (start, RangeEndpoint { root: 0, byte: 0 }),
+            (
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 0,
+                    byte: 1,
+                },
+                end.clone(),
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 1,
+                    byte: 1,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 2,
+                    byte: 2,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 4,
+                    byte: 2,
+                },
+            ),
+            (
+                start.clone(),
+                RangeEndpoint {
+                    parent: vec![],
+                    index: 0,
+                    byte: 0,
+                },
+            ),
         ] {
             assert!(h.range_guard(&original.document, a, b).is_err());
         }
@@ -2845,6 +3695,87 @@ next"
         );
     }
     #[test]
+    fn private_width_fields_exact_reversible_and_fail_closed() {
+        let image = json!({"type":"img","url":"assets/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.webp",
+            "caption":[{"text":"private caption","future":null}],"children":[{"text":""}],
+            "width":"25%","future":{"keep":[null,7]}});
+        let raw = json!([p("root"),{"type":"column_group","future":true,"children":[
+            {"type":"column","width":"40%","future":"left","children":[image,p("left")]},
+            {"type":"column","width":"60%","future":"right","children":[p("right")]}
+        ]}, {"type":"img","url":"https://invalid.example/x.png","width":"10%","children":[{"text":""}]}]);
+        let original = document(raw.clone());
+        let mut history = StructureHistory::default();
+        let path = NotePath::root(1).child(0).child(0);
+        let guard = history.guard(&original, path.clone()).unwrap();
+        let control = history
+            .selection_info(&original, &guard)
+            .unwrap()
+            .width
+            .unwrap();
+        assert!(control.parse("101%").is_err());
+        assert!(control.parse("701px").is_err());
+        let action = control.parse("67%").unwrap();
+        let mut expected = raw.clone();
+        expected[1]["children"][0]["children"][0]["width"] = json!("67%");
+        assert_eq!(
+            history
+                .preview_width_edit(&original, &guard, action)
+                .unwrap(),
+            expected
+        );
+        let changed = history.apply(&original, &guard, action).unwrap().document;
+        assert_eq!(changed.as_value(), &expected);
+        assert!(history.apply(&changed, &guard, action).is_err());
+        let group = history.guard(&changed, NotePath::root(1)).unwrap();
+        let control = history
+            .selection_info(&changed, &group)
+            .unwrap()
+            .width
+            .unwrap();
+        assert!(control.parse("4%").is_err());
+        let action = control.parse("65%").unwrap();
+        expected[1]["children"][0]["width"] = json!("65%");
+        expected[1]["children"][1]["width"] = json!("35%");
+        let resized = history.apply(&changed, &group, action).unwrap().document;
+        assert_eq!(resized.as_value(), &expected);
+        assert_eq!(history.undo(&resized).unwrap().document, changed);
+        assert_eq!(history.undo(&changed).unwrap().document, original);
+        assert_eq!(history.redo(&original).unwrap().document, changed);
+        assert_eq!(history.redo(&changed).unwrap().document, resized);
+        let bad = history.guard(&resized, NotePath::root(2)).unwrap();
+        assert!(
+            history
+                .selection_info(&resized, &bad)
+                .unwrap()
+                .width
+                .is_none()
+        );
+        assert!(
+            history
+                .apply(&resized, &bad, Action::SetImageWidth(ImageWidth::Auto))
+                .is_err()
+        );
+        let mut malformed = raw;
+        malformed[1]["children"][0]["children"][0]["width"] = json!(null);
+        let malformed = document(malformed);
+        let mut history = StructureHistory::default();
+        let guard = history.guard(&malformed, path).unwrap();
+        assert!(
+            history
+                .selection_info(&malformed, &guard)
+                .unwrap()
+                .width
+                .is_none()
+        );
+        assert!(
+            history
+                .apply(&malformed, &guard, Action::SetImageWidth(ImageWidth::Auto))
+                .is_err()
+        );
+        assert!(!history.can_undo());
+    }
+
+    #[test]
     fn canonical_root_two_columns_and_nested_block_edit_preserve_widths() {
         let original = fixture();
         let mut h = StructureHistory::default();
@@ -2866,10 +3797,72 @@ next"
         let info = h.selection_info(&doc, &nested).unwrap();
         assert_eq!(info.insertion, InsertKind::ColumnBlock);
         assert_eq!(info.removal, Removal::Unavailable);
+        let nested_group = h
+            .apply(&doc, &nested, Action::InsertAfter(NewBlock::TwoColumns))
+            .unwrap()
+            .document;
+        let mut expected_nested = doc.as_value().clone();
+        expected_nested[1]["children"][0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .insert(
+                1,
+                json!({
+                    "type":"column_group","children":[
+                        {"type":"column","width":"50%","children":[p("")]},
+                        {"type":"column","width":"50%","children":[p("")]}
+                    ]
+                }),
+            );
+        assert_eq!(nested_group.as_value(), &expected_nested);
+        assert_eq!(
+            nested_group.as_value()[1]["children"][0]["children"][1],
+            json!({
+                "type":"column_group","children":[
+                    {"type":"column","width":"50%","children":[p("")]},
+                    {"type":"column","width":"50%","children":[p("")]}
+                ]
+            })
+        );
         assert!(
-            h.apply(&doc, &nested, Action::InsertAfter(NewBlock::TwoColumns))
+            !StructureHistory::selectable(&nested_group, &NotePath::root(1).child(0)),
+            "column membership is not a block sibling container"
+        );
+        assert!(h.guard(&nested_group, NotePath::root(1).child(0)).is_err());
+        let list_item = h.guard(&doc, NotePath::root(5).child(0)).unwrap();
+        assert!(
+            h.apply(&doc, &list_item, Action::InsertAfter(NewBlock::TwoColumns))
                 .is_err()
         );
+        assert!(
+            h.guard(&doc, NotePath::root(6).child(0)).is_err(),
+            "opaque container children are not an insertion route"
+        );
+        let inner = h
+            .guard(
+                &nested_group,
+                NotePath::root(1).child(0).child(1).child(0).child(0),
+            )
+            .unwrap();
+        let inner_changed = h
+            .apply(
+                &nested_group,
+                &inner,
+                Action::SetTextBlock(NewBlock::Heading(2)),
+            )
+            .unwrap()
+            .document;
+        assert_eq!(
+            inner_changed.as_value()[1]["children"][0]["children"][1]["children"][0]["children"][0],
+            json!({"type":"h2","children":[{"text":""}]})
+        );
+        assert_eq!(h.undo(&inner_changed).unwrap().document, nested_group);
+        assert_eq!(h.undo(&nested_group).unwrap().document, doc);
+        assert_eq!(h.redo(&doc).unwrap().document, nested_group);
+        assert_eq!(h.redo(&nested_group).unwrap().document, inner_changed);
+        assert_eq!(h.undo(&inner_changed).unwrap().document, nested_group);
+        assert_eq!(h.undo(&nested_group).unwrap().document, doc);
+        let nested = h.guard(&doc, NotePath::root(1).child(0).child(0)).unwrap();
         let changed = h
             .apply(&doc, &nested, Action::SetTextBlock(NewBlock::Heading(2)))
             .unwrap()
@@ -2885,6 +3878,31 @@ next"
         );
         let doc = h.undo(&changed).unwrap().document;
         assert_eq!(h.undo(&doc).unwrap().document, original);
+    }
+
+    #[test]
+    fn nested_column_insertion_respects_editable_path_budget() {
+        let mut nested = p("");
+        for _ in 0..31 {
+            nested = json!({"type":"column_group","children":[
+                {"type":"column","width":"50%","children":[nested]},
+                {"type":"column","width":"50%","children":[p("")]}
+            ]});
+        }
+        let document = document(json!([nested]));
+        let mut steps = Vec::new();
+        for _ in 0..31 {
+            steps.extend([PathStep::Child(0), PathStep::Child(0)]);
+        }
+        let path = NotePath { root: 0, steps };
+        let mut history = StructureHistory::default();
+        let guard = history.guard(&document, path).unwrap();
+        assert!(
+            history
+                .apply(&document, &guard, Action::InsertAfter(NewBlock::TwoColumns))
+                .is_err()
+        );
+        assert!(!history.can_undo());
     }
 
     #[test]

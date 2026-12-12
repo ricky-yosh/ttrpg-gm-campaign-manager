@@ -2,6 +2,15 @@
 """Actual one-slot deferred GM navigation behind delayed elapsed ACK; private synthetic X11."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+
+def publish_token(path, token):
+    # Publish complete control tokens atomically; the proxy polls existence.
+    # The sibling temporary file is private to this synthetic evidence scope.
+    temporary=path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with temporary.open("x",encoding="utf-8") as stream:
+        stream.write(token)
+    os.replace(temporary,path)
+
 if os.environ.get("CAMPAIGN_DEFERRED_GM_NAV_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DEFERRED_GM_NAV_WIRE"],"w",buffering=1) as log:
         try:
@@ -19,7 +28,7 @@ if os.environ.get("CAMPAIGN_DEFERRED_GM_NAV_PROXY"):
                     arm=controls/"arm"
                     if arm.exists():
                         token=arm.read_text();arm.unlink()
-                        (controls/"held").write_text(token)
+                        publish_token(controls/"held",token)
                         deadline=time.monotonic()+20
                         while not (controls/"release").exists():
                             if time.monotonic()>=deadline:raise AssertionError("unreleased synthetic heartbeat")
@@ -33,6 +42,7 @@ if os.environ.get("CAMPAIGN_DEFERRED_GM_NAV_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -338,13 +348,13 @@ def proof():
                 wait(lambda:focused()==dict(kind="record",recordKind=kind,recordId=id),20)
             def hold(token):
                 assert not (OUT/"arm").exists() and not (OUT/"held").exists()
-                (OUT/"arm").write_text(token)
+                publish_token(OUT/"arm",token)
                 wait(lambda:(OUT/"held").exists() and (OUT/"held").read_text()==token,15)
                 assert wire()[-1]["method"]=="presentation.heartbeat" and wire()[-1]["phase"]=="sent"
                 return len(wire())-1
             def release(token):
                 assert (OUT/"held").read_text()==token
-                (OUT/"release").write_text(token)
+                publish_token(OUT/"release",token)
                 wait(lambda:not (OUT/"held").exists())
             def physical(key):
                 r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None,5)
@@ -385,6 +395,7 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:"Twin guide" in player_text(player_ref) and "Original public greeting" in player_text(player_ref))
             capture(player_wid,"held-before")

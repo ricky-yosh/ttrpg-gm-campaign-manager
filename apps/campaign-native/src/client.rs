@@ -1,6 +1,7 @@
 //! Typed client for the existing, newline-delimited campaign JSON-RPC host.
 //! The backend remains the sole authority for validation and persistence.
 
+use crate::host_path::{in_macos_bundle, resolve_host_path};
 use crate::host_transport::{Limits, RpcError, Transport, TransportError};
 use crate::inventory_editor::InventorySubmission;
 use crate::location_faction::{DossierKind, DossierSubmission, LocationSummary, NamedSummary};
@@ -23,9 +24,36 @@ use crate::{session_editor::SessionSubmission, thread_editor::ThreadSubmission};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     process::Command,
 };
+
+const MAX_DIRECTORY_RELATION_SUMMARIES: usize = 256;
+// The core limits each serialized base frame to 32 MiB. Reserve room for the
+// directory envelope while counting its escaped entry JSON without allocation.
+const MAX_PUBLIC_DIRECTORY_JSON_BYTES: usize = 32 * 1024 * 1024 - 128;
+
+struct BoundedJsonWriter {
+    bytes: usize,
+}
+impl std::io::Write for BoundedJsonWriter {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self
+            .bytes
+            .checked_add(buffer.len())
+            .filter(|size| *size <= MAX_PUBLIC_DIRECTORY_JSON_BYTES)
+            .ok_or_else(|| std::io::Error::other("public directory JSON limit exceeded"))?;
+        Ok(buffer.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+mod overview;
+use overview::{OverviewState, SummaryMapList};
 
 pub struct Client {
     transport: Transport,
@@ -36,9 +64,22 @@ pub struct Client {
     presenter_sidebar_support: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum OverviewView {
+    Overview,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SummaryView {
+    Summary,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NewCampaign<'a> {
+    response_view: OverviewView,
     name: &'a str,
     expected_revision: u64,
     discard_changes: bool,
@@ -47,6 +88,7 @@ struct NewCampaign<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct OpenCampaign<'a> {
+    response_view: OverviewView,
     path: &'a Path,
     expected_revision: u64,
     discard_changes: bool,
@@ -55,6 +97,7 @@ struct OpenCampaign<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SaveCampaign<'a> {
+    response_view: OverviewView,
     expected_revision: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     path: Option<&'a Path>,
@@ -291,6 +334,21 @@ impl CampaignOverview {
             .iter()
             .any(|record| record.kind == kind && record.id == id)
     }
+
+    /// Collect one bounded lifecycle slice for read-only registry projections.
+    /// Returning `None` keeps callers from repeatedly scanning a large archive list.
+    pub(crate) fn archived_ids(&self, limit: usize) -> Option<HashSet<(&str, &str)>> {
+        if self.record_lifecycle.archived.len() > limit {
+            return None;
+        }
+        Some(
+            self.record_lifecycle
+                .archived
+                .iter()
+                .map(|record| (record.kind.as_str(), record.id.as_str()))
+                .collect(),
+        )
+    }
 }
 
 /// Accepted GM record snapshots remain lossless JSON so an older native
@@ -476,7 +534,10 @@ impl<'de> Deserialize<'de> for PublicFrame {
             Composition(Composed),
         }
         Ok(match Wire::deserialize(d)? {
-            Wire::Base(base) => Self::Base(base),
+            Wire::Base(base) => {
+                Self::validate_directory(&base).map_err(serde::de::Error::custom)?;
+                Self::Base(base)
+            }
             Wire::Composition(Composed {
                 kind: Tag::Composition,
                 base,
@@ -485,6 +546,7 @@ impl<'de> Deserialize<'de> for PublicFrame {
                 hint,
                 viewport,
             }) => {
+                Self::validate_directory(&base).map_err(serde::de::Error::custom)?;
                 if spotlight.is_none() && presence.is_none() && hint.is_none() && viewport.is_none()
                 {
                     return Err(serde::de::Error::custom(
@@ -507,6 +569,51 @@ impl<'de> Deserialize<'de> for PublicFrame {
 }
 
 impl PublicFrame {
+    fn validate_directory(base: &PublicBaseFrame) -> Result<(), String> {
+        if let PublicBaseFrame::Directory {
+            directory_kind,
+            entries,
+        } = base
+        {
+            // Count escaped typed JSON without allocating a second directory
+            // string. Reserve space for the small enclosing frame object.
+            serde_json::to_writer(&mut BoundedJsonWriter { bytes: 0 }, entries)
+                .map_err(|_| "Public directory JSON budget exceeded.".to_owned())?;
+            let mut summaries = 0usize;
+            for entry in entries {
+                if entry.links.is_empty() {
+                    continue;
+                }
+                for link in &entry.links {
+                    let valid = match directory_kind {
+                        DirectoryKind::Factions => !matches!(
+                            link.kind,
+                            crate::player_link_editor::Relation::MapOf
+                                | crate::player_link_editor::Relation::AppearsOn
+                        ),
+                        DirectoryKind::Locations => matches!(
+                            link.kind,
+                            crate::player_link_editor::Relation::MapOf
+                                | crate::player_link_editor::Relation::AppearsOn
+                        ),
+                        DirectoryKind::Characters => false,
+                    };
+                    if !valid {
+                        return Err(
+                            "Public directory relationship kind does not match its directory."
+                                .into(),
+                        );
+                    }
+                }
+                summaries = summaries
+                    .checked_add(entry.links.len())
+                    .filter(|n| *n <= MAX_DIRECTORY_RELATION_SUMMARIES)
+                    .ok_or("Directory relationship summary limit exceeded.")?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn has_hint(&self) -> bool {
         matches!(self, Self::Composition(composition) if composition.hint.is_some())
     }
@@ -741,18 +848,27 @@ impl Client {
 
     fn start_with(permit: Option<crate::host_transport::SpawnPermit>) -> Result<Self, String> {
         let executable = format!("campaign{}", std::env::consts::EXE_SUFFIX);
-        let path = std::env::var_os("CAMPAIGN_HOST")
-            .map(PathBuf::from)
-            .or_else(|| {
-                // A packaged GM executable can have the general host beside it.
-                let sibling = std::env::current_exe().ok()?.with_file_name(&executable);
-                sibling.is_file().then_some(sibling)
-            })
-            .unwrap_or_else(|| {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../target/debug")
-                    .join(executable)
-            });
+        let current_exe = match std::env::current_exe() {
+            Ok(path) => Some(path),
+            Err(error) if cfg!(target_os = "macos") => {
+                return Err(format!(
+                    "Could not locate the current application executable: {error}"
+                ));
+            }
+            // Retain historical unbundled Linux/Windows fallback when the
+            // OS cannot report the process path.
+            Err(_) => None,
+        };
+        let installed = current_exe.as_deref().is_some_and(in_macos_bundle);
+        let path = resolve_host_path(
+            current_exe.as_deref(),
+            std::env::var_os("CAMPAIGN_HOST"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../target/debug")
+                .join(&executable),
+            &executable,
+            |path| crate::host_path::is_host_file(path, installed),
+        )?;
         let mut command = Command::new(&path);
         command.arg("serve");
         let transport = match permit {
@@ -761,8 +877,13 @@ impl Client {
         }
         .map_err(|error| {
             format!(
-                "Could not start {}: {error:?}. Build campaign-cli or set CAMPAIGN_HOST.",
-                path.display()
+                "Could not start {}: {error:?}. {}",
+                path.display(),
+                if installed {
+                    "Restore the original app bundle or rebuild it."
+                } else {
+                    "Build campaign-cli or set CAMPAIGN_HOST."
+                }
             )
         })?;
         Ok(Self {
@@ -865,6 +986,7 @@ impl Client {
                 | "session.placeBacklinks"
                 | "map.list"
                 | "map.get"
+                | "map.thumbnail"
                 | "map.snap"
                 | "map.measure"
                 | "template.preview"
@@ -1007,7 +1129,11 @@ impl Client {
     }
 
     pub fn inspect(&mut self) -> Result<CampaignState, String> {
-        self.call("campaign.inspect", json!({}))
+        self.call::<_, OverviewState>(
+            "campaign.inspect",
+            json!({"responseView":OverviewView::Overview}),
+        )
+        .map(Into::into)
     }
 
     pub fn new_campaign(
@@ -1016,14 +1142,16 @@ impl Client {
         revision: u64,
         discard_changes: bool,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.new",
             NewCampaign {
+                response_view: OverviewView::Overview,
                 name,
                 expected_revision: revision,
                 discard_changes,
             },
         )
+        .map(Into::into)
     }
 
     pub fn open_campaign(
@@ -1032,14 +1160,16 @@ impl Client {
         revision: u64,
         discard_changes: bool,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.open",
             OpenCampaign {
+                response_view: OverviewView::Overview,
                 path,
                 expected_revision: revision,
                 discard_changes,
             },
         )
+        .map(Into::into)
     }
 
     pub(crate) fn close_campaign(
@@ -1073,13 +1203,15 @@ impl Client {
         path: Option<&Path>,
         revision: u64,
     ) -> Result<CampaignState, String> {
-        self.call(
+        self.call::<_, OverviewState>(
             "campaign.save",
             SaveCampaign {
+                response_view: OverviewView::Overview,
                 path,
                 expected_revision: revision,
             },
         )
+        .map(Into::into)
     }
 
     pub fn save_copy(&mut self, path: &Path, revision: u64) -> Result<CampaignCopy, String> {
@@ -1154,6 +1286,19 @@ impl Client {
             kind,
             method,
             json!({"name":name,"expectedRevision":revision}),
+        )
+    }
+
+    pub(crate) fn create_child_location(
+        &mut self,
+        parent_id: &str,
+        name: &str,
+        revision: u64,
+    ) -> Result<EditorRecord, String> {
+        self.dossier_call(
+            DossierKind::Location,
+            "location.create",
+            json!({"name":name,"parentId":parent_id,"expectedRevision":revision}),
         )
     }
 
@@ -1423,7 +1568,8 @@ impl Client {
         self.call(MapUpdateSubmission::METHOD, &candidate.params)
     }
     pub fn map_list(&mut self) -> Result<MapList, String> {
-        self.call("map.list", json!({}))
+        self.call::<_, SummaryMapList>("map.list", json!({"responseView":SummaryView::Summary}))
+            .map(Into::into)
     }
 
     pub fn map(&mut self, map_id: &str) -> Result<MapResponse, String> {
@@ -1662,6 +1808,49 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn compact_response_requires_view_and_marks_unrecognized_mutation() {
+        for wrong in [
+            json!({"revision":0,"dirty":false,"path":null,"campaign":null}),
+            json!({"view":"summary","revision":0,"dirty":false,"path":null,"campaign":null}),
+            json!({"view":"overview","revision":0,"dirty":false,"path":null}),
+            json!({"view":"overview","revision":0,"dirty":false,"path":null,
+                "campaign":{"id":"missing-collections","name":"Synthetic","npcs":[]}}),
+        ] {
+            for mutation in [false, true] {
+                let method = if mutation {
+                    "campaign.new"
+                } else {
+                    "campaign.inspect"
+                };
+                let script = format!(
+                    "IFS= read -r line; case \"$line\" in *'\"responseView\":\"overview\"'*) ;; *) exit 91;; esac; printf '%s\n' '{}'\n",
+                    json!({"jsonrpc":"2.0","id":1,"result":wrong})
+                );
+                let mut client = Client::scripted_test_host(&script);
+                let result = if mutation {
+                    client.new_campaign("Synthetic", 0, false)
+                } else {
+                    client.inspect()
+                };
+                assert!(result.is_err(), "{method}: {wrong}");
+                assert_eq!(
+                    client.take_unrecognized_ack().as_deref(),
+                    mutation.then_some(method)
+                );
+            }
+        }
+        let mut client = Client::scripted_test_host(
+            r#"IFS= read -r line
+case "$line" in *'"responseView":"summary"'*) ;; *) exit 91;; esac
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{"view":"overview","revision":0,"maps":[]}}'
+"#,
+        );
+        assert!(client.map_list().is_err());
+        assert!(client.take_unrecognized_ack().is_none());
+    }
+
     #[test]
     fn current_host_discovery_matches_conservative_mutation_classifier() {
         assert!(Client::mutation("future.unknown.method"));
@@ -1816,6 +2005,109 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"Package
         let control: PresenterControl = serde_json::from_value(future_status.clone()).unwrap();
         assert_eq!(control.status, Playback::Live);
         assert!(serde_json::from_value::<PresenterStatus>(future_status).is_err());
+    }
+
+    #[test]
+    fn public_directories_accept_safe_links_and_reject_wrong_scope_or_private_shapes() {
+        for directory_kind in ["factions", "locations", "characters"] {
+            let old = json!({
+                "kind":"directory","directoryKind":directory_kind,"entries":[
+                    {"name":"A","description":"","imageUrl":null}
+                ]
+            });
+            let old_frame: PublicFrame = serde_json::from_value(old).unwrap();
+            let PublicBaseFrame::Directory { entries, .. } = old_frame.base() else {
+                panic!("expected directory")
+            };
+            assert!(entries[0].links.is_empty());
+        }
+
+        let safe = json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[
+                    {"kind":"ally","name":"B"},
+                    {"kind":"member","name":"Guide"}
+                ]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(safe).is_ok());
+        let safe_location = json!({
+            "kind":"directory","directoryKind":"locations","entries":[
+                {"name":"Harbor","description":"","imageUrl":null,"links":[
+                    {"kind":"mapOf","name":"Public Atlas"},
+                    {"kind":"appearsOn","name":"Public Atlas"}
+                ]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(safe_location).is_ok());
+        let over_budget = json!({
+            "kind":"directory","directoryKind":"locations","entries":
+                (0..5).map(|i| json!({"name":format!("Harbor {i}"),"description":"","imageUrl":null,"links":
+                    (0..64).map(|_| json!({"kind":"mapOf","name":"Public Atlas"})).collect::<Vec<_>>()
+                })).collect::<Vec<_>>()
+        });
+        assert!(serde_json::from_value::<PublicFrame>(over_budget).is_err());
+        for count in [0, 65] {
+            let invalid = json!({
+                "kind":"directory","directoryKind":"locations","entries":[
+                    {"name":"Harbor","description":"","imageUrl":null,"links":
+                        (0..count).map(|_| json!({"kind":"mapOf","name":"Public Atlas"})).collect::<Vec<_>>()
+                    }
+                ]
+            });
+            assert!(serde_json::from_value::<PublicFrame>(invalid).is_err());
+        }
+        let wrong_scope = json!({
+            "kind":"directory","directoryKind":"characters","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[{"kind":"ally","name":"B"}]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(wrong_scope).is_err());
+        for (directory_kind, relation) in [
+            ("factions", "mapOf"),
+            ("locations", "ally"),
+            ("characters", "member"),
+        ] {
+            let wrong_relation = json!({
+                "kind":"directory","directoryKind":directory_kind,"entries":[
+                    {"name":"A","description":"","imageUrl":null,"links":[{"kind":relation,"name":"Counterpart"}]}
+                ]
+            });
+            assert!(serde_json::from_value::<PublicFrame>(wrong_relation).is_err());
+        }
+        for field in ["id", "role", "label", "privateNotes"] {
+            let mut invalid = json!({
+                "kind":"directory","directoryKind":"factions","entries":[
+                    {"name":"A","description":"","imageUrl":null,"links":[{"kind":"member","name":"Guide"}]}
+                ]
+            });
+            invalid["entries"][0]["links"][0][field] = json!("PRIVATE");
+            assert!(
+                serde_json::from_value::<PublicFrame>(invalid).is_err(),
+                "{field}"
+            );
+        }
+        let wrong_relation = json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"","imageUrl":null,"links":[{"kind":"mapOf","name":"Map"}]}
+            ]
+        });
+        assert!(serde_json::from_value::<PublicFrame>(wrong_relation).is_err());
+    }
+
+    #[test]
+    fn directory_json_writer_counts_escaped_bytes_and_rejects_excess() {
+        let text = "\n\"";
+        let exact = serde_json::to_vec(&text).unwrap().len();
+        let mut accepted = BoundedJsonWriter {
+            bytes: MAX_PUBLIC_DIRECTORY_JSON_BYTES - exact,
+        };
+        serde_json::to_writer(&mut accepted, &text).unwrap();
+        assert_eq!(accepted.bytes, MAX_PUBLIC_DIRECTORY_JSON_BYTES);
+        let mut rejected = BoundedJsonWriter {
+            bytes: MAX_PUBLIC_DIRECTORY_JSON_BYTES - exact + 1,
+        };
+        assert!(serde_json::to_writer(&mut rejected, &text).is_err());
     }
 
     #[test]

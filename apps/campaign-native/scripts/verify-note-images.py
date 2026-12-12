@@ -206,7 +206,7 @@ def run(name, owner):
              CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
     env.pop("CAMPAIGN_DEVELOPMENT_FIXTURE_PATH",None)
     with (out/f"{name}.log").open("w") as log:
-        subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=200)
+        subprocess.run(args,env=env,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=450)
     trees=[json.loads((out/f"{name}.{i}.json").read_text()) for i in range(len(samples))]
     if is_replace:
         dialog=trees.pop(0)

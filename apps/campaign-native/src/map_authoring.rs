@@ -9,17 +9,109 @@ use rune_kit::{Button, ButtonVariant, Kit};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    collections::HashSet,
-    sync::atomic::{AtomicU64, Ordering},
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 const MAX_NAME: usize = 256;
-const MAX_CHOICES: usize = 256;
+const CHOICE_PAGE_SIZE: usize = 32;
 const MAX_IMAGE_URL: usize = 4 * (10usize * 1024 * 1024).div_ceil(3) + 32;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
 fn epoch() -> u64 {
     NEXT_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Pure presentation state; never part of a candidate, editor dirty flag,
+/// recovery fields, workspace checkpoint or accepted map identity. Returning
+/// to a previous page gives it a new generation, retiring earlier callbacks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ChoiceCursor {
+    page: usize,
+    generation: u64,
+}
+#[derive(Clone, Copy)]
+struct ChoiceWindow {
+    page: usize,
+    pages: usize,
+    start: usize,
+    end: usize,
+    total: usize,
+}
+impl ChoiceCursor {
+    fn window(self, total: usize) -> ChoiceWindow {
+        let pages = total.div_ceil(CHOICE_PAGE_SIZE).max(1);
+        let page = self.page.min(pages - 1);
+        let start = page * CHOICE_PAGE_SIZE;
+        ChoiceWindow {
+            page,
+            pages,
+            start,
+            end: start.saturating_add(CHOICE_PAGE_SIZE).min(total),
+            total,
+        }
+    }
+    fn retire(&mut self, total: usize) {
+        self.page = self.window(total).page;
+        self.generation = epoch();
+    }
+    fn change(&mut self, prior: Self, next: usize, total: usize) -> bool {
+        let window = self.window(total);
+        if *self != prior || next >= window.pages || next.abs_diff(window.page) != 1 {
+            return false;
+        }
+        *self = Self {
+            page: next,
+            generation: epoch(),
+        };
+        true
+    }
+}
+impl ChoiceWindow {
+    fn contains(self, index: usize) -> bool {
+        (self.start..self.end).contains(&index)
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChoiceSection {
+    Attachment,
+    SelectedAttachment,
+    Pin,
+    Location,
+    Destination,
+}
+impl ChoiceSection {
+    const fn index(self) -> usize {
+        match self {
+            Self::Attachment => 0,
+            Self::SelectedAttachment => 4,
+            Self::Pin => 1,
+            Self::Location => 2,
+            Self::Destination => 3,
+        }
+    }
+}
+fn duplicate_names<'a>(names: impl Iterator<Item = &'a str>) -> HashSet<&'a str> {
+    let mut seen = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for name in names {
+        if !seen.insert(name) {
+            duplicates.insert(name);
+        }
+    }
+    duplicates
+}
+fn choice_title(name: &str, id: &str, duplicates: &HashSet<&str>) -> String {
+    if duplicates.contains(name) || name.is_empty() {
+        format!("{} · {id}", if name.is_empty() { "Unnamed" } else { name })
+    } else {
+        name.into()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,14 +143,14 @@ impl MapKind {
         }
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedChoice {
     pub id: String,
     pub name: String,
 }
 /// Only active locations/maps may be supplied for new links. Existing
 /// unavailable attachments are retained unless explicitly removed.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Catalog {
     pub locations: Vec<NamedChoice>,
     pub maps: Vec<NamedChoice>,
@@ -283,6 +375,8 @@ struct Creation {
     name: TextEdit,
     kind: MapKind,
     location_ids: Vec<String>,
+    attachment_cursor: ChoiceCursor,
+    selected_cursor: ChoiceCursor,
     prepared: Option<PreparedImage>,
     pending: Option<PrepareTicket>,
 }
@@ -308,6 +402,8 @@ impl MapCreateEditor {
             name: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_NAME)),
             kind: MapKind::Region,
             location_ids: vec![],
+            attachment_cursor: ChoiceCursor::default(),
+            selected_cursor: ChoiceCursor::default(),
             prepared: None,
             pending: None,
         });
@@ -331,7 +427,70 @@ impl MapCreateEditor {
     pub fn toggle_location(&mut self, id: &str, catalog: &Catalog) -> Result<(), String> {
         catalog.validate()?;
         let d = self.draft.as_mut().ok_or("No map creation draft.")?;
-        toggle_location(&mut d.location_ids, id, catalog)
+        toggle_location(&mut d.location_ids, id, catalog)?;
+        d.attachment_cursor.retire(catalog.locations.len());
+        d.selected_cursor.retire(d.location_ids.len());
+        Ok(())
+    }
+    fn attachment_current(&self, expected: &PrepareGuard, prior: ChoiceCursor) -> bool {
+        self.draft.as_ref().is_some_and(|d| {
+            &d.guard == expected && d.pending.is_none() && d.attachment_cursor == prior
+        })
+    }
+    #[allow(clippy::too_many_arguments)] // exact callback admission fields
+    fn attachment_row_current(
+        &self,
+        expected: &PrepareGuard,
+        cursor: ChoiceCursor,
+        review: bool,
+        index: usize,
+        id: &str,
+        selected: bool,
+        catalog: &Catalog,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|d| {
+            &d.guard == expected
+                && d.pending.is_none()
+                && (if review {
+                    d.selected_cursor
+                } else {
+                    d.attachment_cursor
+                }) == cursor
+                && (if review {
+                    selected
+                        && cursor.window(d.location_ids.len()).contains(index)
+                        && d.location_ids.get(index).is_some_and(|v| v == id)
+                } else {
+                    cursor.window(catalog.locations.len()).contains(index)
+                        && catalog.locations.get(index).is_some_and(|v| v.id == id)
+                        && d.location_ids.iter().any(|v| v == id) == selected
+                })
+                && catalog.validate().is_ok()
+        })
+    }
+    fn review_page(&mut self, expected: &PrepareGuard, prior: ChoiceCursor, next: usize) {
+        if let Some(d) = self.draft.as_mut()
+            && &d.guard == expected
+            && d.pending.is_none()
+        {
+            d.selected_cursor.change(prior, next, d.location_ids.len());
+        }
+    }
+    fn attachment_page(
+        &mut self,
+        expected: &PrepareGuard,
+        prior: ChoiceCursor,
+        next: usize,
+        total: usize,
+    ) {
+        if self.attachment_current(expected, prior) {
+            let _ = self
+                .draft
+                .as_mut()
+                .unwrap()
+                .attachment_cursor
+                .change(prior, next, total);
+        }
     }
     pub fn begin_prepare(&mut self) -> Result<PrepareTicket, String> {
         let d = self.draft.as_mut().ok_or("No map creation draft.")?;
@@ -672,6 +831,7 @@ struct EditDraft {
     pin_location: Option<String>,
     pin_destination: Option<String>,
     pin_label: TextEdit,
+    choice_cursors: [ChoiceCursor; 5],
     mode: PlacementMode,
     ghost: Option<Ghost>,
 }
@@ -699,6 +859,7 @@ impl EditDraft {
             pin_location: None,
             pin_destination: None,
             pin_label: TextEdit::new("").with_input_budget(InputBudget::chars(MAX_NAME)),
+            choice_cursors: [ChoiceCursor::default(); 5],
             mode: PlacementMode::Select,
             ghost: None,
         })
@@ -894,14 +1055,23 @@ impl MapEditor {
     }
     pub fn toggle_location(&mut self, id: &str, catalog: &Catalog) -> Result<(), String> {
         catalog.validate()?;
-        toggle_location(
-            &mut self.draft.as_mut().ok_or("No map draft.")?.location_ids,
-            id,
-            catalog,
-        )
+        let d = self.draft.as_mut().ok_or("No map draft.")?;
+        toggle_location(&mut d.location_ids, id, catalog)?;
+        d.choice_cursors[ChoiceSection::Attachment.index()].retire(catalog.locations.len());
+        d.choice_cursors[ChoiceSection::SelectedAttachment.index()].retire(d.location_ids.len());
+        Ok(())
     }
     pub fn select_pin(&mut self, id: Option<&str>) -> Result<(), String> {
-        self.draft.as_mut().ok_or("No map draft.")?.select(id)
+        let d = self.draft.as_mut().ok_or("No map draft.")?;
+        d.select(id)?;
+        for section in [
+            ChoiceSection::Pin,
+            ChoiceSection::Location,
+            ChoiceSection::Destination,
+        ] {
+            d.choice_cursors[section.index()].generation = epoch();
+        }
+        Ok(())
     }
     pub fn set_pin_location(&mut self, id: &str, catalog: &Catalog) -> Result<(), String> {
         catalog.validate()?;
@@ -913,6 +1083,7 @@ impl MapEditor {
             return Err("Confirm or cancel current placement first.".into());
         }
         d.pin_location = Some(id.into());
+        d.choice_cursors[ChoiceSection::Location.index()].generation = epoch();
         Ok(())
     }
     pub fn set_pin_destination(
@@ -929,7 +1100,115 @@ impl MapEditor {
             return Err("Choose a different active map.".into());
         }
         d.pin_destination = id.map(str::to_owned);
+        d.choice_cursors[ChoiceSection::Destination.index()].generation = epoch();
         Ok(())
+    }
+    fn chooser_current(
+        &self,
+        expected: &EditIdentity,
+        section: ChoiceSection,
+        prior: ChoiceCursor,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|d| {
+            &d.identity == expected
+                && d.ghost.is_none()
+                && d.choice_cursors[section.index()] == prior
+                && (section != ChoiceSection::Pin || !d.pin_form_dirty())
+        })
+    }
+    fn chooser_page(
+        &mut self,
+        expected: &EditIdentity,
+        section: ChoiceSection,
+        prior: ChoiceCursor,
+        next: usize,
+        total: usize,
+    ) {
+        if self.chooser_current(expected, section, prior) {
+            let _ = self.draft.as_mut().unwrap().choice_cursors[section.index()]
+                .change(prior, next, total);
+        }
+    }
+    #[allow(clippy::too_many_arguments)] // exact callback admission fields
+    fn attachment_row_current(
+        &self,
+        expected: &EditIdentity,
+        cursor: ChoiceCursor,
+        review: bool,
+        index: usize,
+        id: &str,
+        selected: bool,
+        catalog: &Catalog,
+    ) -> bool {
+        let section = if review {
+            ChoiceSection::SelectedAttachment
+        } else {
+            ChoiceSection::Attachment
+        };
+        self.chooser_current(expected, section, cursor)
+            && self.draft.as_ref().is_some_and(|d| {
+                (if review {
+                    selected
+                        && cursor.window(d.location_ids.len()).contains(index)
+                        && d.location_ids.get(index).is_some_and(|v| v == id)
+                } else {
+                    cursor.window(catalog.locations.len()).contains(index)
+                        && catalog.locations.get(index).is_some_and(|v| v.id == id)
+                        && d.location_ids.iter().any(|v| v == id) == selected
+                }) && catalog.validate().is_ok()
+            })
+    }
+    #[allow(clippy::too_many_arguments)] // exact callback admission fields
+    fn link_row_current(
+        &self,
+        expected: &EditIdentity,
+        section: ChoiceSection,
+        cursor: ChoiceCursor,
+        index: Option<usize>,
+        id: Option<&str>,
+        previous: Option<&str>,
+        catalog: &Catalog,
+    ) -> bool {
+        self.chooser_current(expected, section, cursor)
+            && self.draft.as_ref().is_some_and(|d| {
+                (match section {
+                    ChoiceSection::Pin => {
+                        d.selection.as_deref() == previous
+                            && if let Some(i) = index {
+                                cursor.window(d.accepted.pins.len()).contains(i)
+                                    && d.accepted
+                                        .pins
+                                        .get(i)
+                                        .is_some_and(|p| Some(p.id.as_str()) == id)
+                            } else {
+                                id.is_none()
+                            }
+                    }
+                    ChoiceSection::Location => {
+                        d.pin_location.as_deref() == previous
+                            && index.is_some_and(|i| {
+                                cursor.window(catalog.locations.len()).contains(i)
+                                    && catalog
+                                        .locations
+                                        .get(i)
+                                        .is_some_and(|c| Some(c.id.as_str()) == id)
+                            })
+                    }
+                    ChoiceSection::Destination => {
+                        d.pin_destination.as_deref() == previous
+                            && if let Some(i) = index {
+                                let eligible =
+                                    || catalog.maps.iter().filter(|c| c.id != d.accepted.id);
+                                cursor.window(eligible().count()).contains(i)
+                                    && eligible().nth(i).is_some_and(|c| Some(c.id.as_str()) == id)
+                            } else {
+                                id.is_none()
+                            }
+                    }
+                    _ => false,
+                }) && previous != id
+                    && catalog.validate().is_ok()
+            })
     }
     pub fn arm(&mut self, mode: PlacementMode) -> Result<(), String> {
         let d = self.draft.as_mut().ok_or("No map draft.")?;
@@ -1318,6 +1597,103 @@ fn button<S: 'static>(
         .build(kit)
         .key(key)
 }
+/// Owner token supplied by the shell for the exact visible mount. Catalog and
+/// owner comparisons are exact at admission; the digest only keys UI nodes.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ChoiceOwner {
+    pub host_generation: u64,
+    pub mode_generation: u64,
+    pub path: Option<PathBuf>,
+    pub campaign_id: String,
+    pub revision: u64,
+    pub workspace_revision: u64,
+    pub layout_id: crate::workspace::Id,
+    pub pane_id: crate::workspace::Id,
+    pub tab_id: crate::workspace::Id,
+    pub map_mount_epoch: Option<u64>,
+    pub directory_pane_epoch: Option<u64>,
+}
+struct ChoiceAdmission<S> {
+    owner: Option<ChoiceOwner>,
+    catalog: Arc<Catalog>,
+    current: fn(&S) -> Option<ChoiceOwner>,
+    catalog_current: fn(&S, &Catalog) -> bool,
+}
+impl<S> Clone for ChoiceAdmission<S> {
+    fn clone(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            catalog: self.catalog.clone(),
+            current: self.current,
+            catalog_current: self.catalog_current,
+        }
+    }
+}
+impl<S> ChoiceAdmission<S> {
+    fn admits(&self, s: &S) -> bool {
+        self.owner.is_some()
+            && (self.current)(s) == self.owner
+            && (self.catalog_current)(s, &self.catalog)
+    }
+    fn key(&self, prefix: &str, draft: u64, cursor: ChoiceCursor) -> String {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.owner.hash(&mut hasher);
+        self.catalog.hash(&mut hasher);
+        format!(
+            "{prefix}-scope-{draft}-{}-{}-{:016x}",
+            cursor.page,
+            cursor.generation,
+            hasher.finish()
+        )
+    }
+}
+fn choice_row(scope: &str, id: &str, content: El) -> El {
+    col().key(format!("{scope}-row-{id}")).child(content)
+}
+fn page_controls<S: 'static>(
+    kit: &Kit,
+    prefix: &str,
+    scope: &str,
+    window: ChoiceWindow,
+    enabled: bool,
+    action: impl Fn(&mut S, usize) + Clone + 'static,
+) -> Option<El> {
+    if window.pages <= 1 {
+        return None;
+    }
+    let previous = action.clone();
+    Some(
+        row()
+            .gap(4.)
+            .scroll_x()
+            .key(format!("{scope}-pager"))
+            .child(button(
+                kit,
+                format!("{prefix}-page-prev"),
+                "Previous",
+                false,
+                enabled && window.page > 0,
+                move |s| previous(s, window.page.saturating_sub(1)),
+            ))
+            .child(
+                label(format!(
+                    "Page {} of {} · {} choices",
+                    window.page + 1,
+                    window.pages,
+                    window.total
+                ))
+                .key(format!("{prefix}-page-status")),
+            )
+            .child(button(
+                kit,
+                format!("{prefix}-page-next"),
+                "Next",
+                false,
+                enabled && window.page + 1 < window.pages,
+                move |s| action(s, window.page + 1),
+            )),
+    )
+}
 fn field<S: 'static>(
     key: String,
     name: &str,
@@ -1340,7 +1716,12 @@ fn field<S: 'static>(
 
 /// Explicit create controls. The image button delegates to the host app's
 /// picker/prepare flow; the Create callback must obtain guarded candidate().
-pub struct CreateActions<S> {
+pub(crate) struct CreateActions<S> {
+    /// UI-only browsing lens; no authoring generation or canvas mutation.
+    pub browse: fn(&mut S) -> &mut MapCreateEditor,
+    pub choice_owner: fn(&S) -> Option<ChoiceOwner>,
+    pub choice_catalog_current: fn(&S, &Catalog) -> bool,
+    pub rendered_owner: Option<ChoiceOwner>,
     pub choose_image: fn(&mut S),
     pub cancel_image: fn(&mut S, &crate::image_jobs::Ticket),
     pub image_ticket: Option<crate::image_jobs::Ticket>,
@@ -1349,7 +1730,7 @@ pub struct CreateActions<S> {
     pub confirm: fn(&mut S),
     pub discard: fn(&mut S),
 }
-pub fn create_view<S: 'static>(
+pub(crate) fn create_view<S: 'static>(
     editor: &MapCreateEditor,
     catalog: &Catalog,
     kit: &Kit,
@@ -1358,6 +1739,10 @@ pub fn create_view<S: 'static>(
     actions: CreateActions<S>,
 ) -> El {
     let CreateActions {
+        browse,
+        choice_owner,
+        choice_catalog_current,
+        rendered_owner,
         choose_image,
         cancel_image,
         image_ticket,
@@ -1370,6 +1755,21 @@ pub fn create_view<S: 'static>(
         return label("Start a new map draft.");
     };
     let epoch = d.guard.draft_epoch;
+    let catalog = Arc::new(Catalog::clone(catalog));
+    let admission = ChoiceAdmission {
+        owner: rendered_owner,
+        catalog: Arc::clone(&catalog),
+        current: choice_owner,
+        catalog_current: choice_catalog_current,
+    };
+    let chooser_enabled = admission.owner.is_some();
+    let selected: HashSet<&str> = d.location_ids.iter().map(String::as_str).collect();
+    let location_index: HashMap<&str, &NamedChoice> = catalog
+        .locations
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let duplicates = duplicate_names(catalog.locations.iter().map(|c| c.name.as_str()));
     let mut pane = col()
         .gap(7.)
         .padding(8.)
@@ -1401,20 +1801,126 @@ pub fn create_view<S: 'static>(
     pane = pane
         .child(kinds)
         .child(label("Attached locations (optional)"));
-    for (index, choice) in catalog.locations.iter().take(MAX_CHOICES).enumerate() {
+    let cursor = d.attachment_cursor;
+    let window = cursor.window(catalog.locations.len());
+    let scope = admission.key(&format!("{prefix}-location"), epoch, cursor);
+    let expected = d.guard.clone();
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
+        kit,
+        &format!("{prefix}-location"),
+        &scope,
+        window,
+        chooser_enabled && d.pending.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).attachment_page(&expected, cursor, page, window.total);
+            }
+        },
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, choice) in catalog
+        .locations
+        .iter()
+        .enumerate()
+        .skip(window.start)
+        .take(window.end - window.start)
+    {
         let id = choice.id.clone();
-        let cat = catalog.clone();
-        pane = pane.child(button(
-            kit,
-            format!("{prefix}-location-{index}"),
-            &choice.name,
-            d.location_ids.contains(&id),
-            d.pending.is_none(),
-            move |s| {
-                if lens(s).guard().is_some_and(|g| g.draft_epoch == epoch) {
-                    let _ = lens(s).toggle_location(&id, &cat);
-                }
-            },
+        let was_selected = selected.contains(id.as_str());
+        let cat = Arc::clone(&catalog);
+        let expected = d.guard.clone();
+        let admit = admission.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            &choice.id,
+            button(
+                kit,
+                format!("{prefix}-location-{index}"),
+                &choice_title(&choice.name, &id, &duplicates),
+                was_selected,
+                chooser_enabled && d.pending.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).attachment_row_current(
+                            &expected,
+                            cursor,
+                            false,
+                            index,
+                            &id,
+                            was_selected,
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).toggle_location(&id, &cat);
+                    }
+                },
+            ),
+        ));
+    }
+    let review_cursor = d.selected_cursor;
+    let review = review_cursor.window(d.location_ids.len());
+    let scope = admission.key(&format!("{prefix}-location-selected"), epoch, review_cursor);
+    if review.total > 0 {
+        pane = pane.child(label(format!("Attached locations · {}", review.total)));
+    }
+    let expected = d.guard.clone();
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
+        kit,
+        &format!("{prefix}-location-selected"),
+        &scope,
+        review,
+        chooser_enabled && d.pending.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).review_page(&expected, review_cursor, page);
+            }
+        },
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, id) in d
+        .location_ids
+        .iter()
+        .enumerate()
+        .skip(review.start)
+        .take(review.end - review.start)
+    {
+        let caption = location_index.get(id.as_str()).map_or_else(
+            || format!("Unavailable location · {id}"),
+            |c| choice_title(&c.name, id, &duplicates),
+        );
+        let old = id.clone();
+        let cat = Arc::clone(&catalog);
+        let expected = d.guard.clone();
+        let admit = admission.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            id,
+            button(
+                kit,
+                format!("{prefix}-location-selected-{id}"),
+                &format!("Remove attached · {caption}"),
+                true,
+                chooser_enabled && d.pending.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).attachment_row_current(
+                            &expected,
+                            review_cursor,
+                            true,
+                            index,
+                            &old,
+                            true,
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).toggle_location(&old, &cat);
+                    }
+                },
+            ),
         ));
     }
     pane.child(label(
@@ -1478,12 +1984,17 @@ pub fn create_view<S: 'static>(
 
 /// Metadata and pin/party placement controls. Actual canvas clicks or drags
 /// call stage_click/stage_move; the ghost remains local until Confirm.
-pub struct EditActions<S> {
+pub(crate) struct EditActions<S> {
+    /// UI-only browsing lens; no authoring generation or canvas mutation.
+    pub browse: fn(&mut S) -> &mut MapEditor,
+    pub choice_owner: fn(&S) -> Option<ChoiceOwner>,
+    pub choice_catalog_current: fn(&S, &Catalog) -> bool,
+    pub rendered_owner: Option<ChoiceOwner>,
     pub confirm: fn(&mut S),
     pub discard: fn(&mut S),
     pub cancel_placement: fn(&mut S),
 }
-pub fn edit_view<S: 'static>(
+pub(crate) fn edit_view<S: 'static>(
     editor: &MapEditor,
     catalog: &Catalog,
     kit: &Kit,
@@ -1492,6 +2003,10 @@ pub fn edit_view<S: 'static>(
     actions: EditActions<S>,
 ) -> El {
     let EditActions {
+        browse,
+        choice_owner,
+        choice_catalog_current,
+        rendered_owner,
         confirm,
         discard,
         cancel_placement,
@@ -1500,24 +2015,47 @@ pub fn edit_view<S: 'static>(
         return label("Open a map to author its placements.");
     };
     let epoch = d.identity.draft_epoch;
+    let catalog = Arc::new(Catalog::clone(catalog));
+    let admission = ChoiceAdmission {
+        owner: rendered_owner,
+        catalog: Arc::clone(&catalog),
+        current: choice_owner,
+        catalog_current: choice_catalog_current,
+    };
+    let chooser_enabled = admission.owner.is_some();
+    let selected: HashSet<&str> = d.location_ids.iter().map(String::as_str).collect();
+    let location_index: HashMap<&str, &NamedChoice> = catalog
+        .locations
+        .iter()
+        .map(|c| (c.id.as_str(), c))
+        .collect();
+    let location_duplicates = duplicate_names(catalog.locations.iter().map(|c| c.name.as_str()));
+    let map_duplicates = duplicate_names(catalog.maps.iter().map(|c| c.name.as_str()));
+    let pin_duplicates = duplicate_names(d.accepted.pins.iter().map(|p| p.label.as_str()));
     let bound = move |s: &mut S| lens(s).identity().is_some_and(|i| i.draft_epoch == epoch);
     let mut pane = col()
         .w_full()
         .gap(7.)
         .padding(8.)
-        .child(label(if d.dirty() {
-            "Unsaved map authoring draft"
-        } else {
-            "Accepted map authoring"
-        }))
+        .child(
+            label(if d.dirty() {
+                "Unsaved map authoring draft"
+            } else {
+                "Accepted map authoring"
+            })
+            .key(format!("{prefix}-draft-status")),
+        )
         .child(field(
             format!("{prefix}-name"),
             "Map name",
             &d.name,
             move |s| lens(s).bound_name(epoch),
         ))
-        .child(label("Map kind / attached locations"));
-    let mut kinds = row().gap(4.).scroll_x();
+        .child(label("Map kind / attached locations").key(format!("{prefix}-metadata-heading")));
+    let mut kinds = row()
+        .key(format!("{prefix}-kind-actions"))
+        .gap(4.)
+        .scroll_x();
     for kind in MapKind::ALL {
         kinds = kinds.child(button(
             kit,
@@ -1533,44 +2071,156 @@ pub fn edit_view<S: 'static>(
         ));
     }
     pane = pane.child(kinds);
-    for (index, c) in catalog.locations.iter().take(MAX_CHOICES).enumerate() {
+    let attachment_cursor = d.choice_cursors[ChoiceSection::Attachment.index()];
+    let attachment_window = attachment_cursor.window(catalog.locations.len());
+    let scope = admission.key(&format!("{prefix}-attach"), epoch, attachment_cursor);
+    let expected = d.identity.clone();
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
+        kit,
+        &format!("{prefix}-attach"),
+        &scope,
+        attachment_window,
+        chooser_enabled && d.ghost.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).chooser_page(
+                    &expected,
+                    ChoiceSection::Attachment,
+                    attachment_cursor,
+                    page,
+                    attachment_window.total,
+                );
+            }
+        },
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, c) in catalog
+        .locations
+        .iter()
+        .enumerate()
+        .skip(attachment_window.start)
+        .take(attachment_window.end - attachment_window.start)
+    {
         let id = c.id.clone();
-        let cat = catalog.clone();
-        pane = pane.child(button(
-            kit,
-            format!("{prefix}-attach-{index}"),
-            &c.name,
-            d.location_ids.contains(&id),
-            d.ghost.is_none(),
-            move |s| {
-                if bound(s) {
-                    let _ = lens(s).toggle_location(&id, &cat);
-                }
-            },
+        let was_selected = selected.contains(id.as_str());
+        let cat = Arc::clone(&catalog);
+        let expected = d.identity.clone();
+        let admit = admission.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            &c.id,
+            button(
+                kit,
+                format!("{prefix}-attach-{index}"),
+                &choice_title(&c.name, &id, &location_duplicates),
+                was_selected,
+                chooser_enabled && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).attachment_row_current(
+                            &expected,
+                            attachment_cursor,
+                            false,
+                            index,
+                            &id,
+                            was_selected,
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).toggle_location(&id, &cat);
+                    }
+                },
+            ),
         ));
     }
-    for id in d
+    let review_cursor = d.choice_cursors[ChoiceSection::SelectedAttachment.index()];
+    let review = review_cursor.window(d.location_ids.len());
+    let scope = admission.key(&format!("{prefix}-attach-selected"), epoch, review_cursor);
+    if review.total > 0 {
+        pane = pane.child(
+            label(format!("Attached locations · {}", review.total))
+                .key(format!("{prefix}-attached-summary")),
+        );
+    }
+    let expected = d.identity.clone();
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
+        kit,
+        &format!("{prefix}-attach-selected"),
+        &scope,
+        review,
+        chooser_enabled && d.ghost.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).chooser_page(
+                    &expected,
+                    ChoiceSection::SelectedAttachment,
+                    review_cursor,
+                    page,
+                    review.total,
+                );
+            }
+        },
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, id) in d
         .location_ids
         .iter()
-        .filter(|id| !catalog.contains_location(id))
+        .enumerate()
+        .skip(review.start)
+        .take(review.end - review.start)
     {
+        let choice = location_index.get(id.as_str());
+        let (key, caption) = match choice {
+            Some(c) => (
+                format!("{prefix}-attach-selected-{id}"),
+                format!(
+                    "Remove attached · {}",
+                    choice_title(&c.name, id, &location_duplicates)
+                ),
+            ),
+            None => (
+                format!("{prefix}-detach-unavailable-{id}"),
+                format!("Remove unavailable attachment · {id}"),
+            ),
+        };
         let old = id.clone();
-        let cat = catalog.clone();
-        pane = pane.child(button(
-            kit,
-            format!("{prefix}-detach-unavailable-{id}"),
-            "Remove unavailable attachment",
-            false,
-            true,
-            move |s| {
-                if bound(s) {
-                    let _ = lens(s).toggle_location(&old, &cat);
-                }
-            },
+        let cat = Arc::clone(&catalog);
+        let expected = d.identity.clone();
+        let admit = admission.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            id,
+            button(
+                kit,
+                key,
+                &caption,
+                choice.is_some(),
+                chooser_enabled && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).attachment_row_current(
+                            &expected,
+                            review_cursor,
+                            true,
+                            index,
+                            &old,
+                            true,
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).toggle_location(&old, &cat);
+                    }
+                },
+            ),
         ));
     }
     pane = pane.child(
         row()
+            .key(format!("{prefix}-metadata-actions"))
             .gap(4.)
             .child(button(
                 kit,
@@ -1597,33 +2247,129 @@ pub fn edit_view<S: 'static>(
                 },
             )),
     );
-    pane = pane.child(label("Pins and party marker · deliberate placement"));
-    let mut pins = row().gap(4.).scroll_x().child(button(
+    pane = pane.child(
+        label("Pins and party marker · deliberate placement")
+            .key(format!("{prefix}-placement-heading")),
+    );
+    let pin_cursor = d.choice_cursors[ChoiceSection::Pin.index()];
+    let pin_window = pin_cursor.window(d.accepted.pins.len());
+    let expected = d.identity.clone();
+    let scope = admission.key(&format!("{prefix}-pin"), epoch, pin_cursor);
+    let admit = admission.clone();
+    let previous = d.selection.clone();
+    let new_expected = d.identity.clone();
+    let cat = Arc::clone(&catalog);
+    let mut pins = row()
+        .key(format!("{prefix}-pin-selection-actions"))
+        .gap(4.)
+        .scroll_x()
+        .child(choice_row(
+            &format!("{scope}-special"),
+            "new-pin",
+            button(
+                kit,
+                format!("{prefix}-new-pin"),
+                "New pin",
+                d.selection.is_none(),
+                chooser_enabled && !d.pin_form_dirty() && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).link_row_current(
+                            &new_expected,
+                            ChoiceSection::Pin,
+                            pin_cursor,
+                            None,
+                            None,
+                            previous.as_deref(),
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).select_pin(None);
+                    }
+                },
+            ),
+        ));
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
         kit,
-        format!("{prefix}-new-pin"),
-        "New pin",
-        d.selection.is_none(),
-        !d.pin_form_dirty() && d.ghost.is_none(),
-        move |s| {
-            if bound(s) {
-                let _ = lens(s).select_pin(None);
+        &format!("{prefix}-pin"),
+        &scope,
+        pin_window,
+        chooser_enabled && !d.pin_form_dirty() && d.ghost.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).chooser_page(
+                    &expected,
+                    ChoiceSection::Pin,
+                    pin_cursor,
+                    page,
+                    pin_window.total,
+                );
             }
         },
-    ));
-    for (index, p) in d.accepted.pins.iter().take(MAX_CHOICES).enumerate() {
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, p) in d
+        .accepted
+        .pins
+        .iter()
+        .enumerate()
+        .skip(pin_window.start)
+        .take(pin_window.end - pin_window.start)
+    {
         let id = p.id.clone();
-        pins = pins.child(button(
-            kit,
-            format!("{prefix}-pin-{index}"),
-            if p.label.is_empty() { "Pin" } else { &p.label },
-            d.selection.as_ref() == Some(&id),
-            !d.pin_form_dirty() && d.ghost.is_none(),
-            move |s| {
-                if bound(s) {
-                    let _ = lens(s).select_pin(Some(&id));
-                }
-            },
+        let cat = Arc::clone(&catalog);
+        let expected = d.identity.clone();
+        let admit = admission.clone();
+        let previous = d.selection.clone();
+        pins = pins.child(choice_row(
+            &scope,
+            &p.id,
+            button(
+                kit,
+                format!("{prefix}-pin-{index}"),
+                &(if p.label.is_empty() {
+                    format!("Pin · {id}")
+                } else {
+                    choice_title(&p.label, &id, &pin_duplicates)
+                }),
+                d.selection.as_ref() == Some(&id),
+                chooser_enabled && !d.pin_form_dirty() && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).link_row_current(
+                            &expected,
+                            ChoiceSection::Pin,
+                            pin_cursor,
+                            Some(index),
+                            Some(&id),
+                            previous.as_deref(),
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).select_pin(Some(&id));
+                    }
+                },
+            ),
         ));
+    }
+    if let Some(id) = &d.selection
+        && let Some((index, p)) = d
+            .accepted
+            .pins
+            .iter()
+            .enumerate()
+            .find(|(_, p)| &p.id == id)
+        && !pin_window.contains(index)
+    {
+        pane = pane.child(
+            label(format!(
+                "Selected pin · {}",
+                choice_title(&p.label, id, &pin_duplicates)
+            ))
+            .key(format!("{prefix}-pin-off-page")),
+        );
     }
     pane = pane.child(pins).child(field(
         format!("{prefix}-pin-label"),
@@ -1631,62 +2377,213 @@ pub fn edit_view<S: 'static>(
         &d.pin_label,
         move |s| lens(s).bound_pin_label(epoch),
     ));
-    for (index, c) in catalog.locations.iter().take(MAX_CHOICES).enumerate() {
-        let id = c.id.clone();
-        let cat = catalog.clone();
-        pane = pane.child(button(
-            kit,
-            format!("{prefix}-pin-location-{index}"),
-            &c.name,
-            d.pin_location.as_ref() == Some(&id),
-            d.ghost.is_none(),
-            move |s| {
-                if bound(s) {
-                    let _ = lens(s).set_pin_location(&id, &cat);
-                }
-            },
-        ));
-    }
-    pane = pane.child(label("Optional linked map shortcut"));
-    let cat = catalog.clone();
-    pane = pane.child(button(
+    let location_cursor = d.choice_cursors[ChoiceSection::Location.index()];
+    let location_window = location_cursor.window(catalog.locations.len());
+    let expected = d.identity.clone();
+    let scope = admission.key(&format!("{prefix}-pin-location"), epoch, location_cursor);
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
         kit,
-        format!("{prefix}-destination-none"),
-        "No shortcut",
-        d.pin_destination.is_none(),
-        d.ghost.is_none(),
-        move |s| {
-            if bound(s) {
-                let _ = lens(s).set_pin_destination(None, &cat);
+        &format!("{prefix}-pin-location"),
+        &scope,
+        location_window,
+        chooser_enabled && d.ghost.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).chooser_page(
+                    &expected,
+                    ChoiceSection::Location,
+                    location_cursor,
+                    page,
+                    location_window.total,
+                );
             }
         },
+    ) {
+        pane = pane.child(controls);
+    }
+    for (index, c) in catalog
+        .locations
+        .iter()
+        .enumerate()
+        .skip(location_window.start)
+        .take(location_window.end - location_window.start)
+    {
+        let id = c.id.clone();
+        let cat = Arc::clone(&catalog);
+        let expected = d.identity.clone();
+        let admit = admission.clone();
+        let previous = d.pin_location.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            &c.id,
+            button(
+                kit,
+                format!("{prefix}-pin-location-{index}"),
+                &choice_title(&c.name, &id, &location_duplicates),
+                d.pin_location.as_ref() == Some(&id),
+                chooser_enabled && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).link_row_current(
+                            &expected,
+                            ChoiceSection::Location,
+                            location_cursor,
+                            Some(index),
+                            Some(&id),
+                            previous.as_deref(),
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).set_pin_location(&id, &cat);
+                    }
+                },
+            ),
+        ));
+    }
+    if let Some(id) = &d.pin_location {
+        let match_ = catalog
+            .locations
+            .iter()
+            .enumerate()
+            .find(|(_, c)| &c.id == id);
+        if !match_.is_some_and(|(index, _)| location_window.contains(index)) {
+            let caption = match_.map_or_else(
+                || format!("Unavailable location · {id}"),
+                |(_, c)| choice_title(&c.name, id, &location_duplicates),
+            );
+            pane = pane.child(
+                label(format!("Selected location · {caption}"))
+                    .key(format!("{prefix}-pin-location-off-page")),
+            );
+        }
+    }
+    pane =
+        pane.child(label("Optional linked map shortcut").key(format!("{prefix}-shortcut-heading")));
+    let destination_cursor = d.choice_cursors[ChoiceSection::Destination.index()];
+    let destination_window = destination_cursor.window(
+        catalog
+            .maps
+            .iter()
+            .filter(|c| c.id != d.accepted.id)
+            .count(),
+    );
+    let expected = d.identity.clone();
+    let scope = admission.key(&format!("{prefix}-destination"), epoch, destination_cursor);
+    let admit = admission.clone();
+    if let Some(controls) = page_controls(
+        kit,
+        &format!("{prefix}-destination"),
+        &scope,
+        destination_window,
+        chooser_enabled && d.ghost.is_none(),
+        move |s, page| {
+            if admit.admits(s) {
+                browse(s).chooser_page(
+                    &expected,
+                    ChoiceSection::Destination,
+                    destination_cursor,
+                    page,
+                    destination_window.total,
+                );
+            }
+        },
+    ) {
+        pane = pane.child(controls);
+    }
+    let cat = Arc::clone(&catalog);
+    let expected = d.identity.clone();
+    let admit = admission.clone();
+    let previous = d.pin_destination.clone();
+    pane = pane.child(choice_row(
+        &format!("{scope}-special"),
+        "no-shortcut",
+        button(
+            kit,
+            format!("{prefix}-destination-none"),
+            "No shortcut",
+            d.pin_destination.is_none(),
+            chooser_enabled && d.ghost.is_none(),
+            move |s| {
+                if admit.admits(s)
+                    && browse(s).link_row_current(
+                        &expected,
+                        ChoiceSection::Destination,
+                        destination_cursor,
+                        None,
+                        None,
+                        previous.as_deref(),
+                        &cat,
+                    )
+                {
+                    let _ = lens(s).set_pin_destination(None, &cat);
+                }
+            },
+        ),
     ));
     for (index, c) in catalog
         .maps
         .iter()
         .filter(|c| c.id != d.accepted.id)
-        .take(MAX_CHOICES)
         .enumerate()
+        .skip(destination_window.start)
+        .take(destination_window.end - destination_window.start)
     {
         let id = c.id.clone();
-        let cat = catalog.clone();
-        pane = pane.child(button(
-            kit,
-            format!("{prefix}-destination-{index}"),
-            &c.name,
-            d.pin_destination.as_ref() == Some(&id),
-            d.ghost.is_none(),
-            move |s| {
-                if bound(s) {
-                    let _ = lens(s).set_pin_destination(Some(&id), &cat);
-                }
-            },
+        let cat = Arc::clone(&catalog);
+        let expected = d.identity.clone();
+        let admit = admission.clone();
+        let previous = d.pin_destination.clone();
+        pane = pane.child(choice_row(
+            &scope,
+            &c.id,
+            button(
+                kit,
+                format!("{prefix}-destination-{index}"),
+                &choice_title(&c.name, &id, &map_duplicates),
+                d.pin_destination.as_ref() == Some(&id),
+                chooser_enabled && d.ghost.is_none(),
+                move |s| {
+                    if admit.admits(s)
+                        && browse(s).link_row_current(
+                            &expected,
+                            ChoiceSection::Destination,
+                            destination_cursor,
+                            Some(index),
+                            Some(&id),
+                            previous.as_deref(),
+                            &cat,
+                        )
+                    {
+                        let _ = lens(s).set_pin_destination(Some(&id), &cat);
+                    }
+                },
+            ),
         ));
     }
-    let cat = catalog.clone();
+    if let Some(id) = &d.pin_destination {
+        let match_ = catalog
+            .maps
+            .iter()
+            .filter(|c| c.id != d.accepted.id)
+            .enumerate()
+            .find(|(_, c)| &c.id == id);
+        if !match_.is_some_and(|(index, _)| destination_window.contains(index)) {
+            let caption = match_.map_or_else(
+                || format!("Unavailable map · {id}"),
+                |(_, c)| choice_title(&c.name, id, &map_duplicates),
+            );
+            pane = pane.child(
+                label(format!("Selected shortcut · {caption}"))
+                    .key(format!("{prefix}-destination-off-page")),
+            );
+        }
+    }
+    let cat = Arc::clone(&catalog);
     let ready = !d.metadata_dirty() && d.ghost.is_none();
     pane = pane.child(
         row()
+            .key(format!("{prefix}-placement-actions"))
             .gap(4.)
             .scroll_x()
             .child(button(
@@ -1764,10 +2661,14 @@ pub fn edit_view<S: 'static>(
             .key(format!("{prefix}-ghost")),
         );
     } else if d.mode != PlacementMode::Select {
-        pane = pane.child(label("Click on the fictional map to stage a ghost."));
+        pane = pane.child(
+            label("Click on the fictional map to stage a ghost.")
+                .key(format!("{prefix}-armed-hint")),
+        );
     }
     pane.child(
         row()
+            .key(format!("{prefix}-placement-confirmation"))
             .gap(5.)
             .child(button(
                 kit,
@@ -2105,6 +3006,22 @@ mod tests {
         }
     }
 
+    fn fixture_owner() -> ChoiceOwner {
+        ChoiceOwner {
+            host_generation: 1,
+            mode_generation: 1,
+            path: None,
+            campaign_id: "synthetic".into(),
+            revision: 7,
+            workspace_revision: 1,
+            layout_id: 1,
+            pane_id: 2,
+            tab_id: 3,
+            map_mount_epoch: None,
+            directory_pane_epoch: None,
+        }
+    }
+
     fn fixture_view(s: &UiFixture, _: &mut rune::Cx<UiFixture>) -> El {
         let kit = Kit::neutral(true);
         if s.creating {
@@ -2115,6 +3032,10 @@ mod tests {
                 "new",
                 |s: &mut UiFixture| &mut s.create,
                 CreateActions::<UiFixture> {
+                    browse: |s| &mut s.create,
+                    choice_owner: |s| s.creating.then(fixture_owner),
+                    choice_catalog_current: |s, c| &s.catalog == c,
+                    rendered_owner: Some(fixture_owner()),
                     choose_image: |s| {
                         let t = s.create.begin_prepare().unwrap();
                         s.create.accept_prepared(&t, prepared_fixture()).unwrap();
@@ -2143,6 +3064,10 @@ mod tests {
                     "edit",
                     |s: &mut UiFixture| &mut s.editor,
                     EditActions::<UiFixture> {
+                        browse: |s| &mut s.editor,
+                        choice_owner: |s| (!s.creating).then(fixture_owner),
+                        choice_catalog_current: |s, c| &s.catalog == c,
+                        rendered_owner: Some(fixture_owner()),
                         confirm: |s| {
                             s.updates
                                 .push(s.editor.candidate("synthetic", 7, &s.catalog).unwrap())
@@ -2182,6 +3107,122 @@ mod tests {
         rt.pointer_down(x, y);
         rt.pointer_up(x, y);
         settle(rt);
+    }
+
+    #[test]
+    fn map_authoring_inner_root_keys_retain_groups_across_armed_ghost_and_attachment_changes() {
+        fn path(rt: &rune::Runtime<UiFixture>, key: &str) -> String {
+            let elements = rt.elements();
+            let found = elements
+                .iter()
+                .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "exact live map authoring control {key}");
+            found[0].path.clone()
+        }
+        fn stable_paths(rt: &rune::Runtime<UiFixture>) -> Vec<String> {
+            [
+                "edit-draft-status",
+                "edit-metadata-heading",
+                "edit-kind-actions",
+                "edit-metadata-actions",
+                "edit-placement-heading",
+                "edit-pin-selection-actions",
+                "edit-pin-label",
+                "edit-shortcut-heading",
+                "edit-placement-actions",
+                "edit-placement-confirmation",
+                "edit-confirm-placement",
+                "edit-cancel-placement",
+            ]
+            .iter()
+            .map(|key| path(rt, key))
+            .collect()
+        }
+        let original = wire();
+        let mut editor = MapEditor::default();
+        editor.open("synthetic", 7, original.clone()).unwrap();
+        let mut rt = rune::Runtime::new(
+            UiFixture {
+                editor,
+                create: MapCreateEditor::default(),
+                catalog: catalog(),
+                creating: false,
+                created: None,
+                updates: vec![],
+            },
+            fixture_view,
+            (1100., 1700.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let stable = stable_paths(&rt);
+        let summary = path(&rt, "edit-attached-summary");
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert!(rt.find("edit-ghost").is_none());
+        assert!(rt.state.updates.is_empty());
+
+        // A conditional attachment caption may disappear without shifting
+        // any of the unrelated metadata or placement action identities.
+        tap(&mut rt, "edit-attach-0");
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.find("edit-attached-summary").is_none());
+        assert!(rt.state.editor.is_dirty() && rt.state.updates.is_empty());
+        assert!(
+            rt.state
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .is_empty()
+        );
+        tap(&mut rt, "edit-discard");
+        assert_eq!(path(&rt, "edit-attached-summary"), summary);
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(!rt.state.editor.is_dirty() && rt.state.updates.is_empty());
+
+        tap(&mut rt, "edit-arm-party");
+        let hint = path(&rt, "edit-armed-hint");
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.find("edit-ghost").is_none());
+        assert!(rt.state.updates.is_empty());
+        tap(&mut rt, "edit-cancel-placement");
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.updates.is_empty());
+
+        tap(&mut rt, "edit-arm-party");
+        assert_eq!(path(&rt, "edit-armed-hint"), hint);
+        tap(&mut rt, "canvas-fixture");
+        let ghost = path(&rt, "edit-ghost");
+        assert_ne!(ghost, hint);
+        assert!(rt.find("edit-armed-hint").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.editor.ghost().is_some());
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().raw, original);
+        assert!(rt.state.updates.is_empty());
+        tap(&mut rt, "edit-cancel-placement");
+        assert!(rt.find("edit-ghost").is_none());
+        assert_eq!(stable_paths(&rt), stable);
+        assert!(rt.state.editor.ghost().is_none() && rt.state.updates.is_empty());
+
+        // A second deliberate placement confirms exactly once under the
+        // original accepted map identity; no preceding transition submits.
+        tap(&mut rt, "edit-arm-party");
+        tap(&mut rt, "canvas-fixture");
+        assert_eq!(path(&rt, "edit-ghost"), ghost);
+        assert_eq!(stable_paths(&rt), stable);
+        tap(&mut rt, "edit-confirm-placement");
+        assert_eq!(rt.state.updates.len(), 1);
+        let update = &rt.state.updates[0];
+        assert_eq!(update.identity.campaign_id, "synthetic");
+        assert_eq!(update.identity.map_id, "map-a");
+        assert_eq!(update.identity.expected_revision, 7);
+        assert_eq!(update.before_raw, original);
+        assert_eq!(update.params.map.party, Some(Point::new(0.5, 0.5)));
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().raw, original);
+        assert_eq!(stable_paths(&rt), stable);
     }
 
     #[test]
@@ -2262,5 +3303,430 @@ mod tests {
             rt.state.updates[0].params.map.party,
             Some(Point::new(0.5, 0.5))
         );
+    }
+
+    fn many_choices() -> Catalog {
+        let mut c = catalog();
+        for i in 0..260 {
+            c.locations.push(NamedChoice {
+                id: format!("loc-extra-{i}"),
+                name: format!("Synthetic place {i}"),
+            });
+            c.maps.push(NamedChoice {
+                id: format!("map-extra-{i}"),
+                name: format!("Synthetic map {i}"),
+            });
+        }
+        // Equal names deliberately occur on distant pages; controls still
+        // carry independent exact IDs and display an identity suffix.
+        c.locations[1].name = "Same place".into();
+        c.locations[256].name = "Same place".into();
+        c.maps[1].name = "Same map".into();
+        c.maps[257].name = "Same map".into();
+        c
+    }
+
+    #[test]
+    fn map_chooser_cursor_is_private_local_and_retires_old_pages_and_owners() {
+        let c = many_choices();
+        let mut e = MapEditor::default();
+        e.open("synthetic", 7, wire()).unwrap();
+        let owner = e.identity().unwrap().clone();
+        let prior = e.draft.as_ref().unwrap().choice_cursors[ChoiceSection::Attachment.index()];
+        e.chooser_page(
+            &owner,
+            ChoiceSection::Attachment,
+            prior,
+            1,
+            c.locations.len(),
+        );
+        assert!(!e.is_dirty());
+        assert_eq!(e.identity(), Some(&owner));
+        assert!(!e.chooser_current(&owner, ChoiceSection::Attachment, prior));
+        assert!(!e.attachment_row_current(&owner, prior, false, 1, &c.locations[1].id, false, &c));
+        assert!(
+            !e.is_dirty(),
+            "old row callback must not change map metadata"
+        );
+        let second = e.draft.as_ref().unwrap().choice_cursors[ChoiceSection::Attachment.index()];
+        e.chooser_page(
+            &owner,
+            ChoiceSection::Attachment,
+            second,
+            0,
+            c.locations.len(),
+        );
+        let returned = e.draft.as_ref().unwrap().choice_cursors[ChoiceSection::Attachment.index()];
+        assert_eq!(returned.page, 0);
+        assert_ne!(
+            returned, prior,
+            "return to a page retires its original callbacks"
+        );
+        e.rebase_clean("synthetic", 8, wire()).unwrap();
+        e.chooser_page(
+            &owner,
+            ChoiceSection::Attachment,
+            returned,
+            1,
+            c.locations.len(),
+        );
+        assert_eq!(
+            e.draft.as_ref().unwrap().choice_cursors[ChoiceSection::Attachment.index()],
+            ChoiceCursor::default()
+        );
+        assert!(!e.is_dirty());
+    }
+
+    fn a11y_tap(rt: &mut rune::Runtime<UiFixture>, key: &str) {
+        assert!(
+            rt.accessibility_action(key, rune::accesskit::Action::Click, None),
+            "Control {key} inaccessible"
+        );
+        settle(rt);
+    }
+
+    #[test]
+    fn choice_admission_rejects_stale_mount_catalog_and_duplicate_row_before_authoring() {
+        let mut create = MapCreateEditor::default();
+        create.begin("synthetic", 7).unwrap();
+        let mut fixture = UiFixture {
+            editor: MapEditor::default(),
+            create,
+            catalog: many_choices(),
+            creating: true,
+            created: None,
+            updates: vec![],
+        };
+        let captured = Arc::new(fixture.catalog.clone());
+        let admission = ChoiceAdmission {
+            owner: Some(fixture_owner()),
+            catalog: captured.clone(),
+            current: |s: &UiFixture| s.creating.then(fixture_owner),
+            catalog_current: |s: &UiFixture, c| &s.catalog == c,
+        };
+        let guard = fixture.create.guard().unwrap();
+        let prior = fixture.create.draft.as_ref().unwrap().attachment_cursor;
+        let id = &captured.locations[1].id;
+        assert!(admission.admits(&fixture));
+        assert!(
+            fixture
+                .create
+                .attachment_row_current(&guard, prior, false, 1, id, false, &captured)
+        );
+        assert!(
+            !fixture
+                .create
+                .attachment_row_current(&guard, prior, false, 0, id, false, &captured)
+        );
+        assert!(
+            !fixture
+                .create
+                .attachment_row_current(&guard, prior, false, 1, id, true, &captured)
+        );
+        fixture.create.toggle_location(id, &captured).unwrap();
+        assert!(
+            !fixture
+                .create
+                .attachment_row_current(&guard, prior, false, 1, id, false, &captured)
+        );
+        let scope = admission.key("location", guard.draft_epoch, prior);
+        let mut new = admission.clone();
+        new.owner.as_mut().unwrap().mode_generation += 1;
+        assert!(!new.admits(&fixture));
+        assert_ne!(scope, new.key("location", guard.draft_epoch, prior));
+        fixture.creating = false;
+        assert!(!admission.admits(&fixture));
+        fixture.creating = true;
+        fixture.catalog.locations.swap(0, 1);
+        assert!(!admission.admits(&fixture));
+        new = admission.clone();
+        new.catalog = Arc::new(fixture.catalog.clone());
+        assert_ne!(scope, new.key("location", guard.draft_epoch, prior));
+        let cursor = fixture.create.draft.as_ref().unwrap().attachment_cursor;
+        assert_ne!(scope, admission.key("location", guard.draft_epoch, cursor));
+    }
+
+    #[test]
+    fn actual_rune_selected_review_is_bounded_and_reordered_records_retire_node_ids() {
+        let mut create = MapCreateEditor::default();
+        create.begin("synthetic", 7).unwrap();
+        let c = many_choices();
+        let mut editor = MapEditor::default();
+        editor.open("synthetic", 7, wire()).unwrap();
+        for c1 in c.locations.iter().take(70) {
+            create.toggle_location(&c1.id, &c).unwrap();
+        }
+        // Simulate a retained attachment which has disappeared from the
+        // active catalog, but is still identified exactly in the draft.
+        let unavailable = c.locations[69].id.clone();
+        let mut c = c;
+        c.locations.remove(69);
+        let mut rt = rune::Runtime::new(
+            UiFixture {
+                editor,
+                create,
+                catalog: c,
+                creating: true,
+                created: None,
+                updates: vec![],
+            },
+            fixture_view,
+            (1200., 5600.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let node_id = |rt: &rune::Runtime<UiFixture>, key: &str| {
+            rt.accessibility_tree()
+                .nodes
+                .into_iter()
+                .find(|(_, n)| n.author_id() == Some(key))
+                .unwrap()
+                .0
+        };
+        let old = node_id(&rt, "new-location-0");
+        let old_next = node_id(&rt, "new-location-page-next");
+        let old_id = rt.state.catalog.locations[0].id.clone();
+        rt.update(|s, tx| {
+            s.catalog.locations.swap(0, 1);
+            tx.instant();
+        });
+        settle(&mut rt);
+        assert_ne!(old, node_id(&rt, "new-location-0"));
+        assert_ne!(old_next, node_id(&rt, "new-location-page-next"));
+        assert!(
+            !rt.accessibility_tree()
+                .nodes
+                .iter()
+                .any(|(id, _)| *id == old)
+        );
+        assert_ne!(old_id, rt.state.catalog.locations[0].id);
+        let review = |rt: &rune::Runtime<UiFixture>| {
+            rt.accessibility_tree()
+                .nodes
+                .into_iter()
+                .filter(|(_, n)| {
+                    n.author_id()
+                        .is_some_and(|key| key.starts_with("new-location-selected-loc-"))
+                })
+                .count()
+        };
+        assert_eq!(review(&rt), 32);
+        let first_next = node_id(&rt, "new-location-selected-page-next");
+        a11y_tap(&mut rt, "new-location-selected-page-next");
+        assert_eq!(review(&rt), 32);
+        assert_ne!(first_next, node_id(&rt, "new-location-selected-page-next"));
+        a11y_tap(&mut rt, "new-location-selected-page-next");
+        assert_eq!(review(&rt), 6);
+        let unavailable_key = format!("new-location-selected-{unavailable}");
+        assert!(rt.find(&unavailable_key).is_some());
+        a11y_tap(&mut rt, &unavailable_key);
+        assert_eq!(review(&rt), 5);
+        assert_eq!(
+            rt.state.create.draft.as_ref().unwrap().location_ids.len(),
+            69
+        );
+        assert!(
+            !rt.state
+                .create
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .contains(&unavailable)
+        );
+        a11y_tap(&mut rt, "new-location-selected-page-prev");
+        a11y_tap(&mut rt, "new-location-selected-page-prev");
+        assert_eq!(review(&rt), 32);
+        assert_ne!(first_next, node_id(&rt, "new-location-selected-page-next"));
+        assert!(rt.state.created.is_none());
+    }
+
+    #[test]
+    fn actual_rune_paged_map_attachment_and_pin_link_choosers_use_exact_late_ids() {
+        let c = many_choices();
+        let late_location = c.locations[256].id.clone();
+        let late_map = c.maps[257].id.clone();
+        let mut raw = wire();
+        let pins = raw["pins"].as_array_mut().unwrap();
+        for i in 0..260 {
+            pins.push(json!({"id":format!("pin-extra-{i}"),"x":0.3,"y":0.4,"locationId":"loc-a","label":format!("Synthetic pin {i}"),"destinationMapId":"map-b"}));
+        }
+        let late_pin = pins[256]["id"].as_str().unwrap().to_string();
+        let mut editor = MapEditor::default();
+        editor.open("synthetic", 7, raw).unwrap();
+        let mut create = MapCreateEditor::default();
+        create.begin("synthetic", 7).unwrap();
+        let mut rt = rune::Runtime::new(
+            UiFixture {
+                editor,
+                create,
+                catalog: c,
+                creating: true,
+                created: None,
+                updates: vec![],
+            },
+            fixture_view,
+            (1200., 5600.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let creation_owner = rt.state.create.guard().unwrap();
+        assert!(rt.find("new-location-256").is_none());
+        for _ in 0..8 {
+            a11y_tap(&mut rt, "new-location-page-next");
+        }
+        assert!(rt.find("new-location-1").is_none());
+        assert_eq!(rt.state.create.guard().unwrap(), creation_owner);
+        assert!(
+            rt.state
+                .create
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .is_empty()
+        );
+        assert_eq!(
+            choice_title(
+                "Same place",
+                &late_location,
+                &duplicate_names(rt.state.catalog.locations.iter().map(|c| c.name.as_str()))
+            ),
+            format!("Same place · {late_location}")
+        );
+        a11y_tap(&mut rt, "new-location-256");
+        a11y_tap(&mut rt, "new-location-page-prev");
+        assert_eq!(
+            rt.state
+                .create
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .as_slice(),
+            std::slice::from_ref(&late_location)
+        );
+        assert!(
+            rt.find(&format!("new-location-selected-{late_location}"))
+                .is_some()
+        );
+        assert!(rt.state.created.is_none());
+        a11y_tap(&mut rt, &format!("new-location-selected-{late_location}"));
+        assert!(
+            rt.state
+                .create
+                .draft
+                .as_ref()
+                .unwrap()
+                .location_ids
+                .is_empty()
+        );
+        a11y_tap(&mut rt, "new-location-page-next");
+        a11y_tap(&mut rt, "new-location-256");
+        tap(&mut rt, "new-name");
+        rt.paste("Synthetic map");
+        settle(&mut rt);
+        a11y_tap(&mut rt, "new-image");
+        assert!(rt.state.created.is_none());
+        a11y_tap(&mut rt, "new-create");
+        assert_eq!(
+            rt.state
+                .created
+                .as_ref()
+                .unwrap()
+                .params
+                .location_ids
+                .as_slice(),
+            std::slice::from_ref(&late_location)
+        );
+        // Explicit create confirms the fixture and enters the independently
+        // scoped edit screen; ordinary paging/selecting invokes no Confirm.
+        let edit_owner = rt.state.editor.identity().unwrap().clone();
+        for _ in 0..8 {
+            a11y_tap(&mut rt, "edit-attach-page-next");
+        }
+        assert_eq!(rt.state.editor.identity(), Some(&edit_owner));
+        assert!(!rt.state.editor.is_dirty());
+        assert!(rt.find("edit-attach-1").is_none());
+        a11y_tap(&mut rt, "edit-attach-256");
+        a11y_tap(&mut rt, "edit-attach-page-prev");
+        assert!(
+            rt.find(&format!("edit-attach-selected-{late_location}"))
+                .is_some()
+        );
+        assert!(rt.state.updates.is_empty());
+        a11y_tap(&mut rt, &format!("edit-attach-selected-{late_location}"));
+        assert!(!rt.state.editor.is_dirty());
+        for _ in 0..8 {
+            a11y_tap(&mut rt, "edit-pin-page-next");
+        }
+        assert!(rt.find("edit-pin-0").is_none());
+        a11y_tap(&mut rt, "edit-pin-256");
+        a11y_tap(&mut rt, "edit-pin-page-prev");
+        assert!(rt.find("edit-pin-off-page").is_some());
+        assert_eq!(rt.state.editor.selected_pin().unwrap().id, late_pin);
+        for _ in 0..8 {
+            a11y_tap(&mut rt, "edit-pin-location-page-next");
+        }
+        assert!(!rt.state.editor.is_dirty());
+        a11y_tap(&mut rt, "edit-pin-location-256");
+        a11y_tap(&mut rt, "edit-pin-location-page-prev");
+        assert!(rt.find("edit-pin-location-off-page").is_some());
+        for _ in 0..8 {
+            a11y_tap(&mut rt, "edit-destination-page-next");
+        }
+        a11y_tap(&mut rt, "edit-destination-256");
+        a11y_tap(&mut rt, "edit-destination-page-prev");
+        assert!(rt.find("edit-destination-off-page").is_some());
+        assert_eq!(
+            rt.state
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .pin_location
+                .as_deref(),
+            Some(late_location.as_str())
+        );
+        assert_eq!(
+            rt.state
+                .editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .pin_destination
+                .as_deref(),
+            Some(late_map.as_str())
+        );
+        assert!(rt.state.updates.is_empty());
+        a11y_tap(&mut rt, "edit-relink");
+        assert!(rt.state.editor.ghost().is_some());
+        assert!(rt.state.updates.is_empty());
+        a11y_tap(&mut rt, "edit-confirm-placement");
+        assert_eq!(rt.state.updates.len(), 1);
+        let submitted = &rt.state.updates[0];
+        let changed = submitted
+            .params
+            .map
+            .pins
+            .iter()
+            .find(|p| p.id == late_pin)
+            .unwrap();
+        assert_eq!(changed.location_id, late_location);
+        assert_eq!(
+            changed.destination_map_id.as_deref(),
+            Some(late_map.as_str())
+        );
+        assert!(
+            submitted
+                .params
+                .map
+                .pins
+                .iter()
+                .zip(&submitted.before.pins)
+                .all(|(after, before)| after.id == late_pin || after == before)
+        );
+        assert_eq!(submitted.params.map.location_ids, ["loc-a"]);
+        assert_eq!(submitted.params.map.party, submitted.before.party);
     }
 }

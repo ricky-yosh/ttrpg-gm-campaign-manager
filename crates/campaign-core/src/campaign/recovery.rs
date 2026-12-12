@@ -1031,6 +1031,9 @@ mod tests {
             .unwrap();
         let listed = store.list().unwrap();
         assert_eq!(listed.snapshots.len(), AUTO_RETAIN);
+        // The verified summary always contains the canonical file path; a
+        // temporary directory on macOS can be reached via /var and /private/var.
+        let older = older.canonicalize().unwrap();
         assert!(listed
             .snapshots
             .iter()

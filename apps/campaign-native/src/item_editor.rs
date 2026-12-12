@@ -191,6 +191,27 @@ impl Property {
             }
         }
     }
+    // Retain a dormant raw local buffer in private recovery review whenever
+    // another semantic edit has made the owner draft dirty. This does not
+    // change Property::dirty, candidate values, or the unset semantics.
+    fn dormant_dirty(&self) -> bool {
+        !self.set
+            && (self.text.edit.is_composing()
+                || match self.definition.kind {
+                    FieldKind::Text | FieldKind::Number => self.text.dirty(),
+                    FieldKind::Checkbox => {
+                        self.checkbox
+                            != self
+                                .original
+                                .as_ref()
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false)
+                    }
+                    FieldKind::Choice => {
+                        self.choice.as_deref() != self.original.as_ref().and_then(Value::as_str)
+                    }
+                })
+    }
     fn value(&self) -> Result<Option<Value>, String> {
         if !self.dirty() {
             return Ok(self.original.clone());
@@ -267,12 +288,16 @@ impl Property {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 enum Metadata {
     Name,
     Description,
     GmNotes,
 }
+
+mod recovery;
+pub(crate) use recovery::ItemRecovery;
 #[derive(Clone, Copy)]
 enum BuilderField {
     Label,
@@ -660,7 +685,7 @@ impl ItemEditor {
                 rows.push(("New field kind".into(), d.builder.kind.label().into(), None));
             }
             for p in &d.properties {
-                if p.dirty() || p.staged {
+                if p.dirty() || p.staged || p.dormant_dirty() {
                     let label = format!("{} ({})", p.definition.label, p.definition.id);
                     if p.staged {
                         rows.push((
@@ -670,7 +695,20 @@ impl ItemEditor {
                         ));
                     }
                     if !p.set {
-                        rows.push((label, "Unset".into(), None));
+                        rows.push((label.clone(), "Unset".into(), None));
+                        let retained = format!("{label} (retained while unset)");
+                        match p.definition.kind {
+                            FieldKind::Text | FieldKind::Number if p.text.editable => {
+                                push(&mut rows, retained, &p.text.edit)
+                            }
+                            FieldKind::Text | FieldKind::Number => {}
+                            FieldKind::Checkbox => {
+                                rows.push((retained, p.checkbox.to_string(), None))
+                            }
+                            FieldKind::Choice => {
+                                rows.push((retained, p.choice.clone().unwrap_or_default(), None))
+                            }
+                        }
                     } else {
                         match p.definition.kind {
                             FieldKind::Text | FieldKind::Number => {

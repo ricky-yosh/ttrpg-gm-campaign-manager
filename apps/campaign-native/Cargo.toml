@@ -7,6 +7,7 @@ license = "Apache-2.0"
 
 # Rune's graphics stack and git patches are isolated from the headless workspace.
 [workspace]
+exclude = ["vendor/accesskit_atspi_common"]
 
 [features]
 default = []
@@ -24,6 +25,11 @@ uuid = "=1.29.3"
 getrandom = "=0.4.3"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 
+# CoreGraphics is already in Rune's locked macOS graph. Its safe mirror
+# query closes the gap where active-display enumeration omits mirror members.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = "=0.23.2"
+
 [dev-dependencies]
 tempfile = "3"
 
@@ -35,7 +41,8 @@ wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1
 naga = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
 accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
 accesskit_macos = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
-accesskit_atspi_common = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
+# Exact Rune-vendored AccessKit source plus a local Linux scroll-filter fix.
+accesskit_atspi_common = { path = "vendor/accesskit_atspi_common" }
 accesskit_unix = { git = "https://github.com/anomalyco/rune", rev = "7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a" }
 
 [profile.dev]

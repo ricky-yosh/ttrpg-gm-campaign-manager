@@ -15,6 +15,7 @@ mod faction_members_view;
 mod file_picker;
 mod hierarchy_directory;
 mod hint_animation;
+mod host_path;
 mod host_reconciliation;
 mod host_transport;
 mod host_worker;
@@ -28,7 +29,10 @@ mod map_annotation_view;
 mod map_authoring;
 mod map_canvas;
 mod map_display_tools;
+mod map_location_preview;
+mod map_marker_preview;
 mod map_pin_location_view;
+mod map_thumbnail;
 mod map_view;
 mod maps;
 mod note_image_authoring;
@@ -602,9 +606,33 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
                 ),
         )
         .child(row().w_full().gap(18.0).child(name).child(open).child(save));
+    if let Some(notice) = state.document_open_notice.as_ref() {
+        toolbar = toolbar.child(
+            row()
+                .key("system-document-notice-row")
+                .gap(8.)
+                .center_y()
+                .child(
+                    muted(notice.clone())
+                        .grow(1.)
+                        .min_w(0.)
+                        .key("system-document-notice"),
+                )
+                .child(action_button(
+                    kit,
+                    "dismiss-system-document-notice",
+                    "Dismiss",
+                    false,
+                    |s| {
+                        s.document_open_notice = None;
+                    },
+                )),
+        );
+    }
     if state.active_path.is_some() {
         toolbar = toolbar.child(
             row()
+                .key("campaign-save-copy-toggle-row")
                 .gap(8.)
                 .center_y()
                 .child(
@@ -628,6 +656,7 @@ fn lifecycle(state: &State, kit: &Kit) -> El {
         if state.show_copy_controls {
             toolbar = toolbar.child(
                 row()
+                    .key("campaign-save-copy-form-row")
                     .gap(8.)
                     .center_y()
                     .child(
@@ -728,17 +757,23 @@ fn roster(state: &State, kit: &Kit) -> El {
             ));
         }
     }
-    col()
-        .key("roster")
-        .w(state.sidebar_width())
-        .h_full()
-        .min_h(0.0)
-        .padding(16.0)
-        .gap(12.0)
-        .fill(tint("#172128"))
-        .child(sidebar_width_buttons(state, kit))
+    // Directory actions keep the same true disabled state as their toolbar
+    // fallback. Do not inert the whole sidebar: the authoritative navigation
+    // button guard owns dirty draft prompts and checkpoint rejection.
+    let guard_legacy = |element: El| {
+        if state.blocked() {
+            element.inert()
+        } else {
+            element
+        }
+    };
+    let mut content = col().key("gm-sidebar-content").w_full().gap(12.);
+    if let Some(directories) = workspace_view::sidebar_directories(state, kit) {
+        content = content.child(directories);
+    }
+    content = content
         .child(heading("Characters"))
-        .child(
+        .child(guard_legacy(
             col()
                 .gap(6.0)
                 .w_full()
@@ -748,16 +783,20 @@ fn roster(state: &State, kit: &Kit) -> El {
                 .child(action_button(kit, "create-npc", "Create NPC", true, |s| {
                     s.report(Model::create_npc)
                 })),
-        )
-        .child(
-            col()
-                .key("character-list")
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                .child(list),
-        )
+        ))
+        .child(guard_legacy(
+            col().key("character-list").w_full().child(list),
+        ));
+    col()
+        .key("roster")
+        .w(state.sidebar_width())
+        .h_full()
+        .min_h(0.0)
+        .padding(16.0)
+        .gap(12.0)
+        .fill(tint("#172128"))
+        .child(guard_legacy(sidebar_width_buttons(state, kit)))
+        .child(content.grow(1.0).min_h(0.0).scroll(ScrollSpec::default()))
 }
 
 fn npc_private_reference_panel(
@@ -1028,7 +1067,9 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
     if editing {
         let name_scope = scope.clone();
         let (mode, mount_epoch) = state.npc_page_epochs(&scope);
-        body = body.child(muted("NPC name · used in the saved player-facing card"));
+        body = body.child(
+            muted("NPC name · used in the saved player-facing card").key("npc-name-edit-hint"),
+        );
         if let Some(name) = state.npc_name_input() {
             body = body.child(
                 text_input(name, type_::BODY)
@@ -1044,9 +1085,10 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                     .on_edit(move |s: &mut State| s.npc_name_lens(&name_scope, mode, mount_epoch)),
             );
         } else {
-            body = body.child(muted(
-                "Accepted name is retained read-only (editing limit).",
-            ));
+            body = body.child(
+                muted("Accepted name is retained read-only (editing limit).")
+                    .key("npc-name-retained-readonly"),
+            );
         }
     }
     let action_scope = scope.clone();
@@ -1067,7 +1109,8 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                         s.cancel_npc_edit(&cancel_scope)
                     })
                     .disabled(!state.npc_cancel_allowed()),
-                ),
+                )
+                .key("npc-page-actions"),
         );
     } else {
         body = body.child(
@@ -1093,7 +1136,8 @@ fn editor(state: &State, kit: &Kit, pane_id: workspace::Id, controls: El) -> El 
                         s.step_map_history(true)
                     })
                     .disabled(state.blocked() || state.draft_dirty()),
-                ),
+                )
+                .key("npc-page-actions"),
         );
     }
     body = body.child(
@@ -2722,10 +2766,46 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         );
     }
     if !state.retired_host_texts.is_empty() {
+        let npc_recovery = state.npc_text_recovery_offer();
+        let npc_note_leaf_recovery = state.npc_note_leaf_recovery_offer();
+        let dossier_recovery = state.dossier_recovery_offer();
+        let item_recovery = state.item_recovery_offer();
+        let session_capture_recovery = state.session_capture_recovery_offer();
+        let session_metadata_recovery = state.session_metadata_recovery_offer();
+        let session_beat_title_recovery = state.session_beat_title_recovery_offer();
+        let session_beat_note_leaf_recovery = state.session_beat_note_leaf_recovery_offer();
+        let session_note_leaf_recovery = state.session_note_leaf_recovery_offer();
+        let session_place_note_recovery = state.session_place_note_recovery_offer();
+        let thread_reminder_recovery = state.thread_reminder_recovery_offer();
+        let thread_note_leaf_recovery = state.thread_note_leaf_recovery_offer();
         let mut drafts = col()
             .padding(8.)
             .child(muted("Retained local text (copy before explicit discard)"));
         for (index, (label, value)) in state.retired_host_texts.iter().enumerate() {
+            if (npc_recovery.is_some() && State::is_npc_text_recovery_metadata(label))
+                || (npc_note_leaf_recovery.is_some()
+                    && State::is_npc_note_leaf_recovery_metadata(label))
+                || (dossier_recovery.is_some() && State::is_dossier_recovery_metadata(label))
+                || (item_recovery.is_some() && State::is_item_recovery_metadata(label))
+                || (session_capture_recovery.is_some()
+                    && State::is_session_capture_recovery_metadata(label))
+                || (session_metadata_recovery.is_some()
+                    && State::is_session_metadata_recovery_metadata(label))
+                || (session_beat_title_recovery.is_some()
+                    && State::is_session_beat_title_recovery_metadata(label))
+                || (session_beat_note_leaf_recovery.is_some()
+                    && State::is_session_beat_note_leaf_recovery_metadata(label))
+                || (session_note_leaf_recovery.is_some()
+                    && State::is_session_note_leaf_recovery_metadata(label))
+                || (session_place_note_recovery.is_some()
+                    && State::is_session_place_note_recovery_metadata(label))
+                || (thread_reminder_recovery.is_some()
+                    && State::is_thread_reminder_recovery_metadata(label))
+                || (thread_note_leaf_recovery.is_some()
+                    && State::is_thread_note_leaf_recovery_metadata(label))
+            {
+                continue;
+            }
             let preview: String = value.chars().take(2048).collect();
             drafts = drafts
                 .child(muted(label.clone()))
@@ -2761,34 +2841,148 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
                     );
             }
         }
+        let mut review = col()
+            .key("retired-host-texts")
+            .child(drafts.max_h(170.).scroll(ScrollSpec::default()));
+        if let Some(offer) = npc_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-npc-text-draft",
+                "Restore NPC text draft",
+                true,
+                move |s| s.restore_npc_text_draft(&offer),
+            ));
+        }
+        if let Some(offer) = npc_note_leaf_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-npc-note-leaf-draft",
+                "Restore NPC private note leaf",
+                true,
+                move |s| s.restore_npc_note_leaf_draft(&offer),
+            ));
+        }
+        if let Some(offer) = dossier_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-dossier-text-draft",
+                "Restore dossier text draft",
+                true,
+                move |s| s.restore_dossier_draft(&offer),
+            ));
+        }
+        if let Some(offer) = item_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-item-typed-draft",
+                "Restore item draft",
+                true,
+                move |s| s.restore_item_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_capture_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-capture-draft",
+                "Restore session Quick Capture",
+                true,
+                move |s| s.restore_session_capture_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_metadata_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-metadata-draft",
+                "Restore Session metadata",
+                true,
+                move |s| s.restore_session_metadata_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_beat_title_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-beat-title-draft",
+                "Restore Session beat title",
+                true,
+                move |s| s.restore_session_beat_title_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_beat_note_leaf_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-beat-note-leaf-draft",
+                "Restore Session beat private note leaf",
+                true,
+                move |s| s.restore_session_beat_note_leaf_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_note_leaf_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-note-leaf-draft",
+                &format!("Restore Session {} note", offer.section_label()),
+                true,
+                move |s| s.restore_session_note_leaf_draft(&offer),
+            ));
+        }
+        if let Some(offer) = session_place_note_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-session-place-note-draft",
+                "Restore Session place note",
+                true,
+                move |s| s.restore_session_place_note_draft(&offer),
+            ));
+        }
+        if let Some(offer) = thread_reminder_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-thread-player-reminder-draft",
+                "Restore Thread player reminder",
+                true,
+                move |s| s.restore_thread_reminder_draft(&offer),
+            ));
+        }
+        if let Some(offer) = thread_note_leaf_recovery {
+            review = review.child(action_button(
+                &kit,
+                "restore-thread-note-leaf-draft",
+                "Restore Thread private note leaf",
+                true,
+                move |s| s.restore_thread_note_leaf_draft(&offer),
+            ));
+        }
         layout = layout.child(
-            col()
-                .key("retired-host-texts")
-                .child(drafts.max_h(170.).scroll(ScrollSpec::default()))
-                .child(
-                    action_button(
-                        &kit,
-                        "discard-retired-host-text",
-                        "Discard retained text",
-                        false,
-                        State::discard_retired_host_texts,
-                    )
-                    .disabled(state.busy()),
-                ),
+            review.child(
+                action_button(
+                    &kit,
+                    "discard-retired-host-text",
+                    "Discard retained text",
+                    false,
+                    State::discard_retired_host_texts,
+                )
+                .disabled(state.busy()),
+            ),
         );
     }
     if state.can_reconcile() {
-        layout = layout.child(row().padding(6.).child(action_button(
-            &kit,
-            "refresh-host",
-            "Refresh host state",
-            true,
-            State::reconcile,
-        )));
+        layout = layout.child(
+            row()
+                .key("host-reconcile-row")
+                .padding(6.)
+                .child(action_button(
+                    &kit,
+                    "refresh-host",
+                    "Refresh host state",
+                    true,
+                    State::reconcile,
+                )),
+        );
     }
     if let Some(draft) = &state.recovery_draft {
         layout = layout.child(
             col()
+                .key("recovered-description-panel")
                 .padding(8.)
                 .child(muted(
                     "Recovered local description draft (copy before closing)",
@@ -2816,6 +3010,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
         }
         layout = layout.child(
             col()
+                .key("retained-atlas-review-panel")
                 .w_full()
                 .child(panel.max_h(170.).scroll(ScrollSpec::default()))
                 .child(
@@ -2911,6 +3106,7 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     if let Some(error) = &state.editor_conflict {
         layout = layout.child(
             row()
+                .key("editor-conflict-row")
                 .padding(8.)
                 .gap(8.)
                 .child(muted(format!("Retained record draft: {error}")).grow(1.))
@@ -2933,24 +3129,20 @@ fn view(state: &State, _: &mut Cx<State>) -> El {
     let gm = state.shell_mode == shell_shortcuts::Mode::Gm || state.editor_conflict.is_some();
     if gm {
         if let Some(toolbar) = workspace_view::toolbar(state, &kit) {
-            layout = layout.child(if state.blocked() {
-                toolbar.inert()
-            } else {
-                toolbar
-            });
+            layout = layout.child(
+                if state.blocked() && !state.workspace_toolbar_name_input_only() {
+                    toolbar.inert()
+                } else {
+                    toolbar
+                },
+            );
         }
         layout = layout.child(presenter_panel(state, &kit));
     }
     let mut body = row().key("workspace").w_full().grow(1.).min_h(0.);
     if gm {
         if state.sidebar_preference().open {
-            body = body
-                .child(if state.blocked() {
-                    roster(state, &kit).inert()
-                } else {
-                    roster(state, &kit)
-                })
-                .child(sidebar_handle(state));
+            body = body.child(roster(state, &kit)).child(sidebar_handle(state));
         }
         body = body.child(if state.editor_conflict.is_some() {
             state.invalidate_directory_scroll_mount();
@@ -3027,7 +3219,12 @@ fn main() {
             on_key: Some(State::shell_key),
             ..AppSpec::new("Campaign Manager", (1200.0, 760.0), State::new, view)
         };
-        let app = rune::App::new(spec).init(move || State::with_launch_candidate(candidate));
+        // Only the GM window receives document ingress. Player output never
+        // accepts open-file events, and the hook only selects a literal path.
+        let app = rune::App::new(spec)
+            .init(move || State::with_launch_candidate(candidate))
+            .on_open_files(|state, paths, _| state.native_open_documents(paths))
+            .on_power(|state, event, _| state.projector_power_event(event));
         let handle = app.handle();
         let app = app.on_displays(move |event, displays| {
             let choices = State::display_choices(displays);

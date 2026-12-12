@@ -25,9 +25,10 @@ if os.environ.get("CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD"):
     clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     mode,value=sys.argv[1:]
     if mode=="read":
-        data=clipboard.wait_for_contents(Gdk.Atom.intern("application/x-campaign-private-note-fragment+json",False))
-        raw=bytes(data.get_data()).decode("utf-8") if data is not None and data.get_length()>0 else None
-        print(json.dumps({"plain":clipboard.wait_for_text(),"rich":raw},ensure_ascii=False),flush=True)
+        def contents(target):
+            data=clipboard.wait_for_contents(Gdk.Atom.intern(target,False))
+            return bytes(data.get_data()).decode("utf-8") if data is not None and data.get_length()>0 else None
+        print(json.dumps({"plain":clipboard.wait_for_text(),"rich":contents("application/x-campaign-private-note-fragment+json"),"html":contents("text/html")},ensure_ascii=False),flush=True)
         sys.exit()
     if mode=="image":
         image=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,True,8,16,16)
@@ -40,6 +41,7 @@ if os.environ.get("CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -370,6 +372,79 @@ def proof():
             def exact_cut_leaves():
                 expected={"leaf-1-c0":"left α","leaf-1-c1":" tail","leaf-1-c2":" kept","leaf-2-c0":"PRIVATE UNKNOWN MARK","leaf-3-c0":"PRIVATE separate later paragraph"}
                 return all(exists(KEY+k) and text_content(k)==v for k,v in expected.items())
+            def exact_middle_cut_leaves():
+                expected={"leaf-1-c0":"left αX","leaf-1-c1":"START","leaf-3-c0":"END β tail","leaf-3-c1":" kept","leaf-4-c0":"PRIVATE UNKNOWN MARK","leaf-5-c0":"PRIVATE separate later paragraph"}
+                current=rows()
+                resolved={}
+                for suffix,value in expected.items():
+                    matches=[row for row in current if row["id"]==KEY+suffix]
+                    if len(matches)!=1:
+                        return False
+                    leaf=node(access,tuple(matches[0]["ref"]))
+                    if TEXT not in leaf["interfaces"] or leaf.get("text")!=value:
+                        return False
+                    resolved[suffix]=leaf
+                middle_rows=[row for row in current if row["id"]==KEY+"leaf-2-c0"]
+                if len(middle_rows)!=1:
+                    return False
+                middle=node(access,tuple(middle_rows[0]["ref"]))
+                neighbor=resolved["leaf-3-c0"]
+                if (middle["id"]!=KEY+"leaf-2-c0" or middle["name"]!="Note text leaf"
+                        or middle["role"]!=neighbor["role"] or EDITABLE not in middle["states"]):
+                    return False
+                interfaces=set(middle["interfaces"])
+                if TEXT in interfaces:
+                    if EDITABLE_TEXT not in interfaces or middle.get("text")!="":
+                        return False
+                elif EDITABLE_TEXT in interfaces or "text" in middle:
+                    return False
+                for row in current:
+                    if row["id"].startswith(KEY+"leaf-"):
+                        leaf=node(access,tuple(row["ref"]))
+                        if TEXT in leaf["interfaces"] and "MIDDLE" in leaf.get("text",""):
+                            return False
+                return True
+            def exact_middle_recovery_checkpoint():
+                if not WIRE.exists():
+                    return None
+                wire=[json.loads(line) for line in WIRE.read_text().splitlines() if line.endswith("}")]
+                expected_note=json.loads(json.dumps(NOTE))
+                expected_note[2]={"type":"p","children":[{"text":""}]}
+                note_label=f'Npc {{ id: "{SOURCE["id"]}" }}: NPC private note (local document JSON)'
+                # The proxy intentionally records method-only sent/ACK rows;
+                # correlate the adjacent pair without adding IDs or changing scopes.
+                for sent,ack in zip(wire[::2],wire[1::2]):
+                    if (sent.get("phase")!="sent" or ack.get("phase")!="ack"
+                            or sent.get("method")!="recovery.autoCheckpoint"
+                            or ack.get("method")!="recovery.autoCheckpoint" or not ack.get("ok")):
+                        continue
+                    fields=sent.get("params",{}).get("draftFields",[])
+                    note_values=[value for label,value in fields if label==note_label]
+                    if len(note_values)!=1:
+                        continue
+                    try:
+                        if json.loads(note_values[0])!=expected_note:
+                            continue
+                    except (TypeError,json.JSONDecodeError):
+                        continue
+                    result=ack.get("result",{})
+                    if (result.get("campaignId")!=CID
+                            or result.get("capturedRevision")!=sent.get("params",{}).get("expectedRevision")):
+                        continue
+                    checkpoint_path=Path(result.get("path",""))
+                    try:
+                        checkpoint_path.resolve().relative_to(state_home.resolve())
+                    except ValueError:
+                        continue
+                    if not checkpoint_path.is_file():
+                        continue
+                    checkpoint=json.loads(checkpoint_path.read_text()).get("data",{})
+                    stored_fields=checkpoint.get("draftFields",[])
+                    stored_notes=[value for label,value in stored_fields if label==note_label]
+                    if len(stored_notes)!=1 or json.loads(stored_notes[0])!=expected_note:
+                        continue
+                    return dict(request=sent,result=result,path=str(checkpoint_path),note=expected_note)
+                return None
             def read_clipboard():
                 clipenv=dict(env,CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD="1")
                 clipenv.pop("CAMPAIGN_RANGE_CUT_PROXY",None)
@@ -388,7 +463,7 @@ def proof():
                 assert call(access,ref,COMPONENT,"GrabFocus")[0]
                 wait(lambda:FOCUSED in state(access,ref))
                 xdo("key","ctrl+Home")
-                xdo("key","--repeat",len(prefix),"Right")
+                if prefix:xdo("key","--repeat",len(prefix),"Right")
                 wait(lambda:properties(access,ref,TEXT)["CaretOffset"]==len(prefix),4)
                 if check_highlight:
                     xdo("key","shift+Right")
@@ -401,7 +476,8 @@ def proof():
                     row=keyed(key);ref=tuple(row["ref"])
                     assert call(access,ref,COMPONENT,"GrabFocus")[0]
                     wait(lambda:FOCUSED in state(access,ref))
-                    xdo("key","ctrl+Home");xdo("key","--repeat",len(prefix),"Right")
+                    xdo("key","ctrl+Home")
+                    if prefix:xdo("key","--repeat",len(prefix),"Right")
                     wait(lambda:properties(access,ref,TEXT)["CaretOffset"]==len(prefix),4)
                 nclick(f"range-{side}-set")
                 expected=f"{side.capitalize()} set: paragraph {index} · UTF-8 byte {len(prefix.encode('utf-8'))}"
@@ -411,6 +487,25 @@ def proof():
                 nclick("range-end-next")
                 caret("end",END_PREFIX,4)
                 assert enabled(KEY+"range-review-cut")
+            def picker_index(side):
+                matches=[r["id"] for r in rows()
+                         if r["id"].startswith(KEY+f"range-{side}-caret-")]
+                assert len(matches)==1,(side,matches)
+                return int(matches[0].rsplit("-",1)[1])
+            def advance_picker_to_middle(side):
+                assert picker_index(side)==0,(side,picker_index(side))
+                control=keyed(KEY+f"range-{side}-next")
+                assert control["name"]=="Next paragraph" and ENABLED in control["states"],control
+                nclick(f"range-{side}-next")
+                wait(lambda:picker_index(side)==1)
+            def select_middle():
+                # begin_range initializes End at run-local paragraph 1 when
+                # the run has multiple paragraphs; only Start needs advancing.
+                advance_picker_to_middle("start")
+                assert picker_index("end")==1,("end",picker_index("end"))
+                caret("start","",3)
+                caret("end","MIDDLE",3)
+                assert enabled(KEY+"range-review-cut")
             def reviewed():
                 nclick("range-review-cut")
                 wait(lambda:exists(KEY+"range-confirm-cut"))
@@ -418,6 +513,14 @@ def proof():
                 assert text_content("range-result")==RESULT
                 assert json.loads(text_content("range-cut-fragment"))==FRAGMENT
                 assert not exists(KEY+"range-confirm-delete")
+                no_write()
+            def review_middle_cut():
+                nclick("range-review-cut")
+                wait(lambda:exists(KEY+"range-confirm-cut"))
+                assert text_content("range-removed")=="MIDDLE"
+                assert json.loads(text_content("range-cut-fragment"))==[
+                    {"type":"p","children":[{"text":"MIDDLE","code":True}]}
+                ]
                 no_write()
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1 and read_default())
@@ -427,6 +530,7 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:"Public range guide" in player_text(player_ref) and "Public held greeting" in player_text(player_ref))
             capture(player_wid,"held-before")
@@ -435,16 +539,31 @@ def proof():
             own("text",SENTINEL)
             open_range(1);select_source(check_highlight=True)
             reviewed();capture(gm_wid,"cut-review")
-            assert read_clipboard()=={"plain":SENTINEL,"rich":None}
+            assert read_clipboard()=={"plain":SENTINEL,"rich":None,"html":None}
             nclick("range-discard");wait(exact_original_leaves)
-            assert read_clipboard()=={"plain":SENTINEL,"rich":None};no_write()
+            assert read_clipboard()=={"plain":SENTINEL,"rich":None,"html":None};no_write()
             capture(gm_wid,"cancelled-cut")
-            # Confirm writes both exact native-format and plain fallback,
-            # then a successful backend receipt allows one local deletion.
+            # Exercise a successful supported-only Cut HTML offer from the
+            # third paragraph in the run rooted at paragraph 1, then restore
+            # the exact original note with local Undo before the
+            # existing explicit-false Cut/acknowledgement proof below.
+            open_range(1);select_middle();review_middle_cut()
+            nclick("range-confirm-cut");wait(exact_middle_cut_leaves,20)
+            middle_checkpoint=wait(exact_middle_recovery_checkpoint,60)
+            (OUT/"middle-cut-recovery-witness.json").write_text(
+                json.dumps(middle_checkpoint,ensure_ascii=False,indent=2)+"\n")
+            copied=read_clipboard()
+            assert copied["plain"]=="MIDDLE" and json.loads(copied["rich"])==[
+                {"type":"p","children":[{"text":"MIDDLE","code":True}]}
+            ] and copied["html"]=="<p><code>MIDDLE</code></p>",copied
+            no_write();nclick("structure-undo");wait(exact_original_leaves);no_write()
+            # Confirm writes exact native/plain formats plus safe optional
+            # HTML, then ACK permits the original local deletion.
             open_range(1);select_source();reviewed()
             nclick("range-confirm-cut");wait(exact_cut_leaves,20)
             copied=read_clipboard()
             assert copied["plain"]==REMOVED and json.loads(copied["rich"])==FRAGMENT,copied
+            assert copied["html"] is None,copied
             (OUT/"clipboard.json").write_text(json.dumps(copied,ensure_ascii=False,indent=2))
             no_write();capture(gm_wid,"confirmed-local-cut")
             nclick("structure-undo");wait(exact_original_leaves);no_write()

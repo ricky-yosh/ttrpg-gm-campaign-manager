@@ -14,7 +14,7 @@ def proxy():
             for line in sys.stdin:
                 request=json.loads(line);method=request["method"]
                 entry=dict(method=method,phase="sent")
-                if method in ("npc.update","location.update","thread.update","session.update","presentation.live","campaign.open"):entry["params"]=request["params"]
+                if method in ("npc.update","location.update","thread.update","session.update","presentation.live","campaign.open","workspace.apply"):entry["params"]=request["params"]
                 log.write(json.dumps(entry)+"\n")
                 p.stdin.write(line);p.stdin.flush();response=p.stdout.readline()
                 if not response:break
@@ -29,7 +29,7 @@ def proxy():
                     r["result"]["npc"]["name"]="SYNTHETIC WRONG READBACK";response=json.dumps(r)+"\n";mutation=False
                 sys.stdout.write(response);sys.stdout.flush()
                 entry=dict(method=method,phase="ack",ok=ok)
-                if method in ("npc.update","location.update","thread.update","session.update","presentation.live","campaign.open"):entry["result" if ok else "error"]=r["result" if ok else "error"]
+                if method in ("npc.update","location.update","thread.update","session.update","presentation.live","campaign.open","workspace.apply"):entry["result" if ok else "error"]=r["result" if ok else "error"]
                 log.write(json.dumps(entry)+"\n")
     except BrokenPipeError:pass
     finally:
@@ -105,41 +105,279 @@ def readback(pkg,ids):
     raw="".join(json.dumps(dict(method=m,params=p))+"\n"for m,p in calls)
     r=[json.loads(l)for l in subprocess.check_output([host,"run"],input=raw,text=True).splitlines()]
     assert all("result"in x for x in r),r;return [x["result"]for x in r]
-def journey(package):
-    e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
-    tap(e,8.3,"relationship-open");replace(e,9.3,"relationship-label-1","  PRIVATE_MISSING_NPC é  ")
-    tap(e,11.0,"relationship-remove-0");tap(e,12.1,"relationship-add-0")
-    replace(e,13.2,"relationship-label-1","  PRIVATE_WITNESS é  ")
-    tap(e,15.0,"relationship-field-1");tap(e,16.0,"relationship-add-0")
-    replace(e,17.0,"relationship-label-0","  PRIVATE_HARBOR é  ")
-    tap(e,19.0,"save-campaign");tap(e,20.0,"workspace-locations");tap(e,20.5,"draft-nav-cancel")
-    tap(e,21.0,"relationship-apply");tap(e,23.0,"relationship-back")
-    tap(e,24.0,"workspace-locations");tap(e,25.5,"directory-2-dossier-0")
-    tap(e,27.0,"relationship-open");tap(e,28.0,"relationship-add-1")
-    replace(e,29.0,"relationship-label-0","  PRIVATE_ASSOC_NPC  ")
-    tap(e,31.0,"relationship-field-1");tap(e,32.0,"relationship-add-0")
-    replace(e,33.0,"relationship-label-0","  PRIVATE_ASSOC_FACTION  ")
-    tap(e,35.0,"relationship-apply");tap(e,37.0,"relationship-back")
-    tap(e,38.0,"workspace-threads");tap(e,39.5,"directory-2-story-0")
-    tap(e,41.0,"relationship-open");tap(e,42.0,"relationship-add-0")
-    replace(e,43.0,"relationship-label-0","  PRIVATE_THREAD_PERSON  ")
-    tap(e,45.0,"relationship-field-1");tap(e,46.0,"relationship-add-0")
-    replace(e,47.0,"relationship-label-0","  PRIVATE_THREAD_PLACE  ")
-    tap(e,49.0,"relationship-field-2");tap(e,50.0,"relationship-add-0")
-    replace(e,51.0,"relationship-label-0","  PRIVATE_THREAD_FACTION  ")
-    tap(e,53.0,"relationship-apply");tap(e,55.0,"relationship-back")
-    tap(e,56.0,"workspace-sessions");tap(e,57.5,"directory-2-story-0")
-    tap(e,59.0,"relationship-open");tap(e,60.0,"relationship-kind-item");tap(e,61.0,"relationship-add-0")
-    replace(e,62.0,"relationship-label-3","  PRIVATE_PADDED_ITEM é  ")
-    replace(e,64.0,"relationship-label-1","  PRIVATE_SESSION_MISSING  ")
-    tap(e,66.0,"relationship-apply");tap(e,68.0,"relationship-back");tap(e,69.0,"save-campaign");tap(e,71.0,"relationship-open")
-    return e
+def run_full_x11(package,ids):
+    """Real single enabled gestures instead of fixed-time headless taps.
+
+    The pinned headless await-key API waits only for presence. The accepted
+    Host-check row is deliberately stationary (may be disabled during
+    elapsed work); it cannot certify action admission. Use real AT-SPI
+    eligibility immediately after the exact elapsed ACK instead.
+    """
+    import select,time
+    from importlib.util import spec_from_file_location,module_from_spec
+    from gi.repository import Gio,GLib
+    spec=spec_from_file_location("x11_sibling_helpers",Path(__file__).with_name("verify-optimized-candidate-x11.py"))
+    common=module_from_spec(spec);spec.loader.exec_module(common)
+    A,ACTION,COMPONENT,TEXT=common.A,common.ACTION,common.COMPONENT,common.TEXT
+    PROPERTIES,DBUS,REGISTRY=common.PROPERTIES,common.DBUS,common.REGISTRY
+    EDITABLE,ENABLED,FOCUSED=common.EDITABLE,common.ENABLED,common.FOCUSED
+    call,props,state,children=common.call,common.props,common.states,common.children
+    wire_path=out/"full-wire.jsonl"
+    def wire():return [json.loads(x) for x in wire_path.read_text().splitlines() if x.endswith("}")] if wire_path.exists() else []
+    def count(method,phase="ack"):return sum(x["method"]==method and x["phase"]==phase and (phase!="ack" or x["ok"]) for x in wire())
+    processes=[];logs=[]
+    env=dict(os.environ)
+    for key in ("DISPLAY","WAYLAND_DISPLAY","WAYLAND_SOCKET","XAUTHORITY","AT_SPI_BUS_ADDRESS","DBUS_SESSION_BUS_ADDRESS","DBUS_STARTER_ADDRESS","DBUS_STARTER_BUS_TYPE","CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
+        env.pop(key,None)
+    with tempfile.TemporaryDirectory(prefix="native-relationship-x11-") as private:
+        private=Path(private)
+        for key in ("runtime","cache","config","data","home","state"):
+            (private/key).mkdir(mode=0o700)
+        env.update(XDG_RUNTIME_DIR=str(private/"runtime"),XDG_CACHE_HOME=str(private/"cache"),
+                   XDG_CONFIG_HOME=str(private/"config"),XDG_DATA_HOME=str(private/"data"),
+                   HOME=str(private/"home"),XDG_STATE_HOME=str(private/"state"),GSETTINGS_BACKEND="memory",NO_AT_BRIDGE="0")
+        def log(name):
+            f=(out/name).open("w");logs.append(f);return f
+        def launch(argv,**kwargs):
+            p=subprocess.Popen([str(x) for x in argv],env=env,**kwargs);processes.append(p);return p
+        def shell(*args,required=True):
+            return subprocess.run([str(x) for x in args],env=env,text=True,capture_output=True,check=required,timeout=20).stdout.strip()
+        def xdo(*args,required=True):
+            return shell(os.environ.get("CAMPAIGN_XDOTOOL","xdotool"),*args,required=required)
+        def firstline(p):
+            assert select.select([p.stdout],[],[],15)[0],p.args
+            return p.stdout.readline().strip()
+        def window(title):
+            found=xdo("search","--onlyvisible","--name",f"^{title}$",required=False).splitlines()
+            assert len(found)<=1,(title,found)
+            return found[0] if found else None
+        def shot(wid,name):
+            shell("import","-window",wid,out/(name+".png"))
+        try:
+            x=launch([os.environ.get("CAMPAIGN_XVFB","Xvfb"),"-displayfd","1","-screen","0","3200x2300x24","-nolisten","tcp","-ac"],stdout=subprocess.PIPE,stderr=log("full-xvfb.log"),text=True)
+            display=firstline(x);assert display.isdigit();env["DISPLAY"]=":"+display
+            b=launch(["dbus-daemon","--session","--nofork","--print-address=1"],stdout=subprocess.PIPE,stderr=log("full-dbus.log"),text=True)
+            env["DBUS_SESSION_BUS_ADDRESS"]=firstline(b)
+            session=common.connect(env["DBUS_SESSION_BUS_ADDRESS"])
+            ref=("org.a11y.Bus","/org/a11y/bus")
+            call(session,ref,PROPERTIES,"Set",GLib.Variant("(ssv)",("org.a11y.Status","IsEnabled",GLib.Variant("b",True))))
+            env["AT_SPI_BUS_ADDRESS"]=call(session,ref,"org.a11y.Bus","GetAddress")[0]
+            access=common.connect(env["AT_SPI_BUS_ADDRESS"]);children(access,REGISTRY)
+            launch([os.environ.get("CAMPAIGN_X11_WM","xfwm4"),"--compositor=off","--replace"],stdout=log("full-wm.log"),stderr=subprocess.STDOUT)
+            common.wait(lambda:"# 0x" in shell("xprop","-root","_NET_SUPPORTING_WM_CHECK",required=False),"private WM")
+            env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_RELATIONSHIP_REAL_HOST=str(host),
+                       CAMPAIGN_RELATIONSHIP_PROXY="normal",CAMPAIGN_RELATIONSHIP_WIRE=str(wire_path))
+            native=launch([binary,str(package)],stdout=log("full.log"),stderr=subprocess.STDOUT)
+            gm_wid=common.wait(lambda:window("Campaign Manager"),"GM window")
+            xdo("windowsize",gm_wid,1900,2100);xdo("windowmove",gm_wid,10,10);xdo("windowactivate","--sync",gm_wid)
+            def registered():
+                for ref in children(access,REGISTRY):
+                    pid=call(access,(DBUS,"/org/freedesktop/DBus"),DBUS,"GetConnectionUnixProcessID",GLib.Variant("(s)",(ref[0],)))[0]
+                    if pid==native.pid:return ref
+            app_ref=common.wait(registered,"exact native accessibility application")
+            def window_ref(title):
+                return next((ref for ref in children(access,app_ref) if props(access,ref).get("Name")==title),None)
+            gm_ref=common.wait(lambda:window_ref("Campaign Manager"),"GM accessibility window")
+            def rows(full=False):
+                return common.tree(access,gm_ref,full)
+            def keyed(key):
+                refs=[r["ref"] for r in rows() if r["id"]==key]
+                assert len(refs)<=1,(key,refs)
+                return tuple(refs[0]) if refs else None
+            def enabled(key):
+                ref=keyed(key)
+                return ref and ENABLED in state(access,ref)
+            def text(key):
+                ref=keyed(key)
+                return props(access,ref).get("Name","") if ref else ""
+            def fresh_ack():
+                if count("presentation.pause")==0:
+                    return
+                before=count("presentation.heartbeat")
+                common.wait(lambda:count("presentation.heartbeat")>before and count("presentation.heartbeat","sent")==count("presentation.heartbeat"),"fresh elapsed ACK",15)
+            def click(key):
+                fresh_ack()
+                ref=common.wait(lambda:r if (r:=keyed(key)) and ENABLED in state(access,r) else None,key+" enabled")
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                assert "click" in actions,(key,actions)
+                x,y,w,h=call(access,ref,COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                assert w>0 and h>0 and x>=0 and y>=0,(key,x,y,w,h)
+                xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
+            def replace(key,value):
+                ref=common.wait(lambda:r if (r:=keyed(key)) and EDITABLE in state(access,r) and ENABLED in state(access,r) else None,key+" editable")
+                def field():
+                    # Re-resolve only the read-only exact field when Rune
+                    # replaces accessibility interfaces during a heartbeat.
+                    # Never replay GrabFocus, typing, or a UI action.
+                    deadline=time.monotonic()+3
+                    while time.monotonic()<deadline:
+                        try:
+                            current=keyed(key)
+                            if current:
+                                return call(access,current,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                        except GLib.Error as error:
+                            if not any(name in str(error) for name in (
+                                "org.freedesktop.DBus.Error.UnknownObject",
+                                "org.freedesktop.DBus.Error.UnknownInterface",
+                            )):
+                                raise
+                        time.sleep(.1)
+                    raise AssertionError(key+" exact text interface unavailable")
+                assert call(access,ref,COMPONENT,"GrabFocus")[0]
+                common.wait(lambda:FOCUSED in state(access,keyed(key)),key+" focused")
+                # Independent GTK selection owner preserves exact Unicode
+                # and leading/trailing whitespace through actual clipboard.
+                paste_script = """import gi,sys
+gi.require_version('Gtk','3.0')
+from gi.repository import Gtk,Gdk
+board=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+board.set_text(sys.argv[1],-1)
+print('ready',flush=True)
+Gtk.main()
+"""
+                cp=launch([sys.executable,"-c",paste_script,value],stdout=subprocess.PIPE,stderr=log("clipboard-"+key+f"-{time.monotonic_ns()}.log"),text=True)
+                assert firstline(cp)=="ready"
+                xdo("key","ctrl+a");xdo("key","ctrl+v")
+                common.wait(lambda:field()==value,key+" exact value")
+                cp.terminate();cp.wait(timeout=5)
+            def act(key,method):
+                before=count(method)
+                click(key)
+                common.wait(lambda:count(method)==before+1,method+" exact ACK")
+                assert count(method,"sent")==before+1
+            def checkpoint(i):
+                raw=common.wait(lambda:rows(True),"complete current accessibility tree")
+                # Preserve the original text/status assertions using a
+                # direct projection of the independent actual AT-SPI tree;
+                # retain the original raw tree beside each screenshot.
+                (out/f"full.{i}-ax.json").write_text(json.dumps(raw,indent=2))
+                normalized={"elements":[dict(key=r["id"],text=r.get("text") or r["name"],
+                                             focusable=11 in r["states"],inert=ENABLED not in r["states"]) for r in raw]}
+                (out/f"full.{i}.json").write_text(json.dumps(normalized,indent=2))
+                shot(gm_wid,f"full.{i}")
+                return normalized
+            def await_status(message):
+                common.wait(lambda:message.lower() in text("status").lower(),message)
+            def expect_field(i,field):
+                common.wait(lambda:not enabled(f"relationship-field-{i}") and any(field in row["name"] and "linked records" in row["name"] for row in rows()),field+" selected")
+            def open_relationship():
+                click("relationship-open")
+                common.wait(lambda:enabled("relationship-back") and keyed("relationship-relationship-editor"),"exact relationship editor")
+            def close_relationship():
+                click("relationship-back")
+                common.wait(lambda:enabled("relationship-open") and not keyed("relationship-relationship-editor"),"dossier retained")
+            def add(i,label_index):
+                click(f"relationship-add-{i}")
+                common.wait(lambda:enabled(f"relationship-label-{label_index}"),"exact added link")
+            def apply(method,index):
+                act("relationship-apply",method)
+                await_status("Private relationship links applied")
+                checkpoint(index)
+            def focused_destination():
+                candidate=next((row["result"] for row in reversed(wire()) if row["phase"]=="ack" and row["method"]=="workspace.apply" and row["ok"]),None)
+                if candidate is None:return None
+                layout=candidate["state"]["working"]
+                def pane(node):
+                    if node["kind"]=="pane":return node if node["id"]==layout["focusedPane"] else None
+                    return pane(node["first"]) or pane(node["second"])
+                owner=pane(layout["tree"])
+                return next(t["destination"] for t in owner["tabs"] if t["id"]==owner["activeTab"])
+            def destination(directory,row,kind,record_id,ready_index):
+                act("workspace-"+directory,"workspace.apply")
+                assert focused_destination()=={"kind":"directory","directory":directory},focused_destination()
+                common.wait(lambda:enabled(row),"exact enabled directory row")
+                checkpoint(ready_index)
+                act(row,"workspace.apply")
+                assert focused_destination()=={"kind":"record","recordKind":kind,"recordId":record_id},focused_destination()
+                common.wait(lambda:enabled("relationship-open"),"exact owner read dossier")
+                open_relationship()
+            click("open-campaign")
+            common.wait(lambda:count("campaign.open")==1,"campaign open")
+            act("npc-0","workspace.apply")
+            assert focused_destination()=={"kind":"record","recordKind":"npc","recordId":ids["guide"]}
+            common.wait(lambda:enabled("relationship-open") and text("selected-npc")=="A Guide","exact NPC read dossier")
+            act("stage-npc","presentation.stage")
+            act("play","presentation.play")
+            player_wid=common.wait(lambda:window("Player preview"),"player window")
+            player_ref=common.wait(lambda:window_ref("Player preview"),"player accessibility window")
+            xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            act("pause","presentation.pause")
+            from presenter_mode_proof import return_gm_after_play
+            return_gm_after_play(access,gm_ref)
+            common.wait(lambda:any(r["id"]=="public-name" and r["name"]=="A Guide" for r in common.tree(access,player_ref)),"held public guide")
+            shot(player_wid,"full-held-before")
+            open_relationship()
+            replace("relationship-label-1","  PRIVATE_MISSING_NPC é  ")
+            checkpoint(0)
+            click("relationship-remove-0")
+            common.wait(lambda:not keyed("relationship-label-1"),"exact archived link removed")
+            add(0,1)
+            replace("relationship-label-1","  PRIVATE_WITNESS é  ")
+            click("relationship-field-1");expect_field(1,"Locations")
+            add(0,0)
+            replace("relationship-label-0","  PRIVATE_HARBOR é  ")
+            checkpoint(1)
+            before=count("campaign.save","sent");click("save-campaign")
+            await_status("Apply or discard private relationship links")
+            assert count("campaign.save","sent")==before
+            before=count("workspace.apply","sent");click("workspace-locations")
+            common.wait(lambda:enabled("draft-nav-cancel"),"explicit dirty navigation")
+            assert count("workspace.apply","sent")==before
+            click("draft-nav-cancel");await_status("draft retained")
+            assert count("workspace.apply","sent")==before
+            checkpoint(2)
+            apply("npc.update",3);close_relationship()
+            destination("locations","directory-2-dossier-0","location",ids["loc"],4)
+            add(1,0);replace("relationship-label-0","  PRIVATE_ASSOC_NPC  ")
+            click("relationship-field-1");expect_field(1,"Associated factions")
+            add(0,0);replace("relationship-label-0","  PRIVATE_ASSOC_FACTION  ")
+            checkpoint(5);apply("location.update",6);close_relationship()
+            destination("threads","directory-2-story-0","thread",ids["thread"],7)
+            add(0,0);replace("relationship-label-0","  PRIVATE_THREAD_PERSON  ")
+            click("relationship-field-1");expect_field(1,"Locations")
+            add(0,0);replace("relationship-label-0","  PRIVATE_THREAD_PLACE  ")
+            click("relationship-field-2");expect_field(2,"Factions")
+            add(0,0);replace("relationship-label-0","  PRIVATE_THREAD_FACTION  ")
+            checkpoint(8);apply("thread.update",9);close_relationship()
+            destination("sessions","directory-2-story-0","session",ids["session"],10)
+            click("relationship-kind-item")
+            common.wait(lambda:enabled("relationship-add-0") and not enabled("relationship-kind-item"),"exact item targets")
+            add(0,3);replace("relationship-label-3","  PRIVATE_PADDED_ITEM é  ")
+            replace("relationship-label-1","  PRIVATE_SESSION_MISSING  ")
+            checkpoint(11);apply("session.update",12);close_relationship()
+            act("save-campaign","campaign.save");await_status("Campaign saved")
+            open_relationship()
+            final=checkpoint("final")
+            (out/"full.json").write_text(json.dumps(final,indent=2));shot(gm_wid,"full")
+            shot(player_wid,"full-held-after")
+            assert subprocess.run(["compare","-metric","AE",str(out/"full-held-before.png"),str(out/"full-held-after.png"),"null:"],env=env,capture_output=True,text=True).returncode==0
+            player=common.wait(lambda:common.tree(access,player_ref,True),"complete player accessibility")
+            assert "PRIVATE_" not in json.dumps(player)
+            (out/"full-player-ax.json").write_text(json.dumps(player,indent=2))
+            act("stop","presentation.stop")
+            common.wait(lambda:not window("Player preview"),"verified stopped player")
+            return final,wire()
+        except Exception:
+            try:checkpoint("failed")
+            except Exception:pass
+            raise
+        finally:
+            for p in reversed(processes):
+                if p.poll() is None:p.terminate()
+            for p in reversed(processes):
+                try:p.wait(timeout=8)
+                except subprocess.TimeoutExpired:p.kill();p.wait()
+            for f in logs:f.close()
+
 work,pkg,ids=seed("full")
-tree,wire=run("full",work,journey(pkg),73,"10.8,18.8,20.8,22.8,34.8,36.8,52.8,54.8,65.8,67.8")
+tree,wire=run_full_x11(pkg,ids)
 assert has(at("full",0),"Archived · historical link")
 assert has(at("full",0),"Unavailable · historical link retained")
 assert "draft" in visible(at("full",2),"status").lower()
-for checkpoint in (3,5,7,9):
+for checkpoint,key in ((4,"directory-2-dossier-0"),(7,"directory-2-story-0"),(10,"directory-2-story-0")):
+    assert any(x.get("key")==key and not x.get("exiting",False) for x in at("full",checkpoint)["elements"]),at("full",checkpoint)
+for checkpoint in (3,6,9,12):
     assert "Private relationship links applied" in visible(at("full",checkpoint),"status")
 assert has(tree,"Archived · historical link") and has(tree,"Unavailable · historical link retained")
 for method in ("npc.update","location.update","thread.update","session.update","campaign.save"):
@@ -166,7 +404,12 @@ assert session["links"]==[dict(link(ids["old"],"Archived session link"),kind="np
 assert r[-1] is None
 assert "PRIVATE_" not in json.dumps(r[-2:])
 # Fresh player renderer never receives private links, labels or role.
-e=opening(pkg);tap(e,4.5,"play")
+# --size selects the captured Player window, not the GM peer. The
+# default 1200x760 GM sidebar clips npc-0 below its scroll viewport
+# after the directory rows. Resize that separate GM viewport using
+# the same 1800x1900 geometry already used by the dossier Player replay.
+e=[dict(t=.1,type="resize",dw=600,dh=1140,dur=.2,window="gm")]
+e.extend(opening(pkg));tap(e,4.5,"play")
 player,pwire=run("player",work,e,6.7,window="player")
 assert visible(player,"public-name")=="A Guide" and visible(player,"public-description")=="A patient guide.",player
 assert "PRIVATE_" not in json.dumps(player)

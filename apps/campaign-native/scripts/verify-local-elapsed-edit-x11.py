@@ -2,6 +2,15 @@
 """Actual local-only Edit and dirty-layout prompt behind held elapsed ACK; private synthetic X11."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+
+def publish_token(path, token):
+    # Publish complete control tokens atomically; the proxy polls existence.
+    # The sibling temporary file is private to this synthetic evidence scope.
+    temporary=path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    with temporary.open("x",encoding="utf-8") as stream:
+        stream.write(token)
+    os.replace(temporary,path)
+
 if os.environ.get("CAMPAIGN_LOCAL_ELAPSED_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_LOCAL_ELAPSED_WIRE"],"w",buffering=1) as log:
         try:
@@ -19,7 +28,7 @@ if os.environ.get("CAMPAIGN_LOCAL_ELAPSED_PROXY"):
                     arm=controls/"arm"
                     if arm.exists():
                         token=arm.read_text();arm.unlink()
-                        (controls/"held").write_text(token)
+                        publish_token(controls/"held",token)
                         deadline=time.monotonic()+35
                         while not (controls/"release").exists():
                             if time.monotonic()>=deadline:raise AssertionError("unreleased synthetic heartbeat")
@@ -33,6 +42,7 @@ if os.environ.get("CAMPAIGN_LOCAL_ELAPSED_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -347,7 +357,7 @@ def proof():
             def hold(token):
                 nonlocal held_deadline
                 assert not (OUT/"arm").exists() and not (OUT/"held").exists()
-                (OUT/"arm").write_text(token)
+                publish_token(OUT/"arm",token)
                 wait(lambda:(OUT/"held").exists() and (OUT/"held").read_text()==token,15)
                 assert wire()[-1]["method"]=="presentation.heartbeat" and wire()[-1]["phase"]=="sent"
                 held_deadline=time.monotonic()+25-max(0,time.time()-(OUT/"held").stat().st_mtime)
@@ -356,7 +366,7 @@ def proof():
                 nonlocal held_deadline
                 assert time.monotonic()<held_deadline, ("held budget exceeded",token)
                 assert (OUT/"held").read_text()==token
-                (OUT/"release").write_text(token)
+                publish_token(OUT/"release",token)
                 held_deadline=None
                 wait(lambda:len(wire())>at+1 and not (OUT/"held").exists())
                 r=wire()[at+1]
@@ -388,9 +398,19 @@ def proof():
                 wait(lambda:enabled("shell-mode-gm"),5)
             def exact_focus(kind):
                 tab,destination=OWNERS[kind]
-                before=len(ws_actions())
+                before=len(ws_actions());prior=focused()
                 synchronized()
                 physical(f"t-tab-{tab}")
+                try:
+                    wait(lambda:len(ws_actions())==before+1,4)
+                except AssertionError:
+                    # Only a fresh explicit local click after proving the
+                    # first gesture sent no workspace request and accepted
+                    # focus stayed unchanged. Never replay a sent mutation.
+                    assert len(ws_actions())==before and focused()==prior
+                    synchronized()
+                    assert len(ws_actions())==before and focused()==prior and enabled(f"t-tab-{tab}")
+                    physical(f"t-tab-{tab}")
                 wait(lambda:len(ws_actions())==before+1 and wire_count("workspace.apply")==before+1)
                 assert ws_actions()[-1]==dict(kind="focus",tabId=tab)
                 wait(lambda:focused()==destination)
@@ -402,6 +422,7 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:"Synthetic guide" in player_text(player_ref) and "Original public greeting" in player_text(player_ref))
             capture(player_wid,"held-before")

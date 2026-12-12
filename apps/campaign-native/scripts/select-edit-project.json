@@ -32,124 +32,145 @@
       "t": 1.1,
       "window": "gm",
       "type": "tap",
+      "key": "shell-mode-gm",
+      "hold": 0.03
+    },
+    {
+      "t": 1.75,
+      "window": "gm",
+      "type": "tap",
       "key": "npc-edit",
       "hold": 0.03
     },
     {
-      "t": 1.25,
+      "t": 1.9,
       "window": "gm",
       "type": "tap",
       "key": "description-field",
       "hold": 0.03
     },
     {
-      "t": 1.45,
+      "t": 2.1,
       "window": "gm",
       "type": "key",
       "name": "a",
       "cmd": true
     },
     {
-      "t": 1.65,
+      "t": 2.3,
       "window": "gm",
       "type": "type",
       "text": "A ferryman carrying a green lantern.",
       "every": 0.02
     },
     {
-      "t": 2.4,
+      "t": 3.05,
       "window": "gm",
       "type": "tap",
       "key": "apply",
       "hold": 0.03
     },
     {
-      "t": 3.0,
+      "t": 3.65,
       "window": "gm",
       "type": "tap",
       "key": "save-campaign",
       "hold": 0.03
     },
     {
-      "t": 3.9,
+      "t": 4.55,
       "window": "gm",
       "type": "tap",
       "key": "shell-mode-presenter",
       "hold": 0.03
     },
     {
-      "t": 4.4,
+      "t": 5.05,
       "window": "gm",
       "type": "tap",
       "key": "preview-live",
       "hold": 0.03
     },
     {
-      "t": 4.85,
+      "t": 5.5,
       "window": "gm",
       "type": "tap",
       "key": "preview-next",
       "hold": 0.03
     },
     {
-      "t": 5.15,
+      "t": 5.8,
       "window": "gm",
       "type": "tap",
       "key": "discard-next",
       "hold": 0.03
     },
     {
-      "t": 5.7,
+      "t": 6.35,
       "window": "gm",
       "type": "tap",
       "key": "shell-mode-gm",
       "hold": 0.03
     },
     {
-      "t": 6.0,
+      "t": 6.65,
       "window": "gm",
       "type": "tap",
       "key": "stage-npc",
       "hold": 0.03
     },
     {
-      "t": 6.45,
+      "t": 7.1,
       "window": "gm",
       "type": "tap",
       "key": "shell-mode-presenter",
       "hold": 0.03
     },
     {
-      "t": 6.75,
+      "t": 7.4,
       "window": "gm",
       "type": "tap",
       "key": "resume",
       "hold": 0.03
     },
     {
-      "t": 7.4,
+      "t": 8.05,
       "window": "player",
       "close_request": true
     },
     {
-      "t": 8.1,
+      "t": 8.75,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-presenter",
+      "hold": 0.03
+    },
+    {
+      "t": 9.45,
       "window": "gm",
       "type": "tap",
       "key": "new-presentation",
       "hold": 0.03
     },
     {
-      "t": 8.75,
+      "t": 10.1,
       "window": "gm",
       "type": "tap",
       "key": "play",
       "hold": 0.03
     },
     {
-      "t": 9.3,
+      "t": 10.65,
       "window": "gm",
       "type": "tap",
       "key": "stop",
+      "hold": 0.03
+    },
+    {
+      "t": 11.25,
+      "window": "gm",
+      "type": "tap",
+      "key": "shell-mode-presenter",
       "hold": 0.03
     }
   ]

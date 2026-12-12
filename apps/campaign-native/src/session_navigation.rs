@@ -95,8 +95,10 @@ impl Status {
 pub(crate) struct Action {
     pub target: RecordTarget,
     /// An exact map/pin provenance requires the pin to still exist on this map.
-    /// Open does not locate/select or modify the pin.
     pub pin_id: Option<String>,
+    /// False preserves the map view; true explicitly selects and centers the
+    /// current pin in the private GM workspace, not in the historical visit.
+    pub locate: bool,
     pub status: Status,
     pub caption: String,
 }
@@ -202,6 +204,7 @@ fn record_action(c: &CampaignOverview, t: RecordTarget, verb: &str) -> Result<Ac
         ),
         target: t,
         pin_id: None,
+        locate: false,
         status,
     })
 }
@@ -232,6 +235,7 @@ fn place_action(c: &CampaignOverview, p: &PlaceResolution) -> Result<Action, Str
             Ok(Action {
                 target: t,
                 pin_id: Some(pin_id.clone()),
+                locate: false,
                 status: s,
                 caption: format!(
                     "Open containing map {} · Pin {} · Map ID {} · Pin ID {}",
@@ -243,6 +247,20 @@ fn place_action(c: &CampaignOverview, p: &PlaceResolution) -> Result<Action, Str
             })
         }
     }
+}
+fn place_actions(c: &CampaignOverview, p: &PlaceResolution) -> Result<Vec<Action>, String> {
+    let open = place_action(c, p)?;
+    let mut actions = vec![open.clone()];
+    if open.pin_id.is_some() {
+        let mut locate = open;
+        locate.locate = true;
+        locate.caption =
+            locate
+                .caption
+                .replacen("Open containing map", "Locate current pin on map", 1);
+        actions.push(locate);
+    }
+    Ok(actions)
 }
 fn describe_place(p: &PlaceResolution) -> String {
     match &p.place {
@@ -368,7 +386,7 @@ impl Cache {
                     bounded_label(&plan.beat_id),
                     describe_place(&plan.place)
                 ),
-                actions: vec![place_action(c, &plan.place)?],
+                actions: place_actions(c, &plan.place)?,
             });
         }
         for visit in &places.visits {
@@ -380,7 +398,7 @@ impl Cache {
             }
             let mut actions = vec![record_action(c, t, "Open recorded")?];
             let provenance = if let Some(pin) = visit.pin.as_ref() {
-                actions.push(place_action(c, &pin.place)?);
+                actions.extend(place_actions(c, &pin.place)?);
                 format!(
                     "{} · {}",
                     describe_place(&pin.place).replacen(
@@ -485,9 +503,19 @@ mod tests {
             cache.rows[1][0].actions[0].pin_id.as_deref(),
             Some("same pin")
         );
+        assert!(!cache.rows[1][0].actions[0].locate);
+        let locate = &cache.rows[1][0].actions[1];
+        assert_eq!(locate.target.id, "a");
+        assert_eq!(locate.pin_id.as_deref(), Some("same pin"));
+        assert!(locate.locate);
+        assert_eq!(locate.status, Status::Active);
+        assert!(locate.caption.starts_with("Locate current pin on map"));
+        assert_eq!(cache.rows[1][1].actions.len(), 1);
         assert_eq!(cache.rows[1][1].actions[0].status, Status::Archived);
         assert_eq!(cache.rows[2][0].actions[0].target.id, "old");
         assert_eq!(cache.rows[2][0].actions[1].target.id, "a");
+        assert!(!cache.rows[2][0].actions[1].locate);
+        assert_eq!(cache.rows[2][0].actions[2], *locate);
         assert!(
             cache.rows[2][0]
                 .provenance
@@ -504,8 +532,50 @@ mod tests {
         assert_eq!(cache.active_action(&req).unwrap().target.id, "old");
         req.action_index = 1;
         assert_eq!(cache.active_action(&req).unwrap().target.id, "a");
+        assert!(!cache.active_action(&req).unwrap().locate);
+        req.action_index = 2;
+        assert!(cache.active_action(&req).unwrap().locate);
+        let mut forged = req.clone();
+        forged.row.actions[2].target.id = "b".into();
+        assert!(cache.active_action(&forged).is_none());
+        let mut stale = req.clone();
+        stale.scope.browser_epoch += 1;
+        assert!(cache.active_action(&stale).is_none());
         req.index = 1;
         assert!(cache.active_action(&req).is_none());
+    }
+    #[test]
+    fn unavailable_pin_locate_preserves_disabled_status_without_direct_place_button() {
+        let (scope, mut c, raw, refs, places) = fixture();
+        c.maps[0].pins.clear();
+        let mut places = places;
+        let resolve = |place: &mut PlaceResolution| {
+            place.available = false;
+            place.location_id = None;
+            place.location_name = None;
+            place.pin_label = None;
+        };
+        resolve(&mut places.planned[0].place);
+        for visit in &mut places.visits {
+            resolve(&mut visit.pin.as_mut().unwrap().place);
+        }
+        let cache = Cache::accept(scope.clone(), &c, &raw, refs, places).unwrap();
+        let row = &cache.rows[1][0];
+        assert_eq!(row.actions.len(), 2);
+        assert_eq!(row.actions[0].status, Status::Missing);
+        assert_eq!(row.actions[1].status, Status::Missing);
+        assert!(row.actions[1].locate);
+        assert!(
+            cache
+                .active_action(&Open {
+                    scope,
+                    section: Section::Planned,
+                    index: 0,
+                    action_index: 1,
+                    row: row.clone(),
+                })
+                .is_none()
+        );
     }
     #[test]
     fn malformed_order_names_or_composite_pin_are_rejected() {

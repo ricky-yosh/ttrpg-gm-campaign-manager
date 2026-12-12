@@ -22,9 +22,16 @@ import subprocess
 import tempfile
 import time
 
-from PIL import Image, ImageDraw
-
 ROOT = Path(__file__).resolve().parents[1]
+def peak_child_rss_kib(value, system):
+    """getrusage reports bytes on Darwin, KiB on Linux."""
+    if system == "Darwin":
+        return (value + 1023) // 1024
+    if system == "Linux":
+        return value
+    raise ValueError(f"Unsupported peak RSS units on {system}")
+
+
 WIDTH, HEIGHT = 4096, 3072
 PINS = 256
 QUERIES = 40
@@ -92,6 +99,8 @@ class Host:
 
 
 def fixture_png():
+    from PIL import Image, ImageDraw
+
     image = Image.new("RGB", (WIDTH, HEIGHT), (215, 19, 175))
     draw = ImageDraw.Draw(image)
     for y in range(0, HEIGHT, 64):
@@ -109,6 +118,8 @@ def point(x, y):
 
 
 def validate_frame(frame, *, full):
+    from PIL import Image
+
     assert frame["kind"] == "map" and frame["title"] == "Lantern atlas"
     assert set(frame) == {"kind", "title", "width", "height", "imageUrl", "markers"}
     assert (frame["width"], frame["height"]) == (WIDTH, HEIGHT)
@@ -202,7 +213,7 @@ def main():
               "environment": {"platform": platform.platform(), "binaryName": binary.name,
                               "binarySha256": binary_hash},
               "timing": "wall-clock ms incl JSON-RPC pipe; p95 nearest rank; concurrent load not controlled",
-              "maxChildRssKiB": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+              "maxChildRssKiB": peak_child_rss_kib(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss, platform.system()),
               "calls": measured, "freshProcess": reopen_report,
               "checks": ["bounded query rejection and read-only revision/history",
                          "exact held pause, all hidden-half raster pixels concealed", "private marker fields absent",

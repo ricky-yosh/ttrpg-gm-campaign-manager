@@ -17,6 +17,14 @@ const MAX_LABEL: usize = 1024;
 const MAX_ROLE: usize = 512;
 const MAX_LINKS: usize = 1024;
 const PAGE: usize = 50;
+const SUBFACTION_PAGE: usize = 25;
+const HIERARCHY_PAGE: usize = 25;
+const MAX_HIERARCHY_CATALOG: usize = 4096;
+const MAX_HIERARCHY_NODES: usize = 1024;
+const MAX_HIERARCHY_DEPTH: usize = 32;
+const MAX_HIERARCHY_ID_BYTES: usize = 1024;
+const MAX_HIERARCHY_NAME_BYTES: usize = 96;
+const MAX_HIERARCHY_BYTES: usize = 256 * 1024;
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
 static NEXT: AtomicU64 = AtomicU64::new(1);
 fn epoch() -> u64 {
@@ -123,6 +131,22 @@ pub(crate) struct Choice {
     pub name: String,
     pub archived: bool,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct HierarchyRow {
+    id: String,
+    name: String,
+    name_truncated: bool,
+    archived: bool,
+    depth: usize,
+}
+
+fn clipped_text(value: &str, limit: usize) -> (String, bool) {
+    let mut end = value.len().min(limit);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    (value[..end].to_owned(), end < value.len())
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Catalog {
     origin: CatalogOrigin,
@@ -147,8 +171,14 @@ impl CatalogOrigin {
         }
     }
 }
+/// Exact accepted owner snapshot and catalog from one acknowledged revision.
+pub(crate) struct AcceptedFactionOwner<'a> {
+    pub(crate) guard: Guard,
+    pub(crate) record: Value,
+    pub(crate) catalog: &'a Catalog,
+}
 impl Catalog {
-    fn matches(&self, g: &Guard) -> bool {
+    pub(crate) fn matches(&self, g: &Guard) -> bool {
         self.origin == CatalogOrigin::from_guard(g)
     }
     /// The integrating adapter supplies *all* retained factions (incl archived)
@@ -200,6 +230,121 @@ impl Catalog {
                 )
             },
         )
+    }
+    fn parent_chain_is_cyclic(&self, source: &str) -> bool {
+        let mut seen = HashSet::new();
+        let mut at = Some(source);
+        while let Some(id) = at {
+            if !seen.insert(id) {
+                return true;
+            }
+            at = self.parents.get(id).and_then(Option::as_deref);
+        }
+        false
+    }
+    pub(crate) fn is_direct_subfaction(&self, parent: &str, child: &str) -> bool {
+        !self.parent_chain_is_cyclic(parent)
+            && self.factions.iter().any(|c| c.id == child)
+            && self.parents.get(child).and_then(Option::as_deref) == Some(parent)
+    }
+    /// Snapshot a bounded, read-only tree from accepted parent edges. This is
+    /// computed once when the panel mounts, not while Rune redraws each frame.
+    fn hierarchy_outline(&self, root: &str) -> Result<Vec<HierarchyRow>, ()> {
+        if self.factions.len() > MAX_HIERARCHY_CATALOG || root.len() > MAX_HIERARCHY_ID_BYTES {
+            return Err(());
+        }
+        // Validate every faction identity before equality checks or hashing.
+        if self
+            .factions
+            .iter()
+            .any(|faction| faction.id.len() > MAX_HIERARCHY_ID_BYTES)
+        {
+            return Err(());
+        }
+        if !self.factions.iter().any(|faction| faction.id == root) {
+            return Err(());
+        }
+        // Validate all parent identities before hashing or traversing them.
+        if self.parents.values().any(|parent| {
+            parent
+                .as_deref()
+                .is_some_and(|parent| parent.len() > MAX_HIERARCHY_ID_BYTES)
+        }) || self.parent_chain_is_cyclic(root)
+        {
+            return Err(());
+        }
+        let mut children = HashMap::<&str, Vec<&Choice>>::new();
+        for faction in &self.factions {
+            if let Some(parent) = self.parents.get(&faction.id).and_then(Option::as_deref) {
+                children.entry(parent).or_default().push(faction);
+            }
+        }
+        let mut seen = HashSet::from([root.to_owned()]);
+        let mut stack = Vec::<(&Choice, usize)>::new();
+        let mut aggregate_bytes = 0usize;
+        if let Some(descendants) = children.get(root) {
+            for child in descendants.iter().rev() {
+                if !seen.insert(child.id.clone()) || seen.len() - 1 > MAX_HIERARCHY_NODES {
+                    return Err(());
+                }
+                stack.push((child, 1));
+            }
+        }
+        let mut rows = Vec::new();
+        while let Some((faction, depth)) = stack.pop() {
+            let (name, name_truncated) = clipped_text(&faction.name, MAX_HIERARCHY_NAME_BYTES);
+            let indentation_bytes = depth.saturating_sub(1).checked_mul(2).ok_or(())?;
+            aggregate_bytes = aggregate_bytes
+                .checked_add(faction.id.len())
+                .and_then(|bytes| bytes.checked_add(name.len()))
+                .and_then(|bytes| bytes.checked_add(indentation_bytes))
+                // Include the visible ID brackets, archive marker, and label punctuation.
+                .and_then(|bytes| bytes.checked_add(24))
+                .filter(|bytes| *bytes <= MAX_HIERARCHY_BYTES)
+                .ok_or(())?;
+            rows.push(HierarchyRow {
+                id: faction.id.clone(),
+                name,
+                name_truncated,
+                archived: faction.archived,
+                depth,
+            });
+            if depth == MAX_HIERARCHY_DEPTH
+                && children
+                    .get(faction.id.as_str())
+                    .is_some_and(|rows| !rows.is_empty())
+            {
+                return Err(());
+            }
+            if let Some(descendants) = children.get(faction.id.as_str()) {
+                for child in descendants.iter().rev() {
+                    if !seen.insert(child.id.clone()) || seen.len() - 1 > MAX_HIERARCHY_NODES {
+                        return Err(());
+                    }
+                    stack.push((child, depth + 1));
+                }
+            }
+        }
+        Ok(rows)
+    }
+    /// Direct children from the complete accepted parent-edge catalog, in campaign order.
+    /// Archived records are retained and explicitly labeled by the caller. Legacy cycles fail closed.
+    fn direct_subfactions(&self, parent: &str, offset: usize) -> (usize, Vec<&Choice>, usize) {
+        if self.parent_chain_is_cyclic(parent) {
+            return (0, Vec::new(), 0);
+        }
+        let direct =
+            |c: &&Choice| self.parents.get(&c.id).and_then(Option::as_deref) == Some(parent);
+        let total = self.factions.iter().filter(direct).count();
+        let offset = offset.min(total.saturating_sub(1) / SUBFACTION_PAGE * SUBFACTION_PAGE);
+        let page = self
+            .factions
+            .iter()
+            .filter(direct)
+            .skip(offset)
+            .take(SUBFACTION_PAGE)
+            .collect();
+        (offset, page, total)
     }
     fn can_parent(&self, source: &str, parent: &str) -> bool {
         if !self.active(Kind::Faction, parent) || source == parent {
@@ -571,10 +716,12 @@ pub(crate) enum ChoiceList {
     Npcs,
     Factions,
     Structure,
+    Subfactions,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     ChoicePage(ChoiceList, usize),
+    HierarchyPage(usize),
     SelectNpc(String),
     SelectFaction(String),
     Classify(ClassificationChoice),
@@ -588,6 +735,7 @@ pub(crate) enum Action {
     SetRelation(Relation),
     RemoveRelation(Relation, String),
     ClearStructure,
+    OpenFaction(String),
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Event {
@@ -606,9 +754,16 @@ impl LoadNpc {
         json!({"npcId":self.npc_id})
     }
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OpenFaction {
+    pub guard: Guard,
+    pub epoch: u64,
+    pub faction_id: String,
+}
 #[derive(Clone, Debug)]
 pub(crate) enum Intent {
     Query(MemberRequest),
+    OpenFaction(OpenFaction),
     LoadNpc(LoadNpc),
     Mutation(Box<Mutation>),
 }
@@ -722,7 +877,10 @@ pub(crate) struct Panel {
     member_page: Option<MemberPage>,
     member_scope: MemberScope,
     member_back: Vec<usize>,
-    choice_offsets: [usize; 3],
+    choice_offsets: [usize; 4],
+    hierarchy_rows: Vec<HierarchyRow>,
+    hierarchy_valid: bool,
+    hierarchy_offset: usize,
     pending_query: Option<MemberRequest>,
     pending_npc: Option<LoadNpc>,
     stale: TextEdit,
@@ -737,7 +895,11 @@ impl Panel {
             ChoiceList::Npcs => (0, Kind::Npc),
             ChoiceList::Factions => (1, Kind::Faction),
             ChoiceList::Structure => (2, Kind::Faction),
+            ChoiceList::Subfactions => (3, Kind::Faction),
         };
+        if list == ChoiceList::Subfactions {
+            return catalog.direct_subfactions(&self.guard.owner_id, self.choice_offsets[index]);
+        }
         let accepted = catalog
             .choices(kind)
             .iter()
@@ -753,9 +915,12 @@ impl Panel {
             total,
         )
     }
-    pub(crate) fn open(guard: Guard, owner: Value) -> Result<Self, String> {
+    pub(crate) fn open(guard: Guard, owner: Value, catalog: &Catalog) -> Result<Self, String> {
         if record_id(&owner)? != guard.owner_id {
             return Err("Faction panel owner mismatch.".into());
+        }
+        if !catalog.matches(&guard) {
+            return Err("Faction panel catalog mismatch.".into());
         }
         match guard.owner_kind {
             Kind::Npc => {
@@ -765,6 +930,13 @@ impl Panel {
                 structure(&owner)?;
             }
         }
+        let hierarchy =
+            (guard.owner_kind == Kind::Faction).then(|| catalog.hierarchy_outline(&guard.owner_id));
+        let (hierarchy_rows, hierarchy_valid) = match hierarchy {
+            Some(Ok(rows)) => (rows, true),
+            Some(Err(())) => (Vec::new(), false),
+            None => (Vec::new(), false),
+        };
         Ok(Self {
             selected_npc: (guard.owner_kind == Kind::Npc).then(|| owner.clone()),
             guard,
@@ -776,7 +948,10 @@ impl Panel {
             member_page: None,
             member_scope: MemberScope::Active,
             member_back: vec![],
-            choice_offsets: [0; 3],
+            choice_offsets: [0; 4],
+            hierarchy_rows,
+            hierarchy_valid,
+            hierarchy_offset: 0,
             pending_query: None,
             pending_npc: None,
             stale: edit("", MAX_LABEL),
@@ -840,6 +1015,15 @@ impl Panel {
             && self.guard.revision == g.revision
             && self.guard.owner_kind == g.owner_kind
             && self.guard.owner_id == g.owner_id
+    }
+    pub(crate) fn matches_open_faction(&self, request: &OpenFaction, current: &Guard) -> bool {
+        request.guard == *current
+            && request.epoch == self.epoch
+            && self.same_context(current)
+            && !self.is_dirty()
+            && !current.blocked
+            && !current.dirty
+            && current.owner_kind == Kind::Faction
     }
     fn fingerprint(&self) -> Fingerprint {
         Fingerprint {
@@ -937,12 +1121,34 @@ impl Panel {
                     ChoiceList::Npcs => 0,
                     ChoiceList::Factions => 1,
                     ChoiceList::Structure => 2,
+                    ChoiceList::Subfactions => 3,
                 };
                 let (_, _, total) = self.choice_rows(catalog, *list);
-                if *offset % PAGE != 0 || *offset >= total && *offset != 0 {
+                let page_size = if *list == ChoiceList::Subfactions {
+                    SUBFACTION_PAGE
+                } else {
+                    PAGE
+                };
+                if *offset % page_size != 0 || *offset >= total && *offset != 0 {
                     return Err("Invalid choice page.".into());
                 }
                 self.choice_offsets[index] = *offset;
+                self.rotate();
+                Ok(None)
+            }
+            Action::HierarchyPage(offset) if current.owner_kind == Kind::Faction => {
+                if self.is_dirty() {
+                    return Err(
+                        "Apply or cancel the current form before paging the hierarchy.".into(),
+                    );
+                }
+                if *offset % HIERARCHY_PAGE != 0
+                    || *offset >= self.hierarchy_rows.len() && *offset != 0
+                    || !self.hierarchy_valid
+                {
+                    return Err("Choose a current exact hierarchy page.".into());
+                }
+                self.hierarchy_offset = *offset;
                 self.rotate();
                 Ok(None)
             }
@@ -980,6 +1186,19 @@ impl Panel {
                 };
                 self.pending_query = Some(request.clone());
                 Ok(Some(Intent::Query(request)))
+            }
+            Action::OpenFaction(id) if writable && current.owner_kind == Kind::Faction => {
+                if self.is_dirty() {
+                    return Err("Apply or cancel the current draft first.".into());
+                }
+                if !catalog.is_direct_subfaction(&current.owner_id, id) {
+                    return Err("Choose a current exact direct sub-faction.".into());
+                }
+                Ok(Some(Intent::OpenFaction(OpenFaction {
+                    guard: current.clone(),
+                    epoch: self.epoch,
+                    faction_id: id.clone(),
+                })))
             }
             Action::SelectNpc(id)
                 if writable
@@ -1253,32 +1472,37 @@ impl Panel {
         mutation: &Mutation,
         prior: &Guard,
         prior_catalog: &Catalog,
-        accepted_guard: Guard,
-        accepted_owner: Value,
+        accepted: AcceptedFactionOwner<'_>,
         raw_ack: &Value,
     ) -> Result<(), String> {
         mutation.validate_ack(raw_ack)?;
         if !self.still_matches(mutation, prior, prior_catalog) {
             return Err("Accepted faction mutation but local draft changed; retain it for explicit reconciliation.".into());
         }
-        if accepted_guard.host_generation != prior.host_generation
-            || accepted_guard.package_path != prior.package_path
-            || accepted_guard.campaign_id != prior.campaign_id
-            || accepted_guard.owner_kind != prior.owner_kind
-            || accepted_guard.owner_id != prior.owner_id
-            || accepted_guard.revision != mutation.revision()
+        if accepted.guard.host_generation != prior.host_generation
+            || accepted.guard.package_path != prior.package_path
+            || accepted.guard.campaign_id != prior.campaign_id
+            || accepted.guard.owner_kind != prior.owner_kind
+            || accepted.guard.owner_id != prior.owner_id
+            || accepted.guard.revision != mutation.revision()
         {
             return Err("Accepted mutation owner/revision changed; retain and reconcile.".into());
+        }
+        if !accepted.catalog.matches(&accepted.guard) {
+            return Err(
+                "Accepted faction catalog does not match owner/revision; retain and reconcile."
+                    .into(),
+            );
         }
         let expected_owner = if mutation.key == "faction" || prior.owner_kind == Kind::Npc {
             mutation.expected_record()
         } else {
             &self.owner
         };
-        if &accepted_owner != expected_owner {
+        if &accepted.record != expected_owner {
             return Err("Faction owner readback differs at acknowledged revision.".into());
         }
-        *self = Self::open(accepted_guard, accepted_owner)?;
+        *self = Self::open(accepted.guard, accepted.record, accepted.catalog)?;
         Ok(())
     }
     pub(crate) fn rejected(&mut self) {
@@ -1336,6 +1560,12 @@ pub(crate) fn faction_view<S: 'static>(
     edit: impl for<'a> Fn(&'a mut S, &Event, Input) -> &'a mut TextEdit + Clone + 'static,
     emit: impl Fn(&mut S, Event) + Clone + 'static,
 ) -> El {
+    // Keys of interactive row containers must carry exact semantic identity,
+    // independent of numeric page slots and visible names. Hash the full ID
+    // to keep path segments bounded even for historic IDs containing slashes.
+    use sha2::{Digest, Sha256};
+    let row_key =
+        |kind: &str, id: &str| format!("{prefix}-{kind}-row-{:x}", Sha256::digest(id.as_bytes()));
     let writable = guard.permits(catalog) && panel.same_context(guard);
     let control = |action, label: &str, key: &str, enabled| {
         let e = panel.event(guard, action);
@@ -1360,12 +1590,13 @@ pub(crate) fn faction_view<S: 'static>(
             field
         }
     };
-    let mut view=col().w_full().min_w(0.).gap(5.).padding(8.).border(1.,hex("#52686e").unwrap()).radius(4.)
-  .child(text("Faction affiliations / structure").font(TextStyle::new(16.,600.)))
-  .child(muted("GM only. Membership is computed from NPC-owned affiliations. Directed faction links never imply reciprocal links or membership."));
+    let mut view=col().key(format!("{prefix}-canonical-panel")).w_full().min_w(0.).gap(5.).padding(8.).border(1.,hex("#52686e").unwrap()).radius(4.)
+  .child(text("Faction affiliations / structure").key(format!("{prefix}-panel-title")).font(TextStyle::new(16.,600.)))
+  .child(muted("GM only. Membership is computed from NPC-owned affiliations. Directed faction links never imply reciprocal links or membership.").key(format!("{prefix}-panel-guidance")));
     if guard.owner_kind == Kind::Faction {
         view = view.child(
             row()
+                .key(format!("{prefix}-member-scopes"))
                 .gap(4.)
                 .child(control(
                     Action::QueryMembers(MemberScope::Active, 0),
@@ -1387,19 +1618,23 @@ pub(crate) fn faction_view<S: 'static>(
                 )),
         );
         if let Some(page) = &panel.member_page {
-            view = view.child(muted(format!(
-                "Computed members: {} · showing {}–{}",
-                page.total,
-                if page.members.is_empty() {
-                    0
-                } else {
-                    page.offset + 1
-                },
-                page.offset + page.members.len()
-            )));
+            view = view.child(
+                muted(format!(
+                    "Computed members: {} · showing {}–{}",
+                    page.total,
+                    if page.members.is_empty() {
+                        0
+                    } else {
+                        page.offset + 1
+                    },
+                    page.offset + page.members.len()
+                ))
+                .key(format!("{prefix}-member-count")),
+            );
             for (i, r) in page.members.iter().enumerate() {
                 view = view.child(
                     row()
+                        .key(row_key("member", &r.npc_id))
                         .gap(4.)
                         .child(
                             muted(format!(
@@ -1441,9 +1676,10 @@ pub(crate) fn faction_view<S: 'static>(
                 ));
             }
         }
-        view = view.child(muted(
-            "Choose active NPC to inspect or author its affiliation",
-        ));
+        view = view.child(
+            muted("Choose active NPC to inspect or author its affiliation")
+                .key(format!("{prefix}-choose-npc")),
+        );
         let (offset, choices, total) = panel.choice_rows(catalog, ChoiceList::Npcs);
         for (i, c) in choices.into_iter().enumerate() {
             view = view.child(control(
@@ -1485,9 +1721,10 @@ pub(crate) fn faction_view<S: 'static>(
                 ));
             }
         }
-        view = view.child(muted(
-            "Choose an active faction for a canonical affiliation",
-        ));
+        view = view.child(
+            muted("Choose an active faction for a canonical affiliation")
+                .key(format!("{prefix}-choose-faction")),
+        );
         let (offset, choices, total) = panel.choice_rows(catalog, ChoiceList::Factions);
         for (i, c) in choices.into_iter().enumerate() {
             view = view.child(control(
@@ -1516,10 +1753,13 @@ pub(crate) fn faction_view<S: 'static>(
     }
     if let Some(f) = &panel.affiliation {
         view = view
-            .child(muted(format!(
-                "Editing NPC-owned affiliation to {}",
-                catalog.label(Kind::Faction, &f.faction_id)
-            )))
+            .child(
+                muted(format!(
+                    "Editing NPC-owned affiliation to {}",
+                    catalog.label(Kind::Faction, &f.faction_id)
+                ))
+                .key(format!("{prefix}-affiliation-owner")),
+            )
             .child(input(
                 &f.label,
                 "affiliation-label",
@@ -1529,6 +1769,7 @@ pub(crate) fn faction_view<S: 'static>(
             ))
             .child(
                 row()
+                    .key(format!("{prefix}-classification-actions"))
                     .gap(4.)
                     .child(control(
                         Action::Classify(ClassificationChoice::Member),
@@ -1549,15 +1790,18 @@ pub(crate) fn faction_view<S: 'static>(
                         writable,
                     )),
             )
-            .child(muted(format!(
-                "Classification: {}",
-                match f.classification {
-                    Some(ClassificationChoice::Member) => "Member",
-                    Some(ClassificationChoice::NonMember) => "Non-member",
-                    Some(ClassificationChoice::Unclassified) => "Unclassified",
-                    None => "Legacy (not reclassified)",
-                }
-            )));
+            .child(
+                muted(format!(
+                    "Classification: {}",
+                    match f.classification {
+                        Some(ClassificationChoice::Member) => "Member",
+                        Some(ClassificationChoice::NonMember) => "Non-member",
+                        Some(ClassificationChoice::Unclassified) => "Unclassified",
+                        None => "Legacy (not reclassified)",
+                    }
+                ))
+                .key(format!("{prefix}-classification-value")),
+            );
         if f.classification == Some(ClassificationChoice::Member) {
             view = view.child(input(
                 &f.role,
@@ -1569,6 +1813,7 @@ pub(crate) fn faction_view<S: 'static>(
         }
         view = view.child(
             row()
+                .key(format!("{prefix}-affiliation-actions"))
                 .gap(4.)
                 .child(control(
                     Action::ApplyAffiliation,
@@ -1593,11 +1838,119 @@ pub(crate) fn faction_view<S: 'static>(
         );
     }
     if guard.owner_kind == Kind::Faction {
-        view = view.child(text("Directed structure").font(TextStyle::new(15., 600.)));
+        view = view.child(
+            text("Direct sub-factions")
+                .key(format!("{prefix}-subfactions-title"))
+                .font(TextStyle::new(15., 600.)),
+        );
+        let (offset, children, total) = panel.choice_rows(catalog, ChoiceList::Subfactions);
+        view = view.child(
+            muted(format!(
+                "{} direct sub-factions · page {}",
+                total,
+                offset / SUBFACTION_PAGE + 1
+            ))
+            .key(format!("{prefix}-subfactions-count")),
+        );
+        for (i, child) in children.iter().enumerate() {
+            let label = format!(
+                "{} · {:?}{}",
+                bounded(&child.name, 96),
+                bounded(&child.id, 64),
+                if child.archived { " · archived" } else { "" }
+            );
+            view = view.child(control(
+                Action::OpenFaction(child.id.clone()),
+                &label,
+                &format!("subfaction-{i}"),
+                true,
+            ));
+        }
+        if offset > 0 {
+            view = view.child(control(
+                Action::ChoicePage(
+                    ChoiceList::Subfactions,
+                    offset.saturating_sub(SUBFACTION_PAGE),
+                ),
+                "Previous sub-factions",
+                "subfactions-prev",
+                true,
+            ));
+        }
+        if offset + SUBFACTION_PAGE < total {
+            view = view.child(control(
+                Action::ChoicePage(ChoiceList::Subfactions, offset + SUBFACTION_PAGE),
+                "Next sub-factions",
+                "subfactions-next",
+                true,
+            ));
+        }
+        view = view.child(
+            text("Hierarchy outline (GM only; parent edges)")
+                .key(format!("{prefix}-hierarchy-title"))
+                .font(TextStyle::new(15., 600.)),
+        );
+        if !panel.hierarchy_valid {
+            view = view.child(muted(
+                "Hierarchy outline unavailable: accepted identities or parent edges exceed safe bounds.",
+            ).key(format!("{prefix}-hierarchy-unavailable")));
+        } else if panel.hierarchy_rows.is_empty() {
+            view = view
+                .child(muted("No descendant factions.").key(format!("{prefix}-hierarchy-empty")));
+        } else {
+            let start = panel.hierarchy_offset.min(
+                panel.hierarchy_rows.len().saturating_sub(1) / HIERARCHY_PAGE * HIERARCHY_PAGE,
+            );
+            let end = (start + HIERARCHY_PAGE).min(panel.hierarchy_rows.len());
+            view = view.child(
+                muted(format!(
+                    "{} descendants · showing {}–{}",
+                    panel.hierarchy_rows.len(),
+                    start + 1,
+                    end
+                ))
+                .key(format!("{prefix}-hierarchy-count")),
+            );
+            for (index, child) in panel.hierarchy_rows[start..end].iter().enumerate() {
+                view = view.child(
+                    text(format!(
+                        "{}{}{} · [{}]{}",
+                        "  ".repeat(child.depth.saturating_sub(1)),
+                        child.name,
+                        if child.name_truncated { "…" } else { "" },
+                        child.id,
+                        if child.archived { " · archived" } else { "" }
+                    ))
+                    .key(format!("{prefix}-hierarchy-{}", start + index)),
+                );
+            }
+            if start > 0 {
+                view = view.child(control(
+                    Action::HierarchyPage(start.saturating_sub(HIERARCHY_PAGE)),
+                    "Previous hierarchy rows",
+                    "hierarchy-prev",
+                    true,
+                ));
+            }
+            if end < panel.hierarchy_rows.len() {
+                view = view.child(control(
+                    Action::HierarchyPage(start + HIERARCHY_PAGE),
+                    "Next hierarchy rows",
+                    "hierarchy-next",
+                    true,
+                ));
+            }
+        }
+        view = view.child(
+            text("Directed structure")
+                .key(format!("{prefix}-structure-title"))
+                .font(TextStyle::new(15., 600.)),
+        );
         if let Ok(Some(s)) = structure(&panel.owner) {
             if let Some(id) = s.parent_id {
                 view = view.child(
                     row()
+                        .key(row_key("parent", &id))
                         .gap(4.)
                         .child(
                             muted(format!("Parent: {}", catalog.label(Kind::Faction, &id)))
@@ -1615,6 +1968,7 @@ pub(crate) fn faction_view<S: 'static>(
                 for (i, l) in links.iter().enumerate() {
                     view = view.child(
                         row()
+                            .key(row_key(&format!("relation-{kind:?}"), &l.target_id))
                             .gap(4.)
                             .child(
                                 muted(format!(
@@ -1640,7 +1994,9 @@ pub(crate) fn faction_view<S: 'static>(
                 writable,
             ));
         }
-        view = view.child(muted("Choose an active other faction"));
+        view = view.child(
+            muted("Choose an active other faction").key(format!("{prefix}-choose-structure")),
+        );
         let (offset, choices, total) = panel.choice_rows(catalog, ChoiceList::Structure);
         for (i, c) in choices.into_iter().enumerate() {
             view = view.child(control(
@@ -1668,10 +2024,10 @@ pub(crate) fn faction_view<S: 'static>(
         }
         if let Some(id) = &panel.structure_target {
             view = view
-                .child(muted(format!(
-                    "Selected: {}",
-                    catalog.label(Kind::Faction, id)
-                )))
+                .child(
+                    muted(format!("Selected: {}", catalog.label(Kind::Faction, id)))
+                        .key(format!("{prefix}-selected-structure-target")),
+                )
                 .child(control(
                     Action::SetParent,
                     "Set as parent",
@@ -1687,6 +2043,7 @@ pub(crate) fn faction_view<S: 'static>(
                 ))
                 .child(
                     row()
+                        .key(format!("{prefix}-structure-actions"))
                         .gap(4.)
                         .child(control(
                             Action::SetRelation(Relation::Ally),
@@ -1712,7 +2069,7 @@ pub(crate) fn faction_view<S: 'static>(
     if guard.dirty {
         view = view.child(muted(
             "Apply or cancel the other record draft before an affiliation or structure mutation.",
-        ));
+        ).key(format!("{prefix}-other-draft-reason")));
     }
     view
 }
@@ -1759,6 +2116,235 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn direct_subfactions_are_exact_bounded_parent_edges_and_include_archived_history() {
+        let mut c = catalog();
+        c.factions.extend([
+            Choice {
+                id: "duplicate-one".into(),
+                name: "Annex".into(),
+                archived: false,
+            },
+            Choice {
+                id: "duplicate-two".into(),
+                name: "Annex".into(),
+                archived: true,
+            },
+            Choice {
+                id: "grandchild".into(),
+                name: "Deep".into(),
+                archived: false,
+            },
+        ]);
+        c.parents.extend([
+            ("duplicate-one".into(), Some(" faction ".into())),
+            ("duplicate-two".into(), Some(" faction ".into())),
+            ("grandchild".into(), Some("second".into())),
+        ]);
+        let (offset, rows, total) = c.direct_subfactions(" faction ", 0);
+        assert_eq!(offset, 0);
+        assert_eq!(total, 3);
+        assert_eq!(
+            rows.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            vec!["second", "duplicate-one", "duplicate-two"]
+        );
+        assert_eq!(rows.iter().filter(|r| r.name == "Annex").count(), 3);
+        assert!(
+            rows.iter()
+                .find(|r| r.id == "duplicate-two")
+                .unwrap()
+                .archived
+        );
+        assert!(!rows.iter().any(|r| r.id == "grandchild"));
+        let outline = c.hierarchy_outline(" faction ").unwrap();
+        assert_eq!(
+            outline
+                .iter()
+                .map(|r| (r.id.as_str(), r.depth))
+                .collect::<Vec<_>>(),
+            vec![
+                ("second", 1),
+                ("grandchild", 2),
+                ("duplicate-one", 1),
+                ("duplicate-two", 1)
+            ]
+        );
+        assert_eq!(outline[2].name, outline[3].name);
+        assert_ne!(outline[2].id, outline[3].id);
+        assert!(outline[3].archived);
+        assert_eq!(c.direct_subfactions("missing-parent", 0).2, 0);
+        let mut many = catalog();
+        for i in 0..27 {
+            let id = format!("child-{i:02}");
+            many.factions.push(Choice {
+                id: id.clone(),
+                name: "Same name".into(),
+                archived: i == 26,
+            });
+            many.parents.insert(id, Some(" faction ".into()));
+        }
+        let (offset, first, total) = many.direct_subfactions(" faction ", 0);
+        assert_eq!((offset, first.len(), total), (0, 25, 28));
+        let (offset, second, total) = many.direct_subfactions(" faction ", 25);
+        assert_eq!((offset, second.len(), total), (25, 3, 28));
+        assert!(second.iter().any(|c| c.id == "child-26" && c.archived));
+        many.parents
+            .insert(" faction ".into(), Some("second".into()));
+        assert!(many.parent_chain_is_cyclic(" faction "));
+        assert_eq!(many.direct_subfactions(" faction ", 0).2, 0);
+        assert!(many.hierarchy_outline(" faction ").is_err());
+        many.parents
+            .insert(" faction ".into(), Some(" faction ".into()));
+        assert!(many.parent_chain_is_cyclic(" faction "));
+        assert!(many.direct_subfactions(" faction ", 0).1.is_empty());
+        assert!(many.hierarchy_outline(" faction ").is_err());
+
+        let mut descendant_cycle = catalog();
+        descendant_cycle
+            .parents
+            .insert("second".into(), Some("second".into()));
+        // A single-parent self-cycle disconnects that node from the former
+        // root. It must fail closed when selected, without hiding the intact
+        // unrelated root or inventing a descendant edge.
+        assert!(descendant_cycle.hierarchy_outline("second").is_err());
+        assert!(
+            descendant_cycle
+                .hierarchy_outline(" faction ")
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
+    fn hierarchy_outline_fails_closed_on_duplicate_identity_and_bounds() {
+        let c = catalog();
+        let mut duplicate = c.factions.clone();
+        duplicate.push(duplicate[0].clone());
+        assert!(
+            Catalog::new(
+                c.origin.clone(),
+                c.npcs.clone(),
+                duplicate,
+                c.parents.clone(),
+            )
+            .is_err()
+        );
+
+        let mut deep = catalog();
+        for i in 0..=MAX_HIERARCHY_DEPTH {
+            let id = format!("deep-{i}");
+            let parent = if i == 0 {
+                " faction ".to_owned()
+            } else {
+                format!("deep-{}", i - 1)
+            };
+            deep.factions.push(Choice {
+                id: id.clone(),
+                name: format!("Deep {i}"),
+                archived: false,
+            });
+            deep.parents.insert(id, Some(parent));
+        }
+        assert!(deep.hierarchy_outline(" faction ").is_err());
+
+        let mut wide = catalog();
+        for i in 0..=MAX_HIERARCHY_NODES {
+            let id = format!("wide-{i}");
+            wide.factions.push(Choice {
+                id: id.clone(),
+                name: "Repeated name".into(),
+                archived: false,
+            });
+            wide.parents.insert(id, Some(" faction ".into()));
+        }
+        assert!(wide.hierarchy_outline(" faction ").is_err());
+    }
+    #[test]
+    fn hierarchy_outline_truncates_names_and_bounds_aggregate_bytes() {
+        let mut named = catalog();
+        named.factions[1].name = "界".repeat(1000);
+        let rows = named.hierarchy_outline(" faction ").unwrap();
+        assert!(rows[0].name_truncated);
+        assert!(rows[0].name.len() <= MAX_HIERARCHY_NAME_BYTES);
+        assert!(rows[0].name.is_char_boundary(rows[0].name.len()));
+
+        let mut oversized = catalog();
+        for i in 0..261 {
+            let id = format!("large-{i:03}-{}", "x".repeat(1000));
+            oversized.factions.push(Choice {
+                id: id.clone(),
+                name: "Branch".into(),
+                archived: false,
+            });
+            oversized.parents.insert(id, Some(" faction ".into()));
+        }
+        assert!(oversized.hierarchy_outline(" faction ").is_err());
+
+        let mut long_root = catalog();
+        let old_root = long_root.factions[0].id.clone();
+        let exact_long_root = "r".repeat(MAX_HIERARCHY_ID_BYTES + 1);
+        long_root.factions[0].id = exact_long_root.clone();
+        long_root.parents.remove(&old_root);
+        long_root.parents.insert(exact_long_root.clone(), None);
+        assert!(long_root.hierarchy_outline(&exact_long_root).is_err());
+
+        let mut long_child = catalog();
+        let exact_long_child = format!("child-{}", "c".repeat(MAX_HIERARCHY_ID_BYTES));
+        long_child.factions.push(Choice {
+            id: exact_long_child.clone(),
+            name: "Long identity".into(),
+            archived: false,
+        });
+        long_child
+            .parents
+            .insert(exact_long_child, Some(" faction ".into()));
+        assert!(long_child.hierarchy_outline(" faction ").is_err());
+
+        let mut long_ancestor = catalog();
+        long_ancestor.parents.insert(
+            " faction ".into(),
+            Some("p".repeat(MAX_HIERARCHY_ID_BYTES + 1)),
+        );
+        assert!(long_ancestor.hierarchy_outline(" faction ").is_err());
+    }
+    #[test]
+    fn hierarchy_outline_paging_is_local_bounded_and_does_not_change_direct_child_pages() {
+        let g = guard(Kind::Faction);
+        let mut c = catalog();
+        for i in 0..25 {
+            let id = format!("branch-{i:02}");
+            c.factions.push(Choice {
+                id: id.clone(),
+                name: "Same branch name".into(),
+                archived: i == 24,
+            });
+            c.parents.insert(id, Some(" faction ".into()));
+        }
+        let mut stale_catalog = c.clone();
+        stale_catalog.origin.revision += 1;
+        assert!(Panel::open(g.clone(), faction(), &stale_catalog).is_err());
+        let mut panel = Panel::open(g.clone(), faction(), &c).unwrap();
+        assert_eq!(panel.hierarchy_rows.len(), 26);
+        let prior_page = panel.event(&g, Action::HierarchyPage(0));
+        let event = panel.event(&g, Action::HierarchyPage(HIERARCHY_PAGE));
+        assert!(panel.activate(&event, &g, &c).unwrap().is_none());
+        assert_eq!(panel.hierarchy_offset, HIERARCHY_PAGE);
+        assert!(panel.activate(&event, &g, &c).is_err());
+        assert!(panel.activate(&prior_page, &g, &c).is_err());
+        let wrong_owner = Guard {
+            owner_id: "second".into(),
+            ..g.clone()
+        };
+        let stale_owner = panel.event(&wrong_owner, Action::HierarchyPage(0));
+        assert!(panel.activate(&stale_owner, &g, &c).is_err());
+        let invalid_page = panel.event(&g, Action::HierarchyPage(1));
+        assert!(panel.activate(&invalid_page, &g, &c).is_err());
+        assert_eq!(panel.hierarchy_rows[HIERARCHY_PAGE].id, "branch-24");
+        assert!(panel.hierarchy_rows[HIERARCHY_PAGE].archived);
+        assert_eq!(panel.choice_rows(&c, ChoiceList::Subfactions).0, 0);
+        panel.relation_label.text = "unapplied".into();
+        let dirty = panel.event(&g, Action::HierarchyPage(0));
+        assert!(panel.activate(&dirty, &g, &c).is_err());
+    }
     fn guard(kind: Kind) -> Guard {
         Guard {
             host_generation: 3,
@@ -1791,6 +2377,80 @@ mod tests {
                 role: Some(" Steward ".into()),
             },
         }
+    }
+    #[test]
+    fn subfaction_open_requires_current_exact_direct_child_and_clean_draft() {
+        let c = catalog();
+        let g = guard(Kind::Faction);
+        let mut p = Panel::open(g.clone(), faction(), &c).unwrap();
+        let event = p.event(&g, Action::OpenFaction("second".into()));
+        assert!(
+            matches!(p.activate(&event, &g, &c).unwrap(), Some(Intent::OpenFaction(OpenFaction { faction_id, .. })) if faction_id == "second")
+        );
+        let stale = p.event(&g, Action::OpenFaction("old-faction".into()));
+        assert!(p.activate(&stale, &g, &c).is_err());
+        let mut cyclic = c.clone();
+        cyclic
+            .parents
+            .insert(" faction ".into(), Some("second".into()));
+        cyclic
+            .parents
+            .insert("second".into(), Some(" faction ".into()));
+        let cycle_event = p.event(&g, Action::OpenFaction("second".into()));
+        assert!(p.activate(&cycle_event, &g, &cyclic).is_err());
+        p.relation_label.text = "unapplied".into();
+        let dirty = p.event(&g, Action::OpenFaction("second".into()));
+        assert!(p.activate(&dirty, &g, &c).is_err());
+        let mut other = g.clone();
+        other.revision += 1;
+        assert!(p.activate(&event, &other, &c).is_err());
+    }
+    #[test]
+    fn rune_view_renders_exact_direct_subfaction_navigation_rows() {
+        struct Fixture {
+            panel: Panel,
+            guard: Guard,
+            catalog: Catalog,
+        }
+        fn render(s: &Fixture, _: &mut rune::Cx<Fixture>) -> El {
+            faction_view(
+                &s.panel,
+                &s.guard,
+                &s.catalog,
+                &Kit::neutral(true),
+                "faction",
+                |s: &mut Fixture, e, i| s.panel.input(e, &s.guard, i),
+                |_, _| {},
+            )
+        }
+        let g = guard(Kind::Faction);
+        let mut c = catalog();
+        c.factions.push(Choice {
+            id: "old-child".into(),
+            name: "Old annex".into(),
+            archived: true,
+        });
+        c.parents
+            .insert("old-child".into(), Some(" faction ".into()));
+        let mut rt = rune::Runtime::new(
+            Fixture {
+                panel: Panel::open(g.clone(), faction(), &c).unwrap(),
+                guard: g,
+                catalog: c,
+            },
+            render,
+            (1000., 1200.),
+            rune::Env::new(true, 1.),
+        );
+        for _ in 0..300 {
+            if !rt.frame(1. / 60.) && !rt.has_pending_input() {
+                break;
+            }
+        }
+        assert!(rt.find("faction-subfaction-0").is_some());
+        assert!(rt.find("faction-subfaction-1").is_some());
+        assert!(rt.find("faction-hierarchy-0").is_some());
+        assert!(rt.find("faction-hierarchy-1").is_some());
     }
     #[test]
     fn canonical_npc_and_faction_source_same_exact_patch() {
@@ -1895,7 +2555,7 @@ mod tests {
     fn computed_page_and_stale_cross_page_npc_selection() {
         let g = guard(Kind::Faction);
         let c = catalog();
-        let mut panel = Panel::open(g.clone(), faction()).unwrap();
+        let mut panel = Panel::open(g.clone(), faction(), &c).unwrap();
         let event = panel.event(&g, Action::QueryMembers(MemberScope::All, 0));
         let Some(Intent::Query(request)) = panel.activate(&event, &g, &c).unwrap() else {
             panic!()
@@ -1936,7 +2596,7 @@ mod tests {
     fn page_continuations_use_exact_server_offsets_and_catalog_identity() {
         let c = catalog();
         let g = guard(Kind::Faction);
-        let mut panel = Panel::open(g.clone(), faction()).unwrap();
+        let mut panel = Panel::open(g.clone(), faction(), &c).unwrap();
         let mut other = g.clone();
         other.host_generation += 1;
         assert!(structure_candidate(&other, 1, &c, &faction(), None).is_err());
@@ -1965,13 +2625,118 @@ mod tests {
         ));
     }
     #[test]
+    fn acknowledged_remount_requires_and_recomputes_from_exact_new_hierarchy_catalog() {
+        let prior = guard(Kind::Faction);
+        let prior_catalog = catalog();
+        let owner = faction();
+        let mut panel = Panel::open(prior.clone(), owner.clone(), &prior_catalog).unwrap();
+        assert_eq!(
+            panel
+                .hierarchy_rows
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["second"]
+        );
+
+        let select = panel.event(&prior, Action::SelectStructureTarget("second".into()));
+        panel.activate(&select, &prior, &prior_catalog).unwrap();
+        let label = panel.event(&prior, Action::SetRelation(Relation::Rival));
+        panel.input(&label, &prior, Input::DirectedLabel).text = "Rival".into();
+        let event = panel.event(&prior, Action::SetRelation(Relation::Rival));
+        let Some(Intent::Mutation(mutation)) =
+            panel.activate(&event, &prior, &prior_catalog).unwrap()
+        else {
+            panic!()
+        };
+        let mut accepted_guard = prior.clone();
+        accepted_guard.revision = mutation.revision();
+        let accepted_owner = mutation.expected_record().clone();
+        let ack = json!({"revision":mutation.revision(),"faction":accepted_owner.clone()});
+
+        // Model the exact revised registry: the child edge moved after the
+        // acknowledged revision, so the accepted hierarchy no longer contains it.
+        let mut accepted_factions = prior_catalog.factions.clone();
+        accepted_factions
+            .iter_mut()
+            .find(|c| c.id == "second")
+            .unwrap()
+            .name = "Moved Annex".into();
+        let mut accepted_parents = prior_catalog.parents.clone();
+        accepted_parents.insert("second".into(), Some("old-faction".into()));
+        let accepted_catalog = Catalog::new(
+            CatalogOrigin::from_guard(&accepted_guard),
+            prior_catalog.npcs.clone(),
+            accepted_factions,
+            accepted_parents,
+        )
+        .unwrap();
+        assert!(prior_catalog.matches(&prior));
+        assert!(!prior_catalog.matches(&accepted_guard));
+        assert!(accepted_catalog.matches(&accepted_guard));
+
+        // A stale pre-ack catalog must fail closed and preserve the prior form.
+        assert!(
+            panel
+                .remount_after_ack(
+                    &mutation,
+                    &prior,
+                    &prior_catalog,
+                    AcceptedFactionOwner {
+                        guard: accepted_guard.clone(),
+                        record: accepted_owner.clone(),
+                        catalog: &prior_catalog
+                    },
+                    &ack,
+                )
+                .is_err()
+        );
+        assert_eq!(panel.guard(), &prior);
+        assert_eq!(
+            panel
+                .hierarchy_rows
+                .iter()
+                .map(|r| r.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["second"]
+        );
+
+        panel
+            .remount_after_ack(
+                &mutation,
+                &prior,
+                &prior_catalog,
+                AcceptedFactionOwner {
+                    guard: accepted_guard.clone(),
+                    record: accepted_owner,
+                    catalog: &accepted_catalog,
+                },
+                &ack,
+            )
+            .unwrap();
+        assert_eq!(panel.guard(), &accepted_guard);
+        assert!(accepted_catalog.matches(panel.guard()));
+        assert!(
+            panel.hierarchy_rows.is_empty(),
+            "remount must recompute from accepted revised parent edges"
+        );
+        assert!(
+            prior_catalog
+                .hierarchy_outline(" faction ")
+                .unwrap()
+                .iter()
+                .any(|r| r.id == "second")
+        );
+    }
+
+    #[test]
     fn hidden_role_is_dirty_and_late_ime_rejects_remount() {
         let c = catalog();
         let g = guard(Kind::Npc);
         let mut raw = npc();
         raw["presentation"]["factions"][0]["classification"] = json!({"kind":"nonMember"});
         raw["presentation"]["nativeFactionAffiliations"] = json!(true);
-        let mut panel = Panel::open(g.clone(), raw).unwrap();
+        let mut panel = Panel::open(g.clone(), raw, &c).unwrap();
         let e = panel.event(&g, Action::SelectFaction(" faction ".into()));
         panel.activate(&e, &g, &c).unwrap();
         let e = panel.event(&g, Action::Classify(ClassificationChoice::Member));
@@ -1994,11 +2759,189 @@ mod tests {
             .push_str(" later");
         assert!(
             panel
-                .remount_after_ack(&m, &g, &c, g.clone(), m.expected_record().clone(), &ack)
+                .remount_after_ack(
+                    &m,
+                    &g,
+                    &c,
+                    AcceptedFactionOwner {
+                        guard: g.clone(),
+                        record: m.expected_record().clone(),
+                        catalog: &c
+                    },
+                    &ack,
+                )
                 .is_err()
         );
         assert!(panel.is_dirty());
     }
+    #[test]
+    fn canonical_faction_root_keys_survive_member_page_and_structure_form() {
+        struct Fixture {
+            panel: Panel,
+            guard: Guard,
+            catalog: Catalog,
+            mutation: Option<Box<Mutation>>,
+        }
+        fn render(s: &Fixture, _: &mut rune::Cx<Fixture>) -> El {
+            faction_view(
+                &s.panel,
+                &s.guard,
+                &s.catalog,
+                &Kit::neutral(true),
+                "faction",
+                |s: &mut Fixture, e, i| s.panel.input(e, &s.guard, i),
+                |s: &mut Fixture, e| match s.panel.activate(&e, &s.guard, &s.catalog).unwrap() {
+                    Some(Intent::Query(request)) => {
+                        // Independent exact synthetic membership page, using
+                        // the ordinary validated receipt and adoption path.
+                        let page: MemberPage = serde_json::from_value(json!({
+                            "revision":7,"factionId":" faction ","offset":0,"limit":50,"total":1,"nextOffset":null,
+                            "members":[{"npcId":" npc ","name":"Guide","nameTruncated":false,
+                              "label":"Member","labelTruncated":false,"role":null,"archived":false}]
+                        })).unwrap();
+                        s.panel
+                            .adopt_page(&request, &s.guard, &s.catalog, page)
+                            .unwrap();
+                    }
+                    Some(Intent::Mutation(mutation)) => s.mutation = Some(mutation),
+                    None => {}
+                    _ => panic!("unexpected navigation from local identity test"),
+                },
+            )
+        }
+        fn settle(rt: &mut rune::Runtime<Fixture>) {
+            for _ in 0..300 {
+                if !rt.frame(1. / 60.) && !rt.has_pending_input() {
+                    return;
+                }
+            }
+            panic!("Faction root fixture never settled")
+        }
+        fn tap(rt: &mut rune::Runtime<Fixture>, key: &str) {
+            let (x, y) = rt.find(key).expect(key);
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            settle(rt);
+        }
+        fn stable_paths(rt: &rune::Runtime<Fixture>) -> Vec<String> {
+            let elements = rt.elements();
+            let root = elements
+                .iter()
+                .find(|element| {
+                    !element.exiting && element.key.as_deref() == Some("faction-canonical-panel")
+                })
+                .unwrap();
+            let children = elements
+                .iter()
+                .filter(|element| {
+                    !element.exiting
+                        && element
+                            .path
+                            .rsplit_once('/')
+                            .is_some_and(|(parent, _)| parent == root.path.as_str())
+                })
+                .collect::<Vec<_>>();
+            assert!(!children.is_empty());
+            assert!(
+                children.iter().all(|child| child.key.is_some()),
+                "canonical faction root contains unkeyed direct children"
+            );
+            [
+                "faction-panel-title",
+                "faction-panel-guidance",
+                "faction-member-scopes",
+                "faction-choose-npc",
+                "faction-subfactions-title",
+                "faction-subfactions-count",
+                "faction-hierarchy-title",
+                "faction-hierarchy-count",
+                "faction-structure-title",
+                "faction-choose-structure",
+            ]
+            .iter()
+            .map(|key| {
+                let matching = children
+                    .iter()
+                    .filter(|child| child.key.as_deref() == Some(*key))
+                    .collect::<Vec<_>>();
+                assert_eq!(matching.len(), 1, "one persistent section: {key}");
+                matching[0].path.clone()
+            })
+            .collect()
+        }
+
+        let g = guard(Kind::Faction);
+        let c = catalog();
+        let mut rt = rune::Runtime::new(
+            Fixture {
+                panel: Panel::open(g.clone(), faction(), &c).unwrap(),
+                guard: g,
+                catalog: c,
+                mutation: None,
+            },
+            render,
+            (1500., 1600.),
+            rune::Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let initial = stable_paths(&rt);
+        assert!(rt.find("faction-member-0").is_none());
+        tap(&mut rt, "faction-members-all");
+        assert!(rt.find("faction-member-0").is_some());
+        assert_eq!(stable_paths(&rt), initial);
+        assert!(rt.state.mutation.is_none());
+        tap(&mut rt, "faction-structure-target-0");
+        assert_eq!(rt.state.panel.structure_target.as_deref(), Some("second"));
+        assert_eq!(stable_paths(&rt), initial);
+        tap(&mut rt, "faction-relation-label");
+        rt.paste("Private directed label");
+        settle(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        rt.update(|state, _| {
+            state.guard.blocked = true;
+            state.guard.input_blocked = false;
+        });
+        settle(&mut rt);
+        assert_eq!(stable_paths(&rt), initial);
+        assert!(rt.elements().iter().any(|element| element.key.as_deref()
+            == Some("faction-relation-label")
+            && element.focused
+            && !element.exiting));
+        assert_eq!(rt.state.panel.relation_label.text, "Private directed label");
+        assert_eq!(
+            rt.state
+                .panel
+                .relation_label
+                .preedit()
+                .map(|(text, _)| text),
+            Some("未確定")
+        );
+        assert!(rt.state.mutation.is_none());
+        rt.update(|state, _| {
+            state.guard.blocked = false;
+            state.panel.relation_label.cancel_composition();
+        });
+        settle(&mut rt);
+        tap(&mut rt, "faction-ally-set");
+        let mutation = rt
+            .state
+            .mutation
+            .as_ref()
+            .expect("one explicit directed link mutation");
+        let mut expected = faction();
+        expected["structure"]["allies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "targetId":"second","label":"Private directed label"
+            }));
+        assert_eq!(mutation.expected_record(), &expected);
+        assert_eq!(mutation.before_record(), &faction());
+        assert_eq!(rt.state.panel.owner, faction());
+    }
+
     #[test]
     fn rune_role_input_heartbeat_composition_and_explicit_submit() {
         struct Fixture {
@@ -2042,7 +2985,7 @@ mod tests {
         let g = guard(Kind::Npc);
         let mut rt = rune::Runtime::new(
             Fixture {
-                panel: Panel::open(g.clone(), npc()).unwrap(),
+                panel: Panel::open(g.clone(), npc(), &catalog()).unwrap(),
                 guard: g,
                 catalog: catalog(),
                 mutation: None,

@@ -71,6 +71,10 @@ Reproduce the isolated case with a matching built native and v27 host,
 Linux system Python with Gio/GLib and Pillow, Xvfb, xfwm4, xdotool and
 ImageMagick:
 
+The aggregate runner invocation below is historical, matching this proof's
+frozen registry. For current checkouts use the explicit profile and build hash
+pins in [selected native regression batches](development.md#selected-native-regression-batches-linux).
+
 ```sh
 CAMPAIGN_HOST=/path/to/campaign CAMPAIGN_NATIVE_BIN=/path/to/campaign-native \
   /usr/bin/python3 apps/campaign-native/scripts/verify-record-editor-view-positions-x11.py /tmp/record-scroll-proof

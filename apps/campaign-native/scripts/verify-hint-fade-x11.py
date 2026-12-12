@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 """Private native X11 proof of actual player available-views fade pixels."""
-import hashlib, json, os, re, select, subprocess, sys, tempfile, time
+import ctypes, hashlib, json, os, re, select, subprocess, sys, tempfile, time
 from pathlib import Path
 
 if os.environ.get("CAMPAIGN_HINT_FADE_PROXY"):
@@ -21,7 +21,8 @@ if os.environ.get("CAMPAIGN_HINT_FADE_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
-from PIL import ImageGrab, ImageChops, ImageStat
+from presenter_mode_proof import wait_mode
+from PIL import Image, ImageGrab, ImageChops, ImageStat
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent/"target/debug/campaign")).resolve()
 NATIVE=Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP/"target/debug/campaign-native")).resolve()
@@ -32,6 +33,65 @@ WIRE=OUT/"wire.jsonl"
 HASHES={"host":hashlib.sha256(HOST.read_bytes()).hexdigest(),"native":hashlib.sha256(NATIVE.read_bytes()).hexdigest()}
 PRIVATE=["PRIVATE_HINT_CAMPAIGN","PRIVATE_HINT_NOTE","PRIVATE_HINT_UNKNOWN","PRIVATE_HINT_UNKNOWN_DESC"]
 PNG="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAFklEQVR4nGOQS9nyH4T/MzCAMQPpAgBxxCGZy1uojAAAAABJRU5ErkJggg=="
+class XImageHeader(ctypes.Structure):
+    # The public Xlib XImage fields up to the color masks.
+    _fields_=[("width",ctypes.c_int),("height",ctypes.c_int),
+              ("xoffset",ctypes.c_int),("format",ctypes.c_int),
+              ("data",ctypes.c_void_p),("byte_order",ctypes.c_int),
+              ("bitmap_unit",ctypes.c_int),("bitmap_bit_order",ctypes.c_int),
+              ("bitmap_pad",ctypes.c_int),("depth",ctypes.c_int),
+              ("bytes_per_line",ctypes.c_int),("bits_per_pixel",ctypes.c_int),
+              ("red_mask",ctypes.c_ulong),("green_mask",ctypes.c_ulong),
+              ("blue_mask",ctypes.c_ulong)]
+
+
+class PrivateX11Capture:
+    """One connection to the verifier-owned display, exact visible player bounds.
+
+    Pillow's X11 bbox implementation reads the entire root frame and then crops.
+    Directly acquire the same rectangle at higher measured cadence; validate
+    byte equality with Pillow on the stable absent frame before sampling.
+    """
+    def __init__(self, display, bbox):
+        self.lib=ctypes.CDLL("libX11.so.6")
+        self.lib.XOpenDisplay.argtypes=[ctypes.c_char_p]
+        self.lib.XOpenDisplay.restype=ctypes.c_void_p
+        self.lib.XDefaultRootWindow.argtypes=[ctypes.c_void_p]
+        self.lib.XDefaultRootWindow.restype=ctypes.c_ulong
+        self.lib.XGetImage.argtypes=[ctypes.c_void_p,ctypes.c_ulong,ctypes.c_int,ctypes.c_int,
+                                    ctypes.c_uint,ctypes.c_uint,ctypes.c_ulong,ctypes.c_int]
+        self.lib.XGetImage.restype=ctypes.POINTER(XImageHeader)
+        self.lib.XDestroyImage.argtypes=[ctypes.POINTER(XImageHeader)]
+        self.lib.XDestroyImage.restype=ctypes.c_int
+        self.lib.XCloseDisplay.argtypes=[ctypes.c_void_p]
+        self.lib.XCloseDisplay.restype=ctypes.c_int
+        self.display=self.lib.XOpenDisplay(display.encode("ascii"))
+        assert self.display,"Could not connect to exact private X11 display"
+        self.root=self.lib.XDefaultRootWindow(self.display)
+        self.bbox=bbox
+
+    def grab(self):
+        x0,y0,x1,y1=self.bbox
+        w,h=x1-x0,y1-y0
+        pointer=self.lib.XGetImage(self.display,self.root,x0,y0,w,h,
+                                   ctypes.c_ulong(-1).value,2) # AllPlanes, ZPixmap
+        assert pointer,"Could not acquire private player rectangle"
+        try:
+            image=pointer.contents
+            assert (image.width,image.height,image.depth,image.bits_per_pixel,image.byte_order,image.xoffset)==(w,h,24,32,0,0)
+            assert (image.red_mask,image.green_mask,image.blue_mask)==(0xff0000,0x00ff00,0x0000ff)
+            assert image.data and w*4<=image.bytes_per_line<=w*4+16
+            raw=ctypes.string_at(image.data,image.bytes_per_line*h)
+            return Image.frombytes("RGB",(w,h),raw,"raw","BGRX",image.bytes_per_line,1)
+        finally:
+            self.lib.XDestroyImage(pointer)
+
+    def close(self):
+        if self.display:
+            self.lib.XCloseDisplay(self.display)
+            self.display=None
+
+
 def seed():
     with subprocess.Popen([HOST,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as p:
         rev=serial=0
@@ -297,7 +357,7 @@ def proof():
                 assert all(EDITABLE not in row["states"] and FOCUSABLE not in row["states"] and not row.get("actions") for row in rows if row["id"].startswith("public-hint")),rows
             wait(lambda:any(row["name"]=="Public Guide" for row in player_rows())
                  and any(row["name"]=="Unknown" for row in player_rows()))
-            click("shell-mode-presenter");wait(lambda:enabled("presenter-compose-mode"))
+            wait_mode(access,gm_ref,"presenter");wait(lambda:enabled("presenter-compose-mode"))
             click("presenter-compose-mode");wait(lambda:enabled("presenter-layer-show-hint"))
             info=run(env,"xwininfo","-id",player_wid)
             def field(name):return int(re.search(name+r":\s+(-?\d+)",info).group(1))
@@ -305,9 +365,13 @@ def proof():
             w,h=field("Width"),field("Height")
             assert (w,h)==(1000,850),(x0,y0,w,h)
             bbox=(x0,y0,x0+w,y0+h)
-            def grab():return ImageGrab.grab(xdisplay=env["DISPLAY"],bbox=bbox).convert("RGB")
+            capture=PrivateX11Capture(env["DISPLAY"],bbox)
+            def grab():return capture.grab()
             time.sleep(.35)
-            absent=grab();absent.save(OUT/"absent.png")
+            absent=grab()
+            reference=ImageGrab.grab(xdisplay=env["DISPLAY"],bbox=bbox).convert("RGB")
+            assert ImageChops.difference(absent,reference).getbbox() is None,"Direct capture differs from reference player pixels"
+            absent.save(OUT/"absent.png")
             assert not player_exists("public-hint-Characters")
             private_tree("absent-player")
             def show(expected):
@@ -329,7 +393,7 @@ def proof():
                     full.save(OUT/"full.png")
                 samples.append((t,distance,bounds))
                 if normal and .06<distance/normal<.94:mid.append((t,img,distance/normal))
-                time.sleep(.018)
+                time.sleep(.005)
             assert full is not None and normal>50000 and roi is not None and len(samples)>=20
             ratios=[(round(t,3),distance/normal) for t,distance,_ in samples]
             solid=[r for t,r in ratios if .5<t<3.2]
@@ -403,6 +467,7 @@ def proof():
             except Exception:pass
             raise
         finally:
+            if "capture" in locals():capture.close()
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
             for p in reversed(PROCESSES):

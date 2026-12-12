@@ -866,7 +866,7 @@ mod tests {
         );
         drop(input);
         assert!(child.wait().unwrap().success());
-        assert_eq!(save["path"], json!(package));
+        assert_eq!(save["path"], json!(package.canonicalize().unwrap()));
         let bytes = STANDARD.decode(url.split_once(',').unwrap().1).unwrap();
         let asset = package
             .join("assets")

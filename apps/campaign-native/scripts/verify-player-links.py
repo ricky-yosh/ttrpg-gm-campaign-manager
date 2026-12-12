@@ -5,7 +5,9 @@ controlled synthetic reply errors for the uncertainty journey.
 Requires system Python with Gio/GLib and Pillow, private Xvfb, xfwm4,
 xdotool, xprop, D-Bus, AT-SPI services and ImageMagick import.
 """
+import argparse
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,11 +15,18 @@ import subprocess
 import sys
 import tempfile
 
-from PIL import Image
+from PIL import Image, ImageChops
+from presenter_mode_proof import return_gm_after_play, wait_mode
 
 app=Path(__file__).resolve().parent.parent
 host=Path(os.environ.get("CAMPAIGN_PLAYER_LINK_REAL_HOST",os.environ.get("CAMPAIGN_HOST",app.parent.parent/"target/debug/campaign"))).resolve()
 binary=Path(os.environ.get("CAMPAIGN_NATIVE_BIN",app/"target/debug/campaign-native")).resolve()
+
+def sha256(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
+
+RUN_HASHES={"host":sha256(host),"native":sha256(binary),"verifier":sha256(Path(__file__).resolve())}
 
 
 def proxy():
@@ -59,8 +68,26 @@ def proxy():
 if os.environ.get("CAMPAIGN_PLAYER_LINK_PROXY"):
     proxy();sys.exit()
 
-out=Path(sys.argv[1]).resolve() if len(sys.argv)>1 else Path(tempfile.mkdtemp(prefix="native-player-link-"))
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument("evidence",nargs="?",type=Path)
+parser.add_argument("--selected-only",action="store_true",help="run the original selected-card and uncertainty journey without directory extensions")
+args=parser.parse_args()
+out=args.evidence.resolve() if args.evidence else Path(tempfile.mkdtemp(prefix="native-player-link-"))
 out.mkdir(parents=True,exist_ok=True)
+
+evidence_mode=("selected-card-and-uncertainty" if args.selected_only else
+               "selected-card-plus-independent-faction-and-location-directories-and-uncertainty")
+def write_report(passed,successful_cases=None):
+    current={"host":sha256(host),"native":sha256(binary),"verifier":sha256(Path(__file__).resolve())}
+    (out/"verification-report.json").write_text(json.dumps({
+        "passed":passed,
+        "evidenceMode":evidence_mode,
+        "resolvedPaths":{"host":str(host),"native":str(binary),"verifier":str(Path(__file__).resolve())},
+        "sha256":{"before":RUN_HASHES,"after":current},
+        "successfulCases":successful_cases or [],
+    },ensure_ascii=False,indent=2)+"\n")
+
+write_report(None)
 
 def seed(name):
     work=Path(tempfile.mkdtemp(prefix=name+"-",dir=out));package=work/"synthetic.campaign"
@@ -104,7 +131,7 @@ def seed(name):
     lt=next(t["id"] for t in tabs if t["destination"].get("recordId")==loc["id"])
     ws({"kind":"focus","tabId":ft})
     p.stdin.close();assert p.wait()==0
-    ids=dict(faction=faction["id"],parent=parent["id"],scout=scout["id"],location=loc["id"],map=map_id,ft=ft,lt=lt)
+    ids=dict(faction=faction["id"],parent=parent["id"],scout=scout["id"],location=loc["id"],map=map_id,pin="PIN_VISIBLE_PRIVATE",ft=ft,lt=lt)
     return work,package,ids,original
 
 def readback(pkg,ids):
@@ -212,7 +239,21 @@ class Desktop:
             return None
         self.app_ref=wait(registered);self.gm_ref=wait(lambda:self.root("Campaign Manager"))
         path=wait(lambda:node(self.c,self.gm_ref,"open-path"))
-        assert call(self.c,path["ref"],COMPONENT,"GrabFocus")[0];wait(lambda:12 in state(self.c,path["ref"]))
+        # The entry can remount during reopen. Reacquire it by exact accessible
+        # ID and retry only local focus until AT-SPI confirms FOCUSED; no text
+        # input or backend action is sent before that observed readiness.
+        focus_attempts=0;last_focus=0.0
+        def focused_path():
+            nonlocal focus_attempts,last_focus
+            current=node(self.c,self.gm_ref,"open-path")
+            if not current:return False
+            if 12 in state(self.c,current["ref"]):return True
+            now=time.monotonic()
+            if focus_attempts<4 and now-last_focus>=1.0:
+                assert call(self.c,current["ref"],COMPONENT,"GrabFocus")[0]
+                focus_attempts+=1;last_focus=now
+            return False
+        wait(focused_path,20)
         self.xdo("type","--delay",3,pkg)
         self.action("open-campaign","Open","campaign.open")
     def action(self,key,label,method=None):
@@ -272,9 +313,21 @@ class Desktop:
 
 def player_summaries(tree):
     return [row["name"]for row in tree if row["id"].startswith("public-link-")]
+def directory_summaries(tree):
+    return [row["name"]for row in tree if "directory-links-" in row["id"] and "-link-" in row["id"]]
+def has_name(tree,name):
+    return any(row["name"]==name for row in tree)
+def directory_frame(tree,title):
+    # Require the actual directory heading as well as any expected link rows;
+    # an empty summary list alone can be a stale card or held frame.
+    return has_name(tree,title)
+def same_image_rgb(left,right):
+    a=Image.open(out/(left+".png")).convert("RGB")
+    b=Image.open(out/(right+".png")).convert("RGB")
+    assert a.size==b.size and ImageChops.difference(a,b).getbbox() is None,(left,right,a.size,b.size)
 def public_only(tree,ids):
     serial=json.dumps(tree,ensure_ascii=False)
-    assert "PRIVATE_"not in serial and all(ids[k]not in serial for k in ("faction","parent","scout","location","map"))
+    assert "PRIVATE_"not in serial and all(ids[k]not in serial for k in ("faction","parent","scout","location","map","pin"))
     assert all(7 not in r["states"]and ACTION not in r["interfaces"]and "org.a11y.atspi.EditableText"not in r["interfaces"]for r in tree)
 
 with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
@@ -288,6 +341,7 @@ with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
         desk.action("player-link-set-0","Authorize player link","playerLink.set")
         desk.action("player-link-set-2","Authorize player link","playerLink.set")
         desk.action("stage-faction","Stage saved faction","presentation.stage");desk.action("play","Play","presentation.play")
+        wait_mode(desk.c,desk.gm_ref,"presenter");return_gm_after_play(desk.c,desk.gm_ref)
         before=desk.snapshot("Player preview","player-before-save",lambda t:player_summaries(t)==[] and any(r["id"]=="public-name"and r["name"]=="Harbor Guild"for r in t));assert player_summaries(before)==[];public_only(before,ids)
         desk.action("save-campaign","Save","campaign.save")
         faction=desk.snapshot("Player preview","player-faction",lambda t:player_summaries(t)==["Parent faction: Public Parent","Member: Public Scout"])
@@ -342,10 +396,127 @@ with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
         saved=r[0]["campaign"];saved.pop("updatedAt");saved.pop("playerLinkReveals");original.pop("updatedAt")
         assert saved==original and r[-1] is None
         # Reopened exact saved checkpoint explicitly Play restores public-only.
-        desk.open("reopen",pkg);desk.action("play","Play","presentation.play")
+        desk.open("reopen",pkg);desk.action("play","Play","presentation.play");wait_mode(desk.c,desk.gm_ref,"presenter")
         opened=desk.snapshot("Player preview","player-restored",lambda t:player_summaries(t)==player_summaries(location))
         assert player_summaries(opened)==player_summaries(location);public_only(opened,ids)
         desk.action("stop","Stop","presentation.stop");desk.close_native()
+
+        if not args.selected_only:
+            # Independent package and workspace for the faction-directory-only
+            # extension. Keep the selected-card journey above unchanged.
+            directory_work,directory_pkg,directory_ids,directory_original=seed("directory")
+            desk.open("directory",directory_pkg)
+            wait_mode(desk.c,desk.gm_ref,"gm")
+            desk.action("player-link-refresh","Read player-link permissions","playerLink.list")
+            desk.action("player-link-set-0","Authorize player link","playerLink.set")
+            desk.action("player-link-set-2","Authorize player link","playerLink.set")
+            desk.action("shell-mode-presenter","Presenter workspace")
+            wait_mode(desk.c,desk.gm_ref,"presenter")
+            desk.action("stage-directory-factions","Factions","presentation.stage")
+            desk.action("shell-mode-gm","GM workspace")
+            wait_mode(desk.c,desk.gm_ref,"gm")
+            desk.action("play","Play","presentation.play")
+            wait_mode(desk.c,desk.gm_ref,"presenter");return_gm_after_play(desk.c,desk.gm_ref)
+            unsaved_directory=desk.snapshot("Player preview","directory-before-save",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==[])
+            assert directory_summaries(unsaved_directory)==[];public_only(unsaved_directory,directory_ids)
+            desk.action("save-campaign","Save","campaign.save")
+            expected_directory=["Parent faction: Public Parent","Member: Public Scout","Child faction: Harbor Guild"]
+            full_directory=desk.snapshot("Player preview","directory-saved",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==[
+                "Parent faction: Public Parent","Member: Public Scout","Child faction: Harbor Guild"])
+            assert directory_summaries(full_directory)==expected_directory;public_only(full_directory,directory_ids)
+            desk.action("pause","Pause","presentation.pause")
+            held_before_revoke=desk.snapshot("Player preview","directory-held-before-revoke",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==expected_directory)
+            assert directory_summaries(held_before_revoke)==expected_directory;public_only(held_before_revoke,directory_ids)
+            desk.action("player-link-refresh","Read player-link permissions","playerLink.list")
+            desk.action("player-link-set-0","Revoke player link","playerLink.set")
+            desk.action("save-campaign","Save","campaign.save")
+            held_directory=desk.snapshot("Player preview","directory-held-after-revoke",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==expected_directory)
+            assert directory_summaries(held_directory)==expected_directory;public_only(held_directory,directory_ids)
+            same_image_rgb("directory-held-before-revoke","directory-held-after-revoke")
+            desk.action("resume","Resume","presentation.resume")
+            resumed_directory=desk.snapshot("Player preview","directory-resumed-after-revoke",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==["Member: Public Scout"])
+            assert directory_summaries(resumed_directory)==["Member: Public Scout"];public_only(resumed_directory,directory_ids)
+            desk.action("stop","Stop","presentation.stop");desk.close_native()
+            directory_wire=rows(desk.wire)
+            directory_parent_link=dict(kind="factionParent",childId=directory_ids["faction"],parentId=directory_ids["parent"])
+            directory_member=dict(kind="factionMember",npcId=directory_ids["scout"],factionId=directory_ids["faction"])
+            assert [(r["params"]["link"],r["params"]["revealed"])for r in sent(directory_wire,"playerLink.set")] == [
+                (directory_parent_link,True),(directory_member,True),(directory_parent_link,False)]
+            assert len(sent(directory_wire,"campaign.save"))==2
+            assert not any("PRIVATE_" in json.dumps(f) for f in live_frames(directory_wire))
+            directory_readback=readback(directory_pkg,directory_ids)
+            (out/"directory-independent-readback.json").write_text(json.dumps(directory_readback,indent=2,ensure_ascii=False)+"\n")
+            assert directory_readback[1]["links"]==[directory_member]
+            final_directory_status=directory_readback[4]["live"].get("base",directory_readback[4]["live"])
+            assert final_directory_status["entries"][0]["links"]==[{"kind":"member","name":"Public Scout"}]
+            assert directory_readback[-1] is None
+            saved_directory=directory_readback[0]["campaign"]
+            saved_directory.pop("updatedAt");saved_directory.pop("playerLinkReveals")
+            directory_original.pop("updatedAt")
+            assert saved_directory==directory_original
+            desk.open("directory-reopen",directory_pkg)
+            desk.action("play","Play","presentation.play")
+            wait_mode(desk.c,desk.gm_ref,"presenter")
+            reopened_directory=desk.snapshot("Player preview","directory-fresh-reopen",lambda t:directory_frame(t,"Factions") and directory_summaries(t)==["Member: Public Scout"])
+            assert directory_summaries(reopened_directory)==["Member: Public Scout"];public_only(reopened_directory,directory_ids)
+            desk.action("stop","Stop","presentation.stop");desk.close_native()
+
+            # A second isolated package proves the map-specific location
+            # summaries without changing the original selected-card journey.
+            location_work,location_pkg,location_ids,location_original=seed("location-directory")
+            desk.open("location-directory",location_pkg)
+            wait_mode(desk.c,desk.gm_ref,"gm")
+            desk.action(f"t-tab-{location_ids['lt']}",None,"workspace.apply")
+            desk.action("player-link-refresh","Read player-link permissions","playerLink.list")
+            desk.action("player-link-set-0","Authorize player link","playerLink.set")
+            desk.action("player-link-set-2","Authorize player link","playerLink.set")
+            desk.action("shell-mode-presenter","Presenter workspace")
+            wait_mode(desk.c,desk.gm_ref,"presenter")
+            desk.action("stage-directory-locations","Locations","presentation.stage")
+            desk.action("shell-mode-gm","GM workspace")
+            wait_mode(desk.c,desk.gm_ref,"gm")
+            desk.action("play","Play","presentation.play")
+            wait_mode(desk.c,desk.gm_ref,"presenter");return_gm_after_play(desk.c,desk.gm_ref)
+            expected_location=["Map of: Public Passage","Appears on: Public Passage"]
+            unsaved_location=desk.snapshot("Player preview","location-directory-before-save",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==[])
+            assert directory_summaries(unsaved_location)==[];public_only(unsaved_location,location_ids)
+            desk.action("save-campaign","Save","campaign.save")
+            shown_location=desk.snapshot("Player preview","location-directory-saved",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==expected_location)
+            assert directory_summaries(shown_location)==expected_location;public_only(shown_location,location_ids)
+            desk.action("pause","Pause","presentation.pause")
+            held_location=desk.snapshot("Player preview","location-directory-held-before-revoke",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==expected_location)
+            desk.action("player-link-refresh","Read player-link permissions","playerLink.list")
+            desk.action("player-link-set-2","Revoke player link","playerLink.set")
+            desk.action("save-campaign","Save","campaign.save")
+            held_location_after=desk.snapshot("Player preview","location-directory-held-after-revoke",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==expected_location)
+            assert directory_summaries(held_location)==expected_location and directory_summaries(held_location_after)==expected_location
+            public_only(held_location_after,location_ids);same_image_rgb("location-directory-held-before-revoke","location-directory-held-after-revoke")
+            desk.action("resume","Resume","presentation.resume")
+            map_only=desk.snapshot("Player preview","location-directory-resumed",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==["Map of: Public Passage"])
+            assert directory_summaries(map_only)==["Map of: Public Passage"];public_only(map_only,location_ids)
+            desk.action("stop","Stop","presentation.stop");desk.close_native()
+            location_wire=rows(desk.wire)
+            map_of=dict(kind="mapOf",locationId=location_ids["location"],mapId=location_ids["map"])
+            appears=dict(kind="appearsOn",locationId=location_ids["location"],mapId=location_ids["map"],pinId=location_ids["pin"])
+            assert [(r["params"]["link"],r["params"]["revealed"])for r in sent(location_wire,"playerLink.set")] == [(map_of,True),(appears,True),(appears,False)]
+            assert len(sent(location_wire,"campaign.save"))==2
+            assert not any("PRIVATE_" in json.dumps(f) for f in live_frames(location_wire))
+            location_readback=readback(location_pkg,location_ids)
+            (out/"location-directory-independent-readback.json").write_text(json.dumps(location_readback,indent=2,ensure_ascii=False)+"\n")
+            assert location_readback[1]["links"]==[map_of]
+            status=location_readback[4]["live"].get("base",location_readback[4]["live"])
+            assert status["entries"][0]["links"]==[{"kind":"mapOf","name":"Public Passage"}]
+            assert location_readback[-1] is None
+            saved_location=location_readback[0]["campaign"]
+            saved_location.pop("updatedAt");saved_location.pop("playerLinkReveals")
+            location_original.pop("updatedAt")
+            assert saved_location==location_original
+            desk.open("location-directory-reopen",location_pkg)
+            desk.action("play","Play","presentation.play");wait_mode(desk.c,desk.gm_ref,"presenter")
+            fresh_location=desk.snapshot("Player preview","location-directory-fresh",lambda t:directory_frame(t,"Locations") and directory_summaries(t)==["Map of: Public Passage"])
+            assert directory_summaries(fresh_location)==["Map of: Public Passage"];public_only(fresh_location,location_ids)
+            desk.action("stop","Stop","presentation.stop");desk.close_native()
+
         for mode in ("bad-ack","bad-shape","drop-ack","bad-readback"):
             w,p,i,_=seed(mode)
             desk.open(mode,p,mode);desk.action("player-link-refresh","Read player-link permissions","playerLink.list")
@@ -361,4 +532,14 @@ with tempfile.TemporaryDirectory(prefix="campaign-link-x11-")as private:
             assert len(sent(wire,"playerLink.set"))==1 and not sent(wire,"campaign.save")
             assert readback(p,i)[1]["links"]==[]
     finally:desk.close()
-print("Actual native X11/AT-SPI exact faction/location authorization, saved-only held projection, public read-only summaries and uncertainty verified:",out)
+if args.selected_only:
+    successful_cases=["selected-card authorization and revocation","saved-only held output","fresh restore","uncertainty handling"]
+else:
+    successful_cases=["selected-card authorization and revocation","faction directory authorization, saved-only refresh, held output, revocation and fresh restore","location directory authorization, saved-only refresh, held output, revocation and fresh restore","independent package readback and raw campaign equality","uncertainty handling"]
+current={"host":sha256(host),"native":sha256(binary),"verifier":sha256(Path(__file__).resolve())}
+assert current==RUN_HASHES,(RUN_HASHES,current)
+write_report(True,successful_cases)
+if args.selected_only:
+    print("Actual native X11/AT-SPI selected-card authorization, held output, fresh restore and uncertainty verified:",out)
+else:
+    print("Actual native X11/AT-SPI selected-card and independent faction/location directory authorization, saved-only refresh, exact held output, revocation, fresh restore and uncertainty verified:",out)

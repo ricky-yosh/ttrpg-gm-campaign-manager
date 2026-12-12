@@ -4,6 +4,10 @@ use super::image_operations::PreparedImageResult;
 use super::items;
 use super::map_geometry::{self, image_point, GridCell, Measurement, MeasurementMetric};
 use super::map_templates::{MapTemplate, TemplateOrigin, TemplateShape, MAX_TEMPLATES_PER_MAP};
+use super::overview::{
+    CampaignResponseView, CampaignViewInput, MapListView, MapSummaryList, MapViewInput,
+    OverviewInspection,
+};
 use super::party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget};
 use super::record_connections::RecordKind as LifecycleKind;
 use super::record_lifecycle::{DeleteConfirmation, LifecycleList, RecordIdentity, RecordStatus};
@@ -159,6 +163,8 @@ impl IdSource for UuidSource {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct NewCampaign {
+    #[serde(default)]
+    response_view: CampaignResponseView,
     name: String,
     expected_revision: u64,
     #[serde(default)]
@@ -168,6 +174,8 @@ struct NewCampaign {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OpenCampaign {
+    #[serde(default)]
+    response_view: CampaignResponseView,
     path: PathBuf,
     expected_revision: u64,
     #[serde(default)]
@@ -185,6 +193,8 @@ struct CloseCampaign {
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SaveCampaign {
+    #[serde(default)]
+    response_view: CampaignResponseView,
     expected_revision: u64,
     path: Option<PathBuf>,
 }
@@ -241,6 +251,8 @@ fn deserialize_recovery_digest<'de, D: serde::Deserializer<'de>>(
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryRestoreInput {
+    #[serde(default)]
+    response_view: CampaignResponseView,
     path: PathBuf,
     expected_revision: u64,
     #[serde(default)]
@@ -274,6 +286,15 @@ struct CampaignInspection<'a> {
     dirty: bool,
     path: Option<&'a PathBuf>,
     campaign: Option<&'a Campaign>,
+}
+
+// Disjoint output shapes: only an explicit compact request receives a tagged
+// overview. A default/full response is exactly the historical aggregate.
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum CampaignInspectionReply<'a> {
+    Full(CampaignInspection<'a>),
+    Overview(Box<OverviewInspection<'a>>),
 }
 
 // Record queries serialize the same domain structs used by the actual
@@ -323,6 +344,14 @@ struct CreateLocationPinResult<'a> {
 }
 
 record_list_reply!(MapListResult, maps, CampaignMap);
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum MapListReply<'a> {
+    Full(MapListResult<'a>),
+    Summary(MapSummaryList<'a>),
+}
+
 record_reply!(SceneResult, scene, scene::SceneCue);
 record_reply!(DefinitionResult, definition, CreatureDefinition);
 record_list_reply!(DefinitionListResult, definitions, CreatureDefinition);
@@ -774,6 +803,72 @@ fn output_schema<T: Serialize + JsonSchema>() -> schemars::Schema {
         .for_serialize()
         .into_generator()
         .into_root_schema_for::<T>()
+}
+
+/// Directory links are scoped by kind: faction relations, or location map
+/// references. This cross-field guard prevents a generic entry schema from
+/// accepting the wrong relation kind for its directory.
+fn constrain_directory_link_scope(schema: &mut schemars::Schema) {
+    fn visit(node: &mut Value) {
+        if let Some(properties) = node.get("properties").and_then(Value::as_object) {
+            let directory_tag = properties.get("kind").and_then(|kind| {
+                kind.get("const").and_then(Value::as_str).or_else(|| {
+                    kind.get("enum")
+                        .and_then(Value::as_array)
+                        .filter(|values| values.len() == 1)
+                        .and_then(|values| values[0].as_str())
+                })
+            }) == Some("directory");
+            if directory_tag
+                && properties.contains_key("directoryKind")
+                && properties.contains_key("entries")
+            {
+                let faction_kinds = [
+                    "parent",
+                    "child",
+                    "ally",
+                    "alliedFrom",
+                    "rival",
+                    "rivaledFrom",
+                    "member",
+                ];
+                let location_kinds = ["mapOf", "appearsOn"];
+                let allowed = |kinds: &[&str]| {
+                    serde_json::json!({
+                        "properties": {"entries": {"items": {"properties": {
+                            "links": {"items": {"properties": {"kind": {"enum": kinds}}}}
+                        }}}}
+                    })
+                };
+                let condition = serde_json::json!({
+                    "if": {"properties": {"directoryKind": {"const": "factions"}}, "required": ["directoryKind"]},
+                    "then": allowed(&faction_kinds),
+                    "else": {
+                        "if": {"properties": {"directoryKind": {"const": "locations"}}, "required": ["directoryKind"]},
+                        "then": allowed(&location_kinds),
+                        "else": {"properties": {"entries": {"items": {"not": {"required": ["links"]}}}}}
+                    }
+                });
+                let all_of = node
+                    .as_object_mut()
+                    .expect("schema node with properties is an object")
+                    .entry("allOf")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Value::Array(all_of) = all_of {
+                    all_of.push(condition);
+                }
+            }
+        }
+        match node {
+            Value::Array(values) => values.iter_mut().for_each(visit),
+            Value::Object(values) => values.values_mut().for_each(visit),
+            _ => {}
+        }
+    }
+
+    let mut value = serde_json::to_value(&*schema).expect("schema serializes to JSON");
+    visit(&mut value);
+    *schema = serde_json::from_value(value).expect("constrained schema remains valid");
 }
 
 fn encode_output<T: Serialize + JsonSchema>(result: T) -> Result<Value, CoreError> {
@@ -1677,22 +1772,39 @@ impl Session {
             };
             ($name:literal => $input:ty, $output:ty) => {
                 method!($name => $input);
-                output_schemas.insert($name.into(), output_schema::<$output>());
+                let mut schema = output_schema::<$output>();
+                if matches!(
+                    $name,
+                    "presentation.status"
+                        | "presentation.live"
+                        | "presentation.stage"
+                        | "presentation.layers.apply"
+                        | "presentation.tabs.apply"
+                        | "presentation.play"
+                        | "presentation.pause"
+                        | "presentation.resume"
+                        | "presentation.discard"
+                        | "presentation.stop"
+                        | "presentation.new"
+                ) {
+                    constrain_directory_link_scope(&mut schema);
+                }
+                output_schemas.insert($name.into(), schema);
             };
         }
         method!("system.describe" => Empty, DiscoveryResult);
-        method!("campaign.inspect" => Empty, CampaignInspection<'static>);
-        method!("campaign.new" => NewCampaign, CampaignInspection<'static>);
-        method!("campaign.open" => OpenCampaign, CampaignInspection<'static>);
+        method!("campaign.inspect" => CampaignViewInput, CampaignInspectionReply<'static>);
+        method!("campaign.new" => NewCampaign, CampaignInspectionReply<'static>);
+        method!("campaign.open" => OpenCampaign, CampaignInspectionReply<'static>);
         method!("campaign.close" => CloseCampaign, ClosedCampaignResult);
-        method!("campaign.save" => SaveCampaign, CampaignInspection<'static>);
+        method!("campaign.save" => SaveCampaign, CampaignInspectionReply<'static>);
         method!("campaign.saveCopy" => SaveCampaignCopy, CampaignCopyResult);
         method!("recovery.checkpoint" => RecoveryCheckpointInput, recovery::RecoverySummary);
         method!("recovery.autoCheckpoint" => AutoRecoveryCheckpointInput, recovery::RecoverySummary);
         method!("recovery.autoList" => Empty, recovery::AutoRecoveryList);
         method!("recovery.inspect" => RecoveryInspectInput, recovery::RecoverySummary);
         method!("recovery.readDraft" => RecoveryReadDraftInput, recovery::RecoveryDraftReadback);
-        method!("recovery.restore" => RecoveryRestoreInput, CampaignInspection<'static>);
+        method!("recovery.restore" => RecoveryRestoreInput, CampaignInspectionReply<'static>);
         method!("workspace.status" => Empty, WorkspaceResult<'static>);
         method!("workspace.apply" => WorkspaceInput, WorkspaceResult<'static>);
         method!("asset.import" => AssetImport, AssetImportResult);
@@ -1775,8 +1887,9 @@ impl Session {
         method!("session.visit.remove" => RemoveSessionVisit, SessionResult<'static>);
         method!("session.visit.reorder" => ReorderSessionVisit, SessionResult<'static>);
         method!("session.beat.setPlace" => SetSessionBeatPlace, SessionResult<'static>);
-        method!("map.list" => Empty, MapListResult<'static>);
+        method!("map.list" => MapViewInput, MapListReply<'static>);
         method!("map.get" => GetMap, MapResult<'static>);
+        method!("map.thumbnail" => map_thumbnail::ThumbnailInput, map_thumbnail::ThumbnailResult<'static>);
         method!("template.preview" => PreviewTemplate, TemplatePreviewResult<'static>);
         method!("template.list" => GetMap, TemplateListResult<'static>);
         method!("template.get" => GetTemplate, TemplateGetResult<'static>);
@@ -1833,7 +1946,7 @@ impl Session {
                 "session.list", "session.get", "session.references", "session.backlinks",
                 "record.search", "record.references", "record.backlinks", "record.lifecycle.get", "record.lifecycle.list", "record.deletePreview",
                 "session.places", "session.placeBacklinks",
-                "map.list", "map.get", "map.snap", "map.measure",
+                "map.list", "map.get", "map.thumbnail", "map.snap", "map.measure",
                 "template.preview", "template.list", "template.get",
                 "scene.list", "scene.get", "creature.definition.list", "creature.definition.get",
                 "creature.instance.list", "creature.instance.get",
@@ -1882,13 +1995,24 @@ impl Session {
     }
 
     pub fn inspect(&self) -> Value {
-        serde_json::to_value(CampaignInspection {
-            revision: self.revision,
-            dirty: self.dirty,
-            path: self.storage.as_ref().map(|storage| &storage.folder),
-            campaign: self.campaign.as_ref(),
-        })
-        .expect("campaign inspection serializes")
+        self.inspect_with_view(CampaignResponseView::Full)
+    }
+
+    fn inspect_with_view(&self, view: CampaignResponseView) -> Value {
+        let path = self.storage.as_ref().map(|storage| &storage.folder);
+        let campaign = self.campaign.as_ref();
+        let reply = match view {
+            CampaignResponseView::Full => CampaignInspectionReply::Full(CampaignInspection {
+                revision: self.revision,
+                dirty: self.dirty,
+                path,
+                campaign,
+            }),
+            CampaignResponseView::Overview => CampaignInspectionReply::Overview(Box::new(
+                OverviewInspection::new(self.revision, self.dirty, path, campaign),
+            )),
+        };
+        serde_json::to_value(reply).expect("campaign inspection serializes")
     }
 
     /// Builds a display card for a GM-selected NPC from the current working campaign.
@@ -2154,8 +2278,8 @@ impl Session {
                 )
             }
             "campaign.inspect" => {
-                parse::<Empty>(params)?;
-                Ok(self.inspect())
+                let input = parse::<CampaignViewInput>(params)?;
+                Ok(self.inspect_with_view(input.response_view))
             }
             "workspace.status" => {
                 parse::<Empty>(params)?;
@@ -2651,22 +2775,25 @@ impl Session {
                 self.session_beat_set_place(parse::<SetSessionBeatPlace>(params)?)
             }
             "map.list" => {
-                parse::<Empty>(params)?;
+                let input = parse::<MapViewInput>(params)?;
                 let campaign = self.campaign()?;
-                encode_output(MapListResult {
-                    revision: self.revision,
-                    maps: campaign
-                        .maps
-                        .iter()
-                        .filter(|r| {
-                            !campaign
-                                .record_lifecycle
-                                .is_archived(LifecycleKind::Map, &r.id)
-                        })
-                        .collect(),
-                })
+                let maps = campaign.maps.iter().filter(|r| {
+                    !campaign
+                        .record_lifecycle
+                        .is_archived(LifecycleKind::Map, &r.id)
+                });
+                match input.response_view {
+                    MapListView::Full => encode_output(MapListReply::Full(MapListResult {
+                        revision: self.revision,
+                        maps: maps.collect(),
+                    })),
+                    MapListView::Summary => encode_output(MapListReply::Summary(
+                        MapSummaryList::new(self.revision, maps),
+                    )),
+                }
             }
             "map.get" => self.map_get(parse::<GetMap>(params)?),
+            "map.thumbnail" => self.map_thumbnail(parse::<map_thumbnail::ThumbnailInput>(params)?),
             "template.preview" => self.template_preview(parse::<PreviewTemplate>(params)?),
             "template.list" => self.template_list(parse::<GetMap>(params)?),
             "template.get" => self.template_get(parse::<GetTemplate>(params)?),
@@ -2873,7 +3000,7 @@ impl Session {
         self.workspace_persisted = false;
         self.replace(campaign);
         self.dirty = true;
-        Ok(self.inspect())
+        Ok(self.inspect_with_view(input.response_view))
     }
 
     async fn campaign_open(&mut self, input: OpenCampaign) -> Result<Value, CoreError> {
@@ -2902,7 +3029,7 @@ impl Session {
         self.storage = Some(storage);
         self.replace(campaign);
         self.dirty = false;
-        Ok(self.inspect())
+        Ok(self.inspect_with_view(input.response_view))
     }
 
     /// Explicitly end the active campaign session while leaving the host
@@ -3049,7 +3176,7 @@ impl Session {
         self.workspace_persisted = false;
         self.replace(campaign);
         self.dirty = true;
-        Ok(self.inspect())
+        Ok(self.inspect_with_view(input.response_view))
     }
 
     async fn campaign_save(&mut self, input: SaveCampaign) -> Result<Value, CoreError> {
@@ -3098,7 +3225,7 @@ impl Session {
         self.workspace_persisted = true;
         self.dirty = false;
         self.revision += 1;
-        Ok(self.inspect())
+        Ok(self.inspect_with_view(input.response_view))
     }
 
     async fn create_initial_storage(
@@ -4788,6 +4915,42 @@ impl Session {
         })
     }
 
+    fn map_thumbnail(&self, input: map_thumbnail::ThumbnailInput) -> Result<Value, CoreError> {
+        self.check_revision(input.expected_revision)?;
+        if [&input.campaign_id, &input.map_id]
+            .iter()
+            .any(|id| id.is_empty() || id.len() > 4096)
+        {
+            return Err(CoreError::new(
+                "invalid_params",
+                "Invalid map thumbnail identity.",
+            ));
+        }
+        let campaign = self.campaign()?;
+        if campaign.id != input.campaign_id {
+            return Err(CoreError::new(
+                "conflict",
+                "Map thumbnail campaign identity changed.",
+            ));
+        }
+        require_active(campaign, LifecycleKind::Map, &input.map_id)?;
+        let map = campaign
+            .maps
+            .iter()
+            .find(|map| map.id == input.map_id)
+            .ok_or_else(|| CoreError::new("not_found", "Map not found."))?;
+        let reply = map_thumbnail::render(
+            &campaign.id,
+            self.revision,
+            map,
+            self.storage
+                .as_ref()
+                .map(|storage| storage.folder.as_path()),
+        )
+        .map_err(|error| CoreError::new("validation", error))?;
+        encode_output(reply)
+    }
+
     fn map_pin_create_with_location(
         &mut self,
         input: CreateLocationPin,
@@ -5527,7 +5690,7 @@ impl Session {
             .iter()
             .position(|scene| scene.id == input.scene_id)
             .ok_or_else(|| CoreError::new("not_found", "Scene not found."))?;
-        let folder = if input.image_url == current.scenes[index].image.url {
+        let folder = if input.image_url == current.scenes[index].image.url.as_str() {
             self.storage
                 .as_ref()
                 .map(|storage| storage.folder.as_path())
@@ -6600,6 +6763,7 @@ mod discovery_tests {
             "session.get",
             "map.list",
             "map.get",
+            "map.thumbnail",
             "scene.list",
             "scene.get",
             "creature.definition.list",
@@ -6686,7 +6850,26 @@ mod discovery_tests {
                 outputs[method]["$schema"],
                 "https://json-schema.org/draft/2020-12/schema"
             );
-            if method != "presentation.live" {
+            if matches!(
+                method,
+                "campaign.inspect"
+                    | "campaign.new"
+                    | "campaign.open"
+                    | "campaign.save"
+                    | "recovery.restore"
+                    | "map.list"
+            ) {
+                let schema = &outputs[method];
+                let variants = schema["anyOf"].as_array().unwrap();
+                assert_eq!(variants.len(), 2, "{method}");
+                for variant in variants {
+                    let reference = variant["$ref"].as_str().unwrap();
+                    let name = reference.strip_prefix("#/$defs/").unwrap();
+                    let object = &schema["$defs"][name];
+                    assert_eq!(object["type"], "object", "{method}: {name}");
+                    assert_eq!(object["additionalProperties"], false, "{method}: {name}");
+                }
+            } else if method != "presentation.live" {
                 assert_eq!(outputs[method]["type"], "object");
                 assert_eq!(outputs[method]["additionalProperties"], false);
             }
@@ -6777,17 +6960,54 @@ mod discovery_tests {
         ] {
             assert_eq!(&outputs[method], aggregate);
         }
+        assert_eq!(
+            aggregate["anyOf"],
+            json!([
+                {"$ref":"#/$defs/CampaignInspection"},
+                {"$ref":"#/$defs/OverviewInspection"}
+            ])
+        );
+        let full = &aggregate["$defs"]["CampaignInspection"];
+        let compact = &aggregate["$defs"]["OverviewInspection"];
         for field in ["revision", "dirty", "path", "campaign"] {
-            assert_required(aggregate, field);
+            assert_required(full, field);
+            assert_required(compact, field);
         }
-        assert!(aggregate["properties"]["path"]["type"]
+        assert_required(compact, "view");
+        assert_eq!(full["additionalProperties"], false);
+        assert_eq!(compact["additionalProperties"], false);
+        assert_eq!(
+            aggregate["$defs"]["OverviewMarker"]["enum"],
+            json!(["overview"])
+        );
+        assert!(full["properties"]["path"]["type"]
             .as_array()
             .unwrap()
             .contains(&json!("null")));
-        assert!(aggregate["properties"]["campaign"]["anyOf"]
+        assert!(full["properties"]["campaign"]["anyOf"]
             .as_array()
             .unwrap()
             .contains(&json!({"type":"null"})));
+        assert_eq!(
+            compact["properties"]["campaign"]["anyOf"],
+            json!([{"$ref":"#/$defs/CampaignOverview"},{"type":"null"}])
+        );
+        let compact_campaign = &aggregate["$defs"]["CampaignOverview"];
+        for field in ["maps", "npcs", "scenes", "recordLifecycle", "sessions"] {
+            assert_required(compact_campaign, field);
+        }
+        assert_eq!(
+            aggregate["$defs"]["MapOverview"]["required"],
+            json!(["id", "name", "locationIds", "pins"])
+        );
+        assert_eq!(
+            outputs["map.list"]["$defs"]["SummaryMarker"]["enum"],
+            json!(["summary"])
+        );
+        assert_eq!(
+            outputs["map.list"]["anyOf"],
+            json!([{"$ref":"#/$defs/MapListResult"},{"$ref":"#/$defs/MapSummaryList"}])
+        );
         let campaign = &aggregate["$defs"]["Campaign"];
         assert_eq!(campaign["additionalProperties"], false);
         for field in [

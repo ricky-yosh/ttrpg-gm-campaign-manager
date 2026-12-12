@@ -2,6 +2,7 @@
 """Actual accepted Sessions and Story Threads grouped private directory navigation, private synthetic X11."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,13 +13,15 @@ if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 APP = Path(__file__).resolve().parent.parent
@@ -91,7 +94,7 @@ if AUDIT_ONLY:
     evidence=json.loads((OUT/"measurements.json").read_text())
     assert {k:evidence[k] for k in HASHES}==HASHES
     IDS=evidence["ids"];TABS=evidence["tabs"]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
                   if r["phase"]=="ack" and r["method"]=="campaign.open" and r["result"]["campaign"] is not None)
     CID=BASELINE["id"]
 else:
@@ -355,7 +358,7 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
             click("play");wait(lambda:wire_count("presentation.play")==1)
             player=wait(lambda:window("Player preview"));xdo("windowmove",player,1700,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player,"held-before")
             sessions_dir=dict(kind="directory",directory="sessions")
             threads_dir=dict(kind="directory",directory="threads")

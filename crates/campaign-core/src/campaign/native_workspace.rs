@@ -573,6 +573,13 @@ pub(super) enum Action {
     Reopen {
         disposition: Option<SwitchDisposition>,
     },
+    /// Reopen a specific retained visit instead of choosing the latest.
+    /// Layout and tab IDs together identify the private workspace visit.
+    ReopenRecent {
+        layout_id: Id,
+        tab_id: Id,
+        disposition: Option<SwitchDisposition>,
+    },
     Move {
         tab_id: Id,
         pane_id: Id,
@@ -932,6 +939,23 @@ impl State {
         Ok(true)
     }
 
+    fn can_reopen_visit(&self, visit: &Visit, available: &impl Fn(&Destination) -> bool) -> bool {
+        if !available(&visit.tab.destination) {
+            return false;
+        }
+        let arrangement = if visit.layout_id == self.active_layout {
+            &self.working
+        } else if let Some(layout) = self.layout(visit.layout_id) {
+            &layout.saved
+        } else {
+            return false;
+        };
+        arrangement
+            .tree
+            .find_destination(&visit.tab.destination)
+            .is_none()
+    }
+
     /// Validate structural invariants before accepting a persisted snapshot;
     /// missing domain records are expected and are skipped during navigation.
     pub(super) fn validate(&self) -> Result<(), String> {
@@ -1079,27 +1103,33 @@ impl State {
                     .recently_closed
                     .iter()
                     .rev()
-                    .find(|visit| {
-                        if !available(&visit.tab.destination)
-                            || self.layout(visit.layout_id).is_none()
-                        {
-                            return false;
-                        }
-                        let arrangement = if visit.layout_id == self.active_layout {
-                            &self.working
-                        } else {
-                            &self.layout(visit.layout_id).expect("layout checked").saved
-                        };
-                        arrangement
-                            .tree
-                            .find_destination(&visit.tab.destination)
-                            .is_none()
-                    })
+                    .find(|visit| self.can_reopen_visit(visit, available))
                     .cloned();
                 if let Some(visit) = candidate {
                     if self.restore_visit(visit, disposition)? {
                         self.record_visit();
                     }
+                }
+            }
+            Action::ReopenRecent {
+                layout_id,
+                tab_id,
+                disposition,
+            } => {
+                let mut matching = self
+                    .recently_closed
+                    .iter()
+                    .filter(|visit| visit.layout_id == layout_id && visit.tab.id == tab_id);
+                let visit = matching
+                    .next()
+                    .filter(|visit| self.can_reopen_visit(visit, available))
+                    .cloned()
+                    .ok_or("Recently closed workspace tab is unavailable.")?;
+                if matching.next().is_some() {
+                    return Err("Recently closed workspace tab identity is ambiguous.".into());
+                }
+                if self.restore_visit(visit, disposition)? {
+                    self.record_visit();
                 }
             }
             Action::Move {
@@ -1468,6 +1498,103 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&state).unwrap()).unwrap();
         assert_eq!(restored, state);
         restored.validate().unwrap();
+    }
+
+    #[test]
+    fn exact_recent_visit_reopens_nonlatest_and_rejects_stale_or_unavailable() {
+        let mut state = State::default();
+        let layout_id = state.active_layout;
+        let first = open(&mut state, "same-name-record-a");
+        let second = open(&mut state, "same-name-record-b");
+        let position = ViewPosition {
+            scroll_y: 137.0,
+            filter: "remembered".into(),
+            ..Default::default()
+        };
+        apply(
+            &mut state,
+            Action::SetPosition {
+                tab_id: first,
+                position: position.clone(),
+            },
+        );
+        apply(&mut state, Action::Close { tab_id: first });
+        apply(&mut state, Action::Close { tab_id: second });
+        assert_eq!(state.recently_closed.last().unwrap().tab.id, second);
+        let reopen = |tab_id| Action::ReopenRecent {
+            layout_id,
+            tab_id,
+            disposition: None,
+        };
+        // A malformed historical snapshot must not permit an ambiguous
+        // exact row identity to reopen an arbitrary duplicate.
+        let duplicate = state.recently_closed[0].clone();
+        state.recently_closed.push(duplicate);
+        let ambiguous = state.clone();
+        assert!(state.apply(reopen(first), |_| true).is_err());
+        assert_eq!(state, ambiguous);
+        assert!(state.recently_closed.pop().is_some());
+        assert!(apply(&mut state, reopen(first)));
+        let active = state.working.active_tab().unwrap();
+        assert_eq!(active.id, first);
+        assert_eq!(active.destination, record("same-name-record-a"));
+        assert_eq!(active.position, position);
+        assert_eq!(state.recently_closed.len(), 1);
+        assert_eq!(state.recently_closed[0].tab.id, second);
+        let before = state.clone();
+        assert!(state.apply(reopen(first), |_| true).is_err());
+        assert_eq!(state, before);
+        assert!(state.apply(reopen(second), |_| false).is_err());
+        assert_eq!(state, before);
+        assert!(state
+            .apply(
+                Action::ReopenRecent {
+                    layout_id: layout_id + 100,
+                    tab_id: second,
+                    disposition: None,
+                },
+                |_| true,
+            )
+            .is_err());
+        assert_eq!(state, before);
+        assert!(apply(&mut state, Action::Reopen { disposition: None }));
+        assert_eq!(state.working.active_tab().unwrap().id, second);
+    }
+
+    #[test]
+    fn exact_recent_visit_cross_layout_obeys_explicit_disposition() {
+        let mut state = State::default();
+        let original = state.active_layout;
+        let first = open(&mut state, "original");
+        apply(&mut state, Action::Close { tab_id: first });
+        apply(
+            &mut state,
+            Action::CreateLayout {
+                name: "Other".into(),
+                disposition: Some(SwitchDisposition::Discard),
+            },
+        );
+        open(&mut state, "other");
+        assert_ne!(state.active_layout, original);
+        assert!(state.layout_dirty());
+        let reopen = |disposition| Action::ReopenRecent {
+            layout_id: original,
+            tab_id: first,
+            disposition,
+        };
+        let before = state.clone();
+        assert!(state.apply(reopen(None), |_| true).is_err());
+        assert_eq!(state, before);
+        assert!(!apply(
+            &mut state,
+            reopen(Some(SwitchDisposition::KeepEditing)),
+        ));
+        assert_eq!(state, before);
+        assert!(apply(&mut state, reopen(Some(SwitchDisposition::Discard)),));
+        assert_eq!(state.active_layout, original);
+        assert_eq!(state.working.active_tab().unwrap().id, first);
+        assert_eq!(active(&state), Some(record("original")));
+        assert!(state.recently_closed.is_empty());
     }
 
     #[test]

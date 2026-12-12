@@ -60,7 +60,7 @@ pub(crate) enum Link {
         pin_id: String,
     },
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Relation {
     Parent,
@@ -91,7 +91,7 @@ impl Relation {
         matches!(self, Self::MapOf | Self::AppearsOn) == (owner == OwnerKind::Location)
     }
 }
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Summary {
     pub kind: Relation,
@@ -136,6 +136,35 @@ fn summaries<'de, D: Deserializer<'de>>(d: D, owner: OwnerKind) -> Result<Vec<Su
 }
 pub(crate) fn faction_summaries<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Summary>, D::Error> {
     summaries(d, OwnerKind::Faction)
+}
+pub(crate) fn directory_summaries<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<Summary>, D::Error> {
+    struct Visitor;
+    impl<'de> de::Visitor<'de> for Visitor {
+        type Value = Vec<Summary>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("1–64 public directory relation/name summaries")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut values = Vec::new();
+            while let Some(value) = seq.next_element::<Summary>()? {
+                if values.len() >= MAX_OWNER {
+                    return Err(de::Error::custom(
+                        "Directory relationship summary limit exceeded.",
+                    ));
+                }
+                values.push(value);
+            }
+            if values.is_empty() {
+                return Err(de::Error::custom(
+                    "Empty public link summaries must be omitted.",
+                ));
+            }
+            Ok(values)
+        }
+    }
+    d.deserialize_seq(Visitor)
 }
 pub(crate) fn location_summaries<'de, D: Deserializer<'de>>(
     d: D,

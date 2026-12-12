@@ -10,6 +10,7 @@ spec = spec_from_file_location("sibling_proof", Path(__file__).with_name("verify
 common = module_from_spec(spec)
 spec.loader.exec_module(common)
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 import argparse, base64, io, json, os, select, subprocess, tempfile, time
 from PIL import Image, ImageChops
 
@@ -150,15 +151,185 @@ def main():
                 return props(access,ref).get("Name") if ref else None
             def text_present(text):
                 return any(r["name"]==text for r in rows())
+            def wait_focal_y(percent, description):
+                expected=(f"GM-only crop • 50% horizontal, {percent}% vertical · "
+                          "Apply page to preview; does not affect players.")
+                wait(lambda:expected if any(r["name"]==expected for r in rows()) else None,
+                     description)
+            focal_timeline=[]
+            def focal_up_once(previous, target, physical_candidate=False):
+                prior_crop=("Default" if previous==50 else
+                            f"50% horizontal, {previous}% vertical")
+                next_crop=f"50% horizontal, {target}% vertical"
+                expected=(f"GM-only crop • {prior_crop} · "
+                          "Apply page to preview; does not affect players.")
+                next_label=(f"GM-only crop • {next_crop} · "
+                            "Apply page to preview; does not affect players.")
+                def banner_panel_rows():
+                    panels=[r for r in rows() if r["id"]=="npc-focal-NpcBanner"]
+                    assert len(panels)==1,("unique NPC banner crop panel",panels)
+                    # Query the exact current panel subtree so the Portrait's
+                    # identical Default label cannot satisfy this receipt.
+                    return tree(access,tuple(panels[0]["ref"]),True)
+                def observe(label):
+                    current=banner_panel_rows()
+                    whole=rows(True)
+                    labels=[r for r in current if r["name"]==expected]
+                    matches=[r for r in current if r["id"]=="npc-focal-NpcBanner-up"]
+                    assert len(labels)==1,(label,"expected focal label",labels)
+                    assert len(matches)==1,(label,"unique focal-up control",matches)
+                    button=matches[0]
+                    assert button["name"]=="Up" and ENABLED in button["states"] and ACTION in button["interfaces"],(label,button)
+                    status=[r["name"] for r in whole if r["id"]=="status"]
+                    assert len(status)==1,(label,"status",status)
+                    return {"phase":label,"atMonotonic":time.monotonic(),"expected":expected,
+                            "control":button,"status":status[0]}
+                before=observe(f"{previous}-before")
+                click_type="atspi-single-dispatch"
+                physical={"eligible":False,"reason":"not selected for physical diagnostic"}
+                physical_ready=False
+                entry={"previous":previous,"target":target,"clickType":click_type,
+                       "dispatchResult":None,"before":before,"physical":physical,"postObservations":[]}
+                focal_timeline.append(entry)
+                store("focal-up-timeline",{"events":focal_timeline})
+                if physical_candidate:
+                    # Only use physical X input if the exact control lies wholly
+                    # inside the focused GM window and no player window overlaps.
+                    try:
+                        gm_geometry=dict((k,int(v)) for k,v in
+                            (item.split("=",1) for item in xdo("getwindowgeometry","--shell",gm_wid).splitlines()
+                             if "=" in item))
+                        extents=call(access,tuple(before["control"]["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
+                        ex,ey,ew,eh=map(int,extents)
+                        display_width,display_height=map(int,xdo("getdisplaygeometry").split())
+                        player=window("Player preview")
+                        overlap=False
+                        if player:
+                            pg=dict((k,int(v)) for k,v in
+                                (item.split("=",1) for item in xdo("getwindowgeometry","--shell",player).splitlines()
+                                 if "=" in item))
+                            overlap=(ex < pg.get("X",0)+pg.get("WIDTH",0) and ex+ew > pg.get("X",0)
+                                     and ey < pg.get("Y",0)+pg.get("HEIGHT",0) and ey+eh > pg.get("Y",0))
+                        inside=(ew>0 and eh>0 and ex>=gm_geometry["X"] and ey>=gm_geometry["Y"]
+                                and ex+ew<=gm_geometry["X"]+gm_geometry["WIDTH"]
+                                and ey+eh<=gm_geometry["Y"]+gm_geometry["HEIGHT"]
+                                and ex>=0 and ey>=0 and ex+ew<=display_width and ey+eh<=display_height)
+                        physical.update(extents=[ex,ey,ew,eh],gmGeometry=gm_geometry,
+                                        display=[display_width,display_height],playerWindow=player,
+                                        overlapsPlayer=overlap,fullyVisibleInsideGm=inside)
+                        if inside and not overlap:
+                            xdo("windowactivate","--sync",gm_wid)
+                            focus=xdo("getwindowfocus")
+                            physical["focusedWindow"]=focus
+                            if int(focus,0)==int(gm_wid,0):
+                                # Re-read after focus; require same live ref and
+                                # exact previous label before pointer placement.
+                                fresh=observe("physical-current-pre-dispatch")
+                                assert fresh["control"]["ref"]==before["control"]["ref"],(before,fresh)
+                                x, y=ex+ew//2, ey+eh//2
+                                xdo("mousemove","--sync",str(x),str(y))
+                                pointer=dict((k,int(v)) for k,v in
+                                    (item.split("=",1) for item in xdo("getmouselocation","--shell").splitlines()
+                                     if "=" in item))
+                                physical["pointer"]=pointer
+                                assert pointer.get("X")==x and pointer.get("Y")==y
+                                assert ex<=x<ex+ew and ey<=y<ey+eh
+                                positioned=observe("physical-positioned-pre-dispatch")
+                                assert positioned["control"]["ref"]==before["control"]["ref"]
+                                focus_now=xdo("getwindowfocus")
+                                physical["focusedWindowImmediatelyBeforeDispatch"]=focus_now
+                                assert int(focus_now,0)==int(gm_wid,0)
+                                physical_ready=True
+                            else:
+                                physical["reason"]="GM window did not retain X input focus"
+                        else:
+                            physical["reason"]="control not wholly visible in GM or overlaps Player"
+                    except (GLib.Error,OSError,KeyError,ValueError) as error:
+                        physical["reason"]="physical guard failed: "+str(error)
+                        click_type="atspi-single-dispatch"
+                if physical_ready:
+                    # This is intentionally outside the fallback-catching
+                    # preflight block: an uncertain physical dispatch must
+                    # never trigger an AT-SPI replay.
+                    xdo("click","1")
+                    physical["eligible"]=True
+                    physical["dispatched"]=True
+                    click_type="single-physical-x-click"
+                    dispatch_ok=True
+                else:
+                    dispatch_ok=dispatch_focal_up_once(before["control"]["ref"])
+                entry["clickType"]=click_type
+                entry["dispatchResult"]=dispatch_ok
+                store("focal-up-timeline",{"events":focal_timeline})
+                deadline=time.monotonic()+4
+                while time.monotonic()<deadline:
+                    try:
+                        current=observe("post-dispatch")
+                    except AssertionError as error:
+                        # The expected prior label disappears only if the
+                        # interface advances or remounts; record the mismatch
+                        # without dispatching again.
+                        current={"phase":"post-dispatch-observation","atMonotonic":time.monotonic(),"error":str(error),
+                                 "visibleFocalLabels":[r["name"] for r in banner_panel_rows()
+                                    if r["name"].startswith("GM-only crop • ")]}
+                        entry.setdefault("postObservations",[]).append(current)
+                        if next_label in current["visibleFocalLabels"]:
+                            break
+                        time.sleep(.12)
+                        continue
+                    entry.setdefault("postObservations",[]).append(current)
+                    time.sleep(.12)
+                store("focal-up-timeline",{"events":focal_timeline})
+                wait(lambda:next_label if any(r["name"]==next_label for r in banner_panel_rows()) else None,
+                     f"single NPC banner focal-up receipt at {target}%")
+            def dispatch_focal_up_once(expected_ref):
+                # Current exact control/readiness is checked before a single
+                # dispatch. A false result is recorded; it is never replayed.
+                ref=keyed("npc-focal-NpcBanner-up")
+                assert ref==tuple(expected_ref),("focal-up ref changed",expected_ref,ref)
+                assert props(access,ref).get("Name")=="Up"
+                assert ENABLED in states(access,ref)
+                interfaces=call(access,ref,A,"GetInterfaces")[0]
+                assert ACTION in interfaces,(ref,interfaces)
+                count=props(access,ref,ACTION)["NActions"]
+                names=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                       for i in range(count)]
+                assert names.count("click")==1,(ref,names)
+                return bool(call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(names.index("click"),)))[0])
             def click(key):
-                # Two enabled observations, then exactly one action. Never retry the action.
+                # Two enabled observations, then exactly one action. A Rune
+                # remount can invalidate an AT-SPI ref between the final
+                # Enabled read and Action introspection. Retry only those
+                # read-only admissions; never retry DoAction.
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key+" enabled")
                 time.sleep(.18)
-                ref = wait(lambda:keyed(key) if enabled(key) else None,key+" admitted")
-                actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
-                           for i in range(props(access,ref,ACTION)["NActions"])]
-                assert "click" in actions,(key,actions)
-                assert call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0],key
+                deadline = time.monotonic()+5
+                while time.monotonic()<deadline:
+                    try:
+                        ref = keyed(key)
+                        if not ref or ENABLED not in states(access,ref):
+                            time.sleep(.06); continue
+                        interfaces = call(access,ref,A,"GetInterfaces")[0]
+                        if ACTION not in interfaces:
+                            time.sleep(.06); continue
+                        count = props(access,ref,ACTION)["NActions"]
+                        actions = [call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                   for i in range(count)]
+                    except GLib.Error as error:
+                        # The stale ref is a pre-dispatch observation failure.
+                        # Reacquire on the next iteration; propagate unrelated
+                        # AT-SPI errors without any action dispatch.
+                        if "UnknownInterface" not in str(error) and "UnknownObject" not in str(error):
+                            raise
+                        time.sleep(.06); continue
+                    if actions.count("click") != 1:
+                        raise AssertionError((key,actions))
+                    # This is the only mutating call in the loop; any error
+                    # propagates and can never cause an automatic replay.
+                    result=call(access,ref,ACTION,"DoAction",GLib.Variant("(i)",(actions.index("click"),)))[0]
+                    assert result,key
+                    return bool(result)
+                raise AssertionError(key+" did not retain an enabled Action interface before one dispatch")
             def replace(key,text):
                 ref = wait(lambda:keyed(key) if enabled(key) else None,key)
                 assert EDITABLE in states(access,ref)
@@ -168,6 +339,54 @@ def main():
                 time.sleep(.15)
                 xdo("type","--clearmodifiers",text)
                 wait(lambda:call(access,keyed(key),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]==text,key+" exact input")
+            def artwork_observation(label):
+                # One coherent fresh tree walk per observation; retain only
+                # exact artwork controls, current status, and footer witness.
+                snapshot=tree(access,gm,True)
+                def unique(key):
+                    found=[r for r in snapshot if r["id"]==key]
+                    assert len(found)<=1,(label,key,found)
+                    return found[0] if found else None
+                keys=("record-artwork-path","record-artwork-prepare","record-artwork-cancel-prepare",
+                      "record-artwork-apply","record-artwork-artwork",
+                      "cancel-pending-artwork","no-artwork-preparation","status")
+                return {"label":label,"atMonotonic":time.monotonic(),
+                    "controls":{key:unique(key) for key in keys},
+                    "slotLabels":[r for r in snapshot if r["name"]=="Faction banner (GM only)"],
+                    "artworkStatus":[r["name"] for r in snapshot if r["name"] in
+                        ("No accepted artwork","Preparing artwork…") or r["name"].startswith("Prepared replacement · ")]}
+            def prepare_banner_once(path):
+                before=artwork_observation("before-dispatch")
+                b=before["controls"]
+                assert b["record-artwork-path"] and b["record-artwork-path"].get("text")==str(path),b
+                assert len(before["slotLabels"])==1,before["slotLabels"]
+                button=b["record-artwork-prepare"]
+                assert button and button["name"]=="Prepare image" and ENABLED in button["states"] and ACTION in button["interfaces"],button
+                # Immediately reacquire and verify the same enabled control and
+                # exact path/slot before the existing no-replay click helper.
+                current=artwork_observation("current-before-dispatch")
+                c=current["controls"]
+                assert c["record-artwork-path"] and c["record-artwork-path"].get("text")==str(path),c
+                assert len(current["slotLabels"])==1
+                now=c["record-artwork-prepare"]
+                assert now and now["ref"]==button["ref"] and now["name"]=="Prepare image" and ENABLED in now["states"] and ACTION in now["interfaces"],now
+                store("private-artwork-prepare-observations",{"observations":[before,current],"dispatch":"not yet dispatched"})
+                click("record-artwork-prepare")
+                observations=[before,current,artwork_observation("after-dispatch")]
+                deadline=time.monotonic()+30
+                while time.monotonic()<deadline:
+                    # Poll at a bounded rate; collect error/completion witness
+                    # even if the pending state is too brief to observe.
+                    time.sleep(.25)
+                    observations.append(artwork_observation("after-dispatch-poll"))
+                    cur=observations[-1]["controls"]
+                    art_status=observations[-1]["artworkStatus"]
+                    if any(s=="No accepted artwork" or s.startswith("Prepared replacement · ") for s in art_status):
+                        # Continue briefly after completion for stable status.
+                        if len(observations)>3 and observations[-2]["artworkStatus"]==art_status:
+                            break
+                store("private-artwork-prepare-observations",{"observations":observations,"dispatch":"one click dispatched; no replay"})
+                return observations[-1]
             def read_mode():
                 return enabled("npc-edit") and not keyed("description-field")
             COLORS={"center":(205,27,183),"edge":(233,211,19),"portrait":(31,181,237),
@@ -240,13 +459,13 @@ def main():
             wait(read_mode,"NPC read-only dossier")
             measure(gm_wid,"npc-center-default",["center","portrait"],["edge","private","guild"])
             click("npc-edit")
-            click("npc-focal-NpcBanner-up")
+            focal_up_once(50,40)
             click("discard")
             wait(read_mode,"cancel crop draft")
             measure(gm_wid,"npc-cancel",["center","portrait"],["edge","private","guild"])
             click("npc-edit")
-            for _ in range(5):
-                click("npc-focal-NpcBanner-up")
+            for expected_y in (40,30,20,10,0):
+                focal_up_once(expected_y+10,expected_y,physical_candidate=(expected_y==20))
             capture(gm_wid,"npc-local-crop-draft")
             click("apply")
             wait(read_mode,"accepted crop")
@@ -260,12 +479,13 @@ def main():
             click("stage-faction");click("play")
             player=wait(lambda:window("Player preview"),"player window")
             xdo("windowmove",player,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             click("pause")
             measure(player,"faction-held-before",["guild"],["private","center","edge","portrait"])
             click("dossier-edit")
             click("artwork-slot-FactionBanner")
             replace("record-artwork-path",str(image_path))
-            click("record-artwork-prepare")
+            prepare_banner_once(image_path)
             wait(lambda:enabled("record-artwork-apply"),"prepared private banner")
             click("record-artwork-apply")
             wait(lambda:enabled("dossier-apply"),"staged banner in dossier")

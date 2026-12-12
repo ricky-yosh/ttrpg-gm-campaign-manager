@@ -109,6 +109,13 @@ tap(28.3,"open-campaign")
 tap(30.5,"check-host-state")
 tap(32.5,"refresh-host")
 tap(35.0,"check-host-state")
+# Preserve the Play acknowledgement checkpoint and explicitly return to GM
+# before the private record edit. All original timings keep their spacing.
+for event in events:
+    if event["t"] >= 10.1:
+        event["t"] += 1.2
+tap(10.3,"shell-mode-gm")
+events.sort(key=lambda event:event["t"])
 script=WORK/"events.json"
 script.write_text(json.dumps(dict(events=events)))
 environment=dict(os.environ,CAMPAIGN_HOST=str(Path(__file__).resolve()),CAMPAIGN_RESTART_REAL_HOST=str(HOST),CAMPAIGN_RESTART_PROXY="1",CAMPAIGN_RESTART_WIRE=str(WIRE))
@@ -118,12 +125,12 @@ for name in ("runtime","cache","config","data"):
     (WORK/name).mkdir(mode=0o700)
 environment.update(XDG_RUNTIME_DIR=str(WORK/"runtime"),XDG_CACHE_HOME=str(WORK/"cache"),XDG_CONFIG_HOME=str(WORK/"config"),XDG_DATA_HOME=str(WORK/"data"))
 with (OUT/"native.log").open("w") as log:
-    subprocess.run([NATIVE,"--realtime","--window","gm","--size","1600x1500","--scale","1","--fps","30","--script",script,"--at","37","--tree",OUT/"restart.json","--snap",OUT/"restart.png","--out",OUT/"frames","--every","129","--tree-at","5.8,11.8,14.8,16.5,17.8,21.5,26.0,29.9,32.0,34.7"],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=150)
+    subprocess.run([NATIVE,"--realtime","--window","gm","--size","1600x1500","--scale","1","--fps","30","--script",script,"--at","38.2","--tree",OUT/"restart.json","--snap",OUT/"restart.png","--out",OUT/"frames","--every","129","--tree-at","5.8,10.0,13.0,16.0,17.7,19.0,22.7,27.2,31.1,33.2,35.9"],env=environment,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=150)
 
 wire=[json.loads(line) for line in WIRE.read_text().splitlines()]
 (OUT/"wire.jsonl").write_text(WIRE.read_text())
 def tree(i):
-    return json.loads((OUT/f"restart.{i}.json").read_text())["elements"]
+    return json.loads((OUT/f"restart.{i if i == 0 else i+1}.json").read_text())["elements"]
 def content(i): return json.dumps(tree(i),ensure_ascii=False)
 def methods(gen,phase):return [r["method"] for r in wire if r["generation"]==gen and r["phase"]==phase]
 assert "cursor caught up" in content(0),content(0)
@@ -148,7 +155,8 @@ assert second[gap_start+1:gap_start+3]==["state.subscribe","campaign.inspect"]
 assert second[-2:]==["state.subscribe","state.events"]
 assert "history.status" in second[gap_start+3:-2]
 assert "cursor caught up" in (OUT/"restart.json").read_text()
-assert "Player window showing" in content(1)
+assert "Player window showing" in (OUT/"restart.1.json").read_text()
+assert "GM workspace mode changed locally; Presenter output unchanged." in content(1)
 assert "Host outcome uncertain" in content(2)
 assert "campaign.save" not in methods(1,"sent")+second
 assert [r["generation"] for r in wire if r["phase"]=="spawn"]==[1,2]

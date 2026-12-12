@@ -15,6 +15,7 @@ import tempfile
 import time
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import wait_mode
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -312,6 +313,7 @@ def proof():
             wait(lambda: wire_count("presentation.play") == 1)
             player_wid = wait(lambda: window("Player preview"))
             player_ref = wait(lambda: native_windows(access, app_ref).get("Player preview"))
+            wait_mode(access, gm_ref, "presenter")
             time.sleep(.6)
             player = snapshot(access, player_ref, "player-public")
             capture(player_wid, "player-public")
@@ -328,6 +330,7 @@ def proof():
             do_click(access, pick(gm_live, "stop"), "Stop")
             wait(lambda: wire_count("presentation.stop") == 1 and not window("Player preview"))
             wait(lambda: "Player preview" not in native_windows(access, app_ref))
+            wait_mode(access, gm_ref, "gm")
             stopped = snapshot(access, gm_ref, "gm-stopped")
             capture(gm_wid, "gm-stopped")
             assert pick(stopped, "presenter-status")["name"] == "Stopped • saved checkpoint"

@@ -42,7 +42,6 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.21.1"
-source = "git+https://github.com/anomalyco/rune?rev=7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a#7327a8767ca7bddf1e6cf4a09aa38fe8be9aac3a"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -567,6 +566,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "campaign-media",
+ "core-graphics",
  "getrandom",
  "image",
  "rune",

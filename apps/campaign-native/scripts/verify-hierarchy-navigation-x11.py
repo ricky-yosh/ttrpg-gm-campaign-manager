@@ -2,26 +2,37 @@
 """Actual accepted location/faction hierarchy and exact read-only linked navigation, private synthetic X11."""
 import base64, hashlib, io, json, os, select, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
+SOURCE_SCRIPTS=Path(os.environ.get("CAMPAIGN_NATIVE_SCRIPTS",Path(__file__).resolve().parent)).resolve()
+assert (SOURCE_SCRIPTS/"compact_evidence.py").is_file()
+sys.path.insert(0,str(SOURCE_SCRIPTS))
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_DOSSIER_ART_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"],"w",buffering=1) as log:
         try:
             for line in sys.stdin:
                 req=json.loads(line)
-                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"]))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="sent",params=req["params"],id=req["id"],jsonrpc=req["jsonrpc"]))+"\n")
                 child.stdin.write(line);child.stdin.flush()
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                assert row["id"]==req["id"] and row["jsonrpc"]==req["jsonrpc"]=="2.0"
+                log.write(json.dumps(dict(method=req["method"],phase="ack",id=row["id"],jsonrpc=row["jsonrpc"],
+                    ok="result" in row,result=row.get("result"),error=row.get("error"),
+                    **capture_full_readback(child, req, row, ('campaign.open',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
+            assert child.wait(timeout=15)==0
+    Path(os.environ["CAMPAIGN_DOSSIER_ART_WIRE"]).with_name("relay-closed.json").write_text(
+        json.dumps(dict(closed=True,hostExit=0))+"\n")
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
-APP = Path(__file__).resolve().parent.parent
+APP = SOURCE_SCRIPTS.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
 NATIVE = Path(os.environ.get("CAMPAIGN_NATIVE_BIN", APP / "target/debug/campaign-native")).resolve()
 OUT = Path(sys.argv[1]).resolve() if len(sys.argv) >= 2 else Path(tempfile.mkdtemp(prefix="native-a11y-proof-"))
@@ -33,11 +44,12 @@ if AUDIT_ONLY:
     assert len(packages)==1 and packages[0].resolve().is_relative_to(OUT)
     PACKAGE=packages[0]
 else:
-    OUT.mkdir(parents=True, exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=False)
     PACKAGE = Path(tempfile.mkdtemp(prefix="synthetic-", dir=OUT)) / "synthetic.campaign"
 WIRE = OUT / "wire.jsonl"
 HASHES={"host":hashlib.sha256(HOST.read_bytes()).hexdigest(),"native":hashlib.sha256(NATIVE.read_bytes()).hexdigest()}
 MEASUREMENTS={}
+DISPATCHES=[]
 
 
 # Distinct, high-contrast synthetic raster fixtures; no user artwork.
@@ -100,7 +112,7 @@ if AUDIT_ONLY:
     evidence=json.loads((OUT/"measurements.json").read_text())
     assert {k:evidence[k] for k in HASHES}==HASHES
     IDS=evidence["ids"];TABS=evidence["tabs"]
-    BASELINE=next(r["result"]["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
+    BASELINE=next(exact_result(r)["campaign"] for r in map(json.loads,WIRE.read_text().splitlines())
                   if r["phase"]=="ack" and r["method"]=="campaign.open" and r["result"]["campaign"] is not None)
     CID=BASELINE["id"]
 else:
@@ -233,11 +245,13 @@ def proof():
     # Private temporary XDG dirs and bus; no global accessibility setting or user profile changes.
     with tempfile.TemporaryDirectory(prefix="campaign-a11y-",ignore_cleanup_errors=True) as private:
         runtime = Path(private)
-        for name in ("runtime", "cache", "config", "data"):
+        for name in ("runtime", "cache", "config", "data", "state", "home"):
             (runtime / name).mkdir(mode=0o700)
-        env = dict(os.environ, XDG_RUNTIME_DIR=str(runtime / "runtime"),
+        env = dict({k:v for k,v in os.environ.items() if not k.startswith("CAMPAIGN_")},
+                   XDG_RUNTIME_DIR=str(runtime / "runtime"),
                    XDG_CACHE_HOME=str(runtime / "cache"), XDG_CONFIG_HOME=str(runtime / "config"),
-                   XDG_DATA_HOME=str(runtime / "data"), GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
+                   XDG_DATA_HOME=str(runtime / "data"), XDG_STATE_HOME=str(runtime/"state"),
+                   HOME=str(runtime/"home"),GSETTINGS_BACKEND="memory", NO_AT_BRIDGE="0")
         for name in ("DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY",
                      "AT_SPI_BUS_ADDRESS", "DBUS_SESSION_BUS_ADDRESS", "DBUS_STARTER_ADDRESS",
                      "DBUS_STARTER_BUS_TYPE", "CAMPAIGN_DEVELOPMENT_FIXTURE_PATH"):
@@ -273,8 +287,25 @@ def proof():
             children(access, REGISTRY)
             launch(env, [wm, "--compositor=off", "--replace"], stdout=open_log("wm.log"), stderr=subprocess.STDOUT)
             wait(lambda: "# 0x" in run(env, "xprop", "-root", "_NET_SUPPORTING_WM_CHECK", required=False))
-            env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_REAL_HOST=str(HOST), CAMPAIGN_DOSSIER_ART_PROXY="1", CAMPAIGN_DOSSIER_ART_WIRE=str(WIRE))
+            env.update(CAMPAIGN_HOST=str(Path(__file__).resolve()), CAMPAIGN_REAL_HOST=str(HOST), CAMPAIGN_DOSSIER_ART_PROXY="1", CAMPAIGN_DOSSIER_ART_WIRE=str(WIRE),
+                       CAMPAIGN_NATIVE_SCRIPTS=str(SOURCE_SCRIPTS))
             native = launch(env, [NATIVE, str(PACKAGE)], stdout=open_log("native.log"), stderr=subprocess.STDOUT)
+            assert os.path.samefile(f"/proc/{native.pid}/exe",NATIVE)
+            def exact_sibling():
+                for pid in run(env,"ps","-o","pid=","--ppid",native.pid,required=False).split():
+                    try:
+                        argv=Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                        if argv[1:]!=[os.fsencode(Path(__file__).resolve()),b"serve"]:continue
+                        assert f"PPid:\t{native.pid}" in Path(f"/proc/{pid}/status").read_text().splitlines()
+                        for hp in run(env,"ps","-o","pid=","--ppid",pid,required=False).split():
+                            if os.path.samefile(f"/proc/{hp}/exe",HOST):
+                                host_argv=Path(f"/proc/{hp}/cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+                                assert host_argv==[os.fsencode(HOST),b"serve"]
+                                assert f"PPid:\t{pid}" in Path(f"/proc/{hp}/status").read_text().splitlines()
+                                return dict(nativePid=native.pid,relayPid=int(pid),hostPid=int(hp),
+                                    relayArgv=[os.fsdecode(x) for x in argv],hostArgv=[os.fsdecode(x) for x in host_argv])
+                    except FileNotFoundError:pass
+            MEASUREMENTS["sibling"]=wait(exact_sibling)
             gm_wid = wait(lambda: window("Campaign Manager"))
             xdo("windowsize", gm_wid, 1600, 1500)
             xdo("windowmove", gm_wid, 10, 10)
@@ -301,13 +332,72 @@ def proof():
                 return found
             def rows():return wait(light_rows)
             def keyed(key):return wait(lambda:node(access,tuple(pick(rows(),key)["ref"])))
-            def click(key):
-                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
-                do_click(access,r)
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def wire():
+                if not WIRE.exists():return []
                 return [json.loads(l) for l in WIRE.read_text().splitlines() if l.endswith("}")]
+            def complete_wire():
+                if not WIRE.exists():return []
+                raw=WIRE.read_text()
+                if not raw or not raw.endswith("\n"):return []
+                try:return [json.loads(line) for line in raw.splitlines()]
+                except json.JSONDecodeError:return []
+            def closed(trace):
+                if not trace or len(trace)%2:return False
+                ids=[r.get("id") for r in trace[::2]]
+                return None not in ids and len(ids)==len(set(ids)) and all(
+                    s["phase"]=="sent" and a["phase"]=="ack" and s["method"]==a["method"]
+                    and s["id"]==a["id"] and s["jsonrpc"]==a["jsonrpc"]=="2.0" and a["ok"] and a["error"] is None
+                    for s,a in zip(trace[::2],trace[1::2],strict=True))
+            def last_heartbeat(trace):
+                return next((r for r in reversed(trace) if r["phase"]=="ack"
+                             and r["method"]=="presentation.heartbeat" and r["ok"]),None)
+            def stable_action(key, guard=None, rect=False, require_heartbeat_after=None):
+                previous=[None]
+                def admitted():
+                    last=previous[0];previous[0]=None
+                    trace=complete_wire()
+                    if not closed(trace):return None
+                    snap=rows(); target=pick(snap,key)
+                    row=node(access,tuple(target["ref"]))
+                    if (not row["name"] or ENABLED not in row["states"]
+                            or row.get("actions",[]).count("click")!=1):
+                        return None
+                    mode=next((x["name"] for x in snap if x["id"]=="presenter-status"),None)
+                    hb=last_heartbeat(trace)
+                    if mode=="Paused • Live held":
+                        elapsed=next((x["name"] for x in snap if x["id"]=="presenter-elapsed"),None)
+                        if hb is None:return None
+                        if (not hb["result"].get("checkpointed")
+                                or elapsed!=f"Checkpoint elapsed: {hb['result']['elapsedMs']//1000} s"):
+                            return None
+                        if require_heartbeat_after is not None and hb["id"]<=require_heartbeat_after:
+                            return None
+                    elif require_heartbeat_after is not None:return None
+                    if guard is not None and not guard(snap,trace):return None
+                    geometry=call(access,tuple(row["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0] if rect else None
+                    if geometry is not None:
+                        x,y,w,h=geometry
+                        if not(w>0 and h>0 and 0<x<1600 and 400<y<1500):return None
+                    end=complete_wire()
+                    if not closed(end) or end!=trace:return None
+                    token=(tuple(row["ref"]),row["name"],row["role"],tuple(row["actions"]),geometry)
+                    if require_heartbeat_after is not None:
+                        token+=(hb["id"],len(trace))
+                    previous[0]=token
+                    if token!=last:return None
+                    return dict(row=row,geometry=geometry,heartbeat=hb,wirePairs=len(trace)//2,
+                                workspace=workspace(),mode=mode,tree=snap)
+                return wait(admitted,45)
+            def click(key,guard=None,require_heartbeat_after=None):
+                admission=stable_action(key,guard,require_heartbeat_after=require_heartbeat_after)
+                row=admission["row"];ref=tuple(row["ref"])
+                assert ENABLED in state(access,ref)
+                assert properties(access,ref,A)["Name"]==row["name"]
+                do_click(access,row)
+                DISPATCHES.append(dict(kind="atspi",key=key,ref=row["ref"],wirePairs=admission["wirePairs"]))
+                return admission
             def workspace():
                 for r in reversed(wire()):
                     if r["phase"]=="ack" and r["method"] in ("workspace.status","workspace.apply") and r["ok"]:return r["result"]
@@ -318,53 +408,96 @@ def proof():
             def destination(kind,label):return dict(kind="record",recordKind=kind,recordId=IDS[label])
             def navigate(key,expected):
                 before=active()["destination"];count=wire_count("workspace.apply",sent=True)
-                click(key)
-                try:wait(lambda:active()["destination"]==expected,4)
-                except AssertionError:
-                    # A local action may race a heartbeat inert frame. Only a
-                    # fresh explicit click after proving no request was sent,
-                    # same accepted destination and current enabled row.
-                    assert active()["destination"]==before and wire_count("workspace.apply",sent=True)==count and enabled(key)
-                    click(key);wait(lambda:active()["destination"]==expected)
+                click(key,guard=lambda snap,trace:active()["destination"]==before and wire_count("workspace.apply",sent=True)==count)
+                wait(lambda:active()["destination"]==expected)
+                assert wire_count("workspace.apply",sent=True)==count+1
             def dkey(kind,label):return f"directory-2-dossier-{INDEX[kind][IDS[label]]}"
             def toggle(kind,label):return f"directory-2-hierarchy-toggle-{INDEX[kind][IDS[label]]}"
             def replace(key,value):
-                r=keyed(key);assert EDITABLE in r["states"],r
+                r=wait(lambda:r if (r:=keyed(key)) and EDITABLE in r["states"] and ENABLED in r["states"] else None)
                 assert call(access,tuple(r["ref"]),COMPONENT,"GrabFocus")[0]
                 wait(lambda:FOCUSED in keyed(key)["states"])
                 xdo("key","ctrl+a");time.sleep(.15)
                 if value:xdo("type","--clearmodifiers",value)
                 else:xdo("key","BackSpace")
-                try:wait(lambda:keyed(key).get("text","")==value,4)
-                except AssertionError:
-                    screenshot("failed-input-"+key)
-                    (OUT/("failed-input-"+key+".json")).write_text(json.dumps(keyed(key),indent=2))
-                    # A consumed inert input frame makes no host change.
-                    r=keyed(key);assert EDITABLE in r["states"] and FOCUSED in r["states"],r
-                    xdo("key","ctrl+a");time.sleep(.15)
-                    if value:xdo("type","--clearmodifiers",value)
-                    else:xdo("key","Delete")
-                    wait(lambda:keyed(key).get("text","")==value)
+                DISPATCHES.append(dict(kind="native-input",key=key,text=value))
+                wait(lambda:keyed(key).get("text","")==value)
             def local_click(key,transition):
                 before=wire_count("workspace.apply",sent=True)
                 click(key)
-                try:wait(transition,3)
-                except AssertionError:
-                    assert enabled(key) and wire_count("workspace.apply",sent=True)==before
-                    click(key);wait(transition)
+                wait(transition)
                 assert wire_count("workspace.apply",sent=True)==before
             def screenshot(name):capture(gm_wid,name)
-            def pointer(key):
-                r=keyed(key);assert ENABLED in r["states"]
-                x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
-                assert w>0 and h>0 and 0<x<1600 and 400<y<1500,(key,x,y,w,h)
-                xdo("mousemove",int(x+w/2),int(y+h/2));xdo("click",1)
+            def pointer(key, name, expected_destination, expected_scroll, expected_count):
+                # A previously enabled row and its rectangle are not enough:
+                # the physical cursor move itself changes hover, and a paused
+                # Presenter heartbeat can remount the interactive surface.
+                # Admit the exact visible row again after moving and after a
+                # newly accepted elapsed checkpoint; never retry the click.
+                def bounds(ref):
+                    return tuple(call(access,tuple(ref),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0])
+                def hit_inside(point,ref):
+                    hit=call(access,gm_ref,COMPONENT,"GetAccessibleAtPoint",GLib.Variant("(iiu)",(*point,0)))[0]
+                    if not isinstance(hit,(tuple,list)) or len(hit)!=2 or not all(hit):return None
+                    current=tuple(hit)
+                    for _ in range(24):
+                        if current==tuple(ref):return tuple(hit)
+                        parent=properties(access,current,A).get("Parent")
+                        if not isinstance(parent,(tuple,list)) or len(parent)!=2 or not all(parent):return None
+                        current=tuple(parent)
+                    return None
+                def owner_still_current(snap,trace):
+                    target=pick(snap,key)
+                    return (target["name"]==name and
+                            active()["destination"]==expected_destination and
+                            active()["id"]==TABS["locations"] and
+                            active()["position"]["scrollY"]==expected_scroll and
+                            sum(r["method"]=="workspace.apply" for r in trace[::2])==expected_count and
+                            not any(r["id"]=="draft-navigation-confirmation" for r in snap))
+                initial=stable_action(key,guard=owner_still_current,rect=True)
+                x,y,w,h=initial["geometry"]
+                assert 477<y and y+h<1455
+                point=(int(x+w/2),int(y+h/2))
+                xdo("mousemove","--sync",*point)
+                floor=last_heartbeat(wire())["id"]
+                epoch=[None,None]
+                def post_move(snap,trace):
+                    if not owner_still_current(snap,trace):return False
+                    hb=last_heartbeat(trace)
+                    if hb is None or hb["id"]<=floor:return False
+                    if epoch[0]!=hb["id"]:
+                        epoch[:]=[hb["id"],time.monotonic()]
+                    # Stay in the short post-adoption window rather than
+                    # selecting just before the next periodic checkpoint.
+                    if time.monotonic()-epoch[1]>2.5:return False
+                    ref=tuple(pick(snap,key)["ref"])
+                    rect=bounds(ref);window_bounds=bounds(gm_ref)
+                    gx,gy,gw,gh=window_bounds
+                    if rect!=(x,y,w,h) or not(gx<=x and gy<=y and x+w<=gx+gw and y+h<=gy+gh):return False
+                    if int(xdo("getwindowfocus"),0)!=int(gm_wid,0):return False
+                    return bool(hit_inside(point,ref))
+                admission=stable_action(key,guard=post_move,rect=True,require_heartbeat_after=floor)
+                row=admission["row"];ref=tuple(row["ref"])
+                assert ENABLED in state(access,ref) and bounds(ref)==(x,y,w,h)
+                hit=hit_inside(point,ref);assert hit
+                final_trace=complete_wire()
+                assert closed(final_trace) and len(final_trace)//2==admission["wirePairs"]
+                assert last_heartbeat(final_trace)==admission["heartbeat"] and post_move(admission["tree"],final_trace)
+                assert complete_wire()==final_trace
+                witness=dict(kind="physical",key=key,name=name,ref=row["ref"],rect=[x,y,w,h],
+                             point=list(point),hit=list(hit),heartbeat=admission["heartbeat"],
+                             wirePairs=admission["wirePairs"],workspace=admission["workspace"],dispatches=0)
+                (OUT/"lower-row-physical-admission.json").write_text(json.dumps(witness,indent=2))
+                xdo("click",1)
+                witness["dispatches"]=1
+                DISPATCHES.append(witness)
+                (OUT/"lower-row-physical-admission.json").write_text(json.dumps(witness,indent=2))
             wait(lambda:enabled("open-campaign"));click("open-campaign")
             wait(lambda:wire_count("campaign.open")==1 and enabled("stage-npc"))
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1)
             click("play");wait(lambda:wire_count("presentation.play")==1)
             player=wait(lambda:window("Player preview"));xdo("windowmove",player,1700,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1)
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1)
             capture(player,"held-before")
             local_dir=dict(kind="directory",directory="locations")
             navigate(f"t-tab-{TABS['locations']}",local_dir)
@@ -412,9 +545,45 @@ def proof():
             replace("dossier-name","UNSUBMITTED LOCAL NAME")
             assert not exists("location-link-breadcrumbs-0") and not exists("location-link-children-0")
             before=wire_count("workspace.apply",sent=True)
-            wait(lambda:enabled("workspace-locations"))
-            click("workspace-locations")
+            dirty_destination=destination("location","north_twin")
+            def dirty_checkpoint():
+                trace=wire()
+                if not closed(trace):return None
+                for sent,ack in zip(trace[::2],trace[1::2],strict=True):
+                    if sent["method"]!="recovery.autoCheckpoint":continue
+                    fields=sent["params"].get("draftFields",[])
+                    if len(fields)!=2 or fields[0]!=[
+                        f'Dossier {{ kind: Location, id: "{IDS["north_twin"]}" }}: Name',"UNSUBMITTED LOCAL NAME"]:
+                        continue
+                    if fields[1][0]!="Native dossier text draft recovery v1":continue
+                    envelope=json.loads(fields[1][1])
+                    if (envelope.get("version")!=1 or envelope.get("kind")!="location"
+                            or envelope.get("id")!=IDS["north_twin"]
+                            or envelope.get("fields")!=[dict(field="name",baseline="Twin harbor",input="UNSUBMITTED LOCAL NAME")]):
+                        continue
+                    payload=ack["result"]
+                    receipt_digest=hashlib.sha256(json.dumps(fields,separators=(",",":"),ensure_ascii=False).encode()).hexdigest()
+                    if (payload.get("draftFieldCount")!=2 or payload.get("draftFieldsSha256")!=receipt_digest
+                            or payload.get("campaignId")!=CID or payload.get("capturedRevision")!=1):continue
+                    return dict(sent=sent,ack=ack)
+                return None
+            checkpoint=wait(dirty_checkpoint,30)
+            def dirty_navigation_guard(snap,trace):
+                owner=pick(snap,"dossier-name"); control=pick(snap,"workspace-locations")
+                if (control["name"]!="Locations" or any(r["id"]=="draft-nav-cancel" for r in snap)
+                        or active()["destination"]!=dirty_destination or wire_count("workspace.apply",sent=True)!=before):
+                    return False
+                draft=node(access,tuple(owner["ref"]))
+                return EDITABLE in draft["states"] and draft.get("text")=="UNSUBMITTED LOCAL NAME" and (
+                    pick(snap,"dirty-indicator")["name"]=="UNSAVED CHANGES")
+            dirty_admission=click("workspace-locations",guard=dirty_navigation_guard,
+                                  require_heartbeat_after=checkpoint["ack"]["id"])
+            (OUT/"dirty-nav-admission.json").write_text(json.dumps(dict(checkpoint=checkpoint,
+                current=dirty_admission,dispatches=1),indent=2))
             wait(lambda:enabled("draft-nav-cancel"))
+            assert exists("draft-navigation-confirmation")
+            screenshot("dirty-navigation-prompt")
+            (OUT/"dirty-navigation-prompt.json").write_text(json.dumps(rows(),indent=2))
             click("draft-nav-cancel")
             wait(lambda:not exists("draft-nav-cancel"))
             assert wire_count("workspace.apply",sent=True)==before
@@ -436,11 +605,9 @@ def proof():
             r=keyed(lower);x,y,w,h=call(access,tuple(r["ref"]),COMPONENT,"GetExtents",GLib.Variant("(u)",(0,)))[0]
             assert 477<y and y+h<1455,(lower,x,y,w,h)
             count=wire_count("workspace.apply",sent=True)
-            pointer(lower)
-            try:wait(lambda:active()["destination"]==destination("location","filler-35"),4)
-            except AssertionError:
-                assert wire_count("workspace.apply",sent=True)==count and active()["destination"]==local_dir and enabled(lower)
-                pointer(lower);wait(lambda:active()["destination"]==destination("location","filler-35"))
+            pointer(lower,"South village 35",local_dir,bottom,count)
+            wait(lambda:active()["destination"]==destination("location","filler-35"))
+            assert wire_count("workspace.apply",sent=True)==count+1
             navigate("workspace-back",local_dir)
             assert active()["position"]["scrollY"]==bottom
             wait(lambda:enabled(lower))
@@ -475,7 +642,20 @@ def proof():
             capture(player,"held-after")
             assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
             click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"))
-            (OUT/"measurements.json").write_text(json.dumps(dict(**HASHES,scrollY=bottom,ids=IDS,tabs=TABS),indent=2))
+            (OUT/"measurements.json").write_text(json.dumps(dict(**HASHES,scrollY=bottom,ids=IDS,tabs=TABS,
+                **MEASUREMENTS,dispatches=DISPATCHES),indent=2))
+            xdo("windowactivate","--sync",gm_wid);xdo("key","alt+F4")
+            assert native.wait(timeout=30)==0
+            wait(lambda:(OUT/"relay-closed.json").is_file(),30)
+            assert json.loads((OUT/"relay-closed.json").read_text())==dict(closed=True,hostExit=0)
+        except Exception as error:
+            try:
+                screenshot("failure-gm")
+                (OUT/"failure-atspi.json").write_text(json.dumps([node(access,tuple(r["ref"])) for r in rows()],indent=2))
+            except Exception:pass
+            (OUT/"failure-context.json").write_text(json.dumps(dict(error=repr(error),dispatches=DISPATCHES,
+                wireTail=wire()[-20:] if WIRE.exists() else []),indent=2))
+            raise
         finally:
             for p in reversed(PROCESSES):
                 if p.poll() is None:p.terminate()
@@ -489,10 +669,16 @@ requests=[("campaign.open",dict(path=str(PACKAGE),expectedRevision=0)),("campaig
 rows=[json.loads(x) for x in subprocess.check_output([HOST,"run"],text=True,input="".join(json.dumps(dict(method=m,params=p))+"\n" for m,p in requests)).splitlines()]
 assert all("result" in row for row in rows),rows
 assert rows[1]["result"]["campaign"]==BASELINE
+assert not rows[1]["result"]["dirty"]
+(OUT/"raw-readback.json").write_text(json.dumps([r["result"] for r in rows],indent=2)+"\n")
 assert rows[3]["result"]["status"]=="stopped" and rows[4]["result"] is None
 wire=[json.loads(l) for l in WIRE.read_text().splitlines()]
 assert len(wire)%2==0
-assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in zip(wire[::2],wire[1::2]))
+ids=[r.get("id") for r in wire[::2]]
+assert None not in ids and len(ids)==len(set(ids))
+assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"]
+           and a["id"]==b["id"] and a["jsonrpc"]==b["jsonrpc"]=="2.0"
+           and b["ok"] and b["error"] is None for a,b in zip(wire[::2],wire[1::2],strict=True))
 assert (OUT/"held-before.png").read_bytes()==(OUT/"held-after.png").read_bytes()
 description=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps(dict(method="system.describe",params={}))+ "\n",text=True))["result"]
 mutations=[r["method"] for r in wire if r["phase"]=="sent" and r["method"] in description["mutations"]]
@@ -524,4 +710,5 @@ assert rows[2]["result"]==dict(last,workspaceRevision=1)
 held=dict(kind="npc",name="Synthetic guide",description="Public held guide.",portraitUrl=None)
 paused=[r["result"] for r in wire if r["phase"]=="ack" and r["method"] in ("presentation.status","presentation.pause") and r["result"]["status"]=="paused"]
 assert paused and all(r["live"]==held and r["next"]==held for r in paused),paused
+assert HASHES=={"host":hashlib.sha256(HOST.read_bytes()).hexdigest(),"native":hashlib.sha256(NATIVE.read_bytes()).hexdigest()}
 print(("PASS retrospective exact audit of completed actual UI evidence" if AUDIT_ONLY else "PASS exact accepted hierarchy paths, local browsing, linked navigation, retained scroll/history, held privacy"),OUT)

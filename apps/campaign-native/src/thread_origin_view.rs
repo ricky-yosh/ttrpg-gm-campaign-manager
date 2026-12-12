@@ -286,6 +286,10 @@ impl OriginDraft {
         self.inspection = Some(inspection);
         Ok(())
     }
+    #[cfg(test)]
+    pub(crate) fn test_choose_clear(&mut self) {
+        self.choice = Choice::Clear;
+    }
     pub(crate) fn is_dirty(&self) -> bool {
         self.choice != Choice::Unchanged || self.has_composition() || self.detached_dirty()
     }

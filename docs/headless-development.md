@@ -1321,10 +1321,17 @@ location snapshots preserve the accepted classification; use knowledge.set.
 Stage a saved known-only directory through Presenter selection
 `{"kind":"directory","directoryKind":"characters"}` (also locations or factions).
 The player frame contains kind, directoryKind, and entries of only name,
-public description, optional verified raster imageUrl; no GM record IDs,
-relationship links, private notes, banners, stats or unknown names. Known
-records need not be on-screen; explicitly selected unknown cards remain
-possible without marking them known. Item and thread catalogs remain private.
+public description and optional verified raster imageUrl; no GM record IDs,
+private notes, banners, stats or unknown names. Faction entries may add only
+separately authorized relationship kind and known counterpart name. Location
+entries may add separately authorized `mapOf` or `appearsOn` summaries only
+when the map has an explicit public title and, for `appearsOn`, the referenced
+pin is visible on revealed terrain;
+those summaries contain the public title only, never map or pin IDs,
+coordinates, private map names or pin labels. Characters cannot carry link
+summaries. Known records need not be on-screen; explicitly selected unknown
+cards remain possible without marking them known. Item and thread catalogs
+remain private.
 
 Staging only uses saved membership and public fields. Saved directory changes
 refresh an active Live directory, or Next while paused. Active Pause holds

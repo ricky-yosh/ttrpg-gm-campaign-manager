@@ -288,10 +288,10 @@ pub(super) fn same_artwork(
         right.image.url.starts_with("data:"),
     ) {
         (true, false) => {
-            Ok(left.image.url == assets::read_image_data_url(&right.image.url, folder)?)
+            Ok(left.image.url.as_str() == assets::read_image_data_url(&right.image.url, folder)?)
         }
         (false, true) => {
-            Ok(assets::read_image_data_url(&left.image.url, folder)? == right.image.url)
+            Ok(assets::read_image_data_url(&left.image.url, folder)? == right.image.url.as_str())
         }
         _ => Ok(false),
     }

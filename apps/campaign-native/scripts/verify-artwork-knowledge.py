@@ -182,10 +182,67 @@ try:
 
     def wait_enabled(key):
         return wait(lambda:r if (r:=keyed(key)) and enabled(r) else None,30)
+    def diagnostic_node(ref):
+        try:
+            attributes=props(access,ref)
+            states=rpc(access,ref,A,"GetState")[0][0]
+            iface=rpc(access,ref,A,"GetInterfaces")[0]
+            out={"ref":ref,"name":attributes.get("Name"),"description":attributes.get("Description"),
+                 "id":attributes.get("AccessibleId"),"role":attributes.get("Role"),"stateBits":states,
+                 "enabled":bool(states&(1<<8)),"interfaces":iface}
+            if "org.a11y.atspi.Text" in iface:
+                try:out["text"]=rpc(access,ref,"org.a11y.atspi.Text","GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                except Exception as error:out["textError"]=repr(error)
+            if ACTION in iface:
+                try:out["action0"]=rpc(access,ref,ACTION,"GetName",GLib.Variant("(i)",(0,)))[0]
+                except Exception as error:out["actionError"]=repr(error)
+            return out
+        except Exception as error:
+            return {"ref":ref,"error":repr(error)}
+    def diagnostic_tree(ref):
+        node=diagnostic_node(ref)
+        try:node["children"]=[diagnostic_tree(child) for child in children(access,ref)]
+        except Exception as error:node["childrenError"]=repr(error)
+        return node
+    def artwork_diagnostic(slot_name, stage, path_value):
+        label={"NpcBanner":"NPC banner (GM)","NpcPortrait":"NPC portrait (player-card eligible)","NpcToken":"NPC token artwork",
+               "LocationBanner":"Location banner (GM)","LocationImage":"Location image (player-card eligible)",
+               "FactionImage":"Faction image (player-card eligible)","ItemImage":"Item artwork (GM)"}[slot_name]
+        path_ref=keyed("record-artwork-path")
+        observed_path=None
+        if path_ref:
+            try:observed_path=rpc(access,path_ref,"org.a11y.atspi.Text","GetText",GLib.Variant("(ii)",(0,-1)))[0]
+            except Exception as error:observed_path={"error":repr(error)}
+        prepare_ref=keyed("record-artwork-prepare")
+        apply_ref=keyed("record-artwork-apply")
+        prepare=diagnostic_node(prepare_ref) if prepare_ref else None
+        apply=diagnostic_node(apply_ref) if apply_ref else None
+        image=Path(path_value)
+        tree=diagnostic_tree(gm_ref)
+        def label_nodes(node):
+            hits=[]
+            if node.get("name")==label or node.get("text")==label:hits.append(node)
+            for child in node.get("children",[]):hits.extend(label_nodes(child))
+            return hits
+        data={"slot":slot_name,"expectedSlotLabel":label,"visibleSlotLabelNodes":label_nodes(tree),"stage":stage,"expectedPath":str(image),
+              "observedPath":observed_path,"fileExists":image.is_file(),
+              "fileSize":image.stat().st_size if image.is_file() else None,
+              "fileSha256":hashlib.sha256(image.read_bytes()).hexdigest() if image.is_file() else None,
+              "prepareAction":prepare,"applyAction":apply,
+              "wireCounts":{m:count(m) for m in ("npc.update","location.update","faction.update","item.update","campaign.save")},
+              "nativeLogTail":(out/"native.log").read_text(errors="replace")[-6000:] if (out/"native.log").exists() else None,
+              "tree":tree}
+        (out/f"diagnostic-{slot_name}-{stage}.json").write_text(json.dumps(data,indent=2,default=str))
+        if window("Campaign Manager"):
+            capture(gm,f"diagnostic-{slot_name}-{stage}")
+        return data
     def status(label):
         print(label,flush=True)
     def slot(name):
         status(name)
+        selected_ref=wait(lambda:r if (r:=keyed("artwork-slot-"+name)) and enabled(r) else None)
+        assert props(access,selected_ref).get("AccessibleId")=="artwork-slot-"+name
+        assert rpc(access,selected_ref,ACTION,"GetName",GLib.Variant("(i)",(0,)))[0]=="click"
         tap("artwork-slot-"+name)
         wait(lambda:keyed("record-artwork-path"))
         if name=="NpcBanner":
@@ -206,8 +263,22 @@ try:
             capture(gm,"actual-picked-candidate")
         else:
             field("record-artwork-path",images[name])
+        # Observe the currently mounted slot label/path and exact enabled
+        # accessible Action before the one prepare dispatch. No retry occurs.
+        before=artwork_diagnostic(name,"before-prepare",images[name])
+        assert before["observedPath"]==str(images[name]),(name,before["observedPath"],images[name])
+        assert len(before["visibleSlotLabelNodes"])==1,(name,before["expectedSlotLabel"],before["visibleSlotLabelNodes"])
+        assert before["prepareAction"] and before["prepareAction"]["enabled"] and before["prepareAction"].get("action0")=="click",(name,before["prepareAction"])
         tap("record-artwork-prepare")
-        wait_enabled("record-artwork-apply")
+        artwork_diagnostic(name,"after-prepare-dispatch",images[name])
+        try:
+            wait_enabled("record-artwork-apply")
+        except Exception as error:
+            failure=artwork_diagnostic(name,"prepare-wait-failure",images[name])
+            failure["waitFailure"]=repr(error)
+            (out/f"diagnostic-{name}-prepare-wait-failure.json").write_text(json.dumps(failure,indent=2,default=str))
+            raise
+        artwork_diagnostic(name,"apply-enabled",images[name])
         capture(gm,name+"-prepared")
         assert count("campaign.save")==0
         tap("save-campaign")

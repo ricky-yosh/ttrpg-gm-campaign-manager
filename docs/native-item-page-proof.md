@@ -131,8 +131,9 @@ pending confirmation Save refusal.
 - [Restored accepted Item](../apps/campaign-native/evidence/item-page-restored.png)
 - [New name-only Item after draft Cancel](../apps/campaign-native/evidence/item-page-new-read.png)
 
-Existing catalog directory selection/filter/column/scroll need separate
-regression journeys. This focused implementation retains the existing dirty-navigation guard rather than
+Existing catalog directory selection/filter/column/scroll now have a
+[separate actual combined regression](native-item-catalog-aggregate-proof.md).
+This focused implementation retains the existing dirty-navigation guard rather than
 introducing background drafts that survive closing an item tab; that broader
 historical behavior is not claimed. This focused proof is not
 a full catalog regression, full physical-projector/other-OS qualification or

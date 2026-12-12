@@ -4,13 +4,13 @@
 //! and unsupported Plate nodes. Apply constructs a revision-checked candidate.
 
 use crate::{
-    rich_notes::RichNoteDocument,
+    rich_notes::{NotePath, RichNoteDocument},
     rich_notes_view::{OwnerActions, RichNotesEditor, accepted_document_view, rich_notes_view},
     thread_origin_view::{OriginCatalog, OriginDraft, OriginInspection, OriginScope, origin_view},
 };
 use rune::{El, InputBudget, TextEdit, col, color::hex, row, text, text_input, tok::type_};
 use rune_kit::{Button, ButtonVariant, Kit};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{
@@ -156,19 +156,37 @@ impl FieldDraft {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-enum NoteSection {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) enum NoteSection {
+    #[serde(rename = "currentSituation")]
     Current,
+    #[serde(rename = "gmPossibilities")]
     Possibilities,
 }
 
 impl NoteSection {
-    fn json_key(self) -> &'static str {
+    pub(crate) fn json_key(self) -> &'static str {
         match self {
             Self::Current => "currentSituation",
             Self::Possibilities => "gmPossibilities",
         }
     }
+
+    pub(crate) fn recovery_label(self) -> &'static str {
+        match self {
+            Self::Current => "Where things stand note leaf",
+            Self::Possibilities => "GM possibilities note leaf",
+        }
+    }
+}
+
+/// One exact existing private literal leaf, never a materialized document.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ThreadNoteLeafInput {
+    pub section: NoteSection,
+    pub path: NotePath,
+    pub baseline: String,
+    pub text: String,
 }
 
 struct ThreadDraft {
@@ -419,6 +437,22 @@ impl ThreadEditor {
         Ok(())
     }
 
+    pub(crate) fn matches_clean_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == id
+                && &draft.original == accepted
+                && !self.is_dirty()
+        })
+    }
+
     pub(crate) fn identity(&self) -> Option<(&str, &str)> {
         self.draft
             .as_ref()
@@ -428,6 +462,235 @@ impl ThreadEditor {
     pub(crate) fn is_dirty(&self) -> bool {
         self.detached_dirty() || self.draft.as_ref().is_some_and(ThreadDraft::dirty)
     }
+    #[cfg(test)]
+    pub(crate) fn test_set_reminder(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+            .expect("reminder field")
+            .edit
+            .text = text.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_preedit_reminder(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+            .expect("reminder field")
+            .edit
+            .ime(&rune::Ime::Preedit(text.into(), None, Vec::new()));
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_title(&mut self, text: &str) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Title)
+            .expect("title field")
+            .edit
+            .text = text.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_change_status(&mut self) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft.status = if draft.original_status == Status::Idea {
+            Status::Active
+        } else {
+            Status::Idea
+        };
+    }
+    #[cfg(test)]
+    pub(crate) fn test_change_origin(&mut self) {
+        self.draft
+            .as_mut()
+            .expect("test thread draft")
+            .origin_ref
+            .test_choose_clear();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_make_current_notes_dirty(&mut self) {
+        self.draft
+            .as_mut()
+            .expect("test thread draft")
+            .current
+            .test_make_dirty();
+    }
+    // Return a recoverable local draft only when the Player reminder is the
+    // sole changed Thread field. Composition, rich notes, status, origin and
+    // every other field remain outside this literal recovery contract.
+    pub(crate) fn single_dirty_reminder(&self) -> Option<(String, String, String)> {
+        if self.detached_dirty() {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.status != draft.original_status
+            || draft.current.is_dirty()
+            || draft.possibilities.is_dirty()
+            || draft.origin_ref.is_dirty()
+        {
+            return None;
+        }
+        let changed: Vec<_> = draft.fields.iter().filter(|field| field.dirty()).collect();
+        if changed.len() != 1
+            || changed[0].field != Field::Reminder
+            || changed[0].edit.is_composing()
+        {
+            return None;
+        }
+        Some((
+            draft.id.clone(),
+            changed[0].original.clone(),
+            changed[0].edit.text.clone(),
+        ))
+    }
+
+    pub(crate) fn restore_reminder_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+        baseline: &str,
+        text: &str,
+    ) -> bool {
+        if self.is_dirty() || self.detached_dirty() {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        if draft.campaign_id != campaign_id
+            || draft.revision != revision
+            || draft.id != id
+            || &draft.original != accepted
+        {
+            return false;
+        }
+        let Some(field) = draft
+            .fields
+            .iter_mut()
+            .find(|field| field.field == Field::Reminder)
+        else {
+            return false;
+        };
+        if field.original != baseline
+            || !field.editable
+            || text == baseline
+            || text.chars().count() > MAX_FIELD_CHARS
+            || field.edit.is_composing()
+        {
+            return false;
+        }
+        field.edit.text = text.to_owned();
+        true
+    }
+    /// Only one literal leaf across both private Thread documents is recoverable.
+    /// Metadata, origin changes, structural/media work and detached input remain
+    /// in the manual retained-review flow.
+    pub(crate) fn single_dirty_note_leaf(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+    ) -> Option<ThreadNoteLeafInput> {
+        if self.detached_dirty() {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.campaign_id != campaign_id
+            || draft.revision != revision
+            || draft.id != id
+            || &draft.original != accepted
+            || draft.status != draft.original_status
+            || draft.origin_ref.is_dirty()
+            || draft.fields.iter().any(FieldDraft::dirty)
+            || draft.current.document().as_value() != &accepted[NoteSection::Current.json_key()]
+            || draft.possibilities.document().as_value()
+                != &accepted[NoteSection::Possibilities.json_key()]
+        {
+            return None;
+        }
+        let section = match (draft.current.is_dirty(), draft.possibilities.is_dirty()) {
+            (true, false) => NoteSection::Current,
+            (false, true) => NoteSection::Possibilities,
+            _ => return None,
+        };
+        let (path, baseline, text) = draft.notes(section).single_dirty_literal_leaf()?;
+        Some(ThreadNoteLeafInput {
+            section,
+            path,
+            baseline,
+            text,
+        })
+    }
+
+    pub(crate) fn can_restore_note_leaf(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+        input: &ThreadNoteLeafInput,
+    ) -> bool {
+        if !self.matches_clean_owner(campaign_id, revision, id, accepted) {
+            return false;
+        }
+        let Some(draft) = self.draft.as_ref() else {
+            return false;
+        };
+        let note = draft.notes(input.section);
+        if draft.current.document().as_value() != &accepted[NoteSection::Current.json_key()]
+            || draft.possibilities.document().as_value()
+                != &accepted[NoteSection::Possibilities.json_key()]
+        {
+            return false;
+        }
+        let mut leaves = note
+            .document()
+            .text_leaves()
+            .into_iter()
+            .filter(|leaf| leaf.path == input.path);
+        leaves.next().is_some_and(|leaf| {
+            leaf.text == input.baseline && !leaf.caption && leaf.marks == Default::default()
+        }) && leaves.next().is_none()
+    }
+
+    pub(crate) fn restore_note_leaf_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        id: &str,
+        accepted: &Value,
+        input: &ThreadNoteLeafInput,
+    ) -> bool {
+        if !self.can_restore_note_leaf(campaign_id, revision, id, accepted, input) {
+            return false;
+        }
+        self.draft.as_mut().is_some_and(|draft| {
+            draft.notes_mut(input.section).restore_literal_leaf(
+                &input.path,
+                &input.baseline,
+                &input.text,
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_detached_input(&mut self, text: &str) {
+        self.stale_input.text = text.into();
+    }
+    #[cfg(test)]
+    pub(crate) fn test_reset_status(&mut self) {
+        let draft = self.draft.as_mut().expect("test thread draft");
+        draft.status = draft.original_status;
+    }
+
     pub(crate) fn epoch(&self) -> Option<u64> {
         self.draft.as_ref().map(|d| d.epoch)
     }
@@ -1084,6 +1347,28 @@ mod tests {
     fn edit(editor: &mut ThreadEditor, field: Field, value: &str) {
         let epoch = epoch(editor);
         editor.input_for(epoch, field).text = value.into();
+    }
+
+    #[test]
+    fn reminder_recovery_requires_the_sole_literal_field() {
+        let mut editor = opened();
+        let accepted = fixture();
+        let id = "thread-1";
+        let baseline = "The ship did not arrive.";
+        let text = "Read this reminder";
+        edit(&mut editor, Field::Reminder, text);
+        assert_eq!(
+            editor.single_dirty_reminder(),
+            Some((id.into(), baseline.into(), text.into()))
+        );
+        editor.discard();
+        assert!(editor.restore_reminder_draft("campaign-1", 7, id, &accepted, baseline, text));
+        assert_eq!(
+            editor.single_dirty_reminder(),
+            Some((id.into(), baseline.into(), text.into()))
+        );
+        edit(&mut editor, Field::Title, "Mixed title");
+        assert!(editor.single_dirty_reminder().is_none());
     }
 
     #[test]

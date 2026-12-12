@@ -151,8 +151,9 @@ pub(super) enum DirectoryKind {
 /// Internal allowlisted input to a player frame projection. This is NOT a
 /// renderer payload: record_id is for GM/checkpoint membership validation, and
 /// image URLs must be resolved by the presenter's verified raster pipeline
-/// before publication. Do not serialize a raw campaign record or add private
-/// relationship labels, map references, parents, banners, notes or statblocks.
+/// before publication. The presenter may add separately authorized safe link
+/// summaries; never serialize raw campaign edges, labels, IDs, or private
+/// relationship, map, banner, note or statblock fields.
 #[derive(Debug, Clone)]
 pub(super) struct DirectorySource<'campaign> {
     pub record_id: &'campaign str,
@@ -345,10 +346,10 @@ impl PartyKnowledge {
     /// the resulting verified frame; this method does not choose the snapshot
     /// or publish. Known IDs in the result remain internal to the checkpoint.
     ///
-    /// Directories currently include all explicitly authored public card
-    /// fields for known records. Knowing both endpoints is not sufficient to
-    /// reveal their relationship: links and labels require a future explicit
-    /// public-edge policy and are never returned here.
+    /// Returns only public card metadata for known records. This membership
+    /// helper never supplies relationships; the presenter may separately add
+    /// summaries backed by exact saved per-edge authorization. Knowing both
+    /// endpoints alone never reveals their relationship.
     pub(super) fn known_entries<'campaign>(
         &self,
         campaign: &'campaign Campaign,
@@ -680,7 +681,10 @@ mod tests {
                 ("second", "Namesake", "Second public description"),
             ]
         );
-        assert_eq!(entries[0].image.unwrap().url, "Public portrait candidate");
+        assert_eq!(
+            entries[0].image.unwrap().url.as_str(),
+            "Public portrait candidate"
+        );
         assert!(entries[1].image.is_none());
         let factions = knowledge
             .known_entries(&campaign, DirectoryKind::Factions)

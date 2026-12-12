@@ -34,6 +34,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -318,18 +319,90 @@ def proof():
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
             def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
             def action_click(key,expected):
-                # A heartbeat or pure-read completion may briefly disable an
-                # authoritative control after the accessibility observation.
-                # Repeat only a locally ignored click with zero sent requests;
-                # the trace must contain exactly one successful action.
-                before=len(actions())
-                for _ in range(3):
-                    click(key)
-                    deadline=time.monotonic()+1.5
-                    while len(actions())==before and time.monotonic()<deadline: time.sleep(.05)
-                    if len(actions())>before:break
+                # A heartbeat briefly disables authoritative workspace
+                # actions and can unexport the AT-SPI Action interface after
+                # a tree walk. Wait for a fresh *adopted* elapsed checkpoint,
+                # then require the same exact owner/action and closed wire in
+                # two read-only observations. Dispatch once, never replay.
+                assert key in (f"focus-pane-{VP}",f"focus-pane-{NP}")
+                pane,tab,label,prior=(VP,VT,"Inventory",NP) if key==f"focus-pane-{VP}" else (NP,NT,PUBLIC,VP)
+                assert expected==dict(kind="focus",tabId=tab)
+                before=len(actions()); initial_heartbeats=wire_count("presentation.heartbeat")
+                previous=None
+                def closed_wire():
+                    raw=WIRE.read_text()
+                    if not raw or not raw.endswith("\n"):return None
+                    trace=[json.loads(line) for line in raw.splitlines()]
+                    if not trace or len(trace)%2:return None
+                    if not all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"]
+                               for a,b in zip(trace[::2],trace[1::2])):return None
+                    return trace
+                def find_pane(tree):
+                    if tree["kind"]=="pane":return tree if tree["id"]==pane else None
+                    return find_pane(tree["first"]) or find_pane(tree["second"])
+                def identity(row):
+                    return (tuple(row["ref"]),row["id"],row["name"],row["role"],
+                            tuple(row["states"]),tuple(row["interfaces"]),tuple(row.get("actions",[])))
+                def admitted():
+                    nonlocal previous
+                    try:
+                        trace=closed_wire()
+                        if trace is None:previous=None;return None
+                        current_actions=[r["params"]["action"] for r in trace if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+                        if len(current_actions)!=before:raise RuntimeError("Unexpected workspace request before admitted input")
+                        heartbeats=[r["result"] for r in trace if r["phase"]=="ack" and r["method"]=="presentation.heartbeat"]
+                        if len(heartbeats)<=initial_heartbeats:previous=None;return None
+                        heartbeat=heartbeats[-1]
+                        assert heartbeat["campaignId"]==CID
+                        caption=f'Checkpoint elapsed: {heartbeat["elapsedMs"]//1000} s'
+                        ws=next(r["result"] for r in reversed(trace) if r["phase"]=="ack" and r["method"] in ("workspace.status","workspace.apply"))
+                        owner=ws["state"]["working"]
+                        target=find_pane(owner["tree"])
+                        if (ws["campaignId"]!=CID or owner["focusedPane"]!=prior or target is None or target["activeTab"]!=tab):previous=None;return None
+                        tree=walk(access,gm_ref)
+                        row=pick(tree,key); comparison=pick(tree,f"pane-{pane}-comparison-tab-{tab}")
+                        if (pick(tree,"presenter-elapsed")["name"]!=caption
+                            or pick(tree,"presenter-status")["name"]!="Paused • Live held"
+                            or 20 not in pick(tree,"shell-mode-gm")["states"]
+                            or pick(tree,f"pane-{pane}-focus-state")["name"]!="Background pane"
+                            or pick(tree,f"t-tab-{tab}")["name"]!=label
+                            or tuple(row["ref"]) not in children(access,tuple(comparison["ref"]))
+                            or row["name"]!="Focus to edit" or row["role"]!=BUTTON
+                            or not {ENABLED,SENSITIVE}.issubset(row["states"])
+                            or ACTION not in row["interfaces"] or row.get("actions",[]).count("click")!=1):
+                            previous=None;return None
+                        # Re-query this actual Action object, not a cached row.
+                        fresh=node(access,tuple(row["ref"]))
+                        if identity(fresh)!=identity(row) or trace!=closed_wire():previous=None;return None
+                        observation=(identity(fresh),tuple(comparison["ref"]),caption,trace)
+                        if observation!=previous:previous=observation;return None
+                        return fresh,trace,caption,ws["workspaceRevision"]
+                    except (GLib.Error,AssertionError,KeyError,IndexError,json.JSONDecodeError):
+                        previous=None;return None
+                try:
+                    row,trace,caption,revision=wait(admitted,seconds=30)
+                except AssertionError:
+                    (OUT/f"{key}-admission-failed.json").write_text(json.dumps(dict(key=key,expected=expected,dispatched=False),indent=2))
+                    raise
+                admitted_action=dict(key=key,expected=expected,ref=row["ref"],name=row["name"],role=row["role"],states=row["states"],actions=row["actions"],elapsedCaption=caption,wireRows=len(trace),workspaceRevision=revision,priorPane=prior,dispatchAttempted=True,dispatchAcknowledged=False)
+                try:
+                    # No further observations or input before this one action.
+                    do_click(access,row)
+                    admitted_action["dispatchAcknowledged"]=True
+                finally:
+                    with (OUT/"focus-action-admissions.jsonl").open("a") as log:
+                        log.write(json.dumps(admitted_action)+"\n")
                 wait(lambda:wire_count("workspace.apply")==before+1)
                 assert actions()[before:]==[expected],(actions()[before:],expected)
+                after=wire()
+                assert after[:len(trace)]==trace
+                sent=[r for r in after[len(trace):] if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+                ack=[r for r in after[len(trace):] if r["phase"]=="ack" and r["method"]=="workspace.apply"]
+                assert len(sent)==len(ack)==1
+                assert sent[0]["params"]==dict(campaignId=CID,expectedWorkspaceRevision=revision,action=expected)
+                accepted=ack[0]["result"]
+                assert ack[0]["ok"] and accepted["campaignId"]==CID and accepted["workspaceRevision"]==revision+1
+                assert accepted["state"]["working"]["focusedPane"]==pane and find_pane(accepted["state"]["working"]["tree"])["activeTab"]==tab
 
             def all_text():return json.dumps(rows(),ensure_ascii=False)
             def has(canary):return canary in all_text()
@@ -353,7 +426,7 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1);click("play");wait(lambda:wire_count("presentation.play")==1)
             player_wid=wait(lambda:window("Player preview"));player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,1720,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
+            xdo("windowactivate","--sync",gm_wid);return_gm_after_play(access,gm_ref);click("pause");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
             action_click(f"focus-pane-{VP}",dict(kind="focus",tabId=VT))
             wait(lambda:has("Party inventory") and has(PRIVATE[2]) and has(PRIVATE[4]) and has(PRIVATE[5]))
             snapshot(access,gm_ref,"inventory-promoted");capture(gm_wid,"inventory-promoted")

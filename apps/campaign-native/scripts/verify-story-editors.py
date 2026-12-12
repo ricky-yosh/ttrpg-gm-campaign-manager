@@ -75,8 +75,9 @@ def capture(name,window,checkpoint,full):
     tap(t,"open-campaign");tap(t+1,"npc-0")
     tap(t+1.65,"npc-edit");tap(t+2,"description-field");type_at(t+2.2," updated")
     tap(t+3,"npc-notes-leaf-0-c0");select_all(t+3.1);type_at(t+3.2,"PRIVATE_NPC_CANARY revised")
-    tap(t+4,"workspace-sessions")  # Dirty combined NPC draft must prompt.
-    tap(t+4.5,"draft-nav-cancel")
+    tap(t+5.5,"workspace-sessions")  # Wait for the automatic recovery worker before this sole navigation attempt.
+    tap(t+8,"draft-nav-cancel")
+    suffix_start=len(events)
     if full:
         tap(t+5,"apply");tap(t+6,"save-campaign")
         tap(t+8,"stage-npc");tap(t+9,"play")
@@ -99,6 +100,19 @@ def capture(name,window,checkpoint,full):
         tap(t+35.5,"new-story-title");select_all(t+35.65);type_at(t+35.8,"Extra thread")
         tap(t+37.5,"create-story");tap(t+39.5,"save-campaign")
         tap(t+43,"workspace-threads");tap(t+44,"directory-2-story-0")
+        # Move the complete full-journey suffix four seconds, retaining each
+        # action/ack interval and leaving one second after the sole Cancel.
+        for event in events[suffix_start:]:
+            event["t"]+=4.0
+        # Reserve the existing 1.5 second mode-transition gap after Play. The
+        # shifted original t+10 suffix now begins at t+14.
+        for event in events[suffix_start:]:
+            if event["t"]>=t+14:
+                event["t"]+=1.5
+        tap(t+14,"shell-mode-gm")
+        checkpoint+=5.5
+    # Sort the shifted full-journey suffix and the single mode transition.
+    events.sort(key=lambda event:event["t"])
     script=work/f"{name}.json";script.write_text(json.dumps(dict(events=events)))
     environment=dict(os.environ,CAMPAIGN_HOST=str(proxy),CAMPAIGN_REAL_HOST=host,
         CAMPAIGN_WORKER_TEST_MODE="pass-through",CAMPAIGN_WORKER_TEST_LOG=str(out/f"{name}-wire.jsonl"))
@@ -164,7 +178,8 @@ def restore_view(path,name,session_view):
         assert visible(tree,"thread-current-leaf-0-c0")=="PRIVATE_THREAD_CANARY revised"
     return tree
 
-dirty=capture("npc-draft","gm",4.8,False)
+# 2.5 seconds from one navigation tap to one Cancel tap; retain a further 1.5 seconds before capture.
+dirty=capture("npc-draft","gm",9.5,False)
 assert "Navigation canceled; working draft retained." in visible(dirty[4],"status"),visible(dirty[4],"status")
 assert visible(dirty[4],"description-field")=="A patient scout. updated"
 assert visible(dirty[4],"npc-notes-leaf-0-c0")=="PRIVATE_NPC_CANARY revised"

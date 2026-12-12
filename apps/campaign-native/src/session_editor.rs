@@ -3,6 +3,7 @@
 //! leaves. Visits, planned places, references and opaque fields are retained.
 //! The host owns revision validation, update RPC and persistence.
 
+use crate::rich_notes::{NotePath, PathStep};
 use crate::{
     rich_notes::RichNoteDocument,
     rich_notes_view::{OwnerActions, RichNotesEditor, rich_notes_view},
@@ -27,6 +28,39 @@ const NOTE_LABELS: [&str; 4] = [
     "Player summary (GM draft)",
 ];
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+/// A closed identity for the four independent Session note documents.
+/// Player summary is a local GM-owned draft, not a Presenter selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum NoteSection {
+    WhereLeftOff,
+    Prep,
+    Happened,
+    Summary,
+}
+impl NoteSection {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::WhereLeftOff,
+        Self::Prep,
+        Self::Happened,
+        Self::Summary,
+    ];
+    fn index(self) -> usize {
+        match self {
+            Self::WhereLeftOff => 0,
+            Self::Prep => 1,
+            Self::Happened => 2,
+            Self::Summary => 3,
+        }
+    }
+    pub(crate) fn record_key(self) -> &'static str {
+        NOTE_KEYS[self.index()]
+    }
+    pub(crate) fn label(self) -> &'static str {
+        NOTE_LABELS[self.index()]
+    }
+}
 
 struct Field {
     original: String,
@@ -75,6 +109,13 @@ struct Draft {
     notes: [RichNotesEditor; 4],
     beats: Option<beats::Editor>,
     beat_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RecoveryNotePath {
+    pub root: usize,
+    /// `false` is a child step. Caption paths are deliberately unsupported.
+    pub children: Vec<usize>,
 }
 
 fn string(record: &Value, key: &str) -> Result<String, String> {
@@ -309,6 +350,68 @@ enum Metadata {
     Title,
     Number,
     Date,
+}
+
+/// Literal local metadata changes only. The closed variants distinguish the
+/// previous/upcoming flag from arbitrary text (including invalid intermediate
+/// title/number input, which must remain subject to the ordinary Apply gate).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(tag = "field", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum SessionMetadataChange {
+    Title { baseline: String, text: String },
+    Number { baseline: String, text: String },
+    Date { baseline: String, text: String },
+    Previous { baseline: bool, value: bool },
+}
+impl SessionMetadataChange {
+    fn rank(&self) -> u8 {
+        match self {
+            Self::Title { .. } => 0,
+            Self::Number { .. } => 1,
+            Self::Date { .. } => 2,
+            Self::Previous { .. } => 3,
+        }
+    }
+    fn valid(&self) -> bool {
+        match self {
+            Self::Title { baseline, text }
+            | Self::Number { baseline, text }
+            | Self::Date { baseline, text } => {
+                baseline != text
+                    && baseline.chars().count() <= MAX_FIELD_CHARS
+                    && text.chars().count() <= MAX_FIELD_CHARS
+                    && !baseline.chars().any(char::is_control)
+                    && !text.chars().any(char::is_control)
+            }
+            Self::Previous { baseline, value } => baseline != value,
+        }
+    }
+    pub(crate) fn review_field(&self) -> (&'static str, String) {
+        match self {
+            Self::Title { text, .. } => ("Session title", text.clone()),
+            Self::Number { text, .. } => ("Session number", text.clone()),
+            Self::Date { text, .. } => ("Session date", text.clone()),
+            Self::Previous { value, .. } => ("Session previous", value.to_string()),
+        }
+    }
+    pub(crate) fn canonical(changes: &[Self]) -> bool {
+        !changes.is_empty()
+            && changes.len() <= 4
+            && changes.iter().all(Self::valid)
+            && changes
+                .windows(2)
+                .all(|pair| pair[0].rank() < pair[1].rank())
+    }
+    pub(crate) fn matches_accepted(&self, accepted: &Value) -> bool {
+        match self {
+            Self::Title { baseline, .. } => accepted["title"].as_str() == Some(baseline.as_str()),
+            Self::Number { baseline, .. } => accepted["number"]
+                .as_u64()
+                .is_some_and(|number| number.to_string() == *baseline),
+            Self::Date { baseline, .. } => accepted["date"].as_str() == Some(baseline.as_str()),
+            Self::Previous { baseline, .. } => accepted["previous"].as_bool() == Some(*baseline),
+        }
+    }
 }
 
 pub(crate) struct SessionEditor {
@@ -562,6 +665,9 @@ impl SessionEditor {
             );
         }
     }
+    pub(crate) fn mode_epoch(&self) -> Option<u64> {
+        self.draft.as_ref().map(|draft| draft.epoch)
+    }
     pub(crate) fn editing(&self) -> bool {
         self.editing
     }
@@ -571,8 +677,433 @@ impl SessionEditor {
     pub(crate) fn retained_capture(&self) -> &str {
         &self.capture.text
     }
+    #[cfg(test)]
+    pub(crate) fn test_set_capture(&mut self, text: &str) {
+        let epoch = self.draft.as_ref().expect("accepted session draft").epoch;
+        self.capture_for(epoch).text = text.to_owned();
+    }
     pub(crate) fn retained_capture_preedit(&self) -> Option<&str> {
         self.capture.preedit().map(|(text, _)| text)
+    }
+    pub(crate) fn dirty_metadata_changes(&self) -> Option<Vec<SessionMetadataChange>> {
+        use SessionMetadataChange as Change;
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.notes.iter().any(RichNotesEditor::is_dirty)
+            || draft.beats.as_ref().is_some_and(beats::Editor::is_dirty)
+            || [&draft.title, &draft.number, &draft.date]
+                .iter()
+                .any(|field| field.edit.is_composing())
+        {
+            return None;
+        }
+        let mut changes = Vec::new();
+        for (metadata, field) in [
+            (Metadata::Title, &draft.title),
+            (Metadata::Number, &draft.number),
+            (Metadata::Date, &draft.date),
+        ] {
+            if !field.dirty() {
+                continue;
+            }
+            let (baseline, text) = (field.original.clone(), field.edit.text.clone());
+            changes.push(match metadata {
+                Metadata::Title => Change::Title { baseline, text },
+                Metadata::Number => Change::Number { baseline, text },
+                Metadata::Date => Change::Date { baseline, text },
+            });
+        }
+        if draft.previous != draft.original_previous {
+            changes.push(Change::Previous {
+                baseline: draft.original_previous,
+                value: draft.previous,
+            });
+        }
+        (Change::canonical(&changes)
+            && changes
+                .iter()
+                .all(|change| change.matches_accepted(&draft.original)))
+        .then_some(changes)
+    }
+
+    pub(crate) fn restore_metadata_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        changes: &[SessionMetadataChange],
+    ) -> bool {
+        use SessionMetadataChange as Change;
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.detached_notes().next().is_some()
+            || self.detached_beat_titles().next().is_some()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+            || !Change::canonical(changes)
+            || !changes
+                .iter()
+                .all(|change| change.matches_accepted(accepted))
+        {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        // Preflight every field and prepare independent buffers. Never
+        // partially install a recovered draft if any one field is invalid.
+        let mut replacement = Vec::new();
+        let mut previous = None;
+        for change in changes {
+            let (metadata, field, baseline, text) = match change {
+                Change::Title { baseline, text } => (Metadata::Title, &draft.title, baseline, text),
+                Change::Number { baseline, text } => {
+                    (Metadata::Number, &draft.number, baseline, text)
+                }
+                Change::Date { baseline, text } => (Metadata::Date, &draft.date, baseline, text),
+                Change::Previous { baseline, value } => {
+                    if draft.original_previous != *baseline || draft.previous != *baseline {
+                        return false;
+                    }
+                    previous = Some(*value);
+                    continue;
+                }
+            };
+            if !field.editable || field.original != *baseline || field.edit.text != *baseline {
+                return false;
+            }
+            let mut edit = field.edit.clone();
+            edit.replace_text(text.clone());
+            if edit.text != *text {
+                return false;
+            }
+            replacement.push((metadata, edit));
+        }
+        for (metadata, edit) in replacement {
+            let field = match metadata {
+                Metadata::Title => &mut draft.title,
+                Metadata::Number => &mut draft.number,
+                Metadata::Date => &mut draft.date,
+            };
+            field.edit = edit;
+        }
+        if let Some(previous) = previous {
+            draft.previous = previous;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_metadata(
+        &mut self,
+        title: &str,
+        number: &str,
+        date: &str,
+        previous: bool,
+    ) {
+        let draft = self.draft.as_mut().expect("session draft");
+        draft.title.edit.replace_text(title);
+        draft.number.edit.replace_text(number);
+        draft.date.edit.replace_text(date);
+        draft.previous = previous;
+    }
+
+    pub(crate) fn single_dirty_beat_title(&self) -> Option<(String, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.notes.iter().any(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        let beats = draft.beats.as_ref()?;
+        let (id, baseline, text) = beats.single_dirty_title()?;
+        Some((id.to_owned(), baseline.to_owned(), text.to_owned()))
+    }
+
+    pub(crate) fn single_dirty_beat_note_leaf(
+        &self,
+    ) -> Option<(String, RecoveryNotePath, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.notes.iter().any(RichNotesEditor::is_dirty)
+        {
+            return None;
+        }
+        let (id, path, baseline, text) = draft.beats.as_ref()?.single_dirty_note_leaf()?;
+        let children = path
+            .steps
+            .into_iter()
+            .map(|step| match step {
+                PathStep::Child(index) => Some(index),
+                PathStep::Caption(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            id.to_owned(),
+            RecoveryNotePath {
+                root: path.root,
+                children,
+            },
+            baseline,
+            text,
+        ))
+    }
+    pub(crate) fn restore_beat_note_leaf(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (beat_id, path, baseline, text): (&str, &RecoveryNotePath, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        let path = NotePath {
+            root: path.root,
+            steps: path.children.iter().copied().map(PathStep::Child).collect(),
+        };
+        self.draft
+            .as_mut()
+            .and_then(|d| d.beats.as_mut())
+            .is_some_and(|beats| beats.restore_note_leaf(beat_id, &path, baseline, text))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_beat_note_leaf(&mut self, id: &str, text: &str) {
+        self.draft
+            .as_mut()
+            .expect("session draft")
+            .beats
+            .as_mut()
+            .expect("beat editor")
+            .test_set_note_leaf(id, text);
+    }
+
+    pub(crate) fn detached_input_dirty(&self) -> bool {
+        !self.stale_input.text.is_empty() || self.stale_input.is_composing()
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_detached_input(&mut self, text: &str) {
+        self.stale_input.text = text.to_owned();
+    }
+    pub(crate) fn single_dirty_note_leaf(
+        &self,
+    ) -> Option<(NoteSection, RecoveryNotePath, String, String)> {
+        if !self.editing
+            || self.capture_dirty()
+            || self.detached_input_dirty()
+            || self.stale_beat_title_dirty()
+            || self.stale_notes.detached_dirty()
+        {
+            return None;
+        }
+        let draft = self.draft.as_ref()?;
+        if draft.title.dirty()
+            || draft.number.dirty()
+            || draft.date.dirty()
+            || draft.previous != draft.original_previous
+            || draft.beats.as_ref().is_some_and(beats::Editor::is_dirty)
+        {
+            return None;
+        }
+        let mut dirty = NoteSection::ALL
+            .into_iter()
+            .zip(&draft.notes)
+            .filter(|(_, editor)| editor.is_dirty());
+        let (section, editor) = dirty.next()?;
+        if dirty.next().is_some() {
+            return None;
+        }
+        let (path, baseline, text) = editor.single_dirty_literal_leaf()?;
+        let children = path
+            .steps
+            .into_iter()
+            .map(|step| match step {
+                PathStep::Child(index) => Some(index),
+                PathStep::Caption(_) => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some((
+            section,
+            RecoveryNotePath {
+                root: path.root,
+                children,
+            },
+            baseline,
+            text,
+        ))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_where_left_off_text(&mut self, text: &str) {
+        self.test_set_note_leaf_text(NoteSection::WhereLeftOff, text);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_set_note_leaf_text(&mut self, section: NoteSection, text: &str) {
+        self.draft.as_mut().expect("session draft").notes[section.index()]
+            .test_set_first_leaf_text(text);
+    }
+
+    pub(crate) fn restore_note_leaf(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (section, path, baseline, text): (NoteSection, &RecoveryNotePath, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.capture_dirty()
+            || self.is_dirty()
+            || self.detached_input_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        let path = NotePath {
+            root: path.root,
+            steps: path.children.iter().copied().map(PathStep::Child).collect(),
+        };
+        draft.notes[section.index()].restore_literal_leaf(&path, baseline, text)
+    }
+    pub(crate) fn restore_beat_title_draft(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        (beat_id, baseline, text): (&str, &str, &str),
+    ) -> bool {
+        if !self.editing
+            || self.is_dirty()
+            || self.capture_dirty()
+            || !self.matches_owner(campaign_id, revision, session_id, accepted)
+        {
+            return false;
+        }
+        self.draft
+            .as_mut()
+            .and_then(|draft| draft.beats.as_mut())
+            .is_some_and(|beats| beats.restore_title_draft(beat_id, baseline, text))
+    }
+    #[cfg(test)]
+    pub(crate) fn test_set_beat_title(&mut self, id: &str, text: &str) {
+        self.draft
+            .as_mut()
+            .expect("session draft")
+            .beats
+            .as_mut()
+            .expect("beat editor")
+            .test_set_title(id, text);
+    }
+    // Recovery capture must bind to the complete exact mounted accepted
+    // Session, not just its ID or an equal leaf on a stale sibling snapshot.
+    pub(crate) fn matches_note_recovery_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.editing && self.matches_owner(campaign_id, revision, session_id, accepted)
+    }
+    fn matches_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == session_id
+                && &draft.original == accepted
+        })
+    }
+    pub(crate) fn matches_clean_capture_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        !self.capture_dirty()
+            && self.matches_capture_owner(campaign_id, revision, session_id, accepted)
+    }
+    pub(crate) fn matches_capture_owner(
+        &self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+    ) -> bool {
+        self.draft.as_ref().is_some_and(|draft| {
+            !self.editing
+                && !self.is_dirty()
+                && draft.campaign_id == campaign_id
+                && draft.revision == revision
+                && draft.id == session_id
+                && &draft.original == accepted
+        })
+    }
+    pub(crate) fn restore_capture_text(
+        &mut self,
+        campaign_id: &str,
+        revision: u64,
+        session_id: &str,
+        accepted: &Value,
+        text: String,
+    ) -> bool {
+        if text.is_empty()
+            || text.len() > MAX_CAPTURE_BYTES
+            || text.chars().count() > MAX_CAPTURE_BYTES
+        {
+            return false;
+        }
+        if !self.matches_clean_capture_owner(campaign_id, revision, session_id, accepted) {
+            return false;
+        }
+        self.capture.replace_text(text);
+        self.capture_dirty()
     }
     pub(crate) fn set_editing(&mut self, editing: bool) -> Result<(), String> {
         if self.editing == editing {
@@ -691,16 +1222,12 @@ impl SessionEditor {
     pub(crate) fn image_notes_mut(&mut self, index: usize) -> Option<&mut RichNotesEditor> {
         self.draft.as_mut()?.notes.get_mut(index)
     }
+    // Selected accepted read-mode notes may render private artwork and
+    // navigate mentions, but never acquire a mutable authoring lens.
     pub(crate) fn beat_image_selection(&self) -> Option<(&str, u64)> {
-        if !self.editing {
-            return None;
-        }
         self.draft.as_ref()?.beats.as_ref()?.image_selection()
     }
     pub(crate) fn beat_image_notes(&self, id: &str, nonce: u64) -> Option<&RichNotesEditor> {
-        if !self.editing {
-            return None;
-        }
         self.draft.as_ref()?.beats.as_ref()?.image_notes(id, nonce)
     }
     pub(crate) fn beat_image_notes_mut(
@@ -716,6 +1243,45 @@ impl SessionEditor {
             .beats
             .as_mut()?
             .image_notes_mut(id, nonce)
+    }
+    /// Install only a worker-produced raster cache for the exact currently
+    /// selected beat. Read mode must not expose a mutable authoring lens.
+    pub(crate) fn install_beat_render_cache(
+        &mut self,
+        scope: &crate::note_image_authoring::Scope,
+        cache: std::sync::Arc<crate::note_image_rendering::PrivateNoteImages>,
+    ) -> bool {
+        let crate::note_image_authoring::Owner::SessionBeat {
+            record_id,
+            beat_id,
+            selection_epoch,
+        } = &scope.owner
+        else {
+            return false;
+        };
+        let Some(draft) = self.draft.as_mut() else {
+            return false;
+        };
+        let Some(beats) = draft.beats.as_mut() else {
+            return false;
+        };
+        let owner = beats.scope();
+        if owner.session_id != *record_id
+            || owner.campaign_id != scope.campaign_id
+            || owner.revision != scope.revision
+            || owner.host_generation != scope.host_generation
+            || owner.package_path != scope.path
+        {
+            return false;
+        }
+        let Some(note) = beats.image_notes_mut(beat_id, *selection_epoch) else {
+            return false;
+        };
+        if note.image_scope(scope.clone()) != *scope {
+            return false;
+        }
+        note.install_image_cache(scope, cache);
+        true
     }
     pub(crate) fn beat_image_preflight(
         &self,
@@ -850,6 +1416,26 @@ impl SessionEditor {
             }
         }
     }
+    pub(crate) fn read_beat_event(
+        &mut self,
+        epoch: u64,
+        guard: beats::Guard,
+        event: beats::ReadEvent,
+    ) -> Result<(), String> {
+        if self.editing || self.capture_dirty() || self.is_dirty() || !self.matches(epoch) {
+            return Err("Exact clean accepted Session required for beat browsing.".into());
+        }
+        let d = self.draft.as_mut().ok_or("Session unavailable.")?;
+        let b = d
+            .beats
+            .as_mut()
+            .ok_or("Accepted beat browser unavailable.")?;
+        let scope = b.scope().clone();
+        let result = b.read_event(&scope, &guard, event);
+        d.beat_error = result.as_ref().err().cloned();
+        result
+    }
+
     pub(crate) fn beat_event(
         &mut self,
         guard: beats::Guard,
@@ -987,6 +1573,9 @@ pub(crate) fn session_read_view<S: 'static>(
     edit: fn(&mut S),
     discard: fn(&mut S),
     mention_navigation: impl Fn(&str) -> Option<crate::rich_notes_view::MentionNavigation<S>>,
+    mode_change_allowed: bool,
+    beat_admission: bool,
+    read_beat: fn(&mut S, u64, beats::Guard, beats::ReadEvent),
 ) -> El {
     let Some(d) = &editor.draft else {
         return muted("Select a game session.");
@@ -996,10 +1585,10 @@ pub(crate) fn session_read_view<S: 'static>(
         && editor.capture.text.len() <= MAX_CAPTURE_BYTES
         && editor.capture.preedit().is_none()
         && !d.dirty();
-    let mut panel=col().w_full().min_w(0.).gap(10.).padding(10.)
+    let mut panel=col().key(format!("{prefix}-session-read-panel")).w_full().min_w(0.).gap(10.).padding(10.)
         .child(heading(format!("Game session · {}",read_excerpt(&d.title.original))))
         .child(muted(format!("Session {} · {} · {}",d.number.original,if d.date.original.is_empty(){"No date".into()}else{read_excerpt(&d.date.original)},if d.original_previous{"Previous"}else{"Upcoming/current"})))
-        .child(button(kit,format!("{prefix}-edit"),"Edit session",false,!editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
+        .child(button(kit,format!("{prefix}-edit"),"Edit session",false,mode_change_allowed && !editor.is_dirty() && !editor.capture_dirty(),move|s|{if lens(s).matches(epoch){edit(s);}}))
         .child(heading("Private Quick Capture"))
         .child(muted("Append one literal private paragraph to What happened. Capture does not save or publish."))
         .child(text_input(&editor.capture,TextStyle::new(14.,400.))
@@ -1021,12 +1610,28 @@ pub(crate) fn session_read_view<S: 'static>(
     }
     let accepted_beats = d.original["beats"].as_array().expect("accepted beats");
     panel = panel.child(heading(format!("Planned beats ({})", accepted_beats.len())));
-    for beat in accepted_beats.iter().take(MAX_VISIBLE_BEATS) {
-        panel = panel.child(muted(format!(
-            "{} · {}",
-            read_excerpt(beat["title"].as_str().unwrap_or("")),
-            beat["status"].as_str().unwrap_or("")
-        )));
+    if let Some(beats) = &d.beats {
+        panel = panel.child(beats::read_view(
+            beats,
+            kit,
+            &format!("{prefix}-read-beats"),
+            beat_admission,
+            move |s, g, event| read_beat(s, epoch, g, event),
+            mention_navigation("beatNotes"),
+        ));
+    } else {
+        // Existing oversized/opaque accepted records retain the bounded
+        // title/status summary rather than silently losing their display.
+        for beat in accepted_beats.iter().take(MAX_VISIBLE_BEATS) {
+            panel = panel.child(muted(format!(
+                "{} · {}",
+                read_excerpt(beat["title"].as_str().unwrap_or("")),
+                beat["status"].as_str().unwrap_or("")
+            )));
+        }
+    }
+    if let Some(error) = &d.beat_error {
+        panel = panel.child(muted(error));
     }
     panel.child(muted(format!(
         "{} recorded visits and {} references retained unchanged.",
@@ -1054,6 +1659,7 @@ pub(crate) fn session_view<S: 'static>(
     };
     let epoch = d.epoch;
     let mut panel = col()
+        .key(format!("{prefix}-session-edit-panel"))
         .w_full()
         .min_w(0.)
         .gap(10.)
@@ -1226,6 +1832,188 @@ mod tests {
         editor.open("campaign-1".into(), 8, fixture()).unwrap();
         editor.mount_beats(1, None, (1, 2, 3), vec![]);
         editor
+    }
+
+    #[test]
+    fn metadata_recovery_keeps_literal_invalid_input_and_exact_accepted_record() {
+        let mut source = editor();
+        source.set_editing(true).unwrap();
+        source.test_set_metadata("  New title 🐉  ", "not a number", "", true);
+        let changes = source.dirty_metadata_changes().unwrap();
+        assert_eq!(changes.len(), 4);
+        assert!(source.candidate("campaign-1", 8).is_err());
+        let accepted = fixture();
+        let mut target = editor();
+        target.set_editing(true).unwrap();
+        let mut mismatched = changes.clone();
+        mismatched[1] = SessionMetadataChange::Number {
+            baseline: "8".into(),
+            text: "not a number".into(),
+        };
+        assert!(!target.restore_metadata_draft(
+            "campaign-1",
+            8,
+            "session-1",
+            &accepted,
+            &mismatched
+        ));
+        assert!(!target.is_dirty());
+        assert!(!target.restore_metadata_draft("campaign-1", 9, "session-1", &accepted, &changes));
+        assert!(!target.restore_metadata_draft("campaign-1", 8, "wrong", &accepted, &changes));
+        assert!(target.restore_metadata_draft("campaign-1", 8, "session-1", &accepted, &changes));
+        assert_eq!(target.dirty_metadata_changes(), Some(changes));
+        assert!(target.candidate("campaign-1", 8).is_err());
+        target.test_set_metadata("  New title 🐉  ", "12", "", true);
+        let mut expected = accepted.clone();
+        expected["title"] = json!("New title 🐉");
+        expected["number"] = json!(12);
+        expected["date"] = json!("");
+        expected["previous"] = json!(true);
+        assert_eq!(
+            target.candidate("campaign-1", 8).unwrap().session(),
+            &expected
+        );
+        assert_eq!(accepted, fixture());
+        target.discard();
+        assert!(!target.is_dirty());
+        assert_eq!(
+            target.candidate("campaign-1", 8).unwrap().session(),
+            &accepted
+        );
+    }
+
+    #[test]
+    fn metadata_recovery_declines_mixed_note_and_detached_input() {
+        let mut editor = editor();
+        editor.set_editing(true).unwrap();
+        editor.test_set_metadata("New title", "7", "2026-12-05", false);
+        assert_eq!(editor.dirty_metadata_changes().unwrap().len(), 1);
+        editor.test_set_where_left_off_text("Mixed private note");
+        assert!(editor.dirty_metadata_changes().is_none());
+        editor.discard();
+        editor.test_set_metadata("New title", "7", "2026-12-05", false);
+        editor.test_set_detached_input("detached");
+        assert!(editor.dirty_metadata_changes().is_none());
+    }
+
+    #[test]
+    fn exact_where_left_off_literal_recovers_only_in_local_edit_buffer() {
+        let mut accepted = fixture();
+        accepted["whereLeftOff"] = json!([{"type":"p","children":[{"text":"Accepted baseline"}]}]);
+        let mut editor = SessionEditor::default();
+        editor
+            .open("campaign-1".into(), 8, accepted.clone())
+            .unwrap();
+        editor.set_editing(true).unwrap();
+        editor.test_set_where_left_off_text("Local recovered 🐉");
+        let (section, path, baseline, text) = editor.single_dirty_note_leaf().unwrap();
+        assert_eq!(section, NoteSection::WhereLeftOff);
+        assert_eq!(
+            (baseline.as_str(), text.as_str()),
+            ("Accepted baseline", "Local recovered 🐉")
+        );
+        editor.discard();
+        editor
+            .open("campaign-1".into(), 8, accepted.clone())
+            .unwrap();
+        editor.set_editing(true).unwrap();
+        assert!(editor.restore_note_leaf(
+            "campaign-1",
+            8,
+            "session-1",
+            &accepted,
+            (section, &path, &baseline, &text)
+        ));
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session["whereLeftOff"],
+            json!([{"type":"p","children":[{"text":"Local recovered 🐉"}]}])
+        );
+        assert_eq!(
+            accepted["whereLeftOff"],
+            json!([{"type":"p","children":[{"text":"Accepted baseline"}]}])
+        );
+        assert!(!editor.restore_note_leaf(
+            "campaign-1",
+            9,
+            "session-1",
+            &accepted,
+            (section, &path, &baseline, &text)
+        ));
+    }
+
+    #[test]
+    fn exact_session_note_recovery_each_section_preserves_whole_raw_record() {
+        for section in NoteSection::ALL {
+            let mut accepted = fixture();
+            let key = section.record_key();
+            accepted[key] = json!([
+                {"type":"p","children":[{"text":"Accepted exact literal"}]},
+                {"type":"future","children":[{"text":"KEEP OPAQUE"}],"extra":{"exact":[false,0,null]}}
+            ]);
+            let mut editor = SessionEditor::default();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            editor.test_set_note_leaf_text(section, "Recovered 🐉");
+            let (captured, path, baseline, text) = editor.single_dirty_note_leaf().unwrap();
+            assert_eq!(captured, section);
+            assert_eq!(baseline, "Accepted exact literal");
+            assert_eq!(text, "Recovered 🐉");
+            editor.discard();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            let wrong = NoteSection::ALL
+                .into_iter()
+                .find(|other| *other != section)
+                .unwrap();
+            assert!(!editor.restore_note_leaf(
+                "campaign-1",
+                8,
+                "session-1",
+                &accepted,
+                (wrong, &path, &baseline, &text),
+            ));
+            assert!(editor.restore_note_leaf(
+                "campaign-1",
+                8,
+                "session-1",
+                &accepted,
+                (section, &path, &baseline, &text),
+            ));
+            let mut expected = accepted.clone();
+            expected[key][0]["children"][0]["text"] = json!("Recovered 🐉");
+            assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, expected);
+            // Explicit discard retains every accepted field and opaque node.
+            editor.discard();
+            editor
+                .open("campaign-1".into(), 8, accepted.clone())
+                .unwrap();
+            editor.set_editing(true).unwrap();
+            assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, accepted);
+        }
+    }
+
+    #[test]
+    fn exact_session_note_recovery_refuses_two_dirty_sections_or_a_marked_leaf() {
+        let mut accepted = fixture();
+        for key in ["whereLeftOff", "prep"] {
+            accepted[key] = json!([{"type":"p","children":[{"text":"Accepted"}]}]);
+        }
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, accepted).unwrap();
+        editor.set_editing(true).unwrap();
+        editor.test_set_note_leaf_text(NoteSection::WhereLeftOff, "Changed one");
+        editor.test_set_note_leaf_text(NoteSection::Prep, "Changed two");
+        assert!(editor.single_dirty_note_leaf().is_none());
+
+        let mut marked = SessionEditor::default();
+        marked.open("campaign-1".into(), 8, fixture()).unwrap();
+        marked.set_editing(true).unwrap();
+        marked.test_set_note_leaf_text(NoteSection::Prep, "Changed marked leaf");
+        assert!(marked.single_dirty_note_leaf().is_none());
     }
 
     #[test]
@@ -1444,6 +2232,215 @@ PRIVATE_CAPTURE_CANARY"}]}));
         assert!(editor.capture_candidate("campaign-1", 9).is_err());
     }
     #[test]
+    fn recovered_private_capture_restores_only_to_exact_clean_read_session() {
+        let mut editor = editor();
+        let original = fixture();
+        let text = "  recovered literal 🐉\nPRIVATE_CAPTURE_CANARY  ".to_owned();
+        assert!(!editor.restore_capture_text(
+            "other-campaign",
+            8,
+            "session-1",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            9,
+            "session-1",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "other-session",
+            &original,
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &json!({"id":"session-1"}),
+            text.clone()
+        ));
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &original,
+            "x".repeat(MAX_CAPTURE_BYTES + 1)
+        ));
+        assert!(!editor.capture_dirty());
+        assert!(editor.restore_capture_text("campaign-1", 8, "session-1", &original, text.clone()));
+        assert_eq!(editor.retained_capture(), text);
+        let submission = editor.capture_candidate("campaign-1", 8).unwrap();
+        assert_eq!(submission.params()["text"], text);
+        assert_eq!(original, fixture());
+        assert_eq!(submission.original(), &original);
+
+        editor.discard_capture();
+        editor.set_editing(true).unwrap();
+        let epoch = editor.draft.as_ref().unwrap().epoch;
+        editor.input(epoch, Metadata::Title).text = "another local draft".into();
+        assert!(!editor.restore_capture_text(
+            "campaign-1",
+            8,
+            "session-1",
+            &original,
+            "must remain absent".into()
+        ));
+        assert_eq!(editor.retained_capture(), "");
+        assert_eq!(
+            editor.capture_candidate("campaign-1", 8).unwrap_err(),
+            "Quick Capture requires the clean, exact active session in Read mode."
+        );
+    }
+    #[test]
+    fn accepted_beat_read_events_never_mount_mutable_input_and_revoke_on_mode_change() {
+        let mut editor = editor();
+        let draft = editor.draft.as_ref().unwrap();
+        let epoch = draft.epoch;
+        let guard = draft.beats.as_ref().unwrap().guard();
+        editor
+            .read_beat_event(
+                epoch,
+                guard.clone(),
+                beats::ReadEvent::Select("beat-b".into()),
+            )
+            .unwrap();
+        assert!(!editor.is_dirty());
+        let (id, nonce) = editor.beat_image_selection().unwrap();
+        let id = id.to_owned();
+        assert_eq!(id, "beat-b");
+        assert_eq!(
+            editor
+                .beat_image_notes(&id, nonce)
+                .unwrap()
+                .document()
+                .as_value(),
+            &fixture()["beats"][1]["notes"]
+        );
+        assert!(editor.beat_image_notes_mut(&id, nonce).is_none());
+        assert!(
+            editor
+                .read_beat_event(
+                    epoch,
+                    guard.clone(),
+                    beats::ReadEvent::Select("beat-a".into())
+                )
+                .is_err()
+        );
+        assert_eq!(
+            editor.candidate("campaign-1", 8).unwrap().session,
+            fixture()
+        );
+        editor.set_editing(true).unwrap();
+        assert!(editor.beat_image_selection().is_none());
+        assert!(
+            editor
+                .read_beat_event(epoch, guard, beats::ReadEvent::Select("beat-a".into()))
+                .is_err()
+        );
+        assert!(!editor.is_dirty());
+    }
+
+    #[test]
+    fn accepted_beat_read_raster_install_is_exact_and_does_not_admit_mutable_notes() {
+        use crate::{note_image_authoring as media, note_image_rendering as raster};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut raw = fixture();
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            24,
+            16,
+            image::Rgba([201, 23, 174, 255]),
+        ))
+        .write_to(&mut bytes, image::ImageFormat::Png)
+        .unwrap();
+        let url = format!(
+            "data:image/png;base64,{}",
+            STANDARD.encode(bytes.into_inner())
+        );
+        raw["beats"][0]["notes"] = json!([{"type":"img","url":url,"children":[{"text":""}]}]);
+        let mut editor = SessionEditor::default();
+        editor.open("campaign-1".into(), 8, raw.clone()).unwrap();
+        editor.mount_beats(1, None, (1, 2, 3), vec![]);
+        let draft = editor.draft.as_ref().unwrap();
+        editor
+            .read_beat_event(
+                draft.epoch,
+                draft.beats.as_ref().unwrap().guard(),
+                beats::ReadEvent::Select("beat-a".into()),
+            )
+            .unwrap();
+        let (id, nonce) = editor.beat_image_selection().unwrap();
+        let id = id.to_owned();
+        let scope = editor
+            .beat_image_notes(&id, nonce)
+            .unwrap()
+            .image_scope(media::Scope {
+                host_generation: 1,
+                campaign_id: "campaign-1".into(),
+                path: None,
+                revision: 8,
+                owner: media::Owner::SessionBeat {
+                    record_id: "session-1".into(),
+                    beat_id: id.clone(),
+                    selection_epoch: nonce,
+                },
+                editor_epoch: 0,
+                structure_epoch: 0,
+            });
+        editor.bind_beat_images(Some(scope.clone()));
+        let request = editor
+            .beat_image_notes(&id, nonce)
+            .unwrap()
+            .image_render_request()
+            .unwrap();
+        let cache = std::sync::Arc::new(raster::PrivateNoteImages::prepare(vec![request]).unwrap());
+        let mut stale = scope.clone();
+        if let media::Owner::SessionBeat {
+            selection_epoch, ..
+        } = &mut stale.owner
+        {
+            *selection_epoch += 1;
+        }
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        stale = scope.clone();
+        stale.revision += 1;
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        stale = scope.clone();
+        stale.editor_epoch += 1;
+        assert!(!editor.install_beat_render_cache(&stale, cache.clone()));
+        assert!(editor.install_beat_render_cache(&scope, cache));
+        assert!(editor.beat_image_notes_mut(&id, nonce).is_none());
+        assert!(!editor.is_dirty());
+        assert_eq!(editor.candidate("campaign-1", 8).unwrap().session, raw);
+        fn read_image(s: &Fixture, _: &mut Cx<Fixture>) -> El {
+            beats::read_view(
+                s.editor.draft.as_ref().unwrap().beats.as_ref().unwrap(),
+                &Kit::neutral(true),
+                "beat-read",
+                true,
+                |_: &mut Fixture, _, _| {},
+                None,
+            )
+        }
+        let mut rt = Runtime::new(
+            Fixture { editor },
+            read_image,
+            (1000., 800.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        assert!(
+            rt.find("beat-read-notes-image-0").is_some(),
+            "exact read-only raster rendered"
+        );
+    }
+
+    #[test]
     fn rune_read_capture_retains_composition_and_literal_text() {
         fn read(s: &Fixture, _: &mut Cx<Fixture>) -> El {
             session_read_view(
@@ -1457,6 +2454,11 @@ PRIVATE_CAPTURE_CANARY"}]}));
                 },
                 |s| s.editor.discard_capture(),
                 |_| None,
+                true,
+                !s.editor.capture_dirty() && !s.editor.is_dirty(),
+                |s, epoch, g, event| {
+                    s.editor.read_beat_event(epoch, g, event).unwrap();
+                },
             )
         }
         let mut rt = Runtime::new(
@@ -1467,6 +2469,12 @@ PRIVATE_CAPTURE_CANARY"}]}));
         );
         settle(&mut rt);
         assert!(rt.find("session-title").is_none());
+        tap(&mut rt, "session-read-beats-row-1");
+        assert_eq!(rt.state.editor.beat_image_selection().unwrap().0, "beat-b");
+        assert!(rt.find("session-beats-title").is_none());
+        assert!(!rt.state.editor.is_dirty());
+        tap(&mut rt, "session-read-beats-row-1");
+        assert!(rt.state.editor.beat_image_selection().is_none());
         tap(&mut rt, "session-capture-text");
         rt.paste("Private note");
         settle(&mut rt);
@@ -1517,6 +2525,150 @@ PRIVATE_CAPTURE_CANARY"}]}));
         rt.pointer_up(x, y);
         settle(rt);
     }
+    #[test]
+    fn session_read_and_edit_root_identity_retains_same_mode_input_and_exact_record() {
+        use rune::{Key, KeyEvent, Mods};
+
+        fn mode_view(s: &Fixture, cx: &mut Cx<Fixture>) -> El {
+            let panel = if s.editor.editing() {
+                view(s, cx)
+            } else {
+                session_read_view(
+                    &s.editor,
+                    &Kit::neutral(true),
+                    "session",
+                    |s: &mut Fixture| &mut s.editor,
+                    |_| {},
+                    |s| s.editor.set_editing(true).unwrap(),
+                    |s| s.editor.discard_capture(),
+                    |_| None,
+                    true,
+                    !s.editor.capture_dirty() && !s.editor.is_dirty(),
+                    |s, epoch, guard, event| {
+                        s.editor.read_beat_event(epoch, guard, event).unwrap();
+                    },
+                )
+            };
+            // The ordinary outer owner stays mounted across the change. The
+            // two incompatible mode roots must have distinct semantic paths.
+            col()
+                .key("session-mode-test-owner")
+                .w_full()
+                .gap(6.)
+                .child(panel)
+        }
+
+        fn live_path(rt: &Runtime<Fixture>, key: &str) -> String {
+            let elements = rt.elements();
+            let found = elements
+                .iter()
+                .filter(|element| !element.exiting && element.key.as_deref() == Some(key))
+                .collect::<Vec<_>>();
+            assert_eq!(found.len(), 1, "exact mounted key {key}");
+            found[0].path.clone()
+        }
+
+        let mut rt = Runtime::new(
+            Fixture { editor: editor() },
+            mode_view,
+            (1200., 2000.),
+            Env::new(true, 1.),
+        );
+        settle(&mut rt);
+        let read_path = live_path(&rt, "session-session-read-panel");
+        assert!(rt.find("session-session-edit-panel").is_none());
+        assert!(rt.find("session-title").is_none());
+        let capture_path = live_path(&rt, "session-capture-text");
+        tap(&mut rt, "session-capture-text");
+        rt.paste("Private literal capture");
+        settle(&mut rt);
+        rt.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut rt);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-read-panel"), read_path);
+        assert_eq!(live_path(&rt, "session-capture-text"), capture_path);
+        assert_eq!(rt.presented_focus_key(), Some("session-capture-text"));
+        assert_eq!(
+            rt.state.editor.retained_capture(),
+            "Private literal capture"
+        );
+        assert_eq!(rt.state.editor.retained_capture_preedit(), Some("未確定"));
+        assert!(rt.state.editor.set_editing(true).is_err());
+        rt.update(|s, _| {
+            s.editor.capture.cancel_composition();
+        });
+        settle(&mut rt);
+        tap(&mut rt, "session-capture-discard");
+        assert!(!rt.state.editor.capture_dirty());
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().original, fixture());
+
+        // The real Read control transitions to the existing guarded edit
+        // mode. No positional root is reused between these different views.
+        tap(&mut rt, "session-edit");
+        let edit_path = live_path(&rt, "session-session-edit-panel");
+        assert_ne!(edit_path, read_path);
+        assert!(rt.find("session-session-read-panel").is_none());
+        assert!(rt.find("session-capture-text").is_none());
+        let title_path = live_path(&rt, "session-title");
+        tap(&mut rt, "session-title");
+        rt.key(KeyEvent {
+            key: Key::End,
+            mods: Mods::default(),
+        });
+        settle(&mut rt);
+        rt.paste(" revised");
+        settle(&mut rt);
+        rt.ime(rune::Ime::Preedit("追加".into(), None, Vec::new()));
+        settle(&mut rt);
+        rt.update(|_, _| {});
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-edit-panel"), edit_path);
+        assert_eq!(live_path(&rt, "session-title"), title_path);
+        assert_eq!(rt.presented_focus_key(), Some("session-title"));
+        let title = &rt.state.editor.draft.as_ref().unwrap().title.edit;
+        assert_eq!(title.text, "Market day revised");
+        assert_eq!(title.preedit().map(|(text, _)| text), Some("追加"));
+        assert!(rt.state.editor.candidate("campaign-1", 8).is_err());
+        rt.update(|s, _| {
+            s.editor
+                .draft
+                .as_mut()
+                .unwrap()
+                .title
+                .edit
+                .cancel_composition();
+        });
+        settle(&mut rt);
+        assert_eq!(rt.state.editor.draft.as_ref().unwrap().original, fixture());
+        let mut expected = fixture();
+        expected["title"] = json!("Market day revised");
+        assert_eq!(
+            rt.state
+                .editor
+                .candidate("campaign-1", 8)
+                .unwrap()
+                .session(),
+            &expected
+        );
+        assert!(rt.state.editor.set_editing(false).is_err());
+
+        tap(&mut rt, "session-discard");
+        rt.update(|s, _| s.editor.set_editing(false).unwrap());
+        settle(&mut rt);
+        assert_eq!(live_path(&rt, "session-session-read-panel"), read_path);
+        assert!(rt.find("session-session-edit-panel").is_none());
+        assert_eq!(
+            rt.state
+                .editor
+                .candidate("campaign-1", 8)
+                .unwrap()
+                .session(),
+            &fixture()
+        );
+        assert!(!rt.state.editor.is_dirty() && !rt.state.editor.capture_dirty());
+    }
+
     #[test]
     fn rune_input_produces_lossless_nested_note_and_status_changes() {
         let mut editor = editor();

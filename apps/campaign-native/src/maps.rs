@@ -123,13 +123,38 @@ impl<'de> Deserialize<'de> for MapResponse {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct Token {
     pub id: String,
     pub x: f64,
     pub y: f64,
     pub name: Option<String>,
+    // The existing canvas accepts only its original positional projection.
+    // Inspection additionally requires the exact closed, metadata-only wire
+    // identity. Unknown/older shapes retain their generic marker but cannot
+    // synthesize a private source card.
+    pub(crate) inspection: Option<crate::creature_catalog_view::MarkerIdentity>,
+}
+impl<'de> Deserialize<'de> for Token {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Position {
+            id: String,
+            x: f64,
+            y: f64,
+            name: Option<String>,
+        }
+        let raw = serde_json::Value::deserialize(deserializer)?;
+        let position: Position =
+            serde_json::from_value(raw.clone()).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            id: position.id,
+            x: position.x,
+            y: position.y,
+            name: position.name,
+            inspection: serde_json::from_value(raw).ok(),
+        })
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -234,6 +259,7 @@ pub struct ActiveMap {
     pub layout_id: u32,
     pub record: MapRecord,
     pub raw_record: serde_json::Value,
+    pub(crate) tokens: Vec<Token>,
     pub canvas: MapCanvas,
     pub image: Option<Pixels>,
     pub image_error: Option<String>,
@@ -266,6 +292,7 @@ impl ActiveMap {
             layout_id,
             record: response.map,
             raw_record: response.raw_map,
+            tokens: tokens.tokens,
             canvas: MapCanvas::new(scene, camera),
             image,
             image_error,
@@ -301,6 +328,7 @@ impl ActiveMap {
         self.canvas.replace_scene(scene, None);
         self.record = response.map;
         self.raw_record = response.raw_map;
+        self.tokens = tokens.tokens;
         if !dirty {
             self.refresh_label();
         }

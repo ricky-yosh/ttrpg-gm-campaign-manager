@@ -18,6 +18,7 @@ import tempfile
 import time
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 from PIL import Image, ImageChops
 
 A = "org.a11y.atspi.Accessible"
@@ -365,6 +366,7 @@ def main():
             player_ref = wait(lambda:native_ref("Player preview"),"player AT-SPI window")
             xdo("windowmove",player,2000,30)
             xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm)
             wait(lambda:OLD_PUBLIC in public_content() and NAME in public_content(),"initial public card")
             click("pause")
             wait(lambda:enabled("resume") and not enabled("pause"),"paused control state")
@@ -379,17 +381,174 @@ def main():
             click("discard")
             wait(lambda:read_mode() and text_present(OLD_NOTE) and text_present(OLD_PUBLIC),"discard restored record")
             assert value("dirty-indicator")=="NATIVE RUNE"
+            def elapsed_seconds(label):
+                prefix,suffix="Checkpoint elapsed: "," s"
+                if not isinstance(label,str) or not label.startswith(prefix) or not label.endswith(suffix):
+                    return None
+                raw=label[len(prefix):-len(suffix)]
+                return int(raw) if raw.isdigit() else None
+            prior_elapsed=value("presenter-elapsed")
+            prior_seconds=elapsed_seconds(prior_elapsed)
+            assert prior_seconds is not None,prior_elapsed
             click("npc-edit")
             replace("description-field",NEW_PUBLIC)
             replace("npc-notes-leaf-0-c0",NEW_NOTE)
             capture(gm_wid,"edited-draft")
-            click("apply")
+            def apply_admission():
+                def exact_text(row):
+                    return call(access,tuple(row["ref"]),TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                # Require the exact current draft values and a newer paused
+                # checkpoint before resolving the unique enabled Apply action.
+                snapshot=rows()
+                by_id={}
+                for row in snapshot:
+                    if row["id"]:by_id.setdefault(row["id"],[]).append(row)
+                def one(key):
+                    matches=by_id.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return matches[0] if matches else None
+                note=one("npc-notes-leaf-0-c0");description=one("description-field")
+                button=one("apply");elapsed=one("presenter-elapsed");status=one("presenter-status")
+                dirty=one("dirty-indicator");draft=one("draft-status")
+                if (not note or exact_text(note)!=NEW_NOTE or not description
+                        or exact_text(description)!=NEW_PUBLIC or not button or not elapsed or not status
+                        or not dirty or not draft):
+                    return None
+                seconds=elapsed_seconds(elapsed["name"])
+                if (seconds is None or seconds<=prior_seconds or status["name"]!="Paused • Live held"
+                        or dirty["name"]!="UNSAVED CHANGES"
+                        or draft["name"]!="Uncommitted draft — does not change the player window"):
+                    return None
+                ref=tuple(button["ref"])
+                if ENABLED not in states(access,ref) or ACTION not in call(access,ref,A,"GetInterfaces")[0]:
+                    return None
+                actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,ref,ACTION)["NActions"])]
+                if actions.count("click")!=1:return None
+                # Second exact snapshot immediately before dispatch: same unique
+                # action object, exact text, fresh stable paused state, same action.
+                time.sleep(.15)
+                latest=rows();latest_by_id={}
+                for row in latest:
+                    if row["id"]:latest_by_id.setdefault(row["id"],[]).append(row)
+                def latest_one(key):
+                    matches=latest_by_id.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return matches[0] if matches else None
+                current_button=latest_one("apply");current_note=latest_one("npc-notes-leaf-0-c0")
+                current_description=latest_one("description-field");current_elapsed=latest_one("presenter-elapsed")
+                current_status=latest_one("presenter-status");current_dirty=latest_one("dirty-indicator")
+                current_draft=latest_one("draft-status")
+                current_seconds=elapsed_seconds(current_elapsed["name"]) if current_elapsed else None
+                if (not current_button or tuple(current_button["ref"])!=ref or ENABLED not in states(access,ref)
+                        or not current_note or exact_text(current_note)!=NEW_NOTE
+                        or not current_description or exact_text(current_description)!=NEW_PUBLIC
+                        or current_seconds is None or current_seconds<=prior_seconds or current_seconds<seconds
+                        or not current_status or current_status["name"]!="Paused • Live held"
+                        or not current_dirty or current_dirty["name"]!="UNSAVED CHANGES"
+                        or not current_draft or current_draft["name"]!="Uncommitted draft — does not change the player window"):
+                    return None
+                current_actions=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                                 for i in range(props(access,ref,ACTION)["NActions"])]
+                if current_actions!=actions or current_actions.count("click")!=1:return None
+                return ref,current_actions.index("click"),elapsed["name"],current_elapsed["name"],latest
+            apply_ref,apply_index,apply_prior_elapsed,apply_admitted_elapsed,apply_snapshot=wait(
+                apply_admission,"fresh paused elapsed and exact current Apply admission")
+            assert call(access,apply_ref,ACTION,"DoAction",GLib.Variant("(i)",(apply_index,)))[0],"apply"
+            store("apply-admission",dict(priorElapsed=apply_prior_elapsed,admittedElapsed=apply_admitted_elapsed,
+                 ref=list(apply_ref),actionIndex=apply_index,singleDispatch=True,tree=apply_snapshot))
             wait(lambda:read_mode() and text_present(NEW_NOTE) and text_present(NEW_PUBLIC),"applied owner edit")
             assert value("dirty-indicator")=="UNSAVED CHANGES"
             assert OLD_PUBLIC in public_content() and NEW_PUBLIC not in public_content()
             assert same_pixels(held,player_shot("held-after-apply"))
             next_view(OLD_PUBLIC,"next-before-save")
-            click("save-campaign")
+            # Observe a fresh elapsed checkpoint after returning to GM
+            # read mode. The exact enabled Save Action may remount while a
+            # passive heartbeat/recovery operation completes. Never retry
+            # a dispatched Save.
+            prior_elapsed=value("presenter-elapsed")
+            prior_seconds=elapsed_seconds(prior_elapsed)
+            assert prior_seconds is not None,prior_elapsed
+            def observe_save_ui():
+                # One accessibility tree walk per observation; resolve all
+                # keys and exact names from that single consistent snapshot.
+                snapshot=rows()
+                keyed_rows={}
+                for row in snapshot:
+                    if row["id"]:
+                        keyed_rows.setdefault(row["id"],[]).append(row)
+                names={row["name"] for row in snapshot}
+                def one(key):
+                    matches=keyed_rows.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return tuple(matches[0]["ref"]) if matches else None
+                def name(key):
+                    ref=one(key)
+                    return props(access,ref).get("Name") if ref else None
+                npc=one("npc-edit")
+                save=one("save-campaign")
+                elapsed=name("presenter-elapsed")
+                seconds=elapsed_seconds(elapsed)
+                if (seconds is None or seconds<=prior_seconds or NEW_PUBLIC not in names
+                        or NEW_NOTE not in names or name("dirty-indicator")!="UNSAVED CHANGES"
+                        or name("status")!="GM workspace mode changed locally; Presenter output unchanged."
+                        or name("presenter-status")!="Paused • Live held"
+                        or not npc or ENABLED not in states(access,npc)
+                        or any(row["id"]=="description-field" for row in snapshot) or not save
+                        or name("save-campaign")!="Save"
+                        or ENABLED not in states(access,save)
+                        or ACTION not in call(access,save,A,"GetInterfaces")[0]):
+                    return None
+                actions=[call(access,save,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                         for i in range(props(access,save,ACTION)["NActions"])]
+                if actions.count("click")!=1:
+                    return None
+                index=actions.index("click")
+
+                # Re-observe once immediately before dispatch. The elapsed
+                # label may advance, but it must remain a fresh, nondecreasing
+                # exact observed value. The Save object and action identity,
+                # enabled state, and semantic edit state must remain current.
+                latest_snapshot=rows()
+                latest_keyed={}
+                for row in latest_snapshot:
+                    if row["id"]:
+                        latest_keyed.setdefault(row["id"],[]).append(row)
+                latest_names={row["name"] for row in latest_snapshot}
+                def latest_one(key):
+                    matches=latest_keyed.get(key,[])
+                    assert len(matches)<=1,(key,matches)
+                    return tuple(matches[0]["ref"]) if matches else None
+                latest_label=props(access,latest_one("presenter-elapsed")).get("Name") if latest_one("presenter-elapsed") else None
+                latest_seconds=elapsed_seconds(latest_label)
+                current_save=latest_one("save-campaign")
+                current_npc=latest_one("npc-edit")
+                dirty_ref=latest_one("dirty-indicator")
+                status_ref=latest_one("status")
+                presenter_status_ref=latest_one("presenter-status")
+                if (latest_seconds is None or latest_seconds<=prior_seconds or latest_seconds<seconds
+                        or NEW_PUBLIC not in latest_names or NEW_NOTE not in latest_names
+                        or current_save!=save or ENABLED not in states(access,current_save)
+                        or not current_npc or ENABLED not in states(access,current_npc)
+                        or any(row["id"]=="description-field" for row in latest_snapshot)
+                        or not dirty_ref or not status_ref or not presenter_status_ref
+                        or props(access,current_save).get("Name")!="Save"
+                        or props(access,dirty_ref).get("Name")!="UNSAVED CHANGES"
+                        or props(access,status_ref).get("Name")!="GM workspace mode changed locally; Presenter output unchanged."
+                        or props(access,presenter_status_ref).get("Name")!="Paused • Live held"
+                        or ACTION not in call(access,current_save,A,"GetInterfaces")[0]):
+                    return None
+                final_actions=[call(access,current_save,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0]
+                               for i in range(props(access,current_save,ACTION)["NActions"])]
+                if final_actions.count("click")!=1 or final_actions.index("click")!=index:
+                    return None
+                return current_save,index,latest_label
+            def admitted_save():
+                return observe_save_ui()
+            save_ref,save_index,admitted_elapsed=wait(admitted_save,"fresh elapsed and exact current Save admission")
+            assert call(access,save_ref,ACTION,"DoAction",GLib.Variant("(i)",(save_index,)))[0],"save-campaign"
+            store("save-admission",dict(priorElapsed=prior_elapsed,admittedElapsed=admitted_elapsed,
+                                        ref=list(save_ref),actionIndex=save_index,singleDispatch=True))
             wait(lambda:value("dirty-indicator")=="NATIVE RUNE","explicit save clean")
             next_view(NEW_PUBLIC,"next-after-save")
             assert OLD_PUBLIC in public_content() and NEW_PUBLIC not in public_content()

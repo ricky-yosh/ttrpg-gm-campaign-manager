@@ -54,7 +54,7 @@ use crate::{
     },
     projector_policy::{
         Decision as OutputDecision, Monitor, MonitorId, Observation, Output, Placement, Policy,
-        Startup, StartupAction, Ticket as OutputTicket,
+        Startup, StartupAction, Ticket as OutputTicket, TopologyBounds,
     },
     public_card_editor::{
         self as cards, Action as CardAction, Editor as PublicCardEditor, Field as CardField,
@@ -178,11 +178,107 @@ struct ProjectorStart {
     startup: Startup,
 }
 
+fn resize_focus_key_matches(by_keys: bool, focused_key: Option<&str>, split_id: Id) -> bool {
+    by_keys && focused_key == Some(format!("split-handle-{split_id}").as_str())
+}
+
+struct ResizeFocusCurrent<'a> {
+    split_id: Id,
+    focused_key: Option<&'a str>,
+    gm_mode: bool,
+    camera_only: bool,
+    blocked: bool,
+    campaign_id: Option<&'a str>,
+    workspace_revision: Option<u64>,
+    layout_id: Option<Id>,
+    split_present: bool,
+}
+
+fn resize_focus_scope_is_current(
+    scope: &ResizeFocusScope,
+    current: ResizeFocusCurrent<'_>,
+) -> bool {
+    current.gm_mode
+        && !current.camera_only
+        && !current.blocked
+        && current.focused_key == Some(scope.key.as_str())
+        && scope.key == format!("split-handle-{}", current.split_id)
+        && current.campaign_id == Some(scope.campaign_id.as_str())
+        && current.workspace_revision == Some(scope.workspace_revision)
+        && current.layout_id == Some(scope.layout_id)
+        && current.split_present
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ResizeFocusScope {
+    key: String,
+    campaign_id: String,
+    workspace_revision: u64,
+    layout_id: Id,
+}
+
+/// Pointer preview exists only in the UI. It cannot enter a Model snapshot
+/// or be flushed by an unrelated Save/Stop/checkpoint before genuine release.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitPointerScope {
+    generation: u64,
+    mode_generation: u64,
+    campaign_id: String,
+    campaign_revision: u64,
+    path: Option<PathBuf>,
+    workspace_revision: u64,
+    layout_id: Id,
+    split_id: Id,
+    accepted: f64,
+}
+
+impl SplitPointerScope {
+    fn matches(&self, model: &Model) -> bool {
+        model.revision == self.campaign_revision
+            && model.active_path == self.path
+            && model.campaign.as_ref().map(|c| c.id.as_str()) == Some(self.campaign_id.as_str())
+            && model.workspace.as_ref().is_some_and(|workspace| {
+                workspace.campaign_id == self.campaign_id
+                    && workspace.workspace_revision == self.workspace_revision
+                    && workspace.state.active_layout == self.layout_id
+                    && workspace.state.working.tree.split_ratio(self.split_id)
+                        == Some(self.accepted)
+            })
+    }
+}
+
+struct SplitPointerDrag {
+    id: u64,
+    scope: SplitPointerScope,
+    available: f32,
+    axis: crate::workspace::Axis,
+    ratio: f32,
+}
+
+fn split_ratio_bounds(available: f32) -> (f32, f32) {
+    // Same 90pt minima as the pre-existing Rune kit SplitPane. Host also
+    // bounds semantic ratios to 0.05..0.95.
+    if !available.is_finite() || available <= 0.0 {
+        return (0.05, 0.95);
+    }
+    if available <= 180.0 {
+        return (0.5, 0.5);
+    }
+    let min = (90.0 / available).max(0.05);
+    (min, (1.0 - min).min(0.95))
+}
+
+fn split_ratio_clamped(ratio: f32, available: f32) -> f32 {
+    let (min, max) = split_ratio_bounds(available);
+    ratio.clamp(min, max)
+}
+
 #[derive(Clone)]
 struct PendingResize {
     split_id: Id,
     ratio: f32,
     due: f64,
+    keyboard_focus: Option<ResizeFocusScope>,
 }
 
 #[derive(Clone)]
@@ -341,7 +437,14 @@ impl PlayerWindow {
             full_screen: placement.full_screen,
             minimized: placement.minimized,
         }) && placement.display == Some((target.origin, target.size))
-            && placement.scale == target.scale;
+            && placement.scale == target.scale
+            && Policy::matches_unique(
+                target,
+                &rune::displays()
+                    .iter()
+                    .map(State::projector_monitor)
+                    .collect::<Vec<_>>(),
+            );
         if !matches && let Some(drawn) = &self.full_size_blank_drawn {
             drawn.store(false, Ordering::Release);
         }
@@ -396,6 +499,20 @@ enum EditorTarget {
     Item { id: String },
     Dossier { kind: DossierKind, id: String },
     Inventory,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryEditorExclusion {
+    NpcName,
+    NpcNoteLeaf,
+    Dossier,
+    Item,
+    SessionMetadata,
+    SessionBeatTitle,
+    SessionBeatNoteLeaf,
+    SessionNoteLeaf,
+    ThreadReminder,
+    ThreadNoteLeaf,
+    ChildLocation,
 }
 impl EditorTarget {
     fn is_archived(&self, campaign: &CampaignOverview) -> bool {
@@ -1271,6 +1388,7 @@ pub struct Model {
     note_backlinks: Option<(RecordScope, ConnectionPage)>,
     note_spotlight_preview: Option<crate::note_spotlight_ui::Preview>,
     comparison_result: Option<crate::visible_records::Cache>,
+    map_thumbnail_result: Option<Result<crate::map_thumbnail::Thumbnail, String>>,
     navigation_read_ack: bool,
     pub(crate) scene_directory: Option<scene_editor::Directory>,
     scene_verified: Option<scene_editor::Accepted>,
@@ -1284,6 +1402,8 @@ pub struct Model {
     auto_recovery_ack: bool,
     auto_recovery_incomplete: bool,
     restored_draft_fields: Vec<(String, String)>,
+    restored_draft_revision: Option<u64>,
+    restored_draft_source_campaign_id: Option<String>,
     artwork_ack: Option<artwork::Ack>,
     artwork_prepared: Option<(artwork::PrepareTicket, Result<artwork::Prepared, String>)>,
     note_media_result: Option<NoteMediaResult>,
@@ -1296,6 +1416,7 @@ pub struct Model {
     editor_ack: Option<EditorAck>,
     map_measure_ack: Option<(RulerRequest, RulerResult)>,
     map_created: Option<(MapCreateSubmission, u64, serde_json::Value)>,
+    child_location_created: Option<child_location::Submission>,
     editor_discarded: bool,
     pub active_path: Option<PathBuf>,
     pub selected: Option<NpcRecord>,
@@ -1322,6 +1443,7 @@ pub struct Model {
     pending_resize: Option<PendingResize>,
     pending_camera: Option<PendingCamera>,
     pub map_directory: Vec<MapSummary>,
+    map_directory_generation: u64,
     pub active_map: Option<ActiveMap>,
     workspace_clock: f64,
     pub status: String,
@@ -1362,6 +1484,7 @@ impl Model {
             note_backlinks: None,
             note_spotlight_preview: None,
             comparison_result: None,
+            map_thumbnail_result: None,
             navigation_read_ack: false,
             scene_directory: None,
             scene_verified: None,
@@ -1375,6 +1498,8 @@ impl Model {
             auto_recovery_ack: false,
             auto_recovery_incomplete: false,
             restored_draft_fields: Vec::new(),
+            restored_draft_revision: None,
+            restored_draft_source_campaign_id: None,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1387,6 +1512,7 @@ impl Model {
             editor_ack: None,
             map_measure_ack: None,
             map_created: None,
+            child_location_created: None,
             editor_discarded: false,
             active_path: None,
             selected: None,
@@ -1413,6 +1539,7 @@ impl Model {
             pending_resize: None,
             pending_camera: None,
             map_directory: Vec::new(),
+            map_directory_generation: 0,
             active_map: None,
             workspace_clock: 0.0,
             status: "Connecting to campaign host…".into(),
@@ -1453,6 +1580,7 @@ impl Model {
             note_backlinks: self.note_backlinks.clone(),
             note_spotlight_preview: self.note_spotlight_preview.clone(),
             comparison_result: None,
+            map_thumbnail_result: None,
             navigation_read_ack: false,
             scene_directory: self.scene_directory.clone(),
             scene_verified: self.scene_verified.clone(),
@@ -1466,6 +1594,8 @@ impl Model {
             auto_recovery_ack: false,
             auto_recovery_incomplete: false,
             restored_draft_fields: Vec::new(),
+            restored_draft_revision: None,
+            restored_draft_source_campaign_id: None,
             artwork_ack: None,
             artwork_prepared: None,
             note_media_result: None,
@@ -1478,6 +1608,7 @@ impl Model {
             editor_ack: None,
             map_measure_ack: None,
             map_created: None,
+            child_location_created: None,
             editor_discarded: false,
             active_path: self.active_path.clone(),
             selected: self.selected.clone(),
@@ -1504,6 +1635,7 @@ impl Model {
             pending_resize: self.pending_resize.clone(),
             pending_camera: self.pending_camera.clone(),
             map_directory: self.map_directory.clone(),
+            map_directory_generation: self.map_directory_generation,
             active_map: self.active_map.clone(),
             workspace_clock: self.workspace_clock,
             status: self.status.clone(),
@@ -1699,6 +1831,7 @@ impl Model {
             self.pending_resize = None;
             self.pending_camera = None;
             self.map_directory.clear();
+            self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
             self.active_map = None;
             self.layout_name = TextEdit::new("");
         }
@@ -1900,6 +2033,8 @@ impl Model {
                 self.close_player();
                 self.accept_snapshot(snapshot, true);
                 self.restored_draft_fields = retained;
+                self.restored_draft_revision = Some(summary.captured_revision);
+                self.restored_draft_source_campaign_id = Some(summary.campaign_id.clone());
                 self.pending = None;
                 self.status="Recovery restored as a fresh unsaved detached draft. Source and snapshot untouched.".into();
                 let check: Result<(), String> = (|| {
@@ -2477,17 +2612,46 @@ impl Model {
                 .require_reconcile("workspace.apply atlas destination");
             return Err("Opened atlas destination differs from exact target.".into());
         }
-        let Some(point) = point else { return Ok(()) };
+        if point.is_none() {
+            return Ok(());
+        }
+        self.locate_private_pin(
+            generation,
+            (scope.mount.0, expected_pane),
+            &accepted.raw_map,
+            &scope.id,
+            target,
+        )
+    }
+
+    /// Only an exact, freshly opened private map can receive a position
+    /// checkpoint; no map data, visit, or Presenter mutation is involved.
+    fn locate_private_pin(
+        &mut self,
+        generation: u64,
+        mount: (Id, Id),
+        accepted_raw: &serde_json::Value,
+        owner: &str,
+        target: &hierarchy::MapTarget,
+    ) -> Result<(), String> {
+        let point = hierarchy::pin_point(accepted_raw, owner, target)?;
+        if self
+            .workspace
+            .as_ref()
+            .is_none_or(|w| w.state.working.focused_pane != mount.1)
+        {
+            return Err("Map opened but exact placement pane unavailable.".into());
+        }
         let camera_scope = self
             .map_camera_scope(generation)
-            .filter(|s| s.layout_id == scope.mount.0 && s.map_id == target.map_id)
+            .filter(|s| s.layout_id == mount.0 && s.map_id == target.map_id)
             .ok_or("Map opened but exact placement mount unavailable.")?;
         let map = self
             .active_map
             .as_ref()
             .ok_or("Map opened but unavailable.")?;
-        if map.raw_record != accepted.raw_map
-            || hierarchy::pin_point(&map.raw_record, &scope.id, target)? != point
+        if &map.raw_record != accepted_raw
+            || hierarchy::pin_point(&map.raw_record, owner, target)? != point
         {
             return Err(
                 "Map opened but accepted placement changed; no camera movement applied.".into(),
@@ -2509,7 +2673,7 @@ impl Model {
             &prior,
             self.host()?,
             path.as_deref(),
-            expected_pane,
+            mount.1,
             tab,
             position,
         )?);
@@ -2621,7 +2785,7 @@ impl Model {
         let action = fresh
             .active_action(&request)
             .ok_or("Exact Session link no longer available.")?;
-        if let Some(pin_id) = action.pin_id.as_ref() {
+        let locate = if let Some(pin_id) = action.pin_id.as_ref() {
             let map = self.host()?.map(&action.target.id)?;
             if map.revision != request.scope.owner.revision || map.map.id != action.target.id {
                 return Err("Session map provenance revision changed.".into());
@@ -2646,7 +2810,25 @@ impl Model {
             {
                 return Err("Session pin provenance differs from exact map readback.".into());
             }
-        }
+            if action.locate {
+                let owner = expected.location_id.clone();
+                let target = hierarchy::MapTarget {
+                    map_id: action.target.id.clone(),
+                    pin_id: Some(pin_id.clone()),
+                };
+                // Validate the exact current pin before changing workspace focus.
+                // A relinked historical visit still retains its recorded place.
+                hierarchy::pin_point(&map.raw_map, &owner, &target)?;
+                Some((map.raw_map, owner, target))
+            } else {
+                None
+            }
+        } else {
+            if action.locate {
+                return Err("Session Locate requires an exact map/pin.".into());
+            }
+            None
+        };
         let destination = Destination::from_target(action.target.clone());
         let prior = self.workspace.as_ref().ok_or("Workspace unavailable.")?;
         let existing = prior.state.working.tree.destination_tab(&destination);
@@ -2666,6 +2848,15 @@ impl Model {
             self.host()?
                 .require_reconcile("workspace.apply session related destination");
             return Err("Opened Session link differs from exact destination.".into());
+        }
+        if let Some((raw, owner, target)) = locate {
+            self.locate_private_pin(
+                request.scope.generation,
+                (request.scope.mount.0, expected_pane),
+                &raw,
+                &owner,
+                &target,
+            )?;
         }
         Ok(())
     }
@@ -5171,6 +5362,9 @@ impl Model {
                 Ok(())
             }
             affiliations::Intent::Mutation(m) => self.apply_faction(m),
+            affiliations::Intent::OpenFaction(_) => {
+                Err("Faction navigation intent cannot be sent to the host.".into())
+            }
         }
     }
     fn apply_faction(&mut self, mutation: Box<affiliations::Mutation>) -> Result<(), String> {
@@ -5481,11 +5675,111 @@ impl Model {
                 if self.map_label_dirty() {
                     return Err("Apply or discard public marker label before map editing.".into());
                 }
-                let result = self.host()?.map_display_edit(s)?;
-                EditorRecord {
-                    revision: result.revision,
-                    record: result.raw_map,
-                    item_fields: None,
+                if let Some(owner) = &s.title_owner {
+                    if owner.path != self.active_path
+                        || owner.campaign_id != campaign_id
+                        || owner.revision != self.revision
+                        || owner.map_id != s.identity.map_id
+                        || self.workspace.as_ref().and_then(|w| {
+                            Some((
+                                w.state.active_layout,
+                                w.state.working.focused_pane,
+                                w.focused_tab()?.id,
+                            ))
+                        }) != Some(owner.mount)
+                        || self.editor_record.as_ref().is_none_or(|r| {
+                            r.target != target
+                                || r.campaign_id != campaign_id
+                                || r.revision != self.revision
+                                || &r.record != s.original_map()
+                        })
+                        || self
+                            .campaign
+                            .as_ref()
+                            .is_none_or(|c| c.is_archived("map", &owner.map_id))
+                    {
+                        return Err("Public title requires exact accepted map owner.".into());
+                    }
+                    let before: serde_json::Value = self
+                        .host()?
+                        .call("campaign.inspect", serde_json::json!({}))?;
+                    let snap: CampaignState =
+                        serde_json::from_value(before.clone()).map_err(|e| e.to_string())?;
+                    let exact = before["campaign"]["maps"].as_array().is_some_and(|maps| {
+                        maps.iter()
+                            .filter(|m| m["id"].as_str() == Some(owner.map_id.as_str()))
+                            .eq(std::iter::once(s.original_map()))
+                    });
+                    let map = self.host()?.map(&owner.map_id)?;
+                    if snap.revision != self.revision
+                        || snap.path != self.active_path
+                        || snap.dirty != self.campaign_dirty
+                        || !exact
+                        || snap.campaign.as_ref().is_none_or(|c| {
+                            c.id != campaign_id || c.is_archived("map", &owner.map_id)
+                        })
+                        || map.revision != self.revision
+                        || &map.raw_map != s.original_map()
+                    {
+                        return Err("Public title source readback differs.".into());
+                    }
+                    let result = self.host()?.map_display_edit(s)?;
+                    let proof = (|| -> Result<CampaignState, String> {
+                        if !s.matches_ack(&campaign_id, result.revision, &result.raw_map) {
+                            return Err("Unexpected public title acknowledgement.".into());
+                        }
+                        let map = self.host()?.map(&owner.map_id)?;
+                        if map.revision != result.revision || map.raw_map != result.raw_map {
+                            return Err("Independent map title readback differs.".into());
+                        }
+                        let after: serde_json::Value = self
+                            .host()?
+                            .call("campaign.inspect", serde_json::json!({}))?;
+                        let post: CampaignState =
+                            serde_json::from_value(after.clone()).map_err(|e| e.to_string())?;
+                        let mut expected = before["campaign"].clone();
+                        *expected["maps"]
+                            .as_array_mut()
+                            .ok_or("Missing maps.")?
+                            .iter_mut()
+                            .find(|m| m["id"].as_str() == Some(owner.map_id.as_str()))
+                            .ok_or("Missing map owner.")? = result.raw_map.clone();
+                        if result.revision != self.revision && expected.get("updatedAt").is_some() {
+                            expected["updatedAt"] = after["campaign"]["updatedAt"].clone();
+                        }
+                        if post.revision != result.revision
+                            || post.path != self.active_path
+                            || post.dirty
+                                != (self.campaign_dirty || result.revision != self.revision)
+                            || expected != after["campaign"]
+                        {
+                            return Err(
+                                "Whole campaign readback differs after map title edit.".into()
+                            );
+                        }
+                        Ok(post)
+                    })();
+                    match proof {
+                        Ok(post) => verified_owner_snapshot = Some(post),
+                        Err(error) => {
+                            self.host()?.require_reconcile("map.visibility.setTitle");
+                            return Err(format!(
+                                "Public title acknowledged; {error} Reconcile without retry."
+                            ));
+                        }
+                    }
+                    EditorRecord {
+                        revision: result.revision,
+                        record: result.raw_map,
+                        item_fields: None,
+                    }
+                } else {
+                    let result = self.host()?.map_display_edit(s)?;
+                    EditorRecord {
+                        revision: result.revision,
+                        record: result.raw_map,
+                        item_fields: None,
+                    }
                 }
             }
             EditorSubmission::Map(s) => {
@@ -6928,6 +7222,7 @@ impl Model {
     pub fn refresh_maps(&mut self) -> Result<(), String> {
         if self.campaign.is_none() {
             self.map_directory.clear();
+            self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
             return Ok(());
         }
         let result = self.host()?.map_list()?;
@@ -6935,6 +7230,7 @@ impl Model {
             return Err("Map list revision does not match accepted campaign.".into());
         }
         self.map_directory = result.maps;
+        self.map_directory_generation = self.map_directory_generation.wrapping_add(1);
         Ok(())
     }
 
@@ -7419,8 +7715,121 @@ impl Model {
         Ok(())
     }
 
+    fn checkpoint_selected_pin_for_open(&mut self, action: &WorkspaceAction) -> Result<(), String> {
+        let WorkspaceAction::Open {
+            destination:
+                Destination::Record {
+                    record_kind,
+                    record_id,
+                },
+            ..
+        } = action
+        else {
+            return Ok(());
+        };
+        if !matches!(record_kind, RecordKind::Location | RecordKind::Map) {
+            return Ok(());
+        }
+        let Some(workspace) = self.workspace.clone() else {
+            return Ok(());
+        };
+        let Some(tab) = workspace.focused_tab().cloned() else {
+            return Ok(());
+        };
+        let Some(active) = self.active_map.as_ref() else {
+            return Ok(());
+        };
+        let Some(selected) = active
+            .canvas
+            .selected()
+            .filter(|key| key.kind == crate::map_canvas::AnchorKind::Pin)
+        else {
+            return Ok(());
+        };
+        let Some(campaign) = self.campaign.as_ref() else {
+            return Ok(());
+        };
+        let exact_mount = workspace.campaign_id == campaign.id
+            && workspace.state.active_layout == active.layout_id
+            && tab.id == active.tab_id
+            && tab.destination.map_id() == Some(active.record.id.as_str())
+            && active.canvas.scene().revision() == self.revision
+            && campaign
+                .maps
+                .iter()
+                .filter(|map| map.id == active.record.id)
+                .count()
+                == 1
+            && !campaign.is_archived("map", &active.record.id);
+        if !exact_mount {
+            return Ok(());
+        }
+        let Some(pins) = active
+            .raw_record
+            .get("pins")
+            .and_then(serde_json::Value::as_array)
+        else {
+            return Ok(());
+        };
+        let mut matching_pins = pins
+            .iter()
+            .filter(|pin| pin["id"].as_str() == Some(selected.id.as_str()));
+        let Some(pin) = matching_pins.next() else {
+            return Ok(());
+        };
+        if matching_pins.next().is_some() {
+            return Ok(());
+        }
+        let linked = match record_kind {
+            RecordKind::Location => {
+                pin["locationId"].as_str() == Some(record_id.as_str())
+                    && campaign
+                        .locations
+                        .iter()
+                        .filter(|location| location.id.as_str() == record_id.as_str())
+                        .count()
+                        == 1
+                    && !campaign.is_archived("location", record_id)
+            }
+            RecordKind::Map => {
+                pin["destinationMapId"].as_str() == Some(record_id.as_str())
+                    && campaign
+                        .maps
+                        .iter()
+                        .filter(|map| map.id.as_str() == record_id.as_str())
+                        .count()
+                        == 1
+                    && !campaign.is_archived("map", record_id)
+            }
+            _ => false,
+        };
+        if !linked {
+            return Ok(());
+        }
+        let mut position = tab.position.clone();
+        position.selected_pin_id = Some(selected.id.clone());
+        if position == tab.position {
+            return Ok(());
+        }
+        let pane_id = workspace.state.working.focused_pane;
+        let path = self.active_path.clone();
+        self.workspace = Some(exact_position_checkpoint(
+            &workspace,
+            self.host()?,
+            path.as_deref(),
+            pane_id,
+            &tab,
+            position,
+        )?);
+        Ok(())
+    }
+
     fn execute_workspace_action(&mut self, action: WorkspaceAction) -> Result<(), String> {
         self.check_workspace_draft(&action)?;
+        // Persist only an exact accepted pin that is the source of this Open.
+        // This runs after any draft decision and before focus changes, so the
+        // host's normal history entry captures the selected map position.
+        self.checkpoint_selected_pin_for_open(&action)?;
         // The core decides whether a navigation/reopen crosses a dirty named
         // layout, including skipping unavailable destinations. Ask for an
         // explicit disposition only if the authoritative action requires it.
@@ -7473,7 +7882,7 @@ impl Model {
             .map_or(accepted as f32, |pending| pending.ratio)
     }
 
-    fn preview_split_resize(&mut self, split_id: Id, ratio: f32) {
+    fn preview_split_resize(&mut self, split_id: Id, ratio: f32, focused_key: Option<String>) {
         if self
             .pending_resize
             .as_ref()
@@ -7481,10 +7890,23 @@ impl Model {
         {
             self.report(Self::flush_workspace_resize);
         }
+        let keyboard_focus = focused_key
+            .filter(|key| resize_focus_key_matches(true, Some(key), split_id))
+            .and_then(|key| {
+                let workspace = self.workspace.as_ref()?;
+                workspace.state.working.tree.split_ratio(split_id)?;
+                Some(ResizeFocusScope {
+                    key,
+                    campaign_id: workspace.campaign_id.clone(),
+                    workspace_revision: workspace.workspace_revision,
+                    layout_id: workspace.state.active_layout,
+                })
+            });
         self.pending_resize = Some(PendingResize {
             split_id,
             ratio: ratio.clamp(0.05, 0.95),
             due: self.workspace_clock + 0.15,
+            keyboard_focus,
         });
         // Local visual feedback during drag. Coalesce a burst of divider
         // movement into the final semantic resize instead of writing on every
@@ -8697,6 +9119,22 @@ struct DockRead {
     panes: Vec<docking::Pane>,
     missing: bool,
 }
+/// Exact logical owner of an explicitly prepared map image. A passive
+/// focus change or a directory position checkpoint does not change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MapImageOwner {
+    mode_generation: u64,
+    layout_id: Id,
+    pane_id: Id,
+    tab_id: Id,
+}
+
+struct PendingMapPrepare {
+    ticket: PrepareTicket,
+    path: String,
+    owner: MapImageOwner,
+}
+
 pub struct State {
     model: Model,
     dock_gesture: Option<docking::Gesture>,
@@ -8704,9 +9142,12 @@ pub struct State {
     dock_geometry_generation: u64,
     dock_measurements: HashMap<Id, ([f32; 4], f32)>,
     pub(crate) shell_mode: shell::Mode,
+    recent_gm_tabs: Option<palette::Scope>,
+    recent_gm_tabs_epoch: u64,
     preview_hint_bits: u32,
     mode_generation: u64,
     sidebar_drag: Option<sidebar::DragState>,
+    split_pointer_drag: Option<SplitPointerDrag>,
     pub(crate) show_keyboard_help: bool,
     settings: Option<(u64, palette::Scope, Option<crate::client::CampaignFieldSet>)>,
     settings_epoch: u64,
@@ -8767,7 +9208,8 @@ pub struct State {
     pub map_create: MapCreateEditor,
     pub map_image_path: TextEdit,
     stale_image_path: TextEdit,
-    pending_map_prepare: Option<(PrepareTicket, String)>,
+    pending_map_prepare: Option<PendingMapPrepare>,
+    map_image_content_generation: u64,
     image_jobs: Option<crate::image_jobs::Controller>,
     image_job_ticket: Option<crate::image_jobs::Ticket>,
     image_job_request: Option<(crate::host_worker::Ticket, crate::image_jobs::Request)>,
@@ -8847,6 +9289,9 @@ pub struct State {
     atlas_choice_scope: Option<(DossierPageScope, u64)>,
     atlas_choice_epoch: u64,
     atlas_map_draft: Option<map_authoring::EditIdentity>,
+    atlas_thumbnails: crate::map_thumbnail::Page,
+    map_thumbnail_attempt: Option<map_thumbnails::Attempt>,
+    map_thumbnail_due: Option<Instant>,
     comparison_scroll_visual: Rc<RefCell<BTreeMap<Id, ComparisonScrollVisual>>>,
     comparison_image_mounts: RefCell<BTreeMap<Id, ComparisonImageMount>>,
     directory_next_pane_epoch: Cell<u64>,
@@ -8868,6 +9313,9 @@ pub struct State {
     stale_inventory: InventoryEditor,
     inventory_edit_scope: Option<InventoryPageScope>,
     pub new_dossier_name: TextEdit,
+    child_location_draft: Option<child_location::Draft>,
+    child_location_epoch: u64,
+    stale_child_location_name: TextEdit,
     hierarchy_memory: hierarchy::Memory,
     hierarchy_mounts: RefCell<BTreeMap<Id, hierarchy::Mount>>,
     hierarchy_next_epoch: Cell<u64>,
@@ -8891,18 +9339,22 @@ pub struct State {
     startup_intent: Option<reconciliation::FreshHost>,
     startup_pending: bool,
     launch_candidate: Option<crate::launch_candidate::Candidate>,
+    pub(crate) document_open_notice: Option<String>,
     cursor_check_pending: bool,
     host_baseline: Option<reconciliation::Baseline>,
     restart_armed: bool,
     pub retired_host_notice: Option<String>,
     pub retired_host_texts: Vec<(String, String)>,
     recovered_review_campaign: Option<String>,
+    recovered_review_source_campaign_id: Option<String>,
+    recovered_review_revision: Option<u64>,
     failed: bool,
     reconcile_required: Option<String>,
     reconciling: bool,
     generation: u64,
     stop_requested: bool,
     stop_from_player_close: bool,
+    stop_canceled_play: bool,
     deferred_exit: Option<bool>,
     deferred_confirm: Option<Decision>,
     confirmed_exit_after_stop: Option<bool>,
@@ -9222,12 +9674,12 @@ impl State {
         }
     }
 
-    fn comparison_read_only(&self) -> bool {
-        self.comparison_pending
-            .as_ref()
-            .is_some_and(|a| self.worker.as_ref().and_then(|w| w.outstanding()) == Some(&a.ticket))
-            && !self.starting
-            && self.projector_start.is_none()
+    fn private_read_only_worker(&self) -> bool {
+        self.map_thumbnail_read_only()
+            || self.comparison_pending.as_ref().is_some_and(|a| {
+                self.worker.as_ref().and_then(|w| w.outstanding()) == Some(&a.ticket)
+            }) && !self.starting
+                && self.projector_start.is_none()
     }
     fn poll_comparison(&mut self) -> bool {
         if self.shell_mode != shell::Mode::Gm {
@@ -9351,6 +9803,67 @@ impl State {
         state.launch_candidate = candidate;
         state
     }
+    /// A native Open Documents event selects a candidate only. It must never
+    /// perform a host request or bypass the normal explicit Open lifecycle.
+    /// Reject rather than queue a possibly stale warm request when guards are
+    /// busy; preserve typed Open text and current pending confirmations.
+    pub(crate) fn native_open_documents(&mut self, paths: &[PathBuf]) {
+        let candidate = match crate::launch_candidate::parse_document_batch(paths) {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                self.document_open_notice = Some(error);
+                return;
+            }
+        };
+        if self.starting && self.generation == 1 && !self.failed {
+            match self.launch_candidate.as_ref() {
+                Some(old) if old != &candidate => {
+                    self.document_open_notice = Some(
+                        "Another startup folder is already selected. Review it after startup; use Open to select a different folder.".into(),
+                    );
+                    return;
+                }
+                Some(_) => (),
+                None => self.launch_candidate = Some(candidate),
+            }
+            self.document_open_notice = Some(
+                "System document request received during startup. After validation, review the path and choose Open; no campaign opens automatically.".into(),
+            );
+            return;
+        }
+        if self.blocked()
+            || self.model.pending.is_some()
+            || self.model.pending_workspace.is_some()
+            || self.deferred_exit.is_some()
+            || self.confirmed_exit_after_stop.is_some()
+            || self.palette.is_some()
+            || self.settings.is_some()
+        {
+            self.document_open_notice = Some(
+                "System document request not selected while another operation or confirmation is active. Resolve it, then use Open or request the folder again.".into(),
+            );
+            return;
+        }
+        let field = &mut self.model.open_path;
+        if field.is_composing()
+            || (field.text != candidate.text()
+                && ((!field.text.is_empty() && !field.is_pristine()) || field.has_history()))
+        {
+            self.document_open_notice = Some(
+                "System document request not selected; Open path contains local editing. Use the Open field or Browse to select another folder explicitly.".into(),
+            );
+            return;
+        }
+        // Repeated delivery of the same exact literal must retain selection,
+        // history and focus. A native event is not an explicit Open command.
+        if field.text != candidate.text() {
+            *field = TextEdit::new(candidate.text());
+        }
+        self.document_open_notice = Some(
+            "System document request selected an Open path. Review the field and choose Open to confirm; working changes and presentation are unchanged.".into(),
+        );
+    }
+
     pub fn new() -> Self {
         Self {
             model: Model::empty(),
@@ -9359,9 +9872,12 @@ impl State {
             dock_geometry_generation: 1,
             dock_measurements: HashMap::new(),
             shell_mode: shell::Mode::Gm,
+            recent_gm_tabs: None,
+            recent_gm_tabs_epoch: 0,
             preview_hint_bits: 1f32.to_bits(),
             mode_generation: 1,
             sidebar_drag: None,
+            split_pointer_drag: None,
             show_keyboard_help: false,
             settings: None,
             settings_epoch: 0,
@@ -9423,6 +9939,7 @@ impl State {
             map_image_path: TextEdit::new(""),
             stale_image_path: TextEdit::new(""),
             pending_map_prepare: None,
+            map_image_content_generation: 0,
             image_jobs: None,
             image_job_ticket: None,
             image_job_request: None,
@@ -9506,6 +10023,9 @@ impl State {
             atlas_choice_scope: None,
             atlas_choice_epoch: 0,
             atlas_map_draft: None,
+            atlas_thumbnails: Default::default(),
+            map_thumbnail_attempt: None,
+            map_thumbnail_due: None,
             comparison_scroll_visual: Rc::new(RefCell::new(BTreeMap::new())),
             comparison_image_mounts: RefCell::new(BTreeMap::new()),
             directory_next_pane_epoch: Cell::new(0),
@@ -9527,6 +10047,9 @@ impl State {
             stale_inventory: InventoryEditor::default(),
             inventory_edit_scope: None,
             new_dossier_name: TextEdit::new(""),
+            child_location_draft: None,
+            child_location_epoch: 0,
+            stale_child_location_name: Self::initial_child_location_name(),
             hierarchy_memory: hierarchy::Memory::default(),
             hierarchy_mounts: RefCell::new(BTreeMap::new()),
             hierarchy_next_epoch: Cell::new(0),
@@ -9550,18 +10073,22 @@ impl State {
             startup_intent: None,
             startup_pending: false,
             launch_candidate: None,
+            document_open_notice: None,
             cursor_check_pending: false,
             host_baseline: None,
             restart_armed: false,
             retired_host_notice: None,
             retired_host_texts: Vec::new(),
             recovered_review_campaign: None,
+            recovered_review_source_campaign_id: None,
+            recovered_review_revision: None,
             failed: false,
             reconcile_required: None,
             reconciling: false,
             generation: 1,
             stop_requested: false,
             stop_from_player_close: false,
+            stop_canceled_play: false,
             deferred_exit: None,
             deferred_confirm: None,
             confirmed_exit_after_stop: None,
@@ -10294,6 +10821,29 @@ impl State {
     }
     pub(crate) fn retained_atlas_draft(&self) -> Vec<String> {
         let mut values = vec![];
+        if let Some(guard) = self.map_tools.title_guard()
+            && let Some(edit) = self.map_tools.title_text()
+            && (self.map_title_owner().as_ref() != Some(&guard.owner)
+                || self.editor_conflict.is_some())
+        {
+            values.push(format!(
+                "Retained public title (GM only) · map {} · revision {}: {}",
+                guard.owner.map_id, guard.owner.revision, edit.text
+            ));
+            if let Some((c, _)) = edit.preedit() {
+                values.push(format!("Uncommitted title composition: {c}"));
+            }
+        }
+        if self.map_tools.detached_title_dirty() {
+            let edit = self.map_tools.detached_title_text();
+            values.push(format!(
+                "Detached public title input (GM only): {}",
+                edit.text
+            ));
+            if let Some((c, _)) = edit.preedit() {
+                values.push(format!("Detached title composition: {c}"));
+            }
+        }
         if let Some(d) = self.decoration_draft.as_ref().filter(|d| {
             d.is_dirty()
                 && (d.in_flight() || self.decoration_view_data().is_none() || d.detached_dirty())
@@ -11601,6 +12151,7 @@ impl State {
                     && model.note_media_result.is_none()
                     && model.image_job_reply.is_none()
                     && model.comparison_result.is_none()
+                    && model.map_thumbnail_result.is_none()
                     && !model.navigation_read_ack
                     && !model.auto_recovery_ack
                 {
@@ -11832,6 +12383,7 @@ impl State {
         self.start_owned_worker(intent);
     }
     fn retire_submission_tickets(&mut self) {
+        self.clear_map_thumbnails();
         self.navigation_read_pending = None;
         self.deferred_gm_navigation = None;
         self.decoration_pending = None;
@@ -11846,8 +12398,8 @@ impl State {
         self.artwork_picker = None;
         self.note_image_picker = None;
         self.cancel_note_media();
-        if let Some((ticket, _)) = self.pending_map_prepare.take() {
-            self.map_create.cancel_prepare(&ticket);
+        if let Some(pending) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&pending.ticket);
         }
         if let Some(ticket) = self.pending_artwork_prepare.take() {
             self.artwork_editor.cancel_prepare(&ticket);
@@ -11982,6 +12534,7 @@ impl State {
             self.reconciling = false;
             self.stop_requested = false;
             self.stop_from_player_close = false;
+            self.stop_canceled_play = false;
             self.deferred_exit = None;
             self.deferred_confirm = None;
             self.confirmed_exit_after_stop = None;
@@ -12027,6 +12580,8 @@ impl State {
         if !self.busy() && !self.dialog_pending() {
             self.retired_host_texts.clear();
             self.recovered_review_campaign = None;
+            self.recovered_review_source_campaign_id = None;
+            self.recovered_review_revision = None;
             if !self.external_dirty() && self.recovery_draft.is_none() {
                 self.editor_conflict = None;
                 self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -12070,7 +12625,11 @@ impl State {
         ]
     }
     fn record_editor_dirty(&self) -> bool {
-        self.decoration_dirty()
+        self.record_editor_dirty_excluding(None)
+    }
+    fn record_editor_dirty_excluding(&self, excluded: Option<RecoveryEditorExclusion>) -> bool {
+        (excluded != Some(RecoveryEditorExclusion::ChildLocation) && self.child_location_dirty())
+            || self.decoration_dirty()
             || self.compound_dirty()
             || self.marker_dirty()
             || self.creature_dirty()
@@ -12079,7 +12638,7 @@ impl State {
             || self.faction_dirty()
             || self.public_card_dirty()
             || self.session_places_dirty()
-            || self.other_record_editor_dirty()
+            || self.other_record_editor_dirty_excluding(excluded)
     }
     pub(crate) fn relationship_dirty(&self) -> bool {
         self.relationship_draft
@@ -12355,20 +12914,33 @@ impl State {
         self.model.status = "Detached private note input discarded explicitly.".into();
     }
     fn other_record_editor_dirty(&self) -> bool {
+        self.other_record_editor_dirty_excluding(None)
+    }
+    fn other_record_editor_dirty_excluding(
+        &self,
+        excluded: Option<RecoveryEditorExclusion>,
+    ) -> bool {
         self.detached_notes().next().is_some()
             || self.stale_session_editor.stale_beat_title_dirty()
-            || self.dossier.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::Dossier) && self.dossier.is_dirty())
             || self.stale_dossier.is_dirty()
             || self.inventory_editor.is_dirty()
             || self.stale_inventory.is_dirty()
-            || self.npc_notes.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::NpcNoteLeaf) && self.npc_notes.is_dirty())
             || !self.npc_artwork_slots.is_empty()
-            || self.npc_reference_dirty()
-            || self.session_editor.is_dirty()
+            || self.npc_reference_dirty_except_name()
+            || (excluded != Some(RecoveryEditorExclusion::NpcName) && self.npc_name_dirty())
+            || (excluded != Some(RecoveryEditorExclusion::SessionMetadata)
+                && excluded != Some(RecoveryEditorExclusion::SessionBeatTitle)
+                && excluded != Some(RecoveryEditorExclusion::SessionBeatNoteLeaf)
+                && excluded != Some(RecoveryEditorExclusion::SessionNoteLeaf)
+                && self.session_editor.is_dirty())
             || self.scene_editor.is_dirty()
-            || self.thread_editor.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::ThreadReminder)
+                && excluded != Some(RecoveryEditorExclusion::ThreadNoteLeaf)
+                && self.thread_editor.is_dirty())
             || self.stale_thread_editor.detached_dirty()
-            || self.item_editor.is_dirty()
+            || (excluded != Some(RecoveryEditorExclusion::Item) && self.item_editor.is_dirty())
             || self.stale_item_editor.detached_dirty()
             || self.map_editor.is_dirty()
             || self.map_tools.is_dirty()
@@ -12384,10 +12956,15 @@ impl State {
         self.model.campaign_dirty || self.draft_dirty() || self.recovery_draft.is_some()
     }
     pub(crate) fn npc_reference_dirty(&self) -> bool {
+        self.npc_reference_dirty_except_name() || self.npc_name_dirty()
+    }
+    fn npc_name_dirty(&self) -> bool {
+        self.npc_name_draft.as_ref().is_some_and(NameDraft::dirty)
+    }
+    fn npc_reference_dirty_except_name(&self) -> bool {
         self.npc_reference
             .as_ref()
             .is_some_and(PrivateReferenceDraft::is_dirty)
-            || self.npc_name_draft.as_ref().is_some_and(NameDraft::dirty)
             || !self.npc_focal_edits.is_empty()
             || self.npc_reference_detached_dirty()
     }
@@ -13900,7 +14477,14 @@ impl State {
                 {
                     let cache = Arc::new(images);
                     for scope in scopes {
-                        if let Some(editor) = self.note_editors_mut(&scope.owner) {
+                        if matches!(&scope.owner, note_media::Owner::SessionBeat { .. }) {
+                            // A read-mode beat exposes only cache installation,
+                            // never the mutable image-authoring editor lens.
+                            if self.note_owner_matches(&scope.owner) {
+                                self.session_editor
+                                    .install_beat_render_cache(&scope, Arc::clone(&cache));
+                            }
+                        } else if let Some(editor) = self.note_editors_mut(&scope.owner) {
                             editor.install_image_cache(&scope, Arc::clone(&cache));
                         }
                     }
@@ -14761,24 +15345,43 @@ impl State {
             _ => "",
         }
     }
+    fn map_image_owner(&self) -> Option<MapImageOwner> {
+        if self.shell_mode != shell::Mode::Gm || !self.model.maps_focused() {
+            return None;
+        }
+        let campaign = self.model.campaign.as_ref()?;
+        let workspace = self.model.workspace.as_ref()?;
+        let tab = workspace.focused_tab()?;
+        if workspace.campaign_id != campaign.id {
+            return None;
+        }
+        Some(MapImageOwner {
+            mode_generation: self.mode_generation,
+            layout_id: workspace.state.active_layout,
+            pane_id: workspace.state.working.focused_pane,
+            tab_id: tab.id,
+        })
+    }
     fn current_image_scope(&self) -> Option<crate::image_jobs::Scope> {
         use crate::image_jobs::Target;
         if self.shell_mode != shell::Mode::Gm {
             return None;
         }
-        let (target, draft_generation, source_path, campaign, revision) =
-            if let Some((ticket, path)) = &self.pending_map_prepare {
-                if !self.model.maps_focused()
+        let (target, editor_generation, draft_generation, source_path, campaign, revision) =
+            if let Some(pending) = &self.pending_map_prepare {
+                let ticket = &pending.ticket;
+                if self.map_image_owner() != Some(pending.owner)
                     || !self.map_create.prepare_current(ticket)
-                    || self.map_image_path.text != *path
+                    || self.map_image_path.text != pending.path
                     || self.map_image_path.is_composing()
                 {
                     return None;
                 }
                 (
                     Target::MapDraft,
+                    self.map_image_content_generation,
                     ticket.guard.draft_epoch,
-                    path.clone(),
+                    pending.path.clone(),
                     ticket.guard.campaign_id.clone(),
                     ticket.guard.expected_revision,
                 )
@@ -14798,6 +15401,7 @@ impl State {
                     Target::SceneDraft {
                         scene_id: ticket.guard.scene_id.clone(),
                     },
+                    self.editor_generation,
                     ticket.guard.draft_epoch,
                     ticket.path.clone(),
                     ticket.guard.campaign_id.clone(),
@@ -14823,14 +15427,14 @@ impl State {
                 .as_ref()
                 .map(|p| p.as_os_str().to_os_string()),
             target,
-            editor_generation: self.editor_generation,
+            editor_generation,
             draft_generation,
             source_path: source_path.into(),
         })
     }
     fn clear_image_local(&mut self) {
-        if let Some((ticket, _)) = self.pending_map_prepare.take() {
-            self.map_create.cancel_prepare(&ticket)
+        if let Some(pending) = self.pending_map_prepare.take() {
+            self.map_create.cancel_prepare(&pending.ticket)
         }
         if let Some(ticket) = self.pending_scene_prepare.take() {
             self.scene_editor.cancel_prepare(&ticket)
@@ -14905,10 +15509,10 @@ impl State {
             Outcome::Prepared { ticket, image } => {
                 let current = self.current_image_scope();
                 if current.as_ref().is_some_and(|scope| ticket.matches(scope)) {
-                    if let Some((local, path)) = self.pending_map_prepare.take() {
+                    if let Some(pending) = self.pending_map_prepare.take() {
                         let (data_url, width, height) = image.into_parts();
                         match self.map_create.accept_prepared(
-                            &local,
+                            &pending.ticket,
                             PreparedImage {
                                 data_url,
                                 width,
@@ -14916,7 +15520,7 @@ impl State {
                             },
                         ) {
                             Ok(()) => {
-                                self.prepared_map_path = Some(path);
+                                self.prepared_map_path = Some(pending.path);
                                 self.model.status="Prepared artwork for this local draft. No asset or map created; Confirm Create explicitly.".into();
                             }
                             Err(e) => self.model.status = e,
@@ -15130,7 +15734,7 @@ impl State {
             return Ok(());
         };
         let catalog = self.model.faction_catalog(&g)?;
-        self.faction_panel = Some(affiliations::Panel::open(g, r.record.clone())?);
+        self.faction_panel = Some(affiliations::Panel::open(g, r.record.clone(), &catalog)?);
         self.faction_panel_catalog = Some(catalog);
         Ok(())
     }
@@ -15202,6 +15806,37 @@ impl State {
         };
         let result = self.faction_panel.as_mut().unwrap().activate(&event, &g, c);
         match result {
+            Ok(Some(affiliations::Intent::OpenFaction(request))) => {
+                let current = self.faction_guard();
+                let valid = current.as_ref() == Some(&request.guard)
+                    && self.show_faction_panel
+                    && !self
+                        .faction_panel
+                        .as_ref()
+                        .is_none_or(affiliations::Panel::is_dirty)
+                    && !self.draft_dirty()
+                    && self.direct_record_navigation_allowed()
+                    && self
+                        .faction_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.matches_open_faction(&request, &g))
+                    && self.faction_panel_catalog.as_ref().is_some_and(|catalog| {
+                        catalog.matches(&request.guard)
+                            && catalog
+                                .is_direct_subfaction(&request.guard.owner_id, &request.faction_id)
+                    });
+                if valid {
+                    self.request_workspace_action(WorkspaceAction::Open {
+                        destination: Destination::Record {
+                            record_kind: RecordKind::Faction,
+                            record_id: request.faction_id,
+                        },
+                        pane_id: None,
+                    });
+                } else {
+                    self.status = "Sub-faction navigation became stale; refresh explicitly.".into();
+                }
+            }
             Ok(Some(intent)) => {
                 let pending = match &intent {
                     affiliations::Intent::Mutation(m) => Some(m.clone()),
@@ -15602,6 +16237,53 @@ impl State {
             Err(error) => self.model.status = error,
         }
     }
+    pub(crate) fn session_beat_read_allowed(&self) -> bool {
+        self.local_edit_entry_allowed()
+            && self.private_note_mount_allowed()
+            && !self.session_editor.editing()
+            && self.loaded_editor.as_ref().is_some_and(|record| {
+                self.model.editor_record.as_ref() == Some(record)
+                    && self.model.focused_editor_target().as_ref() == Some(&record.target)
+                    && self.revision == record.revision
+                    && matches!(&record.target, EditorTarget::Session { id } if
+                    self.session_editor.beat_scope().is_some_and(|scope|
+                        scope.host_generation == self.generation
+                            && scope.package_path == self.active_path
+                            && scope.campaign_id == record.campaign_id
+                            && scope.session_id == *id
+                            && scope.revision == record.revision
+                            && self.model.workspace.as_ref().and_then(|w| {
+                                w.focused_tab().map(|tab| (
+                                    w.state.active_layout,
+                                    w.state.working.focused_pane,
+                                    tab.id,
+                                ))
+                            }) == Some(scope.mount)
+                    ))
+                    && self.campaign.as_ref().is_some_and(|campaign| {
+                        campaign.id == record.campaign_id && !record.target.is_archived(campaign)
+                    })
+            })
+    }
+    pub(crate) fn read_session_beat(
+        &mut self,
+        epoch: u64,
+        guard: crate::session_beats_view::Guard,
+        event: crate::session_beats_view::ReadEvent,
+    ) {
+        if !self.session_beat_read_allowed()
+            || self.session_editor.beat_scope() != Some(&guard.scope)
+        {
+            return;
+        }
+        match self.session_editor.read_beat_event(epoch, guard, event) {
+            Ok(()) => {
+                self.editor_generation = self.editor_generation.wrapping_add(1);
+            }
+            Err(error) => self.model.status = error,
+        }
+    }
+
     pub fn session_lens(&mut self) -> &mut SessionEditor {
         self.editor_generation = self.editor_generation.wrapping_add(1);
         if self.show_session_places || self.show_relationships {
@@ -15609,21 +16291,42 @@ impl State {
         }
         &mut self.session_editor
     }
+    fn session_mode_change_context_allowed(&self) -> bool {
+        !self.blocked()
+            && !self.show_relationships
+            && !self.show_session_places
+            && !self.session_places_dirty()
+            && self.directory_scroll.borrow().is_empty()
+    }
+    pub(crate) fn session_mode_change_allowed(&self) -> bool {
+        self.session_mode_change_context_allowed()
+            && !self.session_editor.is_dirty()
+            && !self.session_editor.capture_dirty()
+    }
     pub fn edit_session_mode(&mut self) {
         self.set_session_mode(true);
     }
     pub fn read_session_mode(&mut self) {
         self.set_session_mode(false);
     }
+    pub(crate) fn read_session_mode_for_epoch(&mut self, expected_epoch: u64) {
+        if self.session_editor.mode_epoch() == Some(expected_epoch) {
+            self.read_session_mode();
+        }
+    }
     fn set_session_mode(&mut self, editing: bool) {
         if !self.scroll_mode_change_ready() {
             return;
         }
-        if self.blocked()
-            || self.show_relationships
-            || self.show_session_places
-            || self.session_places_dirty()
-        {
+        if !self.session_mode_change_allowed() {
+            // Preserve the existing direct invocation diagnostic; blocked
+            // worker/modal/owner context still fails closed without action.
+            if self.session_mode_change_context_allowed()
+                && self.session_editor.editing() != editing
+            {
+                self.model.status =
+                    "Apply or discard the current draft before changing session mode.".into();
+            }
             return;
         }
         self.editor_generation = self.editor_generation.wrapping_add(1);
@@ -16551,6 +17254,67 @@ impl State {
             placements,
         )
     }
+
+    /// Resolve a bounded private map-pane preview for the exact selected
+    /// active Location pin. Stale/dirty map scopes and archived links fail closed.
+    pub(crate) fn selected_location_pin_preview(
+        &self,
+    ) -> Result<crate::map_location_preview::Preview, String> {
+        if self.map_editor.is_dirty() || self.draft_dirty() {
+            return Err("Selected location preview is unavailable while a draft is open.".into());
+        }
+        let identity = self
+            .map_editor
+            .identity()
+            .filter(|identity| {
+                self.active_map
+                    .as_ref()
+                    .is_some_and(|active| active.record.id == identity.map_id)
+            })
+            .ok_or("Selected location preview is unavailable.")?;
+        let pin = self
+            .map_editor
+            .selected_pin()
+            .ok_or("Selected location preview is unavailable.")?;
+        let campaign = self
+            .model
+            .campaign
+            .as_ref()
+            .ok_or("Selected location preview is unavailable.")?;
+        crate::map_location_preview::resolve(campaign, self.model.revision, identity, pin)
+    }
+
+    /// Private inspection reads accepted map/token metadata, without a host
+    /// request, draft, navigation action or Presenter projection.
+    pub(crate) fn selected_marker_preview(
+        &self,
+    ) -> Result<crate::map_marker_preview::Preview, String> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.starting
+            || self.workspace_input_blocked()
+            || self.map_editor.is_dirty()
+            || self.draft_dirty()
+            || self.camera_scope().is_none()
+        {
+            return Err("Selected marker inspection is unavailable.".into());
+        }
+        let identity = self
+            .map_editor
+            .identity()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        let campaign = self
+            .model
+            .campaign
+            .as_ref()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        let map = self
+            .model
+            .active_map
+            .as_ref()
+            .ok_or("Selected marker inspection is unavailable.")?;
+        crate::map_marker_preview::resolve(campaign, self.model.revision, identity, map)
+    }
+
     fn location_map_current(&self, request: &hierarchy::OpenMapLink) -> bool {
         !self.draft_dirty()
             && !self.model.map_label_dirty()
@@ -16924,11 +17688,14 @@ impl State {
         let Some(c) = self.campaign.as_ref() else {
             return map_authoring::Catalog::default();
         };
+        // The archive index is built once, rather than scanning it for every
+        // choice during render or exact admission.
+        let archived = c.archived_ids(usize::MAX).unwrap_or_default();
         map_authoring::Catalog {
             locations: c
                 .locations
                 .iter()
-                .filter(|l| !c.is_archived("location", &l.id))
+                .filter(|l| !archived.contains(&("location", l.id.as_str())))
                 .map(|l| map_authoring::NamedChoice {
                     id: l.id.clone(),
                     name: l.name.clone(),
@@ -16937,12 +17704,97 @@ impl State {
             maps: c
                 .maps
                 .iter()
-                .filter(|m| !c.is_archived("map", &m.id))
+                .filter(|m| !archived.contains(&("map", m.id.as_str())))
                 .map(|m| map_authoring::NamedChoice {
                     id: m.id.clone(),
                     name: m.name.clone(),
                 })
                 .collect(),
+        }
+    }
+    pub(crate) fn map_title_start_guard(&self) -> Option<crate::map_display_tools::TitleGuard> {
+        let owner = self.map_title_owner()?;
+        Some(crate::map_display_tools::TitleGuard {
+            owner,
+            epoch: self.map_tools.identity()?.epoch,
+        })
+    }
+    fn map_title_owner(&self) -> Option<crate::map_display_tools::TitleOwner> {
+        let id = self.map_tools.identity()?;
+        let target = EditorTarget::Map {
+            id: id.map_id.clone(),
+        };
+        let record = self.loaded_editor.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        let tab = w.focused_tab()?;
+        if self.shell_mode != shell::Mode::Gm
+            || !self.show_map_tools
+            || self.revision != id.revision
+            || self.model.revision != id.revision
+            || self.active_path != self.model.active_path
+            || self.model.focused_editor_target().as_ref() != Some(&target)
+            || self.loaded_editor != self.model.editor_record
+            || record.target != target
+            || record.campaign_id != id.campaign_id
+            || record.revision != id.revision
+            || self
+                .campaign
+                .as_ref()
+                .is_none_or(|c| c.id != id.campaign_id || c.is_archived("map", &id.map_id))
+            || self.active_map.as_ref().is_none_or(|m| {
+                m.record.id != id.map_id
+                    || m.canvas.scene().revision() != id.revision
+                    || m.raw_record != record.record
+            })
+        {
+            return None;
+        }
+        Some(crate::map_display_tools::TitleOwner {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: id.campaign_id.clone(),
+            revision: id.revision,
+            map_id: id.map_id.clone(),
+            mount: (w.state.active_layout, w.state.working.focused_pane, tab.id),
+        })
+    }
+    pub(crate) fn begin_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.blocked()
+            || self.draft_dirty()
+            || self.map_title_start_guard().as_ref() != Some(guard)
+        {
+            return;
+        }
+        if let Err(error) = self.map_tools_lens().begin_title(guard) {
+            self.model.status = error;
+        }
+    }
+    pub(crate) fn map_title_input(
+        &mut self,
+        guard: &crate::map_display_tools::TitleGuard,
+    ) -> &mut TextEdit {
+        let admitted = !self.workspace_input_blocked()
+            && self.map_title_owner().as_ref() == Some(&guard.owner);
+        self.map_tools_lens().title_input(guard, admitted)
+    }
+    pub(crate) fn confirm_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.map_tools.title_guard().as_ref() == Some(guard)
+            && self.map_title_owner().as_ref() == Some(&guard.owner)
+        {
+            self.confirm_map_tools();
+        }
+    }
+    pub(crate) fn discard_detached_map_title(&mut self, epoch: Option<u64>) {
+        if self.map_tools.detached_title_dirty()
+            && self.map_tools.identity().map(|i| i.epoch) == epoch
+        {
+            self.discard_map_tools();
+        }
+    }
+    pub(crate) fn discard_map_title(&mut self, guard: &crate::map_display_tools::TitleGuard) {
+        if self.map_tools.title_guard().as_ref() == Some(guard) {
+            self.discard_map_tools();
         }
     }
     pub fn map_tools_lens(&mut self) -> &mut MapDisplayTools {
@@ -17155,6 +18007,83 @@ impl State {
         }
     }
 
+    fn map_choice_owner(&self, editing: bool) -> Option<map_authoring::ChoiceOwner> {
+        if self.shell_mode != shell::Mode::Gm
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.palette.is_some()
+            || self.settings.is_some()
+            || self.workspace_input_blocked()
+            || self.pending.is_some()
+            || self.pending_workspace.is_some()
+            || self.starting
+            || self.failed
+            || self.stop_requested
+            || self.editor_conflict.is_some()
+            || self.recovery_draft.is_some()
+            || self.draft_transition.is_some()
+            || self.reconciling
+            || self.reconcile_required.is_some()
+        {
+            return None;
+        }
+        let c = self.campaign.as_ref()?;
+        let w = self.workspace.as_ref()?;
+        let tab = w.focused_tab()?;
+        if w.campaign_id != c.id {
+            return None;
+        }
+        let map_mount_epoch = if editing {
+            if !self.show_map_authoring
+                || !self.editor_ready(&tab.destination)
+                || self.marker_view_data().is_some()
+                || self.compound_view_data().is_some()
+                || self.decoration_directory().is_some()
+            {
+                return None;
+            }
+            Some(self.camera_scope()?.mount_epoch)
+        } else {
+            let guard = self.map_create.guard()?;
+            if !self.model.maps_focused()
+                || guard.campaign_id != c.id
+                || guard.expected_revision != self.revision
+            {
+                return None;
+            }
+            None
+        };
+        Some(map_authoring::ChoiceOwner {
+            host_generation: self.generation,
+            mode_generation: self.mode_generation,
+            path: self.active_path.clone(),
+            campaign_id: c.id.clone(),
+            revision: self.revision,
+            workspace_revision: w.workspace_revision,
+            layout_id: w.state.active_layout,
+            pane_id: w.state.working.focused_pane,
+            tab_id: tab.id,
+            map_mount_epoch,
+            directory_pane_epoch: (!editing)
+                .then(|| self.directory_epoch_for(w.state.working.focused_pane)),
+        })
+    }
+    pub(crate) fn map_edit_choice_owner(&self) -> Option<map_authoring::ChoiceOwner> {
+        self.map_choice_owner(true)
+    }
+    pub(crate) fn map_create_choice_owner(&self) -> Option<map_authoring::ChoiceOwner> {
+        self.map_choice_owner(false)
+    }
+    pub(crate) fn map_choice_catalog_current(&self, expected: &map_authoring::Catalog) -> bool {
+        &self.map_catalog() == expected
+    }
+
+    pub(crate) fn map_editor_browse_lens(&mut self) -> &mut MapEditor {
+        &mut self.map_editor
+    }
+    pub(crate) fn map_create_browse_lens(&mut self) -> &mut MapCreateEditor {
+        &mut self.map_create
+    }
     pub fn map_editor_lens(&mut self) -> &mut MapEditor {
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel();
@@ -17172,6 +18101,17 @@ impl State {
             &mut self.map_image_path
         } else {
             &mut self.stale_image_path
+        }
+    }
+    /// Rune also calls the mutable lens while synchronizing focus/caret.
+    /// Only actual content changes revoke the unrelated image-job selection.
+    pub(crate) fn map_image_path_changed(&mut self, epoch: u64) {
+        if self
+            .map_create
+            .guard()
+            .is_some_and(|guard| guard.draft_epoch == epoch)
+        {
+            self.map_image_content_generation = self.map_image_content_generation.wrapping_add(1);
         }
     }
     pub fn map_create_lens(&mut self) -> &mut MapCreateEditor {
@@ -17221,6 +18161,10 @@ impl State {
             self.model.status = "Choose an image file path first.".into();
             return;
         }
+        let Some(owner) = self.map_image_owner() else {
+            self.model.status = "Map image owner is no longer current.".into();
+            return;
+        };
         let ticket = match self.map_create.begin_prepare() {
             Ok(t) => t,
             Err(e) => {
@@ -17228,7 +18172,11 @@ impl State {
                 return;
             }
         };
-        self.pending_map_prepare = Some((ticket, raw));
+        self.pending_map_prepare = Some(PendingMapPrepare {
+            ticket,
+            path: raw,
+            owner,
+        });
         self.prepared_map_path = None;
         self.begin_image_job();
     }
@@ -17636,6 +18584,12 @@ impl State {
         &self,
         confirm_inventory_save: bool,
     ) -> Result<Option<EditorSubmission>, String> {
+        if self.child_location_dirty() {
+            return Err(
+                "Create or discard the new child Location explicitly before Save or switching."
+                    .into(),
+            );
+        }
         if self.model.map_label_dirty() {
             return Err("Apply the selected marker visibility explicitly or discard its label draft; Save never infers Show/Hide.".into());
         }
@@ -17794,9 +18748,15 @@ impl State {
             })));
         }
         if self.map_tools.is_dirty() {
-            Ok(Some(EditorSubmission::MapDisplay(Box::new(
-                self.map_tools.candidate(campaign_id, self.revision)?,
-            ))))
+            let candidate = self.map_tools.candidate(campaign_id, self.revision)?;
+            if let Some(owner) = &candidate.title_owner
+                && self.map_title_owner().as_ref() != Some(owner)
+            {
+                return Err(
+                    "Public map title owner changed; retain or discard the local draft.".into(),
+                );
+            }
+            Ok(Some(EditorSubmission::MapDisplay(Box::new(candidate))))
         } else if self.map_editor.is_dirty() {
             Ok(Some(EditorSubmission::Map(Box::new(
                 self.map_editor
@@ -17924,6 +18884,7 @@ impl State {
         }
     }
     fn discard_all_editors(&mut self) {
+        self.clear_child_location();
         self.atlas_map_draft = None;
         self.decoration_draft = None;
         self.decoration_pending = None;
@@ -18065,6 +19026,22 @@ impl State {
         } = ack.accepted.clone();
         match &ack.submission {
             EditorSubmission::MapDisplay(s) => {
+                if let Some(owner) = &s.title_owner
+                    && (self.generation != owner.host_generation
+                        || self.mode_generation != owner.mode_generation
+                        || owner.path.as_ref() != prior_path
+                        || self.model.active_path != owner.path
+                        || owner.campaign_id != campaign_id
+                        || self.model.workspace.as_ref().and_then(|w| {
+                            Some((
+                                w.state.active_layout,
+                                w.state.working.focused_pane,
+                                w.focused_tab()?.id,
+                            ))
+                        }) != Some(owner.mount))
+                {
+                    return Err("Accepted map title owner changed; retain draft for reconciliation, no retry.".into());
+                }
                 self.map_tools
                     .accept(s, &campaign_id, revision, record.clone())?;
                 self.map_editor
@@ -18357,7 +19334,20 @@ impl State {
         if discard_authorized {
             self.discard_all_editors();
         }
+        if !self.child_parent_matches(accepted.as_ref()) {
+            return Err(
+                "New child Location parent changed; copy or discard the retained draft explicitly."
+                    .into(),
+            );
+        }
         if self.draft_dirty() {
+            if self
+                .map_tools
+                .title_guard()
+                .is_some_and(|g| self.map_title_owner().as_ref() != Some(&g.owner))
+            {
+                return Err("Public title owner changed; preserve or discard explicitly.".into());
+            }
             if self.thread_editor.is_dirty()
                 && (self.thread_edit_scope.is_none()
                     || accepted
@@ -18772,6 +19762,40 @@ impl State {
             && self.recovery_draft.is_none()
             && self.draft_transition.is_none()
     }
+    /// Workspace actions share the ordinary serial worker. Keep their native
+    /// affordances disabled whenever the dispatcher would reject them, while
+    /// `workspace_input_blocked` may still allow local editor text during an
+    /// elapsed-only Presenter heartbeat.
+    pub(crate) fn workspace_action_controls_enabled(&self) -> bool {
+        !self.blocked() && self.pending.is_none() && self.pending_workspace.is_none()
+    }
+    /// Keep only the local layout-name field interactive while the serial
+    /// worker performs the exact passive heartbeat or lifecycle recovery.
+    /// The toolbar's authoritative controls remain disabled independently.
+    pub(crate) fn workspace_toolbar_name_input_only(&self) -> bool {
+        self.blocked() && self.workspace_action_waiting_for_checkpoint()
+    }
+    fn workspace_action_waiting_for_checkpoint(&self) -> bool {
+        let heartbeat = self.elapsed_heartbeat_only();
+        let recovery = self.lifecycle_recovery_input_only();
+        let no_other_blocker = self.pending.is_none()
+            && self.pending_workspace.is_none()
+            && self.draft_transition.is_none()
+            && !self.starting
+            && !self.failed
+            && !self.stop_requested
+            && !self.dialog_pending()
+            && self.reconcile_required.is_none()
+            && self.editor_conflict.is_none()
+            && self.recovery_draft.is_none()
+            && self.retired_host_texts.is_empty()
+            && !self.reconciling
+            && self.palette.is_none()
+            && self.settings.is_none()
+            && !self.show_recovery
+            && !self.show_keyboard_help;
+        no_other_blocker && (heartbeat != recovery)
+    }
     pub(crate) fn workspace_input_blocked(&self) -> bool {
         self.blocked()
             && (self.heartbeat_pending.is_none()
@@ -18783,7 +19807,7 @@ impl State {
                     Some(NoteMediaPending::Render(_) | NoteMediaPending::Artwork(_))
                 )
                 && self.image_job_request.is_none()
-                && !self.comparison_read_only()
+                && !self.private_read_only_worker()
                 || self.starting
                 || self.dialog_pending()
                 || self.failed
@@ -19138,6 +20162,11 @@ impl State {
                     }
                 };
                 *field = TextEdit::new(selection.text());
+                if selection.purpose == Purpose::Image
+                    && let Some(guard) = self.map_create.guard()
+                {
+                    self.map_image_path_changed(guard.draft_epoch);
+                }
                 self.model.status = if selection.purpose==Purpose::Image {"Image path selected. Explicitly Prepare before Create."}else{"Path selected. Confirm the separate Open, Save or Create saved copy button to proceed."}.into();
             }
             file_picker::Outcome::Canceled => {
@@ -19170,6 +20199,9 @@ impl State {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.model.description.text.hash(&mut hasher);
         self.editor_generation.hash(&mut hasher);
+        self.child_location_retained_fields()
+            .collect::<Vec<_>>()
+            .hash(&mut hasher);
         if let Some(d) = &self.compound_draft {
             d.retained().hash(&mut hasher);
         }
@@ -19358,6 +20390,7 @@ impl State {
         {
             Ok(_) => {
                 self.sidebar_drag = None;
+                self.split_pointer_drag = None;
                 if checkpoint_scroll && !stopping && !self.reconciling {
                     self.catalog_scrolls.borrow_mut().clear();
                     self.directory_scroll.borrow_mut().clear();
@@ -19488,6 +20521,7 @@ impl State {
     }
     pub(crate) fn dock_allowed(&self) -> bool {
         self.shell_mode == shell::Mode::Gm
+            && self.split_pointer_drag.is_none()
             && !self.blocked()
             && !self.draft_dirty()
             && !self.map_label_dirty()
@@ -19899,7 +20933,9 @@ impl State {
             PresenterAction::New => {
                 self.active_path.is_some() && self.campaign.is_some() && !self.blocked()
             }
-            PresenterAction::Play => self.presenter_ready(),
+            PresenterAction::Play => {
+                self.presenter_ready() && (self.model.active() || self.mode_navigation_allowed())
+            }
             PresenterAction::Pause => {
                 self.presenter_ready()
                     && self
@@ -20141,7 +21177,8 @@ impl State {
             .map_or(self.sidebar_preference().width as f32, |d| d.width as f32)
     }
     fn sidebar_environment_allowed(&self) -> bool {
-        self.shell_interaction_allowed()
+        self.split_pointer_drag.is_none()
+            && self.shell_interaction_allowed()
             && self.palette.is_none()
             && !self.show_keyboard_help
             && self.settings.is_none()
@@ -20265,6 +21302,7 @@ impl State {
             && self.settings.is_none()
             && self.palette.is_none()
             && self.sidebar_drag.is_none()
+            && self.split_pointer_drag.is_none()
             && self.pending.is_none()
             && self.pending_workspace.is_none()
             && !self.show_recovery
@@ -20295,12 +21333,76 @@ impl State {
     pub(crate) fn direct_record_navigation_allowed(&self) -> bool {
         !self.blocked() && (!self.draft_dirty() || self.draft_navigation_prompt_available())
     }
-    pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
-        if self.draft_transition.is_some()
-            || self.blocked()
-            || self.pending.is_some()
-            || self.pending_workspace.is_some()
+    pub(crate) fn recent_gm_tabs_scope(&self) -> Option<(palette::Scope, u64)> {
+        self.palette_scope()
+            .map(|scope| (scope, self.recent_gm_tabs_epoch))
+    }
+    pub(crate) fn recent_gm_tabs_open(&self) -> bool {
+        self.recent_gm_tabs
+            .as_ref()
+            .is_some_and(|scope| Some(scope) == self.palette_scope().as_ref())
+    }
+    pub(crate) fn toggle_recent_gm_tabs(&mut self, scope: &(palette::Scope, u64)) {
+        if self.recent_gm_tabs_scope().as_ref() != Some(scope) {
+            return;
+        }
+        self.recent_gm_tabs = if self.recent_gm_tabs_open() {
+            None
+        } else {
+            Some(scope.0.clone())
+        };
+        self.recent_gm_tabs_epoch = self.recent_gm_tabs_epoch.wrapping_add(1);
+    }
+    pub(crate) fn recent_gm_tab_available(&self, layout_id: Id, tab_id: Id) -> bool {
+        self.workspace
+            .as_ref()
+            .and_then(|status| status.recent_reopenable(layout_id, tab_id))
+            .is_some_and(|visit| match &visit.tab.destination {
+                Destination::Record { .. } => {
+                    visit.tab.destination.record_target().is_some_and(|target| {
+                        self.campaign
+                            .as_ref()
+                            .is_some_and(|campaign| campaign.contains_record(&target))
+                    })
+                }
+                Destination::Directory {
+                    directory: crate::workspace::DirectoryKind::Puzzles,
+                } => false,
+                _ => true,
+            })
+    }
+    pub(crate) fn reopen_recent_gm_tab(
+        &mut self,
+        scope: &(palette::Scope, u64),
+        layout_id: Id,
+        tab_id: Id,
+    ) {
+        if self.recent_gm_tabs_scope().as_ref() != Some(scope)
+            || !self.recent_gm_tabs_open()
+            || !self.direct_record_navigation_allowed()
+            || !self.workspace_action_controls_enabled()
+            || !self.recent_gm_tab_available(layout_id, tab_id)
         {
+            return;
+        }
+        self.recent_gm_tabs = None;
+        self.recent_gm_tabs_epoch = self.recent_gm_tabs_epoch.wrapping_add(1);
+        self.request_workspace_action(WorkspaceAction::ReopenRecent {
+            layout_id,
+            tab_id,
+            disposition: None,
+        });
+    }
+    pub(crate) fn request_workspace_action(&mut self, action: WorkspaceAction) {
+        if self.split_pointer_drag.is_some() {
+            return;
+        }
+        if !self.workspace_action_controls_enabled() {
+            if self.workspace_action_waiting_for_checkpoint() {
+                self.model.status =
+                    "Background checkpoint in progress; workspace action not sent. Try again when it completes."
+                        .into();
+            }
             return;
         }
         if action.may_change_focus() && self.draft_dirty() {
@@ -20343,6 +21445,7 @@ impl State {
                     self.toggle_shell_mode();
                 }
             }
+            Intent::Play => self.present(PresenterAction::Play),
             Intent::CloseSurface(surface) => self.close_owner_surface(surface),
             Intent::Campaign(action) => {
                 // The requested close/open/new follows a verified Save or
@@ -20403,6 +21506,12 @@ impl State {
     /// create an unreviewed placement, or confirm an armed destructive action.
     fn apply_specialized_navigation_draft(&mut self) -> bool {
         use crate::draft_navigation::Phase;
+        if self.child_location_dirty() {
+            self.model.status =
+                "Create or discard the new child Location explicitly before navigation Save."
+                    .into();
+            return true;
+        }
         if !self.specialized_navigation_draft() || self.model.map_label_dirty() {
             return false;
         }
@@ -20720,7 +21829,7 @@ impl State {
             && self.shell_interaction_gate(
                 !self.blocked()
                     || self.navigation_read_only()
-                    || (self.comparison_read_only()
+                    || (self.private_read_only_worker()
                         || self.elapsed_heartbeat_only()
                         || self.auto_recovery_pending.is_some())
                         && !self.workspace_input_blocked(),
@@ -20734,6 +21843,7 @@ impl State {
             && !self.draft_dirty()
             && !self.tab_drag_active()
             && self.dock_gesture.is_none()
+            && self.split_pointer_drag.is_none()
             && !self.show_recovery
             && self.pending.is_none()
             && self.pending_workspace.is_none()
@@ -20795,6 +21905,29 @@ impl State {
                     shell::Mode::Presenter => "shell-mode-presenter",
                 },
                 tx.by_keys(),
+            );
+        }
+    }
+    /// Mode changes after a verified output lifecycle operation still obey
+    /// every clean local-workspace guard. A late IME/editor input must never
+    /// be discarded merely because Play or Stop has been acknowledged.
+    fn transition_shell_after_output(&mut self, mode: shell::Mode) {
+        if self.shell_mode == mode {
+            return;
+        }
+        let status = self.model.status.clone();
+        self.toggle_shell_mode();
+        if self.shell_mode == mode {
+            // Keep the authoritative output acknowledgement/status rather
+            // than replacing it with an ordinary manual-mode-switch notice.
+            self.model.status = status;
+        } else if self.draft_dirty() {
+            self.model.status = format!(
+                "{status} Local draft retained; resolve it before switching workspace modes."
+            );
+        } else {
+            self.model.status = format!(
+                "{status} Current workspace retained until pending local interaction is resolved."
             );
         }
     }
@@ -21017,7 +22150,7 @@ impl State {
             && self.settings.is_none()
             && self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked(),
             ))
             && self.palette_scope().is_some()
@@ -21494,6 +22627,7 @@ impl State {
             presenter_reopen: true,
             presenter_navigation: true,
             mode_toggle: true,
+            save: true,
             help: true,
             ..Default::default()
         }
@@ -21517,7 +22651,7 @@ impl State {
             || !self.directory_scroll.borrow().is_empty()
             || !self.palette_environment(self.shell_interaction_gate(
                 !self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked(),
             ))
         {
@@ -21551,7 +22685,7 @@ impl State {
                     .as_ref()
                     .is_some_and(|c| &c.statblock_field_set == field)
                 && (!self.blocked()
-                    || (self.comparison_read_only() || self.elapsed_heartbeat_only())
+                    || (self.private_read_only_worker() || self.elapsed_heartbeat_only())
                         && !self.workspace_input_blocked())
                 && !self.settings_draft_blocked()
                 && !self.stop_requested
@@ -21608,15 +22742,16 @@ impl State {
     pub(crate) fn shell_key(&mut self, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         if let Some((epoch, _)) = self.settings_view() {
             // Modal has no underlying workspace shortcuts.
-            return self.settings_key(epoch, event, tx);
+            return self.settings_key(epoch, event, tx) || shell::reserved_close_tx(event, tx);
         }
         if self.palette.is_some() {
             // Scoped element preview owns palette arrows/Enter/Escape. Never
             // re-route a declined edit or a key focused on Stop globally.
-            return false;
+            // Mac Cmd+W still must not fall through to real-window close.
+            return shell::reserved_close_tx(event, tx);
         }
         let gm = self.shell_mode == shell::Mode::Gm;
-        let passive = (self.comparison_read_only() && !self.workspace_input_blocked())
+        let passive = (self.private_read_only_worker() && !self.workspace_input_blocked())
             || self.navigation_read_only();
         let elapsed = self.elapsed_heartbeat_only() && !self.workspace_input_blocked();
         let context = shell::Context {
@@ -21682,7 +22817,7 @@ impl State {
             shell::route_tx(event, tx, context)
         };
         let shell::Route::Dispatch(action) = route else {
-            return route == shell::Route::Suppressed;
+            return route == shell::Route::Suppressed || shell::reserved_close_tx(event, tx);
         };
         use shell::Action as A;
         if elapsed
@@ -21710,6 +22845,7 @@ impl State {
             return true;
         }
         match action {
+            A::Save => self.save_with_draft(),
             A::ToggleMode => {
                 let mode = if gm {
                     shell::Mode::Presenter
@@ -22338,16 +23474,32 @@ impl State {
             None => MonitorId::Unknown,
         }
     }
+    fn projector_monitor(display: &rune::Display) -> Monitor {
+        let id = Self::monitor_identity(display);
+        let bounds = match id {
+            MonitorId::MacOs(id) if crate::projector_policy::mac_display_unusable(id) => {
+                TopologyBounds::Unknown
+            }
+            MonitorId::MacOs(_) => TopologyBounds::MacGlobalPoints(display.native_bounds()),
+            // For an unidentified Mac screen native_bounds() falls back to
+            // per-screen physical coordinates, which are not comparable to
+            // the identified screens' global points. Do not guess.
+            MonitorId::Unknown if cfg!(target_os = "macos") => TopologyBounds::Unknown,
+            _ => TopologyBounds::DesktopPixels,
+        };
+        Monitor {
+            id,
+            origin: display.position,
+            size: display.size,
+            scale: display.scale,
+            bounds,
+        }
+    }
     pub(crate) fn display_choices(displays: &[rune::Display]) -> Vec<DisplayChoice> {
         displays
             .iter()
             .map(|d| DisplayChoice {
-                monitor: Monitor {
-                    id: Self::monitor_identity(d),
-                    origin: d.position,
-                    size: d.size,
-                    scale: d.scale,
-                },
+                monitor: Self::projector_monitor(d),
                 name: d.name.clone().unwrap_or_else(|| "Unnamed display".into()),
                 primary: d.primary,
             })
@@ -22431,6 +23583,26 @@ impl State {
                 Some("Selected projector is unavailable; choose output again.".into());
         }
     }
+    /// A suspended or inactive console cannot retain a verified physical
+    /// projector placement. Wake/unlock never grants a fresh output ticket.
+    pub(crate) fn projector_power_event(&mut self, event: rune::PowerEvent) {
+        if !matches!(
+            event,
+            rune::PowerEvent::WillSleep
+                | rune::PowerEvent::ScreenLocked
+                | rune::PowerEvent::SessionInactive
+        ) || !matches!(self.output_policy.output(), Output::Projector(_))
+        {
+            return;
+        }
+        let message = "Projector placement was invalidated by system sleep or session lock. Choose output again.";
+        if self.output_policy.fail_target() == OutputDecision::Stop {
+            self.projector_failure(message);
+        } else {
+            self.output_notice = Some(message.into());
+        }
+    }
+
     fn refresh_displays(&mut self) {
         self.display_event(Self::display_choices(&rune::displays()), None);
     }
@@ -22451,6 +23623,19 @@ impl State {
             || self.settings.is_some()
             || !self.presenter_action_enabled(action)
         {
+            return;
+        }
+        if matches!(action, PresenterAction::Play)
+            && !self.model.active()
+            && self.shell_mode == shell::Mode::Gm
+            && self.draft_dirty()
+        {
+            // The automatic GM→Presenter transition is a real navigation.
+            // Resolve its one draft before even creating an output ticket
+            // or a projector window, not after publishing saved content.
+            if self.draft_navigation_prompt_available() {
+                self.begin_draft_transition(crate::draft_navigation::Intent::Play);
+            }
             return;
         }
         if !matches!(action, PresenterAction::Play) || self.output_ticket.is_some() {
@@ -22503,10 +23688,21 @@ impl State {
         }
     }
     fn request_stop(&mut self) {
+        if self.draft_transition.as_ref().is_some_and(|transition| {
+            matches!(transition.intent, crate::draft_navigation::Intent::Play)
+        }) {
+            // Stop supersedes the not-yet-dispatched Play even if an explicit
+            // Apply or Save is already in flight. Drain that authorized
+            // operation normally; with no transition, never dispatch another
+            // Save or Play and never discard its retained local draft.
+            self.draft_transition = None;
+            self.stop_canceled_play = true;
+        }
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
         self.settings = None;
         self.sidebar_drag = None;
+        self.split_pointer_drag = None;
         self.cancel_docking();
         if let Some(map) = self.model.active_map.as_mut() {
             map.canvas.cancel_pan();
@@ -22520,22 +23716,30 @@ impl State {
             return;
         }
         self.stop_requested = true;
-        self.model.status = "Player cleared immediately. Waiting for authoritative Stop…".into();
+        self.model.status =
+            self.stop_progress("Player cleared immediately. Waiting for authoritative Stop…");
         if !self.busy() {
             self.submit_stop();
+        }
+    }
+    fn stop_progress(&self, detail: impl AsRef<str>) -> String {
+        if self.stop_canceled_play {
+            format!("Pending Play canceled. {}", detail.as_ref())
+        } else {
+            detail.as_ref().into()
         }
     }
     fn submit_stop(&mut self) {
         if self.failed {
             self.model.status =
-                "Player cleared; host unavailable, Stop outcome not confirmed.".into();
+                self.stop_progress("Player cleared; host unavailable, Stop outcome not confirmed.");
             return;
         }
         let reconcile = self.reconcile_required.is_some();
         if reconcile && self.model.npc_draft_dirty() {
             self.recovery_draft = Some(self.model.description.text.clone());
         }
-        if let Err(error) = self.submit(
+        match self.submit(
             Box::new(move |m| {
                 if reconcile {
                     // Valid but unsupported mutation acknowledgement may have
@@ -22550,7 +23754,15 @@ impl State {
             }),
             true,
         ) {
-            self.model.status = format!("Player cleared; Stop not confirmed: {error}");
+            Err(error) => {
+                self.model.status =
+                    self.stop_progress(format!("Player cleared; Stop not confirmed: {error}"));
+            }
+            Ok(()) if self.stop_canceled_play => {
+                self.model.status = self
+                    .stop_progress("Player cleared immediately. Waiting for authoritative Stop…");
+            }
+            Ok(()) => {}
         }
     }
     pub fn confirm_pending(&mut self, decision: Decision) {
@@ -22773,8 +23985,214 @@ impl State {
             }
         }
     }
+    fn pending_resize_focus_restore_key(
+        &self,
+        pending: &PendingResize,
+        focused_key: Option<&str>,
+    ) -> Option<String> {
+        pending
+            .keyboard_focus
+            .as_ref()
+            .filter(|scope| {
+                let workspace = self.model.workspace.as_ref();
+                let ratio_changes = workspace
+                    .and_then(|w| w.state.working.tree.split_ratio(pending.split_id))
+                    .is_some_and(|current| (current - f64::from(pending.ratio)).abs() >= 1e-6);
+                ratio_changes
+                    && resize_focus_scope_is_current(
+                        scope,
+                        ResizeFocusCurrent {
+                            split_id: pending.split_id,
+                            focused_key,
+                            gm_mode: self.shell_mode == shell::Mode::Gm,
+                            camera_only: self.camera_only_input(),
+                            blocked: self.blocked(),
+                            campaign_id: workspace.map(|w| w.campaign_id.as_str()),
+                            workspace_revision: workspace.map(|w| w.workspace_revision),
+                            layout_id: workspace.map(|w| w.state.active_layout),
+                            split_present: workspace.is_some_and(|w| {
+                                w.state.working.tree.split_ratio(pending.split_id).is_some()
+                            }),
+                        },
+                    )
+            })
+            .map(|scope| scope.key.clone())
+    }
+
+    pub(crate) fn split_pointer_scope(&self, split_id: Id) -> Option<SplitPointerScope> {
+        if self.shell_mode != shell::Mode::Gm
+            || !self.workspace_action_controls_enabled()
+            || self.camera_only_input()
+            || self.model.pending_resize.is_some()
+            || self.model.pending_camera.is_some()
+            || self.sidebar_drag.is_some()
+            || self.display_pointer.is_some()
+            || self.dock_gesture.is_some()
+            || self.tab_drag_active()
+            || self.show_recovery
+            || self.show_keyboard_help
+            || self.settings.is_some()
+            || self.palette.is_some()
+            || self.scroll_pending()
+            || self
+                .camera_queue
+                .as_ref()
+                .is_some_and(|q| q.remaining(Instant::now()).is_some())
+        {
+            return None;
+        }
+        let campaign = self.campaign.as_ref()?;
+        let workspace = self.workspace.as_ref()?;
+        if campaign.id != workspace.campaign_id {
+            return None;
+        }
+        Some(SplitPointerScope {
+            generation: self.generation,
+            mode_generation: self.mode_generation,
+            campaign_id: campaign.id.clone(),
+            campaign_revision: self.revision,
+            path: self.active_path.clone(),
+            workspace_revision: workspace.workspace_revision,
+            layout_id: workspace.state.active_layout,
+            split_id,
+            accepted: workspace.state.working.tree.split_ratio(split_id)?,
+        })
+    }
+
+    pub(crate) fn split_pointer_active(&self) -> bool {
+        self.split_pointer_drag.is_some()
+    }
+
+    pub(crate) fn split_pointer_active_for(&self, split_id: Id) -> bool {
+        self.split_pointer_drag
+            .as_ref()
+            .is_some_and(|drag| drag.scope.split_id == split_id)
+    }
+
+    pub(crate) fn split_render_ratio(&self, split_id: Id, accepted: f64) -> f32 {
+        self.split_pointer_drag
+            .as_ref()
+            .filter(|drag| {
+                drag.scope.split_id == split_id
+                    && self.split_pointer_scope(split_id).as_ref() == Some(&drag.scope)
+            })
+            .map_or_else(
+                || self.model.split_ratio(split_id, accepted),
+                |drag| drag.ratio,
+            )
+    }
+
+    pub(crate) fn split_bounds(&self, available: f32) -> (f32, f32) {
+        split_ratio_bounds(available)
+    }
+
+    pub(crate) fn pointer_split_resize(
+        &mut self,
+        scope: Option<&SplitPointerScope>,
+        axis: crate::workspace::Axis,
+        available: f32,
+        drag: &mut rune::Drag,
+        tx: &mut Tx,
+    ) {
+        let Some(id) = sidebar::gesture_id(drag) else {
+            tx.live_only();
+            return;
+        };
+        let current = scope.and_then(|scope| self.split_pointer_scope(scope.split_id));
+        if scope.is_none() || current.as_ref() != scope || drag.cancelled() {
+            if self.split_pointer_drag.as_ref().is_some_and(|d| d.id == id) {
+                self.split_pointer_drag = None;
+            } else {
+                tx.live_only();
+            }
+            return;
+        }
+        let scope = scope.expect("current split scope");
+        match drag.phase {
+            rune::Phase::Down
+                if self.split_pointer_drag.is_none()
+                    && available.is_finite()
+                    && available > 0.0 =>
+            {
+                self.split_pointer_drag = Some(SplitPointerDrag {
+                    id,
+                    scope: scope.clone(),
+                    available,
+                    axis,
+                    ratio: split_ratio_clamped(scope.accepted as f32, available),
+                });
+            }
+            rune::Phase::Move | rune::Phase::Up => {
+                if !self
+                    .split_pointer_drag
+                    .as_ref()
+                    .is_some_and(|d| d.id == id && &d.scope == scope && d.axis == axis)
+                {
+                    tx.live_only();
+                    return;
+                }
+                let mut pending = self.split_pointer_drag.take().expect("exact gesture");
+                // The captured pointer's travel is in the original container
+                // points. A resized/remounted container is a new gesture.
+                if !available.is_finite() || (available - pending.available).abs() > 0.5 {
+                    return;
+                }
+                let delta = match axis {
+                    crate::workspace::Axis::Horizontal => {
+                        if drag.direction() == rune::Direction::Rtl {
+                            -drag.dx
+                        } else {
+                            drag.dx
+                        }
+                    }
+                    crate::workspace::Axis::Vertical => drag.dy,
+                };
+                if !delta.is_finite() {
+                    return;
+                }
+                pending.ratio = split_ratio_clamped(
+                    split_ratio_clamped(scope.accepted as f32, pending.available)
+                        + delta / pending.available,
+                    pending.available,
+                );
+                if drag.phase == rune::Phase::Move {
+                    self.split_pointer_drag = Some(pending);
+                    tx.instant();
+                    return;
+                }
+                // Release only. No pending Model preview ever existed; no
+                // timer, flush, Stop, or stale mouse-up can commit one.
+                let ratio = f64::from(pending.ratio);
+                if delta.abs() < f32::EPSILON || (ratio - scope.accepted).abs() < 1e-6 {
+                    return;
+                }
+                let scope = pending.scope;
+                if let Err(error) = self.submit_inner(
+                    Box::new(move |model| {
+                        if !scope.matches(model) {
+                            return Err(
+                                "Split resize scope changed before release submission.".into()
+                            );
+                        }
+                        model.apply_workspace(WorkspaceAction::Resize {
+                            split_id: scope.split_id,
+                            ratio,
+                        })
+                    }),
+                    false,
+                    false,
+                ) {
+                    self.model.status = error;
+                }
+            }
+            _ => tx.live_only(),
+        }
+    }
+
     pub fn preview_split_resize(&mut self, split_id: Id, ratio: f32, tx: &mut Tx) {
-        if self.blocked() {
+        // This path is now only keyboard/assistive adjustment. Keep the
+        // existing debounce and keyboard-only focus lease unchanged.
+        if self.blocked() || self.split_pointer_drag.is_some() {
             return;
         }
         if self
@@ -22786,7 +24204,12 @@ impl State {
             self.report(Model::flush_workspace_resize);
             return;
         }
-        self.model.preview_split_resize(split_id, ratio);
+        let focused_key = tx
+            .by_keys()
+            .then(|| tx.focused().map(str::to_owned))
+            .flatten();
+        self.model
+            .preview_split_resize(split_id, ratio, focused_key);
         tx.wake_after(Duration::from_millis(150));
     }
     fn close_player_ui(&mut self) {
@@ -22824,6 +24247,7 @@ impl State {
         let drawn_hint_alpha = Arc::new(AtomicU32::new(f32::NAN.to_bits()));
         let player_hint_alpha = drawn_hint_alpha.clone();
         let size = (target.size.0.min(720), target.size.1.min(520));
+        let logical_start = target.logical_start_position();
         let spec = AppSpec {
             on_key: Some(PlayerWindow::escape),
             poll: Some(PlayerWindow::poll_hint),
@@ -22837,7 +24261,7 @@ impl State {
         let app = App::new(spec)
             .window_options(rune::WindowOptions {
                 borderless: true,
-                position: Some(target.origin),
+                position: logical_start.is_none().then_some(target.origin),
                 physical_size: Some(size),
                 min_size: Some((0., 0.)),
                 resizable: false,
@@ -22882,6 +24306,11 @@ impl State {
             })
             .on_placement(PlayerWindow::projector_placement)
             .on_close(|p, _| p.signal_close());
+        let app = if let Some(position) = logical_start {
+            app.logical_position(position)
+        } else {
+            app
+        };
         let handle = app.handle();
         let window = rune::open_window(WindowSpec::from_app("player", app));
         self.player_window = Some(PlayerConnection {
@@ -22915,8 +24344,15 @@ impl State {
         {
             return Observation::Unavailable;
         }
+        // The global native rectangle is independently queried from the
+        // actual display handle, not inferred from requested coordinates.
+        let observed = Self::projector_monitor(&display);
+        if !matches!(self.output_policy.output(), Output::Projector(target) if &observed == target)
+        {
+            return Observation::Unavailable;
+        }
         Observation::Placed(Placement {
-            monitor: Self::monitor_identity(&display),
+            monitor: observed.id,
             content_origin: placement.content_position,
             content_size: placement.content_size,
             full_screen: placement.full_screen,
@@ -23174,6 +24610,7 @@ impl State {
     }
 
     fn fail_closed(&mut self, error: String) {
+        self.clear_map_thumbnails();
         self.navigation_read_pending = None;
         self.note_copy_epoch.revoke();
         self.deferred_gm_navigation = None;
@@ -23230,7 +24667,7 @@ impl State {
             self.editor_conflict =
                 Some("Host unavailable; retained draft cannot be retried automatically.".into());
         }
-        self.model.status = error;
+        self.model.status = self.stop_progress(error);
         if let Some(worker) = &mut self.worker {
             worker.shutdown();
         }
@@ -23271,6 +24708,10 @@ impl State {
             } else if let Some(quit) = self.deferred_exit.take() {
                 self.request_exit(quit);
             }
+            return;
+        }
+        if let Some(attempt) = self.map_thumbnail_attempt.take() {
+            self.adopt_map_thumbnail(attempt, ticket, outcome);
             return;
         }
         if let Some(attempt) = self.comparison_pending.take() {
@@ -23395,8 +24836,8 @@ impl State {
         let mut submitted = ticket.guard.clone();
         submitted.draft_generation = current.draft_generation;
         if submitted != current {
-            if let Some((ticket, _)) = self.pending_map_prepare.take() {
-                self.map_create.cancel_prepare(&ticket);
+            if let Some(pending) = self.pending_map_prepare.take() {
+                self.map_create.cancel_prepare(&pending.ticket);
             }
             self.fail_closed("Stale host/campaign/revision result guard. Mutation may have been acknowledged; no automatic retry or stale publication.".into());
             return;
@@ -23513,6 +24954,9 @@ impl State {
         let had_faction_mutation_ack = matches!(&faction_ack, Some(FactionAck::Mutation(..)));
         let recovery_ack = outcome.model.recovery_ack.take();
         let restored_draft_fields = std::mem::take(&mut outcome.model.restored_draft_fields);
+        let restored_draft_revision = outcome.model.restored_draft_revision.take();
+        let restored_draft_source_campaign_id =
+            outcome.model.restored_draft_source_campaign_id.take();
         let artwork_ack = outcome.model.artwork_ack.take();
         let artwork_prepared = outcome.model.artwork_prepared.take();
         let card_ack = outcome.model.card_ack.take();
@@ -23520,6 +24964,7 @@ impl State {
         let item_created = outcome.model.item_created.take();
         let measure_ack = outcome.model.map_measure_ack.take();
         let map_created = outcome.model.map_created.take();
+        let child_location_created = outcome.model.child_location_created.take();
         let atlas_prepared = outcome.model.atlas_prepared.take();
         let scene_ack = outcome.model.scene_ack.take();
         let discarded = outcome.model.editor_discarded
@@ -24079,8 +25524,11 @@ impl State {
                             &sent,
                             &prior,
                             catalog,
-                            next,
-                            owner.record,
+                            affiliations::AcceptedFactionOwner {
+                                guard: next,
+                                record: owner.record,
+                                catalog: &next_catalog,
+                            },
                             &raw,
                         )?;
                         self.faction_panel_catalog = Some(next_catalog);
@@ -24278,7 +25726,10 @@ impl State {
             self.model.blank_player();
             self.close_player_ui();
         }
+        let child_result = child_location_created
+            .map_or(Ok(()), |submission| self.adopt_child_location(submission));
         if let Err(error) = artwork_result
+            .and(child_result)
             .and(relationship_result)
             .and(faction_result)
             .and(card_result)
@@ -24375,6 +25826,8 @@ impl State {
         }
         if !restored_draft_fields.is_empty() {
             self.recovered_review_campaign = self.campaign.as_ref().map(|c| c.id.clone());
+            self.recovered_review_source_campaign_id = restored_draft_source_campaign_id;
+            self.recovered_review_revision = restored_draft_revision;
             self.retired_host_texts.extend(restored_draft_fields);
             self.model.status = "Detached campaign restored with private unapplied editor buffers. Review/copy or explicitly discard; no automatic Apply or Save.".into();
         }
@@ -24479,8 +25932,16 @@ impl State {
                 self.reconcile_required = Some("Refresh incomplete".into());
             }
         }
+        let accepted_start = outcome.error.is_none()
+            && !outcome.stopping
+            && prior_playback == Some(Playback::Stopped)
+            && self.model.raise_player;
         if let Some(error) = outcome.error {
-            self.model.status = error;
+            self.model.status = if outcome.stopping {
+                self.stop_progress(error)
+            } else {
+                error
+            };
             if outcome.stopping {
                 self.stop_requested = true;
                 self.close_player_ui();
@@ -24492,6 +25953,9 @@ impl State {
             if std::mem::take(&mut self.stop_from_player_close) {
                 self.model.status =
                     "Player window closed. Presentation stopped; checkpoint retained.".into();
+            }
+            if std::mem::take(&mut self.stop_canceled_play) {
+                self.model.status = "Pending Play canceled. Player output stopped; already accepted changes retained.".into();
             }
             if let Some(quit) = self.confirmed_exit_after_stop.take() {
                 if (self.draft_dirty() || self.recovery_draft.is_some())
@@ -24505,6 +25969,7 @@ impl State {
                 }
                 return;
             }
+            self.transition_shell_after_output(shell::Mode::Gm);
         }
         if self.stop_requested {
             self.close_player_ui();
@@ -24515,6 +25980,24 @@ impl State {
             return;
         }
         self.adopt_player_ui();
+        // Only explicit Play's accepted independent public frame can raise
+        // a player window. Do not switch modes during a delayed/rejected
+        // Play, a re-raise while already active, or lost projector placement.
+        if accepted_start
+            && !self.stop_requested
+            && self.model.active()
+            && self.model.has_accepted_player_frame()
+            && self.output_ticket.is_some_and(|ticket| {
+                self.player_window.as_ref().is_some_and(|connection| {
+                    connection.ticket == ticket
+                        && !connection.closed.load(Ordering::Acquire)
+                        && connection.valid.load(Ordering::Acquire)
+                        && connection.authorized.load(Ordering::Acquire)
+                })
+            })
+        {
+            self.transition_shell_after_output(shell::Mode::Presenter);
+        }
         if !self.busy() {
             if let Some(decision) = self.deferred_confirm.take() {
                 self.confirm_pending(decision);
@@ -24600,7 +26083,9 @@ impl State {
             .collect()
     }
     fn detect_late_dossier(&mut self) -> bool {
-        if !(self.dossier.detached_dirty() || self.stale_dossier.detached_dirty())
+        if !(self.dossier.detached_dirty()
+            || self.stale_dossier.detached_dirty()
+            || self.detached_child_name_dirty())
             || self.editor_conflict.is_some()
         {
             return false;
@@ -24618,6 +26103,7 @@ impl State {
         self.dossier
             .retained_fields()
             .chain(self.stale_dossier.retained_fields())
+            .chain(self.child_location_retained_fields())
     }
     fn detect_late_artwork(&mut self) -> bool {
         if !(self.artwork_editor.has_late_path() || self.stale_artwork_editor.has_late_path())
@@ -24679,6 +26165,42 @@ impl State {
         if !self.draft_dirty() {
             return vec![];
         }
+        if let Some(fields) = self.capture_session_place_note_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_capture_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_metadata_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_beat_title_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_beat_note_leaf_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_session_note_leaf_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_thread_reminder_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_thread_note_leaf_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_npc_text_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_npc_note_leaf_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_dossier_recovery() {
+            return fields;
+        }
+        if let Some(fields) = self.capture_item_recovery() {
+            return fields;
+        }
         let mut fields = Vec::new();
         let owner = self
             .loaded_editor
@@ -24698,8 +26220,8 @@ impl State {
                 self.model.description.preedit().map(|(s, _)| s),
             );
         }
-        for (value, preedit) in self.retained_npc_name() {
-            if !value.is_empty() || preedit.is_some() {
+        for (index, (value, preedit)) in self.retained_npc_name().into_iter().enumerate() {
+            if (index == 0 && self.npc_name_dirty()) || !value.is_empty() || preedit.is_some() {
                 add("NPC name", value, preedit);
             }
         }
@@ -24707,9 +26229,27 @@ impl State {
             for (name, value, preedit) in reference.retained_fields() {
                 add(name, value, preedit);
             }
+            for (name, value, preedit) in reference.retained_trait_fields() {
+                add(&name, value, preedit);
+            }
+        }
+        for (index, (value, preedit)) in self.retained_reference_input().into_iter().enumerate() {
+            if !value.is_empty() || preedit.is_some() {
+                add(
+                    &format!("Detached private reference input {}", index + 1),
+                    value,
+                    preedit,
+                );
+            }
         }
         for (name, value, preedit) in self.retained_dossier_fields() {
             add(name, value, preedit);
+        }
+        if let Some(parent) = self.dossier.retained_parent() {
+            add("Dossier parent choice", parent, None);
+        }
+        if let Some(parent) = self.stale_dossier.retained_parent() {
+            add("Detached dossier parent choice", parent, None);
         }
         for (name, value, preedit) in self
             .retained_inventory_fields()
@@ -24795,6 +26335,28 @@ impl State {
                 "Session quick capture",
                 self.session_editor.retained_capture(),
                 self.session_editor.retained_capture_preedit(),
+            );
+        }
+        // Public-on-Apply title input is private review text until an
+        // explicitly confirmed mutation. Recovery must never submit it.
+        if let Some(guard) = self.map_tools.title_guard()
+            && let Some(edit) = self.map_tools.title_text()
+        {
+            add(
+                &format!(
+                    "Public map title (GM-only review; map {}; revision {})",
+                    guard.owner.map_id, guard.owner.revision
+                ),
+                &edit.text,
+                edit.preedit().map(|(s, _)| s),
+            );
+        }
+        if self.map_tools.detached_title_dirty() {
+            let edit = self.map_tools.detached_title_text();
+            add(
+                "Detached public map title (GM-only review; no replay)",
+                &edit.text,
+                edit.preedit().map(|(s, _)| s),
             );
         }
         if let Some(map) = self
@@ -24962,6 +26524,12 @@ impl State {
             self.sidebar_drag = None;
             changed = true;
         }
+        if self.split_pointer_drag.as_ref().is_some_and(|drag| {
+            self.split_pointer_scope(drag.scope.split_id).as_ref() != Some(&drag.scope)
+        }) {
+            self.split_pointer_drag = None;
+            changed = true;
+        }
         if self.settings.is_some() && !self.settings_valid() {
             // External invalidation must not move focus into replacement state.
             self.settings = None;
@@ -25070,11 +26638,21 @@ impl State {
                     changed = true;
                 }
                 Ok(Some(Event::Completed(completion))) => {
+                    let prior_mode = self.shell_mode;
                     match completion.result {
                         Ok(outcome) => self.adopt(completion.ticket, outcome),
                         Err(error) => self.fail_closed(format!(
                             "Host work failed: {error:?}; no automatic retry."
                         )),
+                    }
+                    if self.shell_mode != prior_mode {
+                        tx.focus_when_shown(
+                            match self.shell_mode {
+                                shell::Mode::Gm => "shell-mode-gm",
+                                shell::Mode::Presenter => "shell-mode-presenter",
+                            },
+                            tx.by_keys(),
+                        );
                     }
                     changed = true;
                 }
@@ -25153,6 +26731,7 @@ impl State {
         // that claim; the release wakes this loop and timers remain due.
         if self.busy()
             || self.sidebar_drag.is_some()
+            || self.split_pointer_drag.is_some()
             || self.display_pointer.is_some()
             || self.dock_gesture.is_some()
             || self.tab_drag_active()
@@ -25196,7 +26775,22 @@ impl State {
             }
             if let Some(p) = &self.model.pending_resize {
                 if now >= p.due {
+                    let restore_focus = self.pending_resize_focus_restore_key(p, tx.focused());
+                    let was_idle = self
+                        .worker
+                        .as_ref()
+                        .is_some_and(|worker| worker.outstanding().is_none());
                     self.report(Model::flush_workspace_resize);
+                    let submitted = was_idle
+                        && self
+                            .worker
+                            .as_ref()
+                            .is_some_and(|worker| worker.outstanding().is_some());
+                    if submitted && let Some(key) = restore_focus {
+                        // The workspace is inert while the worker is outstanding. Rune waits
+                        // until this exact handle is focusable and cancels if the user takes over.
+                        tx.focus_when_shown(key, true);
+                    }
                     return true;
                 }
                 tx.wake_after(Duration::from_secs_f64((p.due - now).max(0.001)));
@@ -25247,10 +26841,15 @@ impl State {
             }
         }
         changed |= self.process_image_jobs(tx);
+        changed |= self.poll_map_thumbnails(tx);
         changed |= self.poll_comparison();
         changed
     }
 }
 
+mod child_location;
+mod recovery_draft;
 #[cfg(test)]
 mod tests;
+
+mod map_thumbnails;

@@ -70,6 +70,10 @@ exact method/action/acknowledgement audit, and fresh CLI readback. It checks:
 The verifier can be reproduced against the matching built native and v27
 host with Linux system Python + Gio/GLib, Xvfb, xfwm4, xdotool and ImageMagick:
 
+The aggregate runner invocation below is historical, matching this proof's
+frozen registry. For current checkouts use the explicit profile and build hash
+pins in [selected native regression batches](development.md#selected-native-regression-batches-linux).
+
 ```sh
 CAMPAIGN_HOST=/path/to/campaign CAMPAIGN_NATIVE_BIN=/path/to/campaign-native \
   /usr/bin/python3 apps/campaign-native/scripts/verify-tab-view-positions-x11.py /tmp/tab-positions-proof

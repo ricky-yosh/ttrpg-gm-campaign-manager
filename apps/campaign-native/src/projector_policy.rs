@@ -15,30 +15,115 @@ pub(crate) enum MonitorId {
     Wayland(u32),
 }
 
+/// The pinned Rune monitor enumeration may hide mirrored secondaries. Use
+/// the already-locked platform binding to query the actual mirror set, never
+/// assuming a single reported monitor is an extended display.
+pub(crate) fn mac_display_unusable(id: u32) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let display = core_graphics::display::CGDisplay::new(id);
+        !display.is_active() || display.is_in_mirror_set()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = id;
+        false
+    }
+}
+
+/// The desktop-wide coordinate space used for topology, not the backing
+/// pixels used by Rune's window placement and renderer. On macOS physical
+/// origins are scaled separately per display and must never be compared
+/// across displays of different scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum TopologyBounds {
+    DesktopPixels,
+    MacGlobalPoints([f64; 4]),
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Monitor {
     pub id: MonitorId,
+    /// Physical origin in the selected display's own scale.
     pub origin: (i32, i32),
+    /// Backing pixel dimensions, used for full-coverage blank/placement checks.
     pub size: (u32, u32),
     pub scale: f64,
+    pub bounds: TopologyBounds,
 }
 
 impl Monitor {
+    fn topology_rect(&self) -> Option<[f64; 4]> {
+        let rect = match self.bounds {
+            TopologyBounds::DesktopPixels if !matches!(self.id, MonitorId::MacOs(_)) => [
+                f64::from(self.origin.0),
+                f64::from(self.origin.1),
+                f64::from(self.size.0),
+                f64::from(self.size.1),
+            ],
+            TopologyBounds::MacGlobalPoints(rect) if matches!(self.id, MonitorId::MacOs(_)) => {
+                // The pin's Cocoa monitor converts logical bounds to physical
+                // pixels with per-monitor scale and rounding. Reject stale,
+                // invalid or inconsistent coordinate observations rather than
+                // relaxing exact physical coverage requirements.
+                if !self.scale.is_finite()
+                    || self.scale <= 0.0
+                    || (rect[0] * self.scale).round() != f64::from(self.origin.0)
+                    || (rect[1] * self.scale).round() != f64::from(self.origin.1)
+                    || (rect[2] * self.scale).round() != f64::from(self.size.0)
+                    || (rect[3] * self.scale).round() != f64::from(self.size.1)
+                {
+                    return None;
+                }
+                rect
+            }
+            _ => return None,
+        };
+        let [x, y, w, h] = rect;
+        (rect.iter().all(|v| v.is_finite())
+            && w > 0.0
+            && h > 0.0
+            && (x + w).is_finite()
+            && (y + h).is_finite())
+        .then_some(rect)
+    }
+
+    /// Rune's logical positioning API avoids ambiguity when different Mac
+    /// screens' physical rectangles appear to overlap. Other platforms keep
+    /// their previously verified physical positioning.
+    pub(crate) fn logical_start_position(&self) -> Option<(f64, f64)> {
+        if !matches!(self.bounds, TopologyBounds::MacGlobalPoints(_)) {
+            return None;
+        }
+        let [x, y, _, _] = self.topology_rect()?;
+        Some((x, y))
+    }
+
     fn supported(&self) -> bool {
         !matches!(self.id, MonitorId::Wayland(_) | MonitorId::Unknown)
             && self.size.0 > 0
             && self.size.1 > 0
             && self.scale.is_finite()
             && self.scale > 0.0
+            && self.topology_rect().is_some()
     }
 
     fn overlaps(&self, other: &Self) -> bool {
-        let (x, y) = (i64::from(self.origin.0), i64::from(self.origin.1));
-        let (ox, oy) = (i64::from(other.origin.0), i64::from(other.origin.1));
-        x < ox + i64::from(other.size.0)
-            && ox < x + i64::from(self.size.0)
-            && y < oy + i64::from(other.size.1)
-            && oy < y + i64::from(self.size.1)
+        // Unknown topology, or mixing global points with desktop physical
+        // pixels, cannot establish a unique target. In particular an
+        // unidentified Mac display must not be silently dropped.
+        if matches!(self.bounds, TopologyBounds::MacGlobalPoints(_))
+            != matches!(other.bounds, TopologyBounds::MacGlobalPoints(_))
+        {
+            return true;
+        }
+        let (Some([x, y, w, h]), Some([ox, oy, ow, oh])) =
+            (self.topology_rect(), other.topology_rect())
+        else {
+            return true;
+        };
+        x < ox + ow && ox < x + w && y < oy + oh && oy < y + h
     }
 }
 
@@ -204,9 +289,17 @@ impl Policy {
         target.supported()
             && monitors.iter().filter(|m| m.id == target.id).count() == 1
             && monitors.iter().any(|m| m == target)
-            && !monitors
-                .iter()
-                .any(|m| m.id != target.id && target.overlaps(m))
+            && !monitors.iter().any(|m| {
+                m.id != target.id
+                    && (target.overlaps(m)
+                            // Rune's immediate placement callback exposes the
+                            // display's physical tuple and scale, not its ID.
+                            // Require that descriptor be unique too; the GM's
+                            // live handle observation separately verifies ID.
+                            || (target.origin == m.origin
+                                && target.size == m.size
+                                && target.scale == m.scale))
+            })
     }
 
     fn next_generation(&mut self) -> Result<(), &'static str> {
@@ -374,6 +467,7 @@ mod tests {
             origin,
             size: (1920, 1080),
             scale: 1.0,
+            bounds: TopologyBounds::DesktopPixels,
         }
     }
 
@@ -538,11 +632,7 @@ mod tests {
     #[test]
     fn platform_id_variants_and_unknown_overlap() {
         let mut policy = Policy::default();
-        for id in [
-            MonitorId::X11Output(1),
-            MonitorId::Windows(isize::MAX),
-            MonitorId::MacOs(1),
-        ] {
+        for id in [MonitorId::X11Output(1), MonitorId::Windows(isize::MAX)] {
             let target = Monitor {
                 id,
                 ..monitor(1, (0, 0))
@@ -566,6 +656,125 @@ mod tests {
                 .choose_projector(target.clone(), &[target, unidentified])
                 .is_err()
         );
+    }
+
+    fn mac_monitor(id: u32, bounds: [f64; 4], scale: f64) -> Monitor {
+        Monitor {
+            id: MonitorId::MacOs(id),
+            origin: (
+                (bounds[0] * scale).round() as i32,
+                (bounds[1] * scale).round() as i32,
+            ),
+            size: (
+                (bounds[2] * scale).round() as u32,
+                (bounds[3] * scale).round() as u32,
+            ),
+            scale,
+            bounds: TopologyBounds::MacGlobalPoints(bounds),
+        }
+    }
+
+    #[test]
+    fn mac_mixed_scale_uses_global_points_not_apparently_overlapping_pixels() {
+        let retina = mac_monitor(1, [0.0, 0.0, 1440.0, 900.0], 2.0);
+        let projector = mac_monitor(2, [1440.0, 0.0, 1920.0, 1080.0], 1.0);
+        // Physical origin of projector lies inside Retina backing pixels;
+        // neither screen overlaps in CoreGraphics' global point space.
+        assert!(projector.origin.0 < retina.origin.0 + retina.size.0 as i32);
+        let monitors = [retina.clone(), projector.clone()];
+        assert!(Policy::matches_unique(&retina, &monitors));
+        assert!(Policy::matches_unique(&projector, &monitors));
+        assert_eq!(projector.logical_start_position(), Some((1440.0, 0.0)));
+        let above_left = mac_monitor(3, [-1440.0, -900.0, 1440.0, 900.0], 2.0);
+        assert!(Policy::matches_unique(
+            &above_left,
+            &[retina, above_left.clone()]
+        ));
+        assert_eq!(above_left.logical_start_position(), Some((-1440.0, -900.0)));
+    }
+
+    #[test]
+    fn mac_rejects_mirrors_inconsistent_and_unknown_topology() {
+        let target = mac_monitor(1, [0.0, 0.0, 1440.0, 900.0], 2.0);
+        let mirror = mac_monitor(2, [0.0, 0.0, 1440.0, 900.0], 1.0);
+        assert!(!Policy::matches_unique(&target, &[target.clone(), mirror]));
+        let partial_overlap = mac_monitor(2, [1439.0, 0.0, 1000.0, 900.0], 1.0);
+        assert!(!Policy::matches_unique(
+            &target,
+            &[target.clone(), partial_overlap]
+        ));
+        let adjacent = mac_monitor(2, [1440.0, 0.0, 1920.0, 1080.0], 1.0);
+        let unknown = Monitor {
+            id: MonitorId::Unknown,
+            bounds: TopologyBounds::Unknown,
+            ..adjacent.clone()
+        };
+        assert!(!Policy::matches_unique(&target, &[target.clone(), unknown]));
+        for bounds in [
+            TopologyBounds::DesktopPixels,
+            TopologyBounds::MacGlobalPoints([1440.0, f64::NAN, 1920.0, 1080.0]),
+            TopologyBounds::MacGlobalPoints([1441.0, 0.0, 1920.0, 1080.0]),
+            TopologyBounds::MacGlobalPoints([1440.0, 0.0, 0.0, 1080.0]),
+        ] {
+            let invalid = Monitor {
+                bounds,
+                ..adjacent.clone()
+            };
+            assert!(!Policy::matches_unique(
+                &invalid,
+                std::slice::from_ref(&invalid)
+            ));
+            assert!(!Policy::matches_unique(&target, &[target.clone(), invalid]));
+        }
+    }
+
+    #[test]
+    fn mac_startup_requires_backing_coverage_then_revokes_on_geometry_change() {
+        let target = mac_monitor(1, [1920.0, 0.0, 1440.0, 900.0], 2.0);
+        let other = mac_monitor(2, [0.0, 0.0, 1920.0, 1080.0], 1.0);
+        let monitors = [other, target.clone()];
+        let mut policy = Policy::default();
+        policy.choose_projector(target.clone(), &monitors).unwrap();
+        let ticket = policy.start(&monitors).unwrap();
+        let now = std::time::Instant::now();
+        let mut startup = Startup::new(target.clone(), now).unwrap();
+        let Observation::Placed(correct) = placement(&target) else {
+            unreachable!()
+        };
+        let windowed = Placement {
+            full_screen: false,
+            content_size: (720, 520),
+            ..correct
+        };
+        assert_eq!(
+            startup.observe(Observation::Placed(windowed), now, false),
+            StartupAction::EnterFullscreen
+        );
+        // A rectangle covering only 1440x900 physical pixels is half the
+        // target's true backing dimensions, not a full-screen confirmation.
+        let point_sized = Placement {
+            content_size: (1440, 900),
+            ..correct
+        };
+        assert_eq!(
+            startup.observe(Observation::Placed(point_sized), now, true),
+            StartupAction::Wait
+        );
+        assert_eq!(
+            startup.observe(placement(&target), now, false),
+            StartupAction::Wait
+        );
+        assert_eq!(
+            startup.observe(placement(&target), now, true),
+            StartupAction::Confirmed
+        );
+        assert_eq!(
+            policy.observe(ticket, placement(&target), &monitors),
+            Decision::Show
+        );
+        let moved = mac_monitor(1, [1920.0, -900.0, 1440.0, 900.0], 2.0);
+        assert_eq!(policy.topology(&[moved]), Decision::Stop);
+        assert_eq!(policy.publication(ticket), Decision::Stale);
     }
 
     #[test]

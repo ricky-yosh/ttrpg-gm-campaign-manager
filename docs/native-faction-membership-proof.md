@@ -92,3 +92,36 @@ late acknowledged mutation retention, and unsupported optional structure
 availability regressions. Strict Clippy, locked build, legacy lint and the
 full actual native verifier passed. A final fresh GUI reopen verified the
 computed All page on the exact final build.
+
+## Exact 22671de development-replay fresh Player retest
+
+The original frozen 133-case run passed its full actual canonical
+affiliation/structure authoring and raw check before failing when the
+fresh Player replay attempted a clipped NPC roster row. The selected
+Player capture size does not resize its separate default 1200×760 GM
+viewport. The isolated corrected verifier explicitly resizes only that
+GM viewport to the established 1600×1800 size before the original
+single roster selection; all further assertions remain unchanged.
+
+The complete exact nonshipping replay retest passed independently:
+163 ordered matched method pairs (one expected dropped response),
+three exact canonical affiliation and two structure mutations, one
+explicit Save, exact directed/private roles and historical links,
+computed active/all membership pages, no reciprocal edit, byte-identical
+held Player raster, fresh public Guild card and all three adverse
+response flows without automatic retry or implicit Save. Independent
+fresh raw and stopped/null Player readback passed. The existing proxy
+records ordered methods but not all request IDs or the selected
+fresh workspace parameters; proof of fresh owner is the single keyed
+selection and accepted method, not a separate recorded NPC ID.
+
+- Host `586b3fa090f6dd42223746cca044489c352e64c72564b99a73259d3a4b2b5e24`; nonshipping replay native `74ada87303c6597b97d32080ce6ad53d59708f1c8c0bb65b9bcfd19b8bd45929`.
+- Corrected verifier `1ed48918e0e862533eaf6959dfa9c708eeee8077a67991f23806ac74407f4538`; evidence `/tmp/native-parity-faction-membership-final-retest/evidence`; successful output hash `c1a48acfdd8309920f57e0732aee3e05ed8e842d333bf3f3534b411993921117`.
+- Full wire `c4044f8194b0745f34185656679fe680d77a3e943e82fe28274bedd94a32ca74`; fresh wire `a69bdd09aa03d5b0c5773e433145a261aa054d27cac6222139492cc86b942d20`.
+- Held raster `56e8b90f06a0ef2f7349cf099166a24105d780739f4c969570d733f313858d74`; fresh Player `128b65dad31795b503819cfd219ebb70214ab8d8fff8e0a24e37503d075cdea1`.
+
+The main debug trace separately reports a canonical-faction root
+unkeyed-sibling identity warning; this verifier-only viewport
+correction does not fix or reclassify it. Original frozen failure
+retained. The result is synthetic actual X11 plus nonshipping replay,
+not whole aggregate or physical display qualification.

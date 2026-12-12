@@ -55,6 +55,7 @@ def capture(name,window,at,tree_at=None,rect=None):
     tap(.5,"browse-open");e.append(dict(t=.9,type="file-dialog",path=str(package),window="gm"));tap(1.4,"open-campaign")
     tap(3.0,"workspace-maps");tap(4.5,"directory-2-map-0")
     tap(6.5,"stage-map");tap(10.0,"play");tap(13.0,"pause")
+    tap(14.0,"shell-mode-gm")  # return to the private map tools after Play
     tap(15.0,"toggle-map-tools");tap(15.7,"map-tools-configure");tap(16.2,"map-tools-grid-Square");tap(16.7,"map-tools-show-grid")
     replace(17.2,"map-tools-grid-size","50");tap(18.0,"map-tools-snap");tap(18.6,"map-tools-confirm")
     # An independent disposable prefix run measures the actual artwork.

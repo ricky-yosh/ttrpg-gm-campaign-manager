@@ -1,5 +1,6 @@
 //! UI-independent image preparation; no filesystem or campaign mutations.
 mod redact;
+mod thumbnail;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{
     codecs::{jpeg::JpegDecoder, png::PngDecoder, webp::WebPDecoder},
@@ -9,6 +10,10 @@ pub use redact::{
     decode_player_map_raster_base64, redact_map_image_base64, validate_player_map_raster_base64,
 };
 use std::{borrow::Cow, io::Cursor, sync::Mutex};
+pub use thumbnail::{
+    decode_gm_map_thumbnail, gm_map_thumbnail_size, prepare_gm_map_thumbnail,
+    GM_MAP_THUMBNAIL_MAX_BYTES, GM_MAP_THUMBNAIL_MAX_HEIGHT, GM_MAP_THUMBNAIL_MAX_WIDTH,
+};
 
 static CONVERSION_LOCK: Mutex<()> = Mutex::new(());
 

@@ -6,6 +6,8 @@ use crate::{host_worker::Ticket, shell_shortcuts::Mode, state::PendingAction, wo
 pub(crate) enum Intent {
     Workspace(Action),
     Mode(Mode),
+    /// Starting output enters Presenter mode only after an acknowledged Play.
+    Play,
     Campaign(PendingAction),
     CloseSurface(Surface),
 }

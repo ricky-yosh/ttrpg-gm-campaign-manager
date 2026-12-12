@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
-const MAX_LINKS: usize = 128;
+pub(super) const MAX_LINKS: usize = 128;
 const MAX_ID_BYTES: usize = 1024;
 const MAX_NAME_BYTES: usize = 512;
 const MAX_SUMMARIES: usize = 64;
@@ -585,6 +585,25 @@ pub(super) fn faction_summary_schema(
             Relation::Rival,
             Relation::RivaledFrom,
             Relation::Member,
+        ],
+    )
+}
+
+pub(super) fn directory_summary_schema(
+    generator: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    summary_schema(
+        generator,
+        &[
+            Relation::Parent,
+            Relation::Child,
+            Relation::Ally,
+            Relation::AlliedFrom,
+            Relation::Rival,
+            Relation::RivaledFrom,
+            Relation::Member,
+            Relation::MapOf,
+            Relation::AppearsOn,
         ],
     )
 }

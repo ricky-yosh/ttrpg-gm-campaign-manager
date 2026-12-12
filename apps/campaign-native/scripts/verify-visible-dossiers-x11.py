@@ -21,10 +21,14 @@ if os.environ.get("CAMPAIGN_COMPARISON_PROXY"):
     child=subprocess.Popen([host,"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True)
     delayed=False
     focus_session=False
+    seen_ids=set()
     try:
         with open(os.environ["CAMPAIGN_COMPARISON_WIRE"],"w",buffering=1) as log:
             for line in sys.stdin:
-                req=json.loads(line);log.write(json.dumps({"method":req["method"],"phase":"sent","params":req["params"]})+"\n")
+                req=json.loads(line);request_id=req.get("id")
+                assert request_id is not None and request_id not in seen_ids,("duplicate or absent request ID",request_id)
+                seen_ids.add(request_id)
+                log.write(json.dumps({"id":request_id,"method":req["method"],"phase":"sent","params":req["params"],"monotonic":time.monotonic()})+"\n")
                 if req["method"]=="workspace.apply" and req["params"]["action"]=={"kind":"focus","tabId":int(os.environ["CAMPAIGN_COMPARISON_SESSION_TAB"])}:
                     focus_session=True
                 if focus_session and not delayed and req["method"]=="location.get" and req["params"]["locationId"]==os.environ["CAMPAIGN_COMPARISON_LOCATION"]:
@@ -34,7 +38,9 @@ if os.environ.get("CAMPAIGN_COMPARISON_PROXY"):
                     while not release.exists() and time.monotonic()<deadline: time.sleep(.02)
                 child.stdin.write(line);child.stdin.flush();response=child.stdout.readline()
                 if not response:break
-                row=json.loads(response);log.write(json.dumps({"method":req["method"],"phase":"ack","ok":"result" in row,"result":row.get("result")})+"\n")
+                row=json.loads(response)
+                assert row.get("id")==request_id,("wire response mismatch",request_id,row.get("id"))
+                log.write(json.dumps({"id":row["id"],"method":req["method"],"phase":"ack","ok":"result" in row and "error" not in row,"result":row.get("result"),"error":row.get("error"),"monotonic":time.monotonic()})+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
     finally:
         child.stdin.close()
@@ -43,6 +49,7 @@ if os.environ.get("CAMPAIGN_COMPARISON_PROXY"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP = Path(__file__).resolve().parent.parent
 HOST = Path(os.environ.get("CAMPAIGN_HOST", APP.parent.parent / "target/debug/campaign")).resolve()
@@ -320,26 +327,236 @@ def proof():
             gm_ref = wait(lambda: native_windows(access, app_ref).get("Campaign Manager"))
             def rows():return wait(lambda:walk(access,gm_ref))
             def keyed(key):return wait(lambda:pick(walk(access,gm_ref),key))
-            def click(key):
-                r=wait(lambda:r if (r:=keyed(key)) and ENABLED in r["states"] else None)
-                do_click(access,r)
             def exists(key): return any(r["id"]==key for r in rows())
             def enabled(key): return exists(key) and ENABLED in keyed(key)["states"]
             def wire():return [json.loads(x) for x in WIRE.read_text().splitlines() if x.endswith("}")]
             def actions(): return [r["params"]["action"] for r in wire() if r["phase"]=="sent" and r["method"]=="workspace.apply"]
+
+            def closed_wire():
+                # Unlike the tolerant count helper, admission refuses a partial
+                # final line, any outstanding RPC, ID reuse/mismatch or error.
+                raw=WIRE.read_text() if WIRE.exists() else ""
+                if raw and not raw.endswith("\n"): return None
+                current=[json.loads(line) for line in raw.splitlines()]
+                if len(current)%2: return None
+                ids=set()
+                for sent,ack in zip(current[::2],current[1::2],strict=True):
+                    rid=sent.get("id")
+                    if (sent.get("phase")!="sent" or ack.get("phase")!="ack"
+                            or rid is None or rid in ids or ack.get("id")!=rid
+                            or sent.get("method")!=ack.get("method") or ack.get("ok") is not True
+                            or ack.get("error") is not None): return None
+                    ids.add(rid)
+                return current
+
+            def compact_refs(wanted):
+                # One inexpensive identity-only traversal. Do NOT fetch every
+                # node's state/text/actions recursively when an elapsed tick
+                # may remount an action while admission is in progress.
+                found={};seen=set();pending=[(tuple(gm_ref),0)]
+                while pending:
+                    ref,depth=pending.pop()
+                    assert ref not in seen and depth<80 and len(seen)<2500
+                    seen.add(ref)
+                    key=properties(access,ref,A).get("AccessibleId")
+                    if key in wanted:
+                        assert key not in found,("duplicate accessible ID",key)
+                        found[key]=ref
+                    pending.extend((c,depth+1) for c in reversed(children(access,ref)))
+                return found
+
+            def targeted(refs,key,action=False,text=False,with_state=False):
+                ref=refs.get(key)
+                if ref is None: return None
+                props=properties(access,ref,A)
+                if props.get("AccessibleId")!=key: return None
+                item=dict(ref=list(ref),id=key,name=props.get("Name",""))
+                if action or with_state: item["states"]=state(access,ref)
+                if action or text: interfaces=call(access,ref,A,"GetInterfaces")[0]
+                if action:
+                    if ACTION not in interfaces:return None
+                    item["role"]=call(access,ref,A,"GetRole")[0]
+                    n=properties(access,ref,ACTION)["NActions"]
+                    assert 0<=n<=32,n
+                    item["actions"]=[call(access,ref,ACTION,"GetName",GLib.Variant("(i)",(i,)))[0] for i in range(n)]
+                if text:
+                    if TEXT not in interfaces:return None
+                    item["text"]=call(access,ref,TEXT,"GetText",GLib.Variant("(ii)",(0,-1)))[0]
+                return item
+
+            def heartbeat(current,minimum_acks):
+                # Require the actual exact checkpoint receipt, not merely a
+                # visible elapsed label that could predate an in-flight tick.
+                pairs=[(a,b) for a,b in zip(current[::2],current[1::2],strict=True)
+                       if a["method"]=="presentation.heartbeat"]
+                if len(pairs)<=minimum_acks:return None
+                sent,ack=pairs[-1];result=ack.get("result") or {}
+                elapsed=result.get("elapsedMs")
+                if (result.get("campaignId")!=CID or sent["params"].get("campaignId")!=CID
+                        or result.get("presentationRevision")!=sent["params"].get("expectedPresentationRevision")
+                        or result.get("checkpointed") is not True or not isinstance(elapsed,int)
+                        or not 0<=time.monotonic()-ack["monotonic"]<=3.25):return None
+                return dict(id=ack["id"],elapsedMs=elapsed,rendered=f"Checkpoint elapsed: {elapsed//1000} s",
+                            ackCount=len(pairs),ackMonotonic=ack["monotonic"])
+
+            ui_dispatches=[];navigation_admission=[];last_admission={}
+            def write_event(event):
+                with (OUT/"ui-dispatches.jsonl").open("a") as log:
+                    log.write(json.dumps(event,ensure_ascii=False)+"\n")
+
+            def dispatch_once(key,active_status=None,gate=None,required=(),absent=()):
+                """Retry observation only. A single DoAction is terminal."""
+                baseline=sum(r["method"]=="presentation.heartbeat" and r["phase"]=="ack" for r in wire())
+                wanted={key,*required,*absent}
+                if active_status is not None:wanted.update(("presenter-status","presenter-elapsed"))
+                def reject(reason):
+                    last_admission.update(key=key,reason=reason,monotonic=time.monotonic(),heartbeatBaseline=baseline)
+                    return None
+                def observe():
+                    current=closed_wire()
+                    if current is None:return reject("outstanding or invalid RPC pair")
+                    hb=heartbeat(current,baseline) if active_status is not None else None
+                    if active_status is not None and hb is None:return reject("no fresh exact heartbeat receipt")
+                    try:
+                        refs=compact_refs(wanted)
+                        if not {key,*required}<=refs.keys() or set(absent)&refs.keys():return reject("required/absent accessible keys not current")
+                        def sample():
+                            target=targeted(refs,key,action=True)
+                            if (target is None or not target["name"] or target["role"] not in (BUTTON,37,62)
+                                    or ENABLED not in target["states"] or target["actions"].count("click")!=1):return None
+                            if active_status is not None:
+                                status=targeted(refs,"presenter-status");elapsed=targeted(refs,"presenter-elapsed")
+                                if not status or not elapsed or status["name"]!=active_status or elapsed["name"]!=hb["rendered"]:return None
+                            witness=gate(refs,current,target) if gate else {}
+                            if witness is None:return None
+                            # A final direct target reread after inspecting the
+                            # other nodes avoids expensive repeated tree walks.
+                            latest=targeted(refs,key,action=True)
+                            if latest!=target:return None
+                            return target,witness
+                        first=sample()
+                        if first is None:return reject("exact target/state/elapsed gate not current")
+                        time.sleep(.10)
+                        second=sample()
+                        if second!=first:return reject("target or gate changed before dispatch")
+                        if closed_wire()!=current:return reject("RPC wire changed during read-only admission")
+                        if hb is not None and heartbeat(current,baseline) is None:return reject("fresh heartbeat expired before dispatch")
+                        return second[0],second[1],hb,current
+                    except (GLib.Error,AssertionError,KeyError,IndexError,json.JSONDecodeError) as e:
+                        return reject(repr(e))
+                try:
+                    target,witness,hb,current=wait(observe,seconds=45)
+                except Exception:
+                    (OUT/"admission-failure.json").write_text(json.dumps(last_admission,indent=2)+"\n")
+                    raise
+                # The result above is one current target, two exact targeted
+                # state/action reads, a closed unchanged wire and (while live)
+                # a fresh receipt matching the rendered checkpoint. Never
+                # resend even if DoAction raises or no transition follows.
+                index=target["actions"].index("click")
+                event=dict(sequence=len(ui_dispatches)+1,key=key,ref=target["ref"],actionIndex=index,
+                           actionName="click",accessibleName=target["name"],role=target["role"],
+                           heartbeat=hb,gate=witness,wireRowsBefore=len(current),singleDispatch=True)
+                ui_dispatches.append(event);write_event(event)
+                result=call(access,tuple(target["ref"]),ACTION,"DoAction",GLib.Variant("(i)",(index,)))[0]
+                event["dispatchReturned"]=result
+                write_event({"dispatched":event})
+                assert result,("single DoAction failed",key,event)
+                return event
+
+            def click(key,active_status=None,**kwargs):return dispatch_once(key,active_status,**kwargs)
+
+            def workspace_scope(current):
+                # Use the latest accepted authoritative workspace envelope.
+                for i in range(len(current)-1,-1,-1):
+                    row=current[i]
+                    if row["phase"]=="ack" and row["method"] in ("workspace.status","workspace.apply"):
+                        result=row["result"]
+                        if result.get("campaignId")!=CID:return None
+                        working=result["state"]["working"];panes={}
+                        def visit(n):
+                            if n["kind"]=="pane":panes[n["id"]]=n
+                            else:visit(n["first"]);visit(n["second"])
+                        visit(working["tree"])
+                        source=panes[working["focusedPane"]]
+                        return row,result,panes,source
+                return None
+
             def action_click(key,expected):
-                # A heartbeat or pure-read completion may briefly disable an
-                # authoritative control after the accessibility observation.
-                # Repeat only a locally ignored click with zero sent requests;
-                # the trace must contain exactly one successful action.
-                before=len(actions())
-                for _ in range(3):
-                    click(key)
-                    deadline=time.monotonic()+1.5
-                    while len(actions())==before and time.monotonic()<deadline: time.sleep(.05)
-                    if len(actions())>before:break
-                wait(lambda:wire_count("workspace.apply")==before+1)
+                before=len(actions());current=wait(closed_wire)
+                scope=workspace_scope(current);assert scope is not None
+                initial_ack,initial_result,_,initial_source=scope
+                source_key=f"t-tab-{initial_source['activeTab']}"
+                wanted=tuple(dict.fromkeys((source_key,"shell-mode-gm","shell-mode-presenter")))
+                def exact_workspace(refs,wire_rows,target):
+                    latest=workspace_scope(wire_rows)
+                    if latest is None:return None
+                    row,result,panes,source=latest
+                    if (result["workspaceRevision"]!=initial_result["workspaceRevision"]
+                            or result["state"]["working"]!=initial_result["state"]["working"]
+                            or source["id"]!=initial_source["id"] or source["activeTab"]!=initial_source["activeTab"]):return None
+                    source_tab=targeted(refs,source_key,with_state=True)
+                    gm=targeted(refs,"shell-mode-gm",with_state=True);presenter=targeted(refs,"shell-mode-presenter",with_state=True)
+                    if not (source_tab and 23 in source_tab["states"] and gm and 20 in gm["states"]
+                            and presenter and 20 not in presenter["states"]):return None
+                    if expected["kind"]=="focus":
+                        target_tab=expected["tabId"]
+                        pane=next((p for p in panes.values() if target_tab in [t["id"] for t in p["tabs"]]),None)
+                        if pane is None:return None
+                        if key.startswith("focus-pane-"):
+                            if pane["id"]!=int(key.rsplit("-",1)[1]) or pane["activeTab"]!=target_tab or pane["id"]==source["id"]:return None
+                        elif key.startswith("t-tab-"):
+                            if int(key.rsplit("-",1)[1])!=target_tab or pane["id"]!=source["id"] or pane["activeTab"]==target_tab or 23 in target["states"]:return None
+                        else:return None
+                    elif expected=={"kind":"saveLayout"}:
+                        if not result.get("layoutDirty"):return None
+                    else:return None
+                    return dict(workspaceAckId=row["id"],workspaceRevision=result["workspaceRevision"],
+                                focusedPane=source["id"],sourceTab=source["activeTab"],expectedAction=expected)
+                event=dispatch_once(key,"Paused • Live held",gate=exact_workspace,required=wanted)
+                def receipt():
+                    trace=wire();new=[r for r in trace if r["phase"]=="sent" and r["method"]=="workspace.apply"][before:]
+                    if not new:return None
+                    assert len(new)==1 and new[0]["params"]==dict(campaignId=CID,expectedWorkspaceRevision=initial_result["workspaceRevision"],action=expected),(new,expected)
+                    req=new[0];reply=next((r for r in trace if r["phase"]=="ack" and r["id"]==req["id"]),None)
+                    if reply is None:return None
+                    assert reply["method"]==req["method"] and reply["ok"] is True and reply.get("error") is None,(req,reply)
+                    return req,reply
+                req,reply=wait(receipt)
+                assert reply["result"]["workspaceRevision"]==initial_result["workspaceRevision"]+1
+                assert wire_count("workspace.apply")==before+1
                 assert actions()[before:]==[expected],(actions()[before:],expected)
+                event.update(requestId=req["id"],ackId=reply["id"],requestParams=req["params"],ackOk=reply["ok"])
+                write_event({"acknowledged":event})
+                # Do not wait for the whole wire to close here: the first
+                # Session focus deliberately starts a withheld comparison read.
+
+            def navigate_with_draft_prompt(key,step,before,queries,cancel=False):
+                source_key=f"t-tab-{ST}";field_key="session-capture-text"
+                required=(source_key,field_key,"dirty-indicator","shell-mode-gm","shell-mode-presenter")
+                def exact_draft(refs,current,target):
+                    source=targeted(refs,source_key,with_state=True);field=targeted(refs,field_key,text=True)
+                    dirty=targeted(refs,"dirty-indicator")
+                    gm=targeted(refs,"shell-mode-gm",with_state=True);presenter=targeted(refs,"shell-mode-presenter",with_state=True)
+                    counts=(sum(r["phase"]=="sent" and r["method"]=="workspace.apply" for r in current),
+                            sum(r["phase"]=="sent" and r["method"] in ("location.get","thread.get") for r in current))
+                    if not (source and 23 in source["states"] and 23 not in target["states"] and field
+                            and field["text"]=="PRIVATE_LOCAL_CAPTURE_DRAFT" and dirty and dirty["name"]=="UNSAVED CHANGES"
+                            and gm and 20 in gm["states"] and presenter and 20 not in presenter["states"]
+                            and counts==(before,queries)):return None
+                    scope=workspace_scope(current)
+                    if scope is None or scope[3]["activeTab"]!=ST or scope[3]["id"]!=SP:return None
+                    return dict(step=step,selectedSource=source_key,draft=field["text"],workspaceApplyCount=counts[0],comparisonQueryCount=counts[1],cancel=cancel)
+                event=dispatch_once(key,"Paused • Live held",gate=exact_draft,required=required,
+                                    absent=() if cancel else ("draft-nav-cancel",))
+                if not cancel:
+                    entry=dict(step=step,key=key,ref=event["ref"],actionIndex=event["actionIndex"],heartbeat=event["heartbeat"],
+                               selectedSource=source_key,draft="PRIVATE_LOCAL_CAPTURE_DRAFT",singleDispatch=True,outcome="awaiting exact local draft prompt")
+                    navigation_admission.append(entry)
+                    (OUT/"navigation-admission.json").write_text(json.dumps(navigation_admission,indent=2)+"\n")
+                    wait(lambda:enabled("draft-nav-cancel"))
+                    entry["outcome"]="exact enabled draft prompt observed"
+                    (OUT/"navigation-admission.json").write_text(json.dumps(navigation_admission,indent=2)+"\n")
 
             def all_text():return json.dumps(rows(),ensure_ascii=False)
             def has(canary):return canary in all_text()
@@ -353,7 +570,16 @@ def proof():
             click("stage-npc");wait(lambda:wire_count("presentation.stage")==1);click("play");wait(lambda:wire_count("presentation.play")==1)
             player_wid=wait(lambda:window("Player preview"));player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,1720,30)
-            xdo("windowactivate","--sync",gm_wid);click("pause");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
+            xdo("windowactivate","--sync",gm_wid)
+            mode_wire=wait(closed_wire)
+            mode_event=dict(sequence=len(ui_dispatches)+1,key="shell-mode-gm",singleDispatch=True,
+                            helper="return_gm_after_play",wireRowsBefore=len(mode_wire))
+            ui_dispatches.append(mode_event);write_event(mode_event)
+            helper_result=return_gm_after_play(access,gm_ref)
+            if isinstance(helper_result,dict):mode_event.update(helper_result)
+            mode_event.update(gmPressed=True,presenterPressed=False,dispatchReturned=True)
+            write_event({"dispatched":mode_event})
+            click("pause","Live");wait(lambda:wire_count("presentation.pause")==1);held_capture("held-before")
             action_click(f"focus-pane-{SP}",dict(kind="focus",tabId=ST))
             wait(lambda:wire_count("location.get",sent=True)>wire_count("location.get"))
             field=keyed("session-capture-text");assert call(access,tuple(field["ref"]),COMPONENT,"GrabFocus")[0]
@@ -369,11 +595,9 @@ def proof():
             snapshot(access,gm_ref,"dirty-session-comparison");capture(gm_wid,"dirty-session-comparison")
             before=wire_count("workspace.apply",sent=True)
             queries=wire_count("location.get",sent=True)+wire_count("thread.get",sent=True)
-            for key in [f"t-tab-{DT}",f"focus-pane-{LP}",f"focus-pane-{TP}"]:
-                wait(lambda:enabled(key))
-                click(key)
-                wait(lambda:enabled("draft-nav-cancel"))
-                click("draft-nav-cancel")
+            for step,key in enumerate([f"t-tab-{DT}",f"focus-pane-{LP}",f"focus-pane-{TP}"],1):
+                navigate_with_draft_prompt(key,step,before,queries)
+                navigate_with_draft_prompt("draft-nav-cancel",step,before,queries,cancel=True)
                 wait(lambda:not exists("draft-nav-cancel"))
                 assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
                 assert wire_count("workspace.apply",sent=True)==before
@@ -381,7 +605,7 @@ def proof():
             assert wire_count("workspace.apply",sent=True)==before
             assert wire_count("location.get",sent=True)+wire_count("thread.get",sent=True)==queries
             assert "PRIVATE_LOCAL_CAPTURE_DRAFT" in keyed("session-capture-text").get("text","")
-            click("session-capture-discard");wait(lambda:enabled(f"focus-pane-{LP}"))
+            click("session-capture-discard","Paused • Live held");wait(lambda:enabled(f"focus-pane-{LP}"))
             action_click(f"focus-pane-{LP}",dict(kind="focus",tabId=LT));wait(lambda:has(PRIVATE[1]) and has(PRIVATE[4]))
             wait(lambda:enabled(f"t-tab-{DT}"))
             action_click(f"t-tab-{DT}",dict(kind="focus",tabId=DT));wait(lambda:has(PRIVATE[3]));assert not has(PRIVATE[1])
@@ -389,16 +613,24 @@ def proof():
             action_click(f"focus-pane-{SP}",dict(kind="focus",tabId=ST));wait(lambda:exists("session-capture-text") and has(PRIVATE[3]) and has(PRIVATE[4]))
             assert not has(PRIVATE[1]);snapshot(access,gm_ref,"duplicate-promoted");capture(gm_wid,"duplicate-promoted")
             before=len(actions())
-            for _ in range(3):
-                if exists("layout-confirm-confirm"):break
-                click("save-layout");time.sleep(.4)
+            assert not exists("layout-confirm-confirm"),"unexpected layout confirmation before the one dispatch"
+            click("save-layout","Paused • Live held")
             wait(lambda:enabled("layout-confirm-confirm"))
             assert len(actions())==before
             action_click("layout-confirm-confirm",dict(kind="saveLayout"))
             held_capture("held-after");same=subprocess.run(["compare","-metric","AE",str(OUT/"held-before.png"),str(OUT/"held-after.png"),"null:"],env=env,text=True,capture_output=True);assert same.returncode==0,(same.stdout,same.stderr)
             public=snapshot(access,player_ref,"held-player-tree");assert all(c not in json.dumps(public) for c in PRIVATE+[CID,LOCATION["id"],DUP["id"],THREAD["id"],str(PACKAGE)])
-            click("stop");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"));wait(lambda:enabled("open-campaign"))
+            click("stop","Paused • Live held");wait(lambda:wire_count("presentation.stop")==1 and not window("Player preview"));wait(lambda:enabled("open-campaign"))
             assert all(r["ok"] for r in wire() if r["phase"]=="ack"),wire()
+            wait(closed_wire)
+        except Exception as e:
+            failure=dict(error=repr(e),lastAdmission=locals().get("last_admission"),uiDispatches=locals().get("ui_dispatches"),
+                         navigationAdmission=locals().get("navigation_admission"),wireSha256=hashlib.sha256(WIRE.read_bytes()).hexdigest() if WIRE.exists() else None)
+            (OUT/"run-failure.json").write_text(json.dumps(failure,indent=2,ensure_ascii=False)+"\n")
+            try:
+                snapshot(access,gm_ref,"failure-tree");capture(gm_wid,"failure-screen")
+            except Exception:pass
+            raise
         finally:
             # Unblock the owned relay even if an assertion fails during the
             # deliberately delayed read; parent pipe closure then reaps it.
@@ -419,12 +651,21 @@ rows=[json.loads(x) for x in WIRE.read_text().splitlines()];sent=[r for r in row
 q=json.loads(subprocess.check_output([HOST,"run"],input=json.dumps({"method":"system.describe","params":{}})+"\n",text=True))["result"]
 allowed={"campaign.open","workspace.apply","presentation.stage","presentation.play","presentation.pause","presentation.stop","presentation.heartbeat","recovery.autoCheckpoint"}
 assert set(methods)<=set(q["queries"])|allowed, set(methods)-set(q["queries"])-allowed
-assert all(methods.count(m)==1 for m in ["presentation.stage","presentation.play","presentation.pause","presentation.stop"])
+assert all(methods.count(m)==1 for m in ["campaign.open","presentation.stage","presentation.play","presentation.pause","presentation.stop"])
+assert [r["params"]["action"] for r in sent if r["method"]=="workspace.apply"]==[
+    dict(kind="focus",tabId=ST),dict(kind="focus",tabId=LT),dict(kind="focus",tabId=DT),
+    dict(kind="focus",tabId=ST),dict(kind="saveLayout")]
+admission=json.loads((OUT/"navigation-admission.json").read_text())
+assert [(r["step"],r["key"],r["outcome"]) for r in admission]==[
+    (i,key,"exact enabled draft prompt observed") for i,key in enumerate([f"t-tab-{DT}",f"focus-pane-{LP}",f"focus-pane-{TP}"],1)]
 # Verify actual adjacent private record replies/canonical campaign+workspace
 # readback, not only absence of extra mutations. Three nonfocused visible
 # active records exist in each comparison batch; the hidden tab is excluded.
 pairs=list(zip(rows[::2],rows[1::2],strict=True))
-assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"] for a,b in pairs)
+assert all(a["phase"]=="sent" and b["phase"]=="ack" and a["method"]==b["method"] and b["ok"]
+           and a["id"] is not None and a["id"]==b["id"] and b.get("error") is None
+           and a["monotonic"]<=b["monotonic"] for a,b in pairs)
+assert len({a["id"] for a,b in pairs})==len(pairs),"wire request IDs not unique"
 record_methods={"npc.get":("npcId","npc","npcs"),"location.get":("locationId","location","locations"),"session.get":("sessionId","session","sessions"),"thread.get":("threadId","thread","threads")}
 def active_background(n,focused):
     if n["kind"]=="split":return active_background(n["first"],focused)+active_background(n["second"],focused)

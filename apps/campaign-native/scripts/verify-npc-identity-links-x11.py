@@ -2,6 +2,7 @@
 """Actual NPC name and accepted typed links; private synthetic X11 only."""
 import hashlib, json, os, select, subprocess, sys, tempfile, time
 from pathlib import Path
+from compact_evidence import capture_full_readback, exact_result
 if os.environ.get("CAMPAIGN_NPC_IDENTITY_PROXY"):
     with subprocess.Popen([os.environ["CAMPAIGN_REAL_HOST"],"serve"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True) as child, open(os.environ["CAMPAIGN_NPC_IDENTITY_WIRE"],"w",buffering=1) as log:
         try:
@@ -12,13 +13,15 @@ if os.environ.get("CAMPAIGN_NPC_IDENTITY_PROXY"):
                 response=child.stdout.readline()
                 if not response:break
                 row=json.loads(response)
-                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result")))+"\n")
+                log.write(json.dumps(dict(method=req["method"],phase="ack",ok="result" in row,result=row.get("result"),
+                    **capture_full_readback(child, req, row, ('campaign.save',))))+"\n")
                 sys.stdout.write(response);sys.stdout.flush()
         finally:
             child.stdin.close()
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -379,6 +382,7 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:"Twin guide" in player_text(player_ref) and "Original public greeting" in player_text(player_ref))
             capture(player_wid,"held-before")
@@ -504,7 +508,7 @@ for method,expected in (("history.undo",LINKED),("history.redo",EXPECTED)):
     at=next(i for i,r in enumerate(wire) if r["phase"]=="ack" and r["method"]==method)
     checked=next(r["result"]["npc"] for r in wire[at+1:] if r["phase"]=="ack" and r["method"]=="npc.get")
     assert checked==expected,(method,checked,expected)
-save=next(r["result"]["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save")
+save=next(exact_result(r)["campaign"] for r in wire if r["phase"]=="ack" and r["method"]=="campaign.save")
 assert save==dict(expected_campaign,updatedAt=save["updatedAt"])
 
 actions=[]

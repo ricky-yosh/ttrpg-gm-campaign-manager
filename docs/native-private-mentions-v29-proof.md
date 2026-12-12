@@ -47,3 +47,47 @@ This is bounded mention authoring, not arbitrary inline range insertion or
 full Plate editing parity. Native inventories display a bounded first 256
 distinct links per document; all headless backlinks paginate. Physical
 hardware, originals and optimized release qualification remain separate.
+
+## Exact canonical mention block removal and held privacy
+
+The existing generic rich-note structural editor already supports
+removing a canonical mention-only paragraph; it does not need a
+duplicate mention-specific deletion implementation. Select the
+exact existing block, arm removal, and either Reselect (which
+cancels the armed local confirmation) or explicitly confirm.
+The guarded local history supports Undo and preserves other exact
+siblings, including opaque content. Arbitrary inline relocation
+remains outside this bounded proof.
+
+The extended actual private-X11 verifier retained the original
+positive saved mention, exact duplicate-name target identity,
+clickable inline navigation and backlink count 1. It then
+staged and paused the saved NPC, returned once to the GM,
+witnessed the exact accepted block confirmation, used Reselect
+to cancel without dirtying the owner, removed and undid the
+exact mention, removed again, and separately chose owner Apply
+and campaign Save. Independent fresh host readback equals the
+original base notes including the generic external URL and
+untouched opaque futureWidget sibling, with backlink count 0.
+Player output remained unchanged across the mode switch,
+local removal, Apply and Save, with no private canaries; explicit
+Stop closed the independent Player window.
+
+The exact actual pair was the sidebar working product's pinned
+default-off debug native
+`9afd9cf494c1a04c3ff4e49225e1720f93285ab399414a3ae1d50164bacf85de`
+and host
+`a5e6dc61e44f3137d15c2e8b2532f61586dbbeba3e8d245ce3033dacd6375ea4`;
+independent audit verified the three touched sidebar product
+source hashes and candidate hashes before/after, all five held
+Player PNGs byte-identical and the exact full Player tree.
+This no-proxy verifier uses actual UI dispatch/ack and complete
+independent package readback, not captured JSON-RPC wire.
+Evidence `/tmp/native-parity-private-mentions-removal-v4-actual/evidence`;
+report `a60c3142d467e43f09c89c2031fa9b49ac36d7c904fa6b79f1fdfc180c8d93ff`;
+fresh removal raw `2a4649ba643243c2fe104c4d924b65fc8120dc2e33e15c4c648c40bcf50284e3`;
+held PNG `e5de68ae60fc3c5f699d3e183b8a0c02676df0a0cac45584455902b53fc6aef4`;
+verifier `eada8b1b6208ca6e7108a2beae74c3323cfd4c76bd1bf853b9edab4e60ac3015`.
+Earlier isolated syntax/import and admission failures remain retained.
+This synthetic actual proof is not optimized or physical display
+qualification.

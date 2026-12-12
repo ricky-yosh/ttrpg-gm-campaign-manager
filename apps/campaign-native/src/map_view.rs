@@ -32,6 +32,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     let decoration_view = state.decoration_view_data();
     let decoration_open = decoration_directory.is_some();
     let mut pane = col()
+        .key("gm-map-root")
         .w_full()
         .gap(6.0)
         .padding(8.0)
@@ -363,19 +364,22 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         ));
     }
     if let Some(draft) = compound_view {
-        return pane.child(crate::map_pin_location_view::composer_view(
-            draft,
-            kit,
-            "compound-pin",
-            crate::map_pin_location_view::Admission {
-                actions_blocked: state.blocked(),
-                input_blocked: state.workspace_input_blocked(),
-            },
-            crate::map_pin_location_view::ViewActions {
-                event: State::compound_event,
-                input: State::compound_input,
-            },
-        ));
+        return pane.child(
+            crate::map_pin_location_view::composer_view(
+                draft,
+                kit,
+                "compound-pin",
+                crate::map_pin_location_view::Admission {
+                    actions_blocked: state.blocked(),
+                    input_blocked: state.workspace_input_blocked(),
+                },
+                crate::map_pin_location_view::ViewActions {
+                    event: State::compound_event,
+                    input: State::compound_input,
+                },
+            )
+            .key("map-compound-panel"),
+        );
     }
     if let Some((draft, registry, map)) = marker_view {
         return pane.child(crate::creature_catalog_view::marker_view(
@@ -391,21 +395,45 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             },
         ));
     }
-    let mut details = col().w_full().gap(6.);
+    let mut details = col().key("map-details").w_full().gap(6.);
     if state.show_map_tools {
-        details = details
-            .child(action_button(
-                kit,
-                "map-toggle-gm-fog",
-                if state.show_gm_fog {
-                    "Hide accepted fog overlay"
-                } else {
-                    "Show accepted fog overlay"
-                },
-                false,
-                State::toggle_gm_fog_overlay,
-            ))
-            .child(map_display_tools::display_tools_view(
+        details = details.child(action_button(
+            kit,
+            "map-toggle-gm-fog",
+            if state.show_gm_fog {
+                "Hide accepted fog overlay"
+            } else {
+                "Show accepted fog overlay"
+            },
+            false,
+            State::toggle_gm_fog_overlay,
+        ));
+        if let Some(guard) = state.map_tools.title_guard() {
+            let edit = state.map_tools.title_text().expect("guarded title");
+            let input_guard = guard.clone();
+            let apply_guard = guard.clone();
+            details = details
+                .child(heading("Public map title"))
+                .child(muted("This exact title may appear to players after explicit Save and normal presentation actions. Leave blank to clear; the private map name is never used."))
+                .child(input(edit, "map-public-title", "Public map title", move |s| s.map_title_input(&input_guard)))
+                .child(action_button(kit, "map-public-title-apply", "Apply title", true, move |s| s.confirm_map_title(&apply_guard))
+                    .disabled(state.blocked() || !state.map_tools.can_confirm()))
+                .child(action_button(kit, "map-public-title-cancel", "Cancel title draft", false, move |s| s.discard_map_title(&guard))
+                    .disabled(state.blocked()));
+        } else if !state.map_tools.detached_title_dirty() {
+            if let Some(guard) = state.map_title_start_guard() {
+                details = details.child(
+                    action_button(
+                        kit,
+                        "map-tools-public-title",
+                        "Edit public map title",
+                        false,
+                        move |s| s.begin_map_title(&guard),
+                    )
+                    .disabled(state.blocked() || state.draft_dirty()),
+                );
+            }
+            details = details.child(map_display_tools::display_tools_view(
                 &state.map_tools,
                 kit,
                 "map-tools",
@@ -416,6 +444,29 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     discard: State::discard_map_tools,
                 },
             ));
+        }
+        if state.map_tools.detached_title_dirty() {
+            let edit = state.map_tools.detached_title_text();
+            let epoch = state.map_tools.identity().map(|i| i.epoch);
+            details = details.child(muted(format!(
+                "Detached public title input (GM only): {}",
+                edit.text
+            )));
+            if let Some((composition, _)) = edit.preedit() {
+                details =
+                    details.child(muted(format!("Detached title composition: {composition}")));
+            }
+            details = details.child(
+                action_button(
+                    kit,
+                    "map-public-title-discard-detached",
+                    "Discard detached title input and draft",
+                    false,
+                    move |s| s.discard_detached_map_title(epoch),
+                )
+                .disabled(state.blocked()),
+            );
+        }
         return pane.child(if camera_only {
             details.inert()
         } else {
@@ -426,24 +477,65 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
         && let Some(identity) = state.map_editor.identity().cloned()
         && state.direct_record_navigation_allowed()
     {
+        let mut preview = col()
+            .key("map-selected-location-preview")
+            .w_full()
+            .min_w(0.)
+            .gap(3.)
+            .child(heading("Selected location"));
+        let target_preview = state.selected_location_pin_preview();
+        match target_preview {
+            Ok(target) => {
+                preview = preview.child(muted(target.location_name));
+                preview = preview.child(muted(format!(
+                    "Parent: {}",
+                    target.parent_name.as_deref().unwrap_or("Top-level place")
+                )));
+                if target.child_names.is_empty() {
+                    preview = preview.child(muted("Places within: None"));
+                } else {
+                    preview = preview.child(muted(format!(
+                        "Places within: {}{}",
+                        target.child_names.join(", "),
+                        if target.more_children == 0 {
+                            String::new()
+                        } else {
+                            format!(" · and {} more", target.more_children)
+                        }
+                    )));
+                }
+            }
+            Err(_) if state.draft_dirty() => {
+                preview = preview.child(muted(
+                    "Selected location preview is unavailable while a draft is open.",
+                ));
+            }
+            Err(_) => preview = preview.child(muted("Linked location is unavailable or archived.")),
+        }
+        details = details.child(preview);
+
         let location = pin.location_id.clone();
         let pin_id = pin.id.clone();
         let location_scope = identity.clone();
         let location_pin = pin_id.clone();
-        let mut links = row().gap(5.).scroll_x().child(action_button(
-            kit,
-            "map-open-pin-location",
-            "Open linked location",
-            false,
-            move |s| {
-                s.open_map_link(
-                    location_scope.clone(),
-                    location_pin.clone(),
-                    RecordKind::Location,
-                    location.clone(),
-                )
-            },
-        ));
+        let mut links = row()
+            .key("map-pin-links")
+            .gap(5.)
+            .scroll_x()
+            .child(action_button(
+                kit,
+                "map-open-pin-location",
+                "Open linked location",
+                false,
+                move |s| {
+                    s.open_map_link(
+                        location_scope.clone(),
+                        location_pin.clone(),
+                        RecordKind::Location,
+                        location.clone(),
+                    )
+                },
+            ));
         if let Some(destination) = pin.destination_map_id.clone() {
             links = links.child(action_button(
                 kit,
@@ -465,6 +557,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     if state.show_map_authoring {
         details = details.child(
             row()
+                .key("map-history-controls")
                 .gap(5.)
                 .scroll_x()
                 .child(
@@ -480,18 +573,25 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                     .disabled(state.draft_dirty()),
                 ),
         );
-        details = details.child(map_authoring::edit_view(
-            &state.map_editor,
-            &state.map_catalog(),
-            kit,
-            "map-edit",
-            State::map_editor_lens,
-            crate::map_authoring::EditActions::<State> {
-                confirm: State::apply_external_draft,
-                discard: State::discard_external_draft,
-                cancel_placement: State::cancel_map_placement,
-            },
-        ));
+        details = details.child(
+            map_authoring::edit_view(
+                &state.map_editor,
+                &state.map_catalog(),
+                kit,
+                "map-edit",
+                State::map_editor_lens,
+                crate::map_authoring::EditActions::<State> {
+                    browse: State::map_editor_browse_lens,
+                    choice_owner: State::map_edit_choice_owner,
+                    choice_catalog_current: State::map_choice_catalog_current,
+                    rendered_owner: state.map_edit_choice_owner(),
+                    confirm: State::apply_external_draft,
+                    discard: State::discard_external_draft,
+                    cancel_placement: State::cancel_map_placement,
+                },
+            )
+            .key("map-authoring-panel"),
+        );
         return pane.child(if camera_only {
             details.inert()
         } else {
@@ -500,6 +600,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     }
     details = details.child(
         row()
+            .key("map-fog-controls")
             .w_full()
             .gap(3.0)
             .scroll_x()
@@ -518,17 +619,20 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
     );
     if let Some(label) = map.selected_label() {
         details = details
-            .child(muted(format!(
-                "Selected: {label} · {}",
-                if map
-                    .selected_visibility()
-                    .is_some_and(|(visible, _)| visible)
-                {
-                    "visible when revealed"
-                } else {
-                    "private"
-                }
-            )))
+            .child(
+                muted(format!(
+                    "Selected: {label} · {}",
+                    if map
+                        .selected_visibility()
+                        .is_some_and(|(visible, _)| visible)
+                    {
+                        "visible when revealed"
+                    } else {
+                        "private"
+                    }
+                ))
+                .key("map-selected-label"),
+            )
             .child(input(
                 &map.public_label,
                 "map-public-label",
@@ -537,6 +641,7 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
             ))
             .child(
                 row()
+                    .key("map-marker-controls")
                     .gap(5.0)
                     .child(action("map-show-marker", "Show selected", |s| {
                         s.set_selected_map_visibility(true)
@@ -561,6 +666,80 @@ pub fn gm_map(state: &State, kit: &Kit) -> El {
                         .disabled(!state.map_label_dirty() || state.blocked()),
                     ),
             );
+    }
+    if map
+        .selected_key()
+        .is_some_and(|key| key.kind == crate::map_canvas::AnchorKind::Token)
+    {
+        let mut inspection = col()
+            .key("map-selected-marker-preview")
+            .w_full()
+            .min_w(0.)
+            .gap(3.)
+            .child(heading("Selected private marker"));
+        match state.selected_marker_preview() {
+            Ok(value) => {
+                inspection = inspection
+                    .child(
+                        muted(format!("Placement: {}", value.placement_id))
+                            .key("marker-preview-placement"),
+                    )
+                    .child(
+                        muted(format!(
+                            "Source: {} · {}",
+                            value.source_kind, value.source_id
+                        ))
+                        .key("marker-preview-source"),
+                    )
+                    .child(
+                        muted(
+                            value
+                                .source_name
+                                .unwrap_or_else(|| "Unavailable source".into()),
+                        )
+                        .key("marker-preview-name"),
+                    )
+                    .child(muted(value.source_status.label()).key("marker-preview-status"));
+                if let Some(artwork) = value.has_artwork {
+                    inspection = inspection.child(
+                        muted(if artwork {
+                            "Token artwork on source record"
+                        } else {
+                            "No token artwork on source record"
+                        })
+                        .key("marker-preview-artwork-status"),
+                    );
+                }
+                if let Some(definition) = value.definition {
+                    inspection = inspection
+                        .child(
+                            muted(format!(
+                                "Definition: {} · {}",
+                                definition.id,
+                                definition
+                                    .name
+                                    .unwrap_or_else(|| "Unavailable definition".into())
+                            ))
+                            .key("marker-preview-definition"),
+                        )
+                        .child(
+                            muted(definition.status.label())
+                                .key("marker-preview-definition-status"),
+                        )
+                        .child(
+                            muted(format!("Source version: {}", definition.source_version))
+                                .key("marker-preview-version"),
+                        );
+                }
+            }
+            Err(_) => {
+                inspection = inspection.child(
+                    muted("Selected marker inspection is unavailable.")
+                        .key("marker-preview-unavailable"),
+                )
+            }
+        }
+        details = details.child(inspection);
     }
     // Append private browsing after existing map controls so selecting a pin
     // does not move legacy reveal and marker controls below a history panel.
@@ -597,6 +776,7 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
                         "Artwork file path",
                         move |s| s.map_image_path_lens(epoch),
                     )
+                    .on_input_change(move |s: &mut State, _| s.map_image_path_changed(epoch))
                     .grow(1.)
                     .min_w(0.),
                 )
@@ -618,6 +798,10 @@ pub fn create_map_panel(state: &State, kit: &Kit) -> El {
             "new-map",
             State::map_create_lens,
             map_authoring::CreateActions {
+                browse: State::map_create_browse_lens,
+                choice_owner: State::map_create_choice_owner,
+                choice_catalog_current: State::map_choice_catalog_current,
+                rendered_owner: state.map_create_choice_owner(),
                 choose_image: State::prepare_map_image,
                 cancel_image: State::cancel_image_job,
                 image_ticket: state.image_job_ticket(),

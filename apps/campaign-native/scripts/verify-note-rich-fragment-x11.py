@@ -24,6 +24,12 @@ if os.environ.get("CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD"):
     from gi.repository import Gtk, Gdk, GdkPixbuf
     clipboard=Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     mode,value=sys.argv[1:]
+    if mode=="read":
+        def contents(target):
+            data=clipboard.wait_for_contents(Gdk.Atom.intern(target,False))
+            return bytes(data.get_data()).decode("utf-8") if data is not None and data.get_length()>0 else None
+        print(json.dumps({"plain":clipboard.wait_for_text(),"rich":contents("application/x-campaign-private-note-fragment+json"),"html":contents("text/html")},ensure_ascii=False),flush=True)
+        sys.exit()
     if mode=="image":
         image=GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB,True,8,16,16)
         image.fill(0x9999eeff);clipboard.set_image(image)
@@ -35,6 +41,7 @@ if os.environ.get("CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD"):
     sys.exit()
 
 from gi.repository import Gio, GLib
+from presenter_mode_proof import return_gm_after_play
 
 APP=Path(__file__).resolve().parent.parent
 HOST=Path(os.environ.get("CAMPAIGN_HOST",APP.parent.parent/"target/debug/campaign")).resolve()
@@ -340,6 +347,10 @@ def proof():
                          stdout=subprocess.PIPE,stderr=open_log("clipboard-"+mode+"-"+str(len(PROCESSES))+".log"),text=True)
                 assert startup_line(p)=="ready"
                 return p
+            def read_clipboard():
+                clipenv=dict(env,CAMPAIGN_SYNTHETIC_RANGE_CLIPBOARD="1")
+                clipenv.pop("CAMPAIGN_RANGE_REPLACE_PROXY",None)
+                return json.loads(run(clipenv,sys.executable,str(Path(__file__).resolve()),"read",""))
             def stop_clip(p):
                 p.terminate();assert p.wait(timeout=8) in (-15,0)
             def prefix_key(prefix):
@@ -374,7 +385,7 @@ def proof():
                 assert call(access,ref,COMPONENT,"GrabFocus")[0]
                 wait(lambda:FOCUSED in state(access,ref))
                 xdo("key","ctrl+Home")
-                xdo("key","--repeat",len(prefix),"Right")
+                if prefix:xdo("key","--repeat",len(prefix),"Right")
                 wait(lambda:properties(access,ref,TEXT)["CaretOffset"]==len(prefix),4)
                 if check_highlight:
                     xdo("key","shift+Right")
@@ -397,6 +408,25 @@ def proof():
                 nclick("range-end-prev")
                 caret("end","left αXSTART",2)
                 assert enabled(KEY+"range-copy-rich")
+            def picker_index(side):
+                matches=[r["id"] for r in rows()
+                         if r["id"].startswith(KEY+f"range-{side}-caret-")]
+                assert len(matches)==1,(side,matches)
+                return int(matches[0].rsplit("-",1)[1])
+            def advance_picker_to_middle(side):
+                assert picker_index(side)==0,(side,picker_index(side))
+                control=keyed(KEY+f"range-{side}-next")
+                assert control["name"]=="Next paragraph" and ENABLED in control["states"],control
+                nclick(f"range-{side}-next")
+                wait(lambda:picker_index(side)==1)
+            def select_middle():
+                # begin_range initializes End at run-local paragraph 1 when
+                # the run has multiple paragraphs; only Start needs advancing.
+                advance_picker_to_middle("start")
+                assert picker_index("end")==1,("end",picker_index("end"))
+                caret("start","",3)
+                caret("end","MIDDLE",3)
+                assert enabled(KEY+"range-copy-rich")
             def select_target():
                 caret("start","PRIVATE ",6)
                 caret("end","PRIVATE separate",6)
@@ -418,16 +448,29 @@ def proof():
             player_wid=wait(lambda:window("Player preview"))
             player_ref=wait(lambda:native_windows(access,app_ref).get("Player preview"))
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
+            return_gm_after_play(access,gm_ref)
             click("pause");wait(lambda:wire_count("presentation.pause")==1)
             wait(lambda:"Public range guide" in player_text(player_ref) and "Public held greeting" in player_text(player_ref))
             capture(player_wid,"held-before")
             begin();wait(exact_original_leaves);capture(gm_wid,"original-edit")
-            # Copy exact marked selection from the first root paragraph without mutation.
+            # The canonical run begins at root paragraph 1 and includes
+            # MIDDLE; advance both exact range pickers to its third paragraph.
+            # This supported-only copy runs first, before the false-mark copy
+            # restores XSTART as the clipboard contents for the original paste.
+            open_range(1);select_middle();nclick("range-copy-rich");time.sleep(.6);no_write()
+            copied=read_clipboard()
+            assert copied["plain"]=="MIDDLE" and json.loads(copied["rich"])==[{"type":"p","children":[{"text":"MIDDLE","code":True}]}],copied
+            assert copied["html"]=="<p><code>MIDDLE</code></p>",copied
+            nclick("range-discard");wait(exact_original_leaves)
+            # Copy the exact marked selection from the first root paragraph.
+            # Its explicit false mark suppresses HTML but preserves private MIME.
             open_range(1);select_source()
             capture(gm_wid,"exact-source-endpoints")
             nclick("range-copy-rich")
             time.sleep(.6)
             no_write()
+            copied=read_clipboard()
+            assert copied["plain"]=="XSTART" and json.loads(copied["rich"])==[{"type":"p","children":[{"text":"X","bold":True},{"text":"START","italic":False}]}] and copied["html"] is None,copied
             nclick("range-discard");wait(exact_original_leaves)
             # Clipboard remains native-owned; select an independent, single
             # paragraph after the opaque/unknown-mark barrier.

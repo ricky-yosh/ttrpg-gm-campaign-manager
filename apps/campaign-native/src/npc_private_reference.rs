@@ -18,6 +18,9 @@ const MAX_REFERENCE_BYTES: usize = 16 * 1024;
 const MAX_STAT_BYTES: usize = 4096;
 const MAX_CHANGED_BYTES: usize = 256 * 1024;
 const MAX_DISPLAY_BYTES: usize = 256;
+const MAX_TRAIT_ROWS: usize = 32;
+const MAX_TRAIT_NAME_BYTES: usize = 1024;
+const MAX_TRAIT_DESCRIPTION_BYTES: usize = 16 * 1024;
 const MAX_OPAQUE_FIELDS: usize = 40;
 const MAX_ACCEPTED_SECTION_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ACCEPTED_VALUES: usize = 128 * 1024;
@@ -454,6 +457,8 @@ enum Gesture {
     Section(Section),
     ToggleEmpty(Section),
     ReplaceLong(Field),
+    TraitAdd,
+    TraitRemove(u64),
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ReferenceEvent {
@@ -465,7 +470,203 @@ pub(crate) struct ReferenceEvent {
 pub(crate) struct ReferenceInput {
     scope: ReferenceScope,
     generation: u64,
-    field: Field,
+    target: InputTarget,
+}
+#[derive(Clone, Copy, Debug)]
+enum InputTarget {
+    Literal(Field),
+    Trait(u64, TraitField),
+}
+#[derive(Clone, Copy, Debug)]
+enum TraitField {
+    Name,
+    Description,
+}
+impl TraitField {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Description => "description",
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Name => "Trait name",
+            Self::Description => "Trait description",
+        }
+    }
+    fn limit(self) -> usize {
+        match self {
+            Self::Name => MAX_TRAIT_NAME_BYTES,
+            Self::Description => MAX_TRAIT_DESCRIPTION_BYTES,
+        }
+    }
+}
+
+// A local monotonic row identity deliberately is not a persisted field or
+// index. A stale callback cannot edit a different row after remove/add.
+struct TraitRow {
+    id: u64,
+    original: Option<Value>,
+    name: Option<TextEdit>,
+    description: Option<TextEdit>,
+}
+impl TraitRow {
+    fn from_raw(raw: Option<&Value>) -> Self {
+        let field = |key: TraitField| -> Option<TextEdit> {
+            let value = match raw {
+                None => "",
+                Some(raw) => raw.get(key.key())?.as_str()?,
+            };
+            if value.len() > key.limit()
+                || (matches!(key, TraitField::Name)
+                    && value.contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+            {
+                return None;
+            }
+            Some(TextEdit::new(value).with_input_budget(InputBudget::chars(key.limit())))
+        };
+        let mut row = Self {
+            id: epoch(),
+            original: raw.cloned(),
+            name: field(TraitField::Name),
+            description: field(TraitField::Description),
+        };
+        if row.name.is_none() || row.description.is_none() {
+            // No partial editing of malformed or oversized historical row.
+            row.name = None;
+            row.description = None;
+        }
+        row
+    }
+    fn supported(&self) -> bool {
+        self.name.is_some() && self.description.is_some()
+    }
+    fn removable(&self) -> bool {
+        self.supported()
+            && self
+                .original
+                .as_ref()
+                .is_none_or(|v| v.as_object().is_some_and(|o| o.len() == 2))
+    }
+    fn edit(&self, field: TraitField) -> Option<&TextEdit> {
+        match field {
+            TraitField::Name => self.name.as_ref(),
+            TraitField::Description => self.description.as_ref(),
+        }
+    }
+    fn edit_mut(&mut self, field: TraitField) -> Option<&mut TextEdit> {
+        match field {
+            TraitField::Name => self.name.as_mut(),
+            TraitField::Description => self.description.as_mut(),
+        }
+    }
+    fn changed(&self, field: TraitField) -> bool {
+        self.edit(field).is_some_and(|edit| {
+            edit.is_composing()
+                || self
+                    .original
+                    .as_ref()
+                    .and_then(|v| v.get(field.key()))
+                    .and_then(Value::as_str)
+                    != Some(edit.text.as_str())
+        })
+    }
+    fn composing(&self) -> bool {
+        [TraitField::Name, TraitField::Description]
+            .iter()
+            .any(|f| self.edit(*f).is_some_and(TextEdit::is_composing))
+    }
+    fn candidate(&self, changed_bytes: &mut usize) -> Result<Value, String> {
+        let mut value = self
+            .original
+            .clone()
+            .unwrap_or_else(|| serde_json::json!({}));
+        for field in [TraitField::Name, TraitField::Description] {
+            if !self.changed(field) {
+                continue;
+            }
+            let edit = self.edit(field).ok_or("Unsupported trait field.")?;
+            if edit.is_composing()
+                || edit.text.len() > field.limit()
+                || (matches!(field, TraitField::Name)
+                    && edit.text.contains(['\r', '\n', '\u{2028}', '\u{2029}']))
+            {
+                return Err(format!(
+                    "{} exceeds the UTF-8 byte limit, is composing, or is not a single-line name.",
+                    field.label()
+                ));
+            }
+            *changed_bytes = changed_bytes
+                .checked_add(edit.text.len())
+                .filter(|n| *n <= MAX_CHANGED_BYTES)
+                .ok_or("Combined private reference edits exceed 256 KiB.")?;
+            value[field.key()] = Value::String(edit.text.clone());
+        }
+        Ok(value)
+    }
+}
+
+struct TraitRows {
+    rows: Vec<TraitRow>,
+    original_ids: Vec<u64>,
+    editable: bool,
+}
+impl TraitRows {
+    fn new(data: &Value, supported_tag: bool) -> Self {
+        let container = if data.is_object() && supported_tag {
+            match data.get("features") {
+                None => Some(None),
+                Some(Value::Object(object)) => match object.get("traits") {
+                    None => Some(None),
+                    Some(Value::Array(rows)) if rows.len() <= MAX_TRAIT_ROWS => Some(Some(rows)),
+                    _ => None,
+                },
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let editable = container.is_some();
+        let rows: Vec<_> = container
+            .flatten()
+            .into_iter()
+            .flatten()
+            .map(|v| TraitRow::from_raw(Some(v)))
+            .collect();
+        let original_ids = rows.iter().map(|row| row.id).collect();
+        Self {
+            rows,
+            original_ids,
+            editable,
+        }
+    }
+    fn dirty(&self) -> bool {
+        self.rows
+            .iter()
+            .map(|row| row.id)
+            .ne(self.original_ids.iter().copied())
+            || self
+                .rows
+                .iter()
+                .any(|row| row.changed(TraitField::Name) || row.changed(TraitField::Description))
+    }
+    fn composing(&self) -> bool {
+        self.rows.iter().any(TraitRow::composing)
+    }
+    fn candidate(&self, changed_bytes: &mut usize) -> Result<Option<Value>, String> {
+        if !self.dirty() {
+            return Ok(None);
+        }
+        if !self.editable || self.rows.len() > MAX_TRAIT_ROWS {
+            return Err("Trait rows unavailable.".into());
+        }
+        self.rows
+            .iter()
+            .map(|r| r.candidate(changed_bytes))
+            .collect::<Result<Vec<_>, _>>()
+            .map(|rows| Some(Value::Array(rows)))
+    }
 }
 impl ReferenceInput {
     pub(crate) fn scope(&self) -> &ReferenceScope {
@@ -525,6 +726,7 @@ pub(crate) struct PrivateReferenceDraft {
     original_reference: Value,
     original_data: Value,
     fields: Vec<LiteralDraft>,
+    traits: TraitRows,
     section: Section,
     inline: bool,
     show_empty_narrative: bool,
@@ -565,12 +767,14 @@ impl PrivateReferenceDraft {
             )
             .map(|field| LiteralDraft::new(field, field.original(reference, data)))
             .collect();
+        let traits = TraitRows::new(data, field_set.supports_literal_editor());
         Ok(Self {
             scope,
             field_set,
             original_reference: reference.clone(),
             original_data: data.clone(),
             fields,
+            traits,
             section: Section::Narrative,
             inline: false,
             show_empty_narrative: false,
@@ -592,11 +796,13 @@ impl PrivateReferenceDraft {
     }
     pub(crate) fn is_dirty(&self) -> bool {
         self.fields.iter().any(LiteralDraft::dirty)
+            || self.traits.dirty()
             || self.detached_dirty()
             || self.has_composition()
     }
     pub(crate) fn has_composition(&self) -> bool {
         self.stale_input.is_composing()
+            || self.traits.composing()
             || self
                 .fields
                 .iter()
@@ -624,6 +830,48 @@ impl PrivateReferenceDraft {
                 edit.preedit().map(|(s, _)| s),
             ))
         })
+    }
+    pub(crate) fn retained_trait_fields(
+        &self,
+    ) -> impl Iterator<Item = (String, &str, Option<&str>)> {
+        let edited = self.traits.rows.iter().flat_map(move |row| {
+            let position = self
+                .traits
+                .original_ids
+                .iter()
+                .position(|id| *id == row.id)
+                .map_or_else(|| "new".to_owned(), |i| format!("accepted row {}", i + 1));
+            [TraitField::Name, TraitField::Description]
+                .into_iter()
+                .filter_map(move |field| {
+                    let edit = row.edit(field)?;
+                    row.changed(field).then(|| {
+                        (
+                            format!(
+                                "Private trait {position} (local {}): {}",
+                                row.id,
+                                field.label()
+                            ),
+                            edit.text.as_str(),
+                            edit.preedit().map(|(s, _)| s),
+                        )
+                    })
+                })
+        });
+        let removed = self
+            .traits
+            .original_ids
+            .iter()
+            .enumerate()
+            .filter(move |(_, id)| !self.traits.rows.iter().any(|r| r.id == **id))
+            .map(|(i, id)| {
+                (
+                    format!("Private trait accepted row {} (local {id}): removal", i + 1),
+                    "Removed from draft",
+                    None,
+                )
+            });
+        edited.chain(removed)
     }
     pub(crate) fn retained_detached(&self) -> (&str, Option<&str>) {
         (
@@ -714,6 +962,28 @@ impl PrivateReferenceDraft {
                     Section::Statistics => self.show_empty_statistics = !self.show_empty_statistics,
                 }
             }
+            Gesture::TraitAdd => {
+                if !editing
+                    || !self.traits_visible()
+                    || !self.traits.editable
+                    || self.traits.rows.len() >= MAX_TRAIT_ROWS
+                {
+                    return Err("Trait addition unavailable.".into());
+                }
+                self.traits.rows.push(TraitRow::from_raw(None));
+            }
+            Gesture::TraitRemove(id) => {
+                if !editing || !self.traits_visible() || !self.traits.editable {
+                    return Err("Trait removal unavailable.".into());
+                }
+                let index = self
+                    .traits
+                    .rows
+                    .iter()
+                    .position(|r| r.id == id && r.removable())
+                    .ok_or("Unsupported or stale trait row, retained unchanged.")?;
+                self.traits.rows.remove(index);
+            }
             Gesture::ReplaceLong(field) => {
                 if !editing || !self.visible(field) {
                     return Err("Private field is no longer visible.".into());
@@ -736,11 +1006,26 @@ impl PrivateReferenceDraft {
         Ok(())
     }
     #[cfg(test)]
+    pub(crate) fn test_add_trait(&mut self) -> u64 {
+        let scope = self.scope.clone();
+        self.handle(self.event(Gesture::TraitAdd), &scope, false, true)
+            .unwrap();
+        self.traits.rows.last().unwrap().id
+    }
+    #[cfg(test)]
+    pub(crate) fn test_trait_name_input(&self, id: u64) -> ReferenceInput {
+        ReferenceInput {
+            scope: self.scope.clone(),
+            generation: self.generation,
+            target: InputTarget::Trait(id, TraitField::Name),
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn test_narrative_input(&self, field: ReferenceField) -> ReferenceInput {
         ReferenceInput {
             scope: self.scope.clone(),
             generation: self.generation,
-            field: Field::Narrative(field),
+            target: InputTarget::Literal(Field::Narrative(field)),
         }
     }
     pub(crate) fn input_for(
@@ -750,7 +1035,12 @@ impl PrivateReferenceDraft {
         admitted: bool,
     ) -> &mut TextEdit {
         let admitted = admitted && &request.scope == current && current == &self.scope;
-        self.input(request.generation, request.field, admitted)
+        match request.target {
+            InputTarget::Literal(field) => self.input(request.generation, field, admitted),
+            InputTarget::Trait(id, field) => {
+                self.trait_input(request.generation, id, field, admitted)
+            }
+        }
     }
     fn input(&mut self, generation: u64, field: Field, admitted: bool) -> &mut TextEdit {
         if !admitted || generation != self.generation || !self.visible(field) {
@@ -761,6 +1051,35 @@ impl PrivateReferenceDraft {
             .iter_mut()
             .find(|item| item.field == field)
             .and_then(|item| item.edit.as_mut())
+        {
+            return edit;
+        }
+        &mut self.stale_input
+    }
+
+    fn traits_visible(&self) -> bool {
+        self.inline || self.section == Section::Statistics
+    }
+    fn trait_input(
+        &mut self,
+        generation: u64,
+        id: u64,
+        field: TraitField,
+        admitted: bool,
+    ) -> &mut TextEdit {
+        if !admitted
+            || generation != self.generation
+            || !self.traits_visible()
+            || !self.traits.editable
+        {
+            return &mut self.stale_input;
+        }
+        if let Some(edit) = self
+            .traits
+            .rows
+            .iter_mut()
+            .find(|r| r.id == id)
+            .and_then(|r| r.edit_mut(field))
         {
             return edit;
         }
@@ -828,6 +1147,10 @@ impl PrivateReferenceDraft {
                     patch_path(data, key.path(), value)?;
                 }
             }
+        }
+        if let Some(rows) = self.traits.candidate(&mut bytes)? {
+            let data = next_data.get_or_insert_with(|| self.original_data.clone());
+            patch_path(data, &["features", "traits"], rows)?;
         }
         if next_reference.is_some() || next_data.is_some() {
             check_section_budget(
@@ -1059,7 +1382,7 @@ pub(crate) fn private_reference_section_view<S: 'static>(
                 let request = ReferenceInput {
                     scope: draft.scope.clone(),
                     generation: draft.generation,
-                    field,
+                    target: InputTarget::Literal(field),
                 };
                 block = block.child(
                     text_input(edit, TextStyle::new(14., 400.))
@@ -1104,13 +1427,106 @@ pub(crate) fn private_reference_section_view<S: 'static>(
         view = view.child(block);
     }
     if section == Section::Statistics {
+        if draft.traits.editable && (editing || !draft.traits.rows.is_empty()) {
+            view = view.child(
+                text("Traits · private descriptive reference")
+                    .font(TextStyle::new(15., 600.))
+                    .wrap(),
+            );
+            for (index, trait_row) in draft.traits.rows.iter().enumerate() {
+                let id = trait_row.id;
+                let mut block = col()
+                    .w_full()
+                    .min_w(0.)
+                    .gap(4.)
+                    .key(format!("{prefix}-trait-{id}-row"));
+                if trait_row.supported() {
+                    for field in [TraitField::Name, TraitField::Description] {
+                        let edit = trait_row.edit(field).expect("supported trait field");
+                        let label = format!("Trait {} {}", index + 1, field.key());
+                        block = block.child(muted(&label));
+                        if editing {
+                            let lens = lens.clone();
+                            let request = ReferenceInput {
+                                scope: draft.scope.clone(),
+                                generation: draft.generation,
+                                target: InputTarget::Trait(id, field),
+                            };
+                            let input = text_input(edit, TextStyle::new(14., 400.))
+                                .key(format!("{prefix}-trait-{id}-{}", field.key()))
+                                .label(label)
+                                .w_full()
+                                .min_w(0.)
+                                .min_h(38.)
+                                .padding(6.)
+                                .radius(5.)
+                                .fill(tint("#263239"))
+                                .color(tint("#eee7da"))
+                                .max_len(field.limit());
+                            let input = if matches!(field, TraitField::Name) {
+                                input.single_line()
+                            } else {
+                                input.return_inserts_newline(true)
+                            };
+                            block = block
+                                .child(input.on_edit(move |state: &mut S| lens(state, &request)));
+                        } else {
+                            block = block.child(text(edit.text.as_str()).selectable(true).wrap());
+                        }
+                    }
+                    if editing {
+                        block = block.child(control(
+                            &format!("trait-{id}-remove"),
+                            &format!("Remove trait {}", index + 1),
+                            false,
+                            trait_row.removable() && !draft.has_composition(),
+                            Gesture::TraitRemove(id),
+                        ));
+                        if !trait_row.removable() {
+                            block=block.child(muted("Additional stored properties retained; this row cannot be removed here."));
+                        }
+                    }
+                } else {
+                    block = block.child(muted(
+                        format!("Trait {} · unsupported, multiline-name or oversized stored entry; retained unchanged.",index+1),
+                    ));
+                }
+                view = view.child(block);
+            }
+            if editing {
+                view = view.child(control(
+                    "trait-add",
+                    "Add descriptive trait",
+                    true,
+                    draft.traits.rows.len() < MAX_TRAIT_ROWS && !draft.has_composition(),
+                    Gesture::TraitAdd,
+                ));
+            }
+        }
         let data = &draft.original_data;
         if let Some(object) = data.as_object() {
             // Unknown/out-of-scope fields stay visible as bounded summaries,
             // never fallback editable raw JSON or mechanics-specific controls.
+            if draft.traits.editable
+                && let Some(groups) = data.get("features").and_then(Value::as_object)
+            {
+                let other = groups.iter().filter(|(key, _)| key.as_str() != "traits");
+                let count = other.clone().count();
+                for (key, value) in other.take(MAX_OPAQUE_FIELDS) {
+                    view = view.child(muted(format!(
+                        "Other feature group {} · {}",
+                        bounded(key),
+                        opaque_summary(value)
+                    )));
+                }
+                if count > MAX_OPAQUE_FIELDS {
+                    view = view.child(muted("Further feature groups retained unchanged."));
+                }
+            }
             let known = |key: &str| {
                 draft.field_set().supports_literal_editor()
-                    && StatField::ALL.iter().any(|field| field.path() == [key])
+                    && (StatField::ALL.iter().any(|field| field.path() == [key])
+                        || (key == "features" && draft.traits.editable))
             };
             let unknown = object.iter().filter(|(key, _)| !known(key));
             let count = unknown.clone().count();
@@ -1597,6 +2013,279 @@ mod tests {
         runtime.pointer_down(x, y);
         runtime.pointer_up(x, y);
         settle(runtime);
+    }
+    fn trait_fixture() -> Value {
+        let mut v = fixture();
+        v["presentation"]["statblock"]["data"]["features"] = json!({
+            "traits":[
+                {"name":"Quiet observer","description":"Keeps a diary","future":{"exact":[0,false,null]}},
+                {"name":"Quiet observer","description":"Saves pressed flowers"},
+                {"name":"Opaque entry","description":{"unsupported":[1,2,3]}},
+                null
+            ],
+            "futureGroup":{"untouched":["PRIVATE retained",false,0]}
+        });
+        v
+    }
+
+    fn trait_request(draft: &PrivateReferenceDraft, id: u64, field: TraitField) -> ReferenceInput {
+        ReferenceInput {
+            scope: draft.scope.clone(),
+            generation: draft.generation,
+            target: InputTarget::Trait(id, field),
+        }
+    }
+    #[test]
+    fn traits_patch_only_exact_supported_fields_and_rows() {
+        let original = trait_fixture();
+        let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut d, Section::Statistics);
+        let ids: Vec<_> = d.traits.rows.iter().map(|r| r.id).collect();
+        assert!(!d.traits.rows[0].removable()); // unknown field survives
+        assert!(d.traits.rows[1].removable());
+        assert!(!d.traits.rows[2].supported());
+        assert!(!d.traits.rows[3].supported());
+        let req = trait_request(&d, ids[0], TraitField::Description);
+        d.input_for(&req, &scope(), true).text = "Keeps a journal\nLiteral detail".into();
+        for id in [ids[0], ids[2], ids[3]] {
+            assert!(
+                d.handle(d.event(Gesture::TraitRemove(id)), &scope(), false, true)
+                    .is_err()
+            );
+        }
+        d.handle(d.event(Gesture::TraitRemove(ids[1])), &scope(), false, true)
+            .unwrap();
+        d.handle(d.event(Gesture::TraitAdd), &scope(), false, true)
+            .unwrap();
+        let new_id = d.traits.rows.last().unwrap().id;
+        assert!(!ids.contains(&new_id));
+        for (field, value) in [
+            (TraitField::Name, "Friendly listener"),
+            (TraitField::Description, "Collects stories"),
+        ] {
+            let req = trait_request(&d, new_id, field);
+            d.input_for(&req, &scope(), true).text = value.into();
+        }
+        let mut candidate = original.clone();
+        d.apply_to(&scope(), &mut candidate).unwrap();
+        let mut expected = original.clone();
+        let rows = expected["presentation"]["statblock"]["data"]["features"]["traits"]
+            .as_array_mut()
+            .unwrap();
+        rows[0]["description"] = json!("Keeps a journal\nLiteral detail");
+        rows.remove(1);
+        rows.push(json!({"name":"Friendly listener","description":"Collects stories"}));
+        assert_eq!(candidate, expected);
+        assert!(
+            d.retained_trait_fields()
+                .any(|(name, value, _)| name.contains("removal") && value == "Removed from draft")
+        );
+        // Delayed edit from old generation cannot change current row.
+        d.input_for(&req, &scope(), true).text = "stale text".into();
+        assert!(d.detached_dirty());
+        let mut untouched = original.clone();
+        assert!(d.apply_to(&scope(), &mut untouched).is_err());
+        assert_eq!(untouched, original);
+    }
+
+    #[test]
+    fn traits_absent_empty_and_unsupported_containers_stay_lossless() {
+        for features in [
+            json!(null),
+            json!({"traits":false}),
+            json!({"traits":[]}),
+            json!({"traits":vec![json!(null);MAX_TRAIT_ROWS+1]}),
+        ] {
+            let mut original = fixture();
+            original["presentation"]["statblock"]["data"]["features"] = features;
+            let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+            section(&mut d, Section::Statistics);
+            let editable = d.traits.editable;
+            let ev = d.event(Gesture::TraitAdd);
+            if editable {
+                d.handle(ev, &scope(), false, true).unwrap();
+                let id = d.traits.rows.last().unwrap().id;
+                d.handle(d.event(Gesture::TraitRemove(id)), &scope(), false, true)
+                    .unwrap();
+            } else {
+                assert!(d.handle(ev, &scope(), false, true).is_err());
+            }
+            let mut candidate = original.clone();
+            d.apply_to(&scope(), &mut candidate).unwrap();
+            assert_eq!(candidate, original);
+        }
+        let mut original = fixture();
+        original["presentation"]["statblock"]["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("features");
+        let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut d, Section::Statistics);
+        d.handle(d.event(Gesture::TraitAdd), &scope(), false, true)
+            .unwrap();
+        let id = d.traits.rows[0].id;
+        d.handle(d.event(Gesture::TraitRemove(id)), &scope(), false, true)
+            .unwrap();
+        assert!(!d.is_dirty());
+        let mut candidate = original.clone();
+        d.apply_to(&scope(), &mut candidate).unwrap();
+        assert_eq!(candidate, original);
+        original["presentation"]["statblock"]["fieldSetVersion"] = json!(2);
+        let mut unknown = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut unknown, Section::Statistics);
+        assert!(
+            unknown
+                .handle(unknown.event(Gesture::TraitAdd), &scope(), false, true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn traits_byte_budget_stale_blocked_reject_without_record_change() {
+        let original = trait_fixture();
+        let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut d, Section::Statistics);
+        let add = d.event(Gesture::TraitAdd);
+        assert!(d.handle(add.clone(), &scope(), true, true).is_err());
+        let mut other = scope();
+        other.revision += 1;
+        assert!(d.handle(add.clone(), &other, false, true).is_err());
+        d.handle(add, &scope(), false, true).unwrap();
+        let id = d.traits.rows.last().unwrap().id;
+        let req = trait_request(&d, id, TraitField::Name);
+        d.input_for(&req, &scope(), true).text = "é".repeat(MAX_TRAIT_NAME_BYTES);
+        let mut candidate = original.clone();
+        assert!(d.apply_to(&scope(), &mut candidate).is_err());
+        assert_eq!(candidate, original);
+    }
+
+    #[test]
+    fn trait_names_remain_single_line_and_existing_multiline_is_retained() {
+        for separator in ['\r', '\n', '\u{2028}', '\u{2029}'] {
+            let mut original = trait_fixture();
+            original["presentation"]["statblock"]["data"]["features"]["traits"][1]["name"] =
+                json!(format!("Historical{separator}multiline"));
+            let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+            section(&mut d, Section::Statistics);
+            assert!(!d.traits.rows[1].supported());
+            assert!(!d.traits.rows[1].removable());
+            let id = d.test_add_trait();
+            let name = d.test_trait_name_input(id);
+            d.input_for(&name, &scope(), true).text = format!("new{separator}invalid");
+            let mut candidate = original.clone();
+            assert!(d.apply_to(&scope(), &mut candidate).is_err());
+            assert_eq!(candidate, original);
+            d.input_for(&name, &scope(), true).text = "single line".into();
+            d.apply_to(&scope(), &mut candidate).unwrap();
+            assert_eq!(
+                candidate["presentation"]["statblock"]["data"]["features"]["traits"][1],
+                original["presentation"]["statblock"]["data"]["features"]["traits"][1]
+            );
+        }
+    }
+
+    #[test]
+    fn traits_shared_aggregate_change_limit_is_atomic() {
+        let original = trait_fixture();
+        let mut d = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        section(&mut d, Section::Statistics);
+        for _ in 0..17 {
+            d.handle(d.event(Gesture::TraitAdd), &scope(), false, true)
+                .unwrap();
+            let id = d.traits.rows.last().unwrap().id;
+            let req = trait_request(&d, id, TraitField::Description);
+            d.input_for(&req, &scope(), true).text = "a".repeat(MAX_TRAIT_DESCRIPTION_BYTES);
+        }
+        let mut candidate = original.clone();
+        assert!(d.apply_to(&scope(), &mut candidate).is_err());
+        assert_eq!(candidate, original);
+    }
+
+    #[test]
+    fn actual_rune_trait_composition_rejects_structural_action_and_apply() {
+        let mut f = ui_fixture();
+        let original = trait_fixture();
+        f.draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        f.draft.section = Section::Statistics;
+        f.draft.use_inline_sections();
+        let id = f.draft.traits.rows[0].id;
+        let mut runtime = Runtime::new(f, view, (1450., 2400.), Env::new(true, 1.));
+        settle(&mut runtime);
+        tap(&mut runtime, &format!("ref-trait-{id}-description"));
+        runtime.ime(rune::Ime::Preedit("未確定".into(), None, Vec::new()));
+        settle(&mut runtime);
+        assert!(runtime.state.draft.has_composition());
+        let ev = runtime.state.draft.event(Gesture::TraitAdd);
+        let current = runtime.state.scope.clone();
+        assert!(
+            runtime
+                .state
+                .draft
+                .handle(ev, &current, false, true)
+                .is_err()
+        );
+        let mut candidate = original.clone();
+        assert!(
+            runtime
+                .state
+                .draft
+                .apply_to(&current, &mut candidate)
+                .is_err()
+        );
+        assert_eq!(candidate, original);
+        assert!(
+            runtime
+                .state
+                .draft
+                .retained_trait_fields()
+                .any(|(_, _, preedit)| preedit == Some("未確定"))
+        );
+        runtime.ime(rune::Ime::Commit("確定".into()));
+        settle(&mut runtime);
+        assert!(!runtime.state.draft.has_composition());
+        runtime
+            .state
+            .draft
+            .apply_to(&current, &mut candidate)
+            .unwrap();
+    }
+
+    #[test]
+    fn actual_rune_trait_controls_edit_exact_private_candidate() {
+        let mut f = ui_fixture();
+        let original = trait_fixture();
+        // Use the inline statistics layout so the known rows are visible
+        // without unrelated optional scalar fields making the test very tall.
+        f.draft = PrivateReferenceDraft::new(scope(), &original).unwrap();
+        f.draft.section = Section::Statistics;
+        f.draft.use_inline_sections();
+        let id = f.draft.traits.rows[0].id;
+        let mut runtime = Runtime::new(f, view, (1450., 2400.), Env::new(true, 1.));
+        settle(&mut runtime);
+        tap(&mut runtime, &format!("ref-trait-{id}-description"));
+        runtime.paste(" additional private detail");
+        settle(&mut runtime);
+        tap(&mut runtime, "ref-trait-add");
+        let new_id = runtime.state.draft.traits.rows.last().unwrap().id;
+        tap(&mut runtime, &format!("ref-trait-{new_id}-name"));
+        runtime.paste("Friendly guide");
+        settle(&mut runtime);
+        tap(&mut runtime, &format!("ref-trait-{new_id}-remove"));
+        let mut candidate = original.clone();
+        runtime
+            .state
+            .draft
+            .apply_to(&runtime.state.scope, &mut candidate)
+            .unwrap();
+        let mut expected = original.clone();
+        let actual =
+            &candidate["presentation"]["statblock"]["data"]["features"]["traits"][0]["description"];
+        let text = actual.as_str().unwrap();
+        assert!(text.contains(" additional private detail") && text.contains("Keeps a diary"));
+        expected["presentation"]["statblock"]["data"]["features"]["traits"][0]["description"] =
+            actual.clone();
+        assert_eq!(candidate, expected);
+        assert!(runtime.state.errors.is_empty());
     }
     #[test]
     fn actual_rune_narrative_and_tagged_values_edit_only_local_draft() {

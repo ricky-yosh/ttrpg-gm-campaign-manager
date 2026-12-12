@@ -38,7 +38,7 @@ The detailed audits retain domain-specific wording; **Verified synthetic / Verif
 | Group | Status | Why / acceptance gate |
 |---|---|---|
 | A1–A3 portable core and lifecycle | PASS — synthetic scope | Direct typed host/CLI, exact package ownership and historical synthetic schema compatibility; owner-original compatibility remains separate. |
-| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the 141-method schema consumer was corrected (351 successful replies in the historical audit, 352 in the consolidation rerun). |
+| A4–A7 recovery/history/RPC/CLI | FAIL — remaining parity | Exact A/B/C copy/review and separated history verified; complete local rehydration and remaining draft/headless parity require follow-up; the current 142-method schema consumer validated 397 successful replies on the current optimized host; NPC, Location/Faction and typed Item local rehydration have narrow passes, not general editor recovery. |
 | B1–B10 records, draft, images and notes | FAIL | Bounded owner editors and private projection verified; continuous editor parity and specific missing navigation/specialized surfaces remain. |
 | M1–M10 fictional atlas | FAIL | Core and native bounded visualization/storage verified; full native UX and exact performance coverage remain; exact historical map-display and map-authoring both passed strict fixed-pair and final portable official reruns. |
 | D1–D7 projection | FAIL — full acceptance | Independent synthetic Live/Next/Pause/Resume/Stop and temporary spotlight pass; remaining detailed display/UX and physical monitor gates. |
@@ -105,3 +105,47 @@ packaged CLI/GUI and traced sibling startup plus four focused actual private
 X11 journeys (lifecycle, automatic crash recovery, temporary spotlight and
 142,763,823-byte aggregate Open/Inspect). Exact artifact and report hashes,
 independent review and remaining gates are in the [consolidation audit](native-consolidation-audit.md).
+
+## Parity branch focused update
+
+The current parity branch narrows A4 with [typed Item recovery](native-item-recovery-proof.md),
+B2 with [exact child Location creation](native-location-child-proof.md) and
+[bounded GM map thumbnails](native-compact-loading-proof.md#narrow-private-map-thumbnail-reads),
+and B9 with [exact width-only image and column controls](native-note-width-proof.md).
+These actual focused synthetic passes join the previously verified continuous root/column runs,
+accepted Session beat read surfaces, private navigation and auto Presenter-mode changes.
+Root verification: 280 default / 322 all-feature, 70 public CLI journeys, 375 successful
+results against all 142 schemas, strict Clippy both configurations; integrated native
+502 in each configuration plus two ignored opt-in tests and strict Clippy both.
+The full current regression and clean optimized release qualification are not inferred from
+these focused proofs. No whole previously partial/failed requirement group is promoted.
+
+Remaining functionality includes arbitrary nested/cross-column rich editing and integrated
+clipboard/IME/history, the unqualified specialized Item schema/artwork and other editor
+recovery, broader record hierarchy/chart/catalog/session authorship, complete fictional
+atlas and workspace workflows, and keyboard/accessibility/physical scaling.
+Physical hardware, verified owner backup copies, distribution/notices and deferred
+platform acceptance remain separate; puzzle runtime remains a separate decision.
+
+## Later bounded parity-branch evidence
+
+The current product has exact focused proof for loss-aware
+[rich-range Copy/Cut HTML](native-rich-range-html-proof.md), [workspace
+checkpoint feedback and held local editing](native-workspace-heartbeat-guard-proof.md#feedback-for-a-stale-workspace-action),
+and [map lifecycle with historical links](native-map-record-lifecycle-proof.md).
+The exact newer native product passed 633 all-feature tests (two intentional
+ignores), strict Clippy/format and default-off build, and the headless
+workspace passed 332 all-feature tests and strict Clippy/format. A fresh
+actual CLI schema consumer validated 397 successful results from the
+optimized host against all 142 advertised schemas. The newly registered
+map lifecycle selected case passed on that newer product; the registry
+contains 126 cases and no complete current aggregate pass is claimed.
+
+The first clean optimized stage on product 53ee99d stopped at the
+documented 1.5 GiB disk reserve during host compilation, before a new
+stage was published. The earlier frozen optimized stage remains the latest
+completed stage. Generated historical binaries were archived losslessly
+with exact decoded hashes and no owner campaign data removed; a later
+clean stage is necessary. External physical, owner-copy, redistribution,
+other-platform and puzzle runtime gates remain distinct. No whole partial
+requirement group is promoted from these bounded proofs.

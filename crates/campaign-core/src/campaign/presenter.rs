@@ -191,6 +191,10 @@ struct DirectoryEntry {
     name: String,
     description: String,
     image: Option<FrameImage>,
+    // Older checkpoints omit this field. It is public only for faction
+    // directories and is regenerated from saved authorization on exposure.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    links: Vec<super::player_links::Summary>,
 }
 
 // Borrowed storage entry shapes let us count escaped bytes before cloning
@@ -201,6 +205,8 @@ struct DirectoryEntryBudget<'a> {
     name: &'a str,
     description: &'a str,
     image: Option<&'a FrameImage>,
+    #[serde(skip_serializing_if = "<[super::player_links::Summary]>::is_empty")]
+    links: &'a [super::player_links::Summary],
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -218,6 +224,9 @@ struct PublicDirectoryEntry<'a> {
     name: &'a str,
     description: &'a str,
     image_url: Option<&'a str>,
+    #[serde(skip_serializing_if = "<[super::player_links::Summary]>::is_empty")]
+    #[schemars(schema_with = "super::player_links::directory_summary_schema")]
+    links: &'a [super::player_links::Summary],
 }
 struct PublicDirectoryEntries<'a>(&'a [DirectoryEntry]);
 impl Serialize for PublicDirectoryEntries<'_> {
@@ -228,6 +237,7 @@ impl Serialize for PublicDirectoryEntries<'_> {
                 name: &entry.name,
                 description: &entry.description,
                 image_url: entry.image.as_ref().map(|image| image.url.as_str()),
+                links: &entry.links,
             })?;
         }
         seq.end()
@@ -269,7 +279,7 @@ enum PublicFrame<'a> {
         description: &'a str,
         image_url: Option<&'a str>,
         #[serde(skip_serializing_if = "<[super::player_links::Summary]>::is_empty")]
-        #[schemars(schema_with = "super::player_links::faction_summary_schema")]
+        #[schemars(schema_with = "super::player_links::directory_summary_schema")]
         links: &'a [super::player_links::Summary],
     },
     Item {
@@ -316,6 +326,7 @@ fn check_card_text(name: &str, description: &str) -> Result<(), String> {
             name,
             description,
             image: None,
+            links: &[],
         },
     )
 }
@@ -486,6 +497,7 @@ impl Frame {
                 let mut public_budget =
                     JsonBudget::new(MAX_BASE_JSON_BYTES - COLLECTION_RESERVE, BASE_BUDGET_ERROR);
                 let mut entries = Vec::new();
+                let mut total_summaries = 0usize;
                 for source in campaign
                     .party_knowledge
                     .known_entries(campaign, *directory_kind)
@@ -496,12 +508,35 @@ impl Frame {
                     if source.record_id.is_empty() {
                         return Err("Invalid directory source identity.".into());
                     }
+                    let links = match directory_kind {
+                        DirectoryKind::Factions => {
+                            Some(super::party_knowledge::KnowledgeKind::Faction)
+                        }
+                        DirectoryKind::Locations => {
+                            Some(super::party_knowledge::KnowledgeKind::Location)
+                        }
+                        DirectoryKind::Characters => None,
+                    }
+                    .map(|kind| {
+                        // `summaries` scans only the saved reveal set, bounded
+                        // globally to MAX_LINKS; it never searches all records.
+                        campaign
+                            .player_link_reveals
+                            .summaries(campaign, kind, source.record_id)
+                    })
+                    .transpose()?
+                    .unwrap_or_default();
+                    total_summaries = total_summaries
+                        .checked_add(links.len())
+                        .filter(|count| *count <= 2 * super::player_links::MAX_LINKS)
+                        .ok_or("Directory relationship summary limit exceeded.")?;
                     // Check non-image text first without cloning.
                     let mut text_budget = JsonBudget::new(budget.remaining, BASE_BUDGET_ERROR);
                     text_budget.charge(&DirectoryEntryBudget {
                         name: source.name,
                         description: source.description,
                         image: None,
+                        links: &links,
                     })?;
                     let mut wire_text_budget =
                         JsonBudget::new(public_budget.remaining, BASE_BUDGET_ERROR);
@@ -509,24 +544,28 @@ impl Frame {
                         name: source.name,
                         description: source.description,
                         image_url: None,
+                        links: &links,
                     })?;
                     let image = public_image(source.image);
                     budget.charge(&DirectoryEntryBudget {
                         name: source.name,
                         description: source.description,
                         image: image.as_ref(),
+                        links: &links,
                     })?;
                     budget.consume(1)?;
                     public_budget.charge(&PublicDirectoryEntry {
                         name: source.name,
                         description: source.description,
                         image_url: image.as_ref().map(|image| image.url.as_str()),
+                        links: &links,
                     })?;
                     public_budget.consume(1)?;
                     entries.push(DirectoryEntry {
                         name: source.name.into(),
                         description: source.description.into(),
                         image,
+                        links,
                     });
                 }
                 Self::Directory {
@@ -645,6 +684,32 @@ impl Frame {
     fn validate_metadata(&self) -> Result<(), String> {
         self.validate_budget()?;
         match self {
+            Self::Directory {
+                directory_kind,
+                entries,
+            } => {
+                let mut summary_count = 0usize;
+                for entry in entries {
+                    if entry.links.is_empty() {
+                        continue;
+                    }
+                    let kind = match directory_kind {
+                        DirectoryKind::Factions => super::party_knowledge::KnowledgeKind::Faction,
+                        DirectoryKind::Locations => super::party_knowledge::KnowledgeKind::Location,
+                        DirectoryKind::Characters => {
+                            return Err(
+                                "Character directories may not contain public relationships."
+                                    .into(),
+                            );
+                        }
+                    };
+                    super::player_links::validate_summaries(&entry.links, kind)?;
+                    summary_count = summary_count
+                        .checked_add(entry.links.len())
+                        .filter(|count| *count <= 2 * super::player_links::MAX_LINKS)
+                        .ok_or("Directory relationship summary limit exceeded.")?;
+                }
+            }
             Self::Location { links, .. } => super::player_links::validate_summaries(
                 links,
                 super::party_knowledge::KnowledgeKind::Location,
@@ -2142,6 +2207,472 @@ mod tests {
         .unwrap()
     }
 
+    fn faction_directory_fixture() -> Campaign {
+        use super::super::party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget};
+        use super::super::player_links::Link;
+
+        let mut campaign: Campaign = serde_json::from_value(json!({
+            "format":"ttrpg-campaign","schemaVersion":1,"id":"faction-directory-fixture",
+            "name":"Fixture","createdAt":"2026-01-01","updatedAt":"2026-01-01",
+            "npcs":[],"workspace":null,"section":null,"sidebar":{"width":256,"open":true},
+            "factions":[
+                {"id":"f-a","name":"A","description":"Public A","gmNotes":"PRIVATE-GM-NOTE",
+                 "structure":{"parentId":null,"allies":[{"targetId":"f-b","label":"PRIVATE-ALLY-LABEL"},{"targetId":"f-c","label":"PRIVATE-UNAUTHORIZED-LABEL"}],"rivals":[]}},
+                {"id":"f-b","name":"B","description":"Public B","gmNotes":""},
+                {"id":"f-c","name":"C","description":"Public C","gmNotes":""}
+            ]
+        })).unwrap();
+        let mut knowledge = campaign.party_knowledge.clone();
+        for id in ["f-a", "f-b", "f-c"] {
+            knowledge
+                .set(
+                    &mut campaign,
+                    &KnowledgeTarget {
+                        kind: KnowledgeKind::Faction,
+                        id: id.into(),
+                    },
+                    KnowledgeState::Known,
+                )
+                .unwrap();
+        }
+        campaign.party_knowledge = knowledge;
+        let mut reveals = campaign.player_link_reveals.clone();
+        reveals
+            .set(
+                &campaign,
+                Link::FactionAlly {
+                    source_id: "f-a".into(),
+                    target_id: "f-b".into(),
+                },
+                true,
+            )
+            .unwrap();
+        campaign.player_link_reveals = reveals;
+        campaign
+    }
+
+    fn location_directory_fixture() -> Campaign {
+        use super::super::player_links::Link;
+
+        let mut campaign: Campaign = serde_json::from_value(json!({
+            "format":"ttrpg-campaign","schemaVersion":1,"id":"location-directory-fixture",
+            "name":"Fixture","createdAt":"2026-01-01","updatedAt":"2026-01-01",
+            "npcs":[],"workspace":null,"section":null,"sidebar":{"width":256,"open":true},
+            "locations":[{"id":"loc-a","name":"Harbor","image":null,"publicDescription":"A known harbor.","gmNotes":"PRIVATE_LOCATION_NOTES","partyKnowledge":"visited"}],
+            "maps":[{"id":"map-a","name":"PRIVATE_MAP_NAME","kind":"City",
+                "image":{"type":"img","url":"data:image/png;base64,AA=="},"width":10,"height":10,
+                "locationIds":["loc-a"],"pins":[{"id":"pin-a","x":0.25,"y":0.5,"locationId":"loc-a","label":"PRIVATE_PIN_LABEL","destinationMapId":null}],"party":null,
+                "visibility":{"publicTitle":"Public Atlas","pins":{"pin-a":{"visible":true,"publicLabel":"PRIVATE_PUBLIC_PIN_LABEL"}}}}
+            ]
+        })).unwrap();
+        campaign.maps[0]
+            .visibility
+            .fog
+            .paint(
+                super::super::map_visibility::FogMode::Reveal,
+                &[
+                    serde_json::from_value(
+                        json!({"min":{"x":0.0,"y":0.0},"max":{"x":1.0,"y":1.0}}),
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap();
+        let mut reveals = campaign.player_link_reveals.clone();
+        for link in [
+            Link::MapOf {
+                location_id: "loc-a".into(),
+                map_id: "map-a".into(),
+            },
+            Link::AppearsOn {
+                location_id: "loc-a".into(),
+                map_id: "map-a".into(),
+                pin_id: "pin-a".into(),
+            },
+        ] {
+            reveals.set(&campaign, link, true).unwrap();
+        }
+        campaign.player_link_reveals = reveals;
+        campaign
+    }
+
+    #[test]
+    fn map_projection_reads_shared_typed_image_url_as_plain_image_data() {
+        const SOURCE_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGP4z1D/H4YZkDkAwLMO74j5T2kAAAAASUVORK5CYII=";
+        let mut campaign = campaign();
+        campaign.maps.push(
+            serde_json::from_value(json!({
+                "id":"map-image","name":"Private map","kind":"Region",
+                "image":{"type":"img","url":SOURCE_URL},
+                "width":3,"height":2,"locationIds":[],"pins":[],"party":null
+            }))
+            .unwrap(),
+        );
+        let frame = Frame::project(
+            &Selection::Map {
+                map_id: "map-image".into(),
+            },
+            &campaign,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Map { image, .. } = frame else {
+            panic!("expected projected map frame");
+        };
+        assert!(image.url.starts_with("data:image/webp;base64,"));
+        image.validate().unwrap();
+    }
+
+    #[test]
+    fn faction_directory_projects_only_explicit_eligible_relationship_summaries() {
+        use super::super::player_links::{Link, Relation};
+
+        let campaign = faction_directory_fixture();
+        let frame = Frame::project(
+            &Selection::Directory {
+                directory_kind: DirectoryKind::Factions,
+            },
+            &campaign,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Directory {
+            directory_kind: DirectoryKind::Factions,
+            entries,
+        } = &frame
+        else {
+            panic!("expected faction directory")
+        };
+        let a = entries.iter().find(|entry| entry.name == "A").unwrap();
+        assert_eq!(a.links.len(), 1);
+        assert_eq!(a.links[0].kind, Relation::Ally);
+        assert_eq!(a.links[0].name, "B");
+        let b = entries.iter().find(|entry| entry.name == "B").unwrap();
+        assert_eq!(b.links.len(), 1);
+        assert_eq!(b.links[0].kind, Relation::AlliedFrom);
+        assert_eq!(b.links[0].name, "A");
+        assert!(entries
+            .iter()
+            .find(|entry| entry.name == "C")
+            .unwrap()
+            .links
+            .is_empty());
+        assert!(!frame.output().to_string().contains("PRIVATE-ALLY-LABEL"));
+        assert!(!frame.output().to_string().contains("PRIVATE-GM-NOTE"));
+        assert!(!frame
+            .output()
+            .to_string()
+            .contains("PRIVATE-UNAUTHORIZED-LABEL"));
+        assert!(!frame.output().to_string().contains("f-a"));
+        assert!(!frame.output().to_string().contains("f-b"));
+        assert_eq!(
+            frame.output()["entries"][1]["links"],
+            json!([{"kind":"alliedFrom","name":"A"}])
+        );
+
+        let mut revoked = campaign.clone();
+        let mut reveals = revoked.player_link_reveals.clone();
+        reveals
+            .set(
+                &campaign,
+                Link::FactionAlly {
+                    source_id: "f-a".into(),
+                    target_id: "f-b".into(),
+                },
+                false,
+            )
+            .unwrap();
+        revoked.player_link_reveals = reveals;
+        let after_revoke = Frame::project(
+            &Selection::Directory {
+                directory_kind: DirectoryKind::Factions,
+            },
+            &revoked,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Directory { entries, .. } = after_revoke else {
+            panic!("expected faction directory")
+        };
+        assert!(entries
+            .iter()
+            .find(|entry| entry.name == "A")
+            .unwrap()
+            .links
+            .is_empty());
+    }
+
+    #[test]
+    fn location_directory_projects_only_authorized_public_map_and_visible_pin_summaries() {
+        use super::super::player_links::{Link, Relation};
+
+        let campaign = location_directory_fixture();
+        let frame = Frame::project(
+            &Selection::Directory {
+                directory_kind: DirectoryKind::Locations,
+            },
+            &campaign,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Directory {
+            directory_kind: DirectoryKind::Locations,
+            entries,
+        } = &frame
+        else {
+            panic!("expected location directory")
+        };
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].links,
+            vec![
+                super::super::player_links::Summary {
+                    kind: Relation::MapOf,
+                    name: "Public Atlas".into(),
+                },
+                super::super::player_links::Summary {
+                    kind: Relation::AppearsOn,
+                    name: "Public Atlas".into(),
+                }
+            ]
+        );
+        let output = frame.output().to_string();
+        for private in [
+            "loc-a",
+            "map-a",
+            "pin-a",
+            "PRIVATE_MAP_NAME",
+            "PRIVATE_LOCATION_NOTES",
+            "PRIVATE_PIN_LABEL",
+            "PRIVATE_PUBLIC_PIN_LABEL",
+            "0.25",
+            "0.5",
+        ] {
+            assert!(!output.contains(private), "{private}");
+        }
+
+        let mut hidden_pin = campaign.clone();
+        let mut data = serde_json::to_value(&hidden_pin).unwrap();
+        data["maps"][0]["visibility"]["pins"]["pin-a"]["visible"] = json!(false);
+        hidden_pin = serde_json::from_value(data).unwrap();
+        let hidden = Frame::project(
+            &Selection::Directory {
+                directory_kind: DirectoryKind::Locations,
+            },
+            &hidden_pin,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Directory { entries, .. } = hidden else {
+            panic!("expected location directory")
+        };
+        assert_eq!(entries[0].links.len(), 1);
+        assert_eq!(entries[0].links[0].kind, Relation::MapOf);
+
+        let mut revoked = campaign.clone();
+        let mut reveals = revoked.player_link_reveals.clone();
+        reveals
+            .set(
+                &campaign,
+                Link::MapOf {
+                    location_id: "loc-a".into(),
+                    map_id: "map-a".into(),
+                },
+                false,
+            )
+            .unwrap();
+        revoked.player_link_reveals = reveals;
+        let fresh = Frame::project(
+            &Selection::Directory {
+                directory_kind: DirectoryKind::Locations,
+            },
+            &revoked,
+            Path::new("."),
+        )
+        .unwrap();
+        let Frame::Directory { entries, .. } = fresh else {
+            panic!("expected location directory")
+        };
+        assert_eq!(entries[0].links.len(), 1);
+        assert_eq!(entries[0].links[0].kind, Relation::AppearsOn);
+    }
+
+    #[test]
+    fn faction_directory_relationship_is_hidden_when_target_unknown_or_archived() {
+        use super::super::{
+            party_knowledge::{KnowledgeKind, KnowledgeState, KnowledgeTarget},
+            record_connections::RecordKind,
+            record_lifecycle::{RecordIdentity, RecordStatus},
+        };
+
+        let campaign = faction_directory_fixture();
+        let selection = Selection::Directory {
+            directory_kind: DirectoryKind::Factions,
+        };
+        let mut unknown = campaign.clone();
+        let mut knowledge = unknown.party_knowledge.clone();
+        knowledge
+            .set(
+                &mut unknown,
+                &KnowledgeTarget {
+                    kind: KnowledgeKind::Faction,
+                    id: "f-b".into(),
+                },
+                KnowledgeState::Unknown,
+            )
+            .unwrap();
+        unknown.party_knowledge = knowledge;
+        let projected = Frame::project(&selection, &unknown, Path::new(".")).unwrap();
+        let Frame::Directory { entries, .. } = projected else {
+            panic!("expected faction directory")
+        };
+        assert!(entries
+            .iter()
+            .find(|entry| entry.name == "A")
+            .unwrap()
+            .links
+            .is_empty());
+
+        let mut archived = campaign.clone();
+        let target = RecordIdentity {
+            kind: RecordKind::Faction,
+            id: "f-b".into(),
+        };
+        let mut lifecycle = archived.record_lifecycle.clone();
+        lifecycle
+            .set(&archived, &target, RecordStatus::Archived)
+            .unwrap();
+        archived.record_lifecycle = lifecycle;
+        let projected = Frame::project(&selection, &archived, Path::new(".")).unwrap();
+        let Frame::Directory { entries, .. } = projected else {
+            panic!("expected faction directory")
+        };
+        assert!(entries
+            .iter()
+            .find(|entry| entry.name == "A")
+            .unwrap()
+            .links
+            .is_empty());
+    }
+
+    #[test]
+    fn old_faction_directory_checkpoint_defaults_links_and_new_exposure_reprojects() {
+        let old_frame: Frame = serde_json::from_value(json!({
+            "kind":"directory","directoryKind":"factions","entries":[
+                {"name":"A","description":"Public A","image":null}
+            ]
+        }))
+        .unwrap();
+        old_frame.validate().unwrap();
+        let Frame::Directory { entries, .. } = old_frame else {
+            panic!("expected old faction directory checkpoint")
+        };
+        assert!(entries[0].links.is_empty());
+
+        let campaign = faction_directory_fixture();
+        let selected = SelectedFrame {
+            selection: Selection::Directory {
+                directory_kind: DirectoryKind::Factions,
+            },
+            frame: Frame::Directory {
+                directory_kind: DirectoryKind::Factions,
+                entries,
+            },
+            ..SelectedFrame::default()
+        };
+        let mut next = selected;
+        assert!(revalidate_for_exposure(&mut next, &campaign, Path::new(".")).unwrap());
+        assert_eq!(
+            next.frame.output()["entries"][0]["links"],
+            json!([{"kind":"ally","name":"B"}])
+        );
+
+        let old_location: Frame = serde_json::from_value(json!({
+            "kind":"directory","directoryKind":"locations","entries":[
+                {"name":"Harbor","description":"A known harbor.","image":null}
+            ]
+        }))
+        .unwrap();
+        old_location.validate().unwrap();
+        let Frame::Directory { entries, .. } = old_location else {
+            panic!("expected old location directory checkpoint")
+        };
+        assert!(entries[0].links.is_empty());
+        let mut selected = SelectedFrame {
+            selection: Selection::Directory {
+                directory_kind: DirectoryKind::Locations,
+            },
+            frame: Frame::Directory {
+                directory_kind: DirectoryKind::Locations,
+                entries,
+            },
+            ..SelectedFrame::default()
+        };
+        assert!(revalidate_for_exposure(
+            &mut selected,
+            &location_directory_fixture(),
+            Path::new(".")
+        )
+        .unwrap());
+        assert_eq!(
+            selected.frame.output()["entries"][0]["links"],
+            json!([{"kind":"mapOf","name":"Public Atlas"},{"kind":"appearsOn","name":"Public Atlas"}])
+        );
+    }
+
+    #[test]
+    fn faction_directory_rejects_per_entry_and_global_summary_overflow() {
+        use super::super::player_links::{Relation, Summary};
+
+        let summaries = |count| {
+            (0..count)
+                .map(|index| Summary {
+                    kind: Relation::Ally,
+                    name: format!("Counterpart {index}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        let entry = |name: &str, links| DirectoryEntry {
+            name: name.into(),
+            description: String::new(),
+            image: None,
+            links,
+        };
+        let per_entry = Frame::Directory {
+            directory_kind: DirectoryKind::Factions,
+            entries: vec![entry("A", summaries(65))],
+        };
+        assert!(per_entry
+            .validate_metadata()
+            .unwrap_err()
+            .contains("summary"));
+
+        let wrong_kind = Frame::Directory {
+            directory_kind: DirectoryKind::Characters,
+            entries: vec![entry("A", summaries(1))],
+        };
+        assert!(wrong_kind
+            .validate_metadata()
+            .unwrap_err()
+            .contains("Character directories may not contain public relationships"));
+
+        let global = Frame::Directory {
+            directory_kind: DirectoryKind::Factions,
+            entries: (0..5)
+                .map(|index| {
+                    entry(
+                        &format!("Faction {index}"),
+                        summaries(if index == 4 { 1 } else { 64 }),
+                    )
+                })
+                .collect(),
+        };
+        assert!(global
+            .validate_metadata()
+            .unwrap_err()
+            .contains("summary limit"));
+    }
+
     #[test]
     fn elapsed_time_is_monotonic_and_excludes_stopped_time() {
         let campaign = campaign();
@@ -2410,6 +2941,7 @@ mod tests {
                         kind: ImageKind::Img,
                         url: url.clone(),
                     }),
+                    links: Vec::new(),
                 })
                 .collect(),
         };
@@ -2437,7 +2969,7 @@ mod tests {
             })).unwrap();
             npc.presentation.portrait = Some(super::super::NpcImage {
                 kind: "img".into(),
-                url: data.clone(),
+                url: data.clone().into(),
             });
             campaign.npcs.push(npc);
         }
@@ -2481,6 +3013,7 @@ mod tests {
                     name: "N".into(),
                     description: String::new(),
                     image: None,
+                    links: Vec::new(),
                 })
                 .collect(),
         };

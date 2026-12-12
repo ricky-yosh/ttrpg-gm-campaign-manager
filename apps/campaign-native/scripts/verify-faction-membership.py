@@ -254,6 +254,8 @@ def run_full_x11(package):
             player_ref=common.wait(lambda:window_ref("Player preview"),"player accessibility window")
             xdo("windowmove",player_wid,2000,30);xdo("windowactivate","--sync",gm_wid)
             act("pause","presentation.pause")
+            from presenter_mode_proof import return_gm_after_play
+            return_gm_after_play(access,gm_ref)
             common.wait(lambda:any(r["id"]=="public-name" and r["name"]=="Guide" for r in common.tree(access,player_ref)),"held public guide")
             shot(player_wid,"full-held-before")
 
@@ -350,6 +352,7 @@ def sent(w,m):return [x for x in w if x["phase"]=="sent"and x["method"]==m]
 def ack(w,m):return [x for x in w if x["phase"]=="ack"and x["method"]==m]
 def journey(package):
     e=opening(package);tap(e,4.3,"stage-npc");tap(e,5.6,"play");tap(e,7.0,"pause")
+    tap(e,7.7,"shell-mode-gm")  # explicit GM authoring after automatic Presenter entry
     npc_phase(e,8.3)
     tap(e,12.5,"save-campaign");tap(e,13.2,"workspace-factions");tap(e,13.6,"draft-nav-cancel") # dirty guarded, no implicit apply
     tap(e,14.0,"faction-affiliation-apply")
@@ -394,7 +397,11 @@ assert r[-1] is None # reopening merely restores stopped checkpoint
 # Reopen the saved package in a fresh GUI process; explicit Play restores
 # its saved public faction checkpoint. The independent player window never
 # receives canonical membership, historical links, roles or structure.
-e=opening(pkg);tap(e,4.5,"play")
+# --size applies to the captured Player window, not its default 1200x760
+# GM peer. Resize the separate GM to this verifier's 1600x1800 GM geometry
+# before opening; the added sidebar directories otherwise clip npc-0.
+e=[dict(t=.1,type="resize",dw=400,dh=1040,dur=.2,window="gm")]
+e.extend(opening(pkg));tap(e,4.5,"play")
 player,pwire=run("player",work,e,6.7,window="player")
 assert visible(player,"public-name")=="Guild" and visible(player,"public-description")=="Ordinary traders.",player
 assert not any(canary in json.dumps(player)for canary in ("PRIVATE_ROLE","PRIVATE_TREATY","PRIVATE_RETAINED","PRIVATE_FACTION_NOTES"))
