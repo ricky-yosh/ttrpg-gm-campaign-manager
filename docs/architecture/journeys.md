@@ -16,6 +16,18 @@
 3. Submit a GM draft and drop its reply after commit. Type further before reconnect. Require receipt reconciliation to advance the submitted base once while retaining later text as dirty. Retry the exact request and require no duplicate revision.
 4. Repeat with a dirty n7 and a remote deletion. Require conflict and preserved input. Restore to another epoch and reject old writes. Require no new published content throughout. A stopped or restarted owner must blank. Retain cursor trace, before/after editor observations and output digests.
 
+### J2 Live comparisons
+
+Run the [Follow rule](follow.md) on a Mac with Follow enabled. Reset the fixture between cases. Capture the accepted revision, first rendered GM frame after cache application, editor state, camera and every player delivery. Record the chosen timing and motion settings. Compare exact editor values and map transforms. Use the GM render trace and a monotonic clock to measure cue onset and expiry, independently of the headless pilot.
+
+1. Move Mill from B3 to E5 via CLI with both cells visible. In that first frame require one B3 ghost, one emphasized E5 pin, zero edge previews and unchanged center and zoom. Hit-test B3 and query the owner. Only E5 may select or represent Mill. Repeat with the NPC rename visible and require emphasis on the name alone.
+2. Repeat the move with E5 clipped, then offscreen, then while typing in S on another page. Require exactly one edge comparison showing both cells. Compare route, scroll, focus, selection, caret, draft bytes and camera against the same keystrokes without a move. Return to the map and verify unchanged framing.
+3. For a trial with a two-second interval, require fade onset within one rendered frame of two seconds after the last update. Repeat holding by hover and keyboard focus beyond expiry. Pin it, pop it out and send a different offscreen edit. Require one persistent Mill comparison until Escape restores editor focus.
+4. In a fresh burst move B3 → D4 → E5 before expiry. Require one B3 → E5 comparison, both committed revisions and separate Activity replays with zero writes. Repeat with deletion during the burst and require “Removed” with zero movement ghosts. Change grid version and reject any misplaced historical marker.
+5. Repeat with reduced motion and require readable static differences with zero animated transitions. Disable Follow and require zero automatic comparisons and a working manual replay. Re-enable Follow. Hold a request pending, then reject it. Expect no cue or history entry.
+6. Reconnect through H with missed edits under both Follow settings. Require no catch-up cues and exactly one dismissible Activity status with the recovered range or gap and head H. With Follow on, require one cue for the first fresh edit beyond H, even after a duplicate hint.
+7. Repeat with [paused output](display.md) and while running. Capture every serialized player message and synchronized projector video through pop-out and replay. Require zero comparison metadata or private windows and identical Live pixels until explicit publication. Explicitly Publish while running or Resume with an eligible frame while paused and verify only the reviewed pixels arrive. Separately attempt a pop-out on the player display and change display routing. Require refusal or hiding, with safety blanking on uncertainty.
+
 ## J3 Reveal a clue
 
 1. Show approved A, Pause and record its digest. Navigate privately, stage clue B, edit an unrelated note through CLI and attempt an agent reveal. Capture every player delivery. Only A may be visible until the GM approves Resume. Then require B despite the unrelated edit.

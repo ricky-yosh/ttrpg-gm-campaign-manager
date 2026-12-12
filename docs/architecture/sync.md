@@ -10,9 +10,15 @@
 
 The [old pull journal](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/state_events.rs) illustrates bounded history. Push reduces idle polling latency. Unlike [SQLite data_version](https://github.com/sqlite/sqlite/blob/master/src/pragma.c), a durable application revision identifies a semantic commit and supports replay. Database file watching cannot say which edit landed.
 
-## What the GM sees
+## Committed changes
 
-At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. A private activity entry offers **Show change** with the affected record and before/after diff while retained. Open it in a separate inspection view on request. Preserve S's bytes, base version, caret, selection, scroll and route. Full resync may only offer current state, clearly flag missing history.
+Keep hints small. The private journal read returns typed changes with campaign, epoch, revision, operation key, origin channel, target kind and ID, changed field and committed before/after values. For a pin move include map ID, grid version and both map coordinates. The owner reports facts. The GUI chooses [how to show the difference](follow.md) from visibility, motion settings and Follow preference.
+
+Drive comparisons once per applied change, never from pending requests, hints or replies alone. Rejections produce no committed activity. An uncertain reply waits for committed evidence. On initial attach or reconnect, apply everything through watch head H quietly, including retained history. If revisions were missed, show one dismissible status in private Activity even with Follow off. Give the recovered revision range or, on snapshot replacement, the new head and a history gap warning. Never reconstruct comparisons from a snapshot. Resume live cues only for new revisions beyond H. Clear old comparisons on campaign or epoch change.
+
+## Protect the draft
+
+At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. Preserve S's bytes, base version, caret, selection, scroll and route.
 
 Track submitted text and operation key separately. On matching receipt advance the draft base to the committed version, preserving later keystrokes as dirty. Reconcile any intervening external changes against that base.
 
