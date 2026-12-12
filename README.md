@@ -6,6 +6,8 @@ read-only projector display. Players don't need their own devices.
 
 ## Start here: clean-sheet architecture research
 
+Read the [architecture decisions and acceptance journeys](docs/architecture/README.md).
+
 The next version is a clean-sheet design. The intended stack is a **Blood
 backend, local Turso storage, and a Rune frontend in Blood**. macOS is the
 product target; Linux is for cloud development and headless checks. The
