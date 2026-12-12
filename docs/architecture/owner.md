@@ -12,6 +12,6 @@
 
 ## Why a process?
 
-The [old stdio host](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md) is convenient for scripts, but one private host per invocation splits history and subscriptions. GUI ownership forces a window for automation. Independent database writers would need to coordinate undo, validation and publication outside the database. [Turso lists multi-process WAL coordination as experimental](https://github.com/tursodatabase/turso/blob/main/README.md). Pay for local IPC and explicit shutdown instead.
+The [old stdio host](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md) is convenient for scripts, but one private host per invocation splits history and subscriptions. GUI ownership forces a window for automation. Independent database writers would need to coordinate undo, validation and publication outside the database. [Turso lists multi-process WAL coordination as experimental](https://github.com/tursodatabase/turso/blob/14c79977ff71789c188f64e253679e9991cf54b5/README.md). Pay for local IPC and explicit shutdown instead.
 
 Next → [Campaign model](model.md) · [RPC](rpc.md)

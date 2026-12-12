@@ -15,12 +15,14 @@ The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/bl
 | Start | Confirm a distinct extended display. Start a fresh output generation blank. No automatic restore. |
 | Stage | Freeze candidate bytes, digest and dependency versions in private Next. Replacing Next invalidates earlier approvals. |
 | Publish while running | Require GM control channel, current generation, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
-| Pause | Drain prior deliveries and confirm displayed Live, then latch its exact pixels. No running Publish while paused. |
+| Pause | Drain prior deliveries and confirm displayed Live, then latch its exact pixels. Repeated Pause is idempotent. No running Publish while paused. |
 | Edit, navigate, undo, follow or stage while paused | Hold Live including viewport, overlays and puzzle pixels. Changed dependencies invalidate Next until rebuilt and reviewed. |
-| Resume | Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Missing, stale or failed candidate leaves Pause unchanged. Offer an explicit continue-current action to discard Next and unfreeze without revealing it. |
+| Resume | Reject Resume while running. Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Missing, stale or failed candidate leaves Pause unchanged. Offer an explicit continue-current action to discard Next and unfreeze without revealing it. |
 | Stop, lost control, unsafe display change or restart | Blank, revoke generation and require a fresh Start. Discard transient frames. Safety stop supersedes Pause. |
 
-Serialize checks and promotion with campaign commits. Give each delivery a generation and increasing frame number. Reject stale deliveries. Swap only a complete decoded frame, acknowledge its digest and show pending until confirmed. On ambiguous delivery stop output and require re-arming. The player must blank independently on channel loss. Control acknowledgements carry no campaign authority.
+Capture only the versions consulted to build Next, including referenced records, visibility rules, collection membership, map transforms, mask and media digests. A change to any captured record, even a private field on it, marks Next stale. Keep the stale preview private until replaced or discarded. An unrelated session edit leaves approval valid. Never compare the global head alone.
+
+Eligibility check, promotion and enqueue of the immutable frame are one owner queue operation. A dependency edit ordered first blocks promotion. One ordered later cannot alter Live, even before acknowledgement. Block further control transitions until delivery resolves. Give each delivery a generation and increasing frame number. Reject stale deliveries. Swap only a complete decoded frame, acknowledge its digest and show pending until confirmed. On ambiguous delivery stop output and require re-arming. The player must blank independently on channel loss. Control acknowledgements carry no campaign authority.
 
 Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
 
