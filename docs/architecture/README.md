@@ -7,5 +7,7 @@
 | Save session work | [Owner](owner.md) → [Campaign model](model.md) → [Commit and recovery](save.md) → [Package upgrades](migration.md) |
 | Watch an agent edit | [RPC](rpc.md) → [GUI catch-up](sync.md) |
 | Reveal a clue | [Presenter](presenter.md) → [Puzzles](puzzles.md) |
+| Qualify the stack | [Probes](gates.md) → [Tear pilot](tear.md) · [Mac display](display.md) |
+| Audit coverage | [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) |
 
 The GM runs the app offline on macOS. Linux covers development and headless checks. Players need only the read-only projector.

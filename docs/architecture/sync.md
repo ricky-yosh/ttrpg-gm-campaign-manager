@@ -16,4 +16,4 @@ At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh 
 
 On a dirty record keep base, local text and incoming version separately, even on deletion. Mark conflict, show comparison and require explicit discard, save as new or rebase against the new version. Never auto-apply. Neither inspection nor cache replacement stages or publishes anything.
 
-Next → [CLI contract](rpc.md) · [Presenter](presenter.md)
+Next → [CLI contract](rpc.md) · [J2 acceptance](journeys.md#j2-observe-an-agent)

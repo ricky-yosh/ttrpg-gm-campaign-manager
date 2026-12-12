@@ -24,4 +24,4 @@ Serialize checks and promotion with campaign commits. Give each delivery a gener
 
 Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
 
-Next → [Puzzles](puzzles.md) · [Owner and channels](owner.md)
+Next → [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)

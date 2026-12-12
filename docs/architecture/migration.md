@@ -17,4 +17,4 @@ The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-ma
 
 In-place schema changes save disk but cannot atomically cover external media and the manifest with a SQL rollback. Require space for copies and block if unavailable.
 
-Next → [Open ownership](owner.md) · [Save and recovery](save.md)
+Next → [Open ownership](owner.md) · [J1 acceptance](journeys.md#j1-save-and-reopen)
