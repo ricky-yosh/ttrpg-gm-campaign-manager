@@ -1,0 +1,29 @@
+# What may reach the projector?
+
+[Architecture](README.md) · **Proposed.** A separate read-only Rune player surface receives only approved, flattened frames. The GM previews the exact candidate. No player devices, database access, campaign feed or GM window capture.
+
+## Private construction
+
+The owner builds **Next** from explicitly chosen public fields and bounded media. Resolve links individually. Omit unknown fields, private names, notes, paths, identifiers, hidden tokens, pins and overlays. Rasterize with opaque fog and remove underlying pixels and metadata before encoding. Deny unsafe or missing inputs. Never send original images, hidden layers, control labels, developer errors or staged payloads. A generic blank is the only fallback. Require GM visual review because a public image or caption can itself disclose a secret.
+
+The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/player-presentation.md) described automatic refresh of displayed public fields. Here even those edits require fresh approval. Filtering a shared GM tree at render time would give the player surface private data and let bindings mutate held content.
+
+## Serialized transitions
+
+| GM action | Owner and output |
+| --- | --- |
+| Start | Confirm a distinct extended display. Start a fresh output generation blank. No automatic restore. |
+| Stage | Freeze candidate bytes, digest and dependency versions in private Next. Replacing Next invalidates earlier approvals. |
+| Publish while running | Require GM control channel, current generation, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
+| Pause | Drain prior deliveries and confirm displayed Live, then latch its exact pixels. Repeated Pause is idempotent. No running Publish while paused. |
+| Edit, navigate, undo, follow or stage while paused | Hold Live including viewport, overlays and puzzle pixels. Changed dependencies invalidate Next until rebuilt and reviewed. |
+| Resume | Reject Resume while running. Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Missing, stale or failed candidate leaves Pause unchanged. Offer an explicit continue-current action to discard Next and unfreeze without revealing it. |
+| Stop, lost control, unsafe display change or restart | Blank, revoke generation and require a fresh Start. Discard transient frames. Safety stop supersedes Pause. |
+
+Capture only the versions consulted to build Next, including referenced records, visibility rules, collection membership, map transforms, mask and media digests. A change to any captured record, even a private field on it, marks Next stale. Keep the stale preview private until replaced or discarded. An unrelated session edit leaves approval valid. Never compare the global head alone.
+
+Eligibility check, promotion and enqueue of the immutable frame are one owner queue operation. A dependency edit ordered first blocks promotion. One ordered later cannot alter Live, even before acknowledgement. Block further control transitions until delivery resolves. Give each delivery a generation and increasing frame number. Reject stale deliveries. Swap only a complete decoded frame, acknowledge its digest and show pending until confirmed. On ambiguous delivery stop output and require re-arming. The player must blank independently on channel loss. Control acknowledgements carry no campaign authority.
+
+Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
+
+Next → [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)

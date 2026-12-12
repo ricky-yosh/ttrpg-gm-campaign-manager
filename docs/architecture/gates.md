@@ -1,0 +1,14 @@
+# What must the released stack demonstrate?
+
+[Architecture](README.md) · **Blocked.** The target stays Blood backend, embedded local Turso and Rune frontend authored in Blood. Upstream documentation and old Rust builds establish context only. No approved fallback.
+
+| Gate | Documented evidence | Smallest qualifying experiment and failure condition |
+| --- | --- | --- |
+| B · Blood | [Announcement](https://github.com/anomalyco/blood/blob/16bcbeefbb553d971d6462f554e00de412a9af95/README.md) describes typed effects, ownership and native utilities while announcing future compiler source. | With a public pinned toolchain build and run a Blood client and owner on Linux and macOS. Race two starters for one temp lock, exchange one framed request over a private socket, interrupt and restart. Require one writer, authenticated peers, clean cancellation and stale endpoint recovery. Missing primitives block ownership. |
+| T · Turso after B | [Engine and bindings](https://github.com/tursodatabase/turso/blob/14c79977ff71789c188f64e253679e9991cf54b5/README.md) describe embedded SQL and Rust among other interfaces. The [legacy audit](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/audit-core-storage.md) concerns another host. | Through a supported Blood binding or explicitly qualified narrow ABI, bind Unicode and binary values, roll back, commit row + receipt + revision, kill before and after commit, reopen with sidecars. Verify exact old or new tuple, error propagation, buffer ownership and handle teardown on both targets. Test flush faults and power interruption separately before claiming durable acknowledgement. |
+| R · Rune after B | [Rune README](https://github.com/anomalyco/rune/blob/1080c3b2f029b90584130aa3f34a0c0a3ed8898f/README.md) describes a Rust UI framework. | From Blood create a GM editor and separate player window on Mac. Deliver one socket update on the UI thread while typing, render one approved frame then close during a callback. Require intact draft, correct pixels, safe lifetime and no late callback. Headless Linux cannot qualify display placement. |
+| E · Tear after B and T | [Tear](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/README.md) documents model tests, shrinking and replay. | Drive one real CLI edit with a test host, detect a deliberately leaked frame, shrink and reproduce twice from fresh fixtures, then require the clean build to pass the same sequence. Divergent replay blocks the pilot. |
+
+Prefer documented native bindings. For any foreign bridge qualify layout, allocation/free pairing, callbacks, thread affinity, linking and packaging. No inferred Rust ABI. If a required binding or guarantee fails, record the counterexample and reopen that decision before replacing any component.
+
+Next → [Tear pilot](tear.md) · [Evidence rules](matrix.md)

@@ -1,0 +1,19 @@
+# When is an edit saved?
+
+[Architecture](README.md) · **Proposed, durability blocked on Turso qualification.** Every accepted edit is a durable save. Typing is a local draft until Apply. Save submits pending edits as one command and waits for a receipt. Never report a pending or uncertain save as successful.
+
+## Commit protocol
+
+1. Scope a client-generated operation key to campaign and history epoch. Check the durable receipt **before** revision checks. Identical canonical request returns the original result, changed payload under that key fails. Retain key, request digest and result for the epoch independently of change-feed pruning.
+2. Require expected versions for the read/write set, including collection guards for membership changes or absence. Validate intent against current records inside the serialized transaction. Return conflicts with current versions. No blind retry or last-writer-wins.
+3. For new media, bound and hash bytes, write a temporary file, flush and install immutably by digest within the package, then flush directory metadata before referencing it. Never overwrite referenced assets. Failed transactions may leave orphans. Defer collection while history, backups or presentation could need them.
+4. In **one local Turso transaction** write validated rows, updated entity versions (retain deletion tombstones), the next contiguous campaign revision, a private change entry with affected IDs and before/after values, and the receipt. Require durable commit settings proven for that build. Emit success and wake subscribers only after commit. A rejected transaction advances nothing.
+5. Persist the latest 100 committed groups and their inverses across reopen in the private journal. Prune older entries transactionally. Undo targets a retained command. If affected versions still match its post-state and constraints hold, commit the inverse as a new guarded edit with fresh versions. Redo inverts that undo under the same checks. Refuse overlapping changes or expired history. Independent edits survive. Neither operation rewinds the cursor or publishes.
+
+## Failure semantics
+
+On ambiguous I/O or a lost reply, stop dependent edits, recover and look up the key in the same epoch. Retry the exact request only if absent after recovery. Never replay across restore. On open let the qualified engine recover including sidecars, then check schema, integrity, receipt/head agreement, links and referenced media. Quarantine failures and offer a validated independent backup. Never silently initialize an empty campaign.
+
+Prompt before discarding dirty drafts on close. Unsubmitted drafts can be lost in a process crash. This trades keystroke recovery for a clear commit boundary. The [historical explicit save and recovery paths](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md) show why memory-only success is insufficient for short-lived clients.
+
+Next → [Package upgrades and restore](migration.md)
