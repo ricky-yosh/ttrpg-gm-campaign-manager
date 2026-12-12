@@ -23,7 +23,7 @@ Store digest references in edits. Budget unique old map bytes separately from me
 
 Offer both controls here only. Serialize them with owner commands. Neither changes campaign content, revision, epoch, receipts, drafts or player output.
 
-- **Clear Activity** persists the current head as an inclusive visibility cutoff for this campaign and epoch. Dismiss covered comparisons, including pinned previews and pop-outs. Apply the cutoff to all filters, replay and late deliveries, including after reconnect or reopen. Invalidate affected [history query](audit.md) cursors. Leave sync and active Undo/Redo intact. Explain that this hides entries. It cannot securely erase journal data, backups or other copies.
+- **Clear Activity** persists the current head as an inclusive visibility cutoff for this campaign and epoch. Remove covered rows, cues and comparisons, including detached inspectors. Keep any pinned list open with its filter intact. Apply the cutoff to all filters, replay and late deliveries, including after reconnect or reopen. Invalidate affected [history query](audit.md) cursors. Leave sync and active Undo/Redo intact. Explain that this hides entries. It cannot securely erase journal data, backups or other copies.
 - **Clear Undo/Redo** discards both session stacks and releases only their asset references. Preserve Activity, its cutoff and the journal. Neither control directly deletes media.
 
 Next → [Commit guards](save.md) · [Map replay](follow.md#agent-activity-and-map-replay) · [History checks](journeys.md#j1-history-controls)
