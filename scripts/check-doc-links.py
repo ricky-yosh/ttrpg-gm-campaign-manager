@@ -8,6 +8,7 @@ URLs, arbitrary embedded HTML, or runtime-generated documentation.
 from collections import Counter
 from pathlib import Path
 import re
+import subprocess
 from urllib.parse import unquote, urlsplit
 
 LINK = re.compile(r"\[[^\]\n]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
@@ -68,8 +69,8 @@ def check(root, files):
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    files = sorted((root / "docs").rglob("*.md"))
-    files.extend(root / p for p in ("README.md", "AGENTS.md", "apps/campaign-native/README.md"))
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
+    files = [root / path for path in tracked.decode().split("\0") if Path(path).suffix.lower() == ".md"]
     failures = check(root, files)
     for path, line, link, reason in failures:
         print(f"{path}:{line}: {reason}: {link}")

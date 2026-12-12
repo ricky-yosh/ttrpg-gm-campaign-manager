@@ -1,43 +1,60 @@
 # TTRPG GM Campaign Manager
 
-A local campaign manager for in-person gamemasters: prepare and review session
-notes, manage linked records, work with maps, and show explicitly authorized
-content in a separate read-only player window.
+A local-first workspace for an in-person game master. Prepare the campaign,
+run the session on a Mac, and show players only what you choose on a separate
+read-only projector display. Players don't need their own devices.
 
-## Active development: native Rust
+## Start here: clean-sheet architecture research
 
-The `rust/native-migration` work replaces the React/Tauri application with a
-standalone Rust/Turso core, typed JSON-RPC and application CLI, shared image
-preparation, and a pinned Rune native GUI. Linux is the first release target;
-Windows and macOS acceptance follow later. The replacement is still under
-verification, not a qualified release. The legacy application and original
-campaign packages remain preserved until parity and compatibility are verified.
+The next version is a clean-sheet design. The intended stack is a **Blood
+backend, local Turso storage, and a Rune frontend in Blood**. macOS is the
+product target; Linux is for cloud development and headless checks. The
+current Rust/Rune app and the older React/Tauri app are references for
+workflows and data compatibility, not blueprints for screens or architecture.
 
-From the repository root, build and run the native development application:
+This phase is documentation only. Research and recommend the backend and its
+contracts before designing the full GUI: who owns campaign state, how edits
+are saved and recovered, how the CLI and GUI share one source of truth, and
+how the projector gets only approved content. Treat Blood toolchain, Turso
+integration, and Rune bindings as qualification gates until tested.
 
-```sh
-cargo build --locked -p campaign-cli --bin campaign
-CAMPAIGN_HOST="$PWD/target/debug/campaign" \
-  cargo run --locked --manifest-path apps/campaign-native/Cargo.toml --bin campaign-native
-```
+## Product requirements to carry forward
 
-Use synthetic campaigns or verified copies for migration testing, never the
-only copy of an original campaign. A `.campaign` package is a folder containing
-its embedded database and managed assets; use the native application's explicit
-Save and verified Save Copy workflows rather than treating the database alone
-as a backup.
+- Prepare and run sessions with linked NPCs, factions, locations, items, story
+  threads, and notes. Derive faction member lists from NPC affiliations.
+- Run maps and encounters with grids, tokens, and fog. Support short-lived,
+  GM-operated TypeScript puzzles; research their runtime and boundary.
+- Keep GM information private by default. **Live** is what players see;
+  **Next** is private staging. **Pause** holds the current output while the GM
+  prepares or navigates. **Resume** reveals the staged content when approved.
+- Make agents first-class users through a discoverable CLI. A CLI edit should
+  be visible in the GM GUI, with an option to follow what changed without
+  losing your place. An edit must not bypass the projector's publish boundary.
 
-## Documentation
+## Documentation style
 
-- [Development commands](docs/development.md): native-first build/run/check workflows and legacy reference commands.
-- [Headless development](docs/headless-development.md): general CLI, typed JSON-RPC, campaign packages and verified capabilities.
-- [Native GUI development](apps/campaign-native/README.md): implemented native workflows and actual interaction verification.
-- [Native Rust migration checklist](docs/rust-migration-checklist.md): requirements, evidence and outstanding gates. This is the current parity ledger.
-- [Native cutover readiness](docs/native-cutover-readiness.md): verified current local Linux candidate, retained regression failures and outstanding owner decisions/release gates.
-- [Headless core, CLI, and Rune plan](docs/headless-core-plan.md): active migration architecture and historical context.
-- [Linux distribution staging](docs/linux-native-distribution.md): staging-only package proof and remaining release/notice checks.
-- [Puzzle runtime feasibility](docs/puzzle-runtime-feasibility.md): research for the still-undecided optional TypeScript mini-game runtime and GM interaction architecture.
+Use this README as the entry point. Create a short architecture index, then
+link to focused Markdown files for individual decisions, requirements, and
+verification. Each page should say what it covers, link back to its parent,
+and point to the next useful page. Keep an evidence-linked progress matrix
+that distinguishes proposed, blocked, implemented, and verified. See
+[Ichor's progress index](https://github.com/ricky-yosh/Ichor/blob/ce91c3e/PROGRESS/README.md)
+for the pattern, not the required size.
 
-The project license is [Apache-2.0](LICENSE). Third-party notices and release
-qualification are separate gates. The development diagnostics executable is
-opt-in and is not part of a distribution build.
+## Existing implementation and references
+
+The [native Mac port](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/3)
+is a Rust/Rune test build, not the proposed Blood app. Use a disposable
+campaign or a verified copy for testing. In Campaign GM, use **Open existing
+.campaign folder** and select the entire package, not just its database.
+Physical projector and representative campaign acceptance are separate checks.
+
+The links below are pinned to the prior implementation so they remain
+readable even while the new planning workspace is being set up:
+
+- [Product decisions and workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md)
+- [Presenter and player-safe output](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/player-presentation.md)
+- [CLI, JSON-RPC, and campaign packages](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md)
+- [TypeScript puzzle runtime research](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/puzzle-runtime-feasibility.md)
+
+License: [Apache-2.0](LICENSE).
