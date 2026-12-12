@@ -4,14 +4,23 @@
 
 | Requirement | Proposed decision | Verification contract | Execution |
 | --- | --- | --- | --- |
-| Linked prep, notes, roster, maps and encounters | [Model](model.md) · [Save](save.md) | [J1](journeys.md#j1-save-and-reopen) | Blocked B/T |
-| Offline recovery and package compatibility | [Owner](owner.md) · [Migration](migration.md) | [J1 faults and copies](journeys.md#j1-save-and-reopen) | Blocked B/T |
-| Recent Activity, session reversals and Settings clears | [History](history.md) · [Save](save.md) | [J1 controls](journeys.md#j1-history-controls) · [J2 replay](journeys.md#j2-live-comparisons) | Blocked B/T/R |
-| Agent discovery, live changes, drafts and reconnect | [RPC](rpc.md) · [Sync](sync.md) | [J2](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
-| Authorized target and transaction history | [Query](audit.md) · [Retention](history.md) | [J2 privacy](journeys.md#j2-history-privacy) | Blocked B/T |
-| GM-only comparisons without losing position | [Follow](follow.md) · [Typed changes](sync.md#committed-changes) | [J2 comparisons](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R |
+| Linked prep, roster and encounter save | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) | Blocked B/T |
+| Durable reopen with Activity and empty stacks, media faults and package copies | [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1.2, J1.3, J1.4](journeys.md#j1-save-and-reopen) | Blocked B/T |
+| Session-only guarded Undo and Redo | [Commit protocol](save.md#commit-protocol) | [J1-H.1](journeys.md#j1-history-controls) | Blocked B/T |
+| Settings → Clear Activity and Clear Undo/Redo | [History](history.md) · [Cutoff propagation](sync.md#committed-changes) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) | Blocked B/T/R |
+| Activity, reversal and journal limits, asset release and receipt retries | [Budgets](history.md#one-journal-different-lifetimes) · [Assets](history.md#old-map-images) · [Receipts](save.md) | [J1-H.4, J1-H.5](journeys.md#j1-history-controls) | Blocked B/T |
+| CLI discovery and committed changes | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
+| Reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Visible emphasis and one offscreen preview | [Follow](follow.md#one-rule-for-every-target) | [J2-L.1, J2-L.2](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Timing, preview controls, bursts, reduced motion and pending edits | [Controls](follow.md#follow-controls) · [Commit filter](sync.md#committed-changes) | [J2-L.3, J2-L.4, J2-L.5](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Pinned Agent Activity, single Map tab and geometry fallback | [Replay](follow.md#agent-activity-and-map-replay) · [Retention](history.md) | [J2-L.8](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Private comparisons and pop-out routing | [GM boundary](follow.md#gm-only) · [Presenter](presenter.md) | [J2-L.7](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R and projector |
+| Authorized transaction expansion and hidden metadata | [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T |
+| Stale access, bounded pages, checkpoint and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T |
 | Explicit publication and frozen Pause | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Mac](display.md) | Blocked B/T/E/R |
 | Temporary GM-operated TypeScript | [Puzzle boundary](puzzles.md) | [Isolation probe](puzzles.md) · [Mac](display.md) | Blocked B/R and helper confinement |
+
+Record each linked J1 and J2 case ID separately. A row requires every listed case, including negative paths. Retain the IDs when reordering cases.
 
 **Proposed** means a contract exists. **Blocked** names a missing prerequisite in the [gate list](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
 
