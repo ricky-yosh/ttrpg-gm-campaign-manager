@@ -12,7 +12,7 @@ The [old pull journal](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/b
 
 ## Committed changes
 
-Keep hints small. The private journal read returns typed changes with campaign, epoch, revision, operation key, origin channel, declared actor type (human, agent or unknown), target kind and ID, changed field and committed before/after values. For a pin move include map ID, grid version and both map coordinates. A CLI can be operated by a person. Keep unknown actors visible in the unfiltered list and never use attribution for authorization. The GUI chooses [how to show the difference](follow.md) from visibility, motion settings and Follow preference.
+Keep hints small. The private journal read returns typed changes with campaign, epoch, revision, operation key, origin channel, declared actor type (human, agent or unknown), target kind and ID, changed field and committed before/after values. For a pin move include map ID, both coordinates and a geometry version covering the coordinate system, grid and map transform. A CLI can be operated by a person. Keep unknown actors visible in the unfiltered list and never use attribution for authorization. The GUI chooses [how to show the difference](follow.md) from visibility, motion settings and Follow preference.
 
 Keep [Activity visibility](history.md) independent of the sync cursor. Read the current cutoff with the watch baseline and propagate changes to connected GM views. Apply hidden revisions to the cache normally, suppress their comparisons and discard stale preview responses. A cutoff never creates a sync gap.
 

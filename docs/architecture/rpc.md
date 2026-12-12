@@ -21,4 +21,4 @@ JSON-RPC defines correlation and errors. It supplies neither application types n
 
 A request ID correlates one exchange. The operation key survives retries. Require request IDs for writes, ignore mutation notifications and reject batch envelopes in this profile. Use one domain command for atomic groups. Standard parse, invalid params and unknown method errors stay distinct. Specify application error data with stable kind, current versions and retry guidance (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise. Never expose arbitrary SQL or an agent publication verb.
 
-Next → [Observe revision 21](sync.md) · [Commit semantics](save.md)
+Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md)

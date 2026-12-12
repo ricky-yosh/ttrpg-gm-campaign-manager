@@ -20,7 +20,7 @@ Use the committed before and after values, including their map and grid version.
 
 Pin **Agent Activity** beside the current work. This read-only GM panel filters the [same recent journal](history.md) by agent or human edits. Its small move preview cannot edit a pin. Pinning the panel keeps the list open independently of pinning one comparison.
 
-Only an explicit **Show on Map** switches to the single existing Map tab, opening it if closed. Preserve the notes draft and return position. Replay the selected revision as a temporary ghost and destination overlay. Keep the camera fixed, using the miniature if necessary. If Mill has moved again, label both historical endpoints and leave the current pin untouched. Use coordinates alone if the old image or compatible grid is unavailable. Replay never invokes Undo, commits an edit, stages Next or publishes.
+Only an explicit **Show on Map** switches to the single existing Map tab, opening it if closed. Preserve the notes draft and return position. Replay the selected revision as a temporary ghost and destination overlay. Keep the camera fixed, using the miniature if necessary. If Mill has moved again, label both historical endpoints and leave the current pin untouched. Draw only when the retained map identity, coordinate system, grid and transform match current geometry. On mismatch or uncertainty show the move as text alone, even if old image bytes still exist. Replay never invokes Undo, commits an edit, stages Next or publishes.
 
 ## Follow controls
 
