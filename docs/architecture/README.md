@@ -4,7 +4,7 @@
 
 | Start here | Follow the decision |
 | --- | --- |
-| Save session work | [Owner](owner.md) → [Campaign model](model.md) → [Commit and recovery](save.md) → [Package upgrades](migration.md) |
+| Save session work | [Owner](owner.md) → [Campaign model](model.md) → [Commit and recovery](save.md) → [History](history.md) → [Package upgrades](migration.md) |
 | Watch an agent edit | [RPC](rpc.md) → [GUI catch-up](sync.md) → [Live comparisons](follow.md) |
 | Reveal a clue | [Presenter](presenter.md) → [Puzzles](puzzles.md) |
 | Qualify the stack | [Probes](gates.md) → [Tear pilot](tear.md) · [Mac display](display.md) |

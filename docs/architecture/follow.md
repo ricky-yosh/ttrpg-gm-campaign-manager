@@ -1,6 +1,6 @@
 # How can the GM see an agent edit without leaving their work?
 
-[Architecture](README.md) · **Proposed.** Follow shows the actual committed difference where the GM is working. It never takes them to the edit.
+[Architecture](README.md) · **Proposed.** Follow shows the actual committed difference where the GM is working. Automatic cues never take them to the edit.
 
 ## One rule for every target
 
@@ -15,6 +15,12 @@ When the [GM cache applies a live CLI or agent commit](sync.md#committed-changes
 The ghost is a read-only drawing of the old position. It has no hit target, selection, drag behavior, stored entity or influence on encounters. Only the committed destination is authoritative. For a text change, highlight just the changed field or show its old and new values in the preview.
 
 Use the committed before and after values, including their map and grid version. A deletion retires any movement ghost and shows the old value → “Removed” in the preview. On incompatible map changes clear stale drawings and compare labeled coordinates by revision instead of placing them on a different grid. Replay never substitutes a live pin for a historical one.
+
+## Agent Activity and Map replay
+
+Pin **Agent Activity** beside the current work. This read-only GM panel filters the [same recent journal](history.md) by agent or human edits. Its small move preview cannot edit a pin. Pinning the panel keeps the list open independently of pinning one comparison.
+
+Only an explicit **Show on Map** switches to the single existing Map tab, opening it if closed. Preserve the notes draft and return position. Replay the selected revision as a temporary ghost and destination overlay. Keep the camera fixed, using the miniature if necessary. If Mill has moved again, label both historical endpoints and leave the current pin untouched. Use coordinates alone if the old image or compatible grid is unavailable. Replay never invokes Undo, commits an edit, stages Next or publishes.
 
 ## Follow controls
 
