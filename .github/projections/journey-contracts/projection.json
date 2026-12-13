@@ -1,0 +1,15 @@
+{
+  "id": "journey-contracts",
+  "title": "Campaign GM journey contracts",
+  "extractor": {
+    "command": ["python3", ".github/projections/journey-contracts/extract.py"],
+    "access": "files"
+  },
+  "renderer": "graph",
+  "execution": {
+    "scope": ["docs/architecture/journeys.md", "docs/architecture/matrix.md"],
+    "determinism": "pure",
+    "network": false,
+    "timeoutMs": 10000
+  }
+}

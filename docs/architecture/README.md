@@ -8,6 +8,6 @@
 | Watch an agent edit | [RPC](rpc.md) → [GUI catch-up](sync.md) → [Live comparisons](follow.md) · [Query history](audit.md) |
 | Reveal a clue | [Presenter](presenter.md) → [Puzzles](puzzles.md) |
 | Qualify the stack | [Probes](gates.md) → [Tear pilot](tear.md) · [Mac display](display.md) |
-| Audit coverage | [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) |
+| Audit coverage | [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) · [PR reports](projections.md) |
 
 The GM runs the app offline on macOS. Linux covers development and headless checks. Players need only the read-only projector.
