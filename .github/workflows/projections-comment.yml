@@ -1,0 +1,35 @@
+name: Projections comment
+
+on:
+  workflow_run:
+    workflows: [Projections]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: projections-comment-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
+      queue: max
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          # workflow_run's github.sha is the default-branch commit.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Publish the journey contract comparison
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/publish-projections.py --publish
