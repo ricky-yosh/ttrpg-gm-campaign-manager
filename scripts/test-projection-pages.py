@@ -1,6 +1,8 @@
 """Offline Pages pilot tests."""
 import base64
+import hashlib
 import importlib.util
+import json
 import os
 import tempfile
 import unittest
@@ -101,6 +103,86 @@ spec.loader.exec_module(fixtures)
 NOW = datetime(2026, 12, 14, tzinfo=timezone.utc)
 
 
+class OriginalIndex(unittest.TestCase):
+    """Two published reports, with a staged update to the second, as in the pilot."""
+    steps = {BASE: "Original", HEAD: "First PR", "c" * 40: "Older second PR", "d" * 40: "New second PR"}
+
+    def setUp(self):
+        def pointer(n, sha, order):
+            # The live digest covers the delta alone, with default JSON whitespace.
+            change = {"J3": {"before": entity(self.steps[BASE]), "after": entity(self.steps[sha])}}
+            digest = hashlib.sha256(json.dumps(change, sort_keys=True).encode()).hexdigest()
+            return dict(pr=n, base=BASE, head=sha, order=[order, 1], run=100 + order,
+                        artifact=200 + order, digest=digest, counts=dict(added=0, removed=0, modified=1))
+
+        self.active = {"11": pointer(11, HEAD, 7), "12": pointer(12, "c" * 40, 6)}
+        self.pending = dict(run=300, attempt=1, removed=[], changed="12",
+                            records={"11": self.active["11"], "12": pointer(12, "d" * 40, 8)})
+        self.success = True
+        self.closed = False
+
+    def json(self, path):
+        if path == f"{pages.FILE}?ref={pages.BRANCH}":
+            data = json.dumps(dict(active=self.active, pending=self.pending)).encode()
+            return dict(type="file", sha=HEAD, content=base64.b64encode(data))
+        outcome = "success" if self.success else "failure"
+        if path == "/actions/runs/300/attempts/1":
+            return dict(status="completed", id=300, run_attempt=1, repository=fixtures.REPO,
+                        path=".github/workflows/projections-comment.yml", head_branch="main",
+                        event="workflow_run", conclusion=outcome)
+        if path == "/actions/runs/300/attempts/1/jobs?per_page=100":
+            return dict(total_count=2, jobs=[dict(name=pages.DEPLOY_JOB, conclusion=outcome),
+                                            dict(name=pages.COMMENT_JOB, conclusion=outcome)])
+        if path in ("/pulls/11", "/pulls/12"):
+            n = int(path.rsplit("/", 1)[1])
+            return dict(number=n, id=n, base=dict(repo=fixtures.REPO), closed_at="2026-11-14T00:00:00Z",
+                        state="closed" if n == 11 and self.closed else "open")
+        source, sha = path.split("?ref=")
+        # Only these two files may be requested. Put sentinels in excluded text.
+        body = {
+            "/contents/docs/architecture/journeys.md":
+                f"# OMIT title\nOMIT setup\n- **J1.1** {UNCHANGED}\n## J3 OMIT heading\n1. {self.steps[sha]}\n",
+            "/contents/docs/architecture/matrix.md":
+                "| Visible | [Map](map.md) | [J1.1](journeys.md#j1) OMIT | Blocked |\n"
+                "| OMIT | unrelated | [other](other.md) | OMIT |\n",
+        }[source].encode()
+        return dict(type="file", encoding="base64", size=len(body), content=base64.b64encode(body))
+
+    def test_previous_attempt_decides_which_original_pointers_survive(self):
+        _, state = pages.read_state(self)
+        self.assertEqual(pages.deployed(self, state), self.pending["records"])
+        self.success = False
+        self.assertEqual(pages.deployed(self, state), self.active)
+
+    @unittest.skipUnless(os.environ.get("GM_PROJECTIONS_BIN"), "set GM_PROJECTIONS_BIN for v0.5.0 export")
+    def test_real_exports_from_original_pointers_preserve_scope_and_other_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, state = pages.read_state(self)
+            records = pages.deployed(self, state)
+
+            def page(stage, number):
+                return root / stage / "projections" / f"pr-{number}" / "index.html"
+
+            self.assertEqual(pages.assemble(self, state["active"], NOW, root / "old"), [])
+            self.assertEqual(pages.assemble(self, records, NOW, root / "new"), [])
+            self.assertEqual(page("old", 11).read_bytes(), page("new", 11).read_bytes())
+            self.assertNotEqual(page("old", 12).read_bytes(), page("new", 12).read_bytes())
+            for n, record in records.items():
+                doc = view.embedded_document(page("new", n).read_bytes())
+                self.assertNotIn("OMIT", str(doc))
+                for side, sha in (("before", BASE), ("after", record["head"])):
+                    entries = doc[side]["extraction"]["entities"]
+                    self.assertEqual([e["id"] for e in entries], ["J1.1", "J3"])
+                    self.assertEqual(entries[0]["data"], dict(checks=[UNCHANGED], matrix=[
+                        dict(requirement="Visible", decision="[Map](map.md)", execution="Blocked")]))
+                    self.assertEqual(entries[1]["data"], entity(self.steps[sha]))
+            self.closed = True
+            self.assertEqual(pages.assemble(self, records, NOW, root / "expired"), ["11"])
+            self.assertFalse(page("expired", 11).exists())
+            self.assertEqual(page("new", 12).read_bytes(), page("expired", 12).read_bytes())
+
+
 class Lifecycle(unittest.TestCase):
     def setUp(self):
         self.api = fixtures.FakeGitHub()
@@ -185,6 +267,15 @@ class Lifecycle(unittest.TestCase):
         self.api.pr["head"]["sha"] = HEAD
         with self.assertRaises(pages.bot.Skip):
             pages.confirm(self.api, 1, 1, NOW)
+
+    def test_bad_viewer_does_not_stage_a_new_index(self):
+        self.stage(1)
+        previous = deepcopy(self.state)
+        self.api.run["run_number"] += 1
+        with patch.object(view, "render", side_effect=ValueError("unexpected viewer")):
+            with self.assertRaisesRegex(ValueError, "unexpected viewer"):
+                self.stage(2)
+        self.assertEqual(self.state, previous)
 
     def test_final_expiry_deploys_empty_site_then_retires_pointer(self):
         self.stage(1)
