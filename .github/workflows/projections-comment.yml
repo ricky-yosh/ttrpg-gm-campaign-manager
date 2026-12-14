@@ -5,20 +5,27 @@ on:
     workflows: [Projections]
     types: [completed]
 
+  schedule:
+    - cron: '37 4 * * *'
+
 permissions: {}
+
+# Serialize the full read / stage / deployment / comment transition.
+concurrency:
+  group: campaign-gm-projections-publisher
+  queue: max
+  cancel-in-progress: false
 
 jobs:
   publish:
     if: >-
+      vars.GM_PROJECTIONS_PAGES != 'pilot-v1' &&
+      github.event_name == 'workflow_run' &&
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.head_repository.id == github.event.repository.id
     runs-on: ubuntu-24.04
     timeout-minutes: 5
-    concurrency:
-      group: projections-comment-${{ github.event.workflow_run.pull_requests[0].number || github.run_id }}
-      queue: max
-      cancel-in-progress: false
     permissions:
       actions: read
       contents: read
@@ -33,3 +40,93 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/publish-projections.py --publish
+
+  plan:
+    if: >-
+      vars.GM_PROJECTIONS_PAGES == 'pilot-v1' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' ||
+       (github.event.workflow_run.event == 'pull_request' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.id == github.event.repository.id))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      pages: read
+    outputs:
+      plan: ${{ steps.build.outputs.plan }}
+      ready: ${{ steps.build.outputs.ready }}
+    steps:
+      - &trusted
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify reviewed public renderer and extractor
+        run: sha256sum --check .github/projections/pages.sha256
+      - id: build
+        env: &publisher
+          GH_TOKEN: ${{ github.token }}
+          GM_PAGES: ${{ vars.GM_PROJECTIONS_PAGES }}
+        run: python3 -I scripts/projection_pages.py plan
+      - if: steps.build.outputs.ready == '1'
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          name: github-pages-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/site
+
+  store:
+    needs: plan
+    if: needs.plan.outputs.plan != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - *trusted
+      - name: Compare and swap revision pointers on the retention branch
+        env:
+          PLAN: ${{ needs.plan.outputs.plan }}
+          GH_TOKEN: ${{ github.token }}
+          GM_PAGES: ${{ vars.GM_PROJECTIONS_PAGES }}
+        run: python3 -I scripts/projection_pages.py store
+
+  deploy:
+    name: Deploy retained reports
+    needs: [plan, store]
+    if: needs.plan.outputs.ready == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+      pages: write
+      id-token: write
+    steps:
+      - *trusted
+      - env: *publisher
+        run: python3 -I scripts/projection_pages.py guard
+      - id: pages
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+  comments:
+    name: Sync retained links
+    needs: deploy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - *trusted
+      - env: *publisher
+        run: python3 -I scripts/projection_pages.py comments

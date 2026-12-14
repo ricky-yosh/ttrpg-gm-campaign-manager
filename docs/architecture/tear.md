@@ -1,6 +1,6 @@
 # Can Tear catch an unauthorized reveal?
 
-[Architecture](README.md) · **Blocked pilot E.** Use [Anomaly Tear](https://github.com/anomalyco/tear) in development and CI only. A [TypeScript model host](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/writing-tests.mdx) drives external processes. No Tear runtime, debug RPC or model code ships.
+[Architecture](README.md) · **Blocked pilot E.** Use [Anomaly Tear](https://github.com/anomalyco/tear) in development and CI only. A proposed [TypeScript model host](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/writing-tests.mdx) would drive external processes through a test-only adapter. Blood integration and external process replay remain unverified. No Tear runtime, debug RPC or model code ships.
 
 ## Reproducible trial
 
@@ -23,5 +23,13 @@ Keep an independent model of mode, approved pixels, staged choice and dependency
 2. During Pause every frame equals the latched one until valid Resume. Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
 
 Require coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Plant a test-only premature Stage delivery to validate detection. Retain [failure identity and replay command](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx), token, seed, original and shrunk actions, manifest, expected/actual captures and transcript. Replay on the pinned failing build, then carry the minimized trace as a regression on the fix. Rerun on covered changes after qualification.
+
+## Using Debug for setup
+
+**Separate proposed fault trial.** Keep the clue pilot and ordinary tests runnable without Debug. Use the tiny clue fixture for shrinking. Reserve the large copy for the [direct save test](diagnostic-checks.md#save-and-restart). Pin the seed recipe, Debug binary hash and fault plan in the run manifest.
+
+The host prepares a fresh [Debug target](debug.md) for each trial, shrink and replay. After Pause and Stage, arm the chosen key and wait for acknowledgement. Let Tear vary a valid private note edit through the real CLI. Require one hit, rollback, unchanged snapshot, absent receipt and held A through the ordered player drain. A missing hit makes the trial incomplete.
+
+Keep setup and hit evidence with the shrunk actions and token. [Tear’s host hooks](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/writing-tests.mdx?plain=1#L94-L118) and [choice tape](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx?plain=1#L194-L204) cannot restore an external database. Require repeatable setup and replay after E. An injected run cannot qualify a production build.
 
 Next → [Real projector check](display.md) · [Stack gates](gates.md)

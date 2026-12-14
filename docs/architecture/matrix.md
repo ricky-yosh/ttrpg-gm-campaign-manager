@@ -18,8 +18,17 @@
 | Private comparisons and pop-out routing | [GM boundary](follow.md#gm-only) · [Inspector](follow.md#agent-activity-and-map-replay) · [Presenter](presenter.md) | [J2-L.7, J2-L.10](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R and projector |
 | Authorized transaction expansion and hidden metadata | [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T |
 | Stale access, bounded pages, checkpoint and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T |
-| Explicit publication and frozen Pause | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Mac](display.md) | Blocked B/T/E/R |
+| Explicit publication and frozen Pause | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Mac](display.md) · [Private report](diagnostics.md#offline-export) | Blocked B/T/E/R and projector |
 | Temporary GM-operated TypeScript | [Puzzle boundary](puzzles.md) | [Isolation probe](puzzles.md) · [Mac](display.md) | Blocked B/R and helper confinement |
+
+## Debug and diagnostics
+
+| Requirement | Proposed decision | Verification contract | Execution |
+| --- | --- | --- | --- |
+| Repeatable, isolated test setup | [Debug](debug.md#disposable-setup) | [J1-S.8](diagnostic-checks.md#disposable-setup) | Blocked B/T and a test build |
+| No production test controls, including direct requests | [Build boundary](debug.md#one-named-fault) · [CLI](rpc.md#local-cli-boundaries) | [J2-S.6](diagnostic-checks.md#release-boundary) | Blocked B/T and paired development and distribution builds |
+| Confirmed save failure, private output and restart evidence | [Fault](debug.md#one-named-fault) · [Presenter](presenter.md#serialized-transitions) · [Report](diagnostics.md) | [J1-S.9](diagnostic-checks.md#save-and-restart) | Blocked B/T, test build and ordered sink. Generated replay also needs E |
+| Offline, single-incident CLI export and bounded private logs | [Error identity](rpc.md#error-identity) · [Diagnostics](diagnostics.md) | [J2-S.7, J2-S.8](diagnostic-checks.md#offline-report) | Blocked B/T and a distribution build |
 
 Record each linked J1 and J2 case ID separately. A row requires every listed case, including negative paths. Retain the IDs when reordering cases.
 

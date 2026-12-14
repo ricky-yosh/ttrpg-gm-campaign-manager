@@ -9,6 +9,8 @@
 - **J1.3** Inject failure at media write, flush, install and directory flush. Require old head and intact old assets, allowing only unreferenced leftovers. Repeat with disk full before commit, kill before commit and kill after durable commit before reply. Expect either complete old state or complete new state, never mixed. Acknowledged work must survive. For the lost reply require the original receipt and revision on lookup and exact retry, with one effect. Capture transaction outcomes, reopened snapshots and media inventories.
 - **J1.4** For each admitted legacy fixture repeat [copy upgrade](migration.md), interrupt before publication and try a future version. Compare original hashes, validate restored backup and show that rejected cases never replaced the source.
 
+Also check [failed saves and private diagnostics](diagnostic-checks.md#save-and-restart).
+
 ### J1 History controls
 
 Use [History settings](history.md) on disposable fixtures. Find both actions only under **Settings → Campaign → History**, absent from Activity. Record head, epoch, receipt, draft, asset references and player digest before and after each clear. Require unchanged campaign data, head, epoch, draft, retry results and output. Verify the Activity explanation disclaims secure deletion. Run the owner-level checks separately from the Settings UI checks.

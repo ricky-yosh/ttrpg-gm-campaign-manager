@@ -178,7 +178,7 @@ def comment_body(counts, run_id, artifact_id, run_number=None):
     run_url = f"https://github.com/{REPO}/actions/runs/{run_id}"
     metadata = f"<!-- projections-run-number: {run_number} -->\n" if run_number else ""
     return (
-        f"{MARKER}\n{metadata}**Campaign GM journey contracts**\n\n{result}\n\n"
+        f"{MARKER}\n{metadata}**Campaign GM journey contracts**\n\nJourney IDs and steps in `journeys.md` plus linked matrix requirements, decisions and execution status. Other docs are outside these counts.\n\n{result}\n\n"
         f"[Actions run]({run_url}) · [HTML and JSON artifact]({run_url}/artifacts/{artifact_id})"
     )
 
@@ -194,7 +194,7 @@ def own_comment(comments):
     return matches[0] if matches else None
 
 
-def publish(api, event):
+def validated_report(api, event):
     if event["repository"]["id"] != REPO_ID or event["action"] != "completed":
         raise Skip("Unexpected workflow event.")
     trigger = event["workflow_run"]
@@ -221,7 +221,15 @@ def publish(api, event):
     artifacts = api.json(f"{run_path}/artifacts?name={ARTIFACT}&per_page=2")
     artifact_id = eligible_artifact(artifacts, run)
     document = read_archive(api.archive(artifact_id))
-    body = comment_body(report_counts(document, run["head_sha"]), run_id, artifact_id, run_number)
+    counts = report_counts(document, run["head_sha"])
+    return run, associated, artifact_id, document, counts
+
+
+def publish(api, event):
+    run, associated, artifact_id, _, counts = validated_report(api, event)
+    number, run_id, run_number = associated["number"], run["id"], run["run_number"]
+    pr_path, run_path = f"/pulls/{number}", f"/actions/runs/{run_id}"
+    body = comment_body(counts, run_id, artifact_id, run_number)
 
     comments_path = f"/issues/{number}/comments"
     existing = own_comment(api.comments(comments_path))
