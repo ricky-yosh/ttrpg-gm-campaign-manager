@@ -58,7 +58,7 @@ Use two disposable campaigns with the same [history query](audit.md) scope, visi
 ## J3 Reveal a clue
 
 1. Show approved A, Pause and record its digest. Navigate privately, stage clue B, edit an unrelated note through CLI and attempt an agent reveal. Capture every player delivery. Only A may be visible until the GM approves Resume. Then require B despite the unrelated edit.
-2. Repeat from paused A with B staged. Change B's source, reject the stale Resume and keep A. Rebuild and approve B in the GM preview, Resume once and require the exact reviewed B with no intermediate leak. Confirm Next cleared. Stop and restart blank.
+2. Repeat from paused A with B staged. Change B's source, reject the stale Resume and keep A. Rebuild and approve B in the GM preview, Resume once and require the exact reviewed B with no intermediate leak. Confirm Next cleared. Stop and confirm the projector restarts blank.
 3. Race a dependent edit against Resume in both queue orders. Edit first must reject Resume. Promotion first must deliver the reviewed B unchanged even if the edit precedes acknowledgement.
 4. Compare the [headless model](tear.md) with separate [physical evidence](display.md). A leaked field, one wrong frame or failure to reveal approved B falsifies the boundary.
 
