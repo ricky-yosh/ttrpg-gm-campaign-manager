@@ -56,6 +56,7 @@ def validate(n, record):
     require(re.fullmatch("[a-f0-9]{64}", record["digest"]))
     require(set(record["counts"]) == set(bot.KINDS))
     require(all(type(v) is int and 0 <= v <= bot.MAX_CHANGES for v in record["counts"].values()))
+    require(sum(record["counts"].values()) <= bot.MAX_CHANGES)
 
 
 def expired(api, n, record, now):
@@ -111,17 +112,44 @@ def sync_comment(api, n, record, gone, now):
 # This dedicated branch holds pointers, never report text or executable files.
 BRANCH = "projections-retention"
 FILE = "/contents/retained.json"
+PUBLISHER = ".github/workflows/projections-comment.yml"
 DEPLOY_JOB = "Deploy retained reports"
 COMMENT_JOB = "Sync retained links"
+MAX_PLAN = 96000
+
+
+def validate_state(data):
+    """The contents writer accepts only a complete, single-PR transition or a sweep."""
+    require(isinstance(data, dict) and set(data) == {"active", "pending"})
+    active, pending = data["active"], data["pending"]
+    require(isinstance(active, dict))
+    for n, record in active.items():
+        validate(n, record)
+    if pending is None:
+        return
+    require(isinstance(pending, dict)
+            and set(pending) == {"run", "attempt", "records", "removed", "changed"})
+    bot.positive_id(pending["run"])
+    bot.positive_id(pending["attempt"])
+    records, removed, changed = (pending[k] for k in ("records", "removed", "changed"))
+    require(isinstance(records, dict) and records)
+    require(isinstance(removed, list) and all(isinstance(n, str) and n in records for n in removed))
+    require(len(set(removed)) == len(removed))
+    require(changed is None or (isinstance(changed, str) and changed in records and changed not in removed))
+    require(records.keys() == active.keys() | ({changed} if changed is not None else set()))
+    for n, record in records.items():
+        validate(n, record)
+        if n != changed:
+            require(record == active[n])
+        elif n in active:
+            require(record["pr"] == active[n]["pr"] and record["order"] > active[n]["order"])
 
 
 def read_state(api):
     item = api.json(f"{FILE}?ref={BRANCH}")
     require(item["type"] == "file" and bot.SHA.fullmatch(item["sha"]))
     data = json.loads(base64.b64decode(item["content"]))
-    require(set(data) == {"active", "pending"} and isinstance(data["active"], dict))
-    for n, record in data["active"].items():
-        validate(n, record)
+    validate_state(data)
     return item["sha"], data
 
 
@@ -133,6 +161,11 @@ def deployed(api, state):
     run = bot.positive_id(pending["run"])
     attempt = bot.positive_id(pending["attempt"])
     path = f"/actions/runs/{run}/attempts/{attempt}"
+    prior = api.json(path)
+    require(prior["repository"]["id"] == bot.REPO_ID and prior["path"] == PUBLISHER
+            and prior["id"] == run and prior["run_attempt"] == attempt
+            and prior["head_branch"] == "main" and prior["event"] in ("workflow_run", "schedule")
+            and prior["status"] == "completed")
     jobs = api.json(path + "/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]))
     results = [j for j in jobs["jobs"] if j["name"] == DEPLOY_JOB]
@@ -142,12 +175,15 @@ def deployed(api, state):
         if any(j["name"] == COMMENT_JOB and j["conclusion"] == "success" for j in jobs["jobs"]):
             return {n: r for n, r in pending["records"].items() if n not in pending["removed"]}
         return pending["records"]
-    require(api.json(path)["status"] == "completed")
+    # A successful run without the expected deployment job is ambiguous.
+    require(prior["conclusion"] != "success")
     return state["active"]
 
 
 def save_state(api, sha, active, pending):
-    raw = json.dumps(dict(active=active, pending=pending), sort_keys=True).encode()
+    state = dict(active=active, pending=pending)
+    validate_state(state)
+    raw = json.dumps(state, sort_keys=True).encode()
     require(len(raw) <= 700000)
     api.json(FILE, "PUT", dict(branch=BRANCH, sha=sha,
                                message="Update retained Projections revision pointers",
@@ -212,19 +248,19 @@ class Planner(bot.GitHub):
             return super().json(path)
         require(method == "PUT" and path == FILE and not self.plan)
         self.plan = base64.b64encode(json.dumps(payload).encode()).decode()
-        require(len(self.plan) <= 96000)
+        require(len(self.plan) <= MAX_PLAN)
 
 
 def store(api, plan, run, attempt):
+    require(0 < len(plan) <= MAX_PLAN)
     payload = json.loads(base64.b64decode(plan, validate=True))
     require(set(payload) == {"branch", "sha", "message", "content"}
             and payload["branch"] == BRANCH and bot.SHA.fullmatch(payload["sha"]))
     data = json.loads(base64.b64decode(payload["content"], validate=True))
+    require(isinstance(data, dict) and set(data) == {"active", "pending"})
     pending = data["pending"]
     if pending is not None:
-        require((pending["run"], pending["attempt"]) == (run, attempt))
-        for n, record in pending["records"].items():
-            validate(n, record)
+        require(isinstance(pending, dict) and (pending.get("run"), pending.get("attempt")) == (run, attempt))
     else:
         require(not data["active"])
     save_state(api, payload["sha"], data["active"], pending)
@@ -238,6 +274,7 @@ def main():
             and env["GM_PAGES"] == "pilot-v1" and env["GITHUB_EVENT_NAME"] in ("workflow_run", "schedule"))
     event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
     require(event["repository"]["id"] == bot.REPO_ID and event["repository"]["default_branch"] == "main")
+    require(("workflow_run" in event) == (env["GITHUB_EVENT_NAME"] == "workflow_run"))
     run, attempt = (bot.positive_id(int(env[k])) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
     now = datetime.now(timezone.utc)
     command, = sys.argv[1:]

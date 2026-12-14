@@ -85,7 +85,7 @@ class FakeGitHub:
         return iter(self.threads)
 
     def archive(self, artifact_id):
-        assert artifact_id == ARTIFACT_ID
+        assert artifact_id == self.artifact["id"]
         data = io.BytesIO()
         with zipfile.ZipFile(data, "w") as archive:
             archive.writestr("journey-contracts.html", "<p>Untrusted HTML</p>")

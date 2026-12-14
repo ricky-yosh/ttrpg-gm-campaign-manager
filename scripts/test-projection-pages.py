@@ -73,7 +73,11 @@ class Lifecycle(unittest.TestCase):
         self.api.document["comparison"].update(doc["comparison"])
         self.state = {"active": {}, "pending": None}
         self.success = True
-        self.second = dict(self.api.pr, id=99, number=9)
+        self.prior = {}
+        self.second = deepcopy(self.api.pr)
+        self.second.update(id=99, number=9)
+        self.second["head"].update(sha=HEAD, ref="gm/other-pr")
+        self.another = dict(self.new, J1=entity("independent second change"))
         original = self.api.json
 
         def json_api(path, method="GET", payload=None):
@@ -86,43 +90,81 @@ class Lifecycle(unittest.TestCase):
                 return {"merge_base_commit": {"sha": BASE}}
             if path == "/pulls/9":
                 return self.second
+            if path == f"/contents/{pages.bot.PRODUCER}?ref={HEAD}":
+                return self.api.head_producer
             if "/jobs?" in path:
                 return dict(total_count=2, jobs=[
                     dict(name=pages.DEPLOY_JOB, conclusion="success" if self.success else "failure"),
                     dict(name=pages.COMMENT_JOB, conclusion="success" if self.success else "skipped")])
             if "/attempts/" in path:
-                return dict(status="completed")
+                run, attempt = path.split("/")[3::2]
+                return {**dict(status="completed", id=int(run), run_attempt=int(attempt),
+                               repository=fixtures.REPO, path=pages.PUBLISHER,
+                               head_branch="main", event="workflow_run",
+                               conclusion="success" if self.success else "failure"), **self.prior}
             return original(path, method, payload)
 
         self.api.json = json_api
-        snapshots = patch.object(view, "snapshot", side_effect=lambda api, sha: self.old if sha == BASE else self.new)
+        snapshots = patch.object(view, "snapshot", side_effect=lambda api, sha: {
+            BASE: self.old, fixtures.HEAD: self.new, HEAD: self.another,
+        }[sha])
         snapshots.start()
         self.addCleanup(snapshots.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def stage(self, i, event=None):
-        return pages.stage(self.api, self.api.event if event is None else event, NOW, self.root / str(i), i, 1)
+    def stage(self, i, event=None, now=NOW):
+        return pages.stage(self.api, self.api.event if event is None else event, now, self.root / str(i), i, 1)
+
+    def stage_second(self, i):
+        """Send a separate eligible producer event, with a different head, artifact and content."""
+        run = deepcopy(self.api.run)
+        run.update(id=fixtures.RUN_ID + 1, head_sha=HEAD, head_branch=self.second["head"]["ref"],
+                   run_number=4, pull_requests=[self.second])
+        artifact = deepcopy(self.api.artifact)
+        artifact["id"] += 1
+        artifact["workflow_run"].update(head_sha=HEAD, head_branch=run["head_branch"], id=run["id"])
+        document = deepcopy(self.api.document)
+        document["after"]["provenance"]["revision"]["commit"] = HEAD
+        document["after"]["extraction"]["entities"][0]["data"] = self.another["J1"]
+        query = self.api.json
+
+        def second(path, *args):
+            prefix = f"/actions/runs/{run['id']}"
+            if path == prefix:
+                return run
+            if path == f"{prefix}/artifacts?name={pages.bot.ARTIFACT}&per_page=2":
+                return {"artifacts": [artifact], "total_count": 1}
+            return query(path, *args)
+
+        with patch.object(self.api, "json", side_effect=second), \
+                patch.object(self.api, "document", document), patch.object(self.api, "artifact", artifact):
+            self.stage(i, dict(self.api.event, workflow_run=run))
+            pages.confirm(self.api, i, 1, NOW)
 
     def test_coexist_then_expire(self):
         self.stage(1)
+        self.stage_second(2)
         records = self.state["pending"]["records"]
-        records["9"] = dict(records["8"], pr=99)
-        self.api.pr.update(state="closed", closed_at="2026-11-14T00:00:01Z")
-        self.stage(2, {})
+        self.api.pr.update(state="closed", closed_at=NOW.isoformat(), merged_at=NOW.isoformat())
+        cutoff = NOW + timedelta(days=30)
+        self.stage(3, {}, cutoff - timedelta(seconds=1))
+
         def page(i, n):
             return self.root / str(i) / "projections" / f"pr-{n}" / "index.html"
-        self.assertTrue(page(2, 8).is_file())
-        self.api.pr["closed_at"] = "2026-11-14T00:00:00Z"
-        self.stage(3, {})
-        self.assertFalse(page(3, 8).exists())
-        self.assertEqual(page(2, 9).read_bytes(), page(3, 9).read_bytes())
+        self.assertEqual(page(1, 8).read_bytes(), page(2, 8).read_bytes())
+        self.assertIn("independent second change", page(2, 9).read_text())
+        self.assertNotIn("independent second change", page(2, 8).read_text())
+        self.assertTrue(page(3, 8).is_file())
+        self.stage(4, {}, cutoff)
+        self.assertFalse(page(4, 8).exists())
+        self.assertEqual(page(2, 9).read_bytes(), page(4, 9).read_bytes())
         pages.sync_comment(self.api, "8", records["8"], False, NOW)
         body = self.api.writes[-1][2]["body"]
         self.assertIn("Open interactive report", body)
         self.api.threads = [dict(id=23, user=pages.bot.BOT, body=body)]
-        pages.sync_comment(self.api, "8", records["8"], True, NOW + timedelta(days=30))
+        pages.sync_comment(self.api, "8", records["8"], True, cutoff)
         body = self.api.writes[-1][2]["body"]
         self.assertIn("Interactive report expired.", body)
         self.assertNotIn("Open interactive", body)
@@ -176,10 +218,13 @@ class Lifecycle(unittest.TestCase):
         previous = deepcopy(self.state)
         with self.assertRaises(pages.bot.Skip):
             self.stage(2)
-        self.api.run["run_number"] += 1
+        self.api.run["run_number"] -= 1
+        with self.assertRaises(pages.bot.Skip):
+            self.stage(3)
+        self.api.run["run_number"] += 2
         self.api.document["comparison"]["changes"].clear()
         with self.assertRaises(ValueError):
-            self.stage(3)
+            self.stage(4)
         self.assertEqual(self.state, previous)
         self.api.run["run_number"] -= 1
         self.api.pr["head"]["sha"] = HEAD
@@ -216,10 +261,54 @@ class Lifecycle(unittest.TestCase):
         self.assertTrue((self.root / "3/projections/pr-8/index.html").is_file())
 
     def test_custom_route_cannot_be_overwritten(self):
-        for url in ("https://example.com/", "https://ricky-yosh.github.io/"):
-            with patch.object(self.api, "json", return_value=dict(build_type="workflow", html_url=url)):
+        site = dict(build_type="workflow", html_url=pages.URL.removesuffix("projections"))
+        with patch.object(self.api, "json", return_value=site):
+            pages.require_site(self.api)
+        for change in (dict(html_url="https://example.com/"), dict(html_url="https://ricky-yosh.github.io/"),
+                       dict(cname="example.com"), dict(build_type="legacy")):
+            with patch.object(self.api, "json", return_value={**site, **change}):
                 with self.assertRaises(ValueError):
                     pages.require_site(self.api)
+
+    def test_history_must_belong_to_the_completed_publisher_attempt(self):
+        self.stage(1)
+        previous = deepcopy(self.state)
+        for change in (dict(path=pages.bot.PRODUCER), dict(status="in_progress"),
+                       dict(id=77), dict(run_attempt=2), dict(repository={"id": 7}),
+                       dict(head_branch="unrelated"), dict(event="pull_request")):
+            self.prior = change
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.stage(2, {})
+            self.assertEqual(self.state, previous)
+
+    def test_incomplete_or_non_metadata_plan_cannot_reach_contents_write(self):
+        self.stage(1)
+        self.stage_second(2)
+        def encode(obj):
+            return base64.b64encode(pages.json.dumps(obj).encode()).decode()
+
+        for invalid in ("active", "pending", "unknown", "dropped", "removed", "changed", "stale"):
+            data = deepcopy(self.state)
+            pending = data["pending"]
+            if invalid == "active":
+                data["active"]["8"]["extra"] = "not a pointer"
+            elif invalid == "pending":
+                pending["extra"] = "not a pointer"
+            elif invalid == "unknown":
+                pending["removed"] = ["10"]
+            elif invalid == "dropped":
+                del pending["records"]["8"]
+            elif invalid == "removed":
+                pending["removed"] = ["9"]
+            elif invalid == "changed":
+                pending["records"]["8"]["artifact"] += 1
+            else:
+                data["active"]["9"] = pending["records"]["9"]
+            plan = encode(dict(branch=pages.BRANCH, sha=HEAD, message="ignored", content=encode(data)))
+            with self.subTest(invalid=invalid), patch.object(self.api, "json") as request:
+                with self.assertRaises(ValueError):
+                    pages.store(self.api, plan, 2, 1)
+                request.assert_not_called()
 
     def test_stage_and_guard_transfer_only_revision_pointers(self):
         planner = pages.Planner("offline")
@@ -241,11 +330,26 @@ class Lifecycle(unittest.TestCase):
     def test_gate_fails_before_network(self):
         env = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=pages.bot.REPO,
                    GM_PAGES="", GITHUB_EVENT_NAME="schedule")
-        for patch_env in ({}, {"GM_PAGES": "pilot-v1", "GITHUB_REF": "refs/pull/10/merge"},
+        for patch_env in ({}, {"GM_PAGES": "PILOT-V1"}, {"GM_PAGES": "true"},
+                          {"GM_PAGES": "pilot-v1", "GITHUB_REPOSITORY": "other/repo"},
+                          {"GM_PAGES": "pilot-v1", "GITHUB_REF": "refs/pull/10/merge"},
                           {"GM_PAGES": "pilot-v1", "GITHUB_EVENT_NAME": "pull_request"}):
             with patch.dict(os.environ, {**env, **patch_env}, clear=True):
                 with self.assertRaises(ValueError):
                     pages.main()
+
+    def test_wrong_event_identity_stops_before_client_creation(self):
+        event = self.root / "event.json"
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=pages.bot.REPO,
+                   GM_PAGES="pilot-v1", GITHUB_EVENT_NAME="schedule", GITHUB_EVENT_PATH=str(event))
+        repo = dict(id=pages.bot.REPO_ID, default_branch="main")
+        for body in (dict(repository=dict(repo, id=42)), dict(repository=dict(repo, default_branch="other")),
+                     dict(repository=repo, workflow_run={})):
+            event.write_text(pages.json.dumps(body))
+            with patch.dict(os.environ, env, clear=True), patch.object(pages.bot, "GitHub") as client:
+                with self.assertRaises(ValueError):
+                    pages.main()
+                client.assert_not_called()
 
     def test_failed_replacement_keeps_previous_report(self):
         self.stage(1)
