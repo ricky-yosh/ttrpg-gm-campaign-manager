@@ -73,6 +73,7 @@ class Lifecycle(unittest.TestCase):
         self.api.document["comparison"].update(doc["comparison"])
         self.state = {"active": {}, "pending": None}
         self.success = True
+        self.comments_ok = True
         self.prior = {}
         self.second = deepcopy(self.api.pr)
         self.second.update(id=99, number=9)
@@ -95,13 +96,14 @@ class Lifecycle(unittest.TestCase):
             if "/jobs?" in path:
                 return dict(total_count=2, jobs=[
                     dict(name=pages.DEPLOY_JOB, conclusion="success" if self.success else "failure"),
-                    dict(name=pages.COMMENT_JOB, conclusion="success" if self.success else "skipped")])
+                    dict(name=pages.COMMENT_JOB, conclusion=(
+                        "skipped" if not self.success else "success" if self.comments_ok else "failure"))])
             if "/attempts/" in path:
                 run, attempt = path.split("/")[3::2]
                 return {**dict(status="completed", id=int(run), run_attempt=int(attempt),
                                repository=fixtures.REPO, path=pages.PUBLISHER,
                                head_branch="main", event="workflow_run",
-                               conclusion="success" if self.success else "failure"), **self.prior}
+                               conclusion="success" if self.success and self.comments_ok else "failure"), **self.prior}
             return original(path, method, payload)
 
         self.api.json = json_api
@@ -251,6 +253,66 @@ class Lifecycle(unittest.TestCase):
         with self.assertRaises(pages.bot.Skip):
             self.stage(3)
 
+    def test_failed_comment_does_not_block_other_pr_or_restore_pruned_report(self):
+        self.stage(1)
+        self.stage_second(2)
+        self.api.pr.update(state="closed", closed_at=NOW.isoformat())
+        cutoff = NOW + timedelta(days=30)
+        self.stage(3, {}, cutoff)
+        pending = self.state["pending"]
+        before = dict(id=23, user=pages.bot.BOT, body=pages.bot.MARKER)
+
+        def thread(path):
+            if path == "/issues/8/comments":
+                return [before, dict(before, id=24)]  # ambiguous, do not choose either
+            return []
+
+        with patch.object(self.api, "comments", side_effect=thread):
+            with self.assertRaisesRegex(ValueError, "PRs 8"):
+                pages.sync_comments(self.api, pending, cutoff)
+        self.assertEqual([w[:2] for w in self.api.writes], [("POST", "/issues/9/comments")])
+        self.assertIn("/projections/pr-9/", self.api.writes[0][2]["body"])
+
+        # Removal succeeded. Reopening before the next sweep cannot undo it.
+        self.comments_ok = False
+        self.api.pr.update(state="open", closed_at=None)
+        self.stage(4, {}, cutoff)
+        self.assertFalse((self.root / "4/projections/pr-8").exists())
+        self.assertTrue((self.root / "4/projections/pr-9/index.html").exists())
+        pending = pages.confirm(self.api, 4, 1, cutoff)
+        self.assertEqual(pending["removed"], ["8"])
+        # Retry the entire sync. The successful PR already has its updated comment.
+        other = dict(id=25, user=pages.bot.BOT, body=self.api.writes[0][2]["body"])
+        threads = {"/issues/8/comments": [before], "/issues/9/comments": [other]}
+        with patch.object(self.api, "comments", side_effect=threads.__getitem__):
+            pages.sync_comments(self.api, pending, cutoff)
+        self.assertEqual(len(self.api.writes), 2)
+        self.assertEqual(self.api.writes[-1][:2], ("PATCH", "/issues/comments/23"))
+        expired = self.api.writes[-1][2]["body"]
+        self.assertIn("Interactive report expired.", expired)
+        self.assertIn("Modified **1**", expired)
+        self.comments_ok = True
+        self.stage(5, {}, cutoff)
+        self.assertEqual(set(self.state["active"]), {"9"})
+        self.assertEqual(self.state["pending"]["removed"], [])
+
+    def test_reopen_during_removal_and_broken_retained_input_block_deploy(self):
+        self.stage(1)
+        self.stage_second(2)
+        self.api.pr.update(state="closed", closed_at=NOW.isoformat())
+        cutoff = NOW + timedelta(days=30)
+        self.stage(3, {}, cutoff)
+        self.api.pr.update(state="open", closed_at=None)
+        with self.assertRaises(ValueError):
+            pages.confirm(self.api, 3, 1, cutoff)
+        self.success = False
+        previous = deepcopy(self.state)
+        self.another["J1"] = entity("inconsistent with retained digest")
+        with self.assertRaises(ValueError):
+            self.stage(4, {}, cutoff)
+        self.assertEqual(self.state, previous)
+        self.assertEqual(set(pages.deployed(self.api, self.state)), {"8", "9"})
+
     def test_reopened_before_expiry(self):
         self.stage(1)
         self.api.pr.update(state="closed", closed_at="2026-11-14T00:00:01Z")
@@ -355,9 +417,24 @@ class Lifecycle(unittest.TestCase):
         self.stage(1)
         previous = self.state["pending"]["records"]
         self.api.run["run_number"] += 1
+        self.api.event["workflow_run"]["run_number"] += 1
         self.stage(2)
         self.success = False
         self.assertEqual(pages.deployed(self.api, self.state), previous)
+
+        # Rerunning all jobs builds a new plan for the same candidate and a new attempt.
+        retry = self.root / "2-retry"
+        self.assertTrue(pages.stage(self.api, self.api.event, NOW, retry, 2, 2))
+        self.assertEqual(self.state["active"], previous)
+        self.assertTrue((retry / "projections/pr-8/index.html").is_file())
+        with self.assertRaises(ValueError):
+            pages.confirm(self.api, 2, 1, NOW)
+        pending = pages.confirm(self.api, 2, 2, NOW)
+        self.success = True
+        pages.sync_comments(self.api, pending, NOW)
+        self.assertEqual(len(self.api.writes), 1)
+        self.stage(3, {})
+        self.assertEqual(self.state["active"]["8"]["order"], [4, 1])
 
     def test_failed_deployment_does_not_promote(self):
         self.stage(1)

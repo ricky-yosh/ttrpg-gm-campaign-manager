@@ -46,7 +46,9 @@ def candidate(api, event, records):
 def validate(n, record):
     require(re.fullmatch("[1-9][0-9]{0,12}", n))
     fields = {"pr", "order", "run", "artifact", "head", "base", "digest", "counts"}
-    require(set(record) in (fields, fields | {"expires"}))
+    require(fields <= record.keys() <= fields | {"expires", "comment_only"})
+    if "comment_only" in record:
+        require(record["comment_only"] is True)
     if "expires" in record:
         bot.positive_id(record["expires"])
     require(isinstance(record["order"], list) and len(record["order"]) == 2)
@@ -61,6 +63,9 @@ def validate(n, record):
 
 def expired(api, n, record, now):
     validate(n, record)
+    if record.get("comment_only"):
+        # The removal was already deployed. Reopening needs a new report.
+        return True
     pr = api.json(f"/pulls/{n}")
     require(pr["number"] == int(n) and pr["id"] == record["pr"]
             and pr["base"]["repo"]["id"] == bot.REPO_ID)
@@ -109,6 +114,19 @@ def sync_comment(api, n, record, gone, now):
     elif not gone:
         api.json(path, "POST", {"body": body})
 
+
+def sync_comments(api, pending, now):
+    """A failed thread must not prevent updates to other retained or expired PRs."""
+    failed = []
+    for n, record in pending["records"].items():
+        try:
+            sync_comment(api, n, record, n in pending["removed"], now)
+        except (OSError, ValueError, TypeError, KeyError):
+            failed.append(n)
+    if failed:
+        raise ValueError("Could not sync Projections comments for PRs " + ", ".join(failed))
+
+
 # This dedicated branch holds pointers, never report text or executable files.
 BRANCH = "projections-retention"
 FILE = "/contents/retained.json"
@@ -139,6 +157,7 @@ def validate_state(data):
     require(records.keys() == active.keys() | ({changed} if changed is not None else set()))
     for n, record in records.items():
         validate(n, record)
+        require(not record.get("comment_only") or n in removed)
         if n != changed:
             require(record == active[n])
         elif n in active:
@@ -174,7 +193,8 @@ def deployed(api, state):
         # Retain expiry work for retry if the comment job failed.
         if any(j["name"] == COMMENT_JOB and j["conclusion"] == "success" for j in jobs["jobs"]):
             return {n: r for n, r in pending["records"].items() if n not in pending["removed"]}
-        return pending["records"]
+        return {n: dict(r, comment_only=True) if n in pending["removed"] else r
+                for n, r in pending["records"].items()}
     # A successful run without the expected deployment job is ambiguous.
     require(prior["conclusion"] != "success")
     return state["active"]
@@ -299,8 +319,7 @@ def main():
         _, state = read_state(api)
         p = state["pending"]
         require((p["run"], p["attempt"]) == (run, attempt))
-        for n, record in p["records"].items():
-            sync_comment(api, n, record, n in p["removed"], now)
+        sync_comments(api, p, now)
     else:
         raise ValueError("Unknown publication phase")
 
