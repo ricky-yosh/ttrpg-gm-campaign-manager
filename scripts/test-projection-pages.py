@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -118,16 +118,58 @@ class Lifecycle(unittest.TestCase):
         self.stage(3, {})
         self.assertFalse(page(3, 8).exists())
         self.assertEqual(page(2, 9).read_bytes(), page(3, 9).read_bytes())
-        pages.sync_comment(self.api, "8", records["8"], False)
+        pages.sync_comment(self.api, "8", records["8"], False, NOW)
         body = self.api.writes[-1][2]["body"]
         self.assertIn("Open interactive report", body)
         self.api.threads = [dict(id=23, user=pages.bot.BOT, body=body)]
-        pages.sync_comment(self.api, "8", records["8"], True)
+        pages.sync_comment(self.api, "8", records["8"], True, NOW + timedelta(days=30))
         body = self.api.writes[-1][2]["body"]
-        self.assertIn("expired", body)
+        self.assertIn("Interactive report expired.", body)
         self.assertNotIn("Open interactive", body)
         self.assertIn("Modified **1**", body)
-        self.assertIn("/artifacts/", body)
+        self.assertNotIn("/artifacts/", body)
+        self.assertIn("[Actions run]", body)
+
+    def test_artifact_can_expire_while_stable_page_and_counts_remain(self):
+        self.stage(1)
+        record = self.state["pending"]["records"]["8"]
+        expiry = datetime.fromisoformat(self.api.artifact["expires_at"].replace("Z", "+00:00"))
+        pages.sync_comment(self.api, "8", record, False, expiry - timedelta(seconds=1))
+        body = self.api.writes[-1][2]["body"]
+        self.assertIn(f"/artifacts/{fixtures.ARTIFACT_ID}", body)
+        self.api.threads = [dict(id=23, user=pages.bot.BOT, body=body)]
+        pages.sync_comment(self.api, "8", record, False, expiry)
+        method, path, payload = self.api.writes[-1]
+        self.assertEqual((method, path), ("PATCH", "/issues/comments/23"))
+        self.assertNotIn("/artifacts/", payload["body"])
+        self.assertIn("artifact expired.", payload["body"])
+        self.assertIn("Modified **1**", payload["body"])
+        self.assertIn(f"[Open interactive report]({pages.URL}/pr-8/)", payload["body"])
+        self.api.threads[0]["body"] = payload["body"]
+        pages.sync_comment(self.api, "8", record, False, expiry)
+        self.assertEqual(len(self.api.writes), 2)
+
+    def test_newer_count_only_comment_survives_sync(self):
+        self.stage(1)
+        record = self.state["pending"]["records"]["8"]
+        body = pages.bot.comment_body(record["counts"], record["run"], record["artifact"], 3, 2)
+        self.api.threads = [dict(id=23, user=pages.bot.BOT, body=body)]
+        pages.sync_comment(self.api, "8", record, False, NOW)
+        self.assertFalse(self.api.writes)
+        with self.assertRaises(pages.bot.Skip):
+            pages.candidate(self.api, self.api.event, {})
+
+    def test_original_index_without_artifact_expiry_can_still_be_swept(self):
+        self.stage(1)
+        del self.state["pending"]["records"]["8"]["expires"]
+        self.assertTrue(self.stage(2, {}))
+        record = self.state["active"]["8"]
+        pages.sync_comment(self.api, "8", record, False, NOW)
+        body = self.api.writes[-1][2]["body"]
+        self.assertIn("up to 14 days", body)
+        self.api.threads = [dict(id=23, user=pages.bot.BOT, body=body)]
+        pages.sync_comment(self.api, "8", record, True, NOW + timedelta(days=30))
+        self.assertNotIn("/artifacts/", self.api.writes[-1][2]["body"])
 
     def test_stale_and_rejected_keep_last_good(self):
         self.stage(1)

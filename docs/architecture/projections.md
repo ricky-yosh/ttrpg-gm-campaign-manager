@@ -14,9 +14,14 @@ The separate **Projections comment** workflow runs from the default branch
 after a successful producer run. It publishes one comment on eligible
 same-repository PRs targeting `main`. It checks the run's PR association and
 live head and base. It verifies that the PR preserves the reviewed producer
-workflow, then reads bounded JSON from the matching artifact. It
+workflow, then reads bounded JSON from the matching artifact. The ordinary publisher
+checks the recorded merge base and head against GitHub and counts validated
+IDs and statuses from that producer. The Pages pilot additionally reconstructs
+the content independently. The publisher
 skips missing, expired, ambiguous, or stale reports. Subsequent reports update
 the comment identified by the GitHub Actions bot and a stable marker.
+A newer run wins, with the attempt breaking ties. The artifact link is time
+limited. With Pages off, the comment changes only on eligible producer updates.
 
 The publisher uses GitHub's
 [workflow_run event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).

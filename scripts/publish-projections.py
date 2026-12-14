@@ -23,6 +23,7 @@ MARKER = "<!-- campaign-gm-projections:v1 -->"
 BOT = {"id": 41898282, "login": "github-actions[bot]", "type": "Bot"}
 KINDS = ("added", "modified", "removed")
 RUN_MARKER = re.compile(r"<!-- projections-run-number: ([0-9]{1,20}) -->")
+ATTEMPT_MARKER = re.compile(r"<!-- projections-run-attempt: ([0-9]{1,20}) -->")
 SHA = re.compile(r"[a-f0-9]{40}")
 CASE_ID = re.compile(r"J[0-9]{1,8}(?:-[A-Z]{1,16})?(?:\.[0-9]{1,8})?")
 MAX_ARCHIVE = 8 * 1024 * 1024
@@ -121,7 +122,8 @@ def eligible_artifact(result, run):
         < datetime.fromisoformat(run["run_started_at"])
     ):
         raise Skip("Artifact is unavailable, oversized, or from an earlier attempt.")
-    return positive_id(artifact["id"])
+    positive_id(artifact["id"])
+    return artifact
 
 
 def report_counts(document, head):
@@ -171,15 +173,29 @@ def read_archive(data):
             return json.loads(bounded_read(report, MAX_REPORT))
 
 
-def comment_body(counts, run_id, artifact_id, run_number=None):
+def comment_order(comment):
+    """Old comments predate the attempt marker. Never rank those above a known attempt."""
+    lines = comment["body"].splitlines() if comment else []
+    run = RUN_MARKER.fullmatch(lines[1]) if len(lines) > 1 else None
+    attempt = ATTEMPT_MARKER.fullmatch(lines[2]) if len(lines) > 2 else None
+    return [int(run[1]) if run else 0, int(attempt[1]) if attempt else 0]
+
+
+def comment_body(counts, run_id, artifact_id, run_number=None, attempt=None):
     result = "No journey contract changes."
     if any(counts.values()):
         result = " · ".join(f"{kind.capitalize()} **{counts[kind]}**" for kind in KINDS)
     run_url = f"https://github.com/{REPO}/actions/runs/{run_id}"
     metadata = f"<!-- projections-run-number: {run_number} -->\n" if run_number else ""
+    if run_number and attempt:
+        metadata += f"<!-- projections-run-attempt: {attempt} -->\n"
+    artifact = (f"[HTML and JSON artifact]({run_url}/artifacts/{artifact_id}) (up to 14 days)"
+                if artifact_id else "HTML and JSON artifact expired.")
     return (
-        f"{MARKER}\n{metadata}**Campaign GM journey contracts**\n\nJourney IDs and steps in `journeys.md` plus linked matrix requirements, decisions and execution status. Other docs are outside these counts.\n\n{result}\n\n"
-        f"[Actions run]({run_url}) · [HTML and JSON artifact]({run_url}/artifacts/{artifact_id})"
+        f"{MARKER}\n{metadata}**Campaign GM journey contracts**\n\n"
+        "Counts cover changed IDs in `journeys.md` (J3 counts once), including steps and linked "
+        "matrix requirements, decisions and execution status. Separate checks such as diagnostics "
+        f"are outside this report.\n\n{result}\n\n[Actions run]({run_url}) · {artifact}"
     )
 
 
@@ -217,26 +233,29 @@ def validated_report(api, event):
         raise Skip("PR head or base is stale, or the PR is closed.")
 
     check_producer(api, associated)
-    run_number = positive_id(run["run_number"])
+    positive_id(run["run_number"])
+    positive_id(run["run_attempt"])
     artifacts = api.json(f"{run_path}/artifacts?name={ARTIFACT}&per_page=2")
-    artifact_id = eligible_artifact(artifacts, run)
-    document = read_archive(api.archive(artifact_id))
+    artifact = eligible_artifact(artifacts, run)
+    document = read_archive(api.archive(artifact["id"]))
     counts = report_counts(document, run["head_sha"])
-    return run, associated, artifact_id, document, counts
+    base, head = associated["base"]["sha"], run["head_sha"]
+    merge = api.json(f"/compare/{base}...{head}?per_page=1")["merge_base_commit"]["sha"]
+    if not SHA.fullmatch(merge) or document["before"]["provenance"]["revision"]["commit"] != merge:
+        raise Skip("Report has the wrong merge base.")
+    return run, associated, artifact, document, counts
 
 
 def publish(api, event):
-    run, associated, artifact_id, _, counts = validated_report(api, event)
+    run, associated, artifact, _, counts = validated_report(api, event)
     number, run_id, run_number = associated["number"], run["id"], run["run_number"]
     pr_path, run_path = f"/pulls/{number}", f"/actions/runs/{run_id}"
-    body = comment_body(counts, run_id, artifact_id, run_number)
+    body = comment_body(counts, run_id, artifact["id"], run_number, run["run_attempt"])
 
     comments_path = f"/issues/{number}/comments"
     existing = own_comment(api.comments(comments_path))
     if existing:
-        lines = existing["body"].splitlines()
-        previous = RUN_MARKER.fullmatch(lines[1]) if len(lines) > 1 else None
-        if previous and int(previous[1]) > run_number:
+        if comment_order(existing) > [run_number, run["run_attempt"]]:
             raise Skip("A newer Projections run already published.")
         if existing["body"] == body:
             return "unchanged"

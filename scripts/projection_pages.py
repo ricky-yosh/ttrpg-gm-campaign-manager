@@ -30,20 +30,25 @@ def candidate(api, event, records):
     if n in records and records[n]["order"] >= order:
         raise bot.Skip("Superseded or duplicate run")
     comment = bot.own_comment(api.comments(f"/issues/{n}/comments"))
-    previous = bot.RUN_MARKER.search(comment["body"]) if comment else None
-    if previous and int(previous[1]) > order[0]:
+    if bot.comment_order(comment) > order:
         raise bot.Skip("A newer Projections comment already exists")
-    head, base = pr["head"]["sha"], pr["base"]["sha"]
-    merge = api.json(f"/compare/{base}...{head}?per_page=1")["merge_base_commit"]["sha"]
+    head = pr["head"]["sha"]
+    merge = document["before"]["provenance"]["revision"]["commit"]  # checked by validated_report
     changes = view.verify(document, merge, view.snapshot(api, merge), view.snapshot(api, head))
-    record = dict(pr=pr["id"], order=order, run=run["id"], artifact=artifact,
+    expires = datetime.fromisoformat(artifact["expires_at"].replace("Z", "+00:00"))
+    require(expires.tzinfo is not None)
+    record = dict(pr=pr["id"], order=order, run=run["id"], artifact=artifact["id"],
+                  expires=int(expires.timestamp()),
                   head=head, base=merge, digest=digest(changes), counts=counts)
     return n, record
 
 
 def validate(n, record):
     require(re.fullmatch("[1-9][0-9]{0,12}", n))
-    require(set(record) == {"pr", "order", "run", "artifact", "head", "base", "digest", "counts"})
+    fields = {"pr", "order", "run", "artifact", "head", "base", "digest", "counts"}
+    require(set(record) in (fields, fields | {"expires"}))
+    if "expires" in record:
+        bot.positive_id(record["expires"])
     require(isinstance(record["order"], list) and len(record["order"]) == 2)
     for key in [record["pr"], record["run"], record["artifact"], *record["order"]]:
         bot.positive_id(key)
@@ -84,15 +89,16 @@ def assemble(api, records, now, site):
     return removed
 
 
-def sync_comment(api, n, record, gone):
+def sync_comment(api, n, record, gone, now):
     validate(n, record)
     path = f"/issues/{n}/comments"
     current = bot.own_comment(api.comments(path))
-    if current:
-        previous = bot.RUN_MARKER.search(current["body"])
-        if previous and int(previous[1]) > record["order"][0]:
-            raise bot.Skip("A newer comment already exists")
-    body = bot.comment_body(record["counts"], record["run"], record["artifact"], record["order"][0])
+    if bot.comment_order(current) > record["order"]:
+        return  # Keep a newer count-only comment. Continue syncing the other PRs.
+    # Pre-pilot records lack an expiry time. Keep their time-limited link until removal.
+    available = now.timestamp() < record["expires"] if "expires" in record else not gone
+    artifact = record["artifact"] if available else None
+    body = bot.comment_body(record["counts"], record["run"], artifact, *record["order"])
     status = ("Interactive report expired." if gone else
               f"[Open interactive report]({URL}/pr-{n}/)")
     body += f"\n\n{status} · Report for `{record['head'][:12]}`"
@@ -257,7 +263,7 @@ def main():
         p = state["pending"]
         require((p["run"], p["attempt"]) == (run, attempt))
         for n, record in p["records"].items():
-            sync_comment(api, n, record, n in p["removed"])
+            sync_comment(api, n, record, n in p["removed"], now)
     else:
         raise ValueError("Unknown publication phase")
 

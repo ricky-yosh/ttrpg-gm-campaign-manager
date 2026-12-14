@@ -85,6 +85,8 @@ class SummaryTest(unittest.TestCase):
             "id": "J2-L.1", "status": "modified", "summary": "@example arbitrary PR text",
         }]}})
         self.assertIn("Modified: **1** (`J2-L.1`)", output)
+        self.assertIn("J3 counts once", output)
+        self.assertIn("diagnostics", output)
         self.assertNotIn("@example", output)
 
     def test_rejects_markup_in_id(self):

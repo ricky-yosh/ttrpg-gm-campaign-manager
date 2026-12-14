@@ -16,6 +16,7 @@ spec.loader.exec_module(publisher)
 
 HEAD = "e62cbe9734274e59696c2d86786d9dbc413c1bcf"
 BASE = "17995e6d8baf28583692e3614cc8d37dfb2d7cb8"
+MERGE = "b" * 40
 RUN_ID = 49177201057
 ARTIFACT_ID = 16702363683
 REPO = {"id": publisher.REPO_ID}
@@ -40,7 +41,8 @@ class FakeGitHub:
         self.pr = copy.deepcopy(dict(PR, state="open"))
         self.artifact = {
             "name": publisher.ARTIFACT, "id": ARTIFACT_ID, "expired": False,
-            "size_in_bytes": 1975016, "created_at": TIME, "workflow_run": {
+            "size_in_bytes": 1975016, "created_at": TIME, "expires_at": "2026-12-27T23:12:10Z",
+            "workflow_run": {
                 "id": RUN_ID, "head_sha": HEAD, "head_branch": PR["head"]["ref"],
                 "repository_id": publisher.REPO_ID, "head_repository_id": publisher.REPO_ID,
             },
@@ -50,7 +52,8 @@ class FakeGitHub:
         self.head_producer = self.producer.copy()
         self.document = {
             "format": "projections.comparison", "version": 0,
-            "before": {"projection": {"id": "journey-contracts"}},
+            "before": {"projection": {"id": "journey-contracts"},
+                       "provenance": {"revision": {"commit": MERGE}}},
             "after": {
                 "projection": {"id": "journey-contracts"},
                 "provenance": {"revision": {"commit": HEAD}},
@@ -71,6 +74,7 @@ class FakeGitHub:
                 "total_count": len(self.artifacts), "artifacts": self.artifacts,
             },
             "/pulls/8": self.pr,
+            f"/compare/{BASE}...{HEAD}?per_page=1": {"merge_base_commit": {"sha": MERGE}},
             f"/contents/{publisher.PRODUCER}?ref={BASE}": self.producer,
             f"/contents/{publisher.PRODUCER}?ref={HEAD}": self.head_producer,
         }[path]
@@ -102,7 +106,24 @@ class TestPublisher(unittest.TestCase):
         [(method, path, payload)] = self.api.writes
         self.assertEqual((method, path), ("POST", "/issues/8/comments"))
         self.assertIn("No journey contract changes.", payload["body"])
+        self.assertIn("J3 counts once", payload["body"])
+        self.assertIn("diagnostics", payload["body"])
+        self.assertIn("up to 14 days", payload["body"])
+        self.assertNotIn("Open interactive report", payload["body"])
         self.assertIn(f"/actions/runs/{RUN_ID}/artifacts/{ARTIFACT_ID}", payload["body"])
+
+    def test_reject_wrong_merge_base_and_keep_previous_comment(self):
+        self.api.document["before"]["provenance"]["revision"]["commit"] = BASE
+        with self.assertRaisesRegex(publisher.Skip, "wrong merge base"):
+            self.publish()
+        self.assertFalse(self.api.writes)
+
+    def test_same_run_cannot_overwrite_a_newer_attempt(self):
+        body = publisher.comment_body(dict.fromkeys(publisher.KINDS, 0), RUN_ID, ARTIFACT_ID, 3, 2)
+        self.api.threads = [dict(id=42, user=publisher.BOT, body=body)]
+        with self.assertRaisesRegex(publisher.Skip, "newer"):
+            self.publish()
+        self.assertFalse(self.api.writes)
 
     def test_update_only_bot_comment_with_counts(self):
         self.api.threads = [{"id": 91, "user": publisher.BOT, "body": publisher.MARKER + "\nold"}]
