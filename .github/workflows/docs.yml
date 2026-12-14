@@ -28,9 +28,12 @@ jobs:
           git diff --check "$BASE_SHA" HEAD
       - name: Check local Markdown links
         run: python3 scripts/check-doc-links.py
-      - name: Check Projections and the disabled Pages pilot offline
+      - name: Check the projection and comment publisher offline
         run: |
           sha256sum --check .github/projections/pages.sha256
           python3 -B -m unittest discover -s .github/projections/journey-contracts
           python3 -B scripts/test-publish-projections.py
-          python3 -B scripts/test-projection-pages.py
+      - name: Test Pages with the pinned upstream renderer
+        run: |
+          bash scripts/fetch-projections.sh
+          GM_PROJECTIONS_BIN="$RUNNER_TEMP/projections" python3 -B scripts/test-projection-pages.py

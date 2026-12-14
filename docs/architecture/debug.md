@@ -13,6 +13,6 @@ The harness creates a private scratch root per trial for the package, runtime an
 
 `campaign-debug arm save.before_commit --key k9` targets one fresh operation in that trial. Keep the harness channel open while the regular CLI submits the edit. After validation and transactional writes, fail just before commit and use the normal rollback and [error path](save.md#failure-semantics). Consume once, clear on harness disconnect or teardown and never persist the arm. Record arm and hit separately in the test trace. A missed hit proves nothing about rollback.
 
-Only the test build includes that handler and hook. Omit Debug, fixture tools and test channels from distribution. Neither a flag nor a claimed role can enable them. Even in development the ordinary socket rejects Debug. [Prove release denial](diagnostic-checks.md#release-boundary) independently of the Tear pilot.
+Only the test build includes that handler and hook. Exclude Debug, fixtures and seed tools, inherited test channels, fault hooks, the [Tear host and model](tear.md), runner, GM adapter and substitute display from distribution. Keep the production GM control channel separate. Neither a flag nor a claimed role can enable them. Even in development the ordinary socket rejects Debug. [Prove release denial](diagnostic-checks.md#release-boundary) independently of the Tear pilot.
 
 Next → [Tear handoff](tear.md#using-debug-for-setup) · [Setup check](diagnostic-checks.md#disposable-setup) · [Matrix](matrix.md#debug-and-diagnostics)

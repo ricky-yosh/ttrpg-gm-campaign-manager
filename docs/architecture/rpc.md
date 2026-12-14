@@ -6,7 +6,13 @@
 
 Use bounded newline-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. Reserve stdout for JSON in machine mode, diagnostics for stderr. The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Choose one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks.
 
-JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. Negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors before access. Add optional result fields within a major, reject unknown command fields and unsupported capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs and canonical decimal strings for counters.
+JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. After the [peer check](owner.md#lifetime-and-authority), negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors and wrong package or epoch bindings before data access. A stale *cursor* on a correctly bound session follows [watch recovery](sync.md#subscribe-without-a-gap). Within a major, tolerate optional result fields, reject unknown command fields and require negotiated capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs, canonical decimal strings for revisions and versions, and bounded integers for page sizes and counts.
+
+## Catalog boundaries
+
+Gate discovery and dispatch on negotiated capabilities and current authority. Specify guards, limits, side effects and error outcomes in the catalog. Recheck access before returning [receipts](save.md#commit-protocol), including on exact retry. Distinguish confirmed absence from an unavailable owner. Neither an operation key nor a claimed role or actor grants authority.
+
+A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. [GM controls](owner.md#lifetime-and-authority) require the inherited channel. Exclude them from ordinary discovery and deny direct agent requests. Player acknowledgements grant no campaign access.
 
 ## Local CLI boundaries
 
@@ -35,4 +41,4 @@ Keep standard parse, invalid params and unknown method errors distinct. Use the 
 
 Return permitted current versions and retry guidance to the caller (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise.
 
-Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md)
+Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md) · [Service checks](service-checks.md)

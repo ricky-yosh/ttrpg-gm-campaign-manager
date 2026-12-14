@@ -7,12 +7,14 @@ read-only projector display. Players don't need their own devices.
 ## Start here: clean-sheet architecture research
 
 Read the [architecture decisions and acceptance journeys](docs/architecture/README.md).
+Follow the [milestones](docs/architecture/milestones.md) and [manual evidence matrix](docs/architecture/matrix.md).
+[Projections reports](docs/architecture/projections.md) compare a subset of those contracts.
 
 The next version is a clean-sheet design. The intended stack is a **Blood
 backend, local Turso storage, and a Rune frontend in Blood**. macOS is the
-product target; Linux is for cloud development and headless checks. The
-current Rust/Rune app and the older React/Tauri app are references for
-workflows and data compatibility, not blueprints for screens or architecture.
+product target. Linux is for cloud development and headless checks. The
+Rust/Rune and React/Tauri apps are historical references for workflows and
+data compatibility.
 
 This phase is documentation only. Research and recommend the backend and its
 contracts before designing the full GUI: who owns campaign state, how edits
@@ -43,16 +45,17 @@ that distinguishes proposed, blocked, implemented, and verified. See
 [Ichor's progress index](https://github.com/ricky-yosh/Ichor/blob/ce91c3e/PROGRESS/README.md)
 for the pattern, not the required size.
 
-## Existing implementation and references
+## Historical builds and references
 
 The [native Mac port](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/3)
-is a Rust/Rune test build, not the proposed Blood app. Use a disposable
-campaign or a verified copy for testing. In Campaign GM, use **Open existing
-.campaign folder** and select the entire package, not just its database.
-Physical projector and representative campaign acceptance are separate checks.
+was a Rust/Rune test build. [The reset](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/4)
+removed both apps. The [old picker](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/9f78cf259400538c87b39a82ce38450f37e91920/apps/campaign-native/src/main.rs#L494)
+expected the entire `.campaign` folder. Use only disposable synthetic fixtures
+in this phase. [Physical projector](docs/architecture/display.md) and
+[representative campaign](docs/architecture/migration.md#representative-campaign-review)
+acceptance require separate evidence.
 
-The links below are pinned to the prior implementation so they remain
-readable even while the new planning workspace is being set up:
+These references describe the earlier implementation.
 
 - [Product decisions and workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md)
 - [Presenter and player-safe output](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/player-presentation.md)

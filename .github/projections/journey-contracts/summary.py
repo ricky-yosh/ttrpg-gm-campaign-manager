@@ -17,7 +17,11 @@ def summary(document):
         if change["status"] in counts:
             counts[change["status"]].append(case_id)
 
-    rows = ["## Campaign GM journey contracts", ""]
+    rows = [
+        "## Campaign GM journey contracts", "",
+        "Changed IDs in `journeys.md` (J3 counts once), including step text and linked matrix "
+        "requirements, decisions and execution status. Separate checks such as diagnostics are excluded.", "",
+    ]
     for kind in STATUS:
         cases = sorted(counts[kind])
         ids = ", ".join(f"`{case_id}`" for case_id in cases[:30])
