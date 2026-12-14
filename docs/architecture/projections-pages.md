@@ -1,33 +1,31 @@
-# What would a public Projections preview expose?
+# What does the public Projections viewer expose?
 
-[Projections](projections.md) · **Pilot disabled.** The existing sticky comment keeps inline counts and the [14-day Actions artifact](../../.github/workflows/projections.yml). After a successful deployment it adds **Open interactive report** at a stable URL such as
-`https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-10/`.
+[Projections](projections.md) · **Deploying this viewer will make both complete journey snapshots public.** The live pilot started with changed IDs only. The sticky comment’s **Open interactive report** keeps the same [PR path](https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-11/) across updates.
 
-## Public data review
+In the new viewer, **Changes** filters the graph. Choose **All** or **Settings → Show → Everything** to see unchanged entries too. The filter provides no confidentiality.
 
-The original v0.5.0 HTML embeds a compressed comparison document, engine and renderers. Decoding the local reproduction for PR #10 recovered both full snapshots, **29 entities per side** including 28 unchanged IDs. Only J3 changed. The ZIP remains available separately under GitHub's artifact access policy.
+## What ships in each page
 
-The [public viewer](../../scripts/projection_view.py) provides collapsible side-by-side comparisons and status filters. Its entire page includes the PR number, full head SHA, counts, changed journey IDs and statuses. For each changed ID it includes all before and after steps and linked matrix requirement, decision and execution text, **including unchanged fields within that ID**. Markdown is escaped literal text. Names, secrets or URLs written in those fields would still be public. Review these fields as public data before opting in. No unchanged entities, artifact HTML, evidence paths, extractor metadata, script, network dependency, project files or campaign data are added by the renderer.
+- At the merge base and reported head, every extracted [journey](journeys.md) ID, its normalized steps and its linked [matrix](matrix.md) requirement, decision and execution cells. This includes unchanged and removed text. Markdown links, names, URLs or secrets typed into those fields are public.
+- The PR number in the URL. The HTML embeds both full commit SHAs as revision identifiers, IDs as labels, a fixed journey type, graph order, changes, statuses and comparison steps. It includes the projection name, renderer, saved extractor ID, version and format metadata, hashes, attribution and a notice naming `before.json` and `after.json`.
+- The [upstream v0.5.0](https://github.com/githubnext/projections/releases/tag/v0.5.0) viewer, engine, graph renderer and licenses are bundled. The [publisher](../../scripts/projection_view.py) builds new saved extractions with no evidence paths, relationships, executable definitions, machine environment or submitted metadata. Shared setup, headings, verification prose, unrelated rows and other files stay out. No app or campaign is read.
 
-Counts cover only IDs and steps extracted from `journeys.md` and their linked matrix fields. Other checks and surrounding prose are outside scope. No runtime verification is implied.
-
-The [PR #10](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/10) check used the producer’s SHA-256-pinned binary, `aad8aca..909e9d0` and GitHub’s read-only run metadata. The artifact download was unavailable here, so this is a reproduction. The decoded document equaled the regenerated JSON. Offline Chromium showed only J3 and passed collapse, expand and filter checks at 390 and 1280 pixels.
+The ZIP still contains the producer’s own HTML and JSON with additional provenance. Its [Actions retention](../../.github/workflows/projections.yml) is 14 days. Counts cover changed IDs only, with J3 counted once. They give no evidence that a journey ran.
 
 ## Publication and recovery
 
-The [publisher](../../.github/workflows/projections-comment.yml) serializes builds with a [bounded queue](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency). A trusted read-only job checks the existing producer, same-repo PR, run attempt, live base and head. It independently extracts both revisions from two fixed Markdown inputs, checks even unchanged entities and rebuilds the delta. Only the [pinned renderer and extractor](../../.github/projections/pages.sha256) on the default branch run. No PR checkout occurs there.
+The [default-branch workflow](../../.github/workflows/projections-comment.yml) serializes the whole transition. The read-only plan checks the producer, same-repository PR, run attempt, live head and base. It compares artifact JSON with two independently extracted Markdown files at each revision. It never checks out PR code or deploys artifact HTML.
 
-A separate contents writer stages revision pointers and digests with a file SHA precondition on `projections-retention`. This branch contains no report text. The Pages job rechecks freshness and deploys a fresh tree containing all retained reports. Only then may the comment job update bot links. The next build checks the prior deployment job's actual outcome before promoting staged pointers. A failed deployment keeps the previous set. A failed comment sync retries on the next build. A newer run number wins, then a newer attempt. The latest published head remains labeled if the PR advances.
+The plan checks the [trusted scripts](../../.github/projections/pages.sha256) and the Linux binary’s SHA-256. It runs saved comparisons with fixed filenames in a fresh directory without credentials or `--trust`. It checks the exported viewer shell and decodes both snapshots before upload. The original delta digest and counts must still match each retained pointer. Missing sources, failed checks or failed deployment leave the previous site in place.
 
-Every day at 04:37 UTC and on eligible updates, check live PR state. Open PRs remain. At the first successful sweep at least 30 days after closure or merge, remove the directory and mark the link expired while keeping counts. Reopening before expiry cancels removal. The final removal deploys a 404 page alone. Cleanup does not erase Git history, CDN caches or downloaded copies.
+A separate writer stages only revision pointers and metadata on `projections-retention` using a file SHA precondition. The deploy job rechecks freshness and publishes all retained pages together. A subsequent plan checks the deployment result before promoting the staged set. Only a successful deployment permits syncing links. Newer producer run numbers win, then higher attempts.
 
-## Operator checklist for a future pilot
+Open PRs stay. Eligible updates and the 04:37 UTC daily sweep remove closed or merged reports after 30 days, mark the link expired and keep inline counts. Reopening before the final guard cancels removal. State can still change between that check and deployment. The last removal leaves only a 404 page. Cleanup cannot recall downloaded copies or caches.
 
-1. Recheck Pages ownership. At inspection GitHub reported a public repository, `has_pages=false`, no Pages branch or deployment workflow. If a site has appeared, **stop** and integrate its complete build before activation. Pages deployments replace the entire site. Custom domains and unexpected routes fail the guard.
-2. After approval and merge, reserve a data-only orphan branch `projections-retention` with root `retained.json` containing `{"active":{},"pending":null}`. Protect it against deletion and untrusted writes. Permit the trusted workflow to update it. Never reset a live index to empty.
-3. Configure [GitHub Actions as the Pages source](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages), restrict the `github-pages` environment to `main`, then set the repository variable `GM_PROJECTIONS_PAGES` to `pilot-v1` last. Use fresh same-repository PRs based on the current main. Check both URLs, the older page after a new push, the artifact and the comment. A local replay does not prove Pages routing, permissions, delivery or cleanup.
-4. If a build fails, inspect the run before retrying the **whole** workflow. The pilot needs retained Git revisions, the previous workflow job history, a plan under 96,000 encoded bytes and sufficient API quota. Missing inputs or a changed extractor digest stop deployment. Restore the last trusted pointers and rerun before changing pins. Removing the variable stops new deployments and automatic cleanup. It does **not** take down already public pages.
+## Rollout on the existing pilot
 
-Run `python3 -B scripts/test-projection-pages.py` for [offline checks](../../scripts/test-projection-pages.py). Keep Ichor separate until this pilot has live evidence.
+The [two-PR pilot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/49195341481) used the earlier viewer. Review **both sides of all retained reports** before merging. With `GM_PROJECTIONS_PAGES=pilot-v1`, the next successful update or sweep rebuilds them with the wider disclosure, including historical unchanged entries. Keep the existing index and settings. Never reinitialize a populated branch. This viewer change has only [offline evidence](../research/projections-viewer.md).
 
-Next → [Report scope and local comparison](projections.md) · [Architecture](README.md)
+The workflow owns the whole site. Stop if another site needs to share it. The guard rejects custom routes and non-Actions sources. Preserve revision and workflow history, API quota and the 96,000-byte plan limit. Inspect failures before retrying all jobs. Removing the flag stops new deployments and cleanup, leaving published pages online.
+
+Next → [Viewer checks](../research/projections-viewer.md) · [Report scope](projections.md) · [Architecture](README.md)
