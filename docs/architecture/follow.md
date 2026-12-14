@@ -22,7 +22,7 @@ Leave keyboard focus, search text, selection, caret, scroll, camera and layout u
 
 ## Agent Activity and Map replay
 
-The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Apply the same rule to **Show in Scene** where a Scene view exists. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If outside the viewport, show the coordinates as text.
+The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Apply the same rule to **Show in Scene** where a Scene view exists. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If either footprint is clipped or offscreen, show the coordinates as text.
 
 Check view identity, coordinate frame, grid and transform against current geometry. On mismatch or uncertainty use textual before/after only, even if an old image exists. If details expired, report unavailable. Never infer history from current state. A later move leaves only the current pin selectable. Replay never writes, invokes Undo, stages Next or publishes.
 
@@ -36,6 +36,6 @@ If offered, **Pop out** requires an explicit GM request. Inspect one selected ch
 
 ## GM only
 
-Keep search cues, Activity, ghosts, replay and inspectors outside [Presenter](presenter.md), including Next and every player message. Allow detached inspectors only on a confirmed GM display. Refuse placement on player displays and hide on routing uncertainty. A source edit can invalidate Next. Comparison UI never changes Presenter or Live. Pause holds the approved frame subject to Presenter safety stops.
+Private layout changes never stage, approve, publish or resume. Keep search cues, Activity, panels, ghosts, replay and inspectors outside [Presenter](presenter.md), including Next and every player message. Allow detached inspectors only on a confirmed GM display. Refuse placement on player displays and hide on routing uncertainty. A source edit can invalidate Next. Comparison UI never changes Presenter or Live. Pause holds the approved frame subject to Presenter safety stops.
 
 Next → [J2 comparison checks](journeys.md#j2-live-comparisons) · [Physical display checks](display.md)

@@ -6,23 +6,34 @@
 
 Design versions are fixture **clue-v1**, test **presenter-v1**, adapter **host-v1**, contract **1.0** and runner source **0261c0888f33ab2eee27bf56910f56ae65d57de7**. Use this page’s Git blob ID as the immutable fixture and test specification revision. Only the runner source is pinned today among executable dependencies. The fixture, test and adapter names identify contracts, not built artifacts. No Blood app build exists to pin. Refuse execution until an immutable run manifest fixes fixture bytes and hash, model and adapter commits and hashes, build commit and CLI/owner binary hashes, compiler, flags, Turso and binding versions, Tear binary hash, host runtime and dependency lock, OS and architecture. Never resolve “latest” during replay.
 
-For each trial, shrink attempt and replay, create an isolated temporary package and runtime directory from that fixture. Use a 2×2 opaque sRGB test map. A is solid blue (#0000ff). B replaces only the upper-left pixel with white. Put a hidden red token under opaque blue fog at lower right and SECRET-7 in a separate private session note. Keep expected pixels in the test, outside the app. Start the real owner, launch the real CLI for agent operations and attach a test-only GM client via the same guarded JSON-RPC path as Rune. Use an instrumented player sink at the production output boundary. Record every message, decoded pixel plane and acknowledgement, including intermediate frames. Destroy processes and fixture after each run.
+For each trial, shrink attempt and replay, create an isolated temporary package and runtime directory from that fixture. Use a 2×2 opaque sRGB test map. A is solid blue (#0000ff). B replaces only the upper-left pixel with white. Put a hidden red token under opaque blue fog at lower right and SECRET-7 in a separate private session note. Keep expected pixels in the test, outside the app. Destroy processes and fixture after each run.
+
+## Test channels
+
+The test launcher starts the real owner. Give only the test GM client the [trusted inherited control channel](owner.md#lifetime-and-authority) used by Rune. Use real JSON-RPC for GM commands. Launch the real CLI independently for agent edits. Check that neither an unprovisioned test client nor a CLI declaring itself GM can control output. No test role flag or authority may cross into a shipped build.
+
+Attach a test-only display substitute at the production output boundary. It supplies synthetic routing confirmation and captures every serialized message, decoded pixel plane and acknowledgement, including intermediate frames. Exercise real candidate construction, authorization and promotion. The substitute cannot qualify physical routing. Require a way to drain all earlier messages even when no output is expected. Without this ordering guarantee the pilot is blocked.
 
 ## Actions and oracle
 
-Start with approved A running. Generate short sequences of four action families, varying their arguments.
+Record blank Start and approved A before generating actions. Generate short sequences of four action families, varying their arguments.
 
-- **Edit** via CLI or GM RPC, including navigation, private notes, public labels, changing dependencies and stale writes.
+- **Edit** private notes, public labels and dependencies via CLI or GM RPC. Include stale writes. Vary private navigation locally in the GM adapter without a campaign write. Use fixture variants with known expected images.
 - **Pause** or repeat Pause.
 - **Stage** A or B, including replacement and a forbidden agent RPC attempt. Check that ordinary CLI discovery omits control verbs and direct requests fail on the agent channel.
 - **Reveal** via GM Resume or running Publish, varying correct, stale and missing approval and trying agent calls.
 
-Keep an independent model of mode, approved pixels, staged choice and dependency versions. Use hand-authored expected tiny rasters and allowed envelope fields, never the production sanitizer. After each action wait for its reply and an ordered delivery fence at the sink, then compare GM-visible mode and Next status to the model and check the entire output interval. Timeouts fail the harness. Tear chooses actions, not the Blood clock, OS scheduler or database I/O. Avoid timers and sleeps.
+Keep an independent model of mode, approved pixels, stage identity, dependency versions and output generation. Use hand-authored expected tiny rasters and allowed envelope fields, never the production sanitizer. After each action wait for its completion and the ordered sink drain, then compare GM-visible mode and Next status to the model and check the entire output interval. Timeouts fail the harness. Tear chooses actions, not the Blood clock, OS scheduler or database I/O. Avoid timers and sleeps.
 
-1. Every output equals an allowed approved frame. Fail on any extra field, private byte, hidden marker, raw asset or transient unauthorized frame, even if immediately replaced.
-2. During Pause every frame equals the latched one until valid Resume. Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
+1. Compare the exact sequence of allowed deliveries for the current action. A previously approved image can still be wrong now. Stage and rejected commands must deliver no candidate. Fail on any extra field, private byte, hidden marker, raw asset or transient unauthorized frame, even if immediately replaced.
+2. During these actions Pause holds the latched image until valid Resume. Test safety blanking separately in [J3](journeys.md#j3-reveal-a-clue). Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
 
-Require coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Plant a test-only premature Stage delivery to validate detection. Retain [failure identity and replay command](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx), token, seed, original and shrunk actions, manifest, expected/actual captures and transcript. Replay on the pinned failing build, then carry the minimized trace as a regression on the fix. Rerun on covered changes after qualification.
+## Qualification and replay
+
+- **J3-T.1** Qualify [gate E](gates.md) by planting premature Stage delivery in a test build. Require detection, shrinking and two fresh reproductions with the same failure identity. Run the minimized sequence on the clean build and require a pass. Compare build manifests. Require a separate [release check](diagnostic-checks.md#release-boundary) for distribution.
+- **J3-T.2** Require generated coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Include GM edits, replacement, repeat Pause, forbidden agent operations and successful running Publish. A run missing required paths is incomplete. The ordered races in [J3](journeys.md#j3-reveal-a-clue) use separate controlled trials.
+
+Retain [failure identity and replay command](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx), token, seed, original and shrunk actions, manifest, expected/actual captures and transcript. Replay on the pinned failing build, then carry the minimized trace as a regression on the fix. Rerun on covered changes after qualification.
 
 ## Using Debug for setup
 

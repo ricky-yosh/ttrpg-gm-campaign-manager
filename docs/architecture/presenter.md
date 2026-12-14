@@ -13,8 +13,8 @@ The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/bl
 | GM action | Owner and output |
 | --- | --- |
 | Start | Confirm a distinct extended display. Start a fresh output generation blank. No automatic restore. |
-| Stage | Freeze candidate bytes, digest and dependency versions in private Next. Replacing Next invalidates earlier approvals. |
-| Publish while running | Require GM control channel, current generation, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
+| Stage | Freeze candidate bytes, digest and dependency versions in private Next. Bind approval to this staging instance. Replacing it invalidates earlier approvals even when the pixels match. |
+| Publish while running | Require the [GM channel](owner.md#lifetime-and-authority), current generation, current approval, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
 | Pause | Drain prior deliveries and confirm displayed Live, then latch its exact pixels. Repeated Pause is idempotent. No running Publish while paused. |
 | Edit, navigate, undo, follow or stage while paused | Hold Live including viewport, overlays and puzzle pixels. Changed dependencies invalidate Next until rebuilt and reviewed. |
 | Resume | Reject Resume while running. Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Missing, stale or failed candidate leaves Pause unchanged. Offer an explicit continue-current action to discard Next and unfreeze without revealing it. |
@@ -26,4 +26,4 @@ Eligibility check, promotion and enqueue of the immutable frame are one owner qu
 
 Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
 
-Next → [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)
+Next → [Reveal checks](journeys.md#j3-reveal-a-clue) · [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)
