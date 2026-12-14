@@ -1,6 +1,6 @@
 # Can Tear catch an unauthorized reveal?
 
-[Architecture](README.md) · **Blocked pilot E.** Use [Anomaly Tear](https://github.com/anomalyco/tear) in development and CI only. A proposed [TypeScript model host](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/writing-tests.mdx) would drive external processes through a test-only adapter. Blood integration and external process replay remain unverified. No Tear runtime, debug RPC or model code ships.
+[Architecture](README.md) · **Blocked pilot E.** Use [Anomaly Tear](https://github.com/anomalyco/tear) in development and CI only. A proposed [TypeScript model host](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/writing-tests.mdx) would drive external processes through a test-only adapter. Blood integration and external process replay remain unverified. Follow the [distribution exclusions](debug.md#one-named-fault) and [test the actual release artifact](diagnostic-checks.md#release-boundary).
 
 ## Reproducible trial
 
