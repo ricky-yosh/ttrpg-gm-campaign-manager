@@ -16,6 +16,6 @@
 
 Choose the [local recording default](debug-and-diagnostics.md#what-should-a-gm-share), which [legacy formats](../architecture/migration.md) to qualify and whether to prototype [workspace options](workspace.md). Follow defaults and retention limits need trials. Caller binding and all [stack gates](../architecture/gates.md) remain unqualified.
 
-Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. A [live Pages pilot](../architecture/projections-pages.md) needs separate approval.
+Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. The [viewer follow-up](projections-viewer.md) records the later two-PR pilot evidence and distinguishes it from the locally tested change to [public report contents](../architecture/projections-pages.md).
 
 Next → [Manual matrix](../architecture/matrix.md) · [Report scope](../architecture/projections.md#what-the-counts-cover)

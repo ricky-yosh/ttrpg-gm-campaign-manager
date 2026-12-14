@@ -8,7 +8,10 @@ modified between the PR head and its merge base. Download its
 exact before/after JSON. A PR skips the report until its base contains a reviewed
 projection definition. Changes to the extractor apply after merge. The report
 is informational and does not verify that a journey ran.
-See the [disabled Pages pilot](projections-pages.md) for the proposed public preview, exposed fields and retention.
+The sticky comment’s **Open interactive report** opens the [public Pages
+viewer](projections-pages.md). After the upstream viewer rolls out, **All** will show
+every extracted journey, including unchanged ones. The [viewer checks](../research/projections-viewer.md)
+distinguish local verification from live delivery.
 
 The separate **Projections comment** workflow runs from the default branch
 after a successful producer run. It publishes one comment on eligible
@@ -71,5 +74,5 @@ For the PR #8 report, the result is **No journey contract changes.** The
 comment also links to the Actions run and its HTML and JSON artifact.
 
 Run `python3 scripts/test-publish-projections.py` for offline create, update,
-no-op, and skip simulations. Live comment delivery can be verified after the
-publisher lands on the default branch and a fresh eligible producer run completes.
+no-op and skip simulations. See [publication and recovery](projections-pages.md#publication-and-recovery)
+for the separate deployment and comment checks.

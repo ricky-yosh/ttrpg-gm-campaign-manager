@@ -70,11 +70,13 @@ jobs:
           persist-credentials: false
       - name: Verify reviewed public renderer and extractor
         run: sha256sum --check .github/projections/pages.sha256
+      - name: Fetch the ZIP producer's renderer for trusted saved comparisons
+        run: bash scripts/fetch-projections.sh
       - id: build
         env: &publisher
           GH_TOKEN: ${{ github.token }}
           GM_PAGES: ${{ vars.GM_PROJECTIONS_PAGES }}
-        run: python3 -I scripts/projection_pages.py plan
+        run: GM_PROJECTIONS_BIN="$RUNNER_TEMP/projections" python3 -I scripts/projection_pages.py plan
       - if: steps.build.outputs.ready == '1'
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
