@@ -8,6 +8,7 @@ modified between the PR head and its merge base. Download its
 exact before/after JSON. A PR skips the report until its base contains a reviewed
 projection definition. Changes to the extractor apply after merge. The report
 is informational and does not verify that a journey ran.
+See the [disabled Pages pilot](projections-pages.md) for the proposed public preview, exposed fields and retention.
 
 The separate **Projections comment** workflow runs from the default branch
 after a successful producer run. It publishes one comment on eligible

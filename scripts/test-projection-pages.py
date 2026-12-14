@@ -1,6 +1,15 @@
 """Offline Pages pilot tests."""
+import base64
+import importlib.util
+import os
+import tempfile
 import unittest
 from copy import deepcopy
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+import projection_pages as pages
 import projection_view as view
 
 HEAD = "a" * 40
@@ -47,14 +56,6 @@ class Viewer(unittest.TestCase):
             with self.assertRaises(ValueError):
                 view.verify(*args)
 
-
-import base64
-import importlib.util
-import tempfile
-from datetime import datetime, timezone
-from pathlib import Path
-from unittest.mock import patch
-import projection_pages as pages
 
 spec = importlib.util.spec_from_file_location("fixtures", Path(__file__).with_name("test-publish-projections.py"))
 fixtures = importlib.util.module_from_spec(spec)
@@ -151,6 +152,66 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual([p.name for p in (self.root / "2").iterdir()], ["404.html"])
         self.assertFalse(self.stage(3, {}))
         self.assertEqual(self.state, {"active": {}, "pending": None})
+
+    def test_new_attempt_wins_and_old_attempt_cannot_return(self):
+        self.stage(1)
+        self.api.run["run_attempt"] = 2
+        self.api.event["workflow_run"]["run_attempt"] = 2
+        self.stage(2)
+        self.assertEqual(self.state["pending"]["records"]["8"]["order"], [3, 2])
+        self.api.run["run_attempt"] = 1
+        self.api.event["workflow_run"]["run_attempt"] = 1
+        with self.assertRaises(pages.bot.Skip):
+            self.stage(3)
+
+    def test_reopened_before_expiry(self):
+        self.stage(1)
+        self.api.pr.update(state="closed", closed_at="2026-11-14T00:00:01Z")
+        self.stage(2, {})
+        self.api.pr.update(state="open", closed_at=None)
+        self.stage(3, {})
+        self.assertEqual(self.state["pending"]["removed"], [])
+        self.assertTrue((self.root / "3/projections/pr-8/index.html").is_file())
+
+    def test_custom_route_cannot_be_overwritten(self):
+        for url in ("https://example.com/", "https://ricky-yosh.github.io/"):
+            with patch.object(self.api, "json", return_value=dict(build_type="workflow", html_url=url)):
+                with self.assertRaises(ValueError):
+                    pages.require_site(self.api)
+
+    def test_stage_and_guard_transfer_only_revision_pointers(self):
+        planner = pages.Planner("offline")
+        with patch.object(pages.bot.GitHub, "json", side_effect=self.api.json), \
+                patch.object(planner, "comments", side_effect=self.api.comments), \
+                patch.object(planner, "archive", side_effect=self.api.archive):
+            self.assertTrue(pages.stage(planner, self.api.event, NOW, self.root / "out", 77, 1))
+        self.assertIsNone(self.state["pending"])
+        with self.assertRaises(ValueError):
+            pages.store(self.api, planner.plan, 78, 1)
+        pages.store(self.api, planner.plan, 77, 1)
+        p = pages.confirm(self.api, 77, 1, NOW)
+        self.assertEqual(p["changed"], "8")
+        self.assertNotIn("alert", str(self.state))
+        self.assertNotIn(SECRET, str(self.state))
+        with self.assertRaises(ValueError):
+            pages.confirm(self.api, 77, 2, NOW)
+
+    def test_gate_fails_before_network(self):
+        env = dict(GITHUB_REF="refs/heads/main", GITHUB_REPOSITORY=pages.bot.REPO,
+                   GM_PAGES="", GITHUB_EVENT_NAME="schedule")
+        for patch_env in ({}, {"GM_PAGES": "pilot-v1", "GITHUB_REF": "refs/pull/10/merge"},
+                          {"GM_PAGES": "pilot-v1", "GITHUB_EVENT_NAME": "pull_request"}):
+            with patch.dict(os.environ, {**env, **patch_env}, clear=True):
+                with self.assertRaises(ValueError):
+                    pages.main()
+
+    def test_failed_replacement_keeps_previous_report(self):
+        self.stage(1)
+        previous = self.state["pending"]["records"]
+        self.api.run["run_number"] += 1
+        self.stage(2)
+        self.success = False
+        self.assertEqual(pages.deployed(self.api, self.state), previous)
 
     def test_failed_deployment_does_not_promote(self):
         self.stage(1)

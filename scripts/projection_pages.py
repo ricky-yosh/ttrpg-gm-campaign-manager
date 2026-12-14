@@ -189,3 +189,78 @@ def confirm(api, run, attempt, now):
     if p["changed"]:
         ensure_current(api, p["changed"], p["records"][p["changed"]])
     return p
+
+
+def require_site(api):
+    site = api.json("/pages")
+    require(site["build_type"] == "workflow" and not site.get("cname")
+            and site["html_url"].rstrip("/") == URL.removesuffix("/projections"))
+
+
+class Planner(bot.GitHub):
+    """Read-only job. Emit only the bounded revision index for a separate CAS write."""
+    plan = ""
+
+    def json(self, path, method="GET", payload=None):
+        if method == "GET":
+            return super().json(path)
+        require(method == "PUT" and path == FILE and not self.plan)
+        self.plan = base64.b64encode(json.dumps(payload).encode()).decode()
+        require(len(self.plan) <= 96000)
+
+
+def store(api, plan, run, attempt):
+    payload = json.loads(base64.b64decode(plan, validate=True))
+    require(set(payload) == {"branch", "sha", "message", "content"}
+            and payload["branch"] == BRANCH and bot.SHA.fullmatch(payload["sha"]))
+    data = json.loads(base64.b64decode(payload["content"], validate=True))
+    pending = data["pending"]
+    if pending is not None:
+        require((pending["run"], pending["attempt"]) == (run, attempt))
+        for n, record in pending["records"].items():
+            validate(n, record)
+    else:
+        require(not data["active"])
+    save_state(api, payload["sha"], data["active"], pending)
+
+
+def main():
+    import os
+    from datetime import timezone
+    env = os.environ
+    require(env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REPOSITORY"] == bot.REPO
+            and env["GM_PAGES"] == "pilot-v1" and env["GITHUB_EVENT_NAME"] in ("workflow_run", "schedule"))
+    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+    require(event["repository"]["id"] == bot.REPO_ID and event["repository"]["default_branch"] == "main")
+    run, attempt = (bot.positive_id(int(env[k])) for k in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"))
+    now = datetime.now(timezone.utc)
+    command, = sys.argv[1:]
+    api = bot.GitHub(env["GH_TOKEN"])
+    if command == "plan":
+        api = Planner(env["GH_TOKEN"])
+        require_site(api)
+        try:
+            ready = stage(api, event, now, Path(env["RUNNER_TEMP"]) / "site", run, attempt)
+        except bot.Skip:
+            print("Ineligible or superseded comparison. Keeping the deployed site.")
+            return
+        with open(env["GITHUB_OUTPUT"], "a") as out:
+            print(f"plan={api.plan}", file=out)
+            print(f"ready={int(ready)}", file=out)
+    elif command == "store":
+        store(api, env["PLAN"], run, attempt)
+    elif command == "guard":
+        require_site(api)
+        confirm(api, run, attempt, now)
+    elif command == "comments":
+        _, state = read_state(api)
+        p = state["pending"]
+        require((p["run"], p["attempt"]) == (run, attempt))
+        for n, record in p["records"].items():
+            sync_comment(api, n, record, n in p["removed"])
+    else:
+        raise ValueError("Unknown publication phase")
+
+
+if __name__ == "__main__":
+    main()
