@@ -8,6 +8,10 @@ Use bounded newline-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A 
 
 JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. Negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors before access. Add optional result fields within a major, reject unknown command fields and unsupported capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs and canonical decimal strings for counters.
 
+## Local CLI boundaries
+
+List [diagnostics](diagnostics.md#offline-export) in ordinary help as a read-only local command. It must work without `hello` or a campaign. Expose no log reader through campaign RPC. Keep [Debug setup](debug.md) out of regular help, schemas and dispatch.
+
 ## History discovery
 
 List `history` in authenticated GM CLI help. `campaign describe history.query --json` exposes the [canonical query contract](audit.md#one-method) as a read-only catalog entry with authority, parameter and result schemas, limits and failure outcomes. Never advertise it on the player surface.
@@ -23,6 +27,12 @@ List `history` in authenticated GM CLI help. `campaign describe history.query --
 
 3. Result for q1 contains `{ "key":"k9", "revision":"21", "versions":{"n7":"5"} }`. The subscribed GM receives `{"jsonrpc":"2.0","method":"state.changed","params":{"epoch":"e1","revision":"21"}}` without a request ID. Arrival relative to the CLI reply is unspecified.
 
-A request ID correlates one exchange. The operation key survives retries. Require request IDs for writes, ignore mutation notifications and reject batch envelopes in this profile. Use one domain command for atomic groups. Standard parse, invalid params and unknown method errors stay distinct. Specify application error data with stable kind, current versions and retry guidance (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise. Never expose arbitrary SQL or an agent publication verb.
+A request ID correlates one exchange. The operation key survives retries. Require request IDs for writes, ignore mutation notifications and reject batch envelopes in this profile. Use one domain command for atomic groups. Never expose arbitrary SQL or an agent publication verb.
+
+## Error identity
+
+Keep standard parse, invalid params and unknown method errors distinct. Use the application `error.data.kind` as the stable error ID across RPC, CLI, GM messages and [reports](diagnostics.md). Never repurpose a kind or derive it from localized prose. [PostgreSQL error codes](https://github.com/postgres/postgres/blob/b4f18db9746cd74f859bec90f823c18dda8a7063/doc/src/sgml/errcodes.sgml#L12-L21) illustrate the benefit. A local incident reference selects one occurrence. Neither identifier authorizes access or replaces a receipt.
+
+Return permitted current versions and retry guidance to the caller (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise.
 
 Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md)
