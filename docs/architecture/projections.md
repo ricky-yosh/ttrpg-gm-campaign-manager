@@ -23,12 +23,21 @@ The publisher uses GitHub's
 The [upstream reusable commenting workflow](https://github.com/githubnext/projections/blob/main/.github/workflows/pull-request.yml)
 postdates the pinned v0.5.0 release.
 
-The projection reads only the two linked Markdown files. It matches numbered
-cases and legacy numbered procedures by stable journey ID. Each case shows its
-check text and the linked matrix rows' requirement, design references and
-execution gate. Headings, shared setup paragraphs, other design prose, and
-matrix rows without a numbered journey link are not projected. The matrix
-remains manually maintained.
+## What the counts cover
+
+The [extractor](../../.github/projections/journey-contracts/extract.py) reads only
+[journeys.md](journeys.md) and [matrix.md](matrix.md). Counts are **changed IDs**.
+Explicit case bullets count individually. The numbered J3 procedure counts once.
+For each ID the report compares normalized step text and the requirement,
+decision and execution cells of rows linked to that ID in the verification column.
+
+Shared setup, headings and verification prose are outside the comparison.
+A change confined to the [diagnostic checks](diagnostic-checks.md), storage,
+service, migration, Tear, puzzle or physical display checks may yield **zero**
+changes. Rows linked solely to those pages also stay out. Review those diffs
+directly. The [offline coverage test](../../.github/projections/journey-contracts/test_coverage.py)
+checks the manual matrix against all defined architecture case IDs and their
+destinations. It does not expand the report or run the app.
 
 With the pinned [Projections release](https://github.com/githubnext/projections/releases/tag/v0.5.0)
 installed, try a local comparison after reviewing the custom extractor:

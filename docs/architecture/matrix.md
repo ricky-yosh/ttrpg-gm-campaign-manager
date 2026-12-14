@@ -1,9 +1,12 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **No new app behavior is implemented or verified.** Following the [Ichor evidence pattern](https://github.com/ricky-yosh/Ichor/blob/ce91c3e/PROGRESS/README.md), track a decision separately from its execution gate.
+[Architecture](README.md) · **No new app behavior is implemented or verified.** This manual matrix owns product status. Follow [milestone dependencies](milestones.md) and [evidence rules](#evidence-rules). The [PR comparison](projections.md) omits cases outside the journeys file.
 
 | Requirement | Proposed decision | Verification contract | Execution |
 | --- | --- | --- | --- |
+| Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on a qualified Blood toolchain |
+| Embedded storage, binding and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and binding qualification |
+| Rune window and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and Rune integration |
 | One writer, endpoint identity, shutdown and restart | [Owner](owner.md) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T |
 | Linked prep, roster, map and atomic encounter edits | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) · [J1-S.3, J1-S.4](storage-checks.md#guarded-records) | Blocked B/T |
 | Durable reopen with Activity and empty stacks, media faults | [Save](save.md) · [History](history.md) | [J1.2, J1.3](journeys.md#j1-save-and-reopen) | Blocked B/T |
@@ -46,6 +49,8 @@
 
 Record each linked ID separately. For J3, keep one procedure ID and record the result of each step by number and specification revision. Require every listed check, including negative paths. Retain IDs when reordering. Keep deterministic delivery, generated replay and physical display evidence separate. All three are needed for a player privacy claim. Record unavailable options as unsupported. A skipped case supplies no passing evidence.
 
-**Proposed** means a contract exists. **Blocked** names a missing prerequisite such as a [stack or hardware gate](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
+**Proposed** means a contract exists. **Blocked** names a missing prerequisite such as a [stack or hardware gate](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. A changed build or contract needs fresh evidence for affected cases. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
+
+The [workspace trials](../research/workspace.md) remain research outside these milestones.
 
 Next → [Acceptance journeys](journeys.md) · [Qualification gates](gates.md)
