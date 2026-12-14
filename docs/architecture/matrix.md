@@ -13,6 +13,9 @@
 | Session-only guarded Undo and Redo | [Commit protocol](save.md#commit-protocol) | [J1-H.1](journeys.md#j1-history-controls) | Blocked B/T |
 | Settings → Clear Activity and Clear Undo/Redo | [History](history.md) · [Cutoff propagation](sync.md#committed-changes) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) | Blocked B/T/R |
 | Activity, reversal and journal limits, asset release and receipt retries | [Budgets](history.md#one-journal-different-lifetimes) · [Assets](history.md#old-map-images) · [Receipts](save.md) | [J1-H.4, J1-H.5](journeys.md#j1-history-controls) | Blocked B/T |
+| Contract negotiation, denial, guarded retries and large transfers | [Wire](rpc.md#wire-contract) · [Watch](sync.md#subscribe-without-a-gap) | [J2-S.1, J2-S.2, J2-S.3](service-checks.md#contract-and-delivery) | Blocked B/T |
+| Scoped access, actor declarations and missed clears | [Catalog](rpc.md#catalog-boundaries) · [Visibility](sync.md#committed-changes) | [J2-S.4, J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T and caller binding for scoped access |
+| CLI-first and GUI-first trusted attach, draft close | [Owner](owner.md) · [Drafts](save.md#failure-semantics) | [J2.5](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
 | CLI discovery and committed changes | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
 | Reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Visible emphasis and quiet offscreen command-bar cue | [Follow](follow.md#one-rule-for-every-target) | [J2-L.1, J2-L.2](journeys.md#j2-live-comparisons) | Blocked B/T/R |
@@ -20,8 +23,8 @@
 | Top command search, keyboard access and pinned live rows | [Agent Activity](follow.md#open-and-pin-activity) | [J2-L.9](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Canonical Map, supported Scene replay and geometry fallback | [Replay](follow.md#agent-activity-and-map-replay) · [Retention](history.md) | [J2-L.8](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Private comparisons and pop-out routing | [GM boundary](follow.md#gm-only) · [Inspector](follow.md#agent-activity-and-map-replay) · [Presenter](presenter.md) | [J2-L.7, J2-L.10](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R and projector |
-| Authorized transaction expansion and hidden metadata | [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T |
-| Stale access, bounded pages, checkpoint and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T |
+| Authorized transaction expansion and hidden metadata | [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T and caller binding |
+| Stale access, bounded pages, checkpoint and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T and caller binding |
 | Explicit publication and frozen Pause | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Mac](display.md) · [Private report](diagnostics.md#offline-export) | Blocked B/T/E/R and projector |
 | Temporary GM-operated TypeScript | [Puzzle boundary](puzzles.md) | [Isolation probe](puzzles.md) · [Mac](display.md) | Blocked B/R and helper confinement |
 

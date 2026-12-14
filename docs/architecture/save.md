@@ -4,7 +4,7 @@
 
 ## Commit protocol
 
-1. Scope a client-generated operation key to campaign and history epoch. Check the durable receipt **before** revision checks. Identical canonical request returns the original result, changed payload under that key fails. Retain key, request digest and result for the epoch independently of change-feed pruning.
+1. Scope a client-generated operation key to campaign and history epoch. After [authorization](rpc.md#catalog-boundaries), check the durable receipt **before** revision checks. An identical canonical command returns the original result even with a new RPC request ID. A changed command under that key fails. Retain key, request digest and result for the epoch independently of change-feed pruning.
 2. Require expected versions for the read/write set, including collection guards for membership changes or absence. Validate intent against current records inside the serialized transaction. Return conflicts with current versions. No blind retry or last-writer-wins.
 3. For new media, bound and hash bytes, write a temporary file, flush and install immutably by digest within the package, then flush directory metadata before referencing it. Never overwrite referenced assets. Failed transactions may leave orphans. Follow the [asset retention rules](history.md#old-map-images) before collection.
 4. In **one local Turso transaction** write validated rows, updated entity versions (retain deletion tombstones), the next contiguous campaign revision, a private change entry with affected IDs and before/after values, and the receipt. Require durable commit settings proven for that build. Emit success and wake subscribers only after commit. A rejected transaction advances nothing.

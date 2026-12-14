@@ -13,7 +13,7 @@ Keep current records, one durable change journal, the Activity cutoff and a sepa
 | Sync journal | 1,000 revisions or 32 MiB | Prune oldest whole transactions. A cursor missing any required revision gets [explicit resync](sync.md#subscribe-without-a-gap). |
 | Retry receipts | Entire history epoch | Preserve the [original result](save.md) independently of all three limits. |
 
-Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Store changed ranges with base versions where possible. An oversized group cannot leave a partial comparison or reversal. Flag unavailable Undo and require a snapshot across any journal gap.
+Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Compact ranges need a matching base for [cache application](sync.md#subscribe-without-a-gap). Retain readable, authorized before and after values for any offered comparison. A version alone cannot reconstruct them. An oversized group cannot leave a partial comparison or reversal. Flag unavailable Undo and require a snapshot across any journal gap.
 
 ## Old map images
 
@@ -23,7 +23,7 @@ Store digest references in edits. Budget unique old map bytes separately from me
 
 Offer both controls here only. Serialize them with owner commands. Neither changes campaign content, revision, epoch, receipts, drafts or player output.
 
-- **Clear Activity** persists the current head as an inclusive visibility cutoff for this campaign and epoch. Remove covered rows, cues and comparisons, including detached inspectors. Keep any pinned list open with its filter intact. Apply the cutoff to all filters, replay and late deliveries, including after reconnect or reopen. Invalidate affected [history query](audit.md) cursors. Leave sync and active Undo/Redo intact. Explain that this hides entries. It cannot securely erase journal data, backups or other copies.
+- **Clear Activity** persists the current head as an inclusive visibility cutoff for this campaign and epoch. Hide covered rows, cues and comparisons, including detached inspectors. Keep any pinned list open with its filter intact. Apply the cutoff to all filters, replay and late deliveries, including after reconnect or reopen. Invalidate affected [history query](audit.md) cursors and checkpoints. Leave sync and active Undo/Redo intact. Explain that this hides entries. It cannot securely erase journal data, backups or other copies.
 - **Clear Undo/Redo** discards both session stacks and releases only their asset references. Preserve Activity, its cutoff and the journal. Neither control directly deletes media.
 
 Next → [Commit guards](save.md) · [Map replay](follow.md#agent-activity-and-map-replay) · [History checks](journeys.md#j1-history-controls)
