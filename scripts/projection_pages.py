@@ -1,0 +1,191 @@
+"""Assemble the entire site from immutable, validated GitHub revision pointers."""
+import base64
+import hashlib
+import importlib.util
+import json
+import re
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import projection_view as view
+
+spec = importlib.util.spec_from_file_location("publisher", HERE / "publish-projections.py")
+bot = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bot)
+URL = "https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections"
+require = view.require
+
+
+def digest(changes):
+    return hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
+
+
+def candidate(api, event, records):
+    run, pr, artifact, document, counts = bot.validated_report(api, event)
+    n = str(pr["number"])
+    order = [bot.positive_id(run[k]) for k in ("run_number", "run_attempt")]
+    if n in records and records[n]["order"] >= order:
+        raise bot.Skip("Superseded or duplicate run")
+    comment = bot.own_comment(api.comments(f"/issues/{n}/comments"))
+    previous = bot.RUN_MARKER.search(comment["body"]) if comment else None
+    if previous and int(previous[1]) > order[0]:
+        raise bot.Skip("A newer Projections comment already exists")
+    head, base = pr["head"]["sha"], pr["base"]["sha"]
+    merge = api.json(f"/compare/{base}...{head}?per_page=1")["merge_base_commit"]["sha"]
+    changes = view.verify(document, merge, view.snapshot(api, merge), view.snapshot(api, head))
+    record = dict(pr=pr["id"], order=order, run=run["id"], artifact=artifact,
+                  head=head, base=merge, digest=digest(changes), counts=counts)
+    return n, record
+
+
+def validate(n, record):
+    require(re.fullmatch("[1-9][0-9]{0,12}", n))
+    require(set(record) == {"pr", "order", "run", "artifact", "head", "base", "digest", "counts"})
+    require(isinstance(record["order"], list) and len(record["order"]) == 2)
+    for key in [record["pr"], record["run"], record["artifact"], *record["order"]]:
+        bot.positive_id(key)
+    require(bot.SHA.fullmatch(record["base"]) and bot.SHA.fullmatch(record["head"]))
+    require(re.fullmatch("[a-f0-9]{64}", record["digest"]))
+    require(set(record["counts"]) == set(bot.KINDS))
+    require(all(type(v) is int and 0 <= v <= bot.MAX_CHANGES for v in record["counts"].values()))
+
+
+def expired(api, n, record, now):
+    validate(n, record)
+    pr = api.json(f"/pulls/{n}")
+    require(pr["number"] == int(n) and pr["id"] == record["pr"]
+            and pr["base"]["repo"]["id"] == bot.REPO_ID)
+    if pr["state"] == "open":
+        return False
+    require(pr["state"] == "closed")
+    return now >= datetime.fromisoformat(pr["closed_at"].replace("Z", "+00:00")) + timedelta(days=30)
+
+
+def assemble(api, records, now, site):
+    """Start empty. Never publish a partial build if a retained source is missing."""
+    site.mkdir()
+    removed = []
+    for n, record in records.items():
+        if expired(api, n, record, now):
+            removed.append(n)
+            continue
+        changes = view.delta(view.snapshot(api, record["base"]), view.snapshot(api, record["head"]))
+        require(digest(changes) == record["digest"])
+        require(record["counts"] == {k: sum(view.kind(v) == k for v in changes.values())
+                                      for k in bot.KINDS})
+        folder = site / "projections" / f"pr-{n}"
+        folder.mkdir(parents=True)
+        (folder / "index.html").write_text(view.render(int(n), record["head"], changes), encoding="utf-8")
+    # A valid empty deployment removes the final expired report.
+    (site / "404.html").write_text("No retained journey report.", encoding="utf-8")
+    return removed
+
+
+def sync_comment(api, n, record, gone):
+    validate(n, record)
+    path = f"/issues/{n}/comments"
+    current = bot.own_comment(api.comments(path))
+    if current:
+        previous = bot.RUN_MARKER.search(current["body"])
+        if previous and int(previous[1]) > record["order"][0]:
+            raise bot.Skip("A newer comment already exists")
+    body = bot.comment_body(record["counts"], record["run"], record["artifact"], record["order"][0])
+    status = ("Interactive report expired." if gone else
+              f"[Open interactive report]({URL}/pr-{n}/)")
+    body += f"\n\n{status} · Report for `{record['head'][:12]}`"
+    if current:
+        if current["body"] != body:
+            api.json(f"/issues/comments/{bot.positive_id(current['id'])}", "PATCH", {"body": body})
+    elif not gone:
+        api.json(path, "POST", {"body": body})
+
+# This dedicated branch holds pointers, never report text or executable files.
+BRANCH = "projections-retention"
+FILE = "/contents/retained.json"
+DEPLOY_JOB = "Deploy retained reports"
+COMMENT_JOB = "Sync retained links"
+
+
+def read_state(api):
+    item = api.json(f"{FILE}?ref={BRANCH}")
+    require(item["type"] == "file" and bot.SHA.fullmatch(item["sha"]))
+    data = json.loads(base64.b64decode(item["content"]))
+    require(set(data) == {"active", "pending"} and isinstance(data["active"], dict))
+    for n, record in data["active"].items():
+        validate(n, record)
+    return item["sha"], data
+
+
+def deployed(api, state):
+    """Commit a staged transition only when GitHub recorded its deployment success."""
+    pending = state["pending"]
+    if pending is None:
+        return state["active"]
+    run = bot.positive_id(pending["run"])
+    attempt = bot.positive_id(pending["attempt"])
+    path = f"/actions/runs/{run}/attempts/{attempt}"
+    jobs = api.json(path + "/jobs?per_page=100")
+    require(jobs["total_count"] == len(jobs["jobs"]))
+    results = [j for j in jobs["jobs"] if j["name"] == DEPLOY_JOB]
+    require(len(results) <= 1)
+    if len(results) == 1 and results[0]["conclusion"] == "success":
+        # Retain expiry work for retry if the comment job failed.
+        if any(j["name"] == COMMENT_JOB and j["conclusion"] == "success" for j in jobs["jobs"]):
+            return {n: r for n, r in pending["records"].items() if n not in pending["removed"]}
+        return pending["records"]
+    require(api.json(path)["status"] == "completed")
+    return state["active"]
+
+
+def save_state(api, sha, active, pending):
+    raw = json.dumps(dict(active=active, pending=pending), sort_keys=True).encode()
+    require(len(raw) <= 700000)
+    api.json(FILE, "PUT", dict(branch=BRANCH, sha=sha,
+                               message="Update retained Projections revision pointers",
+                               content=base64.b64encode(raw).decode()))
+
+
+def stage(api, event, now, site, run, attempt):
+    sha, state = read_state(api)
+    active = deployed(api, state)
+    records = active.copy()
+    replacement = None
+    if "workflow_run" in event:
+        replacement = candidate(api, event, active)
+        n, record = replacement
+        records[n] = record
+    if not records:
+        if state["pending"] is not None:
+            save_state(api, sha, {}, None)
+        return False
+    removed = assemble(api, records, now, site)
+    if replacement:
+        ensure_current(api, n, record)
+    pending = dict(run=run, attempt=attempt, records=records, removed=removed,
+                   changed=n if replacement else None)
+    save_state(api, sha, active, pending)
+    return True
+
+
+def ensure_current(api, n, record):
+    current = api.json(f"/actions/runs/{record['run']}")
+    number, pr = bot.eligible_run(current)
+    require(str(number) == n and pr["id"] == record["pr"] and current["id"] == record["run"]
+            and current["head_sha"] == record["head"]
+            and [current["run_number"], current["run_attempt"]] == record["order"])
+    if not bot.live_pr_matches(api.json(f"/pulls/{n}"), pr):
+        raise bot.Skip("PR advanced before deployment")
+
+
+def confirm(api, run, attempt, now):
+    _, state = read_state(api)
+    p = state["pending"]
+    require((p["run"], p["attempt"]) == (run, attempt))
+    for n, record in p["records"].items():
+        require(expired(api, n, record, now) == (n in p["removed"]))
+    if p["changed"]:
+        ensure_current(api, p["changed"], p["records"][p["changed"]])
+    return p
