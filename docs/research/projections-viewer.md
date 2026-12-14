@@ -8,7 +8,9 @@
 - Rebuilt both comparisons from the two Markdown blobs at `497fb47` and heads `a89cc65` and `980735e`. Both ZIPs and both Pages builds had 29 IDs, 32 steps and 29 linked row occurrences per side. Only J3 changed. Checked every approved field and confirmed the Pages graphs omit the ZIP’s evidence arrays.
 - In offline Chromium 156, compared locally regenerated ZIP references with locally assembled Pages output. Never executed submitted HTML. At 1280 px the graph screenshots matched through **Changes → All → Changes**. At 390 px used **Settings → Show → Everything** and switched back. Both paths showed 1 → 29 → 1 IDs on each PR. Desktop Diff, Side by side, Animated and Swipe opened. No external requests or browser errors were observed.
 - Replayed the original `60b8ac8` index with active #11 and #12 and a pending #12 update. A simulated failed deployment preserved the earlier pair. Updating #12 preserved #11 byte for byte. With staggered synthetic closure dates, #11 expired and #12 stayed byte-identical.
-- The two PRs actually closed together. With captured GitHub metadata, both reports survived until one second before 2027-01-13 02:00:31 UTC. At that cutoff the simulated sweep left only a 404 and marked both original comments expired with counts intact. All writes were simulated. GitHub confirmed the public Actions site and prior deployment success. The repository variable was inaccessible.
+- The two PRs actually closed together. With captured GitHub metadata, both reports survived until one second before 2027-01-13 02:00:31 UTC. At that cutoff the simulated sweep left only a 404 and marked both original comments expired with counts intact. All writes were simulated.
+
+GitHub reported a public Actions site and a successful earlier deployment. The `github-pages` environment allowed only `main` and listed no required reviewers. The integration could not read the pilot variable. Check these settings again before rollout.
 
 ## Repeat the regression checks
 
