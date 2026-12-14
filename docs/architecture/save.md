@@ -14,8 +14,10 @@ The session lasts from [owner open to package close](owner.md). A client reconne
 
 ## Failure semantics
 
-On ambiguous I/O or a lost reply, stop dependent edits, recover and look up the key in the same epoch. Retry the exact request only if absent after recovery. Never replay across restore. On open let the qualified engine recover including sidecars, then check schema, integrity, receipt/head agreement, links and required media. An expired optional replay image only limits the comparison. Quarantine failures and offer a validated independent backup. Never silently initialize an empty campaign.
+On ambiguous I/O or a lost reply, stop dependent edits, recover and look up the key in the same epoch. Retry the exact request only if absent after recovery. Never replay across restore.
+
+After [format admission](migration.md#format-and-compatibility), let the qualified engine recover including sidecars. Recheck schema, integrity, links and required media. Check that each revision above this epoch’s baseline through head has a matching receipt even after journal pruning. A missing optional replay image only limits the comparison. Quarantine validation failures before advertising a writable owner. Offer a validated independent backup if available. Never silently initialize an empty campaign.
 
 Prompt before discarding dirty drafts on close. Unsubmitted drafts can be lost in a process crash. This trades keystroke recovery for a clear commit boundary. The [historical explicit save and recovery paths](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md) show why memory-only success is insufficient for short-lived clients.
 
-Next → [Package upgrades and restore](migration.md)
+Next → [Package upgrades and restore](migration.md) · [Recovery checks](storage-checks.md#recovery-and-media)

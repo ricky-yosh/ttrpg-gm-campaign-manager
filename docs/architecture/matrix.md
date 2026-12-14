@@ -4,8 +4,12 @@
 
 | Requirement | Proposed decision | Verification contract | Execution |
 | --- | --- | --- | --- |
-| Linked prep, roster and encounter save | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) | Blocked B/T |
-| Durable reopen with Activity and empty stacks, media faults and package copies | [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1.2, J1.3, J1.4](journeys.md#j1-save-and-reopen) | Blocked B/T |
+| One writer, endpoint identity, shutdown and restart | [Owner](owner.md) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T |
+| Linked prep, roster, map and atomic encounter edits | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) · [J1-S.3, J1-S.4](storage-checks.md#guarded-records) | Blocked B/T |
+| Durable reopen with Activity and empty stacks, media faults | [Save](save.md) · [History](history.md) | [J1.2, J1.3](journeys.md#j1-save-and-reopen) | Blocked B/T |
+| Copy upgrade and rollback by admitted format | [Migration](migration.md) | [J1.4](journeys.md#j1-save-and-reopen) | Blocked B/T and a qualified source reader |
+| Representative campaign review | [Scope](../../README.md#historical-builds-and-references) | [J1.5](migration.md#representative-campaign-review) | Blocked B/T/R, supported format and GM authorization |
+| Safe admission, quarantine, restore and asset lifetime | [Admission](migration.md#format-and-compatibility) · [Recovery](save.md#failure-semantics) · [Retention](history.md#old-map-images) | [J1-S.5, J1-S.6, J1-S.7](storage-checks.md#recovery-and-media) | Blocked B/T |
 | Session-only guarded Undo and Redo | [Commit protocol](save.md#commit-protocol) | [J1-H.1](journeys.md#j1-history-controls) | Blocked B/T |
 | Settings → Clear Activity and Clear Undo/Redo | [History](history.md) · [Cutoff propagation](sync.md#committed-changes) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) | Blocked B/T/R |
 | Activity, reversal and journal limits, asset release and receipt retries | [Budgets](history.md#one-journal-different-lifetimes) · [Assets](history.md#old-map-images) · [Receipts](save.md) | [J1-H.4, J1-H.5](journeys.md#j1-history-controls) | Blocked B/T |

@@ -1,0 +1,21 @@
+# What can break save and reopen?
+
+[Architecture](README.md) · **Proposed J1 checks, blocked on B and T.** Use disposable packages on Linux and macOS. Keep process and lock traces, exact requests and receipts, committed revisions and before/after inventories. Compare against an independent reader or known fixture values.
+
+## One owner
+
+- **J1-S.1** Start two clients concurrently, then try both launch orders using a headless GM test client and the CLI. Exercise two paths to the same directory, a symlink, a substituted endpoint and an identity change during open. Expect one writer and one command order. A second normalized path to the same verified directory without symlinks attaches or returns busy. Refuse unsafe paths and identity mismatches before use. Reject a wrong peer, package or nonce. A losing starter never removes the winner’s endpoint.
+- **J1-S.2** Detach the last client during an accepted commit and race a new attachment. Require a drained queue and closed database before lock release. Repeat by killing the owner. Only a new lock winner may replace the stale endpoint. Require a new nonce and a single effect after receipt reconciliation and any necessary exact retry. Check actual GM window launch separately in the [Mac journey](journeys.md#j2-observe-an-agent).
+
+## Guarded records
+
+- **J1-S.3** Rename a linked item and remove an NPC affiliation. Reopen and check stable links and the derived roster. Reject duplicate membership, dangling and foreign references and an implicit cascade. Return affected references for deletion. A guarded unlink plus delete succeeds as one revision. Repeat with a concurrent new reference and require conflict.
+- **J1-S.4** Submit a group changing a turn, a condition and a pin. Use a stale participant version, wrong map and stale geometry in separate attempts. Each rejection leaves all values, versions, head and Activity unchanged. Correct the group, commit once, undo and redo in one session. In separate trials close after each of those steps and verify the whole state, including the condition, on reopen.
+
+## Recovery and media
+
+- **J1-S.5** Try a future manifest, future schema visible only through sidecars, unsupported dialect, escaping path, symlink and mismatched identity. Reject without initializing, recovering in place or altering any package byte or directory entry. Try both unknown and current formats with a missing lock file. Neither may create one. Compare complete inventories.
+- **J1-S.6** On admitted packages separately corrupt the database, omit a committed receipt, introduce duplicate IDs, break a link and remove or corrupt required media. Require a quarantine diagnosis and no writable session or empty replacement. Reject a damaged backup. Restore a validated backup to a new destination and epoch. Verify the baseline, reject the old epoch’s submissions and accept one new edit. A missing replay-only image must still permit a normal open.
+- **J1-S.7** Switch a map to a new digest while a reader, a staged frame dependency or a backup holds a reference to the old asset. Run collection after clearing reversal history and after each release. Verify unchanged bytes while any required reference survives. After the last release require eligibility for collection even if an Activity digest remains. [Retention](history.md#old-map-images) determines eligibility.
+
+Next → [Save and reopen](journeys.md#j1-save-and-reopen) · [Evidence matrix](matrix.md)
