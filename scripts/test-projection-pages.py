@@ -14,7 +14,7 @@ import projection_view as view
 
 HEAD = "a" * 40
 BASE = "b" * 40
-SECRET = "unchanged-private-marker"
+UNCHANGED = "unchanged public journey"
 
 
 def entity(text):
@@ -22,8 +22,8 @@ def entity(text):
 
 
 def report():
-    old = {"J1": entity("old"), "J2": entity(SECRET)}
-    new = {"J1": entity("<script>alert(1)</script>"), "J2": entity(SECRET)}
+    old = {"J1": entity("old"), "J2": entity(UNCHANGED)}
+    new = {"J1": entity("<script>alert(1)</script>"), "J2": entity(UNCHANGED)}
     doc = {"comparison": {"changes": [{"id": "J1", "status": "modified", "before": ["J1"], "after": ["J1"], "collection": "entities", "correspondence": "exact"}]}}
     for key, data, sha in (("before", old, BASE), ("after", new, HEAD)):
         doc[key] = {"provenance": {"revision": {"commit": sha}},
@@ -33,15 +33,53 @@ def report():
 
 
 class Viewer(unittest.TestCase):
-    def test_only_approved_changes(self):
-        args = report()
-        args[0]["extra"] = "raw-artifact"
-        html = view.render(10, HEAD, view.verify(*args))
-        for value in (SECRET, "raw-artifact", "<script>", "J2"):
-            self.assertNotIn(value, html)
-        self.assertIn("&lt;script&gt;", html)
-        self.assertIn("Modified (1)", html)
-        self.assertIn("No journey", view.render(10, HEAD, {}))
+    def test_public_graph_includes_unchanged_entries_and_no_submitted_metadata(self):
+        doc, base, old, new = report()
+        doc["extra"] = "raw-artifact"
+        doc["before"]["extraction"]["entities"][1].update(
+            label="forged", evidence=[{"source": "private/path"}])
+        self.assertEqual(list(view.verify(doc, base, old, new)), ["J1"])
+        graph = view.saved_extraction(base, old)["extraction"]
+        self.assertEqual(graph["relationships"], [])
+        self.assertEqual(graph["entities"], [
+            dict(id=key, label=key, kind="journey-contract", data=old[key]) for key in ("J1", "J2")])
+        self.assertIn(UNCHANGED, str(graph))
+
+    def test_every_entry_is_validated_even_if_unchanged(self):
+        for bad in (dict(entity("text"), extra="no"), entity("x" * 8193), entity("bad\ntext"),
+                    dict(checks=["step"], matrix=[dict(requirement="r", decision="d",
+                                                       execution="e", verification="no")])):
+            with self.subTest(data=list(bad)), self.assertRaises(ValueError):
+                view.saved_extraction(BASE, {"J1": entity("ok"), "J2": bad})
+
+    def test_renderer_must_match_the_zip_producer_pin(self):
+        workflow = (view.ROOT / ".github/workflows/projections.yml").read_text()
+        self.assertIn(view.BINARY_SHA256, workflow)
+        with patch.dict(os.environ, GM_PROJECTIONS_BIN=__file__), patch.object(view.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                view.render(BASE, HEAD, *report()[2:])
+            run.assert_not_called()
+
+    @unittest.skipUnless(os.environ.get("GM_PROJECTIONS_BIN"), "set GM_PROJECTIONS_BIN for v0.5.0 export")
+    def test_upstream_viewer_embeds_both_complete_approved_snapshots(self):
+        _, _, old, new = report()
+        new["J2"]["matrix"] = [dict(requirement="Map", decision="[Follow](follow.md)", execution="Blocked")]
+        old["J2"] = deepcopy(new["J2"])
+        for before, after in ((old, new), (new, new), (old, {"J3": entity("new")})):
+            html = view.render(BASE, HEAD, before, after)
+            doc = view.embedded_document(html)
+            self.assertEqual(doc["before"], view.saved_extraction(BASE, before))
+            self.assertEqual(doc["after"], view.saved_extraction(HEAD, after))
+            self.assertIn(UNCHANGED, str(doc))
+            self.assertNotIn(b"<script>alert(1)", html)
+            self.assertEqual(set(doc), {"format", "version", "before", "after", "comparison",
+                                        "comparator", "attribution", "notices"})
+            self.assertEqual(doc["notices"], [
+                f"Compared saved extractions: before is before.json (extracted from commit {BASE[:12]}), "
+                f"after is after.json (extracted from commit {HEAD[:12]})."])
+            self.assertEqual(doc["attribution"], dict(differences=[], status="same", unrecorded=[]))
+            with self.assertRaises(ValueError):
+                view.embedded_document(html + b"<script>changed</script>")
 
     def test_reject_untrusted_data(self):
         for action in ("unchanged", "count", "base"):
@@ -96,6 +134,10 @@ class Lifecycle(unittest.TestCase):
 
         self.api.json = json_api
         snapshots = patch.object(view, "snapshot", side_effect=lambda api, sha: self.old if sha == BASE else self.new)
+        # The renderer integration test uses the actual binary. Keep lifecycle tests offline.
+        renderer = patch.object(view, "render", side_effect=lambda *args: view.canonical(args))
+        renderer.start()
+        self.addCleanup(renderer.stop)
         snapshots.start()
         self.addCleanup(snapshots.stop)
         temp = tempfile.TemporaryDirectory()
@@ -192,7 +234,7 @@ class Lifecycle(unittest.TestCase):
         p = pages.confirm(self.api, 77, 1, NOW)
         self.assertEqual(p["changed"], "8")
         self.assertNotIn("alert", str(self.state))
-        self.assertNotIn(SECRET, str(self.state))
+        self.assertNotIn(UNCHANGED, str(self.state))
         with self.assertRaises(ValueError):
             pages.confirm(self.api, 77, 2, NOW)
 

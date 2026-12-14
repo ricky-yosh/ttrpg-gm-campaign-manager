@@ -1,16 +1,24 @@
-"""Public renderer v1. This file and the extractor come from the trusted commit."""
+"""Build an upstream viewer from two independently extracted public snapshots."""
 
 import base64
-from html import escape
+import gzip
+import hashlib
+import json
+import os
 import re
 import runpy
+import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 extractor = runpy.run_path(str(ROOT / ".github/projections/journey-contracts/extract.py"))
-SCOPE = "Journey IDs and steps in journeys.md plus linked matrix requirements, decisions and execution status"
 ID = re.compile(r"J[0-9]{1,8}(?:-[A-Z]{1,16})?(?:\.[0-9]{1,8})?")
-KINDS = ("added", "modified", "removed")
+PROJECTION = {"id": "journey-contracts", "title": "Campaign GM journey contracts", "renderer": "graph"}
+# Linux amd64 v0.5.0, also pinned in the read-only ZIP producer.
+BINARY_SHA256 = "10a70abe6e93da11cfcf962b85ef47d0c66a97b707838c57f0158e4fc46dd6c1"
+# All bytes of the upstream export except its compressed document and paired CSP nonce.
+VIEWER_SHA256 = "0179f29398086ba89692056be081a1b7bc2c00b1ec01878441facc419a88f3d1"
 
 
 def require(ok):
@@ -47,7 +55,7 @@ def kind(pair):
 
 
 def verify(document, base, before, after):
-    """Require complete agreement, even for entities we will never publish."""
+    """Check both whole snapshots, including entries hidden in Changes."""
     require(document["before"]["provenance"]["revision"]["commit"] == base)
     for side, expected in (("before", before), ("after", after)):
         entities = document[side]["extraction"]["entities"]
@@ -61,54 +69,74 @@ def verify(document, base, before, after):
     return changes
 
 
-def literal(value):
+def check_text(value):
     require(isinstance(value, str) and 0 < len(value) <= 8192 and value.isprintable())
-    return escape(value)
 
 
-def panel(title, data):
-    if data is None:
-        return f"<section><h3>{title}</h3>Absent</section>"
-    require(set(data) == {"checks", "matrix"})
-    steps, rows = data["checks"], data["matrix"]
-    require(isinstance(steps, list) and 0 < len(steps) <= 100)
-    require(isinstance(rows, list) and len(rows) <= 100)
-    result = f"<section><h3>{title}</h3><ol>"
-    result += "".join(f"<li>{literal(s)}</li>" for s in steps) + "</ol>"
-    fields = ("requirement", "decision", "execution")
-    for row in rows:
-        require(set(row) == set(fields))
-        result += "<dl>" + "".join(
-            f"<dt>{key.title()}</dt><dd>{literal(row[key])}</dd>" for key in fields
-        ) + "</dl>"
-    return result + "</section>"
+def canonical(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
-def render(number, head, changes):
-    require(type(number) is int and number > 0 and re.fullmatch("[a-f0-9]{40}", head))
-    require(len(changes) <= 1000)
-    blocks = []
-    for case, pair in sorted(changes.items()):
-        require(ID.fullmatch(case) and set(pair) == {"before", "after"}
-                and pair["before"] != pair["after"])
-        blocks.append(f'<details class="{kind(pair)}" open><summary>{case} · {kind(pair)}</summary>'
-                      + '<div>' + panel("Before", pair["before"])
-                      + panel("After", pair["after"]) + '</div></details>')
-    filters = " ".join(
-        f'<input type="checkbox" id="{k}" checked><label for="{k}">{k.title()} '
-        f'({sum(kind(p) == k for p in changes.values())})</label>' for k in KINDS)
-    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Campaign GM · PR #{number}</title>
-<style>
-body{{max-width:76rem;margin:3rem auto;padding:0 1rem;font:1rem/1.55 system-ui;color:#192938;background:#f4f7fa;overflow-wrap:anywhere}}
-details{{background:white;margin:1rem 0;border:1px solid #cddbe5;border-radius:.5rem}}
-summary,dt{{font-weight:650;color:#095866}}summary,label{{padding:1rem;cursor:pointer}}
-div{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(26rem,100%),1fr))}}
-section{{padding:0 1rem;border-top:1px solid #dde5eb}}dd{{margin:0 0 .6rem}}li{{margin-bottom:.65rem}}
-#added:not(:checked)~.added,#modified:not(:checked)~.modified,#removed:not(:checked)~.removed{{display:none}}
-</style><main><h1>Campaign GM · PR #{number}</h1><code>{head}</code>
-<p>{SCOPE}. Design changes only. No test results.</p>
-{filters}
-{''.join(blocks) or '<p>No journey contract changes.</p>'}</main></html>"""
+def saved_extraction(sha, cases):
+    """Only reviewed data, from immutable Markdown blobs. No artifact fields or commands."""
+    require(re.fullmatch("[a-f0-9]{40}", sha) and 0 < len(cases) <= 1000)
+    entities = []
+    for case, data in sorted(cases.items()):
+        require(ID.fullmatch(case) and isinstance(data, dict) and set(data) == {"checks", "matrix"})
+        steps, rows = data["checks"], data["matrix"]
+        require(isinstance(steps, list) and 0 < len(steps) <= 100)
+        require(isinstance(rows, list) and len(rows) <= 100)
+        for step in steps:
+            check_text(step)
+        for row in rows:
+            require(isinstance(row, dict) and set(row) == {"requirement", "decision", "execution"})
+            for field in row.values():
+                check_text(field)
+        entities.append(dict(id=case, label=case, kind="journey-contract", data=data))
+    graph = dict(schema="graph/v0", protocolVersion=0, entities=entities, relationships=[])
+    encoded = canonical(graph)
+    require(len(encoded) <= 512 * 1024)
+    # Name the saved public projection. Never inherit executable definitions,
+    # evidence, environment, machine paths or notices from the submitted ZIP.
+    definition = dict(PROJECTION, extractor="public-journeys")
+    provenance = dict(
+        revision=dict(commit=sha, ref=sha, kind="commit", dirty=False),
+        definition=definition, definitionDigest="sha256:" + hashlib.sha256(canonical(definition)).hexdigest(),
+        extractor=dict(id=definition["extractor"], version="unversioned"),
+        configuration=dict(declared=[], files=[]),
+        toolchain=dict(projections="0.5.0"), reproducibility="unknown", limitations=[])
+    return dict(format="projections.extraction", version=0, projection=PROJECTION,
+                digest=hashlib.sha256(encoded).hexdigest(), extraction=graph, provenance=provenance)
+
+
+def embedded_document(html):
+    """Check the complete upstream shell, then inspect the document the browser reads."""
+    nonce = re.search(rb"nonce-([a-f0-9]{32})'", html)
+    data = re.search(rb'<script type="application/json" id="projections-export">\{"document":"([A-Za-z0-9+/=]+)"', html)
+    require(nonce and data and html.count(nonce[1]) == 2 and html.count(data[1]) == 1)
+    shell = html.replace(data[1], b"").replace(nonce[1], b"")
+    require(hashlib.sha256(shell).hexdigest() == VIEWER_SHA256)
+    return json.loads(gzip.decompress(base64.b64decode(data[1], validate=True)))
+
+
+def render(base, head, before, after):
+    """Run the pinned renderer on saved extractions in an empty directory without credentials."""
+    left, right = saved_extraction(base, before), saved_extraction(head, after)
+    binary = Path(os.environ["GM_PROJECTIONS_BIN"]).resolve(strict=True)
+    with binary.open("rb") as stream:
+        require(hashlib.file_digest(stream, "sha256").hexdigest() == BINARY_SHA256)
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp)
+        (folder / "before.json").write_bytes(canonical(left))
+        (folder / "after.json").write_bytes(canonical(right))
+        subprocess.run(
+            [str(binary), "compare", "--before-extraction", "before.json",
+             "--after-extraction", "after.json", "--html", "index.html", "--json"],
+            env={"HOME": temp, "TMPDIR": temp, "PATH": "/usr/bin:/bin"},
+            cwd=folder, check=True, timeout=30, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        html = (folder / "index.html").read_bytes()
+    document = embedded_document(html)
+    require(document["before"] == left and document["after"] == right)
+    verify(document, base, before, after)
+    return html

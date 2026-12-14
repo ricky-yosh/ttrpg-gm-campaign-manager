@@ -72,13 +72,16 @@ def assemble(api, records, now, site):
         if expired(api, n, record, now):
             removed.append(n)
             continue
-        changes = view.delta(view.snapshot(api, record["base"]), view.snapshot(api, record["head"]))
+        before = view.snapshot(api, record["base"])
+        after = view.snapshot(api, record["head"])
+        # Keep the live index's delta digest. Both full sides are rebuilt from pinned revisions.
+        changes = view.delta(before, after)
         require(digest(changes) == record["digest"])
         require(record["counts"] == {k: sum(view.kind(v) == k for v in changes.values())
                                       for k in bot.KINDS})
         folder = site / "projections" / f"pr-{n}"
         folder.mkdir(parents=True)
-        (folder / "index.html").write_text(view.render(int(n), record["head"], changes), encoding="utf-8")
+        (folder / "index.html").write_bytes(view.render(record["base"], record["head"], before, after))
     # A valid empty deployment removes the final expired report.
     (site / "404.html").write_text("No retained journey report.", encoding="utf-8")
     return removed
