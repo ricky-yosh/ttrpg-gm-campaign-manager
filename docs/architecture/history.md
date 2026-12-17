@@ -1,6 +1,6 @@
 # What history survives reopening a campaign?
 
-[Architecture](README.md) · **Proposed.** Recent Activity survives within limits. Undo and Redo end with the open campaign session. A visible change need not be reversible, and hiding it does not revoke Undo.
+[Architecture](README.md) · **Session Undo and bounded Activity, runtime pending.** Recent Activity survives within limits. Undo and Redo end with the open campaign session. A visible change need not be reversible, and hiding it does not revoke Undo.
 
 ## One journal, different lifetimes
 

@@ -1,6 +1,6 @@
 # Should Campaign GM change its local RPC encoding?
 
-[Architecture](../architecture/README.md) · **Research recommendation.** Keep the proposed [JSON-RPC contract](../architecture/rpc.md#wire-contract). On an older Mac running on battery, measure how promptly the GM can type and see edits while projecting a static map. Try binary for one demonstrated bottleneck before taking on a second protocol across the app.
+[Architecture](../architecture/README.md) · **[JSON-RPC](../architecture/rpc.md#wire-contract) is the accepted default.** Binary profiles remain experiments. On an older Mac running on battery, measure how promptly the GM can type and see edits while projecting a static map. Try binary for one demonstrated bottleneck before taking on a second protocol across the app.
 
 | Option | What the GM might gain | Cost to justify |
 | --- | --- | --- |

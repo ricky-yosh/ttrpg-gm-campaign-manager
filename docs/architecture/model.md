@@ -1,12 +1,12 @@
 # What is campaign truth?
 
-[Architecture](README.md) · **Proposed.** Store current typed records and links with stable opaque IDs. Treat inverse lists, search results and screen state as projections.
+[Architecture](README.md) · **Private by default, runtime pending.** Keep one authoritative model. The proposed records use stable opaque IDs. Treat inverse lists, search results and screen state as projections.
 
 | Stored input | Rule or derived view |
 | --- | --- |
 | NPC, faction, NPC affiliation edges | Unique NPC/faction pairs. Query edges for faction membership. No second writable roster. |
 | Location, item, story thread, session prep, session note | Typed references connect people, places, possessions, open threads and sessions. Renames keep IDs. Validate both ends. |
-| Map, immutable image digest, grid origin/scale, pins, token placement, fog mask | Bind each pin to its stable ID, map and coordinates. Validate moves against that map’s geometry version. Hidden tokens and pins are private. Use the [Presenter rules](presenter.md#private-construction) for fog. |
+| Map, immutable image digest, grid origin/scale, pins, token placement, fog cells | Bind each pin to its stable ID, map and coordinates. Validate moves against that map’s geometry version. Hidden tokens and pins are private. Apply [batched fog edits](map-edits.md) privately and [flatten only approved content](presenter.md#private-construction) for players. |
 | Encounter, participants, turn order, current turn, conditions | Reference actors and optional tokens. Advance turn and update conditions atomically. Keep GM statistics private. |
 | Explicit public labels, descriptions and approved media candidates | Everything else defaults private. A link grants no visibility to its target. Public eligibility alone never publishes. |
 

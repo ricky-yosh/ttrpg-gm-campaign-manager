@@ -1,10 +1,10 @@
 # How does an agent discover and commit an edit?
 
-[Architecture](README.md) · **Proposed.** Use one typed method catalog for Blood handlers, CLI help, machine-readable schemas and Rune clients. Keep presentation control off the agent surface.
+[Architecture](README.md) · **JSON-RPC is the accepted default.** Use it for ordinary CLI and Rune data requests, including reconnects. The shared typed catalog and framing below await qualification. [Binary alternatives](../research/codec-wire.md) are research only.
 
 ## Wire contract
 
-Use bounded newline-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. Reserve stdout for JSON in machine mode, diagnostics for stderr. The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Choose one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks.
+Use bounded LF-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. Reserve stdout for JSON in machine mode, diagnostics for stderr. The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Choose one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks.
 
 JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. After the [peer check](owner.md#lifetime-and-authority), negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors and wrong package or epoch bindings before data access. A stale *cursor* on a correctly bound session follows [watch recovery](sync.md#subscribe-without-a-gap). Within a major, tolerate optional result fields, reject unknown command fields and require negotiated capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs, canonical decimal strings for revisions and versions, and bounded integers for page sizes and counts.
 
@@ -37,7 +37,7 @@ A request ID correlates one exchange. The operation key survives retries. Requir
 
 ## Error identity
 
-Keep standard parse, invalid params and unknown method errors distinct. Use the application `error.data.kind` as the stable error ID across RPC, CLI, GM messages and [reports](diagnostics.md). Never repurpose a kind or derive it from localized prose. [PostgreSQL error codes](https://github.com/postgres/postgres/blob/b4f18db9746cd74f859bec90f823c18dda8a7063/doc/src/sgml/errcodes.sgml#L12-L21) illustrate the benefit. A local incident reference selects one occurrence. Neither identifier authorizes access or replaces a receipt.
+Keep standard parse, invalid params and unknown method errors distinct. Use the application `error.data.kind` as the stable error ID across RPC, CLI, GM messages and [reports](diagnostics.md). Keep kinds in a versioned catalog. Never repurpose one or derive it from localized prose. Only explicitly approved codes may enter a report. [PostgreSQL error codes](https://github.com/postgres/postgres/blob/b4f18db9746cd74f859bec90f823c18dda8a7063/doc/src/sgml/errcodes.sgml#L12-L21) illustrate the benefit. A local incident reference selects one occurrence. Neither identifier authorizes access or replaces a receipt.
 
 Return permitted current versions and retry guidance to the caller (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise.
 

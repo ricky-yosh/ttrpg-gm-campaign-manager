@@ -1,6 +1,6 @@
 # What can a GM safely copy into an issue?
 
-[Architecture](README.md) · **Proposed, unverified.** The regular CLI can export one local failure while the owner is down. The GM decides whether to share it. No automatic upload, issue creation or clipboard write.
+[Architecture](README.md) · **CLI first, GUI Copy later. Both unverified.** Require offline preview of one local failure through the regular CLI even with the owner down. The GM decides whether to share it. No automatic upload, issue creation or clipboard write.
 
 ## Record only what support needs
 
@@ -18,7 +18,7 @@ Whether to enable failure recording by default [remains open](../research/debug-
 
 ## Offline export
 
-Illustrative `campaign diagnostics list` shows local references and summaries. `campaign diagnostics export REF` revalidates the selected record against its closed schema and prints the entire issue text to stdout. No package, owner, network or Debug required. Never substitute another incident. Use only a supported record version and the original emitter’s metadata. A missing, expired, invalid or unsupported selection yields a safe nonzero error. In machine mode return the same text inside JSON.
+These read-only commands are illustrative. `campaign diagnostics list` shows local references and safe summaries. `campaign diagnostics export REF` revalidates the selected record against its closed schema and prints the entire issue text to stdout. No package, owner, network or Debug required. Never substitute another incident. Validate before listing or exporting. Allow only known fields, versions and codes. Never echo unknown input, incident references or times in issue text. Use the original emitter’s metadata. A missing, expired, invalid or unsupported selection yields a safe nonzero error. In machine mode return the same text inside JSON.
 
 ### Example GitHub issue text with fictional values
 
@@ -34,6 +34,6 @@ The save failed before commit with `storage.write_failed`. The edit rolled back.
 
 ## Later GM window
 
-When Rune is available, preview the same frozen text in **Copy Diagnostics**. Only explicit Copy may change the clipboard, even after rotation. Keep the [window and physical check](diagnostic-checks.md#copy-in-the-gm-window) separate from CLI qualification.
+When Rune is available, preview the same frozen text in **Copy Diagnostics**. Only explicit Copy may change the clipboard, even after rotation. Keep the preview and all errors on the private GM display. Copy never stages or publishes. Keep the [window and physical check](diagnostic-checks.md#copy-in-the-gm-window) separate from CLI qualification.
 
 Next → [Report checks](diagnostic-checks.md#offline-report) · [Matrix](matrix.md#debug-and-diagnostics) · [Options and sources](../research/debug-and-diagnostics.md)

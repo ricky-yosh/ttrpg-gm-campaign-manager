@@ -1,17 +1,17 @@
 # What may Debug do to a campaign?
 
-[Architecture](README.md) · **Proposed, unverified.** A development-only CLI prepares synthetic cases. The [ordinary CLI and owner](rpc.md) exercise the behavior under test. Command names are illustrative.
+[Architecture](README.md) · **Dev-only CLI before GUI, unverified.** A separate test tool prepares synthetic cases. The [ordinary CLI and owner](rpc.md) exercise the behavior under test. Proposed commands are illustrative.
 
 ## Disposable setup
 
-The harness creates a private scratch root per trial for the package, runtime and diagnostics. Bind a separate inherited test channel to this launch, owner instance and package identity. Accept only harness-created targets. Reject supplied paths, escaping links, unrelated sessions and stale bindings before access. No SQL, arbitrary patches, script execution or Presenter authority. Stop processes and clean scratch data on success, cancellation or failure.
+The harness creates a private scratch root per trial for the package, runtime and diagnostics. Bind a separate inherited test channel to this launch, owner instance and package identity. Accept only harness-created targets. Reject supplied paths, escaping links, unrelated sessions and stale bindings before access. Only Debug help lists test commands. No SQL, arbitrary patches, script execution or Presenter authority. Keep the same scratch data through an intentional owner restart. On final teardown, including cancellation or failure, stop processes and clean scratch data.
 
 - `campaign-debug seed large-v1 --seed 17` generates linked records in bounded groups via the usual guarded commands. Pin the recipe, seed, counts and expected relationships. Resolve symbolic names to allocated IDs each run.
 - A prebuilt fixture, if needed, is a hash-pinned, closed synthetic package including schema, sidecars and media. Clone and check it through [normal admission](migration.md#format-and-compatibility). For [quarantine tests](save.md#failure-semantics) prepare a named variant such as `missing-required-map` on a separate offline clone.
 
 ## One named fault
 
-`campaign-debug arm save.before_commit --key k9` targets one fresh operation in that trial. Keep the harness channel open while the regular CLI submits the edit. After validation and transactional writes, fail just before commit and use the normal rollback and [error path](save.md#failure-semantics). Consume once, clear on harness disconnect or teardown and never persist the arm. Record arm and hit separately in the test trace. A missed hit proves nothing about rollback.
+`campaign-debug arm save.before_commit --key k9` targets one fresh operation in that trial. The harness holds the channel open across Debug invocations while the regular CLI submits the edit. After validation and transactional writes, fail just before commit and use the normal rollback and [error path](save.md#failure-semantics). Consume once. Clear any unused arm on harness disconnect, owner restart or teardown. Never persist it. Record arm and hit separately in the test trace. A missed hit proves nothing about rollback.
 
 Only the test build includes that handler and hook. Exclude Debug, fixtures and seed tools, inherited test channels, fault hooks, the [Tear host and model](tear.md), runner, GM adapter and substitute display from distribution. Keep the production GM control channel separate. Neither a flag nor a claimed role can enable them. Even in development the ordinary socket rejects Debug. [Prove release denial](diagnostic-checks.md#release-boundary) independently of the Tear pilot.
 

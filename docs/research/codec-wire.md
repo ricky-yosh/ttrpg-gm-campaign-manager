@@ -8,7 +8,7 @@ After peer checks, use the existing bounded JSON/LF `hello` for all arms. Check 
 
 | Profile | After hello |
 | --- | --- |
-| J | [Current JSON-RPC proposal](../architecture/rpc.md#wire-contract) |
+| J | [JSON-RPC default with proposed LF framing](../architecture/rpc.md#wire-contract) |
 | F · framing control | One kind byte (0 JSON) and a four-byte big-endian unsigned payload length, then one compact JSON object without LF |
 | S · selective v1 | F with kind 1 (CBOR) required only for owner → GM snapshot parts of `state.watch`. Check direction, request, part and fixed head before accepting. |
 | C · CBOR v1 | Same five-byte header, kind 1 throughout. Encode the same envelope fields, including `jsonrpc`, as data. This is a private protocol derived from [JSON-RPC](https://www.jsonrpc.org/specification), which specifies JSON. |

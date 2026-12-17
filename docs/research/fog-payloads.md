@@ -1,6 +1,6 @@
 # When would a fog mask beat JSON spans?
 
-[Live map research](live-map-updates.md) · **Linux byte proxy only.** Start with [one JSON span list](../architecture/map-edits.md#preview-and-release). A contiguous half-map reveal used 3,641 bytes. Fragmentation made a smaller selection cost far more.
+[Live map research](live-map-updates.md) · **Binary masks are candidates. Linux byte proxy only.** Start with [one JSON span list](../architecture/map-edits.md#preview-and-release). A contiguous half-map reveal used 3,641 bytes. Fragmentation made a smaller selection cost far more.
 
 | One private GM request | Whole map | Changed cells | Changed spans | Packed selection in JSON |
 | --- | ---: | ---: | ---: | ---: |
