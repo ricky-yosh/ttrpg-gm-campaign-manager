@@ -41,4 +41,4 @@ Keep standard parse, invalid params and unknown method errors distinct. Use the 
 
 Return permitted current versions and retry guidance to the caller (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise.
 
-Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md) · [Service checks](service-checks.md)
+Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md) · [Service checks](service-checks.md) · [Codec research](../research/rpc-codecs.md)
