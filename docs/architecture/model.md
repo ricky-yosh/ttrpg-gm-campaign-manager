@@ -14,4 +14,4 @@ Reject dangling links, cross-campaign IDs and implicit cascading deletion. Retur
 
 The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md) motivates linked work. The [Tauri commands](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs) passed whole campaigns for save and NPC updates. Replacing a snapshot from a stale editor can discard unrelated work. Choose intent commands over whole-document replacement. Full event sourcing offers reconstruction but requires replaying every historical command interpretation. Current rows plus a transaction journal suffice for reopen and bounded catch-up.
 
-Next → [Atomic edits and undo](save.md) · [Guard checks](storage-checks.md#guarded-records)
+Next → [Map gestures](map-edits.md) · [Atomic edits and undo](save.md) · [Guard checks](storage-checks.md#guarded-records)

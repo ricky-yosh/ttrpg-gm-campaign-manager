@@ -15,6 +15,8 @@ Keep current records, one durable change journal, the Activity cutoff and a sepa
 
 Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Compact ranges need a matching base for [cache application](sync.md#subscribe-without-a-gap). Retain readable, authorized before and after values for any offered comparison. A version alone cannot reconstruct them. An oversized group cannot leave a partial comparison or reversal. Flag unavailable Undo and require a snapshot across any journal gap.
 
+[Token drags and fog strokes](map-edits.md#commit-and-reverse) have a stricter admission rule. Reject before commit if the gesture alone cannot fit a complete reversal. Test the general oversized-group behavior in [J1-H.5](journeys.md#j1-history-controls) with a different command.
+
 ## Old map images
 
 Store digest references in edits. Budget unique old map bytes separately from metadata and note deltas. Ten distinct 20 MiB maps can retain 200 MiB even with tiny move records. Do not keep old images solely for replay. Use the [current geometry check](follow.md#agent-activity-and-map-replay) before drawing. Never collect bytes needed by current records, active reversals, presentation, in-flight readers or backup work. A replay digest alone does not pin the file.

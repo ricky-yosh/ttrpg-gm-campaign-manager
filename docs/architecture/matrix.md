@@ -28,12 +28,22 @@
 | Private comparisons and pop-out routing | [GM boundary](follow.md#gm-only) · [Inspector](follow.md#agent-activity-and-map-replay) · [Presenter](presenter.md) | [J2-L.7, J2-L.10](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R/D |
 | Authorized transaction expansion and hidden metadata | [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T and caller binding |
 | Stale access, bounded pages, checkpoint and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T and caller binding |
-| Explicit publication, frozen Pause, ordering and safety stops | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) | Blocked B/T and an ordered test sink |
+| Explicit publication, frozen Pause, ordering, safety stops and blank re-arm | [Presenter](presenter.md) · [Reconnect](presenter.md#idle-and-reconnect) | [J3](journeys.md#j3-reveal-a-clue) | Blocked B/T and an ordered test sink |
 | Tear adapter qualification and leak replay (E) | [Test channels](tear.md#test-channels) | [J3-T.1](tear.md#qualification-and-replay) | Blocked B/T and a pinned harness |
 | Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
 | Physical audience output and routing (D) | [Presenter](presenter.md) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
 | Puzzle confinement and cleanup (H) | [Puzzle boundary](puzzles.md) | [J3-P.1](puzzles.md#puzzle-checks) | Blocked B and a Mac helper |
 | Temporary GM-operated puzzle through Resume | [Puzzle still](puzzles.md) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
+
+## Live maps
+
+| Requirement | Proposed decision | Verification contract | Execution |
+| --- | --- | --- | --- |
+| Guarded move or stroke, complete inverse required, safe retries including Undo and Redo | [Commit and reverse](map-edits.md#commit-and-reverse) | [J1-M.1, J1-M.2, J1-M.3, J1-M.4](map-checks.md#owner-commands) | Blocked B/T, test build for rollback |
+| GM-only preview, cancel and release | [Map gestures](map-edits.md#preview-and-release) | [J2-M.1](map-checks.md#gm-gestures) | Blocked B/T/R |
+| CLI refreshes the visible pin without interrupting notes | [Open Map](map-edits.md#apply-a-remote-pin-move) · [Typed feed](sync.md#committed-changes) | [J2-L.2](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Reveal, re-arm and idle repaint on a real projector | [Player surface](presenter.md#idle-and-reconnect) | [J3-D.4, J3-D.5, J3-D.6](display.md#live-map-checks) | Blocked B/T/R, distribution build and projector for D |
+| Live session traffic, responsiveness and idle work | [Trial budgets](../research/live-map-benchmark.md#decision-rule) | [J3-M.1](map-checks.md#workload-budget) | Blocked B/T/R and Mac lab. Physical output needs D. Energy pending qualified metering |
 
 ## Debug and diagnostics
 

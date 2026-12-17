@@ -12,4 +12,12 @@ Use a disposable campaign and an observer at a physical projector. Record Mac mo
 
 Use actual GM controls for D. Leave the test GM, simulated display and fault hooks out of the [distribution build](debug.md#one-named-fault). Check [puzzle integration](puzzles.md#puzzle-checks) and [the later Copy button](diagnostic-checks.md#copy-in-the-gm-window) separately.
 
+## Live map checks
+
+Use the same [physical setup](#physical-checks) and [timed fixtures](../research/live-map-benchmark.md#matched-trials). Capture each interval end to end. Check audience pixels independently of app acknowledgements.
+
+- **J3-D.4** With paused A, drag, paint the right half, Undo, Redo and move Mill by CLI while editing notes. Require exact A throughout. Stage, inspect and Resume. Require the approved clue, no private token, brush path or draft, and no intermediate partially revealed frame.
+- **J3-D.5** Repeat the player loss and restart cases of [J3](journeys.md#j3-reveal-a-clue) with a staged clue. Edit privately during disconnection. Inspect reconnection and fresh Start for flashes of prior, staged or edited content. Require blank until a new approval and a correct visible Publish afterward. Record loss detection and blanking delay, including the worst observed interval.
+- **J3-D.6** Hold each static view for 30 minutes. Verify uninterrupted A. While the route is safe, expose the player window to request repaint and require identical pixels. Verify a subsequent approved change appears. Separately disrupt routing while idle and require safety blanking. Correlate with the [lab counters](map-checks.md#workload-budget) without adding test controls to distribution.
+
 Next → [Presenter](presenter.md) · [Evidence matrix](matrix.md)

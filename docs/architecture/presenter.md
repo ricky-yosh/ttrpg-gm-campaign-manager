@@ -26,4 +26,14 @@ Eligibility check, promotion and enqueue of the immutable frame are one owner qu
 
 Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
 
-Next → [Reveal checks](journeys.md#j3-reveal-a-clue) · [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)
+## Idle and reconnect
+
+For static content keep the approved flattened pixels at the player surface while the generation and route remain valid. No periodic player reads, frame builds, frame sends or app-driven redraws. Keep safety monitoring active. An OS repaint may redraw those same pixels locally, including during Pause. It creates no delivery or acknowledgement. Never reconstruct Live from the current map or Next.
+
+| Event | Only safe outcome |
+| --- | --- |
+| GM data subscription reconnects, control and player channels intact | [Catch up privately](sync.md#subscribe-without-a-gap). Keep Live unchanged. A committed dependency change still invalidates Next. |
+| Player or trusted control channel lost, ambiguous acknowledgement, lost frame integrity, unsafe routing or restart | Blank and revoke even during Pause. Drop Live, Next and approvals. Reject old frames and acknowledgements. Transport recovery alone leaves the player blank. |
+| GM re-arms on a confirmed route | Fresh Start blank. For the first frame stage, review and explicitly Publish one complete player-safe snapshot. No missed-scene replay or automatic restore. Normal Pause and Resume rules then apply. |
+
+Next → [Reveal checks](journeys.md#j3-reveal-a-clue) · [Reconnect alternatives](../research/live-map-updates.md#what-should-a-projector-recover) · [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)

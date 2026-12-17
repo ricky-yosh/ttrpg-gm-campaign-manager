@@ -22,4 +22,4 @@ Ten quiet minutes allow about 120 scheduled [head checks](../architecture/sync.m
 
 Profile J first. If encoding, decoding or copying is material, run the [same projected session](session-replay.md) through the [wire trials](codec-wire.md). Keep J if storage, polling, framing or drawing explains the difference. Prefer S if one common path accounts for a material win. Consider C only for repeatable gains across ordinary paths beyond S. Require the [Mac decision checks](session-measurement.md#decision-rule) and veto any safety or compatibility regression. Byte savings alone never qualify.
 
-Next → [Size calculation](codec-bytes.md) · [Compatibility tests](codec-wire.md) · [Mac measurements](session-measurement.md)
+Next → [Live map workloads](live-map-updates.md) · [Size calculation](codec-bytes.md) · [Compatibility tests](codec-wire.md) · [Mac measurements](session-measurement.md)
