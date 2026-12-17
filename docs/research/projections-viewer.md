@@ -1,6 +1,6 @@
 # Does the public viewer match the downloadable report?
 
-[Public data and rollout](../architecture/projections-pages.md) · **The upstream graph matched offline.** The notice describes saved extractions instead of a repository definition. Only the existing pilot has live delivery evidence.
+[Public data and rollout](../architecture/projections-pages.md) · **The upstream graph matched offline.** The notice describes saved extractions instead of a repository definition. GitHub also records a later deployment from `main`.
 
 ## What was checked
 
@@ -12,6 +12,10 @@
 
 GitHub reported a public Actions site and a successful earlier deployment. The `github-pages` environment allowed only `main` and listed no required reviewers. The integration could not read the pilot variable. Check these settings again before rollout.
 
+## Deployment record
+
+After [#13](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/13), the [#14 smoke test comment](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/14#issuecomment-7686194945) linked a report with one changed ID. The [retention snapshot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/d9619510908c35f7c49589fef3807a698da4c345/retained.json) lists #11–14 for [scheduled run 50039641389](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/50039641389) on `e735940`. GitHub reports successful deployment and link sync. This establishes workflow completion only. Signed-out access and live browser rendering were not verified in this audit.
+
 ## Repeat the regression checks
 
 On Linux x86-64 use the [producer’s pinned download](../../.github/workflows/projections.yml). The following fetches only the binary and uses synthetic data. No GitHub token or deployment is needed.
@@ -22,6 +26,6 @@ bash scripts/fetch-projections.sh
 GM_PROJECTIONS_BIN="$RUNNER_TEMP/projections" python3 -B scripts/test-projection-pages.py
 ```
 
-Without `GM_PROJECTIONS_BIN`, the [suite](../../scripts/test-projection-pages.py) skips the real exports. [Read-only CI](../../.github/workflows/docs.yml) supplies it. For a release change, independently check the binary hash and compare the full shell and decoded contents against the ZIP before updating any pin. Repeat the browser and two-PR checks above. Live routing, permissions and CDN behavior require a separately approved rollout.
+Without `GM_PROJECTIONS_BIN`, the [suite](../../scripts/test-projection-pages.py) skips the real exports. [Read-only CI](../../.github/workflows/docs.yml) supplies it. For a release change, independently check the binary hash and compare the full shell and decoded contents against the ZIP before updating any pin. Repeat the browser and two-PR checks above. Verify live routing, permissions and CDN behavior separately before claiming browser results.
 
 Next → [Publication and recovery](../architecture/projections-pages.md#publication-and-recovery) · [Architecture](../architecture/README.md)

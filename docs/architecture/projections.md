@@ -8,10 +8,10 @@ modified between the PR head and its merge base. Download its
 exact before/after JSON. A PR skips the report until its base contains a reviewed
 projection definition. Changes to the extractor apply after merge. The report
 is informational and does not verify that a journey ran.
-The sticky comment’s **Open interactive report** opens the [public Pages
-viewer](projections-pages.md). After the upstream viewer rolls out, **All** will show
-every extracted journey, including unchanged ones. The [viewer checks](../research/projections-viewer.md)
-distinguish local verification from live delivery.
+While a report is published, the sticky comment’s **Open interactive report**
+links to the [public Pages viewer](projections-pages.md). **All** includes
+unchanged entries. The [viewer record](../research/projections-viewer.md)
+separates offline checks from deployment evidence.
 
 The separate **Projections comment** workflow runs from the default branch
 after a successful producer run. It publishes one comment on eligible
@@ -58,6 +58,13 @@ Replace `BASE` with a commit. Use `--definition-revision HEAD` if that
 historical range predates the projection definition. The same extractor is
 used on both sides. No AI, app toolchain, or campaign files are involved.
 
+On Linux the pinned renderer unpacks its Python helper into the cache. If the
+extractor reports `No module named 'projections'` with the default cache,
+retry with a writable temporary cache. No package install is needed.
+
+```sh
+XDG_CACHE_HOME="$(mktemp -d)" projections compare --trust -p journey-contracts BASE..HEAD
+```
 
 ## Preview the comment on a Mac
 

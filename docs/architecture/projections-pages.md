@@ -1,8 +1,8 @@
 # What does the public Projections viewer expose?
 
-[Projections](projections.md) · **Deploying this viewer will make both complete journey snapshots public.** The live pilot started with changed IDs only. The sticky comment’s **Open interactive report** keeps the same [PR path](https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-11/) across updates.
+[Projections](projections.md) · **Treat both complete journey snapshots as public.** The live pilot started with changed IDs only. The sticky comment’s **Open interactive report** keeps the same [PR path](https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-11/) across updates.
 
-In the new viewer, **Changes** filters the graph. Choose **All** or **Settings → Show → Everything** to see unchanged entries too. The filter provides no confidentiality.
+In the deployed viewer, **Changes** filters the graph. Choose **All** or **Settings → Show → Everything** to see unchanged entries too. The filter provides no confidentiality.
 
 ## What ships in each page
 
@@ -26,7 +26,7 @@ Open PRs stay. Eligible updates and the 04:37 UTC daily sweep remove closed or m
 
 ## Rollout on the existing pilot
 
-The [two-PR pilot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/49195341481) used the earlier viewer. **Treat merge as approval to publish both sides of all retained reports.** Review historical unchanged entries before merging. With `GM_PROJECTIONS_PAGES=pilot-v1`, the next successful update or sweep rebuilds every page. The workflow has no separate approval pause. Keep the existing index and settings. Never reinitialize a populated branch. This viewer change has only [offline evidence](../research/projections-viewer.md).
+The [two-PR pilot](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/49195341481) used the earlier viewer. GitHub later recorded a [full viewer deployment](../research/projections-viewer.md#deployment-record). With `GM_PROJECTIONS_PAGES=pilot-v1`, a successful update or sweep rebuilds every page. **Treat merge as approval to publish both sides of all retained reports.** Review historical unchanged entries before merging. The workflow has no separate approval pause. Keep the existing index and settings. Never reinitialize a populated branch.
 
 The workflow owns the whole site. Stop if another site needs to share it. The guard rejects custom routes and non-Actions sources. It cannot detect unrelated content at the expected URL. Preserve revision and workflow history, API quota and the 96,000-byte plan limit. A viewer rollback must keep an index reader that accepts optional `expires` and `comment_only` fields once written.
 
