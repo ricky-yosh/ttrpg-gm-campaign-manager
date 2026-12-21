@@ -1,24 +1,17 @@
-"""Build an upstream viewer from two independently extracted public snapshots."""
+"""Rebuild and validate the two bounded journey snapshots."""
 
 import base64
-import gzip
 import hashlib
 import json
-import os
 import re
 import runpy
-import subprocess
-import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 extractor = runpy.run_path(str(ROOT / ".github/projections/journey-contracts/extract.py"))
 ID = re.compile(r"J[0-9]{1,8}(?:-[A-Z]{1,16})?(?:\.[0-9]{1,8})?")
 PROJECTION = {"id": "journey-contracts", "title": "Campaign GM journey contracts", "renderer": "graph"}
-# Linux amd64 v0.5.0, also pinned in the read-only ZIP producer.
-BINARY_SHA256 = "10a70abe6e93da11cfcf962b85ef47d0c66a97b707838c57f0158e4fc46dd6c1"
-# All bytes of the upstream export except its compressed document and paired CSP nonce.
-VIEWER_SHA256 = "0179f29398086ba89692056be081a1b7bc2c00b1ec01878441facc419a88f3d1"
+VERSION = "0.10.0"
 
 
 def require(ok):
@@ -97,46 +90,13 @@ def saved_extraction(sha, cases):
     encoded = canonical(graph)
     require(len(encoded) <= 512 * 1024)
     # Name the saved public projection. Never inherit executable definitions,
-    # evidence, environment, machine paths or notices from the submitted ZIP.
+    # evidence, environment, machine paths or notices from the upstream comparison.
     definition = dict(PROJECTION, extractor="public-journeys")
     provenance = dict(
         revision=dict(commit=sha, ref=sha, kind="commit", dirty=False),
         definition=definition, definitionDigest="sha256:" + hashlib.sha256(canonical(definition)).hexdigest(),
         extractor=dict(id=definition["extractor"], version="unversioned"),
         configuration=dict(declared=[], files=[]),
-        toolchain=dict(projections="0.5.0"), reproducibility="unknown", limitations=[])
+        toolchain=dict(projections=VERSION), reproducibility="unknown", limitations=[])
     return dict(format="projections.extraction", version=0, projection=PROJECTION,
                 digest=hashlib.sha256(encoded).hexdigest(), extraction=graph, provenance=provenance)
-
-
-def embedded_document(html):
-    """Check the complete upstream shell, then inspect the document the browser reads."""
-    nonce = re.search(rb"nonce-([a-f0-9]{32})'", html)
-    data = re.search(rb'<script type="application/json" id="projections-export">\{"document":"([A-Za-z0-9+/=]+)"', html)
-    require(nonce and data and html.count(nonce[1]) == 2 and html.count(data[1]) == 1)
-    shell = html.replace(data[1], b"").replace(nonce[1], b"")
-    require(hashlib.sha256(shell).hexdigest() == VIEWER_SHA256)
-    return json.loads(gzip.decompress(base64.b64decode(data[1], validate=True)))
-
-
-def render(base, head, before, after):
-    """Run the pinned renderer on saved extractions in an empty directory without credentials."""
-    left, right = saved_extraction(base, before), saved_extraction(head, after)
-    binary = Path(os.environ["GM_PROJECTIONS_BIN"]).resolve(strict=True)
-    with binary.open("rb") as stream:
-        require(hashlib.file_digest(stream, "sha256").hexdigest() == BINARY_SHA256)
-    with tempfile.TemporaryDirectory() as temp:
-        folder = Path(temp)
-        (folder / "before.json").write_bytes(canonical(left))
-        (folder / "after.json").write_bytes(canonical(right))
-        subprocess.run(
-            [str(binary), "compare", "--before-extraction", "before.json",
-             "--after-extraction", "after.json", "--html", "index.html", "--json"],
-            env={"HOME": temp, "TMPDIR": temp, "PATH": "/usr/bin:/bin"},
-            cwd=folder, check=True, timeout=30, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        html = (folder / "index.html").read_bytes()
-    document = embedded_document(html)
-    require(document["before"] == left and document["after"] == right)
-    verify(document, base, before, after)
-    return html

@@ -1,39 +1,37 @@
-# Review journey contract changes in a pull request
+# How do I review journey changes on a pull request?
 
 [Architecture](README.md) · [Acceptance journeys](journeys.md) · [Evidence matrix](matrix.md)
 
-The informational **Projections** Actions job lists journey IDs added, removed or
-modified between the PR head and its merge base. Download its
-`campaign-gm-projections` artifact for the interactive offline HTML viewer and
-exact before/after JSON. A PR skips the report until its base contains a reviewed
-projection definition. Changes to the extractor apply after merge. The report
-is informational and does not verify that a journey ran.
+**Use Files changed for the source diff and line review.** The Projections
+check compares journey contracts. It cannot tell you whether the app passed
+them. The only interactive report is in the pull request’s **Artifacts** tab.
+There is no report until a draft revision receives [disclosure approval](projections-native.md).
 
-**Files changed** is the source diff. The [native pilot](projections-native.md)
-adds an interactive HTML viewer in **Artifacts** for a reviewed draft. When
-GitHub confirms that upload, **Open interactive report** in the same sticky
-comment links directly to it. Otherwise the existing [Pages viewer](projections-pages.md)
-remains the interactive link when available. The Actions ZIP remains separate.
-**All** includes unchanged entries. The [Pages viewer checks](../research/projections-viewer.md)
-cover the separate web export.
+## Read the sticky comment
 
-The separate **Projections comment** workflow runs from the default branch
-after a successful producer run. It publishes one comment on eligible
-same-repository PRs targeting `main`. It checks the run's PR association and
-live head and base. It verifies that the PR preserves the reviewed producer
-workflow, then reads bounded JSON from the matching artifact. The ordinary publisher
-checks the recorded merge base and head against GitHub and counts validated
-IDs and statuses from that producer. Pages and native HTML independently
-rebuild both snapshots. Missing, expired, ambiguous or stale reports are skipped.
-Eligible updates edit the comment identified by the GitHub Actions bot and a
-stable marker. A newer run wins, with the attempt breaking ties. The Actions ZIP
-link expires. With Pages off, the comment changes only on eligible producer updates.
+On eligible PRs, one GitHub Actions comment identifies the head, links to
+**Files changed** and the comparison run, and shows counts when available.
 
-The publisher uses GitHub's
-[workflow_run event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
-The [upstream Actions](https://github.com/githubnext/projections/blob/main/docs/reference/github-action.md)
-expect a different comparison handoff. Keep one sticky writer and the existing
-v0.5.0 ZIP and Pages pins. Only the native renderer uses v0.10.0.
+| Status | What to do |
+| --- | --- |
+| Checking or preparing | Wait for the current comparison or GitHub’s upload confirmation. |
+| Off, awaiting approval, or outside draft | Review the diff. No interactive report is linked. |
+| No changes | Check edits outside the [extractor’s scope](#what-the-counts-cover). No new version is created. |
+| Failed | Inspect the workflow status and [retry](projections-native.md#recovery) after resolving the cause. |
+| Open interactive report | GitHub confirmed the named HTML artifact for this head. Choose **All**, or **Settings → Show → Everything** in a narrow window, to include unchanged entries. |
+
+The [read-only PR check](../../.github/workflows/projections.yml) compares the
+merge base and head with the reviewed base definition. It pipes JSON to the
+[count check](../../.github/projections/journey-contracts/check.py) and uploads
+nothing. Only GitHub’s [workflow event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run)
+connects this check to the [trusted publisher](../../.github/workflows/projections-comment.yml).
+The publisher rebuilds both snapshots independently.
+
+The publisher requires one open, same-repository PR targeting `main`, the
+unchanged producer workflow, and matching live base, head, run and attempt.
+A stale, foreign or ambiguous event leaves the thread alone. Check the head
+label before relying on a previous comment. Changes to this check take effect
+for publication only after merge.
 
 ## What the counts cover
 
@@ -51,32 +49,4 @@ directly. The [offline coverage test](../../.github/projections/journey-contract
 checks the manual matrix against all defined architecture case IDs and their
 destinations. It does not expand the report or run the app.
 
-With the pinned [Projections release](https://github.com/githubnext/projections/releases/tag/v0.5.0)
-installed, try a local comparison after reviewing the custom extractor:
-
-```sh
-projections compare --trust -p journey-contracts BASE..HEAD
-```
-
-Replace `BASE` with a commit. Use `--definition-revision HEAD` if that
-historical range predates the projection definition. The same extractor is
-used on both sides. No AI, app toolchain, or campaign files are involved.
-
-
-## Preview the comment on a Mac
-
-Use an existing artifact's `journey-contracts.json`. The preview uses no token
-or network. Run and artifact IDs are used to render the links.
-
-```sh
-python3 -I scripts/publish-projections.py --preview /path/to/journey-contracts.json \
-  --head e62cbe9734274e59696c2d86786d9dbc413c1bcf \
-  --run-id 49177201057 --artifact-id 16702363683
-```
-
-For the PR #8 report, the result is **No journey contract changes.** The
-comment also links to the Actions run and its HTML and JSON artifact.
-
-Run `python3 scripts/test-publish-projections.py` for offline create, update,
-no-op and skip simulations. See [publication and recovery](projections-pages.md#publication-and-recovery)
-for the separate deployment and comment checks.
+Next → [Native disclosure, recovery and pilot](projections-native.md) · [Offline publisher checks](../../scripts/test-publish-projections.py)

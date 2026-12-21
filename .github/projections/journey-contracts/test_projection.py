@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 
 from extract import JOURNEYS, MATRIX, extract
-from summary import summary
 
 
 JOURNEY = """## J2 Observe an agent
@@ -77,21 +76,6 @@ class ExtractorTest(unittest.TestCase):
         source.symlink_to(copied)
         with self.assertRaisesRegex(ValueError, "regular project file"):
             extract(self.root)
-
-
-class SummaryTest(unittest.TestCase):
-    def test_shows_only_ids_and_counts(self):
-        output = summary({"comparison": {"changes": [{
-            "id": "J2-L.1", "status": "modified", "summary": "@example arbitrary PR text",
-        }]}})
-        self.assertIn("Modified: **1** (`J2-L.1`)", output)
-        self.assertIn("J3 counts once", output)
-        self.assertIn("diagnostics", output)
-        self.assertNotIn("@example", output)
-
-    def test_rejects_markup_in_id(self):
-        with self.assertRaisesRegex(ValueError, "Unexpected journey ID"):
-            summary({"comparison": {"changes": [{"id": "J2.1\n@team", "status": "added"}]}})
 
 
 if __name__ == "__main__":
