@@ -17,8 +17,78 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  # No PR checkout. Only reviewed, independently rebuilt HTML crosses jobs.
+  native-build:
     if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'ricky-yosh/ttrpg-gm-campaign-manager' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.id == github.event.repository.id &&
+      startsWith(vars.GM_PROJECTIONS_NATIVE_REVIEW, format('{0}:', github.event.workflow_run.pull_requests[0].number))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+      handoff: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - &trusted
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: sha256sum --check .github/projections/pages.sha256
+      - run: bash scripts/fetch-native-projections.sh
+      - id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GM_NATIVE_REVIEW: ${{ vars.GM_PROJECTIONS_NATIVE_REVIEW }}
+        run: GM_NATIVE_BIN="$RUNNER_TEMP/projections-native" python3 -I scripts/publish-native.py prepare
+      - id: upload
+        if: steps.build.outputs.digest != ''
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gm-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-page/journey-contracts.html
+          retention-days: 1
+          if-no-files-found: error
+
+  native:
+    needs: native-build
+    if: needs.native-build.outputs.digest != '' && needs.native-build.outputs.handoff != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    outputs:
+      receipt: ${{ steps.put.outputs.receipt }}
+    steps:
+      - *trusted
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Rerunning only failed jobs can reuse a successful build from an earlier attempt.
+          artifact-ids: ${{ needs.native-build.outputs.handoff }}
+          path: ${{ runner.temp }}/native-page
+      - id: put
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GM_NATIVE_REVIEW: ${{ vars.GM_PROJECTIONS_NATIVE_REVIEW }}
+          GM_NATIVE_SHA: ${{ needs.native-build.outputs.digest }}
+        run: python3 -I scripts/publish-native.py publish
+
+  # Both modes still publish fallbacks on native failure. Re-run all jobs to
+  # repair a successful fallback comment after a native delivery failure.
+  publish:
+    needs: native
+    if: >-
+      !cancelled() &&
       vars.GM_PROJECTIONS_PAGES != 'pilot-v1' &&
       github.repository == 'ricky-yosh/ttrpg-gm-campaign-manager' &&
       github.ref == 'refs/heads/main' &&
@@ -33,14 +103,11 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        with:
-          # workflow_run's github.sha is the default-branch commit.
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *trusted
       - name: Publish the journey contract comparison
         env:
           GH_TOKEN: ${{ github.token }}
+          GM_NATIVE_RECEIPT: ${{ needs.native.outputs.receipt }}
         run: python3 -I scripts/publish-projections.py --publish
 
   plan:
@@ -63,11 +130,7 @@ jobs:
       plan: ${{ steps.build.outputs.plan }}
       ready: ${{ steps.build.outputs.ready }}
     steps:
-      - &trusted
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
+      - *trusted
       - name: Verify reviewed public renderer and extractor
         run: sha256sum --check .github/projections/pages.sha256
       - name: Fetch the ZIP producer's renderer for trusted saved comparisons
@@ -125,13 +188,22 @@ jobs:
 
   comments:
     name: Sync retained links
-    needs: deploy
+    needs: [plan, deploy, native]
+    if: >-
+      !cancelled() && (needs.deploy.result == 'success' ||
+      (needs.plan.result == 'success' && needs.deploy.result == 'skipped' &&
+       needs.native.outputs.receipt != ''))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read # Check the producer and prior deployment on a native retry.
       contents: read
       pull-requests: write
     steps:
       - *trusted
-      - env: *publisher
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GM_PAGES: ${{ vars.GM_PROJECTIONS_PAGES }}
+          GM_NATIVE_RECEIPT: ${{ needs.native.outputs.receipt }}
+          GM_DEPLOY_RESULT: ${{ needs.deploy.result }}
         run: python3 -I scripts/projection_pages.py comments

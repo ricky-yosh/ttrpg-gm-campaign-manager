@@ -12,7 +12,7 @@ jobs:
   docs:
     name: Documentation checks
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,3 +37,8 @@ jobs:
         run: |
           bash scripts/fetch-projections.sh
           GM_PROJECTIONS_BIN="$RUNNER_TEMP/projections" python3 -B scripts/test-projection-pages.py
+      - name: Check native PR HTML with synthetic input and a fake GitHub API
+        run: |
+          bash scripts/fetch-native-projections.sh
+          GM_NATIVE_BIN="$RUNNER_TEMP/projections-native" GM_PROJECTIONS_BIN="$RUNNER_TEMP/projections" \
+            python3 -B scripts/test-native-projections.py

@@ -3,6 +3,7 @@ import base64
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import sys
 from datetime import datetime, timedelta
@@ -98,7 +99,7 @@ def assemble(api, records, now, site):
     return removed
 
 
-def sync_comment(api, n, record, gone, now):
+def sync_comment(api, n, record, gone, now, *, relink=False):
     validate(n, record)
     path = f"/issues/{n}/comments"
     current = bot.own_comment(api.comments(path))
@@ -106,16 +107,20 @@ def sync_comment(api, n, record, gone, now):
         return  # Keep a newer count-only comment. Continue syncing the other PRs.
     # Pre-pilot records lack an expiry time. Keep their time-limited link until removal.
     available = now.timestamp() < record["expires"] if "expires" in record else not gone
-    artifact = record["artifact"] if available else None
-    body = bot.comment_body(record["counts"], record["run"], artifact, *record["order"])
-    status = ("Interactive report expired." if gone else
-              f"[Open interactive report]({URL}/pr-{n}/)")
-    body += f"\n\n{status} · Report for `{record['head'][:12]}`"
-    if current:
-        if current["body"] != body:
-            api.json(f"/issues/comments/{bot.positive_id(current['id'])}", "PATCH", {"body": body})
-    elif not gone:
-        api.json(path, "POST", {"body": body})
+    native = bot.native_number(n, record["head"], record["run"], record["artifact"], record["order"])
+    if native:
+        try:
+            live = ensure_current(api, n, record)
+            if gone or live.get("draft") is not True or live["base"]["sha"] != os.environ["GITHUB_SHA"]:
+                native = None
+        except (OSError, ValueError, TypeError, KeyError):
+            native = None  # A late push must not prevent normal Pages cleanup.
+    if relink and not native:
+        return
+    body = bot.report_body(record["counts"], n, record["head"], record["run"], record["artifact"],
+                           record["order"], current, native, pages=f"{URL}/pr-{n}/", gone=gone,
+                           available=available)
+    bot.write_comment(api, path, current, body, create=not gone)
 
 
 def sync_comments(api, pending, now):
@@ -241,8 +246,22 @@ def ensure_current(api, n, record):
     require(str(number) == n and pr["id"] == record["pr"] and current["id"] == record["run"]
             and current["head_sha"] == record["head"]
             and [current["run_number"], current["run_attempt"]] == record["order"])
-    if not bot.live_pr_matches(api.json(f"/pulls/{n}"), pr):
+    live = api.json(f"/pulls/{n}")
+    if not bot.live_pr_matches(live, pr):
         raise bot.Skip("PR advanced before deployment")
+    return live
+
+
+def relink_native(api, event, state, now):
+    """A native retry can follow successful Pages delivery without a new deployment."""
+    run = event["workflow_run"]
+    number, pr = bot.eligible_run(run)
+    n = str(number)
+    record = deployed(api, state).get(n)
+    if (record and not record.get("comment_only") and record["pr"] == pr["id"]
+            and record["head"] == run["head_sha"] and record["run"] == run["id"]
+            and record["order"] == [run["run_number"], run["run_attempt"]]):
+        sync_comment(api, n, record, False, now, relink=True)
 
 
 def confirm(api, run, attempt, now):
@@ -290,7 +309,6 @@ def store(api, plan, run, attempt):
 
 
 def main():
-    import os
     from datetime import timezone
     env = os.environ
     require(env["GITHUB_REF"] == "refs/heads/main" and env["GITHUB_REPOSITORY"] == bot.REPO
@@ -321,8 +339,13 @@ def main():
     elif command == "comments":
         _, state = read_state(api)
         p = state["pending"]
-        require((p["run"], p["attempt"]) == (run, attempt))
-        sync_comments(api, p, now)
+        if p and (p["run"], p["attempt"]) == (run, attempt):
+            require(env["GM_DEPLOY_RESULT"] == "success")
+            sync_comments(api, p, now)
+        elif env.get("GM_NATIVE_RECEIPT") and "workflow_run" in event:
+            relink_native(api, event, state, now)
+        else:
+            raise ValueError("No matching deployment")
     else:
         raise ValueError("Unknown publication phase")
 
