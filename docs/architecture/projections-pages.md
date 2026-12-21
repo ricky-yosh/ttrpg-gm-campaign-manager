@@ -1,6 +1,6 @@
 # What does the public Projections viewer expose?
 
-[Projections](projections.md) · **Deploying this viewer will make both complete journey snapshots public.** The live pilot started with changed IDs only. The sticky comment’s **Open interactive report** keeps the same [PR path](https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-11/) across updates.
+[Projections](projections.md) · **Deploying this viewer will make both complete journey snapshots public.** The live pilot started with changed IDs only. The [PR path](https://ricky-yosh.github.io/ttrpg-gm-campaign-manager/projections/pr-11/) stays stable across updates. In the sticky comment it is **Open interactive report** or, after a confirmed [native upload](projections-native.md), **Pages fallback**.
 
 In the new viewer, **Changes** filters the graph. Choose **All** or **Settings → Show → Everything** to see unchanged entries too. The filter provides no confidentiality.
 

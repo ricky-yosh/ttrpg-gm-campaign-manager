@@ -199,6 +199,58 @@ def comment_body(counts, run_id, artifact_id, run_number=None, attempt=None):
     )
 
 
+def native_number(n, head, run, archive, order):
+    """A handoff is valid only for this precise producer ZIP and revision."""
+    identity = [int(n), head, run, archive, *order]
+    try:
+        result = json.loads(os.environ.get("GM_NATIVE_RECEIPT") or "[]")
+        if (isinstance(result, list) and result[:-1] == identity
+                and type(result[-1]) is int and result[-1] > 0):
+            return result[-1]
+    except (ValueError, RecursionError):
+        pass
+
+
+def report_body(counts, n, head, run, archive, order, existing, number, *, pages=None, gone=False, available=True):
+    """One verified primary link. Never use submitted URLs or copy arbitrary comment text."""
+    body = comment_body(counts, run, archive if available else None, *order)
+    identity = [int(n), head, run, archive, *order]
+    prefix = "<!-- campaign-gm-native:v1 " + " ".join(map(str, identity)) + " "
+    # A scheduled Pages sweep has no new native job. Retain the bot's verified
+    # number only for this exact PR, head, producer run, ZIP and attempt.
+    if not number and existing:
+        match = re.fullmatch(re.escape(prefix) + r"([1-9][0-9]{0,19}) -->",
+                             existing["body"].splitlines()[-1])
+        if match:
+            number = int(match[1])
+    if number:
+        pr_url = f"https://github.com/{REPO}/pull/{n}"
+        links = (f"[Open interactive report]({pr_url}/artifacts/{number}) in **Artifacts**"
+                 f" · [Files changed]({pr_url}/files) for the source diff")
+        if pages:
+            links += " · Pages report expired." if gone else f" · [Pages fallback]({pages})"
+        summary, downloads = body.rsplit("\n\n", 1)
+        downloads = downloads.replace("[HTML and JSON artifact]", "[Download Actions ZIP]")
+        return (f"{summary}\n\n{links} · Report for `{head[:12]}`"
+                f"\n\n{downloads}\n{prefix}{number} -->")
+    if pages:
+        link = "Interactive report expired." if gone else f"[Open interactive report]({pages})"
+        return f"{body}\n\n{link} · Report for `{head[:12]}`"
+    return body
+
+
+def write_comment(api, path, existing, body, *, create=True):
+    if existing:
+        if existing["body"] == body:
+            return "unchanged"
+        comment_id = positive_id(existing["id"])
+        api.json(f"/issues/comments/{comment_id}", "PATCH", {"body": body})
+        return "updated"
+    if create:
+        api.json(path, "POST", {"body": body})
+        return "created"
+
+
 def own_comment(comments):
     matches = [
         comment for comment in comments
@@ -250,30 +302,25 @@ def publish(api, event):
     run, associated, artifact, _, counts = validated_report(api, event)
     number, run_id, run_number = associated["number"], run["id"], run["run_number"]
     pr_path, run_path = f"/pulls/{number}", f"/actions/runs/{run_id}"
-    body = comment_body(counts, run_id, artifact["id"], run_number, run["run_attempt"])
 
     comments_path = f"/issues/{number}/comments"
     existing = own_comment(api.comments(comments_path))
-    if existing:
-        if comment_order(existing) > [run_number, run["run_attempt"]]:
-            raise Skip("A newer Projections run already published.")
-        if existing["body"] == body:
-            return "unchanged"
+    order = [run_number, run["run_attempt"]]
+    if comment_order(existing) > order:
+        raise Skip("A newer Projections run already published.")
+    native = native_number(number, run["head_sha"], run_id, artifact["id"], order)
 
     # Recheck after download and listing, immediately before the write.
     current_run = api.json(run_path)
-    if (
-        current_run["run_attempt"] != run["run_attempt"]
-        or current_run["status"] != "completed"
-        or not live_pr_matches(api.json(pr_path), associated)
-    ):
+    _, pr = eligible_run(current_run)
+    live = api.json(pr_path)
+    if (not same_pr_revision(pr, associated) or current_run["id"] != run_id
+            or [current_run["run_number"], current_run["run_attempt"]] != order
+            or not live_pr_matches(live, associated)):
         raise Skip("The run or PR advanced before publication.")
-    if existing:
-        comment_id = positive_id(existing["id"])
-        api.json(f"/issues/comments/{comment_id}", "PATCH", {"body": body})
-        return "updated"
-    api.json(comments_path, "POST", {"body": body})
-    return "created"
+    body = report_body(counts, number, run["head_sha"], run_id, artifact["id"], order, existing,
+                       native if live.get("draft") is True else None)
+    return write_comment(api, comments_path, existing, body)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -297,7 +344,8 @@ class GitHub:
                     "Authorization": f"Bearer {self.token}",
                     "Accept": "application/vnd.github+json",
                     "Content-Type": "application/json",
-                    "X-GitHub-Api-Version": "2022-11-28",
+                    "X-GitHub-Api-Version": ("2026-03-10" if path.startswith("/pulls/")
+                                             and "/artifacts" in path else "2022-11-28"),
                 },
             ),
             timeout=20,
