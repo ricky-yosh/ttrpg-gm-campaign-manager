@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Separate from the ZIP and Pages pin. The native HTML profile needs the JS engine.
+# Linux x64 pin shared by the read-only check and the native renderer.
 set -euo pipefail
 bin="${RUNNER_TEMP:?}/projections-native"
 curl --fail --silent --show-error --location --retry 2 --max-time 90 \

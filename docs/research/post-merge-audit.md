@@ -1,6 +1,6 @@
 # What changed after the combined PR?
 
-[Architecture](../architecture/README.md) · **Offline audit of [`497fb47`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/tree/497fb47012446fe0852f8433b051960f1a7ad98e).** The merged tree matches the combined Debug, diagnostics and Pages branch. The earlier local audit at `532debe` supplied draft language and candidate cases. It was never merged. The merged requirements, decision pages and [project instructions](../../AGENTS.md) establish scope. No runtime acceptance was earned.
+[Architecture](../architecture/README.md) · **Offline audit of [`497fb47`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/tree/497fb47012446fe0852f8433b051960f1a7ad98e).** The earlier local audit at `532debe` supplied draft language and candidate cases. It was never merged. The merged requirements, decision pages and [project instructions](../../AGENTS.md) establish scope. No runtime acceptance was earned.
 
 | Finding at the baseline | Evidence and disposition |
 | --- | --- |
@@ -10,12 +10,12 @@
 | Missing separation of evidence | [J3](../architecture/journeys.md#j3-reveal-a-clue) lacked approval replacement and failed-delivery cases. [The matrix](../architecture/matrix.md#evidence-rules) now separates the output boundary, Tear qualification, replay, helper confinement and physical display. |
 | Incomplete distribution and Copy checks | [PR #10](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/10) described Copy and test-only controls. [Diagnostic cases](../architecture/diagnostic-checks.md) now check release contents, denial, owner-down CLI upgrade, clipboard cancellation and rotation in separate trials. |
 | Missing coverage guard | The baseline extractor included 29 IDs and omitted the five separately defined diagnostic cases. [The coverage test](../../.github/projections/journey-contracts/test_coverage.py) checks all manual case routes without expanding [the report](../architecture/projections.md#what-the-counts-cover). |
-| Stale comments and incomplete retention checks | The old publisher always linked the ZIP. A failed comment after successful removal could put a reopened PR’s expired page back into the site. [Offline publisher tests](../../scripts/test-publish-projections.py) and [Pages tests](../../scripts/test-projection-pages.py) check revision identity, expiry, all retained pointers, coexistence and partial failures. |
+| Stale report links | The original publisher could keep an obsolete link. [Publisher tests](../../scripts/test-publish-projections.py) now cover the reviewed revision, comment ordering, failure and recovery. |
 
 ## Open decisions and evidence limits
 
 Choose the [local recording default](debug-and-diagnostics.md#what-should-a-gm-share), which [legacy formats](../architecture/migration.md) to qualify and whether to prototype [workspace options](workspace.md). Follow defaults and retention limits need trials. Caller binding and all [stack gates](../architecture/gates.md) remain unqualified.
 
-Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. The [viewer follow-up](projections-viewer.md) records the later two-PR pilot evidence and distinguishes it from the locally tested change to [public report contents](../architecture/projections-pages.md).
+Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. [Native viewer evidence](../architecture/projections-native.md#local-evidence) is tracked separately.
 
 Next → [Manual matrix](../architecture/matrix.md) · [Report scope](../architecture/projections.md#what-the-counts-cover)

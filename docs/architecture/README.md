@@ -9,6 +9,6 @@
 | Reveal a clue | [Presenter](presenter.md) → [Puzzles](puzzles.md) |
 | Qualify the stack | [Milestones](milestones.md) → [Probes](gates.md) → [Tear pilot](tear.md) · [Mac display](display.md) |
 | Reproduce or report a failure | [Research brief](../research/debug-and-diagnostics.md) → [Dev-only Debug](debug.md) · [Copy Diagnostics](diagnostics.md) · [Checks](diagnostic-checks.md) |
-| Audit coverage | [Post-merge audit](../research/post-merge-audit.md) · [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) · [PR reports](projections.md) · [Public Pages viewer](projections-pages.md) |
+| Audit coverage | [Post-merge audit](../research/post-merge-audit.md) · [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) · [PR reports](projections.md) · [Native report approval](projections-native.md) |
 
 The GM runs the app offline on macOS. Linux covers development and headless checks. Players need only the read-only projector.
