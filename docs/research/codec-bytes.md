@@ -11,7 +11,7 @@
 | Journal through 82 from cursor 80 | 424 | 428 | 304 | 428 |
 | Snapshot at 82, 1,024 notes and four other rows, 103 parts | 6,359,257 | 6,359,669 | 6,340,002 | 6,340,002 |
 
-Each row counts its own post-handshake frame(s), including the [header](codec-wire.md#negotiate-once-per-connection). The last two are alternative replies with H starting at 20. Shapes, digest references and cutoffs are illustrative. No image transfer or new schema is implied. Repeat with actual Blood frames including setup, requests, all responses and retries before judging the session.
+Each row counts its own post-handshake frame(s), including the [header](codec-wire.md#negotiate-once-per-connection). The last two are alternative replies with H starting at 20. The multipart example reuses a placeholder ID and omits continuation calls. It is a size corpus only. Use [distinct request IDs](../architecture/sync.md#large-replies) for real pulls. Shapes, digest references and cutoffs are illustrative. No image transfer or new schema is implied. Repeat with actual Blood frames including setup, requests, all responses and retries before judging the session.
 
 ## Repeat from the repo root
 

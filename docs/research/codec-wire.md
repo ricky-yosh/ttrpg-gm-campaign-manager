@@ -10,7 +10,7 @@ After peer checks, use the existing bounded JSON/LF `hello` for all arms. Check 
 | --- | --- |
 | J | [JSON-RPC default with proposed LF framing](../architecture/rpc.md#wire-contract) |
 | F · framing control | One kind byte (0 JSON) and a four-byte big-endian unsigned payload length, then one compact JSON object without LF |
-| S · selective v1 | F with kind 1 (CBOR) required only for owner → GM snapshot parts of `state.watch`. Check direction, request, part and fixed head before accepting. |
+| S · selective v1 | F with kind 1 (CBOR) required only for owner → GM snapshot parts of `state.watch`, including [continuation results](../architecture/sync.md#large-replies). Check direction, request, part and fixed head before accepting. |
 | C · CBOR v1 | Same five-byte header, kind 1 throughout. Encode the same envelope fields, including `jsonrpc`, as data. This is a private protocol derived from [JSON-RPC](https://www.jsonrpc.org/specification), which specifies JSON. |
 
 Use the same typed values, text keys, decimal revision strings and bounded integers. For this corpus use definite-length [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1) with shortest integer and length forms. Exclude floats, byte strings, tags and key dictionaries. Keep receipt identity over the [canonical command](../architecture/save.md#commit-protocol) regardless of map order, RPC ID or framing. Leave stdio JSON and `--json` results/errors stable with diagnostics on stderr and success alone exiting zero.
