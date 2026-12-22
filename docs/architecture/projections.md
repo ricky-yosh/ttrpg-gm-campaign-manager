@@ -4,8 +4,10 @@
 
 **Use Files changed for the source diff and line review.** The Projections
 check compares journey contracts. It cannot tell you whether the app passed
-them. The only interactive report is in the pull request’s **Artifacts** tab.
-There is no report until a draft revision receives [disclosure approval](projections-native.md).
+them. This workflow delivers new interactive reports only in the pull
+request’s **Artifacts** tab, after [disclosure approval](projections-native.md)
+for that exact draft revision.
+It does not manage [previously hosted reports](projections-native.md#recovery).
 
 ## Read the sticky comment
 
@@ -41,12 +43,16 @@ Explicit case bullets count individually. The numbered J3 procedure counts once.
 For each ID the report compares normalized step text and the requirement,
 decision and execution cells of rows linked to that ID in the verification column.
 
-Shared setup, headings and verification prose are outside the comparison.
-A change confined to the [map checks](map-checks.md), [diagnostic checks](diagnostic-checks.md), storage,
-service, migration, Tear, puzzle or physical display checks may yield **zero**
-changes. Rows linked solely to those pages also stay out. Review those diffs
-directly. The [offline coverage test](../../.github/projections/journey-contracts/test_coverage.py)
-checks the manual matrix against all defined architecture case IDs and their
-destinations. It does not expand the report or run the app.
+Review shared setup, headings and verification prose directly. The counts
+exclude [map gestures](map-checks.md), [map authoring](map-authoring-checks.md),
+[diagnostics](diagnostic-checks.md), storage, service, migration, Tear, puzzle
+and physical display cases defined on separate pages. Rows linked only to
+those cases stay out too.
+
+The [offline coverage test](../../.github/projections/journey-contracts/test_coverage.py)
+checks unique case bullets (`- **ID**`) across architecture pages plus the
+[J3 procedure](journeys.md#j3-reveal-a-clue). It checks their destinations
+in the manual matrix’s verification column. It cannot detect a requirement
+that never got a case or determine readiness for a [stack gate](gates.md).
 
 Next → [Native disclosure, recovery and pilot](projections-native.md) · [Offline publisher checks](../../scripts/test-publish-projections.py)
