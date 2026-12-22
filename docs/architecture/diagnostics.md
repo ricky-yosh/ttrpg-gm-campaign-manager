@@ -10,9 +10,9 @@ Never accept free text, raw errors, paths, arguments, SQL, RPC payloads, keys, u
 
 ## Bound the local log
 
-Use private, persistent app state for the [GM account](owner.md#lifetime-and-authority), outside packages and temporary runtime files. Coordinate rotation across owners. Expose only complete records. Skip partial writes and flag detectable gaps. [Logging failure](https://github.com/OWASP/CheatSheetSeries/blob/4d7a5dbd3868a5b3155194461b2a421e5ce69d1f/cheatsheets/Logging_Cheat_Sheet.md?plain=1#L233-L259) must never change a save result or delay player safety actions. A crash can lose the last event. Absence cannot establish a crash cause.
+Use private, persistent app state for the [GM account](owner.md#lifetime-and-authority), outside packages and temporary runtime files. Coordinate rotation across owners. Expose only complete records. Omit torn, corrupt or unsupported records from listings and reports. Flag detectable gaps without copying rejected fields. [Logging failure](https://github.com/OWASP/CheatSheetSeries/blob/4d7a5dbd3868a5b3155194461b2a421e5ce69d1f/cheatsheets/Logging_Cheat_Sheet.md?plain=1#L233-L259) must never change a save result or delay player safety actions. A crash can lose the last event. Absence cannot establish a crash cause.
 
-Whether to enable failure recording by default [remains open](../research/debug-and-diagnostics.md#what-should-a-gm-share). Run the recording checks with capture enabled and record that setting.
+Whether to enable failure recording by default [remains open](../research/debug-and-diagnostics.md#what-should-a-gm-share). The proposal captures minimal failures to explain the first incident. Even these records reveal operation and platform details to someone with account access. Run the recording checks with capture enabled and record that setting.
 
 **Trial limits, open to measurement.** Try the newest 32 failures of at most 1 KiB each, plus one bounded write in progress. Evict oldest first. Omit records older than seven days and prune on owner start or write. Inactive files can remain until then. [Size and count rotation](https://github.com/python/cpython/blob/0a7b594a249cfdc23d17544d2faea0ee1c84b37b/Doc/library/logging.handlers.rst?plain=1#L320-L335) bounds bursts even on one day.
 

@@ -36,7 +36,7 @@
 | Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
 | Physical audience output and routing (D) | [Independent blanking](presenter.md#independent-blanking) · [Loss timing](display.md#loss-and-timing) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
 | Puzzle confinement and cleanup (H) | [Puzzle boundary](puzzles.md) | [J3-P.1](puzzles.md#puzzle-checks) | Blocked B and a Mac helper |
-| GM-operated TypeScript puzzle, approved still and separate result edit | [Private play](puzzles.md#private-play) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
+| GM-operated TypeScript puzzle, still lifetime and separate result edit | [Private play](puzzles.md#private-play) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
 
 ## Live maps
 
@@ -68,7 +68,7 @@
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
 | Dev-only Debug CLI before GUI, isolated setup through normal APIs | [Debug](debug.md#disposable-setup) | [J1-S.8](diagnostic-checks.md#disposable-setup) | Blocked B/T and a test build |
-| Distribution excludes Debug, Tear and test fixtures and rejects direct test requests | [Build boundary](debug.md#one-named-fault) · [CLI](rpc.md#local-cli-boundaries) | [J2-S.6](diagnostic-checks.md#release-boundary) | Blocked B/T and paired development and distribution builds |
+| Distribution excludes Debug, Tear and test fixtures and rejects direct requests. Test arms expire on restart | [Build boundary](debug.md#one-named-fault) · [CLI](rpc.md#local-cli-boundaries) | [J2-S.6](diagnostic-checks.md#release-boundary) | Blocked B/T and paired development and distribution builds |
 | Confirmed save failure, private output and restart evidence | [Fault](debug.md#one-named-fault) · [Presenter](presenter.md#serialized-transitions) · [Report](diagnostics.md) | [J1-S.9](diagnostic-checks.md#save-and-restart) | Blocked B/T, test build and ordered sink. Generated replay also needs E |
 | Regular CLI preview before GUI, bounded private logs and safe errors | [Error identity](rpc.md#error-identity) · [Diagnostics](diagnostics.md) | [J2-S.7, J2-S.8](diagnostic-checks.md#offline-report) | Blocked B/T and a distribution build |
 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | [GM window](diagnostics.md#later-gm-window) · [Presenter](presenter.md) | [J2-S.9](diagnostic-checks.md#copy-in-the-gm-window) | Blocked B/T/R/D and a distribution build |

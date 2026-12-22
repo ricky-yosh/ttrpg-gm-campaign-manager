@@ -26,6 +26,8 @@ Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary
 
 Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirmation under the proposal. Deny them on the ordinary socket, even with a valid plan ID. The regular CLI keeps its [direct live edits](map-edits.md). No Debug, puzzle or Presenter access follows from authoring.
 
+For the [distribution failure trial](diagnostic-checks.md#offline-report), propose a narrow ordinary CLI operation to replace private flat artwork. Require media-write authority, map ID, expected image digest, new bounded content and digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
+
 ## Local CLI boundaries
 
 List [diagnostics](diagnostics.md#offline-export) in ordinary help as a read-only local command. It must work without `hello` or a campaign. Expose no log reader through campaign RPC. Keep [Debug setup](debug.md) out of regular help, schemas and dispatch.
