@@ -1,0 +1,95 @@
+namespace contract;
+
+/// IDs use kind:local-id. Version zero is reserved for never-created records.
+/// A null body at a positive version is a retained deletion tombstone.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Row {
+    pub id: str,
+    pub version: str = "0",
+    @std.Json(raw: true) pub body: str = "null",
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Put {
+    pub id: str,
+    @std.Json(raw: true) pub body: str,
+}
+
+/// Internal write set produced by typed intent handlers, never a raw RPC method.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Edit {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub expected: Map<str, str>,
+    pub rows: Vec<Put>,
+}
+
+/// Visibility is historical field access, independent of player eligibility.
+/// Missing classifications or unknown policy versions withhold the value.
+/// Fields are keyed by property name. References are keyed by target ID.
+/// Target classification is uniform across a row. Classify each containing
+/// field separately and require both permissions. Withhold mixed fields as a unit.
+@derive(std.Json, std.Eq)
+pub struct Access {
+    pub policy: str = "",
+    pub object: str = "",
+    pub fields: Map<str, str> = Map.new(),
+    pub references: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json, std.Eq)
+pub struct Change {
+    pub before: Row,
+    pub after: Row,
+    pub oldAccess: Access = Access {},
+    pub newAccess: Access = Access {},
+    /// Version covering coordinate system, grid and transform at the edit. Pin and token bodies carry map ID and coordinates.
+    pub geometry: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct Group {
+    pub campaign: str,
+    pub epoch: str,
+    pub revision: str,
+    pub key: str,
+    /// Owner-assigned channel, independent of the human, agent or unknown declaration.
+    pub origin: str,
+    /// Untrusted declaration validated as human, agent or unknown.
+    pub actor: str,
+    pub method: str,
+    pub changes: Vec<Change>,
+}
+
+@derive(std.Json)
+pub struct Receipt {
+    pub key: str,
+    pub revision: str,
+    pub versions: Map<str, str>,
+    pub undoable: bool,
+}
+
+@derive(std.Json)
+pub struct Problem {
+    pub kind: str,
+    pub current: Map<str, str> = Map.new(),
+    pub affected: Vec<str> = [],
+}
+
+pub fn version(s: str) -> u64 fails { Problem } {
+    if s.is_empty() || s.len() > 20 || (s.len() > 1 && s.byte(0) == '0') {
+        fail Problem { kind: "invalid.params" }
+    }
+    for i in 0..s.len() {
+        if s.byte(i) < '0' || s.byte(i) > '9' { fail Problem { kind: "invalid.params" } }
+    }
+    std.num.parse_u64(s) catch {
+        std.Malformed { .. } => fail Problem { kind: "invalid.params" }
+        std.Overflow { .. } => fail Problem { kind: "invalid.params" }
+    }
+}
