@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Check the progress graph against the local architecture contracts."""
+
+from graphlib import TopologicalSorter
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+DOCS = ROOT / "docs/architecture"
+QUEUE = ROOT / "PROGRESS/queue.md"
+CASE = r"J\d+(?:-[A-Z]+)?(?:\.\d+)?"
+SCOPE = {"accepted", "proposed", "candidate", "deferred"}
+STATE = {"pending", "active", "blocked", "implemented", "verified", "failed", "unsupported"}
+
+# These matrix checks have no journey ID of their own.
+OTHER_CHECKS = {
+    "Released runner and library": "runner-linux runner-mac",
+    "Input properties and differential checks": "wire-properties fog-properties",
+    "Presenter state space and implementation conformance": "model conform walks",
+    "Schedule exploration and recorded histories": "schedules histories",
+    "Confirmed save failure, private output and restart evidence": "fault-replay",
+}
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def rows(path, header, width):
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.startswith("|"):
+            continue
+        cells = [s.strip() for s in re.split(r"(?<!\\)\|", line[1:-1])]
+        require(line.endswith("|") and len(cells) == width and all(cells),
+                f"{path.name}:{number} malformed row")
+        if cells[0] not in (header, "---"):
+            yield cells
+
+
+def cases():
+    locations = {}
+    steps = []
+    for path in sorted(DOCS.glob("*.md")):
+        section = ""
+        procedure = False
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if heading := re.match(r"^#+ (.+)$", line):
+                slug = re.sub(r"[^\w\- ]", "", heading[1].lower()).replace(" ", "-")
+                section = f"../docs/architecture/{path.name}#{slug}"
+                procedure = path.name == "journeys.md" and line.startswith("## J3 ")
+                if not procedure:
+                    continue
+                name = "J3"
+            elif case := re.match(rf"^- \*\*({CASE})\*\*\s", line):
+                name = case[1]
+            elif procedure and (step := re.match(r"^(\d+)\. ", line)):
+                steps.append(f"J3/{step[1]}")
+                continue
+            else:
+                continue
+            require(name not in locations, f"Duplicate architecture case {name}")
+            locations[name] = section
+    require(steps == [f"J3/{n}" for n in range(1, 8)], f"Expected seven J3 steps, got {steps}")
+    return locations, set(steps)
+
+
+def compare(label, actual, expected):
+    require(actual == expected,
+            f"{label} missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
+
+
+def check():
+    work, states, graph, requirements = {}, {}, {}, {}
+    for name, title, scope, needs, state, evidence in rows(QUEUE, "ID", 6):
+        require(name not in graph, f"Duplicate queue ID {name}")
+        require(scope in SCOPE and state in STATE, f"{name} invalid scope or state")
+        work[name], states[name] = title, state
+        graph[name] = set() if needs == "-" else set(needs.split())
+        if state in {"implemented", "verified", "failed"}:
+            require(re.search(r"\[[^]]+\]\([^)]+\)", evidence), f"{name} needs linked evidence")
+        if state == "unsupported" or (state == "blocked" and not graph[name]):
+            require(evidence != "-", f"{name} needs a reason")
+        if re.fullmatch(r"Q\d+", name):
+            require(title not in requirements, f"Duplicate requirement {title}")
+            requirements[title] = name
+
+    for name, needs in graph.items():
+        require(needs <= graph.keys(), f"{name} unknown dependencies {sorted(needs - graph.keys())}")
+        if states[name] == "verified":
+            for dep in needs:
+                require(states[dep] == "verified", f"{name} depends on unverified {dep}")
+    TopologicalSorter(graph).prepare()
+
+    locations, steps = cases()
+    compare("Queue cases", {k for k in graph if k.startswith("J")}, locations.keys() | steps)
+    for name, section in locations.items():
+        require(f"]({section})" in work[name], f"{name} must link to {section}")
+    compare("J3 steps", graph["J3"], steps)
+
+    gates = {}
+    for label, _, _ in rows(DOCS / "gates.md", "Gate", 3):
+        gate = label.split()[0]
+        require(gate not in gates, f"Duplicate gate {gate}")
+        gates[gate] = set(re.findall(r"\b[A-Z]\b", label.partition(" after ")[2]))
+    compare("Queue gates", {k for k in graph if re.fullmatch("[A-Z]", k)}, gates.keys())
+    for gate, needs in gates.items():
+        require(needs <= graph[gate], f"{gate} missing prerequisites {sorted(needs - graph[gate])}")
+
+    matrix, covered = set(), set()
+    for title, _, checks, _ in rows(DOCS / "matrix.md", "Requirement", 4):
+        require(title not in matrix, f"Duplicate matrix requirement {title}")
+        matrix.add(title)
+        require(title in requirements, f"Missing queue requirement {title}")
+        name = requirements[title]
+        ids = set(re.findall(rf"\b{CASE}\b", checks))
+        covered.update(ids)
+        ids.update(re.findall(r"\[([A-Z]) [^]]+\]\(gates\.md\)", checks))
+        ids.update(re.findall(r"\(([A-Z])\)$", title))
+        ids.update(OTHER_CHECKS.get(title, "").split())
+        require(ids, f"{name} needs an explicit verification mapping")
+        require(ids <= graph[name], f"{name} missing checks {sorted(ids - graph[name])}")
+    compare("Matrix requirements", requirements.keys(), matrix)
+    compare("Matrix cases", covered, locations.keys())
+    print(f"Covered {len(matrix)} requirements, {len(locations) - 1} explicit cases, "
+          f"J3 with {len(steps)} steps and {len(gates)} gates in {len(graph)} queue rows.")
+
+
+if __name__ == "__main__":
+    try:
+        check()
+    except (ValueError, OSError) as error:
+        sys.exit(str(error))
