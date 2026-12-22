@@ -1,6 +1,6 @@
 # What history survives reopening a campaign?
 
-[Architecture](README.md) · **Session Undo and bounded Activity, runtime pending.** Recent Activity survives within limits. Undo and Redo end with the open campaign session. A visible change need not be reversible, and hiding it does not revoke Undo.
+[Architecture](README.md) · **Session Undo and bounded Activity, runtime pending.** Recent Activity survives within limits. Undo and Redo survive a client reconnect to the [same owner session](save.md#commit-protocol) and end on package close, owner restart or epoch change. A visible change need not be reversible, and hiding it does not revoke Undo.
 
 ## One journal, different lifetimes
 
@@ -23,7 +23,7 @@ Store digest references in edits. Budget unique old map bytes separately from me
 
 ## Settings → Campaign → History
 
-Offer both controls here only. Serialize them with owner commands. Neither changes campaign content, revision, epoch, receipts, drafts or player output.
+Offer both controls here only. Keep them out of Activity and the [ordinary CLI](rpc.md#catalog-boundaries). Serialize them with owner commands. Neither changes campaign content, revision, epoch, receipts, drafts or player output.
 
 - **Clear Activity** persists the current head as an inclusive visibility cutoff for this campaign and epoch. Hide covered rows, cues and comparisons, including detached inspectors. Keep any pinned list open with its filter intact. Apply the cutoff to all filters, replay and late deliveries, including after reconnect or reopen. Invalidate affected [history query](audit.md) cursors and checkpoints. Leave sync and active Undo/Redo intact. Explain that this hides entries. It cannot securely erase journal data, backups or other copies.
 - **Clear Undo/Redo** discards both session stacks and releases only their asset references. Preserve Activity, its cutoff and the journal. Neither control directly deletes media.

@@ -14,7 +14,8 @@ frontend written in Blood**. Linux is for cloud development and headless checks.
 
 This is documentation only. The [stack probes](docs/architecture/gates.md)
 and all app behavior remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
-to the [acceptance journeys](docs/architecture/journeys.md).
+to the [acceptance journeys](docs/architecture/journeys.md) and
+[open choices](docs/architecture/matrix.md#open-choices).
 [Projections](docs/architecture/projections.md) compares only a subset of the contracts.
 Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
@@ -22,7 +23,8 @@ Interactive reports in the PR’s **Artifacts** tab require [separate approval](
 
 - [Prepare and save](docs/architecture/model.md) linked NPCs, factions, locations,
   items, threads, sessions and notes. Derive membership from NPC affiliations.
-  Keep [Undo and Redo](docs/architecture/history.md) local to the open session.
+  [Undo and Redo](docs/architecture/history.md) last for one campaign owner
+  session. Bounded Activity can survive reopening.
 - Run encounters on [maps](docs/architecture/map-edits.md) with grids, pins,
   tokens and fog. Preview token drags locally and commit one undoable move
   on release. Send one batch of changed row spans per fog stroke.

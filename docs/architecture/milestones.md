@@ -6,9 +6,9 @@
 
 | Stage | Prerequisites | Exit evidence |
 | --- | --- | --- |
-| Local owner | B on Linux and macOS | Lock, peer checks, shutdown and both launch orders with test peers. Exercise [real package races](storage-checks.md#one-owner) with the CLI after T. |
-| Durable campaign | Owner and T | Run [J1 save and reopen](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls) and [storage checks](storage-checks.md#guarded-records). Exercise staged media later with Presenter. Qualify each [upgrade reader](migration.md) separately. |
-| Regular CLI | Durable campaign | Run [service checks](service-checks.md), [history privacy](journeys.md#j2-history-privacy) with proven caller binding, [offline export](diagnostic-checks.md#offline-report) on a distribution build and [map commands](map-checks.md#owner-commands). Inject rollback later with Debug. |
+| Local owner | B on Linux and macOS | Lock, peer checks, shutdown and both launch orders with test peers. Repeat with the real CLI below. |
+| Durable campaign | Owner and T | Run [J1.1–3](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls) and [J1-S.3–7](storage-checks.md#guarded-records) with test peers. Exercise staged media later with Presenter. Run J1.4 per [admitted reader](migration.md) separately. |
+| Regular CLI | Durable campaign | Run [package races and standalone edits](storage-checks.md#one-owner), [service checks](service-checks.md), [offline export](diagnostic-checks.md#offline-report) on a distribution build and [map commands](map-checks.md#owner-commands). J2-S.4 and [scoped history](journeys.md#j2-history-privacy) need proven caller binding. Inject rollback later with Debug. |
 | Dev-only Debug CLI | Regular CLI and isolated test owner | [Seed disposable fixtures](diagnostic-checks.md#disposable-setup). Arm a named fault, exercise the real CLI, complete J1-M.3 rollback and [prove direct denial](diagnostic-checks.md#release-boundary) on ordinary development and distribution endpoints. No Rune or projector needed. |
 | Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. Qualify E for [generated replay](tear.md#qualification-and-replay) independently. |
 

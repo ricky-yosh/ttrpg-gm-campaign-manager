@@ -1,6 +1,6 @@
 # How does an agent discover and commit an edit?
 
-[Architecture](README.md) · **JSON-RPC is the accepted default.** Use it for ordinary CLI and Rune data requests, including reconnects. The shared typed catalog and framing below await qualification. [Binary alternatives](../research/codec-wire.md) are research only.
+[Architecture](README.md) · **JSON-RPC is the accepted default.** Use it for ordinary CLI and Rune data requests, including reconnects. Propose one typed catalog for Blood handlers, CLI help, machine schemas and Rune clients. Catalog and framing await qualification. [Binary alternatives](../research/codec-wire.md) are research only.
 
 ## Wire contract
 
@@ -12,7 +12,7 @@ JSON-RPC defines correlation and errors. It supplies neither application types n
 
 Gate discovery and dispatch on negotiated capabilities and current authority. Specify guards, limits, side effects and error outcomes in the catalog. Recheck access before returning [receipts](save.md#commit-protocol), including on exact retry. Distinguish confirmed absence from an unavailable owner. Neither an operation key nor a claimed role or actor grants authority.
 
-A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. [GM controls](owner.md#lifetime-and-authority) require the inherited channel. Exclude them from ordinary discovery and deny direct agent requests. Player acknowledgements grant no campaign access.
+A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. Exclude [Settings clears](history.md#settings--campaign--history) and [Presenter controls](presenter.md#serialized-transitions) from ordinary discovery and deny direct requests even from authorized campaign editors. Presenter requires the [trusted GM channel](owner.md#lifetime-and-authority). Player acknowledgements grant no campaign access.
 
 ## Local CLI boundaries
 

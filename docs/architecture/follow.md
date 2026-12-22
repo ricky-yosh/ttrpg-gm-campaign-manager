@@ -4,7 +4,7 @@
 
 ## Open and pin Activity
 
-Click the top search or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison.
+Click the top search or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restoration, pin persistence and Zoom](../research/workspace.md) remain research.
 
 The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Only display authorized, retained details. Recheck on replay and dismiss details on lost access or clear.
 
@@ -26,7 +26,7 @@ The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canoni
 
 Check view identity, coordinate frame, grid and transform against current geometry. On mismatch or uncertainty use textual before/after only, even if an old image exists. If details expired, report unavailable. Never infer history from current state. A later move leaves only the current pin selectable. Replay never writes, invokes Undo, stages Next or publishes.
 
-If offered, **Pop out** requires an explicit GM request. Inspect one selected change read-only, without following newer edits, creating an editable view or pinning anything to the permanent layout. Escape closes the inspector and restores prior focus. [Workspace layouts, pin persistence and Zoom](../research/workspace.md) remain research.
+If offered, **Pop out** requires an explicit GM request. Inspect one selected change read-only, without following newer edits, creating an editable view or pinning anything to the permanent layout. Escape closes the inspector and restores prior focus.
 
 ## Follow controls
 

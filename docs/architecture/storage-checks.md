@@ -6,6 +6,7 @@
 
 - **J1-S.1** Start two clients concurrently, then try both launch orders using a headless GM test client and the CLI. Exercise two paths to the same directory, a symlink, a substituted endpoint and an identity change during open. Expect one writer and one command order. A second normalized path to the same verified directory without symlinks attaches or returns busy. Refuse unsafe paths and identity mismatches before use. Reject a wrong peer, package or nonce. A losing starter never removes the winner’s endpoint.
 - **J1-S.2** Detach the last client during an accepted commit and race a new attachment. Require a drained queue and closed database before lock release. Repeat by killing the owner. Only a new lock winner may replace the stale endpoint. Require a new nonce and a single effect after receipt reconciliation and any necessary exact retry. Check actual GM window launch separately in the [Mac journey](journeys.md#j2-observe-an-agent).
+  Separately make one small edit via a standalone CLI with no other client. Let the owner exit. Reopen offline and retry the same key. Require the committed edit, original receipt, one retained Activity row and empty [Undo and Redo stacks](history.md).
 
 ## Guarded records
 

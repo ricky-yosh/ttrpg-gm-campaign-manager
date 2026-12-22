@@ -13,3 +13,5 @@ Follow the [milestones](milestones.md) from backend and both CLIs to the Rune GU
 | Reveal a clue | [Presenter](presenter.md) · [Puzzle plugins](puzzles.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Physical output](display.md) |
 
 [Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/post-merge-audit.md) · [PR reports](projections.md) · [Native report approval](projections-native.md)
+
+Research → [RPC alternatives](../research/rpc-codecs.md) · [Workspace and Zoom](../research/workspace.md) · [Debug and diagnostics](../research/debug-and-diagnostics.md)

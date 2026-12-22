@@ -1,6 +1,6 @@
 # Which workspace ideas still need a decision?
 
-[Architecture](../architecture/README.md) · **Research only.** The merged [Follow contract](../architecture/follow.md) owns top command search, a quiet offscreen cue, live pinned Activity and explicit Show on Map. [J2-L](../architecture/journeys.md#j2-live-comparisons) checks them. Pinning keeps the current list live. Persistence across launches is still open.
+[Architecture](../architecture/README.md) · **Research only.** [PR #6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) recorded top command search, a quiet offscreen cue, live pinned Activity and explicit Show on Map. [Follow](../architecture/follow.md) owns that workflow and [J2-L](../architecture/journeys.md#j2-live-comparisons) checks it. Persistence across launches is still open.
 
 The standalone panel brief and zoom addendum proposed three trials. They have no implementation or acceptance credit. Preserve the [GM boundary](../architecture/follow.md#gm-only) for any prototype.
 

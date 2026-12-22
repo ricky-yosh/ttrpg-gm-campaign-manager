@@ -34,6 +34,6 @@ The save failed before commit with `storage.write_failed`. The edit rolled back.
 
 ## Later GM window
 
-When Rune is available, preview the same frozen text in **Copy Diagnostics**. Only explicit Copy may change the clipboard, even after rotation. Keep the preview and all errors on the private GM display. Copy never stages or publishes. Keep the [window and physical check](diagnostic-checks.md#copy-in-the-gm-window) separate from CLI qualification.
+When Rune is available, preview the same frozen text in **Copy Diagnostics**. Cancel writes nothing. Explicit Copy writes exactly the preview, even after rotation. Keep previews and errors on a confirmed GM display and hide them if routing becomes uncertain. Copy never stages or publishes. Check the [window and physical output](diagnostic-checks.md#copy-in-the-gm-window) separately from CLI qualification.
 
 Next → [Report checks](diagnostic-checks.md#offline-report) · [Matrix](matrix.md#debug-and-diagnostics) · [Options and sources](../research/debug-and-diagnostics.md)

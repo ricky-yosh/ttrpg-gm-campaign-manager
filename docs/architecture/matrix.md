@@ -7,17 +7,18 @@
 | Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on a qualified Blood toolchain |
 | Embedded storage, binding and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and binding qualification |
 | Rune windows in Blood and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and Rune integration |
-| One writer, endpoint identity, shutdown and restart | [Owner](owner.md) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T |
+| One writer, endpoint identity, shutdown and standalone CLI reopen | [Owner](owner.md) · [Session lifetime](save.md#commit-protocol) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T and regular CLI |
 | Linked prep, roster, map and atomic encounter edits | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) · [J1-S.3, J1-S.4](storage-checks.md#guarded-records) | Blocked B/T |
 | Durable reopen with Activity and empty stacks, media faults | [Save](save.md) · [History](history.md) | [J1.2, J1.3](journeys.md#j1-save-and-reopen) | Blocked B/T |
 | Copy upgrade and rollback by admitted format | [Migration](migration.md) | [J1.4](journeys.md#j1-save-and-reopen) | Blocked B/T and a qualified source reader |
 | Representative campaign review | [Scope](../../README.md#historical-builds-and-references) | [J1.5](migration.md#representative-campaign-review) | Blocked B/T/R, supported format and GM authorization |
 | Safe admission, quarantine, restore and asset lifetime | [Admission](migration.md#format-and-compatibility) · [Recovery](save.md#failure-semantics) · [Retention](history.md#old-map-images) | [J1-S.5, J1-S.6, J1-S.7](storage-checks.md#recovery-and-media) | Blocked B/T, staged media also needs Presenter |
 | Session-only guarded Undo and Redo | [Commit protocol](save.md#commit-protocol) | [J1-H.1](journeys.md#j1-history-controls) | Blocked B/T |
-| Settings → Clear Activity and Clear Undo/Redo | [History](history.md) · [Cutoff propagation](sync.md#committed-changes) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) | Blocked B/T, Settings UI also needs R |
+| Settings only → Clear Activity and Clear Undo/Redo | [History](history.md#settings--campaign--history) · [Catalog](rpc.md#catalog-boundaries) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) · [J2-S.1](service-checks.md#contract-and-delivery) | Blocked B/T, denial needs regular CLI and Settings UI needs R |
 | Activity, reversal and journal limits, asset release and receipt retries | [Budgets](history.md#one-journal-different-lifetimes) · [Assets](history.md#old-map-images) · [Receipts](save.md) | [J1-H.4, J1-H.5](journeys.md#j1-history-controls) | Blocked B/T |
 | JSON-RPC by default, guarded retries and bounded transfers | [Wire](rpc.md#wire-contract) · [Watch](sync.md#subscribe-without-a-gap) | [J2-S.1, J2-S.2, J2-S.3](service-checks.md#contract-and-delivery) | Blocked B/T |
-| Scoped access, actor declarations and missed clears | [Catalog](rpc.md#catalog-boundaries) · [Visibility](sync.md#committed-changes) | [J2-S.4, J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T and caller binding for scoped access |
+| Scoped access and actor declarations | [Catalog](rpc.md#catalog-boundaries) · [Attribution](sync.md#committed-changes) | [J2-S.4](service-checks.md#scope-and-visibility) | Blocked B/T and caller binding for scoped access |
+| Missed clears leave catch-up intact | [Cutoff propagation](sync.md#committed-changes) | [J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T and regular CLI |
 | Trusted attach, control loss, reattach and draft close | [Owner](owner.md) · [Drafts](save.md#failure-semantics) | [J2.5](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
 | CLI commit updates the private GM view without stealing focus | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
 | Reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R |
