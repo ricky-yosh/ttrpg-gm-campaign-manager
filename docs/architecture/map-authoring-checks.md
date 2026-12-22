@@ -2,7 +2,7 @@
 
 [Mill Lane workflow](map-authoring.md) · **Proposed checks, blocked.** Use a disposable town with the inn, bakery, well, Mill Lane and ferry road. Pin the fixture, kit versions, builds, commands and limits. Compare with hand-authored expected relationships, placements and pixels.
 
-Run owner and tool cases after B/T on Linux and Mac with the real CLI, a second subscriber and a [test GM](tear.md#test-channels) for privileged actions. Use Rune on Mac for the open window and [D](display.md) for physical output.
+Run owner and tool cases after B/T on Linux and Mac with the real CLI, a second subscriber and a [test GM](presenter-checks.md#test-channels) for privileged actions. Use Rune on Mac for the open window and [D](display.md) for physical output.
 
 ## Parts and roads
 
@@ -28,6 +28,8 @@ Run owner and tool cases after B/T on Linux and Mac with the real CLI, a second 
 
 ## Player artwork
 
-- **J3-M.2** With the [ordered sink](tear.md#test-channels), vary only a hidden route that affects private curbs, tracks, foliage, shadows and bounds. Require different GM maps but identical safe preview pixels, crops, decoded frames and permitted metadata under the same public actions. Check every delivery. Deny the private scan containing secret text. Inspect a clean tracing against the expected image. Explicitly admit one public clue and require just its expected difference on reviewed Resume. Repeat after a dependent Apply and Undo. Reject the obsolete approval even if pixels match.
+- **J3-M.2** With the [ordered sink](presenter-checks.md#test-channels), vary only a hidden route that affects private curbs, tracks, foliage, shadows and bounds. Require different GM maps but identical safe preview pixels, crops, decoded frames and permitted metadata under the same public actions. Check every delivery. Deny the private scan containing secret text. Inspect a clean tracing against the expected image. Explicitly admit one public clue and require just its expected difference on reviewed Resume. Repeat after a dependent Apply and Undo. Reject the obsolete approval even if pixels match.
 
-Next → [Generated cases](tear.md#qualification-and-replay) · [Physical check](display.md#live-map-checks) · [Matrix](matrix.md#map-authoring)
+After E, exercise the same privacy boundary through the separately pinned Mill Lane model and real process driver.
+
+Next → [Generated cases](presenter-checks.md#qualification-and-replay) · [Physical check](display.md#live-map-checks) · [Matrix](matrix.md#map-authoring)

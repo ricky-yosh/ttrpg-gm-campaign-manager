@@ -45,7 +45,7 @@ decision and execution cells of rows linked to that ID in the verification colum
 
 Review shared setup, headings and verification prose directly. The counts
 exclude [map gestures](map-checks.md), [map authoring](map-authoring-checks.md),
-[diagnostics](diagnostic-checks.md), storage, service, migration, Tear, puzzle
+[diagnostics](diagnostic-checks.md), storage, service, migration, [generated Presenter](presenter-checks.md), puzzle
 and physical display cases defined on separate pages. Rows linked only to
 those cases stay out too.
 

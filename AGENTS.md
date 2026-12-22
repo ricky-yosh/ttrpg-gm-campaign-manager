@@ -31,11 +31,15 @@ Markdown file, with a takeaway, a link back, and links to the next relevant
 decisions or tests. Track proposed, blocked, implemented, and verified separately.
 Check links and state exactly what evidence exists; plans aren't test results.
 
-## Model-based testing
+## Verification
 
-Use [Anomaly Tear](https://github.com/anomalyco/tear) in development and CI,
-not the shipped runtime. Plan a headless pilot against the real CLI/JSON-RPC
-using disposable fixtures. Start with Presenter privacy and pause/resume across
-CLI and GUI edits. Qualify the runner once Blood is usable; don't assume native
-bindings. Once verified, run relevant tests for changes to covered workflows
-and preserve shrunk actions, replay tokens, and tool versions for regressions.
+Follow the [verification plan](docs/architecture/verification.md). Use pinned
+`blood test` and test-only `pkg/verify` in development and CI. Keep a single
+independent model per contract. No parallel Tear suite or shipped test tools.
+Start with [Presenter privacy](docs/architecture/presenter-checks.md) across
+CLI and GUI edits, Pause and Resume. Use trusted GM RPC headlessly, then
+repeat on the real Rune GUI after R. Require fresh disposable fixtures and
+the real CLI, JSON-RPC owner and ordered sink for E on Linux and macOS.
+After qualification rerun affected checks on changes. Preserve original and
+shrunk actions, failure identity, tokens or schedules, exact tool versions,
+manifests and captures. Keep direct integration and physical checks separate.

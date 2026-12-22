@@ -2,6 +2,8 @@
 
 [Architecture](README.md) · **Proposed J1 checks, blocked on B and T.** Use disposable packages on Linux and macOS. Keep process and lock traces, exact requests and receipts, committed revisions and before/after inventories. Compare against an independent reader or known fixture values.
 
+For concurrent trials also capture [call histories](verification.md#concurrency) across retries and lost replies. Keep lock, receipt and reopen observations independent.
+
 ## One owner
 
 - **J1-S.1** Start two clients concurrently, then try both launch orders using a headless GM test client and the CLI. Exercise two paths to the same directory, a symlink, a substituted endpoint and an identity change during open. Expect one writer and one command order. A second normalized path to the same verified directory without symlinks attaches or returns busy. Refuse unsafe paths and identity mismatches before use. Reject a wrong peer, package or nonce. A losing starter never removes the winner’s endpoint.

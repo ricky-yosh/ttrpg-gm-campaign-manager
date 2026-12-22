@@ -26,4 +26,4 @@ Compare applied groups and final versions against the owner. Check draft bytes, 
 - **Failure.** Run [J2](../architecture/journeys.md#j2-observe-an-agent) with a final dropped hint repaired by focus and by timer separately, lost save reply with more typing and races at watch. In [J3](../architecture/journeys.md#j3-reveal-a-clue) change a captured dependency and refuse stale Resume. Loss of player or control channel, or restart, must blank through re-arm until fresh review and explicit Publish.
 - **Physical routing.** Repeat [Gate D](../architecture/display.md) on a distribution build without lab hooks.
 
-Next → [Measurement and decision](session-measurement.md) · [Privacy oracle](../architecture/tear.md#actions-and-oracle)
+Next → [Measurement and decision](session-measurement.md) · [Privacy oracle](../architecture/presenter-checks.md#actions-and-oracle)
