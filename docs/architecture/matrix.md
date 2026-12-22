@@ -1,6 +1,6 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Execution lists blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+[Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Each row inherits its milestone prerequisites. Execution highlights blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
 
 [Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
@@ -16,11 +16,11 @@
 | Representative campaign review | [Scope](../../README.md#historical-builds-and-references) | [J1.5](migration.md#representative-campaign-review) | Blocked B/T/R, supported format and GM authorization |
 | Exclusive creation, safe admission, quarantine, restore and asset lifetime | [Admission](migration.md#format-and-compatibility) · [Recovery](save.md#failure-semantics) · [Retention](history.md#old-map-images) | [J1-S.5, J1-S.6, J1-S.7](storage-checks.md#recovery-and-media) | Blocked B/T, staged media also needs Presenter |
 | Session-only guarded Undo and Redo | [Commit protocol](save.md#commit-protocol) | [J1-H.1](journeys.md#j1-history-controls) | Blocked B/T |
-| Settings only → Clear Activity and Clear Undo/Redo | [History](history.md#settings--campaign--history) · [Catalog](rpc.md#catalog-boundaries) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) · [J2-S.1](service-checks.md#contract-and-delivery) | Blocked B/T, denial needs regular CLI and Settings UI needs R |
+| Settings only → Clear Activity and Clear Undo/Redo | [History](history.md#settings--campaign--history) · [Catalog](rpc.md#catalog-boundaries) | [J1-H.2, J1-H.3](journeys.md#j1-history-controls) · [J2-S.1](service-checks.md#contract-and-delivery) | Blocked B/T and test GM. Denial needs regular CLI and Settings UI needs R and ordered sink |
 | Activity, reversal and journal limits, asset release and receipt retries | [Budgets](history.md#one-journal-different-lifetimes) · [Assets](history.md#old-map-images) · [Receipts](save.md) | [J1-H.4, J1-H.5](journeys.md#j1-history-controls) | Blocked B/T |
 | JSON-RPC by default, guarded retries and bounded transfer and continuation failure | [Wire](rpc.md#wire-contract) · [Watch](sync.md#subscribe-without-a-gap) | [J2-S.1, J2-S.2, J2-S.3](service-checks.md#contract-and-delivery) | Blocked B/T, regular CLI and test GM |
 | Scoped access and actor declarations | [Catalog](rpc.md#catalog-boundaries) · [Attribution](sync.md#committed-changes) | [J2-S.4](service-checks.md#scope-and-visibility) | Blocked B/T and caller binding for scoped access |
-| Missed clears leave catch-up intact | [Cutoff propagation](sync.md#committed-changes) | [J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T and regular CLI |
+| Missed clears leave catch-up intact | [Cutoff propagation](sync.md#committed-changes) | [J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T, regular CLI and test GM |
 | Trusted attach, control loss, reattach and draft close | [Channel](rpc.md#trusted-gm-calls) · [Owner](owner.md) · [Drafts](save.md#failure-semantics) | [J2.5](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
 | CLI commit updates the private GM view without stealing focus | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
 | Private reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R and ordered sink |
@@ -28,9 +28,9 @@
 | Timing, cue controls, bursts, reduced motion and pending edits | [Controls](follow.md#follow-controls) · [Commit filter](sync.md#committed-changes) | [J2-L.3, J2-L.4, J2-L.5](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Top command search, keyboard access and pinned live rows | [Agent Activity](follow.md#open-and-pin-activity) | [J2-L.9](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Canonical Map replay and geometry fallback | [Replay](follow.md#agent-activity-and-map-replay) · [Retention](history.md) | [J2-L.8](journeys.md#j2-live-comparisons) | Blocked B/T/R |
-| Private comparisons and optional pop-out routing | [GM boundary](follow.md#gm-only) · [Inspector](follow.md#agent-activity-and-map-replay) · [Presenter](presenter.md) | [J2-L.7, J2-L.10](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R/D |
-| Authorized transaction expansion and hidden metadata | [Retention](history.md#historical-access) · [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T, historical policy and caller binding |
-| Historical access after reopen, bounded pages and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T, historical policy and caller binding |
+| Private comparisons and optional pop-out routing | [GM boundary](follow.md#gm-only) · [Inspector](follow.md#agent-activity-and-map-replay) · [Presenter](presenter.md) | [J2-L.7, J2-L.10](journeys.md#j2-live-comparisons) · [Mac](display.md) | Blocked B/T/R, lab trace and distribution build on a Mac and projector for D |
+| Authorized transaction expansion and hidden metadata | [Retention](history.md#historical-access) · [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T, regular CLI, historical access checks and caller binding |
+| Historical access after reopen, bounded pages and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T, regular CLI, historical access checks, caller binding and test GM for clears |
 | GM-only approval, frozen Pause and blank until re-armed and published | [Presenter](presenter.md) · [Reconnect](presenter.md#idle-and-reconnect) | [J3](journeys.md#j3-reveal-a-clue) | Blocked B/T and an ordered test sink |
 | Tear adapter qualification and leak replay (E) | [Test channels](tear.md#test-channels) | [J3-T.1](tear.md#qualification-and-replay) | Blocked B/T and a pinned harness |
 | Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
@@ -78,7 +78,7 @@
 - **Map authoring.** [First workflow, delegation and external art](map-decision.md#decisions-for-the-gm) need GM direction. No model or interchange format is approved.
 - **Product defaults.** [Follow activation](follow.md#follow-controls) and [local failure recording](diagnostics.md#bound-the-local-log) remain open. Select [legacy formats](migration.md#format-and-compatibility) before promising import support.
 - **Candidates.** [Dense fog masks](../research/fog-payloads.md#adoption-test), [other wire formats](../research/codec-wire.md), [puzzle helpers](puzzles.md#candidate-runtime) and [workspace layouts and Zoom](../research/workspace.md) have no adoption or runtime credit. Keep JSON-RPC and changed row spans as defaults.
-- **Trials.** Qualify [brush and snap settings](map-checks.md#gm-gestures), [retention limits](history.md#one-journal-different-lifetimes) and [performance budgets](../research/live-map-benchmark.md#decision-rule) before fixing their values.
+- **Trials.** Qualify [framing](rpc.md#wire-contract), [display lease timing](display.md#loss-and-timing), [brush and snap settings](map-checks.md#gm-gestures), [retention limits](history.md#one-journal-different-lifetimes) and [performance budgets](../research/live-map-benchmark.md#decision-rule) before fixing their values.
 - **Deferred.** The [Copy button](diagnostics.md#later-gm-window) follows CLI export. [Representative campaign review](migration.md#representative-campaign-review) needs separate authorization. Keep [caller isolation](audit.md#filter-before-paging) unclaimed until a binding is demonstrated.
 
 ## Evidence rules

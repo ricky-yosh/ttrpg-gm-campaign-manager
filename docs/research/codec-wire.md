@@ -4,7 +4,7 @@
 
 ## Negotiate once per connection
 
-After peer checks, use the existing bounded JSON/LF `hello` for all arms. Check identity, epoch, contract major, minor and capabilities first. Offer optional profiles through capabilities. No selection means J. An incompatible major, required but unsupported feature or unoffered selection fails before access. Wait for the complete JSON response before switching either direction. Never sniff, pipeline across the switch or retry a bad frame as another format.
+After peer checks, use the proposed bounded JSON/LF `hello` for all arms. Check identity, epoch, contract major, minor and capabilities first. Offer optional profiles through capabilities. No selection means J. An incompatible major, required but unsupported feature or unoffered selection fails before access. Wait for the complete JSON response before switching either direction. Never sniff, pipeline across the switch or retry a bad frame as another format.
 
 | Profile | After hello |
 | --- | --- |
@@ -13,7 +13,7 @@ After peer checks, use the existing bounded JSON/LF `hello` for all arms. Check 
 | S · selective v1 | F with kind 1 (CBOR) required only for owner → GM snapshot parts of `state.watch`, including [continuation results](../architecture/sync.md#large-replies). Check direction, request, part and fixed head before accepting. |
 | C · CBOR v1 | Same five-byte header, kind 1 throughout. Encode the same envelope fields, including `jsonrpc`, as data. This is a private protocol derived from [JSON-RPC](https://www.jsonrpc.org/specification), which specifies JSON. |
 
-Use the same typed values, text keys, decimal revision strings and bounded integers. For this corpus use definite-length [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1) with shortest integer and length forms. Exclude floats, byte strings, tags and key dictionaries. Keep receipt identity over the [canonical command](../architecture/save.md#commit-protocol) regardless of map order, RPC ID or framing. Leave stdio JSON and `--json` results/errors stable with diagnostics on stderr and success alone exiting zero.
+Use the same typed values, text keys, decimal revision strings and bounded integers. For this corpus use definite-length [CBOR](https://www.rfc-editor.org/rfc/rfc8949.html#section-3.1) with shortest integer and length forms. Exclude floats, byte strings, tags and key dictionaries. Keep receipt identity over the [canonical command](../architecture/save.md#commit-protocol) regardless of map order, RPC ID or framing. Keep stdio JSON and [machine output](../architecture/rpc.md#wire-contract) stable. Results, requested diagnostic previews and structured errors go to stdout. Only ancillary messages go to stderr. Exit zero only on success.
 
 ## Challenge both endpoints
 

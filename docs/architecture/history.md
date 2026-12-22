@@ -8,7 +8,7 @@ Keep current records, one durable change journal, the Activity cutoff and a sepa
 
 ### Historical access
 
-For [scoped history](audit.md#filter-before-paging) store the visibility classification and policy version for each changed object, field and reference on **each side** in the same transaction. Use the old policy for the old value and the new policy for the replacement, even when one edit changes both. Retain enough information to evaluate access at each revision, including after deletion. Count it in the journal budget and discard it with the group.
+**Proposed storage.** To enforce [per-value history access](audit.md#filter-before-paging), store the visibility classification and policy version for each changed object, field and reference on **each side** in the same transaction. Use the old policy for the old value and the new policy for the replacement, even when one edit changes both. Retain enough information to evaluate access at each revision, including after deletion. Count it in the journal budget and discard it with the group.
 
 Require historical permission and current permission. A later grant cannot expose an earlier secret. If either check is impossible, withhold the value and any revealing comparison. These private checks are independent of [projector eligibility](presenter.md#private-construction).
 
