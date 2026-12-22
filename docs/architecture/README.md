@@ -13,6 +13,6 @@ Follow the [milestones](milestones.md) from backend and both CLIs to the Rune GU
 | Build or revise a map (planned) | [Mill Lane walkthrough](map-authoring.md) · [Decision record](map-decision.md) · [Agent tools](map-tools.md) | [Authoring checks](map-authoring-checks.md) · [Matrix](matrix.md#map-authoring) |
 | Reveal a clue | [Presenter](presenter.md) · [Puzzle plugins](puzzles.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Physical output](display.md) |
 
-[Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/post-merge-audit.md) · [PR reports](projections.md) · [Native report approval](projections-native.md)
+[Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/architecture-audit.md) · [PR reports](projections.md) · [Native report approval](projections-native.md)
 
 Research → [RPC alternatives](../research/rpc-codecs.md) · [Workspace and Zoom](../research/workspace.md) · [Debug and diagnostics](../research/debug-and-diagnostics.md)

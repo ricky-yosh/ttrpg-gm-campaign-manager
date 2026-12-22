@@ -1,10 +1,10 @@
 # How can the GM see an agent edit without leaving their work?
 
-[Architecture](README.md) · **GM-only feedback, runtime pending.** Find Agent Activity in the visible command search at the top of the GM window. Follow controls feedback. [Committed edits](sync.md#protect-the-draft) still apply with Follow off. An edit never opens a panel, window or tab by itself.
+[Architecture](README.md) · **Private, uninterrupted editing is required.** Follow controls feedback. [Committed edits](sync.md#protect-the-draft) still apply with Follow off. An edit never opens a panel, window or tab by itself. [PR #6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) proposed command search and live Agent Activity. All runtime checks are pending.
 
 ## Open and pin Activity
 
-Click the top search or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restoration, pin persistence and Zoom](../research/workspace.md) remain research.
+Click the visible search at the top of the GM window or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work in the current window. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restoration, pin persistence across launches and Zoom](../research/workspace.md) remain research.
 
 The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Check [both sides of retained changes](history.md#historical-access) before displaying any details or calculating a ghost. Recheck on replay and dismiss details on lost access or clear.
 

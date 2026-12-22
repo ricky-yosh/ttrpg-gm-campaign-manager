@@ -20,7 +20,7 @@ Reviewed local Git history, the available project instructions and the standalon
 
 ## Current alignment
 
-Compared the local audit at `234fae0` with [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382). The GM’s audit brief confirms the [delivery order](../architecture/milestones.md) and the defaults below. The [matrix](../architecture/matrix.md) tracks execution separately.
+The `f2aaf1f` checkpoint compared the local audit at `234fae0` with [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382). The GM’s audit brief confirms the [delivery order](../architecture/milestones.md) and the defaults below. The [matrix](../architecture/matrix.md) tracks execution separately.
 
 | Source and gap | Where to verify the correction |
 | --- | --- |
@@ -29,4 +29,4 @@ Compared the local audit at `234fae0` with [main at `c84afaf`](https://github.co
 | Main lacked the local [RPC](rpc-codecs.md) and [live map](live-map-updates.md) research from `d3472c9` and `62f04db`. The brief confirms JSON-RPC, local drag preview, one release commit and changed fog spans. | [Map checks](../architecture/map-checks.md) include zoom and edges. [Data reconnect](../architecture/journeys.md#j2-observe-an-agent) and [blank player recovery](../architecture/presenter.md#idle-and-reconnect) have different outcomes. [Byte counts](fog-payloads.md) cannot establish battery life, zero redraws or projector safety. |
 | [PR #16](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/16) superseded the local Pages instructions. | [Native report approval](../architecture/projections-native.md) is separate from app evidence. |
 
-Next → [Current open choices](../architecture/matrix.md#open-choices) · [Report scope](../architecture/projections.md#what-the-counts-cover)
+Next → [Full architecture audit](architecture-audit.md) · [Current open choices](../architecture/matrix.md#open-choices) · [Report scope](../architecture/projections.md#what-the-counts-cover)
