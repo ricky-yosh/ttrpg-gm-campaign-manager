@@ -20,8 +20,8 @@
 | Scoped access and actor declarations | [Catalog](rpc.md#catalog-boundaries) · [Attribution](sync.md#committed-changes) | [J2-S.4](service-checks.md#scope-and-visibility) | Blocked B/T and caller binding for scoped access |
 | Missed clears leave catch-up intact | [Cutoff propagation](sync.md#committed-changes) | [J2-S.5](service-checks.md#scope-and-visibility) | Blocked B/T and regular CLI |
 | Trusted attach, control loss, reattach and draft close | [Owner](owner.md) · [Drafts](save.md#failure-semantics) | [J2.5](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
-| CLI commit updates the private GM view without stealing focus | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R |
-| Reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| CLI commit updates the private GM view without stealing focus | [RPC](rpc.md) · [Typed feed](sync.md#committed-changes) | [J2.1](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
+| Private reconnect, ambiguous replies and draft conflicts | [Watch](sync.md#subscribe-without-a-gap) · [Drafts](sync.md#protect-the-draft) | [J2.2, J2.3, J2.4](journeys.md#j2-observe-an-agent) · [J2-L.6](journeys.md#j2-live-comparisons) | Blocked B/T/R and ordered sink |
 | Visible emphasis and quiet offscreen command-bar cue | [Follow](follow.md#one-rule-for-every-target) | [J2-L.1, J2-L.2](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Timing, cue controls, bursts, reduced motion and pending edits | [Controls](follow.md#follow-controls) · [Commit filter](sync.md#committed-changes) | [J2-L.3, J2-L.4, J2-L.5](journeys.md#j2-live-comparisons) | Blocked B/T/R |
 | Top command search, keyboard access and pinned live rows | [Agent Activity](follow.md#open-and-pin-activity) | [J2-L.9](journeys.md#j2-live-comparisons) | Blocked B/T/R |
@@ -34,16 +34,17 @@
 | Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
 | Physical audience output and routing (D) | [Presenter](presenter.md) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
 | Puzzle confinement and cleanup (H) | [Puzzle boundary](puzzles.md) | [J3-P.1](puzzles.md#puzzle-checks) | Blocked B and a Mac helper |
-| Temporary GM-operated TypeScript puzzle plugin through Resume | [Puzzle still](puzzles.md) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
+| GM-operated TypeScript puzzle, approved still and separate result edit | [Private play](puzzles.md#private-play) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
 
 ## Live maps
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
 | One guarded token move or fog row batch with complete Undo and retry-safe Redo | [Commit and reverse](map-edits.md#commit-and-reverse) | [J1-M.1, J1-M.2, J1-M.3, J1-M.4](map-checks.md#owner-commands) | Blocked B/T, test build for rollback |
-| Local preview, cancel and one undoable release | [Map gestures](map-edits.md#preview-and-release) | [J2-M.1](map-checks.md#gm-gestures) | Blocked B/T/R |
-| Atomic CLI fog update, missing parts and wrong base | [Map deltas](map-edits.md#commit-and-reverse) · [Catch-up](sync.md#subscribe-without-a-gap) | [J2-M.2](map-checks.md#gm-gestures) | Blocked B/T/R |
-| CLI refreshes the visible pin without interrupting notes | [Open Map](map-edits.md#apply-a-remote-pin-move) · [Typed feed](sync.md#committed-changes) | [J2-L.2](journeys.md#j2-live-comparisons) | Blocked B/T/R |
+| Private preview, cancel and one undoable release | [Map gestures](map-edits.md#preview-and-release) · [Save](save.md) | [J2-M.1](map-checks.md#gm-gestures) | Blocked B/T/R and ordered sink |
+| Atomic CLI fog update, missing parts and wrong base | [Map deltas](map-edits.md#commit-and-reverse) · [Catch-up](sync.md#subscribe-without-a-gap) | [J2-M.2](map-checks.md#gm-gestures) | Blocked B/T/R and ordered sink |
+| Brush footprints and token snapping across zoom and edge cases | [Sampling](map-edits.md#preview-and-release) | [J2-M.3](map-checks.md#gm-gestures) | Blocked B/T/R and candidate settings |
+| CLI pin move during typing, live and after data reconnect | [Open Map](map-edits.md#apply-a-remote-pin-move) · [Drafts](sync.md#protect-the-draft) | [J2-L.2](journeys.md#j2-live-comparisons) · [J2.2](journeys.md#j2-observe-an-agent) | Blocked B/T/R and ordered sink |
 | Approved reveal, blank reconnect and unchanged display without app redraws | [Player surface](presenter.md#idle-and-reconnect) | [J3-D.4, J3-D.5, J3-D.6](display.md#live-map-checks) | Blocked B/T/R, distribution build and projector for D |
 | Live session traffic, responsiveness and zero static player redraws | [Trial budgets](../research/live-map-benchmark.md#decision-rule) | [J3-M.1](map-checks.md#workload-budget) | Blocked B/T/R and Mac lab. Physical output needs D. Energy pending qualified metering |
 
@@ -60,7 +61,8 @@
 ## Open choices
 
 - **Product defaults.** [Follow activation](follow.md#follow-controls) and [local failure recording](diagnostics.md#bound-the-local-log) remain open. Select [legacy formats](migration.md#format-and-compatibility) before promising import support.
-- **Candidates.** [Dense fog masks](../research/fog-payloads.md#adoption-test), [other wire formats](../research/codec-wire.md), [puzzle helpers](puzzles.md) and [workspace layouts and Zoom](../research/workspace.md) have no adoption or runtime credit. Keep JSON-RPC and changed row spans as defaults.
+- **Candidates.** [Dense fog masks](../research/fog-payloads.md#adoption-test), [other wire formats](../research/codec-wire.md), [puzzle helpers](puzzles.md#candidate-runtime) and [workspace layouts and Zoom](../research/workspace.md) have no adoption or runtime credit. Keep JSON-RPC and changed row spans as defaults.
+- **Trials.** Qualify [brush and snap settings](map-checks.md#gm-gestures), [retention limits](history.md#one-journal-different-lifetimes) and [performance budgets](../research/live-map-benchmark.md#decision-rule) before fixing their values.
 - **Deferred.** The [Copy button](diagnostics.md#later-gm-window) follows CLI export. [Representative campaign review](migration.md#representative-campaign-review) needs separate authorization. Keep [caller isolation](audit.md#filter-before-paging) unclaimed until a binding is demonstrated.
 
 ## Evidence rules

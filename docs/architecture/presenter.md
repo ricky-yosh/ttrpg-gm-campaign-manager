@@ -29,7 +29,7 @@ Unlike a saved show checkpoint, volatile Live and Next cost restaging after rest
 
 ## Idle and reconnect
 
-Retain the approved surface while the generation and route are safe. No player polling or frame builds and sends during idle, private edits or staging. Unchanged pixels require zero app redraws or presents. Count OS compositing on exposure separately. Keep safety monitoring active. If integrity is lost, blank.
+Retain the approved surface while the generation and route are safe. Idle, private edits and staging cause no player polling, Live rebuild or player delivery. Stage builds only private Next. [GM head checks](sync.md#subscribe-without-a-gap) are independent. Unchanged player pixels require zero app redraws or presents. Count OS compositing on exposure separately. Keep safety monitoring active. If integrity is lost, blank.
 
 A new Publish or Resume with identical pixels still requires approval, delivery and acknowledgement. Reuse the retained surface without drawing only within the same valid generation. Never reconstruct Live from the current map or Next.
 

@@ -14,8 +14,9 @@
 
 ## GUI and the table
 
-- **Shared editing.** After both CLIs and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Use the ordered sink for output assertions. Reserve physical checks for D.
-- **In-person play.** With shared editing and Presenter, recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md), including [Follow and inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately. Exercise [puzzles](puzzles.md#puzzle-checks) after H and D. Verify the [later Copy button](diagnostic-checks.md#copy-in-the-gm-window) under D.
+- **Shared editing.** After both CLIs, headless Presenter and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Use the ordered sink for output assertions. Reserve J2-L.7 for D.
+- **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md), including [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
+- **Later features.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 
 Isolated feasibility probes can run when technically possible. Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
