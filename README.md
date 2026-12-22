@@ -12,8 +12,9 @@ with local Turso**, the [regular CLI](docs/architecture/rpc.md) and a separate
 [development-only Debug CLI](docs/architecture/debug.md), then the **Rune
 frontend written in Blood**. Linux is for cloud development and headless checks.
 
-This repository is documentation only. The [Blood starter on Linux](docs/research/blood-linux.md)
-passed. Campaign GM’s [stack probes](docs/architecture/gates.md) and app behavior
+This repository is documentation only. The Blood starter passed on
+[Linux x86-64](docs/research/blood-linux.md) and [Apple Silicon](docs/research/blood-macos.md).
+Campaign GM’s [stack probes](docs/architecture/gates.md) and app behavior
 remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
 to the [acceptance journeys](docs/architecture/journeys.md) and
 [open choices](docs/architecture/matrix.md#open-choices).

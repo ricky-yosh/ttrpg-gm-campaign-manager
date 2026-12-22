@@ -6,7 +6,7 @@
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
-| Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on owner and client trials on Linux and macOS. Only the [Linux starter](../research/blood-linux.md) passed |
+| Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on owner and client trials on Linux and macOS. Only the starter passed on [Linux](../research/blood-linux.md) and [macOS](../research/blood-macos.md) |
 | Embedded storage, binding and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and binding qualification |
 | Rune windows in Blood and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and Rune integration |
 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | [Owner](owner.md) · [Session lifetime](save.md#commit-protocol) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T and regular CLI |

@@ -60,4 +60,4 @@ The unedited starter passed one test in each mode with zero skips or refusals. B
 
 **If the linker reports a thread-local storage mismatch**, check which linker Blood can [discover](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/compiler/drive_core/toolchain/link_toolchain.blood#L52-L75). With GNU ld 2.44 here, the release build succeeded while default test and run failed. Putting `ld.lld` on PATH fixed both in a fresh starter.
 
-Next → [Gate B](../architecture/gates.md) · [Owner checks](../architecture/storage-checks.md#one-owner) · [Implementation matrix](../architecture/matrix.md)
+Next → [Apple Silicon setup](blood-macos.md) · [Gate B](../architecture/gates.md) · [Owner checks](../architecture/storage-checks.md#one-owner) · [Implementation matrix](../architecture/matrix.md)
