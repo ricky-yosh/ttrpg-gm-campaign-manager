@@ -1,16 +1,22 @@
-# What can be verified first?
+# Which work comes first?
 
-[Architecture](README.md) · **Proposed order. Every milestone is blocked.** Use the [gate experiments](gates.md) for prerequisites and the [manual matrix](matrix.md) for evidence. A passing probe unlocks work. Each product claim needs its own run.
+[Architecture](README.md) · **Accepted order, all runtime work pending.** Build the owner and storage, then the regular CLI and dev-only Debug CLI, before product GUI work. Debug never ships. The [probes](gates.md) name technical prerequisites. A passing probe alone earns no product claim.
 
-| Milestone | Prerequisites | Exit checks |
+## Backend and CLI first
+
+| Stage | Prerequisites | Exit evidence |
 | --- | --- | --- |
-| One local owner | B on Linux and macOS | Exercise the lock, peer checks, both launch orders and shutdown with test peers. Repeat with disposable packages in [J1-S](storage-checks.md#one-owner) after T. |
-| Durable campaign | B and T | [J1](journeys.md#j1-save-and-reopen), [guard and recovery checks](storage-checks.md) and [J1-H.1, J1-H.4 and J1-H.5](journeys.md#j1-history-controls) on disposable packages. Run the owner portions of J1-H.2 and J1-H.3 here. Qualify each [upgrade reader](migration.md) separately. |
-| CLI and service | Durable campaign | [Wire, retry and resync checks](service-checks.md), [history privacy](journeys.md#j2-history-privacy) with proven caller binding and [offline diagnostics](diagnostic-checks.md#offline-report) on a distribution build. |
-| Private presentation | Durable campaign, CLI, trusted GM control and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) at the output boundary, then E and [generated replay](tear.md#qualification-and-replay). Run [Debug setup](diagnostic-checks.md#disposable-setup) and [save fault checks](diagnostic-checks.md#save-and-restart) in test builds only. |
-| Shared editing on Mac | Durable campaign, CLI and R | [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons) and [Settings UI for J1-H.2 and J1-H.3](journeys.md#j1-history-controls). Verify physical routing under D. |
-| In-person session | Shared editing, private presentation and a distribution build | [Test controls absent](diagnostic-checks.md#release-boundary) and [physical display D](display.md). Check [puzzles](puzzles.md#puzzle-checks) after D and H. Verify the [later Copy button](diagnostic-checks.md#copy-in-the-gm-window) separately. |
+| Local owner | B on Linux and macOS | Lock, peer checks, shutdown and both launch orders with test peers. Exercise [real package races](storage-checks.md#one-owner) with the CLI after T. |
+| Durable campaign | Owner and T | Run [J1 save and reopen](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls) and [storage checks](storage-checks.md#guarded-records). Exercise staged media later with Presenter. Qualify each [upgrade reader](migration.md) separately. |
+| Regular CLI | Durable campaign | Run [service checks](service-checks.md), [history privacy](journeys.md#j2-history-privacy) with proven caller binding, [offline export](diagnostic-checks.md#offline-report) on a distribution build and [map commands](map-checks.md#owner-commands). Inject rollback later with Debug. |
+| Dev-only Debug CLI | Regular CLI and isolated test owner | [Seed disposable fixtures](diagnostic-checks.md#disposable-setup). Arm a named fault, exercise the real CLI, complete J1-M.3 rollback and [prove direct denial](diagnostic-checks.md#release-boundary) on ordinary development and distribution endpoints. No Rune or projector needed. |
+| Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. Qualify E for [generated replay](tear.md#qualification-and-replay) independently. |
 
-The Rune and helper probes R and H can start after B while T is pending. The deterministic J3 checks and Mac tests can proceed independently of E. No generated run replaces projector evidence. [Representative campaign review](migration.md#representative-campaign-review) needs separate authorization. The [workspace options](../research/workspace.md) remain research.
+## GUI and the table
 
-Next → [Evidence rules](matrix.md#evidence-rules) · [Three journeys](journeys.md)
+- **Shared editing.** After both CLIs and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Use the ordered sink for output assertions. Reserve physical checks for D.
+- **In-person play.** With shared editing and Presenter, recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md), including [Follow and inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately. Exercise [puzzles](puzzles.md#puzzle-checks) after H and D. Verify the [later Copy button](diagnostic-checks.md#copy-in-the-gm-window) under D.
+
+Isolated feasibility probes can run when technically possible. Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
+
+Next → [Implementation matrix](matrix.md) · [Acceptance journeys](journeys.md)

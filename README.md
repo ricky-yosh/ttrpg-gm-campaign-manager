@@ -1,40 +1,42 @@
 # TTRPG GM Campaign Manager
 
-A local-first workspace for an in-person game master. Prepare the campaign,
-run the session on a Mac, and show players only what you choose on a separate
-read-only projector display. Players don't need their own devices.
+Campaign GM is a local, offline Mac app operated by the GM at the table.
+Players need no devices and see only what the GM
+explicitly publishes to a separate, read-only projector.
 
 ## Start here: clean-sheet architecture research
 
-Read the [architecture decisions and acceptance journeys](docs/architecture/README.md).
-Follow the [milestones](docs/architecture/milestones.md) and [manual evidence matrix](docs/architecture/matrix.md).
-[Projections](docs/architecture/projections.md) compares a subset of those contracts.
-Interactive reports in the PR’s **Artifacts** tab require separate approval.
+Start with the [architecture and workflows](docs/architecture/README.md).
+The [delivery order](docs/architecture/milestones.md) is a **Blood backend
+with local Turso**, the [regular CLI](docs/architecture/rpc.md) and a separate
+[development-only Debug CLI](docs/architecture/debug.md), then the **Rune
+frontend written in Blood**. Linux is for cloud development and headless checks.
 
-The next version is a clean-sheet design. The intended stack is a **Blood
-backend, local Turso storage, and a Rune frontend in Blood**. macOS is the
-product target. Linux is for cloud development and headless checks. The
-Rust/Rune and React/Tauri apps are historical references for workflows and
-data compatibility.
-
-This phase is documentation only. Research and recommend the backend and its
-contracts before designing the full GUI: who owns campaign state, how edits
-are saved and recovered, how the CLI and GUI share one source of truth, and
-how the projector gets only approved content. Treat Blood toolchain, Turso
-integration, and Rune bindings as qualification gates until tested.
+This is documentation only. The [stack probes](docs/architecture/gates.md)
+and all app behavior remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
+to the [acceptance journeys](docs/architecture/journeys.md).
+[Projections](docs/architecture/projections.md) compares only a subset of the contracts.
+Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
 ## Product requirements to carry forward
 
-- Prepare and run sessions with linked NPCs, factions, locations, items, story
-  threads, and notes. Derive faction member lists from NPC affiliations.
-- Run maps and encounters with grids, tokens, and fog. Support short-lived,
-  GM-operated TypeScript puzzles; research their runtime and boundary.
-- Keep GM information private by default. **Live** is what players see;
-  **Next** is private staging. **Pause** holds the current output while the GM
-  prepares or navigates. **Resume** reveals the staged content when approved.
-- Make agents first-class users through a discoverable CLI. A CLI edit should
-  be visible in the GM GUI, with an option to follow what changed without
-  losing your place. An edit must not bypass the projector's publish boundary.
+- [Prepare and save](docs/architecture/model.md) linked NPCs, factions, locations,
+  items, threads, sessions and notes. Derive membership from NPC affiliations.
+  Keep [Undo and Redo](docs/architecture/history.md) local to the open session.
+- Run encounters on [maps](docs/architecture/map-edits.md) with grids, pins,
+  tokens and fog. Preview token drags locally and commit one undoable move
+  on release. Send one batch of changed row spans per fog stroke.
+  The packed mask remains a [candidate](docs/research/fog-payloads.md).
+- Give agents a discoverable CLI. JSON-RPC is the default. An accepted edit
+  [updates the open GM view](docs/architecture/sync.md) without moving focus,
+  losing drafts or publishing. [Follow](docs/architecture/follow.md) controls feedback.
+- Keep GM data private by default. [Pause](docs/architecture/presenter.md)
+  holds Live while the GM stages Next. Resume reveals only the reviewed frame.
+  An unchanged player frame requires no app redraws. Safety stops override Pause.
+  After display loss or restart, stay blank until the GM re-arms and publishes.
+  Only the GM operates [temporary TypeScript puzzle plugins](docs/architecture/puzzles.md).
+- [Preview safe diagnostics](docs/architecture/diagnostics.md) offline from
+  the regular CLI first. Add explicit Copy in the GM window later. Never upload automatically.
 
 ## Documentation style
 
@@ -48,6 +50,7 @@ for the pattern, not the required size.
 
 ## Historical builds and references
 
+Use the retired Rust/Rune and React/Tauri apps only for workflow and migration evidence.
 The [native Mac port](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/3)
 was a Rust/Rune test build. [The reset](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/4)
 removed both apps. The [old picker](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/9f78cf259400538c87b39a82ce38450f37e91920/apps/campaign-native/src/main.rs#L494)

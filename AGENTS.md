@@ -7,13 +7,16 @@ references. This is a clean-sheet, docs-only phase. The Rust/Rune and Tauri
 implementations are sources for real workflows and data compatibility, not
 design constraints. Do not restore legacy code or touch existing campaigns.
 
-- Research the backend first: Blood, local Turso, and an intended Blood/Rune
-  frontend. Target macOS for play and Linux for cloud/headless checks. Treat the
-  compiler, DB integration, and bindings as unverified until demonstrated.
+- Follow the [delivery order](docs/architecture/milestones.md). Research the Blood
+  backend and local Turso, regular JSON-RPC CLI and dev-only Debug CLI first.
+  The Rune GUI in Blood comes later. Target macOS for play and Linux for cloud
+  and headless checks. Treat the compiler, DB integration and bindings as
+  unverified until demonstrated.
 - Design one authoritative campaign state for CLI and GUI clients. Specify how
   an already-open GM window observes a CLI commit, recovers after disconnect,
   and preserves unrelated drafts. GM edits and navigation must never bypass
-  explicit publication or alter a paused player view.
+  explicit publication or alter a paused player view. Apply [safety stops](docs/architecture/presenter.md#idle-and-reconnect)
+  even during Pause. Reconnection alone never restores a player frame.
 - Use independent Luna research lanes for distinct questions when available.
   Compare alternatives against primary sources. Have a separate reviewer
   challenge the synthesis. Continue through routine choices; surface decisions

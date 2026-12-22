@@ -1,0 +1,24 @@
+# When does a map gesture become an edit?
+
+[Architecture](README.md) · **Accepted behavior, unverified.** Preview locally. Release sends one guarded [JSON-RPC command](rpc.md#wire-contract) per changed gesture. One token move or batch of changed fog rows gets one revision and one Undo entry. Neither publishes.
+
+## Preview and release
+
+Keep the preview local to the GM view. Capture the target ID, map, geometry and read/write versions at the start. Coalesce paints of affected regions without losing the brush path. Before submission, cancel on Escape, capture or connection loss, invalid release or no net change. Save and Stage never include previews. After submission, reconcile an uncertain outcome [by key](save.md#failure-semantics).
+
+- **Token.** Move a local ghost. Release submits the final destination. The owner rechecks map membership, bounds, snapping and placement rules against the guarded geometry. Discard a rejected preview and show the current position. Never silently apply an old drag to a new grid.
+- **Fog.** Use a fixed reveal or conceal value per stroke. Sample the brush in the map's fog raster, independent of display zoom and tabletop grid. Deduplicate touched cells and remove those already at the requested value. Send maximal sorted spans `[row, firstColumn, exclusiveEnd]` of changed cells in one JSON command. A [dense binary mask](../research/fog-payloads.md#adoption-test) is a research candidate only. Raster dimensions and transform belong to the geometry guard. A single fog version keeps conflicts simple. A later stroke on that layer invalidates an older base even across disjoint cells. Qualify brush sampling and snapping against fixed footprints before choosing defaults.
+
+## Commit and reverse
+
+Use the [owner commit protocol](save.md#commit-protocol), including receipt lookup before version checks. Reject unchanged destinations, empty edits, malformed, overlapping or out-of-bounds spans and cells already at the requested value. Validate sorted maximal runs and bound their total area before expansion.
+
+Admit these gestures only if the [request](rpc.md#wire-contract) and its complete inverse fit their respective limits. Otherwise ask for a smaller gesture before writing anything. Never split a release into independent commits. Other groups retain the [oversized history rule](history.md#one-journal-different-lifetimes).
+
+Preserve exact before/after values for the changed cells or token in one journal group and one session reversal. Send these changes through [normal catch-up](sync.md#subscribe-without-a-gap) against the matching base. Reuse the image and untouched map records. Undo and Redo restore those values as fresh guarded commits without rerunning brush sampling. Reject a changed target or geometry. An unrelated note survives. Reversing a change still advances versions. It cannot restore a [stale Next approval](presenter.md#serialized-transitions). [Expiry and clearing](history.md) still apply.
+
+## Apply a remote pin move
+
+Apply the [committed group](sync.md#committed-changes) once. Refresh the real pin and hit targets in the open Map. Invalidate both footprints and affected labels, reuse the unchanged image and preserve editor state. While typing, [Follow](follow.md#one-rule-for-every-target) permits only a quiet cue even with both cells visible. Preserve a conflicting local draft for explicit resolution. Only [publication](presenter.md) changes Live.
+
+Next → [Map checks](map-checks.md) · [Alternatives](../research/live-map-updates.md) · [Matrix](matrix.md#live-maps)

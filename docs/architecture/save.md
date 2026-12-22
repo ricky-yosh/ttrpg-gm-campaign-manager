@@ -1,6 +1,6 @@
 # When is an edit saved?
 
-[Architecture](README.md) · **Proposed, durability blocked on Turso qualification.** Every accepted edit is a durable save. Typing is a local draft until Apply. Save submits pending edits as one command and waits for a receipt. Never report a pending or uncertain save as successful.
+[Architecture](README.md) · **Durable commits required. Turso qualification pending.** Typing stays local until explicit Apply or Save. Submit the intended edits together and wait for a receipt. Exclude unrelated drafts and [gesture previews](map-edits.md#preview-and-release). Never report a pending or uncertain save as successful.
 
 ## Commit protocol
 

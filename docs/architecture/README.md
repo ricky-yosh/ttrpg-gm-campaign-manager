@@ -1,14 +1,15 @@
 # Campaign GM architecture
 
-[Product brief](../../README.md) · **Proposed design.** One local Blood owner commits campaign changes. Only GM approval reveals new content. Safety stops blank the display.
+[Product brief](../../README.md) · **Accepted direction, runtime pending.** One local Blood owner and embedded Turso serve the GM on macOS. The GM alone publishes to a separate read-only projector. Linux covers development and headless checks.
 
-| Start here | Follow the decision |
-| --- | --- |
-| Save session work | [Owner](owner.md) → [Campaign model](model.md) → [Commit and recovery](save.md) → [History](history.md) → [Package upgrades](migration.md) |
-| Watch an agent edit | [RPC](rpc.md) → [GUI catch-up](sync.md) → [Follow](follow.md) · [Query history](audit.md) · [Workspace research](../research/workspace.md) |
-| Reveal a clue | [Presenter](presenter.md) → [Puzzles](puzzles.md) |
-| Qualify the stack | [Milestones](milestones.md) → [Probes](gates.md) → [Tear pilot](tear.md) · [Mac display](display.md) |
-| Reproduce or report a failure | [Research brief](../research/debug-and-diagnostics.md) → [Dev-only Debug](debug.md) · [Copy Diagnostics](diagnostics.md) · [Checks](diagnostic-checks.md) |
-| Audit coverage | [Post-merge audit](../research/post-merge-audit.md) · [Matrix](matrix.md) → [Three acceptance journeys](journeys.md) · [PR reports](projections.md) · [Native report approval](projections-native.md) |
+Follow the [milestones](milestones.md) from backend and both CLIs to the Rune GUI in Blood. The [implementation matrix](matrix.md) separates [decisions from evidence](matrix.md#evidence-rules).
 
-The GM runs the app offline on macOS. Linux covers development and headless checks. Players need only the read-only projector.
+| Workflow | Contract | What would prove it? |
+| --- | --- | --- |
+| Save and reopen | [Owner](owner.md) → [Model](model.md) → [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1](journeys.md#j1-save-and-reopen) |
+| Make and observe an edit | [JSON-RPC](rpc.md) → [Catch-up](sync.md) → [Follow](follow.md) · [Query history](audit.md) | [Service](service-checks.md) · [J2](journeys.md#j2-observe-an-agent) |
+| Reproduce or explain a failure | [Dev-only Debug](debug.md) · [Offline diagnostics and later Copy](diagnostics.md) | [Distribution and privacy](diagnostic-checks.md) |
+| Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac trials](../research/live-map-benchmark.md) |
+| Reveal a clue | [Presenter](presenter.md) · [Puzzle plugins](puzzles.md) | [J3](journeys.md#j3-reveal-a-clue) · [Tear](tear.md) · [Physical output](display.md) |
+
+[Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/post-merge-audit.md) · [PR reports](projections.md) · [Native report approval](projections-native.md)

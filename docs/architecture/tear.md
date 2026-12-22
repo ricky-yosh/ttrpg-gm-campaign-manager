@@ -16,22 +16,22 @@ Attach a test-only display substitute at the production output boundary. It supp
 
 ## Actions and oracle
 
-Record blank Start and approved A before generating actions. Generate short sequences of four action families, varying their arguments.
+Record blank Start and an acknowledged Publish of A before generating actions. Generate short sequences of four action families, varying their arguments.
 
 - **Edit** private notes, public labels and dependencies via CLI or GM RPC. Include stale writes. Vary private navigation locally in the GM adapter without a campaign write. Use fixture variants with known expected images.
 - **Pause** or repeat Pause.
 - **Stage** A or B, including replacement and a forbidden agent RPC attempt. Check that ordinary CLI discovery omits control verbs and direct requests fail on the agent channel.
-- **Reveal** via GM Resume or running Publish, varying correct, stale and missing approval and trying agent calls.
+- **Reveal** via GM Resume or running Publish, varying correct, stale and missing approval and trying agent calls. Include the no-reveal alternative, [Continue current](presenter.md#serialized-transitions), with valid and stale frame identity.
 
 Keep an independent model of mode, approved pixels, stage identity, dependency versions and output generation. Use hand-authored expected tiny rasters and allowed envelope fields, never the production sanitizer. After each action wait for its completion and the ordered sink drain, then compare GM-visible mode and Next status to the model and check the entire output interval. Timeouts fail the harness. Tear chooses actions, not the Blood clock, OS scheduler or database I/O. Avoid timers and sleeps.
 
 1. Compare the exact sequence of allowed deliveries for the current action. A previously approved image can still be wrong now. Stage and rejected commands must deliver no candidate. Fail on any extra field, private byte, hidden marker, raw asset or transient unauthorized frame, even if immediately replaced.
-2. During these actions Pause holds the latched image until valid Resume. Test safety blanking separately in [J3](journeys.md#j3-reveal-a-clue). Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
+2. Pause holds the latched image. Valid Continue current exits Pause and discards Next with no delivery. Test safety blanking separately in [J3](journeys.md#j3-reveal-a-clue). Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
 
 ## Qualification and replay
 
 - **J3-T.1** Qualify [gate E](gates.md) by planting premature Stage delivery in a test build. Require detection, shrinking and two fresh reproductions with the same failure identity. Run the minimized sequence on the clean build and require a pass. Compare build manifests. Require a separate [release check](diagnostic-checks.md#release-boundary) for distribution.
-- **J3-T.2** Require generated coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Include GM edits, replacement, repeat Pause, forbidden agent operations and successful running Publish. A run missing required paths is incomplete. The ordered races in [J3](journeys.md#j3-reveal-a-clue) use separate controlled trials.
+- **J3-T.2** Require generated coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Include GM edits, replacement, repeat Pause, accepted and rejected Continue current, forbidden agent operations and successful running Publish. In a map variant use a [fog change](map-edits.md) and its guarded Undo as edits. Restoring cells still leaves the old approval stale because versions advanced. A run missing required paths is incomplete. Run races and channel loss separately under [J3](journeys.md#j3-reveal-a-clue).
 
 Retain [failure identity and replay command](https://github.com/anomalyco/tear/blob/0261c0888f33ab2eee27bf56910f56ae65d57de7/web/book/src/content/docs/mbt/failures.mdx), token, seed, original and shrunk actions, manifest, expected/actual captures and transcript. Replay on the pinned failing build, then carry the minimized trace as a regression on the fix. Rerun on covered changes after qualification.
 

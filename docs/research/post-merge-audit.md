@@ -12,10 +12,16 @@
 | Missing coverage guard | The baseline extractor included 29 IDs and omitted the five separately defined diagnostic cases. [The coverage test](../../.github/projections/journey-contracts/test_coverage.py) checks all manual case routes without expanding [the report](../architecture/projections.md#what-the-counts-cover). |
 | Stale report links | The original publisher could keep an obsolete link. [Publisher tests](../../scripts/test-publish-projections.py) now cover the reviewed revision, comment ordering, failure and recovery. |
 
-## Open decisions and evidence limits
+## Open decisions and evidence limits at that baseline
 
 Choose the [local recording default](debug-and-diagnostics.md#what-should-a-gm-share), which [legacy formats](../architecture/migration.md) to qualify and whether to prototype [workspace options](workspace.md). Follow defaults and retention limits need trials. Caller binding and all [stack gates](../architecture/gates.md) remain unqualified.
 
 Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. [Native viewer evidence](../architecture/projections-native.md#local-evidence) is tracked separately.
 
-Next → [Manual matrix](../architecture/matrix.md) · [Report scope](../architecture/projections.md#what-the-counts-cover)
+## Later alignment
+
+The GM’s audit brief confirmed [both CLIs before the GUI](../architecture/milestones.md), the [JSON-RPC default](../architecture/rpc.md) from `d3472c9` and the [map gestures](../architecture/map-edits.md) and [projector behavior](../architecture/presenter.md#idle-and-reconnect) studied in `62f04db`. Both research commits started from the `e735940` line. Their [byte counts](fog-payloads.md) cannot establish battery life or projector safety.
+
+Compared the local audit at `234fae0` with [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382). [PR #16](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/16) supersedes the old Pages workflow. Keep [native report approval](../architecture/projections-native.md) separate from app evidence.
+
+Next → [Current open choices](../architecture/matrix.md#open-choices) · [Report scope](../architecture/projections.md#what-the-counts-cover)

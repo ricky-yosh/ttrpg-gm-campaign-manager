@@ -42,7 +42,7 @@ For each ID the report compares normalized step text and the requirement,
 decision and execution cells of rows linked to that ID in the verification column.
 
 Shared setup, headings and verification prose are outside the comparison.
-A change confined to the [diagnostic checks](diagnostic-checks.md), storage,
+A change confined to the [map checks](map-checks.md), [diagnostic checks](diagnostic-checks.md), storage,
 service, migration, Tear, puzzle or physical display checks may yield **zero**
 changes. Rows linked solely to those pages also stay out. Review those diffs
 directly. The [offline coverage test](../../.github/projections/journey-contracts/test_coverage.py)

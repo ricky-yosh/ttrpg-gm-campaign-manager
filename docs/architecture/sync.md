@@ -1,6 +1,6 @@
 # How does an open GM window stay current?
 
-[Architecture](README.md) · **Proposed.** Push ordered revision hints and pull committed changes. Keep the editor buffer separate from the synchronized cache.
+[Architecture](README.md) · **Accepted behavior, unverified.** Apply remote commits privately without stealing focus or replacing unsent edits. The proposed watch protocol separates the editor buffer from the committed cache. It cannot restore or control [player output](presenter.md#idle-and-reconnect).
 
 ## Subscribe without a gap
 
@@ -22,7 +22,7 @@ Drive comparisons once per applied change, never from pending requests, hints or
 
 ## Protect the draft
 
-At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. Preserve S's bytes, base version, caret, selection, scroll and route.
+At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. For this live change and for same-epoch catch-up, including full snapshot replacement, preserve S’s bytes, base version, input composition, focus, caret, selection, scroll and route. Keep the camera for unchanged geometry. Restore no stale overlays.
 
 Track submitted text and operation key separately. On matching receipt advance the draft base to the committed version, preserving later keystrokes as dirty. Reconcile any intervening external changes against that base.
 

@@ -8,8 +8,16 @@ Use a disposable campaign and an observer at a physical projector. Record Mac mo
 
 - **J3-D.1** Start disconnected, then try mirroring. Require the app to refuse presentation. Establish extended mode with a neutral desktop and no notifications. Confirm the selected display is blank before introducing synthetic private content.
 - **J3-D.2** Repeat the visible transitions of [J3](journeys.md#j3-reveal-a-clue) with a private sentinel, fog marker and public clue. Inspect pause, focus changes, GM typing, map movement and approved Resume. Compare the physical reveal with the approved preview and delivery log. While paused, try the [forbidden Debug request](diagnostic-checks.md#release-boundary), use the [denied map write setup](diagnostic-checks.md#offline-report) and export via the regular CLI on the GM display with the owner running. Run this separately from the owner-down export in J2-S.7. Require uninterrupted A and unchanged Next. Verify no player controls, pointer editing, window chrome leaks or transient GM content.
-- **J3-D.3** Change resolution, unplug, reconnect, close the GM window and interrupt the owner. Require safe blanking on lost control or uncertain routing, no automatic reveal, and explicit re-arm on a confirmed display. Record OS-level exposure separately. If the GM desktop appears, fail the setup and revisit isolation before play.
+- **J3-D.3** Change resolution, unplug, reconnect, close the GM window and interrupt the owner. Require safe blanking on lost control or uncertain routing, no automatic reveal, and blank through explicit re-arm on a confirmed display until the GM reviews and publishes afresh. Record OS-level exposure separately. If the GM desktop appears, fail the setup and revisit isolation before play.
 
 Use actual GM controls for D. Leave the test GM, simulated display and fault hooks out of the [distribution build](debug.md#one-named-fault). Check [puzzle integration](puzzles.md#puzzle-checks) and [the later Copy button](diagnostic-checks.md#copy-in-the-gm-window) separately.
+
+## Live map checks
+
+Use the same [physical setup](#physical-checks) and [timed fixtures](../research/live-map-benchmark.md#matched-trials). Capture each interval end to end. Check audience pixels independently of app acknowledgements.
+
+- **J3-D.4** With paused A, drag, paint the right half, Undo, Redo and move Mill by CLI while editing notes. Require exact A throughout. Stage, inspect and Resume. Require the approved clue, no private token, brush path or draft, and no intermediate partially revealed frame.
+- **J3-D.5** Repeat the player loss and restart cases of [J3](journeys.md#j3-reveal-a-clue) with a staged clue. Edit privately during disconnection. Inspect reconnection and fresh Start for flashes of prior, staged or edited content. Require blank through staging and review until a fresh GM Publish. Verify the resulting frame. Record loss detection and blanking delay, including the worst observed interval.
+- **J3-D.6** Hold each static view for 30 minutes. Verify uninterrupted A. On a safe route, expose the retained surface and require identical pixels. Check zero app redraws separately in the instrumented build. Verify a subsequent approved change appears. Separately disrupt routing while idle and require safety blanking. Correlate with the [lab counters](map-checks.md#workload-budget) without adding test controls to distribution.
 
 Next → [Presenter](presenter.md) · [Evidence matrix](matrix.md)
