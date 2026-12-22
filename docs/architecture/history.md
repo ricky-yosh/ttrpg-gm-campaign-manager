@@ -6,6 +6,14 @@
 
 Keep current records, one durable change journal, the Activity cutoff and a separate receipt table in the campaign's local Turso database. The owner keeps reversal data in memory. No second Activity log.
 
+### Historical access
+
+For [scoped history](audit.md#filter-before-paging) store the visibility classification and policy version for each changed object, field and reference on **each side** in the same transaction. Use the old policy for the old value and the new policy for the replacement, even when one edit changes both. Retain enough information to evaluate access at each revision, including after deletion. Count it in the journal budget and discard it with the group.
+
+Require historical permission and current permission. A later grant cannot expose an earlier secret. If either check is impossible, withhold the value and any revealing comparison. These private checks are independent of [projector eligibility](presenter.md#private-construction).
+
+### Retention budgets
+
 | Consumer | Provisional limit | On expiry |
 | --- | --- | --- |
 | GM Activity | Latest 500 committed groups or 16 MiB | Show only the newest retained journal suffix above the cutoff. Apply human/agent filters afterward. |
@@ -13,7 +21,7 @@ Keep current records, one durable change journal, the Activity cutoff and a sepa
 | Sync journal | 1,000 revisions or 32 MiB | Prune oldest whole transactions. A cursor missing any required revision gets [explicit resync](sync.md#subscribe-without-a-gap). |
 | Retry receipts | Entire history epoch | Preserve the [original result](save.md) independently of all three limits. |
 
-Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Compact ranges need a matching base for [cache application](sync.md#subscribe-without-a-gap). Retain readable, authorized before and after values for any offered comparison. A version alone cannot reconstruct them. An oversized group cannot leave a partial comparison or reversal. Flag unavailable Undo and require a snapshot across any journal gap.
+Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Compact ranges need a matching base for [cache application](sync.md#subscribe-without-a-gap). Retain readable, authorized before and after values for any offered comparison. A version alone cannot reconstruct them. An oversized group cannot leave a partial comparison or reversal. If only the reversal exceeds its limit, flag unavailable Undo. If the journal cannot retain a group, Activity also loses that group and sync needs a snapshot across the gap. Losing Activity alone leaves Undo and sync intact.
 
 [Token drags and fog strokes](map-edits.md#commit-and-reverse) and proposed [structural edits](#structural-map-edits) require a complete reversal at admission. Reject before commit if it cannot fit. Test the general oversized-group behavior in [J1-H.5](journeys.md#j1-history-controls) with a different command.
 

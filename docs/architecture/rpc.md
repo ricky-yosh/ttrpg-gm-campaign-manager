@@ -14,7 +14,7 @@ JSON-RPC defines correlation and errors. It supplies neither application types n
 
 Gate discovery and dispatch on negotiated capabilities and current authority. Specify guards, limits, side effects and error outcomes in the catalog. Recheck access before returning [receipts](save.md#commit-protocol), including on exact retry. Distinguish confirmed absence from an unavailable owner. Neither an operation key nor a claimed role or actor grants authority.
 
-A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. Exclude [Settings clears](history.md#settings--campaign--history) and [Presenter controls](presenter.md#serialized-transitions) from ordinary discovery and deny direct requests even from authorized campaign editors. Presenter requires the [trusted GM channel](owner.md#lifetime-and-authority). Player acknowledgements grant no campaign access.
+A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Raw catch-up requires authorization for every included historical and current value. Deny incomplete authority before disclosure. Filtering out a revision would break the cursor contract. Exclude [Settings clears](history.md#settings--campaign--history) and [Presenter controls](presenter.md#serialized-transitions) from ordinary discovery and deny direct requests even from authorized campaign editors. Presenter requires the [trusted GM channel](owner.md#lifetime-and-authority). Player acknowledgements grant no campaign access.
 
 ## Proposed map tools
 

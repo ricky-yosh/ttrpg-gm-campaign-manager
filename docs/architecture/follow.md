@@ -6,7 +6,7 @@
 
 Click the top search or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restoration, pin persistence and Zoom](../research/workspace.md) remain research.
 
-The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Only display authorized, retained details. Recheck on replay and dismiss details on lost access or clear.
+The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Check [both sides of retained changes](history.md#historical-access) before displaying any details or calculating a ghost. Recheck on replay and dismiss details on lost access or clear.
 
 ## One rule for every target
 
