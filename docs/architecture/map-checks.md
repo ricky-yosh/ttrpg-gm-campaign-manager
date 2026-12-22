@@ -1,6 +1,6 @@
 # Can one gesture leave half an edit?
 
-[Map edits](map-edits.md) · **Proposed, blocked.** Compare the full state with an independent cell and position oracle. No preview, retry, rejection or Undo may publish. Record requests, receipts, revisions, versions, journal, Activity, stack entries and cursor on fresh disposable fixtures.
+[Map edits](map-edits.md) · **Proposed, blocked.** Compare the full state with an independent cell and position oracle. No preview, retry, rejection, Undo or Redo may publish. Record requests, receipts, revisions, versions, journal, Activity, stack entries and cursor on fresh disposable fixtures.
 
 ## Owner commands
 

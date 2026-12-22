@@ -13,7 +13,7 @@ The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/bl
 | GM action | Owner and output |
 | --- | --- |
 | Start | Confirm a distinct extended display. Arm a fresh generation blank. Only Publish can show its first frame. |
-| Stage | Freeze candidate bytes, digest and dependency versions in private Next. Bind approval to this staging instance. Replacing it invalidates earlier approvals even when the pixels match. |
+| Stage | Freeze bytes, digest and dependency versions in private Next. Staging alone grants no approval. Bind the GM’s review to this instance. Replacement invalidates prior approval even when pixels match. |
 | Publish while running | Require the [GM channel](owner.md#lifetime-and-authority), current generation, current approval, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
 | Pause | Require an acknowledged Live in this generation and latch its exact pixels. Repeated Pause is idempotent. No running Publish while paused. |
 | Edit, navigate, undo, follow or stage while paused | Hold Live including viewport, overlays and puzzle pixels. Changed dependencies invalidate Next until rebuilt and reviewed. |

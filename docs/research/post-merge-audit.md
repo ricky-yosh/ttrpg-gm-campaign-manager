@@ -18,10 +18,15 @@ Choose the [local recording default](debug-and-diagnostics.md#what-should-a-gm-s
 
 Reviewed local Git history, the available project instructions and the standalone panel research listed in the workspace record. Complete chat history, external references and live GitHub settings were not independently verified. No campaign, shipped app or projector was used. [Native viewer evidence](../architecture/projections-native.md#local-evidence) is tracked separately.
 
-## Later alignment
+## Current alignment
 
-The GM’s audit brief confirmed [both CLIs before the GUI](../architecture/milestones.md), the [JSON-RPC default](../architecture/rpc.md) from `d3472c9` and the [map gestures](../architecture/map-edits.md) and [projector behavior](../architecture/presenter.md#idle-and-reconnect) studied in `62f04db`. Both research commits started from the `e735940` line. Their [byte counts](fog-payloads.md) cannot establish battery life or projector safety.
+Compared the local audit at `234fae0` with [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382). The GM’s audit brief confirms the [delivery order](../architecture/milestones.md) and the defaults below. The [matrix](../architecture/matrix.md) tracks execution separately.
 
-Compared the local audit at `234fae0` with [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382). [PR #16](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/16) supersedes the old Pages workflow. Keep [native report approval](../architecture/projections-native.md) separate from app evidence.
+| Source and gap | Where to verify the correction |
+| --- | --- |
+| [PR #5](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/5) and [#6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) separate private edits, retained Activity and owner-session Undo. Client lifetime was ambiguous. | [Standalone CLI exit](../architecture/storage-checks.md#one-owner), [history controls](../architecture/journeys.md#j1-history-controls) and [Follow while typing](../architecture/journeys.md#j2-live-comparisons). Layout restoration and Zoom remain [research](workspace.md). |
+| [PR #10](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/10) requires offline export before GUI Copy. An uncertain save needs a distinct report. | [Release denial, export and Copy](../architecture/diagnostic-checks.md) cover separate builds and the GM display boundary. |
+| Main lacked the local [RPC](rpc-codecs.md) and [live map](live-map-updates.md) research from `d3472c9` and `62f04db`. The brief confirms JSON-RPC, local drag preview, one release commit and changed fog spans. | [Map checks](../architecture/map-checks.md) include zoom and edges. [Data reconnect](../architecture/journeys.md#j2-observe-an-agent) and [blank player recovery](../architecture/presenter.md#idle-and-reconnect) have different outcomes. [Byte counts](fog-payloads.md) cannot establish battery life, zero redraws or projector safety. |
+| [PR #16](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/16) superseded the local Pages instructions. | [Native report approval](../architecture/projections-native.md) is separate from app evidence. |
 
 Next → [Current open choices](../architecture/matrix.md#open-choices) · [Report scope](../architecture/projections.md#what-the-counts-cover)

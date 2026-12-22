@@ -1,6 +1,8 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) fixes direction. This manual matrix links each contract to required evidence. See [delivery order](milestones.md), [open choices](#open-choices) and [evidence rules](#evidence-rules). The [PR comparison](projections.md) covers a subset.
+[Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Execution lists blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+
+[Live maps](#live-maps) · [Debug and diagnostics](#debug-and-diagnostics) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |

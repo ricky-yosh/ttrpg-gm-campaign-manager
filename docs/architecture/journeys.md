@@ -2,6 +2,8 @@
 
 [Architecture](README.md) · **Acceptance plans. No runtime passes yet.** Use disposable fixtures only. Each journey needs a recorded run on the named build. A single counterexample fails the corresponding decision.
 
+[Save](#j1-save-and-reopen) · [History controls](#j1-history-controls) · [Live edits](#j2-observe-an-agent) · [Follow](#j2-live-comparisons) · [History privacy](#j2-history-privacy) · [Reveal](#j3-reveal-a-clue) · [Map gestures](map-checks.md) · [All checks](matrix.md)
+
 ## J1 Save and reopen
 
 - **J1.1** In a synthetic package link session prep to an NPC, faction, location, item and story thread. Submit one group with the NPC affiliation, a session note, map image, grid, location pin, token, fog and an encounter turn with a condition change. Record receipt, head and asset hash. Require a single revision, matching receipt and exactly one derived roster entry for the affiliated NPC.
