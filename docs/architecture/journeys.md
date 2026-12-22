@@ -77,4 +77,6 @@ Use the [clue fixture and test channels](tear.md#test-channels) independently of
 
 Compare with the [generated replay](tear.md#qualification-and-replay) and separate [physical display checks](display.md).
 
+For the proposed [Map authoring journey](map-authoring.md), repeat these boundaries with [two moves, a shared path and hidden artwork](map-authoring-checks.md).
+
 Next → [Requirements and evidence](matrix.md)

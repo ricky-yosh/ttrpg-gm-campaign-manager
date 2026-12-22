@@ -20,4 +20,12 @@
 
 Isolated feasibility probes can run when technically possible. Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
+## Map authoring
+
+Proposed work within the same sequence. Preserve the [live gesture checks](map-checks.md) throughout.
+
+1. **Owner and CLI.** After B/T, use disposable fixtures for [parts, links and refits](map-authoring-checks.md#parts-and-roads). With the regular CLI and a trusted test GM, check [scoped search and handoff in J2-M.4 and J2-M.6](map-authoring-checks.md#tools-and-the-open-window) and [atomic Apply and reversal](map-authoring-checks.md#apply-and-reverse). Repeat rollback with dev-only Debug.
+2. **Headless Presenter.** Compare [public artwork](map-authoring-checks.md#player-artwork) at the ordered sink. Add [J3-T.3](tear.md#qualification-and-replay) after E, separately from the first clue pilot.
+3. **Rune and the table.** After both CLIs, headless Presenter and R, run [J2-M.5 in Map](map-authoring-checks.md#tools-and-the-open-window). Verify [J3-D.7](display.md#live-map-checks) on distribution hardware. No generator or user asset library is a prerequisite.
+
 Next → [Implementation matrix](matrix.md) · [Acceptance journeys](journeys.md)

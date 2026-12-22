@@ -29,6 +29,10 @@ Interactive reports in the PR’s **Artifacts** tab require [separate approval](
   tokens and fog. Preview token drags locally and commit one undoable move
   on release. Send one batch of changed row spans per fog stroke.
   The packed mask remains a [candidate](docs/research/fog-payloads.md).
+- Extend the same [Map tab](docs/architecture/map-authoring.md) so GMs and
+  agents can build, revise and clean up maps. The [proposed design](docs/architecture/map-decision.md)
+  keeps buildings editable, refits modular roads and separates accepting a
+  change from publishing it to the table.
 - Give agents a discoverable CLI. JSON-RPC is the default. An accepted edit
   [updates the open GM view](docs/architecture/sync.md) without moving focus,
   losing drafts or publishing. [Follow](docs/architecture/follow.md) controls feedback.

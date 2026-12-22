@@ -16,6 +16,12 @@ Gate discovery and dispatch on negotiated capabilities and current authority. Sp
 
 A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. Exclude [Settings clears](history.md#settings--campaign--history) and [Presenter controls](presenter.md#serialized-transitions) from ordinary discovery and deny direct requests even from authorized campaign editors. Presenter requires the [trusted GM channel](owner.md#lifetime-and-authority). Player acknowledgements grant no campaign access.
 
+## Proposed map tools
+
+Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary CLI help and machine discovery under their own capabilities. Map and CLI send the same typed intents. A proposal returns a private review reference and authorized effects, never a commit receipt. Check access on read, replacement and discard. Reject invented part IDs, arbitrary file paths, unbounded areas and raw record patches.
+
+Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirmation under the proposal. Deny them on the ordinary socket, even with a valid plan ID. The regular CLI keeps its [direct live edits](map-edits.md). No Debug, puzzle or Presenter access follows from authoring.
+
 ## Local CLI boundaries
 
 List [diagnostics](diagnostics.md#offline-export) in ordinary help as a read-only local command. It must work without `hello` or a campaign. Expose no log reader through campaign RPC. Keep [Debug setup](debug.md) out of regular help, schemas and dispatch.

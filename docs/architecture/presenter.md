@@ -8,6 +8,14 @@ The owner builds **Next** from explicitly chosen public fields and bounded media
 
 The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/player-presentation.md) described automatic refresh of displayed public fields. Here even those edits require fresh approval. Filtering a shared GM tree at render time would give the player surface private data and let bindings mutate held content.
 
+## Editable maps
+
+**Proposed construction.** Build player artwork and every player-facing preview from permitted inputs **before** fitting curbs, placing details, clipping, casting shadows or choosing bounds. A hidden route must not change the public layout, spacing, random choices, crop or metadata. Never flatten the GM composite and then hide its markers. Keep [private authoring previews](map-apply.md), overlays and asset searches out of Next.
+
+If a private cellar caused a missing bush or lowered curb, use an independently authored public frontage or refit from public inputs alone. Keep newly uncovered ground opaque until explicitly included. A scan can contain printed secrets. Refuse unsafe candidates and offer a clean tracing. Only the GM can deliberately include a clue and review its exact pixels.
+
+Track the public parts, joins, media, coverage and collection versions used by Next. Recheck them on promotion. Apply, Undo or Redo can stale the review but never refresh Live. Compare [two maps differing only in a hidden route](map-authoring-checks.md#player-artwork) before claiming safety.
+
 ## Serialized transitions
 
 | GM action | Owner and output |

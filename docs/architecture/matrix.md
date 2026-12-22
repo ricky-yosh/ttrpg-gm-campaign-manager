@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Execution lists blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
 
-[Live maps](#live-maps) · [Debug and diagnostics](#debug-and-diagnostics) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
+[Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
@@ -50,6 +50,19 @@
 | Approved reveal, blank reconnect and unchanged display without app redraws | [Player surface](presenter.md#idle-and-reconnect) | [J3-D.4, J3-D.5, J3-D.6](display.md#live-map-checks) | Blocked B/T/R, distribution build and projector for D |
 | Live session traffic, responsiveness and zero static player redraws | [Trial budgets](../research/live-map-benchmark.md#decision-rule) | [J3-M.1](map-checks.md#workload-budget) | Blocked B/T/R and Mac lab. Physical output needs D. Energy pending qualified metering |
 
+## Map authoring
+
+[Planned workflow](map-authoring.md) · [Proposed design](map-decision.md) · [Milestones](milestones.md#map-authoring). Run these cases separately from live token and fog checks.
+
+| Requirement | Owning contract | Verification contract | Execution |
+| --- | --- | --- | --- |
+| Reusable buildings, linked doors and flat-map cleanup | [Parts and sites](map-assets.md) · [Storage](model.md#proposed-editable-map-records) | [J1-M.5, J1-M.6](map-authoring-checks.md#parts-and-roads) | Blocked B/T and test GM |
+| Sampled roads, protected details, keep-clear and passage | [Roads](map-roads.md) | [J1-M.7](map-authoring-checks.md#parts-and-roads) | Blocked B/T and test GM |
+| Recheck users at Apply and reverse one complete group | [Review](map-apply.md) · [History](history.md#structural-map-edits) | [J1-M.8, J1-M.9](map-authoring-checks.md#apply-and-reverse) | Blocked B/T and test GM, rollback needs Debug |
+| Scoped site, local search, adaptation and GM handoff | [Tools](map-tools.md) · [Authority](rpc.md#proposed-map-tools) · [Handoff](map-apply.md#hand-off-a-proposal) | [J2-M.4, J2-M.6](map-authoring-checks.md#tools-and-the-open-window) | Blocked B/T, regular CLI, test GM and scoped access |
+| In-place review and private catch-up while typing | [Map tab](map-authoring.md) · [Sync](sync.md#proposed-map-updates) | [J2-M.5](map-authoring-checks.md#tools-and-the-open-window) | Blocked B/T/R and ordered sink |
+| Hidden routes cannot shape public artwork or previews | [Public composition](presenter.md#editable-maps) | [J3-M.2](map-authoring-checks.md#player-artwork) · [J3-T.3](tear.md#qualification-and-replay) · [J3-D.7](display.md#live-map-checks) | Blocked B/T and ordered sink, generated runs need E, physical output needs R and D |
+
 ## Debug and diagnostics
 
 | Requirement | Owning contract | Verification contract | Execution |
@@ -62,6 +75,7 @@
 
 ## Open choices
 
+- **Map authoring.** [First workflow, delegation and external art](map-decision.md#decisions-for-the-gm) need GM direction. No model or interchange format is approved.
 - **Product defaults.** [Follow activation](follow.md#follow-controls) and [local failure recording](diagnostics.md#bound-the-local-log) remain open. Select [legacy formats](migration.md#format-and-compatibility) before promising import support.
 - **Candidates.** [Dense fog masks](../research/fog-payloads.md#adoption-test), [other wire formats](../research/codec-wire.md), [puzzle helpers](puzzles.md#candidate-runtime) and [workspace layouts and Zoom](../research/workspace.md) have no adoption or runtime credit. Keep JSON-RPC and changed row spans as defaults.
 - **Trials.** Qualify [brush and snap settings](map-checks.md#gm-gestures), [retention limits](history.md#one-journal-different-lifetimes) and [performance budgets](../research/live-map-benchmark.md#decision-rule) before fixing their values.

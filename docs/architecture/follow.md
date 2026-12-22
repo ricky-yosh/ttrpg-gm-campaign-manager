@@ -22,6 +22,8 @@ Leave keyboard focus, search text, selection, caret, scroll, camera and layout u
 
 ## Agent Activity and Map replay
 
+Proposed [map drafts](map-apply.md) stay outside Activity. Offer review through command search in the same Map. Once accepted, show one retained transaction for the edit and its repairs. Reuse [history filtering](audit.md#filter-before-paging). Never recreate a proposal from a historical summary.
+
 The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If either footprint is clipped or offscreen, show the coordinates as text.
 
 Check view identity, coordinate frame, grid and transform against current geometry. On mismatch or uncertainty use textual before/after only, even if an old image exists. If details expired, report unavailable. Never infer history from current state. A later move leaves only the current pin selectable. Replay never writes, invokes Undo, stages Next or publishes.
