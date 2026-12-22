@@ -1,6 +1,6 @@
 # How does an open GM window stay current?
 
-[Architecture](README.md) · **Proposed.** Push ordered revision hints and pull committed changes. Keep the editor buffer separate from the synchronized cache.
+[Architecture](README.md) · **Accepted behavior, unverified.** Apply remote commits privately without stealing focus or replacing unsent edits. The proposed watch protocol separates the editor buffer from the committed cache. It cannot restore or control [player output](presenter.md#idle-and-reconnect).
 
 ## Subscribe without a gap
 
@@ -8,7 +8,11 @@
 - Apply ordered after-images and tombstones as complete transactions. Validate the base before applying a delta. If missing or mismatched, discard the incomplete group and request an explicit resync. Advance the cursor only with the cache. Ignore duplicates. For hint 21 at cursor 20, pull `changesSince(20)` through the returned head. Pull on any gap too. Use the same resync rule on retention loss. A full subscriber queue forces disconnect and catch-up, never silent loss.
 - Check head every five seconds while connected and on focus so even a missing final hint is detected. On transport loss show stale status, retain drafts and suspend submission. Reattach through watch, reconcile pending keys via receipts, then enable writes. A new owner nonce requires a new subscription. A changed campaign or epoch isolates old drafts for manual recovery and forbids old submissions.
 
-The watch result is one **logical** baseline. Every physical frame must obey the [wire limit](rpc.md#wire-contract), including snapshots and large change groups. Bind all parts of a response to the same authenticated session, package, epoch, request and fixed head. Verify completeness and ordering before installing a snapshot or advancing past a group. On interruption, inconsistency or overflow discard the incomplete unit and recover from the last installed cursor. Never reconstruct a snapshot from reads at different heads. Exact limits and encoding remain open.
+### Large replies
+
+Propose one bounded [JSON-RPC result](rpc.md#wire-contract) per request. For a large watch or pull, return the first part and an opaque continuation. Request each later part under a fresh RPC ID. Bind all parts to the original transfer, authenticated connection, package, epoch and fixed head. Recheck access before each delivery. This costs extra round trips and avoids multiple responses to one call.
+
+Verify part order, count and total size before installing a snapshot or advancing past a group. Bound transfer lifetime, assembled bytes and buffered hints. Expiry, interruption or inconsistency discards the incomplete unit. Watch again from the last installed cursor. Never mix heads. If a full snapshot cannot fit, stay stale, suspend writes and report the limit instead of retrying forever. [Trial limits](../research/codec-wire.md#challenge-both-endpoints) remain unqualified.
 
 The [old pull journal](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/state_events.rs) illustrates bounded history. Push reduces idle polling latency. Unlike [SQLite data_version](https://github.com/sqlite/sqlite/blob/master/src/pragma.c), a durable application revision identifies a semantic commit and supports replay. Database file watching cannot say which edit landed.
 
@@ -20,9 +24,15 @@ Keep [Activity visibility](history.md#settings--campaign--history) independent o
 
 Drive comparisons once per applied change, never from pending requests, hints or replies alone. Rejections produce no committed activity. An uncertain reply waits for committed evidence. On initial attach or reconnect, apply everything through watch head H quietly, including retained history. If revisions were missed, show one dismissible status in private Activity even with Follow off. This status is separate from edit entries. Show only the recovered range above the cutoff or, on snapshot replacement, a history gap warning and the new head if above the cutoff. For fully hidden ranges say only “Up to date” or “Resynced from snapshot”. Refresh any existing summary on clear. Never reconstruct comparisons from a snapshot. Resume live cues only for new revisions beyond H. Clear old comparisons on campaign or epoch change.
 
+## Proposed map updates
+
+An agent can offer [a private plan](map-apply.md) for inspection. Keep that notice separate from committed hints, the cursor and Activity. Fetch current plans on request and revalidate them on reconnect. No forced tab switch, focus change, camera move or automatic [Follow](follow.md) replay.
+
+After Apply or reversal, install the complete group with its changed parts, road pieces, joins and removals. Refresh affected hit targets and old and new footprints together. Preserve unrelated working strokes and notes through journal replay or snapshot replacement. Mark overlapping plans stale and keep local intent for re-planning. Never combine an old proposal with a new base silently.
+
 ## Protect the draft
 
-At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. Preserve S's bytes, base version, caret, selection, scroll and route.
+At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. For this live change and for same-epoch catch-up, including full snapshot replacement, preserve S’s bytes, base version, input composition, focus, caret, selection, scroll and route. Keep the camera for unchanged geometry. Restore no stale overlays.
 
 Track submitted text and operation key separately. On matching receipt advance the draft base to the committed version, preserving later keystrokes as dirty. Reconcile any intervening external changes against that base.
 

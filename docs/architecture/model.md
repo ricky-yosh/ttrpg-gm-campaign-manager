@@ -1,17 +1,33 @@
 # What is campaign truth?
 
-[Architecture](README.md) · **Proposed.** Store current typed records and links with stable opaque IDs. Treat inverse lists, search results and screen state as projections.
+[Architecture](README.md) · **Private by default, runtime pending.** Keep one authoritative model. The proposed records use stable opaque IDs. Treat inverse lists, search results and screen state as projections.
 
 | Stored input | Rule or derived view |
 | --- | --- |
-| NPC, faction, NPC affiliation edges | Unique NPC/faction pairs. Query edges for faction membership. No second writable roster. |
+| NPC, faction, NPC affiliation edges | Unique NPC/faction pairs. Derive the roster only from edges classified as membership. No second writable roster. |
 | Location, item, story thread, session prep, session note | Typed references connect people, places, possessions, open threads and sessions. Renames keep IDs. Validate both ends. |
-| Map, immutable image digest, grid origin/scale, pins, token placement, fog mask | Bind each pin to its stable ID, map and coordinates. Validate moves against that map’s geometry version. Hidden tokens and pins are private. Use the [Presenter rules](presenter.md#private-construction) for fog. |
+| Map, optional immutable underlay, grid origin/scale, pins, token placement, fog cells | Bind pins to stable IDs, map and coordinates. Guard moves by geometry version. Apply [batched fog edits](map-edits.md) privately. Exclude hidden tokens and pins from [player frames](presenter.md#private-construction). |
 | Encounter, participants, turn order, current turn, conditions | Reference actors and optional tokens. Advance turn and update conditions atomically. Keep GM statistics private. |
 | Explicit public labels, descriptions and approved media candidates | Everything else defaults private. A link grants no visibility to its target. Public eligibility alone never publishes. |
 
-Reject dangling links, cross-campaign IDs and implicit cascading deletion. Return affected references so the GM can unlink or replace in one guarded command. Keep view selection, follow preference and drafts client-local. Keep presentation state private to the owner and puzzle execution ephemeral.
+Friendly, enemy and unclassified ties confer no membership. The [earlier affiliation tests](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/faction_relationships.rs#L405-L419) show why a role label alone is ambiguous. Preserve that distinction on [import](migration.md#copy-validate-select).
+
+Reject dangling links, cross-campaign IDs and implicit cascading deletion. Return affected references so the GM can unlink or replace in one guarded command. Keep view selection, follow preference and unsent drafts client-local. Keep presentation state private to the owner and puzzle execution ephemeral.
 
 The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md) motivates linked work. The [Tauri commands](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs) passed whole campaigns for save and NPC updates. Replacing a snapshot from a stale editor can discard unrelated work. Choose intent commands over whole-document replacement. Full event sourcing offers reconstruction but requires replaying every historical command interpretation. Current rows plus a transaction journal suffice for reopen and bounded catch-up.
 
-Next → [Atomic edits and undo](save.md) · [Guard checks](storage-checks.md#guarded-records)
+## Proposed editable map records
+
+The [same owner](owner.md) stores the following in local Turso alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
+
+| Record | Authority |
+| --- | --- |
+| [Asset version](map-assets.md) | Reusable definition, local part tree, internal anchors, media references and provenance. |
+| Placed group and parts | Map-local root transform, stable part IDs, parent-relative poses and local edits. A reference to a campaign location grants no power to change it. |
+| Site repair | A patch belongs to the plot and source image version. It stays when a group moves. |
+| [Road run](map-roads.md) | Line, anchors, kit version, fitted pieces, protected edits and keep-clear areas. |
+| Connections | Stable endpoint IDs, level, intended uses and current passage constraints. The door, hall and shared fork each keep their own identity. |
+
+Version these records separately from map calibration. A road edit need not invalidate an unrelated token drag. Guard any placement constraint it actually changes. Search indexes and rendered tiles are derived. [Proposals](map-apply.md) and [player frames](presenter.md#editable-maps) are transient.
+
+Next → [Map workflow](map-authoring.md) · [Atomic edits and undo](save.md) · [Guard checks](storage-checks.md#guarded-records)

@@ -1,6 +1,6 @@
 # What can a GM safely copy into an issue?
 
-[Architecture](README.md) · **Proposed, unverified.** The regular CLI can export one local failure while the owner is down. The GM decides whether to share it. No automatic upload, issue creation or clipboard write.
+[Architecture](README.md) · **CLI first, GUI Copy later. Both unverified.** Require offline preview of one local failure through the regular CLI even with the owner down. The GM decides whether to share it. No automatic upload, issue creation or clipboard write.
 
 ## Record only what support needs
 
@@ -10,15 +10,15 @@ Never accept free text, raw errors, paths, arguments, SQL, RPC payloads, keys, u
 
 ## Bound the local log
 
-Use private, persistent app state for the [GM account](owner.md#lifetime-and-authority), outside packages and temporary runtime files. Coordinate rotation across owners. Expose only complete records. Skip partial writes and flag detectable gaps. [Logging failure](https://github.com/OWASP/CheatSheetSeries/blob/4d7a5dbd3868a5b3155194461b2a421e5ce69d1f/cheatsheets/Logging_Cheat_Sheet.md?plain=1#L233-L259) must never change a save result or delay player safety actions. A crash can lose the last event. Absence cannot establish a crash cause.
+Use private, persistent app state for the [GM account](owner.md#lifetime-and-authority), outside packages and temporary runtime files. Coordinate rotation across owners. Expose only complete records. Omit torn, corrupt or unsupported records from listings and reports. Flag detectable gaps without copying rejected fields. [Logging failure](https://github.com/OWASP/CheatSheetSeries/blob/4d7a5dbd3868a5b3155194461b2a421e5ce69d1f/cheatsheets/Logging_Cheat_Sheet.md?plain=1#L233-L259) must never change a save result or delay player safety actions. A crash can lose the last event. Absence cannot establish a crash cause.
 
-Whether to enable failure recording by default [remains open](../research/debug-and-diagnostics.md#what-should-a-gm-share). Run the recording checks with capture enabled and record that setting.
+Whether to enable failure recording by default [remains open](../research/debug-and-diagnostics.md#what-should-a-gm-share). The proposal captures minimal failures to explain the first incident. Even these records reveal operation and platform details to someone with account access. Run the recording checks with capture enabled and record that setting.
 
 **Trial limits, open to measurement.** Try the newest 32 failures of at most 1 KiB each, plus one bounded write in progress. Evict oldest first. Omit records older than seven days and prune on owner start or write. Inactive files can remain until then. [Size and count rotation](https://github.com/python/cpython/blob/0a7b594a249cfdc23d17544d2faea0ee1c84b37b/Doc/library/logging.handlers.rst?plain=1#L320-L335) bounds bursts even on one day.
 
 ## Offline export
 
-Illustrative `campaign diagnostics list` shows local references and summaries. `campaign diagnostics export REF` revalidates the selected record against its closed schema and prints the entire issue text to stdout. No package, owner, network or Debug required. Never substitute another incident. Use only a supported record version and the original emitter’s metadata. A missing, expired, invalid or unsupported selection yields a safe nonzero error. In machine mode return the same text inside JSON.
+These read-only commands are illustrative. `campaign diagnostics list` shows local references and safe summaries. `campaign diagnostics export REF` revalidates the selected record against its closed schema and prints the entire issue text to stdout. No package, owner, network or Debug required. Never substitute another incident. Validate before listing or exporting. Allow only known fields, versions and codes. Never echo unknown input, incident references or times in issue text. Use the original emitter’s metadata. A missing, expired, invalid or unsupported selection yields a safe nonzero error. In machine mode return the same text inside JSON.
 
 ### Example GitHub issue text with fictional values
 
@@ -34,6 +34,6 @@ The save failed before commit with `storage.write_failed`. The edit rolled back.
 
 ## Later GM window
 
-When Rune is available, preview the same frozen text in **Copy Diagnostics**. Only explicit Copy may change the clipboard, even after rotation. Keep the [window and physical check](diagnostic-checks.md#copy-in-the-gm-window) separate from CLI qualification.
+When Rune is available, preview the same frozen text in **Copy Diagnostics**. Cancel writes nothing. Explicit Copy writes exactly the preview, even after rotation. Keep previews and errors on a confirmed GM display and hide them if routing becomes uncertain. Copy never stages or publishes. Check the [window and physical output](diagnostic-checks.md#copy-in-the-gm-window) separately from CLI qualification.
 
 Next → [Report checks](diagnostic-checks.md#offline-report) · [Matrix](matrix.md#debug-and-diagnostics) · [Options and sources](../research/debug-and-diagnostics.md)

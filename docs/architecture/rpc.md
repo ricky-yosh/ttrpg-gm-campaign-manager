@@ -1,18 +1,32 @@
 # How does an agent discover and commit an edit?
 
-[Architecture](README.md) · **Proposed.** Use one typed method catalog for Blood handlers, CLI help, machine-readable schemas and Rune clients. Keep presentation control off the agent surface.
+[Architecture](README.md) · **JSON-RPC is the accepted default.** Use it for ordinary CLI and Rune data requests, including reconnects. Propose one typed catalog for Blood handlers, CLI help, machine schemas and Rune clients. Catalog and framing await qualification. [Binary alternatives](../research/codec-wire.md) are research only.
 
 ## Wire contract
 
-Use bounded newline-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. Reserve stdout for JSON in machine mode, diagnostics for stderr. The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Choose one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks.
+**Proposed framing.** Use bounded LF-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. In machine mode put the JSON result or structured error on stdout, including requested [diagnostics exports](diagnostics.md#offline-export). Send only ancillary messages to stderr.
 
-JSON-RPC defines correlation and errors. It supplies neither application types nor reliable delivery. After the [peer check](owner.md#lifetime-and-authority), negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors and wrong package or epoch bindings before data access. A stale *cursor* on a correctly bound session follows [watch recovery](sync.md#subscribe-without-a-gap). Within a major, tolerate optional result fields, reject unknown command fields and require negotiated capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs, canonical decimal strings for revisions and versions, and bounded integers for page sizes and counts.
+The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Trial one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks. Reject duplicate field names after unescaping at every nesting level. [RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259.html#section-4) describes inconsistent parser behavior. Bound depth and collection sizes before dispatch.
+
+[JSON-RPC 2.0](https://www.jsonrpc.org/specification#response_object) defines correlation and errors. It supplies neither application types nor reliable delivery. After the [peer check](owner.md#lifetime-and-authority), negotiate contract major, minor, campaign ID, epoch and capabilities in `hello`. Reject incompatible majors and wrong package or epoch bindings before data access. A stale *cursor* on a correctly bound session follows [watch recovery](sync.md#subscribe-without-a-gap). Within a major, tolerate optional result fields, reject unknown command fields and require negotiated capabilities. Publish parameter/result/error schemas using [JSON Schema 2020-12](https://github.com/json-schema-org/json-schema-spec/blob/2020-12/schema.json). Validate both ends. Use strings for opaque IDs, canonical decimal strings for revisions and versions, and bounded integers for page sizes and counts.
 
 ## Catalog boundaries
 
 Gate discovery and dispatch on negotiated capabilities and current authority. Specify guards, limits, side effects and error outcomes in the catalog. Recheck access before returning [receipts](save.md#commit-protocol), including on exact retry. Distinguish confirmed absence from an unavailable owner. Neither an operation key nor a claimed role or actor grants authority.
 
-A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Those need authorization for the full requested scope. [GM controls](owner.md#lifetime-and-authority) require the inherited channel. Exclude them from ordinary discovery and deny direct agent requests. Player acknowledgements grant no campaign access.
+A [history query](audit.md) alone grants no access to raw changes, subscriptions, snapshots, global head or writes. Raw catch-up requires authorization for every included historical and current value. Deny incomplete authority before disclosure. Filtering out a revision would break the cursor contract.
+
+### Trusted GM calls
+
+Propose the same bounded JSON-RPC framing on the [inherited GM control channel](owner.md#lifetime-and-authority), with a separate method list. Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
+
+## Proposed map tools
+
+Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary CLI help and machine discovery under their own capabilities. Map and CLI send the same typed intents. A proposal returns a private review reference and authorized effects, never a commit receipt. Check access on read, replacement and discard. Reject invented part IDs, arbitrary file paths, unbounded areas and raw record patches.
+
+Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirmation under the proposal. Deny them on the ordinary socket, even with a valid plan ID. The regular CLI keeps its [direct live edits](map-edits.md). No Debug, puzzle or Presenter access follows from authoring.
+
+For the [distribution failure trial](diagnostic-checks.md#offline-report), propose a narrow ordinary CLI operation to replace private flat artwork. Require media-write authority, map ID, expected image digest, new bounded content and digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
 
 ## Local CLI boundaries
 
@@ -37,8 +51,8 @@ A request ID correlates one exchange. The operation key survives retries. Requir
 
 ## Error identity
 
-Keep standard parse, invalid params and unknown method errors distinct. Use the application `error.data.kind` as the stable error ID across RPC, CLI, GM messages and [reports](diagnostics.md). Never repurpose a kind or derive it from localized prose. [PostgreSQL error codes](https://github.com/postgres/postgres/blob/b4f18db9746cd74f859bec90f823c18dda8a7063/doc/src/sgml/errcodes.sgml#L12-L21) illustrate the benefit. A local incident reference selects one occurrence. Neither identifier authorizes access or replaces a receipt.
+Keep standard parse, invalid params and unknown method errors distinct. Use the application `error.data.kind` as the stable error ID across RPC, CLI, GM messages and [reports](diagnostics.md). Keep kinds in a versioned catalog. Never repurpose one or derive it from localized prose. Only explicitly approved codes may enter a report. [PostgreSQL error codes](https://github.com/postgres/postgres/blob/b4f18db9746cd74f859bec90f823c18dda8a7063/doc/src/sgml/errcodes.sgml#L12-L21) illustrate the benefit. A local incident reference selects one occurrence. Neither identifier authorizes access or replaces a receipt.
 
 Return permitted current versions and retry guidance to the caller (conflict → reconcile, busy → reattach, ambiguous → query receipt, forbidden → stop). Exit zero for success, nonzero with structured error otherwise.
 
-Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md) · [Service checks](service-checks.md)
+Next → [Observe revision 21](sync.md) · [Commit semantics](save.md) · [Read-only history](audit.md) · [Service checks](service-checks.md) · [Codec research](../research/rpc-codecs.md)

@@ -1,20 +1,22 @@
 # When is an edit saved?
 
-[Architecture](README.md) · **Proposed, durability blocked on Turso qualification.** Every accepted edit is a durable save. Typing is a local draft until Apply. Save submits pending edits as one command and waits for a receipt. Never report a pending or uncertain save as successful.
+[Architecture](README.md) · **Durable commits required. Turso qualification pending.** Typing stays local until explicit Apply or Save. Submit the intended edits together and wait for a receipt. Exclude unrelated drafts and [gesture previews](map-edits.md#preview-and-release). Never report a pending or uncertain save as successful.
 
 ## Commit protocol
 
 1. Scope a client-generated operation key to campaign and history epoch. After [authorization](rpc.md#catalog-boundaries), check the durable receipt **before** revision checks. An identical canonical command returns the original result even with a new RPC request ID. A changed command under that key fails. Retain key, request digest and result for the epoch independently of change-feed pruning.
 2. Require expected versions for the read/write set, including collection guards for membership changes or absence. Validate intent against current records inside the serialized transaction. Return conflicts with current versions. No blind retry or last-writer-wins.
 3. For new media, bound and hash bytes, write a temporary file, flush and install immutably by digest within the package, then flush directory metadata before referencing it. Never overwrite referenced assets. Failed transactions may leave orphans. Follow the [asset retention rules](history.md#old-map-images) before collection.
-4. In **one local Turso transaction** write validated rows, updated entity versions (retain deletion tombstones), the next contiguous campaign revision, a private change entry with affected IDs and before/after values, and the receipt. Require durable commit settings proven for that build. Emit success and wake subscribers only after commit. A rejected transaction advances nothing.
+4. In **one local Turso transaction** write validated rows, updated entity versions (retain deletion tombstones), the next contiguous campaign revision, a private change entry with affected IDs, before/after values and [historical access information](history.md#historical-access), and the receipt. Require durable commit settings proven for that build. Emit success and wake subscribers only after commit. A rejected transaction advances nothing.
 5. After commit, keep a self-contained reversal for eligible groups in the [bounded session history](history.md), independent of journal pruning. Undo targets a retained command in this session. If affected versions still match its post-state and constraints hold, commit the inverse as a new guarded edit with fresh versions. Redo inverts that undo under the same checks. Refuse overlapping changes or expired history. Independent edits survive. Neither operation rewinds the cursor or publishes.
 
 The session lasts from [owner open to package close](owner.md). A client reconnect to the same owner preserves the stacks. Closing the campaign, restarting the owner or changing epoch empties both. A standalone CLI invocation that leaves no owner running therefore leaves no Undo. A retried receipt never recreates a reversal.
 
+For proposed [structural map edits](map-apply.md#apply-once), Save excludes unaccepted work. Apply installs any new immutable media before referencing it and commits the placement, changed links and dependent fixes together. A crash cannot leave a moved building with half its repairs. Reopen from accepted records without running a generator.
+
 ## Failure semantics
 
-On ambiguous I/O or a lost reply, stop dependent edits, recover and look up the key in the same epoch. Retry the exact request only if absent after recovery. Never replay across restore.
+On ambiguous I/O or a lost reply, suspend dependent edits. Look up the key through the authorized owner in the same epoch after earlier work settles. A matching receipt settles the outcome, even if Undo has since expired. Only a confirmed absence after recovery permits resubmission of a still-valid command. An unreachable owner, denied lookup or failed integrity check leaves the outcome unknown. Never replay across restore.
 
 After [format admission](migration.md#format-and-compatibility), let the qualified engine recover including sidecars. Recheck schema, integrity, links and required media. Check that each revision above this epoch’s baseline through head has a matching receipt even after journal pruning. A missing optional replay image only limits the comparison. Quarantine validation failures before advertising a writable owner. Offer a validated independent backup if available. Never silently initialize an empty campaign.
 
