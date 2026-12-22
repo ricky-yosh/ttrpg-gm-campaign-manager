@@ -1,0 +1,78 @@
+# Which checks belong in Blood?
+
+[Architecture](README.md) · **Use Blood in development and CI. Retire the planned Tear host.** The [release evidence](../research/blood-verification.md)
+supports one independent model per contract and ordinary integration tests
+for external effects. Campaign GM tests are still proposed.
+
+## Properties and models
+
+Start with [Presenter](presenter-checks.md#actions-and-oracle). Share the
+test model, action vocabulary and expected results across these checks.
+Keep them independent of app transitions, serializers and sanitizers.
+
+- Use `blood test` for examples and generated inputs. Compare [framing and cursors](service-checks.md) against explicit protocol rules and [fog strokes](map-checks.md) against an independent cell grid. Use
+  `verify.compare` when two pure implementations share an input. Retain
+  hand-picked boundaries, malformed inputs and actual CLI trials.
+- Enumerate the tiny fixture’s states with `Spec.explore`. Declare finite
+  domains for identities, version relations and generations. Include both
+  delivery and acknowledgement phases. Check privacy at each transition,
+  including silence, and ensure an approved reveal can succeed. State
+  progress assumptions explicitly for any liveness claim. Require a complete
+  exact graph and `assert_proved` for exhaustive claims. A model proof
+  covers only its declared abstraction.
+- Run `Spec.conform` against a resettable in-memory implementation with
+  one initial state per fixture. It takes one shortest path to each edge.
+  Exercise alternate histories with generated sequences. Offer
+  stale and forbidden requests explicitly. Model a denial as a valid input
+  with an expected error, unchanged protected state and no delivery. Record
+  the reply separately because `Sut.apply` returns no value. Check it against
+  the expected denial. Returning `verify.Refused` here would signal a model
+  mismatch. Use `refine_out` only with faithful snapshot restore. Always inspect [every output interval](presenter-checks.md#test-channels),
+  including intermediate and rejected steps.
+- For longer walks, use `Spec.walk` or `Spec.campaign` over the same model.
+  Track mandatory paths before generation and check hits after observation.
+  A pure walk establishes model reachability. Only generated trials on the
+  real system count for [J3-T.2 and J3-T.3](presenter-checks.md#qualification-and-replay).
+
+## Concurrency
+
+Explore both orders of dependency edit and Resume, and loss racing an
+acknowledgement. Use `explore_dfs` on tiny deterministic schedules. Before
+using `explore_dpor` to reduce equivalent schedules, check its results
+against the exhaustive search, including planted faults. Declare conflicts,
+blocked and cancelled actions, deadlock detection and all bounds. Repeat
+the actual queue orders, loss and deadlines in [J3](journeys.md#j3-reveal-a-clue).
+
+For [owner races](storage-checks.md#one-owner) record client, invocation and
+return order on a common clock, request, answer and operation key. Use
+`Spec.linearizable` to ask whether the observed history admits a legal
+serial order. Keep coupled campaign operations under one model key. Check
+actual answers against the spec. Mark uncertain calls indeterminate and
+resolve them through receipts and reopen. Still test exclusion, crashes,
+sidecars, rollback and durability on the actual storage stack.
+
+## What counts
+
+Run pinned checks on affected changes in development and CI once qualified.
+Record target, engine, source and build hashes, inputs, bounds and actual
+counts. Bypass verdict caches for qualification and replay. Reject missing
+cases, skips, refusals, drift and empty coverage. `Sampled` supports only
+the declared sample. `Bounded` and `Unknown` leave a proof open.
+A violation fails unless it is the exact expected negative control.
+An unexpected timeout fails the harness even when the history admits
+an indeterminate operation.
+
+| Failure | Retain and rerun |
+| --- | --- |
+| Runner-generated property | Seed, original and reduced tokens, engine and exact `blood test --replay` command for each. Check which token the runner printed. |
+| Library model or property | Suite, failure identity, inputs and graph path or cycle. For tape witnesses use the owning library’s replay option. Preserve the history for linearizability. |
+| Schedule | Harness, bounds, tag, events, enabled sets and original and reduced choices. Replay through the deterministic harness and compare the actual failure. |
+| Real process | [Manifest and replay contract](presenter-checks.md#qualification-and-replay) including fresh state, originals, shrunk actions and ordered observations. |
+
+Keep failing cases as regressions. Store synthetic failure captures outside
+[support diagnostics](diagnostics.md). Run direct integration without the
+generator, including [Debug denial](diagnostic-checks.md#release-boundary).
+Generated replay, deterministic J3 and [physical output](display.md) each
+require their own evidence. Only test builds may include verification tools.
+
+Next → [Gate E](gates.md) · [Evidence rules](matrix.md#evidence-rules)

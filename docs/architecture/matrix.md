@@ -1,12 +1,12 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **Runtime verification pending for every row.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Each row inherits its milestone prerequisites. Execution highlights blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+[Architecture](README.md) · **All Campaign GM runtime checks remain pending.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Each row inherits its milestone prerequisites. Execution highlights blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
 
-[Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
+[Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification progress](#verification-progress) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
-| Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on owner and client trials on Linux and macOS. Only the starter passed on [Linux](../research/blood-linux.md) and [macOS](../research/blood-macos.md) |
+| Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on owner and client trials on Linux and macOS. Starter passed on [Linux](../research/blood-linux.md) and [macOS](../research/blood-macos.md) |
 | Embedded storage, binding and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and binding qualification |
 | Rune windows in Blood and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and Rune integration |
 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | [Owner](owner.md) · [Session lifetime](save.md#commit-protocol) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T and regular CLI |
@@ -32,8 +32,8 @@
 | Authorized transaction expansion and hidden metadata | [Retention](history.md#historical-access) · [Filtering](audit.md#filter-before-paging) | [J2-A.1, J2-A.2](journeys.md#j2-history-privacy) | Blocked B/T, regular CLI, historical access checks and caller binding |
 | Historical access after reopen, bounded pages and token failures | [Discovery](rpc.md#history-discovery) · [History query](audit.md) · [Local trust](owner.md) | [J2-A.3, J2-A.4, J2-A.5](journeys.md#j2-history-privacy) | Blocked B/T, regular CLI, historical access checks, caller binding and test GM for clears |
 | GM-only approval and frozen Pause. Keep Live on data disconnect. After output loss stay blank until fresh Start and Publish | [Presenter](presenter.md) · [Owner](owner.md#lifetime-and-authority) · [Reconnect](presenter.md#idle-and-reconnect) | [J3](journeys.md#j3-reveal-a-clue) | Blocked B/T and an ordered test sink |
-| Tear adapter qualification and leak replay (E) | [Test channels](tear.md#test-channels) | [J3-T.1](tear.md#qualification-and-replay) | Blocked B/T and a pinned harness |
-| Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
+| Blood process driver qualification and leak replay (E) | [Test channels](presenter-checks.md#test-channels) | [J3-T.1](presenter-checks.md#qualification-and-replay) | Blocked B/T and a pinned harness |
+| Generated Presenter privacy runs | [Model](presenter-checks.md#actions-and-oracle) | [J3-T.2](presenter-checks.md#qualification-and-replay) | Blocked B/T/E |
 | Physical audience output and routing (D) | [Independent blanking](presenter.md#independent-blanking) · [Loss timing](display.md#loss-and-timing) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
 | Puzzle confinement and cleanup (H) | [Puzzle boundary](puzzles.md) | [J3-P.1](puzzles.md#puzzle-checks) | Blocked B and a Mac helper |
 | GM-operated TypeScript puzzle, still lifetime and separate result edit | [Private play](puzzles.md#private-play) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
@@ -61,17 +61,29 @@
 | Recheck users at Apply and reverse one complete group | [Review](map-apply.md) · [History](history.md#structural-map-edits) | [J1-M.8, J1-M.9](map-authoring-checks.md#apply-and-reverse) | Blocked B/T and test GM, rollback needs Debug |
 | Scoped site, local search, adaptation and GM handoff | [Tools](map-tools.md) · [Authority](rpc.md#proposed-map-tools) · [Handoff](map-apply.md#hand-off-a-proposal) | [J2-M.4, J2-M.6](map-authoring-checks.md#tools-and-the-open-window) | Blocked B/T, regular CLI, test GM and scoped access |
 | In-place review and private catch-up while typing | [Map tab](map-authoring.md) · [Sync](sync.md#proposed-map-updates) | [J2-M.5](map-authoring-checks.md#tools-and-the-open-window) | Blocked B/T/R and ordered sink |
-| Hidden routes cannot shape public artwork or previews | [Public composition](presenter.md#editable-maps) | [J3-M.2](map-authoring-checks.md#player-artwork) · [J3-T.3](tear.md#qualification-and-replay) · [J3-D.7](display.md#live-map-checks) | Blocked B/T and ordered sink, generated runs need E, physical output needs R and D |
+| Hidden routes cannot shape public artwork or previews | [Public composition](presenter.md#editable-maps) | [J3-M.2](map-authoring-checks.md#player-artwork) · [J3-T.3](presenter-checks.md#qualification-and-replay) · [J3-D.7](display.md#live-map-checks) | Blocked B/T and ordered sink, generated runs need E, physical output needs R and D |
 
 ## Debug and diagnostics
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
 | Dev-only Debug CLI before GUI, isolated setup through normal APIs | [Debug](debug.md#disposable-setup) | [J1-S.8](diagnostic-checks.md#disposable-setup) | Blocked B/T and a test build |
-| Distribution excludes Debug, Tear and test fixtures and rejects direct requests. Test arms expire on restart | [Build boundary](debug.md#one-named-fault) · [CLI](rpc.md#local-cli-boundaries) | [J2-S.6](diagnostic-checks.md#release-boundary) | Blocked B/T and paired development and distribution builds |
-| Confirmed save failure, private output and restart evidence | [Fault](debug.md#one-named-fault) · [Presenter](presenter.md#serialized-transitions) · [Report](diagnostics.md) | [J1-S.9](diagnostic-checks.md#save-and-restart) | Blocked B/T, test build and ordered sink. Generated replay also needs E |
+| Distribution excludes Debug, verification tools and test fixtures and rejects direct requests. Test arms expire on restart | [Build boundary](debug.md#one-named-fault) · [CLI](rpc.md#local-cli-boundaries) | [J2-S.6](diagnostic-checks.md#release-boundary) | Blocked B/T and paired development and distribution builds |
+| Confirmed save failure, private output and restart evidence | [Fault](debug.md#one-named-fault) · [Presenter](presenter.md#serialized-transitions) · [Report](diagnostics.md) | [J1-S.9](diagnostic-checks.md#save-and-restart) · [Generated fault](presenter-checks.md#using-debug-for-setup) | Blocked B/T, test build and ordered sink. Generated replay also needs E |
 | Regular CLI preview before GUI, bounded private logs and safe errors | [Error identity](rpc.md#error-identity) · [Diagnostics](diagnostics.md) | [J2-S.7, J2-S.8](diagnostic-checks.md#offline-report) | Blocked B/T and a distribution build |
 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | [GM window](diagnostics.md#later-gm-window) · [Presenter](presenter.md) | [J2-S.9](diagnostic-checks.md#copy-in-the-gm-window) | Blocked B/T/R/D and a distribution build |
+
+## Verification progress
+
+The [Blood plan](verification.md) is selected. Record each result by target
+and contract. Toolchain checks alone earn no app credit.
+
+| Requirement | Owning contract | Verification contract | Execution |
+| --- | --- | --- | --- |
+| Released runner and library | [Pinned sources](../research/blood-verification.md) | [Suite and failure replay](../research/blood-verification.md#reproduce-the-release-checks) · [Child process](../research/blood-process.md) | Verified for these probes on macOS arm64. Linux pending |
+| Input properties and differential checks | [RPC](rpc.md) · [Map edits](map-edits.md) | [Independent oracles](verification.md#properties-and-models) | Proposed. Needs parsers and edit logic |
+| Presenter state space and implementation conformance | [Presenter](presenter.md) | [Model and observed replies](verification.md#properties-and-models) | Model proposed. Conformance blocked on a resettable implementation |
+| Schedule exploration and recorded histories | [Owner](owner.md) · [Promotion](presenter.md#serialized-transitions) | [Schedule and serial order checks](verification.md#concurrency) | Models proposed. Actual histories require running clients and owner |
 
 ## Open choices
 
@@ -82,6 +94,8 @@
 - **Deferred.** The [Copy button](diagnostics.md#later-gm-window) follows CLI export. [Representative campaign review](migration.md#representative-campaign-review) needs separate authorization. Keep [caller isolation](audit.md#filter-before-paging) unclaimed until a binding is demonstrated.
 
 ## Evidence rules
+
+Keep E, generated paths, the Mill Lane variant and Debug fault replay as distinct results. Apply the [verdict and replay rules](verification.md#what-counts) to each affected change.
 
 Record each linked ID separately. For J3, keep one procedure ID and record the result of each step by number and specification revision. Require every listed check, including negative paths. Retain IDs when reordering. Keep deterministic delivery, generated replay and physical display evidence separate. All three are needed for a player privacy claim. Record unavailable options as unsupported. A skipped case supplies no passing evidence.
 

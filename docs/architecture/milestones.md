@@ -4,17 +4,29 @@
 
 ## Backend and CLI first
 
+Use the [Blood verification plan](verification.md) as each contract becomes
+testable. Reproduce the [runner probes](../research/blood-verification.md)
+per target. Start model work with Presenter privacy. Exercise pure transitions
+and schedule models before connecting them to actual implementations.
+Keep direct checks runnable while generated replay is blocked.
+
 | Stage | Prerequisites | Exit evidence |
 | --- | --- | --- |
 | Local owner | B on Linux and macOS | [Lock replacement](owner.md#hold-ownership), peer checks, shutdown and both launch orders with test peers. Repeat with the real CLI below. |
-| Durable campaign | Owner and T | Check [creation and admission](migration.md#format-and-compatibility). Run [J1.1–3](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls), [J1-S.3–4](storage-checks.md#guarded-records) and [J1-S.5–7](storage-checks.md#recovery-and-media) with test peers. Use the [test GM](tear.md#test-channels) for clears. Exercise staged media later with Presenter. Run J1.4 per [admitted reader](migration.md) separately. |
+| Durable campaign | Owner and T | Check [creation and admission](migration.md#format-and-compatibility). Run [J1.1–3](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls), [J1-S.3–4](storage-checks.md#guarded-records) and [J1-S.5–7](storage-checks.md#recovery-and-media) with test peers. Use the [test GM](presenter-checks.md#test-channels) for clears. Exercise staged media later with Presenter. Run J1.4 per [admitted reader](migration.md) separately. |
 | Regular CLI | Durable campaign | Run [package races and standalone edits](storage-checks.md#one-owner), [service checks](service-checks.md) with a trusted test GM, [offline export](diagnostic-checks.md#offline-report) on a distribution build and [map commands](map-checks.md#owner-commands). J2-S.4 and [scoped history](journeys.md#j2-history-privacy) need proven caller binding. Verify [historical access](history.md#historical-access) after reopen. Inject rollback later with Debug. |
 | Dev-only Debug CLI | Regular CLI and isolated test owner | [Seed disposable fixtures](diagnostic-checks.md#disposable-setup). Arm a named fault, exercise the real CLI, complete J1-M.3 rollback and [prove direct denial](diagnostic-checks.md#release-boundary) on ordinary development and distribution endpoints. No Rune or projector needed. |
-| Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. Qualify E for [generated replay](tear.md#qualification-and-replay) independently. |
+| Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. |
+
+**Independent generated checks.** Once B/T, the owner, CLI, trusted GM and
+ordered sink are ready, qualify E with the planted leak on both targets.
+After E require [generated paths](presenter-checks.md#qualification-and-replay)
+and the separate [small fault trial](presenter-checks.md#using-debug-for-setup)
+with Debug. Keep these off the critical path for direct J3, Rune and D.
 
 ## GUI and the table
 
-- **Shared editing.** After both CLIs, headless Presenter and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Use the ordered sink for output assertions. Capture J2-L.7 messages here and repeat on physical D.
+- **Shared editing.** After both CLIs, headless Presenter and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat Pause, edits through the real GUI and CLI, and Resume with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
 - **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
 - **Later features.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 
@@ -25,7 +37,7 @@ Isolated feasibility probes can run when technically possible. Neither determini
 Proposed work within the same sequence. Preserve the [live gesture checks](map-checks.md) throughout.
 
 1. **Owner and CLI.** After B/T, use disposable fixtures for [parts, links and refits](map-authoring-checks.md#parts-and-roads). With the regular CLI and a trusted test GM, check [scoped search and handoff in J2-M.4 and J2-M.6](map-authoring-checks.md#tools-and-the-open-window) and [atomic Apply and reversal](map-authoring-checks.md#apply-and-reverse). Repeat rollback with dev-only Debug.
-2. **Headless Presenter.** Compare [public artwork](map-authoring-checks.md#player-artwork) at the ordered sink. Add [J3-T.3](tear.md#qualification-and-replay) after E, separately from the first clue pilot.
+2. **Headless Presenter.** Compare [public artwork](map-authoring-checks.md#player-artwork) at the ordered sink. Add [J3-T.3](presenter-checks.md#qualification-and-replay) after E, separately from the first clue pilot.
 3. **Rune and the table.** After both CLIs, headless Presenter and R, run [J2-M.5 in Map](map-authoring-checks.md#tools-and-the-open-window). Verify [J3-D.7](display.md#live-map-checks) on distribution hardware. No generator or user asset library is a prerequisite.
 
 Next → [Implementation matrix](matrix.md) · [Acceptance journeys](journeys.md)

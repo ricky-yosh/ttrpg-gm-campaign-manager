@@ -102,4 +102,4 @@ and `blood test --release` passed two and refused the deterministic race
 passed check and build, but lint flagged one `unwired_export` and two
 `sleep_in_test` warnings (exit 1).
 
-Next → [Gate B](../architecture/gates.md) · [Owner checks](../architecture/storage-checks.md#one-owner) · [Implementation matrix](../architecture/matrix.md)
+Next → [Verification probes](blood-verification.md) · [Gate B](../architecture/gates.md) · [Owner checks](../architecture/storage-checks.md#one-owner) · [Implementation matrix](../architecture/matrix.md)

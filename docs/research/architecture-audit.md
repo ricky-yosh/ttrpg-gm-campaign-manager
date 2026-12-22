@@ -11,7 +11,7 @@ Compared [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-man
 | Replacing a lock could admit a second writer. A faction relationship need not be membership. | [Ownership proposal](../architecture/owner.md#hold-ownership), [creation and record checks](../architecture/storage-checks.md) and [J1 reopen](../architecture/journeys.md#j1-save-and-reopen). |
 | A reconnect could lose a draft or expose historical values. Clearing Activity must leave sync and session Undo usable. | [Watch and drafts](../architecture/sync.md), [retention](../architecture/history.md), [CLI permissions](../architecture/service-checks.md) and [J2](../architecture/journeys.md#j2-observe-an-agent). |
 | A structural preview could go stale when a shop joins a shared path. | `708c041` follows `f2aaf1f` directly. [Map authoring](../architecture/map-decision.md) remains proposed. [Apply and Undo checks](../architecture/map-authoring-checks.md#apply-and-reverse) require continued shop access. [Live gestures](../architecture/map-checks.md) retain their own commit rules. |
-| An idle channel can stay open after the owner stalls. A reconnect could reveal a private edit. | [Independent blanking](../architecture/presenter.md#independent-blanking) is proposed. [J3](../architecture/journeys.md#j3-reveal-a-clue) requires blank through fresh Start and review until explicit Publish. Check [Tear](../architecture/tear.md) and [hardware](../architecture/display.md) separately. |
+| An idle channel can stay open after the owner stalls. A reconnect could reveal a private edit. | [Independent blanking](../architecture/presenter.md#independent-blanking) is proposed. [J3](../architecture/journeys.md#j3-reveal-a-clue) requires blank through fresh Start and review until explicit Publish. Check [generated replay](../architecture/presenter-checks.md) and [hardware](../architecture/display.md) separately. |
 | Two lifecycle checks were missing. | [J3 step 7](../architecture/journeys.md#j3-reveal-a-clue) checks that losing all data clients leaves safe, GM-controlled output intact. [J3-P.2](../architecture/puzzles.md#puzzle-checks) requires a helper timeout to invalidate the unpublished puzzle still while the paused frame holds. |
 | A restart must discard Debug authority. A complete retained failure record must remain exportable. | [Release denial](../architecture/diagnostic-checks.md#release-boundary), [restart](../architecture/diagnostic-checks.md#save-and-restart) and [offline report checks](../architecture/diagnostic-checks.md#offline-report). |
 
@@ -33,5 +33,13 @@ Used isolated local checkouts on Linux x86-64 with Git 2.56.1 and CPython 3.12.1
 At `ec5b793`, `git diff --check` passed against both baselines. Three of 49 [matrix](../architecture/matrix.md) rows point directly to stack probes. The rest route 78 unique cases, retaining all 56 from main. The [PR comparison](../architecture/projections.md#what-the-counts-cover) covered 30 IDs. Offline rendering and validation of both complete snapshots found 22 changed against main and 14 against the prior audit. No interactive report was published.
 
 Reproduced all 24 [codec](codec-bytes.md) and 12 [fog](fog-payloads.md) byte counts on Linux. No battery, latency, audience privacy or compatibility claim follows.
+
+## Blood verification update
+
+The [released toolchain reassessment](blood-verification.md) supersedes the
+planned Tear host. The [manual matrix](../architecture/matrix.md#verification-progress)
+separates the Mac probes from app evidence. Against `7e038a8c`, the updated
+contracts retain all 78 case IDs and all seven numbered J3 steps. The
+[real process pilot](../architecture/presenter-checks.md) remains blocked.
 
 Next → [Open choices](../architecture/matrix.md#open-choices) · [Stack qualification](../architecture/gates.md)

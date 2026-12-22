@@ -14,6 +14,7 @@ frontend written in Blood**. Linux is for cloud development and headless checks.
 
 This repository is documentation only. The Blood starter passed on
 [Linux x86-64](docs/research/blood-linux.md) and [Apple Silicon](docs/research/blood-macos.md).
+The [verification plan](docs/architecture/verification.md) uses Blood tests and real process checks.
 Campaign GM’s [stack probes](docs/architecture/gates.md) and app behavior
 remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
 to the [acceptance journeys](docs/architecture/journeys.md) and

@@ -57,4 +57,4 @@ A new Publish or Resume with identical pixels still requires approval, delivery 
 | Player or trusted control channel lost, ambiguous acknowledgement, lost frame integrity, unsafe routing or restart | Blank and revoke even during Pause or pending delivery. Drop Live, Next and approvals. Reject old controls, frames and acknowledgements. Transport recovery alone leaves the player blank. |
 | GM re-arms on a confirmed route | Require a [fresh trusted attach](owner.md#lifetime-and-authority) if control was lost. Fresh Start blank. For the first frame stage, review and explicitly Publish one complete player-safe snapshot. No missed-scene replay or automatic restore. Normal Pause and Resume rules then apply. |
 
-Next → [Reveal checks](journeys.md#j3-reveal-a-clue) · [Reconnect alternatives](../research/live-map-updates.md#what-should-a-projector-recover) · [Puzzles](puzzles.md) · [Privacy pilot](tear.md) · [Mac display](display.md)
+Next → [Reveal checks](journeys.md#j3-reveal-a-clue) · [Reconnect alternatives](../research/live-map-updates.md#what-should-a-projector-recover) · [Puzzles](puzzles.md) · [Privacy pilot](presenter-checks.md) · [Mac display](display.md)

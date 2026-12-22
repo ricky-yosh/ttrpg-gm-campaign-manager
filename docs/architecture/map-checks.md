@@ -2,6 +2,8 @@
 
 [Map edits](map-edits.md) · **Proposed, blocked.** Compare the full state with an independent cell and position oracle. No preview, retry, rejection, Undo or Redo may publish. Record requests, receipts, revisions, versions, journal, Activity, stack entries and cursor on fresh disposable fixtures.
 
+Use [differential tests](verification.md#properties-and-models) for generated strokes against the cell oracle. Repeat the real gestures and persistence trials below.
+
 ## Owner commands
 
 After B/T run the real owner, regular CLI and a second subscriber on Linux and macOS. Keep the owner alive across clients. Start with room in all [history budgets](history.md).
