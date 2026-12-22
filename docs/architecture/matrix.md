@@ -34,7 +34,7 @@
 | GM-only approval, frozen Pause and blank until re-armed and published | [Presenter](presenter.md) · [Reconnect](presenter.md#idle-and-reconnect) | [J3](journeys.md#j3-reveal-a-clue) | Blocked B/T and an ordered test sink |
 | Tear adapter qualification and leak replay (E) | [Test channels](tear.md#test-channels) | [J3-T.1](tear.md#qualification-and-replay) | Blocked B/T and a pinned harness |
 | Generated Presenter privacy runs | [Model](tear.md#actions-and-oracle) | [J3-T.2](tear.md#qualification-and-replay) | Blocked B/T/E |
-| Physical audience output and routing (D) | [Presenter](presenter.md) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
+| Physical audience output and routing (D) | [Independent blanking](presenter.md#independent-blanking) · [Loss timing](display.md#loss-and-timing) | [J3-D.1, J3-D.2, J3-D.3](display.md#physical-checks) | Blocked B/T/R, distribution build and projector |
 | Puzzle confinement and cleanup (H) | [Puzzle boundary](puzzles.md) | [J3-P.1](puzzles.md#puzzle-checks) | Blocked B and a Mac helper |
 | GM-operated TypeScript puzzle, approved still and separate result edit | [Private play](puzzles.md#private-play) · [Presenter](presenter.md) | [J3-P.2](puzzles.md#puzzle-checks) | Blocked B/T/R/H/D |
 

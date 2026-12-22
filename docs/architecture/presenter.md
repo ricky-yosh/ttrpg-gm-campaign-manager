@@ -25,15 +25,25 @@ Track the public parts, joins, media, coverage and collection versions used by N
 | Publish while running | Require the [GM channel](owner.md#lifetime-and-authority), current generation, current approval, matching preview digest and still-eligible dependencies. Promote exactly that candidate to Live and clear Next. |
 | Pause | Require an acknowledged Live in this generation and latch its exact pixels. Repeated Pause is idempotent. No running Publish while paused. |
 | Edit, navigate, undo, follow or stage while paused | Hold Live including viewport, overlays and puzzle pixels. Changed dependencies invalidate Next until rebuilt and reviewed. |
-| Resume | Reject Resume while running. Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Missing, stale or failed candidate leaves Pause unchanged. |
+| Resume | Reject Resume while running. Require the same checks as Publish plus paused state. Atomically promote the reviewed Next and leave Pause. Rejection before promotion holds Pause. Uncertain delivery after promotion forces a safety stop. |
 | Continue current | Only the GM on the trusted channel can confirm the exact paused Live by generation and digest. Discard Next and return to running with the same pixels and zero deliveries. |
 | Stop, lost control, unsafe display change or restart | Blank, revoke generation and require a fresh Start. Discard transient frames. Safety stop supersedes Pause. |
 
 Capture only the versions consulted to build Next, including referenced records, visibility rules, collection membership, map transforms, mask and media digests. A change to any captured record, even a private field on it, marks Next stale. Keep the stale preview private until replaced or discarded. An unrelated session edit leaves approval valid. Never compare the global head alone.
 
-Eligibility check, promotion and enqueue of the immutable frame are one owner queue operation. A dependency edit ordered first blocks promotion. One ordered later cannot alter Live, even before acknowledgement. Block voluntary transitions pending delivery. A safety stop always preempts the wait. Give each delivery a generation and increasing frame number. Reject stale deliveries. Swap only a complete decoded frame, acknowledge its digest and show pending until confirmed. On ambiguous delivery stop output and require re-arming. The player must blank independently on channel loss. Control acknowledgements carry no campaign authority.
+Eligibility check, promotion and enqueue of the immutable frame are one owner queue operation. A dependency edit ordered first blocks promotion. One ordered later cannot alter Live, even before acknowledgement. Block voluntary transitions pending delivery. A safety stop always preempts the wait. Give each delivery a generation and increasing frame number. Reject stale deliveries. Swap only a complete decoded frame, acknowledge its digest and show pending until confirmed. On incomplete decode, ambiguous delivery or acknowledgement timeout, stop output and require re-arming. Control acknowledgements carry no campaign authority.
 
 Unlike a saved show checkpoint, volatile Live and Next cost restaging after restart but avoid accidental relaunch. Campaign saves persist source material. The OS can mirror a GM desktop outside app control. Require extended mode and physical preflight before connecting an audience.
+
+## Independent blanking
+
+**Proposed.** Keep the retained surface in a separate read-only Rune process with a dedicated channel for frames, acknowledgements and safety signals only. The owner controls publication. On loss, the receiver must clear its surface without waiting for another owner message. An in-process window costs less coordination but cannot independently handle owner exit. Only the two endpoints may hold the channel. A stray inherited handle could mask loss.
+
+Watch for [channel closure](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/kqueue.2.html) and [display reconfiguration](https://developer.apple.com/documentation/coregraphics/cgdisplayreconfigurationcallback). On loss or routing uncertainty, revoke the generation locally, discard buffered work and blank before accepting more pixels. Close the channel so the owner also stops. On control loss the owner closes the player channel immediately, even during delivery. A pending delivery has a bounded acknowledgement deadline.
+
+An open channel can outlive a responsive owner. Propose a short, renewable display lease even during Pause. While armed, the responsive GM window periodically confirms control to the owner with a short expiry. The owner sends the receiver only the generation and a bounded absolute deadline on a shared monotonic clock, never later than that GM expiry. If confirmation lapses, revoke control. Use a fixed cadence independent of edits. The receiver arms its own expiry timer and checks expiry before each swap or renewal. Expiry blanks and revokes locally. No delayed signal may revive an expired generation.
+
+A **delivery** is a player frame. Safety signals carry no campaign content, grant no approval and cause no redraw. Count their bytes and [wakeups](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/Timers.html) separately. Qualify [blanking and timing](display.md#loss-and-timing) with real hardware. The app cannot control a frozen OS or a projector retaining its last input.
 
 ## Idle and reconnect
 

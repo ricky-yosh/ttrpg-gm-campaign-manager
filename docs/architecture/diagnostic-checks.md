@@ -18,7 +18,7 @@
 
 ## Save and restart
 
-- **J1-S.9** On a fresh large copy, publish A, Pause and privately stage B via the [test GM](tear.md#test-channels). Arm the [one-shot failure](debug.md#one-named-fault). Submit a valid note edit with key k9 through the regular CLI. Require one hit, a typed rollback, unchanged committed snapshot and no receipt or change event. Drain every player delivery through failure and CLI export. Require held A, intact private Next and no extra bytes.
+- **J1-S.9** On a fresh large copy, publish A, Pause and privately stage B via the [test GM](tear.md#test-channels). Arm the [one-shot failure](debug.md#one-named-fault). Submit a valid note edit with key k9 through the regular CLI. Require one hit, a typed rollback, unchanged committed snapshot and no receipt or change event. Drain every player delivery through failure and CLI export. Require held A, intact private Next and no extra frame or diagnostic bytes. Check [safety signals](presenter.md#independent-blanking) separately.
 
   After a complete log record, kill the owner. Require independent safety blanking, no automatic re-arm and no B. Export with the owner down, restart, export again and compare with the original failure. Fail on note, staged clue or map markers in any report or retained record. Reopen and verify the old state. Confirm k9 absent, retry once and require one commit without a second hit. Require blank output after restart and retry. Keep [ambiguous commit trials](journeys.md#j1-save-and-reopen) separate.
 
