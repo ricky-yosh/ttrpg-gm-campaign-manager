@@ -1,0 +1,104 @@
+namespace storage
+
+priv fn paths(path: str) -> Vec<str> {
+    [path.clone(), "$path-wal", "$path-shm", "$path-journal"]
+}
+
+priv fn inventory(path: str) -> Vec<Option<std.sys.Stat>> needs { std.sys.Fs } fails { contract.Problem } {
+    let files: Vec<Option<std.sys.Stat>> = []
+    for file in paths(path) {
+        match (try std.sys.Fs.stat(file)) {
+            .Ok(stat) => {
+                if stat.kind != .File || stat.file_id().is_none() || (file == path && stat.len == 0) {
+                    fail contract.Problem { kind: "package.invalid" }
+                }
+                files.push(.Some(stat))
+            }
+            .Err(std.sys.IoError { kind: .NotFound, .. }) if file != path => files.push(.None)
+            _ => fail contract.Problem { kind: "package.invalid" }
+        }
+    }
+    files
+}
+
+priv fn key() -> std.crypto.SipKey needs { std.sys.Random } fails { contract.Problem } {
+    std.crypto.SipKey.random() catch { _ => fail contract.Problem { kind: "storage.unknown" } }
+}
+
+// An untrusted campaign needs full page, index and freelist admission. Spill
+// files in the private package are unlinked by the pager before any data write.
+priv fn writer(path: str) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    let hash_key = key()?
+    let sql = bsqlite.Database.open_writer_with_key(path, "", hash_key) catch {
+        _ => fail contract.Problem { kind: "storage.corrupt" }
+    }
+    Db { sql }
+}
+
+priv fn reserve(path: str) needs { std.sys.Fs } fails { contract.Problem } {
+    try {
+        for file in paths(path) {
+            if std.sys.Fs.exists(file)? { fail contract.Problem { kind: "package.invalid" } }
+        }
+        let file = std.sys.Fs.open(path, .ReadWriteCreateNew)?
+        std.sys.Fs.close(move file)?
+    } catch { _ => fail contract.Problem { kind: "package.invalid" } }
+}
+
+priv fn discard_copy(scratch: str, parent: str) needs { std.sys.Fs } fails { contract.Problem } {
+    try {
+        std.sys.Fs.remove_tree(scratch)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(parent))?
+    } catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
+}
+
+// Call after the vault has bounded file sizes, verified package ownership and
+// refused aliases. The owner holds both locks throughout this inspection.
+// Even a logical reader can create or rebuild the shared-memory index. Run the
+// entire admission walk on a private sibling copy before opening the live file.
+pub fn inspect(path: str, campaign: str, epoch: str) -> State needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    let before = inventory(path)?
+    let dir = std.path.parent(path) catch { _ => fail contract.Problem { kind: "package.invalid" } }
+    let parent = std.path.parent(dir) ?? dir.clone()
+    let nonce = key()?.hash24(path)
+    let scratch = std.path.join(parent, ".cgm-inspect-$nonce")
+    std.sys.Fs.create_dir_mode(scratch, 448) catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
+    defer discard_copy(scratch, parent)?
+    let dest = std.path.join(scratch, "campaign.db")
+    let originals = paths(path)
+    let copies = paths(dest)
+    for i in 0..before.len() {
+        if before[i] is .Some(stat) {
+            let size = std.sys.Fs.copy_file_with(originals[i], copies[i], std.sys.CopyOptions {}) catch {
+                _ => fail contract.Problem { kind: "storage.write_failed" }
+            }
+            valid(size == stat.len)?
+        }
+    }
+    let db = writer(dest)?
+    defer close(move db)?
+    let state = load(mut db)?
+    if state.campaign != campaign || (!epoch.is_empty() && state.epoch != epoch) || before != inventory(path)? {
+        fail contract.Problem { kind: "package.invalid" }
+    }
+    state
+}
+
+priv fn admitted_writer(path: str, files: Vec<Option<std.sys.Stat>>) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    if inventory(path)? != files { fail contract.Problem { kind: "package.invalid" } }
+    writer(path)?
+}
+
+/// Caller holds both owner locks and has verified the package paths.
+pub fn open(path: str, campaign: str, epoch: str) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    let files = inventory(path)?
+    let admitted = inspect(path, campaign, epoch)?
+    let db = admitted_writer(path, files)?
+    errdefer { let _ = try close(move db) }
+    configure(mut db, false)?
+    let current = metadata(mut db)?
+    valid(integer(mut db, "PRAGMA user_version")? == 1)?
+    valid(current.campaign == admitted.campaign && current.epoch == admitted.epoch)?
+    valid(current.baseline == admitted.baseline && current.head == admitted.head && current.cutoff == admitted.cutoff)?
+    move db
+}

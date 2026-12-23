@@ -1,0 +1,9 @@
+Package {
+    name: "storage"
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Env]
+    deps: [
+        Dep { name: "contract" }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

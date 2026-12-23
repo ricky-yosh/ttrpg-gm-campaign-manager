@@ -1,0 +1,100 @@
+namespace storage
+
+@derive(Copy, Eq)
+priv enum Phase { Idle, Started, Writing, Ready, Uncertain }
+
+pub linear struct Db {
+    priv sql: bsqlite.Database,
+    priv phase: Phase = .Idle,
+}
+
+priv fn valid(ok: bool) fails { contract.Problem } {
+    if !ok { fail contract.Problem { kind: "storage.corrupt" } }
+}
+
+pub fn close(move db: Db) needs { std.sys.Fs } fails { contract.Problem } {
+    let Db { sql, phase } = move db
+    let uncertain = phase != .Idle || sql.is_poisoned()
+    bsqlite.Database.close(move sql)
+    if uncertain { fail contract.Problem { kind: "storage.unknown" } }
+}
+
+priv fn release(move stmt: bsqlite.Statement, mut db: Db) needs { std.sys.Fs } fails { contract.Problem } {
+    match move bsqlite.Statement.finish(move stmt, mut db.sql) {
+        .Closed => ()
+        .Failed(_) => fail contract.Problem { kind: "storage.corrupt" }
+        .WrongOwner(child) => {
+            bsqlite.internal.release_statement(move child)
+            fail contract.Problem { kind: "storage.unknown" }
+        }
+    }
+}
+
+priv fn encoded(s: str) -> bsqlite.OwnedVal fails { contract.Problem } {
+    if s.len() > 67108864 { fail contract.Problem { kind: "limit.exceeded" } }
+    .Text(std.bytes.of_str(s))
+}
+
+priv fn prepare(mut db: Db, sql: str, args: Vec<str>) -> bsqlite.Statement needs { std.sys.Fs } fails { contract.Problem } {
+    let stmt = db.sql.prepare(sql) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    errdefer { let _ = try release(move stmt, mut db) }
+    valid(stmt.parameter_count().to_u64() == args.len())?
+    for i in 0..args.len() {
+        let value = encoded(args[i])?
+        stmt.bind((i + 1).to_u32(), value) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    }
+    move stmt
+}
+
+priv fn next(mut stmt: bsqlite.Statement, mut db: Db) -> bool needs { std.sys.Fs } fails { contract.Problem } {
+    let step = stmt.step(mut db.sql) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    step == .Row
+}
+
+priv fn execute(mut db: Db, sql: str, args: Vec<str>) needs { std.sys.Fs } fails { contract.Problem } {
+    if args.is_empty() {
+        let _ = db.sql.exec(sql) catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
+    } else {
+        let params: Vec<bsqlite.OwnedVal> = []
+        for arg in args { params.push(encoded(arg)?) }
+        let _ = db.sql.exec_params(sql, params) catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
+    }
+}
+
+priv fn cell(stmt: bsqlite.Statement, col: u32) -> bsqlite.OwnedVal fails { contract.Problem } {
+    try { stmt.column(col)?.to_owned() } catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+}
+
+priv fn text(stmt: bsqlite.Statement, col: u32) -> str fails { contract.Problem } {
+    let .Text(value) = cell(stmt, col)? else { fail contract.Problem { kind: "storage.corrupt" } }
+    valid(value.len() <= 67108864)?
+    std.text.from_utf8(value) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+}
+
+priv fn integer(mut db: Db, sql: str) -> i64 needs { std.sys.Fs } fails { contract.Problem } {
+    let stmt = prepare(mut db, sql, [])?
+    defer release(move stmt, mut db)?
+    valid(next(mut stmt, mut db)?)?
+    let .Int(value) = cell(stmt, 0)? else { fail contract.Problem { kind: "storage.corrupt" } }
+    valid(!next(mut stmt, mut db)?)?
+    value
+}
+
+priv fn scalar(mut db: Db, sql: str) -> str needs { std.sys.Fs } fails { contract.Problem } {
+    let stmt = prepare(mut db, sql, [])?
+    defer release(move stmt, mut db)?
+    valid(next(mut stmt, mut db)?)?
+    let value = text(stmt, 0)?
+    valid(!next(mut stmt, mut db)?)?
+    value
+}
+
+priv fn configure(mut db: Db, fresh: bool) needs { std.sys.Fs } fails { contract.Problem } {
+    valid(scalar(mut db, "PRAGMA locking_mode=EXCLUSIVE")? == "exclusive")?
+    if fresh { valid(scalar(mut db, "PRAGMA journal_mode=WAL")? == "wal")? }
+    execute(mut db, "PRAGMA synchronous=FULL", [])?
+    execute(mut db, "PRAGMA fullfsync=ON", [])?
+    valid(integer(mut db, "PRAGMA synchronous")? == 2)?
+    valid(integer(mut db, "PRAGMA fullfsync")? == 1)?
+    valid(scalar(mut db, "PRAGMA journal_mode")? == "wal")?
+}
