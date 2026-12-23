@@ -47,9 +47,16 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     v.text_field("search", "Find command  ⌘K", s.query, ui.FieldSpec {}) { move change => .Query(move change) }
     v.on_key(.Enter, ui.Mods {}, .Run)
     let command = search(s)
-    let label = command_label(command, s.ctx.frame.quiet)
-    let action: Msg = if !command.is_empty() { .Run } else if s.ctx.frame.quiet { .Recent } else { .Find }
-    v.button_box("cue", label, .Fixed { pt: 224.0 }, .Hug, ui.StyleId.none(), move action)
+    let cue = s.ctx.frame
+    let label = command_label(command, cue.quiet)
+    let action: Msg = if !command.is_empty() { .Run } else if cue.quiet { .Recent } else { .Find }
+    // Fade only the notification ink. The button and any matching command stay opaque.
+    let accent = ui.Color.srgb(112, 227, 216, cue.opacity)
+    let style = if cue.quiet { v.style(ui.Style {
+        border: .Some(accent), border_w: 2.0,
+        color: if command.is_empty() { .Some(accent) } else { .None },
+    }) } else { ui.StyleId.none() }
+    v.button_box("cue", label, .Fixed { pt: 224.0 }, .Hug, style, move action)
 }
 
 priv fn image(picture: Picture, width: f32, height: f32, mut v: ui.View<Msg>) {

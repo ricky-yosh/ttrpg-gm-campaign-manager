@@ -42,12 +42,15 @@ pub struct Highlight {
     pub field: str,
     pub movement: Option<Movement> = .None,
     pub fading: bool = false,
+    pub opacity: f32 = 1.0,
 }
 
 pub struct Frame {
     pub animated: bool,
     pub quiet: bool = false,
     pub fading: bool = false,
+    /// Opacity of the shared command cue while quiet. Each highlight fades independently.
+    pub opacity: f32 = 1.0,
     pub highlights: Vec<Highlight> = [],
     pub inlineRows: Vec<u64> = [],
 }
@@ -72,8 +75,11 @@ priv fn elapsed(start: u64, now: u64) -> u64 {
     now - start
 }
 
+priv const CUE_MS: u64 = 2000
+priv const FADE_MS: u64 = 150
+
 priv fn active(state: State, cue: Cue, nowMs: u64) -> bool {
-    state.held || elapsed(cue.updated, nowMs) < (if state.reduced { 2000 } else { 2150 })
+    state.held || elapsed(cue.updated, nowMs) < (if state.reduced { CUE_MS } else { CUE_MS + FADE_MS })
 }
 
 /// The command cue remains held while either hovered or keyboard-focused.
@@ -124,10 +130,10 @@ priv fn update_cues(mut state: State, change: contract.Change, revision: u64, no
     }
 }
 
-priv fn highlight(state: State, view: View, cue: Cue, latest: Detail, fading: bool) -> Option<Highlight> {
+priv fn highlight(state: State, view: View, cue: Cue, latest: Detail) -> Option<Highlight> {
     if cue.quiet || view.typing || !state.editor.composition.is_empty() ||
         state.drafts.contains(cue.id) || latest.removed { return .None }
-    let result = Highlight { id: cue.id.clone(), field: cue.field.clone(), fading }
+    let result = Highlight { id: cue.id.clone(), field: cue.field.clone() }
     if cue.field == "position" {
         let .Some(path) = latest.movement.clone() else { return .None }
         if cue.first != cue.last {
@@ -164,10 +170,15 @@ pub fn frame(mut state: State, view: View, nowMs: u64) -> Frame {
         if !active(state, cue, nowMs) { continue }
         let .Some(latest) = find(state, cue.last, cue.id, false) else { continue }
         if !retained(latest, cue.field) { continue }
-        let fading = !state.held && !state.reduced && elapsed(cue.updated, nowMs) >= 2000
-        if highlight(state, view, cue, latest, fading) is .Some(mark) {
+        let age = elapsed(cue.updated, nowMs)
+        let fading = !state.held && !state.reduced && age >= CUE_MS
+        let opacity = if fading { (CUE_MS + FADE_MS - age).to_f32() / FADE_MS.to_f32() } else { 1.0 }
+        if highlight(state, view, cue, latest) is .Some(mark) {
+            mark.fading = fading
+            mark.opacity = opacity
             result.highlights.push(mark)
         } else {
+            result.opacity = if result.quiet { std.f32.max(result.opacity, opacity) } else { opacity }
             result.fading = fading && (!result.quiet || result.fading)
             result.quiet = true
             cue.quiet = true

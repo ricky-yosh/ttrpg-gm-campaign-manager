@@ -112,13 +112,14 @@ priv fn caption<M>(mut v: ui.View<M>, c: Camera, at: ui.Rect, key: str, text: st
     v.end(move label)
 }
 
-priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movement, id: str, fading: bool, style: ui.StyleId) {
+priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
     if path.map != s.board.id || path.geometry != s.board.version || find(s.board, id).is_none() { return }
     let token = id.starts_with("token:")
     let a = center(s.board.map, token, path.before)
     let b = center(s.board.map, token, path.after)
-    let border = ui.Color.srgb(64, 232, 219, if fading { 0.45 } else { 1.0 })
-    let ghost = v.open_stack("comparison-$id", ui.Box.fill())
+    let border = ui.Color.srgb(64, 232, 219, 1.0)
+    let layer = v.style(ui.Style { opacity })
+    let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
     badge(mut v, t, a, token, border.with_alpha(0.24), border, 10.0)
     badge(mut v, t, b, token, ui.Color.clear(), border, 13.0)
     caption(mut v, s.camera, box(t, a.x, a.y, 0.0, 0.0), "before", "Before", style)
@@ -154,10 +155,10 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
     }
     v.end(move figures)
     if ctx.detail is .Some(detail) {
-        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, t, path, detail.id, false, style) }
+        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, t, path, detail.id, 1.0, style) }
     } else {
         for h in ctx.frame.highlights {
-            if h.movement is .Some(path) { history(mut v, s, t, path, h.id, h.fading, style) }
+            if h.movement is .Some(path) { history(mut v, s, t, path, h.id, h.opacity, style) }
         }
     }
 }
