@@ -1,0 +1,239 @@
+namespace audit;
+
+priv fn limited() -> Scope {
+    Scope { caller: "bound-client", campaign: "c", epoch: "e", generation: "1", allowed: true }
+}
+
+priv fn nonce(n: u64) -> str {
+    let s = "$n"
+    while s.len() < 32 { s = "0$s" }
+    s
+}
+
+test "an empty retained window has only one opaque checkpoint" {
+    let registry = Registry.new()
+    let scope = limited()
+    let page = query(mut registry, r#"{"target":"pin:mill"}"#, scope, [], Map.new(), 120, 120, nonce(1))?
+    assert std.json.encode(page) == r#"{"groups":[],"count":0,"incompleteHistory":false,"checkpoint":"00000000000000000000000000000001"}"#
+    assert revalidate(page, scope, scope, 120, 120)? == page
+    assert revalidate(page, scope, scope, 120, 121)? == incomplete()
+    invalidate(mut registry)
+}
+
+priv fn change(id: str, old: str, new: str) -> contract.Change fails { contract.Problem } {
+    let before = contract.Row { id: id.clone(), body: old.clone() }
+    let after = contract.Row { id: id.clone(), body: new.clone() }
+    contract.Change {
+        before: before.clone(), after: after.clone(),
+        oldAccess: classify(before, Map.new(), Map.new())?,
+        newAccess: classify(after, Map.new(), Map.new())?,
+    }
+}
+
+priv fn group(revision: u64, changes: Vec<contract.Change>) -> contract.Group {
+    contract.Group {
+        campaign: "c", epoch: "e", revision: "$revision", key: "secret-key-$revision",
+        origin: "cli", actor: "unknown", method: "campaign.edit", changes: changes.clone(),
+    }
+}
+
+priv struct Fixture {
+    priv journal: Vec<contract.Group>,
+    priv current: Map<str, contract.Access> = Map.new(),
+    priv head: u64,
+}
+
+priv fn mill(mixed: bool) -> Fixture fails { contract.Problem } {
+    let b3 = r#"{"x":2,"y":3,"caption":null,"visibility":"shared","shared":["x","y"]}"#
+    let e5 = r#"{"x":5,"y":5,"caption":null,"visibility":"shared","shared":["x","y"]}"#
+    let secret = r#"{"x":5,"y":5,"caption":"SECRET-7","visibility":"shared","shared":["x","y"]}"#
+    let ford = r#"{"x":5,"y":5,"caption":"Ford","visibility":"shared","shared":["x","y","caption"]}"#
+    let old = r#"{"name":"Crossing","visibility":"shared","shared":["name"]}"#
+    let new = r#"{"name":"Mill","visibility":"shared","shared":["name"]}"#
+    let records: Vec<contract.Group> = [group(121, [change("pin:mill", b3, e5)?])]
+    if mixed { records.push(group(122, [change("pin:mill", e5, secret)?])) }
+    let prior = if mixed { secret.clone() } else { e5.clone() }
+    let changes: Vec<contract.Change> = [change("pin:mill", prior, ford)?, change("location:ford", old, new)?]
+    if mixed { changes.push(change("note:hidden", "null", r#"{"text":"forbidden"}"#)?) }
+    let head = 121 + records.len()
+    records.push(group(head, changes))
+    let fixture = Fixture { journal: records, head: head }
+    for item in changes { fixture.current.insert(item.after.id.clone(), item.newAccess.clone()) }
+    fixture
+}
+
+priv fn read(mut registry: Registry, fixture: Fixture, scope: Scope, params: str, n: u64) -> Page fails { contract.Problem } {
+    query(mut registry, params, scope, fixture.journal, fixture.current, 120, fixture.head, nonce(n))?
+}
+
+test "hidden edits add neither values nor pages, even alongside a permitted sibling" {
+    let scope = limited()
+    for related in [false, true] {
+        for mixed in [false, true] {
+            let registry = Registry.new()
+            disclose(mut registry, scope, 120)
+            let fixture = mill(mixed)?
+            if mixed {
+                let hidden = change("pin:mill", r#"{"label":"off"}"#, r#"{"label":"private"}"#)?
+                fixture.journal.push(group(124, [hidden, fixture.journal[2].changes[1].clone()]))
+                fixture.head = 124
+            }
+            let params = "{\"target\":\"pin:mill\",\"limit\":1,\"related\":$related,\"since\":\"120\"}"
+            let first = read(mut registry, fixture, scope, params, 1)?
+            assert first.count == 1 && first.next == nonce(1) && first.checkpoint.is_empty() && !first.incompleteHistory
+            assert std.json.encode(first.groups) == r#"[{"origin":"cli","actor":"unknown","changes":[{"id":"pin:mill","fields":[{"name":"x","before":2,"after":5},{"name":"y","before":3,"after":5}]}]}]"#
+            let next = "{\"target\":\"pin:mill\",\"limit\":1,\"related\":$related,\"cursor\":\"${first.next}\"}"
+            let second = read(mut registry, fixture, scope, next, 2)?
+            assert second.count == 1 && second.next.is_empty() && second.checkpoint == nonce(2) && !second.incompleteHistory
+            let target = r#"{"id":"pin:mill","fields":[{"name":"caption","after":"Ford"}]}"#
+            let sibling = r#"{"id":"location:ford","fields":[{"name":"name","before":"Crossing","after":"Mill"}]}"#
+            let expected = if related { "[$target,$sibling]" } else { "[$target]" }
+            assert std.json.encode(second.groups) == "[{\"origin\":\"cli\",\"actor\":\"unknown\",\"changes\":$expected}]"
+        }
+    }
+}
+
+test "token identity, mode, target, epoch, grants and retention bind a fixed interval" {
+    let registry = Registry.new()
+    let fixture = mill(false)?
+    let scope = limited()
+    let first = read(mut registry, fixture, scope, r#"{"target":"pin:mill","limit":1}"#, 1)?
+    let next = "{\"target\":\"pin:mill\",\"cursor\":\"${first.next}\"}"
+    let finalPage = read(mut registry, fixture, scope, next, 2)?
+    let checkpoint = "{\"target\":\"pin:mill\",\"checkpoint\":\"${finalPage.checkpoint}\"}"
+    for bad in [next.replace("cursor", "checkpoint"), checkpoint.replace("checkpoint", "cursor"),
+                next.replace("pin:mill", "pin:other"), next.replace(nonce(1), nonce(42)),
+                next.replace("\"cursor\"", "\"related\":true,\"cursor\"")] {
+        assert read(mut registry, fixture, scope, bad, 3)? == incomplete()
+    }
+    for i in 0..5 {
+        let other = scope.clone()
+        if i == 0 { other.caller = "other" }
+        if i == 1 { other.campaign = "other" }
+        if i == 2 { other.epoch = "other" }
+        if i == 3 { other.editor = true }
+        if i == 4 { other.generation = "2" }
+        assert read(mut registry, fixture, other, next, 3)? == incomplete()
+        assert read(mut registry, fixture, other, checkpoint, 3)? == incomplete()
+        assert revalidate(finalPage, scope, other, 120, 120)? == incomplete()
+    }
+    let revoked = scope.clone()
+    revoked.allowed = false
+    assert (try read(mut registry, fixture, revoked, next, 3)).is_err()
+    assert (try revalidate(finalPage, scope, revoked, 120, 120)).is_err()
+    assert query(mut registry, next, scope, fixture.journal, fixture.current, 122, 122, nonce(3))? == incomplete()
+    assert query(mut registry, checkpoint, scope, [], fixture.current, 123, 123, nonce(3))? == incomplete()
+    invalidate(mut registry)
+    assert read(mut registry, fixture, scope, next, 3)? == incomplete()
+    assert read(mut registry, fixture, scope, checkpoint, 3)? == incomplete()
+    let fresh = query(mut registry, r#"{"target":"pin:mill"}"#, scope, fixture.journal, fixture.current, 122, 122, nonce(4))?
+    assert fresh.count == 0 && fresh.checkpoint == nonce(4)
+}
+
+test "a narrower fresh grant omits a revoked field and widening cannot revive old tokens" {
+    let registry = Registry.new()
+    let fixture = mill(true)?
+    let scope = limited()
+    let first = read(mut registry, fixture, scope, r#"{"target":"pin:mill","limit":1,"related":true}"#, 1)?
+    let cursor = "{\"target\":\"pin:mill\",\"related\":true,\"cursor\":\"${first.next}\"}"
+    let prior = fixture.current.get("pin:mill")?
+    let narrowed = prior.clone()
+    narrowed.fields.insert("caption", "private")
+    fixture.current.insert("pin:mill", narrowed)
+    scope.generation = "2"
+    assert read(mut registry, fixture, scope, cursor, 2)? == incomplete()
+    let fresh = read(mut registry, fixture, scope, r#"{"target":"pin:mill","related":true}"#, 3)?
+    assert fresh.groups == first.groups && fresh.checkpoint == nonce(3)
+    let checkpoint = "{\"target\":\"pin:mill\",\"related\":true,\"checkpoint\":\"${fresh.checkpoint}\"}"
+    fixture.current.insert("pin:mill", prior)
+    scope.generation = "3"
+    assert read(mut registry, fixture, scope, cursor, 4)? == incomplete()
+    assert read(mut registry, fixture, scope, checkpoint, 4)? == incomplete()
+}
+
+test "a checkpoint starts strictly after the first interval across deletion and later writes" {
+    let registry = Registry.new()
+    let fixture = mill(false)?
+    let scope = limited()
+    scope.editor = true
+    let first = read(mut registry, fixture, scope, r#"{"target":"pin:mill","limit":1}"#, 1)?
+    assert first.groups[0].revision == "121"
+    let old = fixture.journal[1].changes[0].after.body.clone()
+    fixture.journal.push(group(123, [change("pin:mill", old, "null")?]))
+    fixture.head = 123
+    let second = read(mut registry, fixture, scope, "{\"target\":\"pin:mill\",\"cursor\":\"${first.next}\"}", 2)?
+    assert second.count == 1 && second.groups[0].revision == "122"
+    let later = read(mut registry, fixture, scope, "{\"target\":\"pin:mill\",\"checkpoint\":\"${second.checkpoint}\"}", 3)?
+    assert later.count == 1 && later.groups[0].revision == "123"
+    assert !std.json.encode(later.groups).contains("after")
+    let viaRevision = read(mut registry, fixture, scope, r#"{"target":"pin:mill","since":"122","limit":50}"#, 4)?
+    assert viaRevision.groups == later.groups
+    let _ = fixture.current.remove("pin:mill")
+    let unavailable = read(mut registry, fixture, scope, r#"{"target":"pin:mill"}"#, 5)?
+    assert unavailable.count == 0
+}
+
+test "unknown and unauthorized anchors are indistinguishable and invalid queries fail closed" {
+    let registry = Registry.new()
+    let fixture = mill(true)?
+    let scope = limited()
+    let other = scope.clone()
+    other.caller = "other"
+    disclose(mut registry, other, 121)
+    for params in [
+        r#"{"target":"pin:mill","since":"121"}"#, r#"{"target":"pin:mill","since":"999"}"#,
+        r#"{"target":"pin:mill","limit":0}"#, r#"{"target":"pin:mill","limit":51}"#,
+        r#"{"target":"pin:mill","actor":"human"}"#, r#"{"target":"pin:mill","since":"001"}"#,
+        r#"{"target":"pin:mill","since":"","cursor":"x"}"#, r#"{"target":"pin:mill","cursor":"x","checkpoint":"x"}"#,
+        r#"{"target":"pin:mill","since":"1","checkpoint":"x"}"#, r#"{"target":"pin:mill","cursor":null}"#,
+        r#"{"target":"Pin:mill"}"#, r#"{"target":"pin:bad/id"}"#, r#"{"target":"pin:"}"#, "{}",
+    ] {
+        let kind = try {
+            let _ = read(mut registry, fixture, scope, params, 1)?
+            "success"
+        } catch { contract.Problem { kind, .. } => kind }
+        assert kind == "invalid.params"
+    }
+    scope.allowed = false
+    let kind = try {
+        let _ = read(mut registry, fixture, scope, "{}", 1)?
+        "success"
+    } catch { contract.Problem { kind, .. } => kind }
+    assert kind == "access.denied"
+}
+
+test "the byte cap applies after filtering and a large expanded group is never split" {
+    let registry = Registry.new()
+    let scope = limited()
+    let fixture = mill(false)?
+    let text = "a"
+    while text.len() < PAGE_BYTES { text = "$text$text" }
+    let large = change("location:ford", "null", "{\"name\":\"$text\",\"visibility\":\"shared\",\"shared\":[\"name\"]}")?
+    fixture.journal = [group(121, [fixture.journal[0].changes[0].clone(), large])]
+    fixture.head = 121
+    let plain = read(mut registry, fixture, scope, r#"{"target":"pin:mill"}"#, 1)?
+    assert plain.count == 1 && plain.checkpoint == nonce(1)
+    let expanded = read(mut registry, fixture, scope, r#"{"target":"pin:mill","related":true}"#, 2)?
+    assert expanded == incomplete()
+    let _ = fixture.current.remove("location:ford")
+    let hidden = read(mut registry, fixture, scope, r#"{"target":"pin:mill","related":true}"#, 3)?
+    assert hidden.groups == plain.groups && hidden.checkpoint == nonce(3)
+}
+
+test "retention gaps and a fresh registry never continue an old interval" {
+    let registry = Registry.new()
+    let scope = limited()
+    let fixture = mill(true)?
+    disclose(mut registry, scope, 119)
+    let gap = read(mut registry, fixture, scope, r#"{"target":"pin:mill","since":"119"}"#, 1)?
+    assert gap == incomplete()
+    let first = read(mut registry, fixture, scope, r#"{"target":"pin:mill","limit":1}"#, 2)?
+    let next = "{\"target\":\"pin:mill\",\"cursor\":\"${first.next}\"}"
+    registry = Registry.new()
+    assert read(mut registry, fixture, scope, next, 3)? == incomplete()
+    fixture.journal = std.json.decode<Vec<contract.Group>>(std.json.encode(fixture.journal))?
+    let fresh = read(mut registry, fixture, scope, r#"{"target":"pin:mill"}"#, 4)?
+    assert fresh.count == 2 && !std.json.encode(fresh).contains("SECRET-7")
+    fixture.journal = [fixture.journal[0].clone(), fixture.journal[2].clone()]
+    assert read(mut registry, fixture, scope, r#"{"target":"pin:mill"}"#, 5)? == incomplete()
+}

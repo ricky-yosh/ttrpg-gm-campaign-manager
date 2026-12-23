@@ -1,0 +1,5 @@
+Package {
+    name: "audit"
+    deps: [Dep { name: "contract" }]
+    caps: []
+}

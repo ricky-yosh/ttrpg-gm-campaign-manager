@@ -1,0 +1,73 @@
+namespace audit;
+
+test "history permissions apply to each changed field and side" {
+    let before = contract.Row { id: "pin:mill", body: r#"{"visibility":"shared","caption":"SECRET-7","x":3,"shared":["x"]}"# }
+    let after = contract.Row { id: "pin:mill", body: r#"{"visibility":"shared","caption":"Ford","x":5,"shared":["x","caption"]}"# }
+    let change = contract.Change {
+        before: before, after: after,
+        oldAccess: classify(before, Map.new(), Map.new())?,
+        newAccess: classify(after, Map.new(), Map.new())?,
+    }
+    let current = Map.new<str, contract.Access>()
+    current.insert("pin:mill", change.newAccess.clone())
+    let result = project(change, current, false)?
+    assert std.json.encode(result) == r#"{"id":"pin:mill","fields":[{"name":"caption","after":"Ford"},{"name":"x","before":3,"after":5}]}"#
+    assert std.json.encode(project(change, current, true)?).contains("SECRET-7")
+    change.oldAccess = contract.Access {}
+    assert !std.json.encode(project(change, current, true)?).contains("before")
+}
+
+test "a mixed reference field requires every target at both times" {
+    let row = contract.Row { id: "npc:a", body: r#"{"visibility":"shared","shared":["links","name"],"links":["item:b","item:c"],"name":"Sage"}"# }
+    let rows = Map.new<str, contract.Row>()
+    rows.insert("item:b", contract.Row { id: "item:b", body: r#"{"visibility":"shared"}"# })
+    rows.insert("item:c", contract.Row { id: "item:c", body: "{}" })
+    let links = Map.new<str, Vec<str>>()
+    links.insert("links", ["item:b", "item:c"])
+    let previous = classify(row, links, rows)?
+    let current = Map.new<str, contract.Access>()
+    current.insert(row.id.clone(), previous.clone())
+    current.insert("item:b", contract.Access { policy: "1", object: "shared" })
+    current.insert("item:c", contract.Access { policy: "1", object: "shared" })
+    assert readable(previous, row.id, "name", current, false)
+    assert !readable(previous, row.id, "links", current, false)
+    assert readable(previous, row.id, "links", current, true)
+    previous.references.insert("item:c", "shared")
+    assert readable(previous, row.id, "links", current, false)
+    current.insert("item:b", contract.Access { policy: "1", object: "private" })
+    assert !readable(previous, row.id, "links", current, false)
+    let _ = previous.references.remove("item:c")
+    assert !readable(previous, row.id, "links", current, true)
+    let _ = previous.links.remove("name")
+    assert !readable(previous, row.id, "name", current, true)
+    previous.policy = "future"
+    assert !readable(previous, row.id, "visibility", current, true)
+}
+
+test "policy defaults private and rejects inconsistent declarations" {
+    let row = contract.Row { id: "npc:a", body: r#"{"name":"Sage"}"# }
+    let access = classify(row, Map.new(), Map.new())?
+    assert access.object == "private" && access.fields.get("name")? == "private"
+    for body in [r#"{"visibility":"public"}"#, r#"{"shared":["x"]}"#,
+                 r#"{"shared":["name","name"],"name":"Sage"}"#, r#"{"shared":["shared"]}"#] {
+        row.body = body.clone()
+        assert (try classify(row, Map.new(), Map.new())).is_err()
+    }
+    row.body = "null"
+    assert classify(row, Map.new(), Map.new())? == contract.Access {}
+}
+
+test "an equal private predecessor never suppresses a visible replacement" {
+    let after = contract.Row { id: "pin:mill", body: r#"{"visibility":"shared","caption":"Ford","shared":["caption"]}"# }
+    let current = Map.new<str, contract.Access>()
+    current.insert(after.id.clone(), classify(after, Map.new(), Map.new())?)
+    for body in [r#"{"visibility":"shared","caption":"Ford"}"#, r#"{"visibility":"shared","caption":"SECRET-7"}"#] {
+        let before = contract.Row { id: "pin:mill", body: body.clone() }
+        let update = contract.Change {
+            before: before, after: after.clone(),
+            oldAccess: classify(before, Map.new(), Map.new())?,
+            newAccess: classify(after, Map.new(), Map.new())?,
+        }
+        assert std.json.encode(project(update, current, false)?) == r#"{"id":"pin:mill","fields":[{"name":"caption","after":"Ford"}]}"#
+    }
+}
