@@ -4,6 +4,17 @@ set -eu
 # Keep both the model and Blood's matching pkg/verify outside production.
 unset CDPATH BLOOD_DB
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=${BLOOD_JOBS:-2}
+if [ "$#" -eq 0 ]; then
+    count=7
+elif [ "$#" -eq 1 ] && [ "$1" = --focused ]; then
+    # Two-order races, bounded seeded walks, and a planted privacy violation
+    # with strict shrink/replay. Reserve graph exhaustion for the full run.
+    set -- -k 'Both serialization orders' -k 'Presenter model walks complete' -k 'Strict shrinking'
+    count=3
+else
+    echo "Usage: $0 [--focused]" >&2
+    exit 2
+fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 blood="$root/scripts/blood"
 source=${BLOOD_SRC:?Set BLOOD_SRC to the unpacked Blood v0.0.19 source}
@@ -48,9 +59,9 @@ checksum pkg/contract/*.blood pkg/presenter/*.blood pkg/verification/*.blood
 "$blood" check
 "$blood" lint pkg/verification
 echo 'Presenter model, native engine'
-result=$("$blood" --format=compact test pkg/verification --engine native) || {
+result=$("$blood" --format=compact test pkg/verification --engine native "$@") || {
     printf '%s\n' "$result" >&2
     exit 1
 }
 printf '%s\n' "$result"
-test "$result" = 'ok listed=0 picked=7 executed=7 passed=7 failed=0 skipped=0 refused=0'
+test "$result" = "ok listed=0 picked=$count executed=$count passed=$count failed=0 skipped=0 refused=0"

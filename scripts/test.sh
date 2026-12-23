@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pass package paths for a focused check. --smoke uses existing binaries.
+# Pass package paths for a focused check. Process suites use existing binaries.
 set -eu
 unset CDPATH BLOOD_DB PYTHONOPTIMIZE
 cd "$(dirname "$0")/.."
@@ -32,18 +32,9 @@ native_checks() {
     scripts/blood test --engine native --skip-tag extended "$@"
 }
 
-if [ "${1:-}" = --smoke ]; then
-    python3 tests/cli/run.py build/release/campaign
-    python3 tests/recovery/run.py --case J1-S.6-missing-receipt
-    python3 tests/runtime/run.py build/release
-    PYTHONPATH=tests python3 -m unittest -v \
-        lab.test_debug.Debug.test_j2_s6_release_artifacts \
-        lab.test_debug.Debug.test_j2_s6_ordinary_denial \
-        lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
-    python3 tests/reveal/run.py --case J3.1 --case J3.2-visibility --case J3.3-edit \
-        --case J3.4-identical-resume --case J3.5-paused --case J3.6-snapshot
-    exit
-fi
+case ${1:-} in
+    --smoke|--integration) exec python3 scripts/ci/integration.py "$@" ;;
+esac
 
 if [ "$#" -gt 0 ]; then
     native_checks "$@"

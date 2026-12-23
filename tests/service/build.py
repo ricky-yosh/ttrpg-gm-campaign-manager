@@ -15,7 +15,7 @@ def main():
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ROOT / "build", prefix="subscriber-") as tmp:
         work = Path(tmp)
-        shutil.copyfile(ROOT / "workspace.blood", work / "workspace.blood")
+        (work / "workspace.blood").write_text('Workspace { members: ["pkg/*", "cmd/*"] }\n')
         for name in ("contract", "client", "maps", "sync", "audit", "history"):
             shutil.copytree(ROOT / "pkg" / name, work / "pkg" / name)
         directory = work / "cmd/subscriber"
