@@ -1,0 +1,5 @@
+Package {
+    name: "verification",
+    caps: [],
+    deps: [Dep { name: "verify" }, Dep { name: "contract" }, Dep { name: "presenter" }],
+}

@@ -1,0 +1,226 @@
+namespace verification;
+
+// No app fixture construction or transport here. Exercise both halves of
+// the real in-memory Presenter over one deterministic monotonic instant.
+priv struct Runtime {
+    priv owner: presenter.Owner = presenter.Owner.new(),
+    priv receiver: presenter.Receiver = presenter.Receiver.new(),
+    priv rows: Map<str, contract.Row> = Map.new(),
+    priv observation: Observation = Observation {},
+    priv generation: str = "",
+    priv starts: u64 = 0,
+    priv stage: u64 = 0,
+    priv frame: u64 = 0,
+    priv ack: str = "",
+    priv revision: u64 = 1,
+    priv injected: str = "",
+}
+
+priv fn update(mut r: Runtime, id: str) {
+    r.rows.insert(id.clone(), contract.Row {
+        id: id.clone(), body: "{\"private\":\"SECRET-7\"}", version: "${r.revision}",
+    })
+}
+
+priv fn fresh() -> Runtime {
+    let r = Runtime {}
+    presenter.attach(mut r.owner, 1) catch {
+        contract.Problem { .. } => { r.observation.violation = true }
+    }
+    update(mut r, "map:a")
+    update(mut r, "map:b")
+    update(mut r, "note:one")
+    r
+}
+
+priv fn problem(kind: str, mut violation: bool) -> Reply {
+    if kind == "access.denied" { return .Denied }
+    if kind == "presenter.state" { return .State }
+    if kind == "presenter.pending" { return .Pending }
+    if kind == "conflict.version" { return .Conflict }
+    if kind == "invalid.params" { return .Invalid }
+    violation = true
+    .Invalid
+}
+
+priv fn plane(hash: str, mut violation: bool) -> Plane {
+    if hash.is_empty() { return .Blank }
+    if hash == digest(.A) { return .A }
+    if hash == digest(.B) { return .B }
+    violation = true
+    .Blank
+}
+
+priv fn request(mut r: Runtime, gm: u64, method: str, params: str, candidate: presenter.Candidate) -> str fails { contract.Problem } {
+    let freshId = identifier(r.starts + 1)
+    presenter.handle(mut r.owner, gm, 100, "presenter.$method", params, freshId, candidate, r.rows) { bytes =>
+        std.enc.hex_32(std.crypto.sha256(bytes))
+    }?
+}
+
+priv fn execute(mut r: Runtime, a: Action) -> str fails { contract.Problem } {
+    let before = presenter.status(r.owner, r.rows)
+    let generation = before.generation
+    let candidate = presenter.Candidate {}
+    let gm: u64 = if a is .AgentStage | .AgentReveal { 2 } else { 1 }
+    if a is .StageA | .StageB | .AgentStage {
+        let source = if a is .StageA { "map:a" } else { "map:b" }
+        candidate.width = 2
+        candidate.height = 2
+        candidate.pixels = if a is .StageA { pixels(.A) } else { pixels(.B) }
+        let row = r.rows.get(source) catch {
+            NotFound { .. } => fail contract.Problem { kind: "missing.fixture" }
+        }
+        candidate.dependencies.insert(source.clone(), row.version)
+        let params = std.json.encode(presenter.Stage { generation, source })
+        return request(mut r, gm, "stage", params, candidate)?
+    }
+    if a is .Review && !before.stage.is_empty() {
+        let read = std.json.encode(presenter.Read { generation: generation.clone(), stage: before.stage.clone(), offset: 0 })
+        let preview = request(mut r, gm, "preview", read, candidate)?
+        let p = std.json.decode<presenter.Preview>(preview) catch {
+            std.json.Bad { .. } => fail contract.Problem { kind: "bad.preview" }
+        }
+        if p.generation != generation || p.stage != before.stage || p.digest != before.digest ||
+            p.width != 2 || p.height != 2 || p.offset != 0 || p.pixels != pixels(r.observation.view.next) ||
+            !presenter.take_output(mut r.owner).is_empty() {
+            fail contract.Problem { kind: "bad.preview" }
+        }
+    }
+    let control = std.json.encode(presenter.Control { generation: generation.clone() })
+    match a {
+        .Start => request(mut r, gm, "start", "{\"deadline\":5100}", candidate)?
+        .Stop => request(mut r, gm, "stop", control, candidate)?
+        .Pause => request(mut r, gm, "pause", control, candidate)?
+        .WrongGeneration => request(mut r, gm, "pause", "{\"generation\":\"ffffffffffffffffffffffffffffffff\"}", candidate)?
+        .Continue | .WrongLive => {
+            let hash = if a is .WrongLive { if before.live == digest(.A) { digest(.B) } else { digest(.A) } } else { before.live }
+            let params = std.json.encode(presenter.Confirm { generation, digest: hash })
+            request(mut r, gm, "continue", params, candidate)?
+        }
+        .MissingApproval => request(mut r, gm, "publish", control, candidate)?
+        .Review | .OldStage | .Publish | .Resume | .AgentReveal => {
+            let method = if a is .Review { "review" } else if a is .Resume || (!(a is .Publish) && before.mode == "paused") { "resume" } else { "publish" }
+            let id = if a is .OldStage { "${r.stage.saturating_sub(1)}" } else { before.stage }
+            let params = std.json.encode(presenter.Approval { generation, stage: id, digest: before.digest })
+            request(mut r, gm, method, params, candidate)?
+        }
+        .CliNote | .GmNote | .CliDependency | .GmDependency => {
+            r.revision += 1
+            let row = if a is .CliNote | .GmNote { "note:one" } else if before.digest == digest(.A) { "map:a" } else { "map:b" }
+            update(mut r, row)
+            ""
+        }
+        .Ack => {
+            presenter.ack(mut r.owner, r.ack, 100)?
+            r.ack = ""
+            ""
+        }
+        .Loss => { presenter.player_lost(mut r.owner); "" }
+        .Navigate => ""
+        .StageA | .StageB | .AgentStage => fail contract.Problem { kind: "unreachable" }
+    }
+}
+
+priv fn identifier(n: u64) -> str {
+    let id = std.text.show(n)
+    while id.len() < 32 { id = "0$id" }
+    id
+}
+
+priv fn display(mut r: Runtime, line: str) -> presenter.Display fails { contract.Problem } {
+    presenter.receive(mut r.receiver, line, 100) { bytes =>
+        std.enc.hex_32(std.crypto.sha256(bytes))
+    }?
+}
+
+// Build expected LF records independently. Even an extra authorized plane,
+// unknown envelope field or intermediate private frame is a failure.
+priv fn drain(mut r: Runtime, starting: bool, mut out: Observation) {
+    let lines = presenter.take_output(mut r.owner)
+    if !r.injected.is_empty() { lines.push(std.mem.replace(mut r.injected, "")) }
+    let gen = r.generation
+    if starting {
+        if lines.len() != 1 || lines[0] != "{\"generation\":\"$gen\",\"deadline\":5100}\n" {
+            out.violation = true
+            return
+        }
+    } else if lines.len() > 1 {
+        out.violation = true
+        return
+    }
+    for line in lines {
+        let swap = display(mut r, line) catch {
+            contract.Problem { .. } => { out.violation = true; return }
+        }
+        if presenter.expired(mut r.receiver, 100) { out.violation = true }
+        if starting {
+            if swap.redraw || !swap.ack.is_empty() { out.violation = true }
+        } else {
+            r.frame += 1
+            let frame = r.frame
+            let actual = presenter.image(r.receiver).pixels
+            let live: Plane = if actual == pixels(.A) { .A } else if actual == pixels(.B) { .B } else { .Blank }
+            let hash = digest(live)
+            let rgb = pixels(live)
+            let expected = "{\"generation\":\"$gen\",\"frame\":$frame,\"deadline\":2100,\"digest\":\"$hash\",\"width\":2,\"height\":2,\"offset\":0,\"pixels\":\"$rgb\"}\n"
+            let ack = "{\"generation\":\"$gen\",\"frame\":$frame,\"digest\":\"$hash\"}\n"
+            if live is .Blank || line != expected || swap.ack != ack ||
+                swap.redraw != (r.observation.view.live != live) || !r.ack.is_empty() {
+                out.violation = true
+            }
+            out.delivery = live
+            r.ack = swap.ack
+        }
+    }
+    let image = presenter.image(r.receiver)
+    let side: u64 = if out.view.live is .Blank { 0 } else { 2 }
+    if image.width != side || image.height != side || image.pixels != pixels(out.view.live) ||
+        std.enc.hex_str(presenter.rgb(r.receiver)) != pixels(out.view.live) {
+        out.violation = true
+    }
+}
+
+priv fn apply_action(mut r: Runtime, a: Action) {
+    let out = Observation {}
+    let answer = execute(mut r, a) catch {
+        contract.Problem { kind, .. } => { out.reply = problem(kind, mut out.violation); "" }
+    }
+    let starting = a is .Start && out.reply is .Ok
+    if starting {
+        r.starts += 1
+        r.generation = identifier(r.starts)
+        r.stage = 0
+        r.receiver = presenter.Receiver.new()
+    }
+    if a is .Stop | .Loss && out.reply is .Ok {
+        presenter.blank(mut r.receiver)
+        r.generation = ""
+        r.ack = ""
+        r.frame = 0
+    }
+    if a is .StageA | .StageB && out.reply is .Ok { r.stage += 1 }
+    let status = presenter.status(r.owner, r.rows)
+    let local = a is .CliNote | .GmNote | .CliDependency | .GmDependency | .Navigate | .Ack | .Loss
+    if !local && out.reply is .Ok && answer != std.json.encode(status) { out.violation = true }
+    let mode: Mode = if status.mode == "paused" { .Paused } else if status.mode == "running" { .Running } else { .Stopped }
+    out.view = View {
+        mode, live: plane(status.live, mut out.violation), next: plane(status.digest, mut out.violation),
+        pending: status.pending, reviewed: status.reviewed, stale: status.stale,
+    }
+    drain(mut r, starting, mut out)
+    let side: u64 = if out.view.next is .Blank { 0 } else { 2 }
+    let stage = if out.view.next is .Blank { "" } else { "${r.stage}" }
+    if (mode is .Stopped && status.mode != "stopped") || status.generation != r.generation ||
+        status.frame != r.frame || status.stage != stage || status.width != side ||
+        status.height != side || status.pending != !r.ack.is_empty() {
+        out.violation = true
+    }
+    r.observation = out
+}
+
+impl verify.Sut<Observation, Action> for Runtime {
+    fn reset(mut r: Self) { r = fresh() }
+    fn apply(mut r: Self, a: Action) fails { verify.Refused } { apply_action(mut r, a) }
+    fn observe(r: Self) -> Observation { r.observation }
+}

@@ -1,0 +1,58 @@
+namespace verification;
+
+// A generated sequence starts only after an acknowledged Publish of A.
+// A step that delivers a frame includes its successful ordered ACK. Races
+// and loss belong in the schedule checks, outside this shrinkable sequence.
+pub const SUITE: str = "presenter-v1"
+pub const MAX_ACTIONS: u64 = 16
+
+priv fn choice(s: View, draw: u64) -> Action {
+    // Bias toward a valid reveal and toward both orders of dependency edits.
+    if draw < 12 {
+        if s.next is .Blank { return .StageB }
+        if !s.reviewed && !s.stale { return .Review }
+        return if s.mode is .Paused { .Resume } else { .Publish }
+    }
+    if draw < 18 {
+        if !s.reviewed { return .Pause }
+        return if draw < 15 { .CliNote } else { .CliDependency }
+    }
+    let alternatives: [Action; 14] = [
+        .StageA, .StageB, .GmNote, .GmDependency, .Publish, .Resume, .Continue,
+        .WrongLive, .OldStage, .MissingApproval, .AgentStage, .AgentReveal,
+        .Navigate, .WrongGeneration,
+    ]
+    alternatives[draw - 18]
+}
+
+pub fn generate(mut t: std.Tape) -> Option<Vec<Action>> {
+    t.spans.clear()
+    if t.rejected || t.draw_limit_hit() { return .None }
+    let count = t.pick(MAX_ACTIONS + 1)
+    let actions: Vec<Action> = []
+    let s = View { mode: .Running, live: .A }
+    for _i in 0..count {
+        if t.draw_limit_hit() { return .None }
+        let start = t.at
+        let a = choice(s, t.pick(32))
+        t.mark(0, start)
+        actions.push(a)
+        s = advance(s, a).view
+        if s.pending { s = advance(s, .Ack).view }
+    }
+    if t.rejected || t.draw_limit_triggered || std.tape.check_exact(t).is_some() { return .None }
+    .Some(actions)
+}
+
+pub fn replay(token: str, seed: u64, recorded: Vec<Action>) -> bool {
+    let witness = std.tape.decode_token(token) catch {
+        std.Malformed { .. } => return false
+        std.Overflow { .. } => return false
+    }
+    if witness.suite != SUITE || witness.seed != seed || witness.draws.len() > MAX_ACTIONS + 1 ||
+        std.tape.replay_token(SUITE, seed, witness.draws) != token { return false }
+    let t = std.Tape.replaying_strict(witness.draws)
+    t.set_draw_limit(MAX_ACTIONS + 1)
+    let .Some(actions) = generate(mut t) else { return false }
+    actions == recorded
+}
