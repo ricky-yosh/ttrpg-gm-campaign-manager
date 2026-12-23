@@ -37,7 +37,7 @@ priv fn privileged(port: Port, method: str) -> bool {
     match port {
         .History => method == "history.undo" || method == "history.redo"
         .Puzzle => method == "puzzle.start" || method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish"
-        .Activity => method == "history.clearActivity" || method == "history.clearUndo"
+        .Activity => method == "history.clearActivity" || method == "history.clearUndo" || method == "media.collect"
         .Author => method == "map.offers" || method == "map.review" || method == "map.apply" ||
             method == "map.cancel" || method == "history.undo" || method == "history.redo"
         _ => false

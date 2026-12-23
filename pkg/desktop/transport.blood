@@ -146,6 +146,20 @@ priv fn controls(mut s: State, mut channel: ipc.Client, now: u64)
     }
     if s.privateCall.take() is .Some(req) {
         if !privileged(req.port, req.method) { fail issue("access.denied") }
+        if req.method == "media.collect" {
+            if s.tab != .Settings || !gmactivity.collection_ready(s.activity, s.c, s.ctx) {
+                refused(mut s, req.port, req.method, "conflict.version")
+                return
+            }
+            if s.writing || (s.ordinary is .Some(queued) && writing(queued.effect)) {
+                refused(mut s, req.port, req.method, "owner.busy")
+                return
+            }
+            if !routing.guard() {
+                refused(mut s, req.port, req.method, "display.unsafe")
+                return
+            }
+        }
         transmit(mut s, mut channel, move req, now)?
         return
     }
