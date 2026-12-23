@@ -4,9 +4,10 @@
 
 ## Where to resume
 
-Start a local branch from `main`. [The integration log](log.md) records
-source revisions, checks and limits. [The queue](queue.md) links all 53
-requirements to the acceptance steps and dependencies. Feature work can
+Start a local branch from `main`. See the [beta audit regressions](beta-audit.md)
+and [integration log](log.md) for revisions, checks and limits.
+[The queue](queue.md) links all 53 requirements to the acceptance steps
+and dependencies. Feature work can
 proceed while specialist qualification is outstanding.
 
 1. Start with [the beta guide](../docs/beta.md) and the [remaining work](log.md#open-work). Keep a single writer for CLI and desktop.
