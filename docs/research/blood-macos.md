@@ -2,8 +2,8 @@
 
 [Stack probes](../architecture/gates.md) · [Linux setup](blood-linux.md)
 
-**The generated starter passed on macOS arm64.** Gate B still needs real
-owner and client trials on both platforms. This probe covers the starter only.
+**The generated starter passed on macOS arm64.** This probe covers the starter only.
+The [Campaign GM owner and client trials](../../PROGRESS/log.md#continuous-build-trials) are separate.
 Campaign GM still needs [bsqlite and native UI qualification](../architecture/gates.md).
 
 ## Set up the toolchain

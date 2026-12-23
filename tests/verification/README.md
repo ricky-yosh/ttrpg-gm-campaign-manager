@@ -1,11 +1,16 @@
 # Presenter model checks
 
-These extended native checks are opt-in. Use focused privacy regressions for routine changes. Set
+Use focused privacy regressions for routine changes. Set
 `BLOOD_SRC` to the unpacked [Blood v0.0.19 source](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34).
 
 ```sh
-BLOOD_SRC=/path/to/blood-v0.0.19 scripts/verify-models.sh
+BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused
 ```
+
+This is the [PR selection](../../docs/builds.md#choose-a-run) after preparation.
+It runs the two-order schedules, bounded model walks and strict shrink/replay
+control. Omit `--focused` for all seven native checks, including exact
+exploration and implementation conformance on the small fixture.
 
 The script checks the [pinned compiler](../../scripts/blood) and the SHA-256
 of every copied upstream file, disables verdict caches and runs a temporary

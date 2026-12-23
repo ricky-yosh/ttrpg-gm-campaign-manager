@@ -2,7 +2,8 @@
 
 [Process trials](README.md) · [Manual gates](../../docs/architecture/gates.md)
 
-**Pending on Apple Silicon.** Keep each reference until its replacement
+See [local Apple Silicon results](../../PROGRESS/native-tests.md#apple-silicon-comparisons).
+Keep each reference until its replacement
 agrees on the same checkout, compiler, app builds and synthetic inputs.
 Use an unprivileged account with Metal and both [builds](../../docs/beta.md#building-and-checking-changes).
 Run from the repository root with `PYTHONOPTIMIZE` unset.
@@ -33,5 +34,7 @@ with TypeScript stripping. Never load campaign scripts into this probe.
 
 Record OS, compiler, hashes, failures and captures under the [evidence rules](../../docs/architecture/verification.md#what-counts).
 A skip earns no credit. Retire shared helpers only after their last caller
-passes. The [Mac CI job](../../.github/workflows/campaign.yml) pairs only
-the bundle checks. Physical routing and confinement remain separate gates.
+passes. The [Mac CI job](../../.github/workflows/campaign.yml) pairs the
+bundle checks on every run. The [full profile](../../docs/builds.md#choose-a-run)
+also runs the remaining applicable pairs. Compare their actual observations
+before retiring any reference. Physical routing and confinement remain separate gates.

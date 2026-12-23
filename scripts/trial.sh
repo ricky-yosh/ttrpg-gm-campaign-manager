@@ -11,6 +11,17 @@ case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
 esac
 case ${1:-} in
+    integration)
+        [ "$#" -eq 1 ] || exit 2
+        unset PYTHONOPTIMIZE
+        export PYTHONDONTWRITEBYTECODE=1
+        for path in build/dev/campaign-lab-owner build/dev/campaign-debug \
+            build/release/campaign build/release/campaign-owner build/release/manifest.json; do
+            if [ ! -f "$path" ]; then
+                echo "Missing $path. Run scripts/build.sh dev and scripts/build.sh release first." >&2
+                exit 1
+            fi
+        done ;;
     gm|player|gate-r|gate-h|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
@@ -41,13 +52,6 @@ case ${1:-} in
         set -- "$suite" "$@"
         ;;
 esac
-if [ "${1:-}" = gate-h ]; then
-    TRIAL_NODE=$(command -v node)
-    export TRIAL_NODE
-    test -x /usr/bin/sandbox-exec
-    scripts/blood build puzzleprobe.main -o build/puzzleprobe
-    scripts/blood build puzzlepreview.main -o build/puzzlepreview
-fi
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
 export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"
@@ -65,11 +69,18 @@ export TRIAL_REVISION
     ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
 )
 
-# Build the driver once per invocation. Smoke runs still get a fresh private
-# root, supervisor, case list and evidence directory for each suite.
+# Build the driver once per invocation. Each suite gets a fresh private
+# root, supervisor, case list and evidence directory.
+mode=${1:-}
 run_trial() (
     case ${1:-} in
         storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        gate-h)
+            TRIAL_NODE=$(command -v node)
+            export TRIAL_NODE
+            test -x /usr/bin/sandbox-exec
+            scripts/blood build puzzleprobe.main -o build/puzzleprobe
+            scripts/blood build puzzlepreview.main -o build/puzzlepreview ;;
     esac
     scratch="$TRIAL_BASE/build"
     # The private observation sockets must fit sockaddr_un even under a long
@@ -92,12 +103,35 @@ run_trial() (
     if [ "$result" = 125 ]; then
         trap - EXIT
         echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
+    elif [ "$result" = 0 ] && [ "$mode" = integration ]; then
+        python3 -B scripts/ci/integration.py --verify || result=$?
     fi
     if [ "$cancelled" = 1 ] && [ "$result" = 0 ]; then result=143; fi
     exit "$result"
 )
 
-if [ "${1:-}" = smoke ]; then
+if [ "$mode" = integration ]; then
+    # The native supervisor bounds each suite and reaps detached owners.
+    for suite in driver cli recovery runtime debug reveal campaign audit history media \
+        service diagnostics collection ipc vault storage render; do
+        run_trial "$suite"
+    done
+    # The larger run adds card delivery and 2048² fog correctness.
+    run_trial render --large
+    scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
+    if [ "$(uname -s)" = Darwin ]; then
+        run_trial incident
+        run_trial puzzle
+        run_trial gate-h
+        device=$(python3 -B scripts/ci/integration.py --metal)
+        if [ "$device" = metal ]; then
+            run_trial gm
+            run_trial player
+            run_trial gate-r
+        fi
+        python3 -B scripts/ci/integration.py --references "$device"
+    fi
+elif [ "$mode" = smoke ]; then
     [ "$#" -eq 1 ] || exit 2
     run_trial cli
     run_trial recovery --case J1-S.6-missing-receipt

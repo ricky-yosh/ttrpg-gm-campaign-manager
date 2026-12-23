@@ -6,6 +6,12 @@ explicitly publishes to a separate, read-only projector.
 
 ## Try the beta
 
+To run without compiling, [download a verified build](docs/builds.md#download-a-build).
+Choose the native app for Apple Silicon or the headless owner and CLI for
+Linux x86-64. Development Mac builds use an ad hoc signature.
+
+### Build from source
+
 Build on an Apple Silicon Mac with Xcode command line tools and Python 3.
 Use a new campaign on local storage. Leave earlier campaigns and backups
 closed. The beta does not import legacy packages.
@@ -34,13 +40,12 @@ The scripts pin Blood v0.0.19 and check the compiler and package sources.
 If that release is installed under `~/.blood/toolchains/v0.0.19`, omit
 the first two commands. See [the build and test notes](docs/beta.md#building-and-checking-changes),
 the [process trial index](tests/native/README.md)
-and [toolchain evidence](docs/architecture/gates.md).
+and [toolchain evidence](docs/architecture/gates.md). Maintainers can
+[run the pipeline](docs/builds.md#choose-a-run) or [prepare a release](docs/releases.md).
 
 [Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md)
 · [Matrix](docs/architecture/matrix.md) · [Journeys](docs/architecture/journeys.md)
 · [Progress and blockers](PROGRESS/README.md) · [Open choices](docs/architecture/matrix.md#open-choices)
-[Projections](docs/architecture/projections.md) compares only a subset of the contracts.
-Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
 ## Product requirements
 

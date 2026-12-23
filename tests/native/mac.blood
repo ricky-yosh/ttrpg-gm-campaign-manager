@@ -21,6 +21,12 @@ priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.stop().is_empty()
 }
 
+// The receiver requires the exact Chunk field order, with deadline before digest.
+priv fn player_packet(generation: str, frame: u64, limit: u64, pixel: str) -> J {
+    let plane = Plane { frame, width: 1, height: 1, pixels: pixel.clone() }
+    header(generation,plane,limit).n("offset",0).s("pixels",pixel)
+}
+
 priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
     let (child, socket) = pair(true)
     let cmd = command(root,[probe("player"),loss.clone()])
@@ -36,10 +42,8 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
     for i in 0..4 {
         let n = if i == 0 { 1 } else { i }
         let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }
-        let digest = fingerprint(pixel,1,1)
-        let header = obj().s("generation",if i == 0 { repeat("c",32) } else { generation })
-        let ack = header.n("frame",n).s("digest",digest)
-        let packet = ack.n("deadline",now()+1900).merge(extent(1,1)).n("offset",0).s("pixels",pixel)
+        let packet = player_packet(if i == 0 { repeat("c",32) } else { generation },n,now()+1900,pixel)
+        let ack = packet.only(["generation","frame","digest"])
         send(socket,"${packet.raw()}\n")
         if i > 0 && !(n == 3 && loss == "route") {
             assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n"

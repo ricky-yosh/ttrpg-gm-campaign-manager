@@ -108,7 +108,10 @@ int cgm_test_signal(int pid, int sig) {
 }
 int cgm_test_alive(int pid) {
     siginfo_t info = {0};
-    return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) && !info.si_pid;
+    // Darwin can report the unconsumed stop even with WEXITED alone.
+    // Keep the monitor responsive to the subsequent group kill.
+    return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) &&
+        (!info.si_pid || info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED);
 }
 
 // One helper at a time. A monitor in its own group owns the new session,

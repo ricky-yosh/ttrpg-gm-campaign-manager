@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs/architecture"
 QUEUE = ROOT / "PROGRESS/queue.md"
 CASE = r"J\d+(?:-[A-Z]+)?(?:\.\d+)?"
+CASE_REF = re.compile(rf"\b{CASE}\b")
+LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 SCOPE = {"accepted", "proposed", "candidate", "deferred"}
 STATE = {"manual", "pending", "active", "blocked", "implemented", "verified", "failed", "unsupported"}
 
@@ -28,8 +30,22 @@ def require(ok, message):
         raise ValueError(message)
 
 
-def rows(path, header, width):
+def lines(path):
+    """Read regular project documents, excluding fenced examples."""
+    require(path.resolve() == path and path.is_file(), f"Expected a regular project file: {path}")
+    fence = None
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if marker := re.match(r"^ {0,3}(`{3,}|~{3,})", line):
+            if fence is None:
+                fence = marker[1]
+            elif marker[1].startswith(fence):
+                fence = None
+        elif fence is None:
+            yield number, line
+
+
+def rows(path, header, width):
+    for number, line in lines(path):
         if not line.startswith("|"):
             continue
         cells = [s.strip() for s in re.split(r"(?<!\\)\|", line[1:-1])]
@@ -39,31 +55,47 @@ def rows(path, header, width):
             yield cells
 
 
-def cases():
+def cases(docs=DOCS):
     locations = {}
     steps = []
-    for path in sorted(DOCS.glob("*.md")):
+    for path in sorted(docs.glob("*.md")):
         section = ""
         procedure = False
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for _, line in lines(path):
             if heading := re.match(r"^#+ (.+)$", line):
                 slug = re.sub(r"[^\w\- ]", "", heading[1].lower()).replace(" ", "-")
-                section = f"../docs/architecture/{path.name}#{slug}"
+                section = f"{path.name}#{slug}"
                 procedure = path.name == "journeys.md" and line.startswith("## J3 ")
                 if not procedure:
                     continue
                 name = "J3"
-            elif case := re.match(rf"^- \*\*({CASE})\*\*\s", line):
+            elif case := re.match(rf"^- \*\*({CASE})\*\*\s+\S", line):
                 name = case[1]
-            elif procedure and (step := re.match(r"^(\d+)\. ", line)):
+            elif procedure and (step := re.match(r"^(\d+)\.\s+\S", line)):
                 steps.append(f"J3/{step[1]}")
                 continue
             else:
                 continue
             require(name not in locations, f"Duplicate architecture case {name}")
+            require(section, f"{name} needs a source heading")
             locations[name] = section
     require(steps == [f"J3/{n}" for n in range(1, 8)], f"Expected seven J3 steps, got {steps}")
+    require(any(target.startswith("diagnostic-checks.md#") for target in locations.values()),
+            "Missing diagnostic cases")
     return locations, set(steps)
+
+
+def matrix_cases(name, checks, locations):
+    """Each ID in a verification cell must link to its own definition."""
+    ids = set()
+    for label, target in LINK.findall(checks):
+        for case in CASE_REF.findall(label):
+            require(case in locations, f"{name} unknown case {case}")
+            require(locations[case] == target, f"{name} {case} must link to {locations[case]}")
+            ids.add(case)
+    if bare := CASE_REF.search(LINK.sub("", checks)):
+        raise ValueError(f"{name} must link {bare[0]} to its definition")
+    return ids
 
 
 def compare(label, actual, expected):
@@ -95,7 +127,8 @@ def check():
 
     locations, steps = cases()
     compare("Queue cases", {k for k in graph if k.startswith("J")}, locations.keys() | steps)
-    for name, section in locations.items():
+    for name, target in locations.items():
+        section = f"../docs/architecture/{target}"
         require(f"]({section})" in work[name], f"{name} must link to {section}")
     compare("J3 steps", graph["J3"], steps)
 
@@ -114,7 +147,7 @@ def check():
         matrix.add(title)
         require(title in requirements, f"Missing queue requirement {title}")
         name = requirements[title]
-        ids = set(re.findall(rf"\b{CASE}\b", checks))
+        ids = matrix_cases(name, checks, locations)
         covered.update(ids)
         ids.update(re.findall(r"\[([A-Z]) [^]]+\]\(gates\.md\)", checks))
         ids.update(re.findall(r"\(([A-Z])\)$", title))

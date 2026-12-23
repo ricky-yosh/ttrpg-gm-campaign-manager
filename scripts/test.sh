@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pass package paths for a focused check. --smoke uses existing binaries.
+# Pass package paths for a focused check. --smoke and --integration use existing binaries.
 # --trial SUITE [--case NAME] runs a single native process suite.
 set -eu
 unset CDPATH BLOOD_DB
@@ -34,6 +34,7 @@ native_checks() {
 
 case ${1:-} in
     --smoke) shift; exec scripts/trial.sh smoke "$@" ;;
+    --integration) shift; exec scripts/trial.sh integration "$@" ;;
     --trial)
         shift
         if [ "$#" -eq 0 ]; then

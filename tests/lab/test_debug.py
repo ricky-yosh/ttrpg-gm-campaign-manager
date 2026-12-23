@@ -62,17 +62,14 @@ class Debug(unittest.TestCase):
                     checks.append((bundled, manifest["appLauncherSha256"]))
                 else:
                     self.assertEqual(hashlib.sha256(bundled.read_bytes()).hexdigest(), digest)
+        forbidden = (ROOT / "scripts/ci/test-only-markers.txt").read_bytes().splitlines()
+        self.assertIn(b"debug.arm", forbidden)
         for path, pinned in checks:
             self.assertFalse(path.is_symlink())
             data = path.read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), pinned)
             linked = subprocess.check_output([*inspect, path])
             symbols = subprocess.check_output(["nm", "-g", path])
-            for marker in (
-                b"campaign-debug", b"campaign-lab-owner", b"labowner", b"labtool", b"--receiver",
-                b"debug.arm", b"debug.binding", b"debug.status", b"save.before_commit", b"large-v1",
-                b"clue-v1", b"presenter-v1", b"host-v1", b"pkg/verify/", b"verify.ShrinkCursor",
-                b"verification.advance", b"campaign-tear", b"test-inspector",
-            ):
+            for marker in forbidden:
                 if any(marker in part for part in (data, linked, symbols)):
                     self.fail(f"test-only marker {marker!r} in {path.name}")

@@ -86,7 +86,7 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
     cancel(mut s)
     if mark.id.is_empty() { return s.board.id.is_empty() }
     if c.cache.stale || c.isolated { return false }
-    select(mut s, c, mark.id) catch { _ => return false }
+    select(mut s, c, mark.id) catch { contract.Problem { .. } => return false }
     if s.board.version != mark.version {
         fit(mut s.camera)
         return false

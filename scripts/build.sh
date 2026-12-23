@@ -51,7 +51,8 @@ mode, compiler, revision = sys.argv[1:]
 # Archives and local edits need an identity beyond the base Git commit.
 if mode == "release" and (not revision or revision.endswith("-dirty")):
     source = hashlib.sha256()
-    inputs = [Path("workspace.blood"), Path("package.lock"), Path("scripts/blood"), Path("scripts/build.sh")]
+    inputs = [Path("VERSION"), Path("LICENSE"), Path("workspace.blood"), Path("package.lock"),
+              Path("scripts/blood"), Path("scripts/build.sh")]
     for directory in ("cmd", "pkg"):
         inputs.extend(Path(directory).rglob("*"))
     for path in sorted(inputs):
@@ -128,7 +129,7 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
             "CFBundleExecutable": "campaign-launcher", "CFBundlePackageType": "APPL",
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundleVersion": f"{number // 10000}.{number // 100 % 100}.{number % 100}",
-            "CFBundleShortVersionString": "0.1.0",
+            "CFBundleShortVersionString": Path("VERSION").read_text().strip().partition("-")[0],
             "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
             "CFBundleDocumentTypes": [{
                 "CFBundleTypeName": "Campaign GM package", "CFBundleTypeRole": "Editor",

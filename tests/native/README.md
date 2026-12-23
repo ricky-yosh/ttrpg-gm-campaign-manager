@@ -19,7 +19,9 @@ scripts/test.sh --smoke
 in separate Blood workspaces. `--smoke` runs the [short selection](../../scripts/trial.sh)
 against existing binaries. `--trial SUITE` builds the driver and any necessary
 [test probe](../../scripts/trial-probe.sh). Omit `--case` to run that suite.
-See [case names](main.blood) and the linked sources below.
+See [case names](main.blood) and the linked sources below. For a
+[full integration run](../../docs/builds.md#reproduce-the-checks), use
+`scripts/test.sh --integration`. It runs the smoke cases within the full suites.
 
 For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
 before `--case` to select trusted alternate binary directories. Paths resolve
@@ -43,7 +45,7 @@ smoke and distribution checks to this checkout’s own builds.
 Authored map planes and matched public-text cards check privacy. Redraw
 intent and ACK timing cannot establish physical output or power use.
 
-## Mac comparisons pending
+## Mac comparisons
 
 Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
 [incident](mac_incident.blood) needs an unprivileged user. [puzzle](lanterns.blood)

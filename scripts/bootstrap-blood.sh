@@ -21,20 +21,10 @@ esac
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/blood.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
-case $# in
-    0) curl -q -fsSL --proto '=https' --retry 3 --max-time 300 \
-        "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz" \
-        -o "$work/blood.tar.gz" ;;
-    1) cp "$1" "$work/blood.tar.gz" ;;
-    *) echo "Usage: $0 [blood-release.tar.gz]" >&2; exit 1 ;;
-esac
+[ "$#" -le 1 ] || { echo "Usage: $0 [blood-release.tar.gz]" >&2; exit 1; }
+sh "$root/scripts/verified-archive.sh" "$work/blood.tar.gz" "$digest" \
+    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz" "$@"
 cd "$work"
-printf '%s  blood.tar.gz\n' "$digest" > SHA256SUMS
-if command -v sha256sum >/dev/null; then
-    sha256sum -c SHA256SUMS
-else
-    shasum -a 256 -c SHA256SUMS
-fi
 mkdir release
 tar -xzf blood.tar.gz -C release
 test -s release/std-store/sysroot.k2

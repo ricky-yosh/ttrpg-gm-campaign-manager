@@ -1,11 +1,12 @@
 # First session in Campaign GM
 
-[Build the beta](../README.md#try-the-beta) · [CLI examples](../cmd/campaign/README.md) · [Coverage and limits](../PROGRESS/README.md)
+[Download](builds.md#download-a-build) · [Build from source](../README.md#build-from-source) · [CLI examples](../cmd/campaign/README.md) · [Coverage and limits](../PROGRESS/README.md)
 
 ## Open a new table
 
 Start with one private display and a disposable campaign on local storage.
-Open `build/Campaign GM.app`. Choose a writable folder, type a name such as
+Open the installed **Campaign GM.app** or your local `build/Campaign GM.app`.
+Choose a writable folder, type a name such as
 **River Crossing** and click **Create and open**. To return, browse to that
 folder and select **Open** beside the package. Keep the entire app together.
 
@@ -61,11 +62,11 @@ remove imported files that were never attached.
 
 ## Try the CLI alongside the GM
 
-Keep a session draft open. Set `table` to your new package path. From the
-checkout, inspect the owner and records the CLI can access.
+Keep a session draft open. Use the [downloaded bundle's CLI](builds.md#macos)
+or run `export PATH="$PWD/build/release:$PATH"` in your source checkout.
+Set `table` to the new package path and inspect what the CLI can access.
 
 ```sh
-export PATH="$PWD/build/release:$PATH"
 table="$HOME/River Crossing.campaign"
 campaign --package "$table" types
 campaign --package "$table" list --type npc
@@ -166,6 +167,8 @@ The development build adds the [Debug CLI and lab owner](architecture/debug.md).
 Keep them separate from release files. Choose a [focused process trial](../tests/native/README.md)
 after both builds. On a Mac, `scripts/test.sh --trial gm` exercises the hidden
 GM window. `scripts/test.sh --trial puzzle` checks the puzzle and headless
-player. Both use disposable campaigns. Mac comparison runs are pending.
+player. Use `scripts/test.sh --integration` for the [full process suite](builds.md#reproduce-the-checks).
+These use disposable campaigns. Keep the [Mac comparisons](../tests/native/mac-comparison.md)
+until the results agree.
 See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing
 conclusions about physical output, power loss or performance.

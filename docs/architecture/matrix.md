@@ -1,8 +1,8 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **Native beta.** Each execution cell starts with its stable [queue ID](../../PROGRESS/queue.md#requirements). Links identify the implementation and relevant checks. See [the integration log](../../PROGRESS/log.md) for runs, exact revisions and known limits. [Current drivers](../../tests/native/README.md) have [local Linux results](../../PROGRESS/native-tests.md) and pending Mac comparisons.
+[Architecture](README.md) · **Native beta.** Each execution cell starts with its stable [queue ID](../../PROGRESS/queue.md#requirements). Links identify the implementation and relevant checks. See [the integration log](../../PROGRESS/log.md) for runs, exact revisions and known limits. [Current drivers](../../tests/native/README.md) have [local Linux and Mac results](../../PROGRESS/native-tests.md).
 
-Each row retains its [qualification prerequisites](milestones.md). Use [focused checks](verification.md) for beta work. Deferred manual QA and extended trials limit claims without blocking feature implementation. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+Each row retains its [qualification prerequisites](milestones.md). Use [focused checks](verification.md) for beta work. Deferred manual QA and extended trials limit claims without blocking feature implementation. Link each verification ID to the heading that defines it so the [coverage check](../../scripts/check-coverage.py) can verify the route.
 
 [Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification progress](#verification-progress) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
@@ -103,6 +103,6 @@ Record each linked ID separately. For J3, keep one procedure ID and record the r
 
 **Accepted** describes chosen behavior or delivery order. **Proposed** describes a design or test awaiting qualification. A **candidate** is an alternative under study. **Deferred** means outside the current phase. **Blocked** names a missing prerequisite such as a [stack or hardware gate](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. A changed build or contract needs fresh evidence for affected cases. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
 
-**No Campaign GM runtime gate is verified.** The released runner results cover toolchain probes only. Markdown validators, PR reports and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
+**No Campaign GM runtime gate is verified.** [Package checks](../builds.md#reproduce-the-checks) cover the recorded download and target. Markdown validators, hosted smoke tests and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
 
 Next → [Acceptance journeys](journeys.md) · [Qualification gates](gates.md)

@@ -2,65 +2,371 @@ name: Campaign GM
 
 on:
   pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Focused checks, full checks and packages, or focused checks and packages
+        type: choice
+        options: [focused, full, package]
+        default: focused
+      platform:
+        description: Supported runners (macos-15 checks the oldest supported macOS version)
+        type: choice
+        options: [all, macos, linux, macos-15]
+        default: all
 
 permissions:
   contents: read
 
+concurrency:
+  group: campaign-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-15]
-    runs-on: ${{ matrix.os }}
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Read deployment environment requirements on version tags.
+    outputs:
+      runners: ${{ steps.plan.outputs.runners }}
+      macos: ${{ contains(steps.plan.outputs.runners, 'macos-15') && 'macos-15' || 'macos-26' }}
+      full: ${{ steps.plan.outputs.full }}
+      package: ${{ steps.plan.outputs.package }}
+      release: ${{ steps.plan.outputs.release }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      signing: ${{ steps.plan.outputs.signing }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.ref_type == 'tag' && '0' || '1' }}
+      - name: Validate version, targets and tag ancestry
+        id: plan
+        env:
+          PROFILE: ${{ inputs.profile }}
+          PLATFORM: ${{ inputs.platform }}
+          MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
+        run: python3 -B scripts/ci/plan.py
+      - name: Validate coverage and documentation links before building
+        run: |
+          python3 -B scripts/check-coverage.py
+          python3 -B scripts/check-doc-links.py
+      - name: Require configured release approval before any tag deployment
+        if: steps.plan.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SIGNING: ${{ steps.plan.outputs.signing }}
+        run: |
+          check_reviewers() {
+            gh api "repos/$GITHUB_REPOSITORY/environments/$1" |
+              jq -e 'any(.protection_rules[]?; .type == "required_reviewers" and (.reviewers | length > 0))'
+          }
+          check_reviewers release
+          if [[ "$SIGNING" != ad-hoc ]]; then check_reviewers macos-signing; fi
+
+  infrastructure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check CI, packaging and signing regressions
+        run: |
+          python3 -B -m unittest discover -s scripts/ci -v
+          shellcheck -x scripts/verified-archive.sh scripts/ci/*.sh
+      - name: Check journey validation outside the documentation workflow
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: python3 -B scripts/test-coverage.py
+      - name: Verify workflow tools and lint Actions
+        run: |
+          sh scripts/verified-archive.sh "$RUNNER_TEMP/actionlint.tgz" \
+            8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8 \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          sh scripts/verified-archive.sh "$RUNNER_TEMP/zizmor.tgz" \
+            3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43 \
+            https://github.com/zizmorcore/zizmor/releases/download/v1.33.1/zizmor-x86_64-unknown-linux-gnu.tar.gz
+          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+          tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
+          "$RUNNER_TEMP/actionlint"
+      - name: Audit workflow security and known vulnerable actions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: '"$RUNNER_TEMP/zizmor" --no-config --strict-collection .github/workflows'
+
+  # Keep separate dependencies so a delayed Mac runner cannot block the Linux download.
+  linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.runners), 'ubuntu-24.04')
+    name: test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
+    env: &build-env
       BLOOD_BIN: ${{ github.workspace }}/build/blood/blood
+      BLOOD_SRC: ${{ github.workspace }}/build/blood-src
       BLOOD_NO_VERDICT_CACHE: '1'
       BLOOD_JOBS: '2'
-    steps:
+      CI_DOWNLOAD_CACHE: ${{ github.workspace }}/build/downloads
+    steps: &build-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
+          test "$(uname -m)" = x86_64
           sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 libssl-dev
+          # Bring the linked OS libraries up to date before compiling and scanning.
+          sudo apt-get install -y clang-18 lld-18 libc6 libc6-dev libssl-dev libssl3t64 libsqlite3-0
+          dpkg-query -W libc6 libssl3t64
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           /usr/lib/llvm-18/bin/ld.lld --version
       - name: Select the macOS SDK
         if: runner.os == 'macOS'
         run: |
+          test "$(uname -m)" = arm64
           sdk=$(xcrun --sdk macosx --show-sdk-path)
           echo "SDKROOT=$sdk" >> "$GITHUB_ENV"
           xcrun --sdk macosx --show-sdk-version
+      - name: Restore download archives only
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: downloads
+        with:
+          path: ${{ env.CI_DOWNLOAD_CACHE }}
+          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
       - name: Verify Blood and the native toolchain
         run: |
           clang --version
           scripts/bootstrap-blood.sh
           scripts/check-blood.sh
-      - name: Prepare the pinned Blood packages
-        run: scripts/prepare.sh
-      - name: Validate coverage and documentation links
+      - name: Verify workspace sources and both offline locks
         run: |
-          python3 -B scripts/check-coverage.py
-          python3 -B scripts/check-doc-links.py
-      - name: Test Campaign GM and its isolated Blood driver
+          scripts/prepare.sh
+          git ls-files --error-unmatch package.lock tests/package.lock
+          scripts/blood pkg lock --offline
+          (cd tests && ../scripts/blood pkg lock --offline)
+          git diff --exit-code HEAD -- package.lock tests/package.lock
+      - name: Check the embedded puzzle against Node 24
+        if: runner.os == 'macOS'
+        run: |
+          sh scripts/verified-archive.sh "$RUNNER_TEMP/node.tgz" \
+            a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14 \
+            https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz
+          mkdir "$RUNNER_TEMP/node24"
+          tar -xzf "$RUNNER_TEMP/node.tgz" -C "$RUNNER_TEMP/node24" --strip-components 2 node-v24.24.0-darwin-arm64/bin/node
+          export PATH="$RUNNER_TEMP/node24:$PATH"
+          echo "$RUNNER_TEMP/node24" >> "$GITHUB_PATH"
+          python3 cmd/puzzle/prepare.py > "$RUNNER_TEMP/puzzle-pin"
+          pin=$(tail -n 1 "$RUNNER_TEMP/puzzle-pin")
+          grep -Fx "priv const PIN: str = \"$pin\"" cmd/puzzle/main.blood
+          git diff --exit-code HEAD -- cmd/puzzle/bundle.blood
+      - name: Check, lint and test Campaign GM and its isolated Blood driver
         run: scripts/test.sh
-      - name: Build and run the native CLI, owner and Presenter smoke cases
+      - name: Check Presenter models, schedules and replay
+        env:
+          FULL: ${{ needs.plan.outputs.full }}
+        run: |
+          if [[ "$FULL" == true ]]; then
+            scripts/verify-models.sh
+          else
+            scripts/verify-models.sh --focused
+          fi
+      - name: Build development and optimized distribution binaries once
         run: |
           scripts/build.sh dev
-          # Keep 40,000,000 and above available for manual and local builds.
+          # Reserve 40,000,000 and above for manual and local builds.
           test "$GITHUB_RUN_ATTEMPT" -lt 100
           test "$GITHUB_RUN_NUMBER" -lt 399900
           export CGM_BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          echo "CGM_BUILD_NUMBER=$CGM_BUILD_NUMBER" >> "$GITHUB_ENV"
           scripts/build.sh release
-          scripts/test.sh --smoke
-          # Keep the original plist, signing and linkage assertions until the
-          # new Darwin branch has passed against the same signed bundle.
-          if [ "$RUNNER_OS" = macOS ]; then
-            PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts
-          fi
+          git diff --exit-code HEAD -- package.lock tests/package.lock
+      - name: Scan linked Ubuntu libraries and supported package ecosystems
+        if: runner.os == 'Linux'
+        run: bash scripts/ci/scan-linux.sh
+      - name: Smoke-test the clients and owner
+        if: needs.plan.outputs.full != 'true'
+        run: scripts/test.sh --smoke
+      - name: Run smoke cases and broader process, storage and UI trials
+        if: needs.plan.outputs.full == 'true'
+        run: scripts/test.sh --integration
+      - name: Compare the native distribution checks with the original Mac bundle test
+        if: runner.os == 'macOS'
+        run: PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts
+      - name: Package the release build
+        if: needs.plan.outputs.package == 'true'
+        run: python3 -I scripts/ci/distribution.py package build/candidate
+      - name: Transfer the unverified candidate
+        if: needs.plan.outputs.package == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unverified-${{ runner.os }}
+          path: build/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+      - name: Retain failure manifests without raw events, captures or fixtures
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: diagnostics-${{ runner.os }}-${{ github.run_attempt }}
+          path: |
+            build/release/manifest.json
+            build/evidence/**/inputs.json
+            build/evidence/**/manifest.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Populate trusted archive cache only from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.CI_DOWNLOAD_CACHE }}
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+
+  macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.runners), needs.plan.outputs.macos)
+    name: test (${{ needs.plan.outputs.macos }})
+    runs-on: ${{ needs.plan.outputs.macos }}
+    timeout-minutes: 90
+    env: *build-env
+    steps: *build-steps
+
+  sign:
+    needs: [plan, infrastructure, macos]
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.signing != 'ad-hoc'
+    runs-on: ${{ needs.plan.outputs.macos }}
+    timeout-minutes: 45
+    environment: macos-signing
+    env:
+      SIGNING: ${{ needs.plan.outputs.signing }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /VERSION
+            /scripts/ci/distribution.py
+            /scripts/ci/test-only-markers.txt
+            /scripts/ci/sign-macos.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unverified-macOS
+          path: candidate
+      - name: Validate the ad hoc build without executing it
+        run: python3 -I scripts/ci/distribution.py extract-for-signing candidate
+      - name: Apply the requested Apple signature and notarization policy
+        env:
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_KEY_BASE64: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_KEY_BASE64 || '' }}
+          APPLE_API_KEY_ID: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER_ID: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_ISSUER_ID || '' }}
+        run: python3 -I scripts/ci/sign-macos.py "build/Campaign GM.app" "$SIGNING"
+      - run: python3 -I scripts/ci/distribution.py package signed --signing "$SIGNING"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unverified-signed-macOS
+          path: signed/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+
+  verify-linux:
+    needs: [plan, infrastructure, linux]
+    if: needs.plan.outputs.package == 'true'
+    name: verify (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps: &verify-steps
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /VERSION
+            /scripts/ci/distribution.py
+            /scripts/ci/test-only-markers.txt
+            /scripts/ci/smoke.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unverified-${{ runner.os == 'macOS' && needs.plan.outputs.signing != 'ad-hoc' && 'signed-' || '' }}${{ runner.os }}
+          path: ${{ runner.temp }}/candidate
+      - name: Verify the exact download and run in a disposable installation
+        id: verify
+        working-directory: ${{ runner.temp }}
+        env:
+          SIGNING: ${{ needs.plan.outputs.signing }}
+          CAMPAIGN_SUITE: ${{ needs.plan.outputs.full == 'true' && 'full' || 'focused' }}
+        run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/distribution.py" verify candidate --signing "$SIGNING"
+      - name: Upload the unchanged package, verification manifest and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.verify.outputs.name }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+
+  verify-macos:
+    needs: [plan, infrastructure, macos, sign]
+    if: >-
+      !cancelled() && needs.plan.outputs.package == 'true' &&
+      needs.infrastructure.result == 'success' && needs.macos.result == 'success' &&
+      (needs.sign.result == 'success' ||
+       (needs.plan.outputs.signing == 'ad-hoc' && needs.sign.result == 'skipped'))
+    name: verify (${{ needs.plan.outputs.macos }})
+    runs-on: ${{ needs.plan.outputs.macos }}
+    timeout-minutes: 12
+    steps: *verify-steps
+
+  release:
+    needs: [plan, verify-linux, verify-macos]
+    if: >-
+      !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan.outputs.release == 'true' &&
+      needs.verify-linux.result == 'success' && needs.verify-macos.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write # Only this approved job can publish the verified tag assets.
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /VERSION
+            /scripts/ci/distribution.py
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: verified-*
+          path: assets
+      - name: Verify both release manifests and checksums again
+        env:
+          SIGNING: ${{ needs.plan.outputs.signing }}
+        run: python3 -I scripts/ci/distribution.py check-release assets --signing "$SIGNING"
+      - name: Publish only the verified archives and sidecars
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+          SIGNING: ${{ needs.plan.outputs.signing }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --prerelease="$PRERELEASE" \
+            --notes "macOS arm64 ($SIGNING). Linux x86_64 headless (unsigned). See manifests for exact checks. Automated verification does not qualify physical presentation." \
+            assets/verified-*/*

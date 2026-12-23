@@ -8,13 +8,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   docs:
     name: Documentation checks
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -28,12 +32,7 @@ jobs:
           git diff --check "$BASE_SHA" HEAD
       - name: Check local Markdown links
         run: python3 scripts/check-doc-links.py
-      - name: Check the journey contracts and trusted publisher
+      - name: Check the matrix, journey routes and progress graph
         run: |
-          sha256sum --check .github/projections/native.sha256
-          python3 -B -m unittest discover -s .github/projections/journey-contracts
-          python3 -B scripts/test-publish-projections.py
-      - name: Check native PR HTML with synthetic input and a fake GitHub API
-        run: |
-          bash scripts/fetch-native-projections.sh
-          GM_NATIVE_BIN="$RUNNER_TEMP/projections-native" python3 -B scripts/test-native-projections.py
+          python3 scripts/check-coverage.py
+          python3 -B scripts/test-coverage.py
