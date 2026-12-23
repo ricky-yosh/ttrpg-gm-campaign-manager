@@ -1,0 +1,212 @@
+namespace launcher;
+
+priv extern service Finder {
+    priv fn start() = "cgm_finder_start"
+    priv fn take(mut out: [u8]) -> i32 = "cgm_finder_take"
+}
+
+priv struct Request {
+    path: str,
+    create: bool = false,
+}
+
+priv struct State {
+    browser: launchpad.Browser,
+    name: ui.TextField = ui.TextField {},
+    message: str = "",
+    pending: Option<Request> = .None,
+    visible: bool = false,
+}
+
+priv enum Msg {
+    Browse(launchpad.Msg),
+    Name(ui.FieldChange),
+    Create,
+    Quit,
+}
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn destination(folder: str, text: str) -> Request fails { contract.Problem } {
+    let name = text.trim()
+    if name.is_empty() || name.starts_with(".") || name.contains("/") || name != ui.field_single_line(name) {
+        fail invalid()
+    }
+    let leaf = if name.ends_with(".campaign") { name } else { "$name.campaign" }
+    if leaf.len() > 255 { fail invalid() }
+    let path = existing(std.path.join(folder, leaf))?.path
+    Request { path, create: true }
+}
+
+priv fn existing(path: str) -> Request fails { contract.Problem } {
+    if !path.starts_with("/") || !path.ends_with(".campaign") || path.ends_with("/.campaign") ||
+        path != std.path.normalize(path) || path != ui.field_single_line(path) {
+        fail invalid()
+    }
+    Request { path: path.clone() }
+}
+
+priv fn finder() -> Option<Request> needs { Finder } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let buffer = std.slice.new<u8>(4096, 0)
+        let size = Finder.take(mut buffer)
+        if size == 0 { return .None }
+        if size < 0 { fail invalid() }
+        let path = std.text.from_utf8_slice(buffer[0..size.to_u64()]) catch {
+            std.Malformed { .. } => fail invalid()
+        }
+        .Some(existing(path)?)
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.window_with(1, "Campaign GM", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(620.0, 540.0),
+            min: .Some(ui.app.Size.new(500.0, 360.0)),
+            visible: s.visible, close: .Ask,
+        },
+        screen_share_private: true,
+    })
+    sh.on_close(.Quit)
+    sh.on_quit(.Quit)
+}
+
+priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
+    if !s.visible { return }
+    v.col("launcher", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: 10.0 }) { mut v =>
+        v.text("prompt", "Open a campaign or create one in this folder.", ui.StyleId.none())
+        v.row("new", ui.Box.row(8.0)) { mut v =>
+            v.text("label", "New campaign name", ui.StyleId.none())
+            v.text_field("name", "New campaign name", s.name, ui.FieldSpec {}) { move edit => .Name(move edit) }
+            v.button("create", "Create and open", .Create)
+        }
+        if !s.message.is_empty() { v.text("status", s.message, ui.StyleId.none()) }
+        launchpad.draw(s.browser, mut v) { move msg => .Browse(move msg) }
+    }
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
+    match move msg {
+        .Quit => cmd.quit()
+        .Name(change) => {
+            let _ = s.name.apply_change(change)
+            s.message = ""
+        }
+        .Create => {
+            if s.browser.pending || s.browser.failed || s.pending.is_some() { return }
+            let action = destination(s.browser.folder, s.name.value) catch {
+                contract.Problem { .. } => {
+                    s.message = "Enter a campaign name without a slash or leading dot."
+                    return
+                }
+            }
+            s.pending = .Some(action)
+        }
+        .Browse(event) => {
+            if s.pending.is_some() { return }
+            s.message = ""
+            if launchpad.update(mut s.browser, move event) is .Some(path) {
+                s.pending = .Some(Request { path })
+            }
+        }
+    }
+}
+
+@derive(Copy, std.Json)
+priv struct Launch { launched: bool }
+
+priv fn launch(path: str) -> bool needs { ipc.Native } fails { contract.Problem } {
+    let session = remote.attach(path, ipc.sibling("campaign-owner")?)?
+    defer remote.close(move session)
+    let value = remote.request(mut session, "gm.launch", "{}")?
+    let reply = std.json.decode<Launch>(value) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" }
+    }
+    reply.launched
+}
+
+priv fn submit(mut s: State, request: Request) -> bool
+    needs { std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
+    if request.create {
+        lifecycle.create(request.path) catch {
+            e => {
+                s.browser.pending = true
+                s.message = if e.kind == "storage.unknown" {
+                    "Creation is unconfirmed. Check this folder before trying again."
+                } else {
+                    "Couldn’t create the campaign. Choose a writable folder and an unused name."
+                }
+                return false
+            }
+        }
+        s.name.set("")
+        s.browser.pending = true
+    }
+    let opened = launch(request.path) catch {
+        contract.Problem { .. } => {
+            s.message = if request.create {
+                "Campaign created. Choose it below to try opening it again."
+            } else {
+                "Couldn’t open this campaign. Check the package and the app installation."
+            }
+            return false
+        }
+    }
+    if !opened { s.message = "This campaign is already open in its GM window." }
+    opened
+}
+
+priv fn run(args: Vec<str>, home: str) -> u8
+    needs { ui.WindowHost, routing.Native, Finder, std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
+    let s = State { browser: launchpad.open(home, false) }
+    if args.len() > 1 { return 2 }
+    if args.len() == 1 {
+        s.pending = .Some(existing(args[0]) catch { contract.Problem { .. } => return 2 })
+    }
+    Finder.start()
+    let runner = ui.app.Runner.open<u64, Msg>()
+    defer runner.close()
+    defer routing.close()
+    runner.set_idle_wait_ms(200)
+    runner.wake_now()
+    while true {
+        if s.visible && !routing.guard() { s.visible = false }
+        if !runner.next(mut s, shell, draw, update) { return 0 }
+        if !runner.is_open(1) { return 1 }
+        if !routing.guard() {
+            s.visible = false
+            s.pending = .None
+            continue
+        }
+        let event = finder() catch {
+            contract.Problem { .. } => {
+                s.message = "Choose one .campaign package."
+                runner.invalidate(1)
+                .None
+            }
+        }
+        if s.pending.is_none() { s.pending = event }
+        if std.mem.take(mut s.pending) is .Some(request) {
+            routing.conceal()
+            if submit(mut s, request) { return 0 }
+            runner.invalidate(1)
+        }
+        if s.browser.pending {
+            routing.conceal()
+            launchpad.load(mut s.browser)
+            runner.invalidate(1)
+        }
+        if !s.visible {
+            s.visible = true
+            runner.invalidate(1)
+        }
+    }
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native, vault.Native, ui.WindowHost, routing.Native, Finder } {
+        run(std.os.args(), std.sys.Env.var("HOME") ?? "/")
+    }
+}
