@@ -1,0 +1,11 @@
+namespace rprobe;
+
+test "offscreen check requires a nonempty plane of complete opaque BGRA pixels" {
+    assert solid([0, 0, 0, 255], 0)
+    assert solid([255, 0, 0, 255, 255, 0, 0, 255], 255)
+    assert !solid([], 0)
+    assert !solid([0, 0, 0], 0)
+    assert !solid([0, 0, 0, 255, 0, 0, 0, 254], 0)
+    assert !solid([0, 0, 0, 255, 0, 1, 0, 255], 0)
+    assert !solid([0, 0, 255, 255], 255)
+}
