@@ -1,0 +1,278 @@
+namespace gmauthor;
+
+priv fn tools(page: str) -> Vec<str> {
+    match page {
+        "Parts" => [
+            "New building", "Place", "Move group", "Move part", "Add part", "Swap part",
+            "Link hall", "Visibility", "Remove part", "Remove group", "New part", "Save variant", "Flat stamp",
+        ]
+        "Roads" => [
+            "New junction", "New brush", "Draw road", "Reroute", "Move junction", "Sample road", "Passage", "Check route",
+            "Disconnect", "Keep clear", "Release opening", "Place detail", "Release detail", "Omit piece", "Protect piece",
+        ]
+        "Sites" => ["Find assets", "Set plot", "Patch scan"]
+        _ => []
+    }
+}
+
+priv fn fields(tool: str) -> Vec<str> {
+    match tool {
+        "New building" => ["Group","Asset","Name","Part","Part kind","X","Y","Width","Height","Color","Provenance","Uncertain","Version"]
+        "Flat stamp" => ["Group","Asset","Name","Part","X","Y","Width","Height","Color","Provenance","Uncertain","Version"]
+        "New part" => ["Asset","Name","Part","Part kind","Width","Height","Color","Provenance","Uncertain","Version"]
+        "Save variant" => ["Group","Selected parts","Asset","Name","Version","Provenance","Uncertain"]
+        "Place" => ["Group","Asset","X","Y"]
+        "Move group" => ["Group","X","Y"]
+        "Move part" => ["Group","Part","Offset X","Offset Y"]
+        "Add part" => ["Group","Part","Part kind","Parent","Offset X","Offset Y","Width","Height","Color"]
+        "Swap part" => ["Group","Part","Asset"]
+        "Link hall" => ["Group","Part","Hall"]
+        "Visibility" => ["Group","Part","Public"]
+        "Remove part" => ["Group","Part"]
+        "Remove group" => ["Group"]
+        "Patch scan" => ["Patch","X","Y","Width","Height","Color"]
+        "Set plot" => ["Site","X","Y","Width","Height","Available assets","Style examples","Needs","Exclusions","Level","Facing","Scale"]
+        "Find assets" => ["Site","Search","Need"]
+        "New brush" => ["Brush","Road width","Paving","Left curb","Right curb","Short end","Lamp spacing","Paving colors","Curb color","Lamp color","Blend","Version"]
+        "Sample road" => ["Run","Brush","Start node","End node"]
+        "New junction" => ["Node","X","Y","Entrance","Level","Public"]
+        "Move junction" => ["Node","X","Y"]
+        "Disconnect" => ["Node"]
+        "Draw road" => ["Run","Brush","Nodes","Start node","End node","Level","Passage","Supported","Locked","Order","Public"]
+        "Reroute" => ["Run","Brush","Nodes","Start node","End node","Level","Public"]
+        "Passage" => ["Run","Passage","Supported","Locked"]
+        "Keep clear" => ["Opening","Purpose","X","Y","Width","Height","Entrance","Public"]
+        "Release opening" => ["Opening"]
+        "Place detail" => ["Detail ID","Detail","Color","X","Y","Anchor","Offset X","Offset Y","Public"]
+        "Release detail" => ["Detail ID"]
+        "Omit piece" => ["Run","Piece"]
+        "Check route" => ["Start node","End node"],
+        "Protect piece" => ["Run","Detail ID","Piece","Offset X","Offset Y","Public"]
+        _ => []
+    }
+}
+
+priv fn hint(tool: str) -> str {
+    match tool {
+        "New building" | "Flat stamp" => "Draw a rectangle with Author."
+        "New part" => "Save this piece for reuse."
+        "Save variant" => "List part IDs, comma separated."
+        "Move part" | "Add part" => "Offsets start at the parent."
+        "Move group" => "Drag with Author or enter X, Y."
+        "Link hall" => "Leave Hall empty to unlink."
+        "Visibility" => "Eligibility still needs GM staging."
+        "Remove group" => "Unlink doors before removal."
+        "Set plot" => "Use commas to separate items."
+        "Patch scan" => "Stays on the original scan."
+        "New junction" => "Entrance uses group/door."
+        "Draw road" | "Reroute" => "Use Author or comma-separated nodes."
+        "Sample road" => "Choose two adjacent junctions."
+        "New brush" => "Use six-digit RGB colors."
+        "Passage" => "Unknown access blocks travel."
+        "Disconnect" => "Keep a blocked end."
+        "Place detail" => "Anchor to a node or use X, Y."
+        _ => ""
+    }
+}
+
+priv fn options(id: str) -> Vec<str> {
+    match id {
+        "Part kind" => ["wall","floor","roof","window","door","steps","mark"]
+        "Public" | "Uncertain" | "Supported" | "Locked" | "Blend" => ["no","yes"]
+        "Provenance" => ["manual","tracing"]
+        "Passage" => ["unknown","foot","cart","stairs","blocked"]
+        "Detail" => ["lamp","sign","mark"]
+        "Facing" => ["north","east","south","west"]
+        _ => []
+    }
+}
+
+priv fn cut(value: str) -> str {
+    if value.len() <= 30 { return value.clone() }
+    "${value[0..value.floor_char_boundary(27)]}…"
+}
+
+priv fn button<M>(mut v: ui.View<M>, key: str, title: str, move message: M) {
+    ui.kit.button(mut v, key, title, ui.kit.ButtonStyle { size: .Sm, fill: true }, .Dark, move message)
+}
+
+priv fn primary<M>(mut v: ui.View<M>, key: str, title: str, enabled: bool, move message: M) {
+    ui.kit.button(mut v, key, title, ui.kit.ButtonStyle { kind: .Primary, fill: true, disabled: !enabled }, .Dark, move message)
+}
+
+priv fn input<M>(d: Draft, id: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let choices = options(id)
+    v.row("input-$id", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { mut v =>
+        v.text_box("name", id, .Fixed(108.0), .Hug, ui.StyleId.none())
+        if choices.is_empty() {
+            let f = field(d, id)
+            v.text_field("value", id, f, ui.FieldSpec { h: .Fixed(29.0) }) { move change =>
+                send(.Edit { id: id.clone(), change: move change })
+            }
+        } else {
+            let value = text(d, id)
+            let next: u64 = 0
+            for i in 0..choices.len() {
+                if choices[i] == value { next = (i + 1) % choices.len() }
+            }
+            button(mut v, "pick", value, send(.Choose { id: id.clone(), value: choices[next].clone() }))
+        }
+    }
+}
+
+priv fn catalog<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.row("search", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+        primary(mut v, "brief", "Plot brief", ready, send(.Site))
+        primary(mut v, "find", "Find assets", ready, send(.Search))
+    }
+    if s.brief is .Some(b) {
+        v.label(cut("Plot ${b.site.id} · ${b.site.width}×${b.site.height}"))
+        v.label("${b.site.facing} · level ${b.site.level}")
+        for example in b.site.examples { v.label(cut("Style $example")) }
+        for need in b.site.need { v.label(cut("Needs $need")) }
+    }
+    if s.hits is .Some(hits) {
+        if hits.candidates.is_empty() { v.label("No matches in this plot.") }
+        for item in hits.candidates {
+            let kind = if item.editable { "editable" } else { "decoration" }
+            let fit = if item.fits { "fits" } else { "too large" }
+            v.label(cut("${item.name} · v${item.version}"))
+            v.label("${item.width}×${item.height} · $kind · $fit")
+            v.label("${item.origin} · ${item.permission}")
+            if item.entrance { v.label("Includes a door") }
+            if item.uncertain { v.label("Provenance uncertain") }
+            if !item.r#match { v.label("Some parts still needed") }
+            button(mut v, item.id, "Place this copy", send(.Choose { id: "Asset", value: item.id.clone() }))
+            if item.kind == "part" {
+                button(mut v, "swap-${item.id}", "Swap selected part", send(.Choose { id: "Swap", value: item.id.clone() }))
+            }
+        }
+    }
+}
+
+priv fn editor<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let d = s.draft
+    if d.tool.is_empty() {
+        let menu = tools(d.page)
+        for i in 0..(menu.len() + 1) / 2 {
+            v.row("tools-$i", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { mut v =>
+                for j in i*2..std.num.min(i*2 + 2, menu.len()) {
+                    button(mut v, menu[j], menu[j], send(.Tool(menu[j].clone())))
+                }
+            }
+        }
+        if d.page == "Parts" && s.scene is .Some(scene) {
+            for g in scene.groups.values_view() {
+                button(mut v, "group-${g.id}", cut("Edit ${g.id}"), send(.Pick { group: g.id.clone(), part: "" }))
+                let roof = false
+                for p in g.parts {
+                    if p.kind == "roof" { roof = true }
+                    button(mut v, "part-${g.id}/${p.id}", cut("${p.kind} · ${p.id}"), send(.Pick { group: g.id.clone(), part: p.id.clone() }))
+                }
+                if roof { button(mut v, "lift-${g.id}", cut("Lift roof · ${g.id}"), send(.Lift(g.id.clone()))) }
+            }
+        }
+        if d.page == "Roads" && s.scene is .Some(scene) {
+            for id in scene.roads.nodes.keys_view() { v.label(cut("Junction $id")) }
+            for id in scene.roads.brushes.keys_view() { v.label(cut("Brush $id")) }
+            for id in scene.roads.runs.keys_view() { v.label(cut("Road $id")) }
+        }
+        if d.page == "Sites" && s.scene is .Some(scene) {
+            for id in scene.sites.keys_view() { v.label(cut("Plot $id")) }
+        }
+        return
+    }
+    button(mut v, "menu", "Back to ${d.page}", send(.Page(d.page.clone())))
+    v.label(d.tool)
+    let info = hint(d.tool)
+    if !info.is_empty() { v.label(info) }
+    if !d.points.is_empty() { v.label("${d.points.len()} captured points") }
+    for id in fields(d.tool) {
+        if id == "Public" { v.label("Eligibility only. Stage separately.") }
+        if id == "Exclusions" { v.label("Each exclusion uses x,y,w,h.") }
+        input(d, id, mut v, send)
+    }
+    if d.tool == "Protect piece" || d.tool == "Omit piece" { pieces(s, mut v, send) }
+    if d.tool == "Check route" { route(s, mut v) }
+    else if d.tool == "Find assets" { catalog(s, ready, mut v, send) }
+    else { primary(mut v, "add", "Add to draft", true, send(.Queue)) }
+}
+
+priv fn review<M>(s: State, ctx: gmview.Context, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if s.review is .Some(r) {
+        let o = r.offer
+        v.label(cut("Review ${o.id}"))
+        v.label("Version ${o.version} · ${o.affected.len()} records")
+        for i in r.page..std.num.min(r.page + 8, r.lines.len()) {
+            let line = r.lines[i]
+            let at: u64 = 0
+            while at < line.len() {
+                let end = line.floor_char_boundary(std.num.min(at + 29, line.len()))
+                v.label(line[at..end])
+                at = end
+            }
+        }
+        if r.lines.len() > 8 {
+            v.label("Page ${r.page/8 + 1} of ${(r.lines.len() + 7)/8}")
+            v.row("pages", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                button(mut v, "previous", "Previous", send(.More(false)))
+                button(mut v, "next", "Next", send(.More(true)))
+            }
+        }
+        if r.parts.is_some() {
+            button(mut v, "compare", if r.before { "Show proposal" } else { "Show current map" }, send(.Compare))
+        }
+        primary(mut v, "apply", "Apply to campaign", ready && ctx.nowMs < o.expiresMs && !r.before,
+            send(.Apply { id: o.id.clone(), version: o.version.clone(), digest: o.digest.clone() }))
+        button(mut v, "cancel", "Reject proposal", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
+    }
+    button(mut v, "offers", "Refresh proposals", send(.Offers))
+    for o in s.offers {
+        if o.map != s.map || o.expiresMs <= ctx.nowMs { continue }
+        v.row("offer-${o.id}", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            let short = o.id[0..o.id.floor_char_boundary(std.num.min(o.id.len(), 8))]
+            button(mut v, "review", "Review $short · v${o.version}", send(.Review { id: o.id.clone(), version: o.version.clone() }))
+            button(mut v, "reject", "Reject", send(.Cancel { id: o.id.clone(), version: o.version.clone() }))
+        }
+    }
+}
+
+pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let root = v.open_col("author-${ctx.map}", ui.Box { w: .Fill, h: .Fill, gap: 6.0 })
+    defer v.end(move root)
+    if ctx.map.is_empty() || s.current.is_none() { v.label("Select a map to edit."); return }
+    let ready = client.ready(c) && !c.isolated && s.pending.is_none()
+    v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        let count: u64 = 0
+        for o in s.offers {
+            if o.map == ctx.map && o.expiresMs > ctx.nowMs { count += 1 }
+        }
+        for page in ["Parts","Roads","Sites","Review"] {
+            let label = if page == "Review" { "Plans $count" } else { page.clone() }
+            let spec = ui.kit.ButtonStyle { size: .Sm, kind: if page == s.draft.page { .Primary } else { .Secondary }, fill: true }
+            ui.kit.button(mut v, page, label, spec, .Dark, send(.Page(page.clone())))
+        }
+    }
+    if !s.notice.is_empty() { v.label(s.notice) }
+    if s.lifted.is_some() { button(mut v, "lower", "Put the roof back", send(.Lower)) }
+    let scroll = "content-${s.draft.page}-${s.draft.tool}"
+    if s.draft.page == "Review" && s.review is .Some(active) { scroll.push("-${active.offer.id}-${active.page}") }
+    v.scroll(scroll, ui.Box.fill()) { mut v =>
+        v.col("tools", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+            if s.draft.page == "Review" { review(s, ctx, ready, mut v, send) }
+            else { editor(s, ready, mut v, send) }
+            if !s.draft.steps.is_empty() {
+                v.label("Draft · ${action_count(s.draft)} of 64 changes")
+                for step in s.draft.steps { v.label(cut(step.label)) }
+                button(mut v, "drop", "Remove last step", send(.Drop))
+            }
+            if unsent(s.draft) { button(mut v, "discard", "Discard local draft", send(.Discard)) }
+            if !s.draft.undo.is_empty() { button(mut v, "undo", "Undo map change", send(.Undo)) }
+            if !s.draft.redo.is_empty() { button(mut v, "redo", "Redo map change", send(.Redo)) }
+        }
+    }
+    if !s.draft.steps.is_empty() && s.review.is_none() {
+        if behind(s) { primary(mut v, "replan", "Replan on updated map", ready, send(.Replan)) }
+        else { primary(mut v, "propose", "Propose ${s.draft.steps.len()} steps", ready, send(.Propose)) }
+    }
+}

@@ -1,0 +1,99 @@
+namespace gmauthor;
+
+priv fn access(d: Draft) -> roads.Pass {
+    roads.Pass { mode: text(d, "Passage"), supported: yes(d, "Supported"), locked: yes(d, "Locked") }
+}
+
+priv fn location(d: Draft) -> roads.Point fails { contract.Problem } {
+    roads.Point { x: number(d, "X")?, y: number(d, "Y")? }
+}
+
+priv fn line(mut step: Step, d: Draft, id: str) -> Vec<str> fails { contract.Problem } {
+    if d.points.is_empty() { return values(d, "Nodes") }
+    let first = text(d, "Start node").trim()
+    let last = text(d, "End node").trim()
+    if d.tool == "Reroute" && (first.is_empty() || last.is_empty()) { fail invalid() }
+    let names: Vec<str> = []
+    for i in 0..d.points.len() {
+        if i == 0 && !first.is_empty() { names.push(first.clone()); continue }
+        if i + 1 == d.points.len() && !last.is_empty() { names.push(last.clone()); continue }
+        let p = d.points[i]
+        let name = "${id}_${d.serial}_$i"
+        append(mut step, "road", roads.Op {
+            kind: "node", id: name.clone(), node: .Some(roads.Node {
+                site: roads.Point { x: p.x, y: p.y }, level: number(d, "Level")?, visible: yes(d, "Public"),
+            }),
+        })?
+        names.push(move name)
+    }
+    names
+}
+
+priv fn road_step(mut step: Step, d: Draft) fails { contract.Problem } {
+    let brush = text(d, "Brush").trim()
+    let run = text(d, "Run").trim()
+    let visible = yes(d, "Public")
+    let op = match d.tool {
+        "New brush" => roads.Op {
+            kind: "brush", id: brush.clone(), recipe: .Some(roads.Brush {
+                kit: brush.clone(), version: required(d, "Version")?, width: number(d, "Road width")?,
+                paving: number(d, "Paving")?, left: number(d, "Left curb")?, right: number(d, "Right curb")?,
+                end: number(d, "Short end")?, spacing: number(d, "Lamp spacing")?, stones: values(d, "Paving colors"),
+                curb: required(d, "Curb color")?, lamp: required(d, "Lamp color")?, blend: yes(d, "Blend"),
+            }),
+        }
+        "Sample road" => roads.Op {
+            kind: "sample", id: brush.clone(), brush: run.clone(),
+            line: [required(d, "Start node")?, required(d, "End node")?],
+        }
+        "New junction" => {
+            let door = text(d, "Entrance").trim()
+            let site = if door.is_empty() { location(d)? } else { roads.Point { x: 0, y: 0 } }
+            roads.Op { kind: "node", id: required(d, "Node")?, node: .Some(roads.Node { site, door, visible, level: number(d, "Level")? }) }
+        }
+        "Move junction" => roads.Op { kind: "move", id: required(d, "Node")?, node: .Some(roads.Node { site: location(d)? }) }
+        "Disconnect" => roads.Op { kind: "disconnect", id: required(d, "Node")? }
+        "Draw road" | "Reroute" => {
+            let nodes = line(mut step, d, run)?
+            if nodes.len() < 2 { fail invalid() }
+            if d.tool == "Draw road" {
+                roads.Op { kind: "draw", id: run.clone(), brush: brush.clone(), line: nodes, visible, access: .Some(access(d)), order: number(d, "Order")? }
+            } else {
+                roads.Op { kind: "reroute", id: run.clone(), brush: brush.clone(), line: nodes }
+            }
+        }
+        "Passage" => roads.Op { kind: "access", id: run.clone(), access: .Some(access(d)) }
+        "Keep clear" => {
+            let door = text(d, "Entrance").trim()
+            let site = if door.is_empty() { location(d)? } else { roads.Point { x: 0, y: 0 } }
+            roads.Op {
+                kind: "clear", id: required(d, "Opening")?, opening: .Some(roads.Opening {
+                    site, door, width: number(d, "Width")?, height: number(d, "Height")?,
+                    purpose: required(d, "Purpose")?, visible,
+                }),
+            }
+        }
+        "Release opening" => roads.Op { kind: "uncover", id: required(d, "Opening")? }
+        "Place detail" => {
+            let anchor = text(d, "Anchor").trim()
+            let fixed = anchor.is_empty()
+            let site = if fixed { location(d)? } else { roads.Point { x: 0, y: 0 } }
+            roads.Op {
+                kind: "detail", id: required(d, "Detail ID")?, detail: .Some(roads.Detail {
+                    kind: text(d, "Detail"), site, anchor, dx: if fixed { 0 } else { signed(d, "Offset X")? },
+                    dy: if fixed { 0 } else { signed(d, "Offset Y")? }, color: required(d, "Color")?, visible,
+                }),
+            }
+        }
+        "Omit piece" => roads.Op { kind: "delete", id: run.clone(), piece: required(d, "Piece")? }
+        "Protect piece" => roads.Op {
+            kind: "protect", id: required(d, "Detail ID")?, piece: required(d, "Piece")?,
+            dx: signed(d, "Offset X")?, dy: signed(d, "Offset Y")?, visible,
+        }
+        "Release detail" => roads.Op { kind: "release", id: required(d, "Detail ID")? }
+        _ => fail invalid()
+    }
+    if op.id.is_empty() { fail invalid() }
+    step.label.push("  ${op.id}")
+    append(mut step, "road", op)?
+}

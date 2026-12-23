@@ -1,0 +1,227 @@
+namespace gmauthor;
+
+priv fn default_text(id: str) -> str {
+    match id {
+        "X" | "Y" | "Offset X" | "Offset Y" | "Level" | "Scale" | "Order" | "Lamp spacing" => "0"
+        "Width" | "Height" | "Version" | "Short end" => "1"
+        "Road width" => "3"
+        "Paving" | "Left curb" | "Right curb" => "4"
+        "Part kind" => "wall"
+        "Color" => "997754"
+        "Paving colors" => "907f71,9d8d7c"
+        "Curb color" => "614f41"
+        "Lamp color" => "ffc34c"
+        "Facing" => "north"
+        "Provenance" => "manual"
+        "Passage" => "unknown"
+        "Detail" => "lamp"
+        "Blend" => "yes"
+        "Public" | "Uncertain" | "Supported" | "Locked" => "no"
+        _ => ""
+    }
+}
+
+priv fn field(d: Draft, id: str) -> ui.TextField {
+    if d.fields.get_view(id) is .Some(f) { return f.to_owned() }
+    let f = ui.TextField {}
+    f.set(default_text(id))
+    f
+}
+
+priv fn text(d: Draft, id: str) -> str {
+    if d.fields.get_view(id) is .Some(f) { return f.value.clone() }
+    default_text(id)
+}
+
+priv fn required(d: Draft, id: str) -> str fails { contract.Problem } {
+    let value = text(d, id).trim()
+    if value.is_empty() { fail contract.Problem { kind: "invalid.params", affected: [id.clone()] } }
+    value
+}
+
+priv fn fill(mut d: Draft, id: str, value: str) {
+    let f = d.fields.remove(id) ?? ui.TextField {}
+    f.set(value)
+    d.fields.insert(id.clone(), move f)
+}
+
+priv fn edit_field(mut d: Draft, id: str, ch: ui.FieldChange) fails { contract.Problem } {
+    let f = field(d, id)
+    if f.apply_change(ch) is .Changed {
+        if f.value.len() > 16384 { fail limit() }
+        d.changed = true
+    }
+    d.fields.insert(id.clone(), move f)
+}
+
+priv fn yes(d: Draft, id: str) -> bool { text(d, id) == "yes" }
+
+priv fn number(d: Draft, id: str) -> u64 fails { contract.Problem } {
+    contract.version(required(d, id)?)?
+}
+
+priv fn signed(d: Draft, id: str) -> i64 fails { contract.Problem } {
+    let raw = required(d, id)?
+    std.num.parse_i64(raw) catch {
+        std.Malformed { .. } => fail invalid()
+        std.Overflow { .. } => fail invalid()
+    }
+}
+
+priv fn values(d: Draft, id: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text(d, id).split(",") {
+        let item = part.trim()
+        if !item.is_empty() { out.push(move item) }
+    }
+    out
+}
+
+priv fn reference(id: str, prefix: str) -> str {
+    if id.is_empty() || id.starts_with(prefix) { return id.clone() }
+    "$prefix$id"
+}
+
+priv fn assets(d: Draft, id: str) -> Vec<str> {
+    let ids = values(d, id)
+    for item in mut ids { item = reference(item, "asset:") }
+    ids
+}
+
+/// Build the strict command variant from a typed value. No field accepts raw
+/// RPC input, campaign rows or a transport selector.
+priv fn append<T: std.Json>(mut step: Step, name: str, op: T) fails { contract.Problem } {
+    let entry: Map<str, std.json.Value> = Map.new()
+    entry.insert(name.clone(), decode<std.json.Value>(std.json.encode(op))?)
+    step.actions.push(move entry)
+}
+
+priv fn definition(s: State) -> structure.Asset fails { contract.Problem } {
+    let d = s.draft
+    let a = structure.Asset {
+        id: reference(required(d, "Asset")?, "asset:"), name: required(d, "Name")?,
+        version: required(d, "Version")?, origin: text(d, "Provenance"), uncertain: yes(d, "Uncertain"),
+        width: number(d, "Width")?, height: number(d, "Height")?, parts: [], kind: "group",
+    }
+    if d.tool == "Save variant" {
+        // Copy only explicitly selected reusable paint, never access, site or
+        // historical objects. The owner rejects missing parents and cycles.
+        let .Some(scene) = s.scene else { fail invalid() }
+        let .Some(group) = scene.groups.get_view(required(d, "Group")?) else { fail invalid() }
+        let selected = values(d, "Selected parts")
+        for p in group.parts {
+            if selected.contains(p.id) { a.parts.push(p.clone()) }
+        }
+        if a.parts.is_empty() || a.parts.len() != selected.len() { fail invalid() }
+        a.width = group.width
+        a.height = group.height
+    } else {
+        if d.tool == "New part" { a.kind = "part" }
+        if d.tool == "Flat stamp" { a.kind = "stamp" }
+        let kind = if a.kind == "stamp" { "stamp" } else { required(d, "Part kind")? }
+        a.parts.push(structure.Piece {
+            id: required(d, "Part")?, kind, x: 0, y: 0, width: a.width, height: a.height, color: required(d, "Color")?,
+        })
+    }
+    a
+}
+
+priv fn plot(d: Draft) -> structure.Site fails { contract.Problem } {
+    let site = structure.Site {
+        id: required(d, "Site")?, x: number(d, "X")?, y: number(d, "Y")?,
+        width: number(d, "Width")?, height: number(d, "Height")?, facing: text(d, "Facing"),
+        level: number(d, "Level")?, pixelsPerMeter: number(d, "Scale")?, need: values(d, "Needs"),
+        assets: assets(d, "Available assets"), examples: assets(d, "Style examples"),
+    }
+    let rects = values(d, "Exclusions")
+    if rects.len() % 4 != 0 { fail invalid() }
+    for i in 0..rects.len()/4 {
+        let j = i * 4
+        site.exclude.push(structure.Rect {
+            x: contract.version(rects[j])?, y: contract.version(rects[j + 1])?,
+            width: contract.version(rects[j + 2])?, height: contract.version(rects[j + 3])?,
+        })
+    }
+    site
+}
+
+priv fn make_step(s: State) -> Step fails { contract.Problem } {
+    let d = s.draft
+    let step = Step { label: d.tool.clone() }
+    if fields(d.tool).contains("Group") { step.label.push("  ${text(d, "Group")}") }
+    if fields(d.tool).contains("Part") { step.label.push("  ${text(d, "Part")}") }
+    if d.tool == "New building" || d.tool == "New part" || d.tool == "Flat stamp" || d.tool == "Save variant" {
+        let asset = definition(s)?
+        append(mut step, "asset", asset)?
+        step.label.push("  ${asset.id}")
+    }
+    match d.tool {
+        "New part" | "Save variant" => {}
+        "Place" | "New building" | "Flat stamp" => append(mut step, "place", structure.Place {
+            id: required(d, "Group")?, asset: reference(required(d, "Asset")?, "asset:"),
+            x: number(d, "X")?, y: number(d, "Y")?,
+        })?
+        "Move group" => append(mut step, "move", structure.Move {
+            group: required(d, "Group")?, x: signed(d, "X")?, y: signed(d, "Y")?,
+        })?
+        "Move part" => append(mut step, "move", structure.Move {
+            group: required(d, "Group")?, part: required(d, "Part")?, x: signed(d, "Offset X")?, y: signed(d, "Offset Y")?,
+        })?
+        "Add part" => append(mut step, "add", structure.Add {
+            group: required(d, "Group")?, piece: structure.Piece {
+                id: required(d, "Part")?, kind: required(d, "Part kind")?, parent: text(d, "Parent"),
+                x: signed(d, "Offset X")?, y: signed(d, "Offset Y")?, width: number(d, "Width")?,
+                height: number(d, "Height")?, color: required(d, "Color")?,
+            },
+        })?
+        "Swap part" => append(mut step, "swap", structure.Swap {
+            group: required(d, "Group")?, part: required(d, "Part")?, asset: reference(required(d, "Asset")?, "asset:"),
+        })?
+        "Link hall" => append(mut step, "link", structure.Link {
+            group: required(d, "Group")?, door: required(d, "Part")?, hall: reference(text(d, "Hall").trim(), "location:"),
+        })?
+        "Visibility" => append(mut step, "reveal", structure.Reveal {
+            group: required(d, "Group")?, part: required(d, "Part")?, visible: yes(d, "Public"),
+        })?
+        "Remove part" | "Remove group" => append(mut step, "remove", structure.Remove {
+            group: required(d, "Group")?, part: if d.tool == "Remove part" { required(d, "Part")? } else { "" },
+        })?
+        "Patch scan" => {
+            let .Some(row) = s.current else { fail invalid() }
+            let m = decode<maps.MapRecord>(row.body)?
+            if m.image.is_empty() || m.publicImage { fail denied() }
+            append(mut step, "patch", structure.Patch {
+                id: required(d, "Patch")?, x: number(d, "X")?, y: number(d, "Y")?,
+                width: number(d, "Width")?, height: number(d, "Height")?, color: required(d, "Color")?, image: m.image,
+            })?
+        }
+        "Set plot" => append(mut step, "site", plot(d)?)?
+        _ => road_step(mut step, d)?
+    }
+    step
+}
+
+priv fn action_count(d: Draft) -> u64 {
+    let size: u64 = 0
+    for step in d.steps { size += step.actions.len() }
+    size
+}
+
+priv fn record_base(mut s: State) {
+    if s.draft.baseMap.is_empty() {
+        s.draft.baseMap = map_version(s)
+        s.draft.baseScene = s.sceneVersion.clone()
+    }
+}
+
+priv fn queue(mut s: State) fails { contract.Problem } {
+    let step = make_step(s)?
+    if action_count(s.draft) + step.actions.len() > 64 { fail limit() }
+    record_base(mut s)
+    s.draft.steps.push(move step)
+    fill(mut s.draft, "Public", "no")
+    s.draft.serial += 1
+    s.draft.changed = false
+    s.draft.points.clear()
+    s.notice = "Added to private draft"
+}

@@ -1,0 +1,115 @@
+namespace gmauthor;
+
+priv fn pick(mut s: State, group: str, part: str) fails { contract.Problem } {
+    let .Some(scene) = s.scene else { fail invalid() }
+    let .Some(g) = scene.groups.get_view(group) else { fail invalid() }
+    record_base(mut s)
+    fill(mut s.draft, "Group", group)
+    fill(mut s.draft, "Part", part)
+    fill(mut s.draft, "Asset", g.asset)
+    fill(mut s.draft, "X", "${g.x}")
+    fill(mut s.draft, "Y", "${g.y}")
+    if part.is_empty() {
+        s.draft.tool = "Move group"
+        return
+    }
+    for p in g.parts {
+        if p.id != part { continue }
+        fill(mut s.draft, "Offset X", "${p.x}")
+        fill(mut s.draft, "Offset Y", "${p.y}")
+        fill(mut s.draft, "Parent", p.parent)
+        fill(mut s.draft, "Part kind", p.kind)
+        fill(mut s.draft, "Color", p.color)
+        fill(mut s.draft, "Width", "${p.width}")
+        fill(mut s.draft, "Height", "${p.height}")
+        fill(mut s.draft, "Hall", g.halls.get(part) ?? "")
+        fill(mut s.draft, "Public", if g.visible.contains(part) { "yes" } else { "no" })
+        s.draft.tool = "Move part"
+        return
+    }
+    fail stale()
+}
+
+priv fn at(g: structure.Group, p: maps.Point) -> bool {
+    p.x >= g.x && p.x - g.x < g.width && p.y >= g.y && p.y - g.y < g.height
+}
+
+priv fn part_pose(s: State, target: maps.Point) -> (i64, i64) fails { contract.Problem } {
+    let .Some(scene) = s.scene else { fail invalid() }
+    let .Some(g) = scene.groups.get_view(required(s.draft, "Group")?) else { fail invalid() }
+    let x = target.x.to_i64() - g.x.to_i64()
+    let y = target.y.to_i64() - g.y.to_i64()
+    let parent = text(s.draft, "Parent")
+    if s.draft.tool == "Move part" {
+        for part in g.parts {
+            if part.id == text(s.draft, "Part") { parent = part.parent.clone() }
+        }
+    }
+    for _ in 0..g.parts.len() {
+        if parent.is_empty() { break }
+        for p in g.parts {
+            if p.id == parent {
+                x -= p.x
+                y -= p.y
+                parent = p.parent.clone()
+                break
+            }
+        }
+    }
+    if !parent.is_empty() { fail invalid() }
+    (x, y)
+}
+
+/// Author strokes never write. Fill editable coordinates or a path; the GM
+/// explicitly adds the result to a draft, then requests an owner comparison.
+pub fn stroke(mut s: State, c: client.State, ctx: gmview.Context, points: Vec<maps.Point>) fails { contract.Problem } {
+    if points.is_empty() { return }
+    if points.len() > 32 { fail limit() }
+    if s.map != ctx.map || s.generation != ctx.generation || s.current.is_none() || !client.ready(c) { fail stale() }
+    let first = points[0]
+    let last = points[points.len() - 1]
+    if s.draft.tool.is_empty() || s.draft.tool == "Move group" && text(s.draft, "Group").is_empty() {
+        let .Some(scene) = s.scene else { fail invalid() }
+        let id = ""
+        for g in scene.groups.values_view() {
+            if at(g, first) && g.id > id { id = g.id.clone() }
+        }
+        if id.is_empty() { fail invalid() }
+        pick(mut s, id, "")?
+        s.draft.page = "Parts"
+    }
+    let tool = s.draft.tool.clone()
+    if tool == "Draw road" || tool == "Reroute" {
+        if points.len() < 2 { fail invalid() }
+        s.draft.points = points.clone()
+    } else {
+        let area = tool == "Patch scan" || tool == "New building" || tool == "Flat stamp" ||
+            tool == "Set plot" || tool == "Keep clear" || tool == "Add part"
+        let p = if area {
+            maps.Point { x: std.num.min(first.x, last.x), y: std.num.min(first.y, last.y) }
+        } else { last }
+        if tool == "Move part" || tool == "Add part" {
+            let (x, y) = part_pose(s, p)?
+            fill(mut s.draft, "Offset X", "$x")
+            fill(mut s.draft, "Offset Y", "$y")
+        } else {
+            let x = p.x.to_i64()
+            let y = p.y.to_i64()
+            if tool == "Move group" && s.scene is .Some(scene) {
+                if scene.groups.get_view(text(s.draft, "Group")) is .Some(g) && at(g, first) {
+                    x -= first.x.to_i64() - g.x.to_i64()
+                    y -= first.y.to_i64() - g.y.to_i64()
+                }
+            }
+            fill(mut s.draft, "X", "$x")
+            fill(mut s.draft, "Y", "$y")
+        }
+        if area && points.len() > 1 {
+            fill(mut s.draft, "Width", "${std.num.max(first.x, last.x) - p.x + 1}")
+            fill(mut s.draft, "Height", "${std.num.max(first.y, last.y) - p.y + 1}")
+        }
+    }
+    record_base(mut s)
+    s.draft.changed = true
+    s.notice = "Check the captured position"
+}
