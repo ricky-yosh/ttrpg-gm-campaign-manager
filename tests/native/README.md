@@ -21,6 +21,11 @@ against existing binaries. `--trial SUITE` builds the driver and any necessary
 [test probe](../../scripts/trial-probe.sh). Omit `--case` to run that suite.
 See [case names](main.blood) and the linked sources below.
 
+For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
+before `--case` to select trusted alternate binary directories. Paths resolve
+from the repository root. The [launcher](../../scripts/trial.sh) fixes the
+smoke and distribution checks to this checkout’s own builds.
+
 ## Linux and Mac
 
 | Suite | Observed boundary |

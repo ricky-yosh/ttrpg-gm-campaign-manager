@@ -17,6 +17,30 @@ case ${1:-} in
             exit 2
         fi ;;
 esac
+# Keep optional binary profiles separate from the disposable test roots.
+# Only the comparing suites accept overrides. Smoke and distribution checks
+# always inspect this checkout's own builds.
+unset TRIAL_DEV TRIAL_RELEASE
+case ${1:-} in
+    history|media|service|audit|reveal|render|gm|puzzle|campaign|recovery|incident|cli|runtime)
+        suite=$1
+        shift
+        while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
+            [ -n "${2:-}" ] || exit 2
+            folder=$(cd -P -- "$2" && pwd -P)
+            if [ "$1" = --dev ]; then
+                [ -z "${TRIAL_DEV:-}" ] || exit 2
+                case $suite in campaign|recovery|incident|cli|runtime) exit 2 ;; esac
+                export TRIAL_DEV="$folder"
+            else
+                [ -z "${TRIAL_RELEASE:-}" ] || exit 2
+                export TRIAL_RELEASE="$folder"
+            fi
+            shift 2
+        done
+        set -- "$suite" "$@"
+        ;;
+esac
 if [ "${1:-}" = gate-h ]; then
     TRIAL_NODE=$(command -v node)
     export TRIAL_NODE

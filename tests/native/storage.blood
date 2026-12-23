@@ -96,7 +96,21 @@ priv fn future_wal(source: str, dest: str) needs { OS, std.sys.Fs, std.sys.Env, 
     copy(source, dest)
     // Leave this writer open while the caller copies the uncheckpointed WAL.
 }
+// Report only the filesystem type of the actual disposable fixture.
+priv fn filesystem_type(root: str) -> str needs { OS } {
+    if !mac() { return command(root,["/usr/bin/stat","-f","-c","%T",root.clone()]).run().ok().trim() }
+    let lines = command(root,["/bin/df","-P",root.clone()]).run().ok().trim().split("\n")
+    let device = lines[lines.len()-1].split(" ")[0]
+    for line in command(root,["/sbin/mount"]).run().ok().lines() {
+        if line.starts_with("$device on ") {
+            let fields = line.split(" (")
+            if fields.len() > 1 { return fields[fields.len()-1].split(",")[0].split(")")[0].clone() }
+        }
+    }
+    "unknown"
+}
 priv fn storage_trial(root: str, mode: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    event("filesystem", word(filesystem_type(root)))
     if mode != "future" { interrupted_storage(root, mode); return }
     let source = "$root/seed.db"
     storage_invoke(root, source, "seed")

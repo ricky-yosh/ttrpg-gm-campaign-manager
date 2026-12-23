@@ -7,8 +7,13 @@ priv fn env(key: str) -> str needs { std.sys.Env } {
     std.sys.Env.var(key) ?? ""
 }
 priv fn base() -> str needs { std.sys.Env } { env("TRIAL_BASE") }
-priv fn dev() -> str needs { std.sys.Env } { "${base()}/build/dev" }
-priv fn release() -> str needs { std.sys.Env } { "${base()}/build/release" }
+priv fn dev() -> str needs { std.sys.Env } { std.sys.Env.var("TRIAL_DEV") ?? "${base()}/build/dev" }
+priv fn release() -> str needs { std.sys.Env } { std.sys.Env.var("TRIAL_RELEASE") ?? "${base()}/build/release" }
+priv fn artifact_path(key: str) -> str needs { std.sys.Env } {
+    if key.starts_with("release/") { return "${release()}/${key.split("/")[1]}" }
+    if key.starts_with("dev/") { return "${dev()}/${key.split("/")[1]}" }
+    "${base()}/build/$key"
+}
 priv fn binary() -> str needs { std.sys.Env } { "${release()}/campaign" }
 priv fn probe(name: str) -> str needs { std.sys.Env } { "${env("TRIAL_BIN")}/$name" }
 priv fn mac() -> bool { std.os.macos() }

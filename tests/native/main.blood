@@ -130,6 +130,8 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let inputs = obj().s("suite", suite).put("cases", words(selected)).s("compiler", env("TRIAL_BLOOD"))
         .s("platform", env("TRIAL_PLATFORM")).s("revision", env("TRIAL_REVISION"))
         .s("driverSha256", file_sha(probe("trial")))
+        .put("devOverride",flag(!env("TRIAL_DEV").is_empty()))
+        .put("releaseOverride",flag(!env("TRIAL_RELEASE").is_empty()))
     let sources = contents("${base()}/tests/native")
     inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
     inputs = inputs.put("adapterSources",trial_sources(suite))
@@ -151,7 +153,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
     if suite == "puzzle" { paths.push("dev/campaign-puzzle") }
     for path in paths {
-        let file = "${base()}/build/$path"
+        let file = artifact_path(path)
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
     if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
@@ -177,7 +179,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     assert passed == selected
     assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
     assert inputs.get("adapterSources") == trial_sources(suite)
-    for path in hashes.keys() { assert hashes.text(path) == file_sha("${base()}/build/$path") }
+    for path in hashes.keys() { assert hashes.text(path) == file_sha(artifact_path(path)) }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
     if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
     write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
