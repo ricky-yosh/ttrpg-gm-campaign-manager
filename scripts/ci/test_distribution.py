@@ -24,12 +24,14 @@ class Policy(unittest.TestCase):
         main = plan("push", "refs/heads/main", "", "", "notarized", "1.0.0")
         self.assertTrue(main["full"] and main["package"])
         self.assertFalse(main["release"])
-        for platform, runner in [("macos", "macos-15"), ("linux", "ubuntu-24.04")]:
+        for platform, runner in [("macos", "macos-15"), ("linux", "ubuntu-24.04"), ("macos-26", "macos-26")]:
             package = plan("workflow_dispatch", "refs/tags/v1.0.0", "package", platform, "notarized", "1.0.0")
             self.assertEqual(package["runners"], [runner])
             self.assertTrue(package["package"])
             self.assertFalse(package["release"] or package["full"])
             self.assertEqual(package["signing"], "ad-hoc")
+        with self.assertRaisesRegex(ValueError, "Unknown platform"):
+            plan("workflow_dispatch", "refs/heads/main", "full", "self-hosted", "", "1.0.0")
 
     def test_release_tag(self):
         for v in ["1.2.3", "0.2.0-beta.1"]:
@@ -144,6 +146,38 @@ class Distribution(unittest.TestCase):
         binaries = dist.extract(self.archive, self.root / "installed", dist.LINUX, "unsigned")
         with self.assertRaisesRegex(ValueError, "Test-only"):
             dist.check_binaries(binaries, dist.LINUX, data)
+
+    def test_only_publish_matching_full_run_downloads(self):
+        assets = self.root / "assets"
+        tag = "v" + dist.version()
+        for target in [dist.MAC, dist.LINUX]:
+            mac = target == dist.MAC
+            folder = assets / ("verified-" + dist.name(target, COMMIT))
+            folder.mkdir(parents=True)
+            archive, checksum, manifest = dist.files(folder, target, COMMIT)
+            archive.write_bytes(target.encode())
+            digest = dist.digest(archive)
+            checksum.write_text(f"{digest}  {archive.name}\n")
+            results = dict(status="verified", run="42", suite="full", ownerCli="passed",
+                           launcherArguments="passed" if mac else "not-applicable",
+                           appKitStartup="unverified-no-metal" if mac else "not-applicable")
+            data = dict(archive=archive.name, sha256=digest, version=dist.version(), commit=COMMIT,
+                        target=target, signing="ad-hoc" if mac else "unsigned", verification=results)
+            dist.save(manifest, data)
+        dist.check_release(assets, tag, COMMIT, "ad-hoc", "42")
+        for wrong_tag, mode, run in [(tag + "-rc", "ad-hoc", "42"), (tag, "notarized", "42"),
+                                    (tag, "ad-hoc", "43")]:
+            with self.subTest(tag=wrong_tag, mode=mode, run=run), self.assertRaises(ValueError):
+                dist.check_release(assets, wrong_tag, COMMIT, mode, run)
+        for key, value in [("suite", "focused"), ("status", "unverified"), ("ownerCli", "failed"),
+                           ("appKitStartup", "passed")]:
+            dist.save(manifest, dict(data, verification=dict(results, **{key: value})))
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                dist.check_release(assets, tag, COMMIT, "ad-hoc", "42")
+        dist.save(manifest, data)
+        archive.write_bytes(b"unexpected change after verification")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            dist.check_release(assets, tag, COMMIT, "ad-hoc", "42")
 
 
 if __name__ == "__main__":

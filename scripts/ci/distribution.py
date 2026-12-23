@@ -227,6 +227,16 @@ def check_binaries(binaries, target, data):
         check_mac(binaries.parents[1], data["signing"])
 
 
+def check_smoke_results(target, checks):
+    require(checks["ownerCli"] == "passed", "Missing process verification")
+    if target == MAC:
+        require(checks["launcherArguments"] == "passed"
+                and checks["appKitStartup"] in ("passed", "unverified-no-metal"), "Missing launcher check")
+    else:
+        require(checks["launcherArguments"] == checks["appKitStartup"] == "not-applicable",
+                "Unexpected desktop claim on Linux")
+
+
 def verify(folder, root, target, commit, signing, for_signing=False):
     archive, manifest, data = read_package(folder, target, commit, signing, "unverified")
     binaries = extract(archive, root, target, signing)
@@ -237,12 +247,10 @@ def verify(folder, root, target, commit, signing, for_signing=False):
         [sys.executable, "-I", Path(__file__).with_name("smoke.py"), binaries.resolve()],
         cwd=root, timeout=240, text=True)
     checks = json.loads(result)
-    require(checks["ownerCli"] == "passed", "Missing process verification")
-    if target == MAC:
-        require(checks["launcherArguments"] == "passed"
-                and checks["appKitStartup"] in ("passed", "unverified-no-metal"), "Missing launcher check")
+    check_smoke_results(target, checks)
     require(digest(archive) == data["sha256"], "Package changed during verification")
     data["verification"] = dict(status="verified", **checks, platform=platform.platform(),
+                                suite=os.getenv("CAMPAIGN_SUITE", "local"),
                                 run=os.getenv("GITHUB_RUN_ID"), projector="manual" if target == MAC else "not-applicable")
     save(manifest, data)
     summary = (f"### {archive.name}\n\nSHA-256 {data['sha256']}\n\n"
@@ -256,6 +264,20 @@ def verify(folder, root, target, commit, signing, for_signing=False):
             print(f"name=verified-{name(target, commit)}", file=stream)
 
 
+def check_release(folder, tag, commit, mac_signing, run):
+    require(tag == "v" + version(), "Tag differs from VERSION")
+    expected = {"verified-" + name(t, commit) for t in (MAC, LINUX)}
+    require({p.name for p in folder.iterdir()} == expected, "Unexpected release asset set")
+    for target in (MAC, LINUX):
+        signing = mac_signing if target == MAC else "unsigned"
+        package_dir = folder / ("verified-" + name(target, commit))
+        require(package_dir.is_dir() and not package_dir.is_symlink(), "Invalid asset directory")
+        _, _, data = read_package(package_dir, target, commit, signing, "verified")
+        checks = data["verification"]
+        require(checks["run"] == run and checks["suite"] == "full", "Wrong verification run or suite")
+        check_smoke_results(target, checks)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["package", "extract-for-signing", "verify", "check-release"])
@@ -265,14 +287,8 @@ def main():
     parser.add_argument("--commit", default=os.getenv("GITHUB_SHA"))
     args = parser.parse_args()
     if args.action == "check-release":
-        require(os.environ["GITHUB_REF_NAME"] == "v" + version(), "Tag differs from VERSION")
-        expected = {"verified-" + name(t, args.commit) for t in (MAC, LINUX)}
-        require({p.name for p in args.folder.iterdir()} == expected, "Unexpected release asset set")
-        for target in (MAC, LINUX):
-            signing = args.signing if target == MAC else "unsigned"
-            package_dir = args.folder / ("verified-" + name(target, args.commit))
-            _, _, data = read_package(package_dir, target, args.commit, signing, "verified")
-            require(data["verification"]["run"] == os.environ["GITHUB_RUN_ID"], "Wrong verification run")
+        check_release(args.folder, os.environ["GITHUB_REF_NAME"], args.commit, args.signing,
+                      os.environ["GITHUB_RUN_ID"])
         return
     target = TARGETS[platform.system(), platform.machine()]
     signing = args.signing if target == MAC else "unsigned"

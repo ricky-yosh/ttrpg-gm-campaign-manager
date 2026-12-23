@@ -13,9 +13,9 @@ on:
         options: [focused, full, package]
         default: focused
       platform:
-        description: Supported runners
+        description: Supported runners (macos-26 is an alternate Apple Silicon image)
         type: choice
-        options: [all, macos, linux]
+        options: [all, macos, linux, macos-26]
         default: all
 
 permissions:
@@ -292,6 +292,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         env:
           SIGNING: ${{ needs.plan.outputs.signing }}
+          CAMPAIGN_SUITE: ${{ needs.plan.outputs.full == 'true' && 'full' || 'focused' }}
         run: python3 -I "$GITHUB_WORKSPACE/scripts/ci/distribution.py" verify candidate --signing "$SIGNING"
       - name: Upload the unchanged package, verification manifest and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
