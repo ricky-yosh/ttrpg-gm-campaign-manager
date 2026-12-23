@@ -23,6 +23,11 @@ pub shareable extern service OS {
     fn exe(mut buf: [u8]) -> i32 = "cgm_test_exe"
     fn open_fd(fd: i32) -> i32 = "cgm_test_open_fd"
     fn owned(path: [u8], mode: i32) -> i32 = "cgm_test_owned"
+    fn tcp(mut port: i32) -> i32 = "cgm_test_tcp"
+    fn ids(path: [u8], mut uid: i32, mut gid: i32) -> i32 = "cgm_test_ids"
+    fn session_kill(pid: i32) -> i32 = "cgm_test_session_kill"
+    fn session_alive(pid: i32) -> i32 = "cgm_test_session_alive"
+    fn session_stop(pid: i32) -> i32 = "cgm_test_session_stop"
     fn guard() -> i32 = "cgm_test_guard"
     fn pair(sock: i32, mut out: [i32]) -> i32 = "cgm_test_pair"
     fn close(fd: i32) -> i32 = "cgm_test_close"
@@ -35,7 +40,7 @@ pub shareable extern service OS {
     fn alive(pid: i32) -> i32 = "cgm_test_alive"
     fn capture(path: [u8]) -> i32 = "cgm_test_capture"
     fn rewind(fd: i32) -> i32 = "cgm_test_rewind"
-    fn spawn(cwd: [u8], args: [u8], env: [u8], fds: [i32], limit: u64, fatal: i32, barrier: i32) -> i32 = "cgm_test_spawn"
+    fn spawn(cwd: [u8], args: [u8], env: [u8], fds: [i32], limit: u64, fatal: i32, barrier: i32, session: i32) -> i32 = "cgm_test_spawn"
     fn chmod(path: [u8], mode: i32) -> i32 = "cgm_test_chmod"
     fn immutable(path: [u8], enable: i32) -> i32 = "cgm_test_immutable"
     fn fifo(path: [u8]) -> i32 = "cgm_test_fifo"
@@ -149,6 +154,7 @@ pub struct Job {
     input: i32 = -1,
     output: Stream = Stream {},
     errors: i32 = -1,
+    session: bool = false,
 }
 
 pub struct Command {
@@ -160,6 +166,7 @@ pub struct Command {
     limit: u64 = 0,
     fatal: bool = false,
     barrier: bool = false,
+    session: bool = false,
 }
 
 pub struct Output {
@@ -189,23 +196,33 @@ pub fn Command.set(mut c: Command, name: str, value: str) {
 pub fn Command.start(c: Command) -> Job needs { OS } {
     let (in_read, in_write) = pair(false)
     let (out_read, out_write) = pair(false)
-    let errors = OS.capture(z("${c.root}/.stderr-${OS.pid()}-${OS.ns()}"))
+    // The sandbox probe needs three real pipes. It sets RLIMIT_FSIZE=0.
+    let (errors, err_write) = if c.session { pair(false) } else {
+        let fd = OS.capture(z("${c.root}/.stderr-${OS.pid()}-${OS.ns()}"))
+        (fd,fd)
+    }
     assert errors >= 0
-    let fds: Vec<i32> = if c.bridge >= 0 { [c.bridge, c.bridge, errors] } else { [in_read, out_write, errors] }
+    let fds: Vec<i32> = if c.bridge >= 0 { [c.bridge, c.bridge, err_write] } else { [in_read, out_write, err_write] }
     fds.append_copy(c.pass)
     assert c.args[0].starts_with("/")
-    let pid = OS.spawn(z(c.root), packed(c.args), packed(c.env), fds, c.limit, bit(c.fatal), bit(c.barrier))
+    let pid = OS.spawn(z(c.root), packed(c.args), packed(c.env), fds, c.limit, bit(c.fatal), bit(c.barrier), bit(c.session))
     assert pid > 0
     close(in_read)
     close(out_write)
-    Job { pid, input: in_write, output: Stream { fd: out_read }, errors }
+    if c.session { close(err_write) }
+    Job { pid, input: in_write, output: Stream { fd: out_read }, errors, session: c.session }
 }
 pub fn Job.close_in(mut child: Job) needs { OS } {
     close(child.input)
     child.input = -1
 }
-pub fn Job.alive(child: Job) -> bool needs { OS } { OS.alive(child.pid) == 1 }
-pub fn Job.suspend(child: Job) needs { OS } { assert OS.suspend(child.pid) == 0 }
+pub fn Job.alive(child: Job) -> bool needs { OS } {
+    if child.session { OS.session_alive(child.pid) == 1 } else { OS.alive(child.pid) == 1 }
+}
+pub fn Job.suspend(child: Job) needs { OS } {
+    if child.session { assert OS.session_stop(child.pid) == 0 }
+    else { assert OS.suspend(child.pid) == 0 }
+}
 pub fn Job.resume(child: Job) needs { OS } { assert OS.resume(child.pid) == 0 }
 pub fn Job.signal(child: Job, sig: i32) needs { OS } { assert OS.signal(child.pid, sig) == 0 }
 pub fn Job.finish_by(mut child: Job, end: u64) -> Output needs { OS } {
@@ -220,8 +237,8 @@ pub fn Job.finish_by(mut child: Job, end: u64) -> Output needs { OS } {
         assert result == 0 && now() < end
         OS.sleep(2)
     }
+    if !child.session { assert OS.rewind(child.errors) == 0 }
     child.pid = -1
-    assert OS.rewind(child.errors) == 0
     let err = utf8(drain_fd(child.errors, end))
     close(child.errors)
     child.errors = -1

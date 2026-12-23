@@ -11,12 +11,19 @@ case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
 esac
 case ${1:-} in
-    gm|player|gate-r|puzzle|incident)
+    gm|player|gate-r|gate-h|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
             exit 2
         fi ;;
 esac
+if [ "${1:-}" = gate-h ]; then
+    TRIAL_NODE=$(command -v node)
+    export TRIAL_NODE
+    test -x /usr/bin/sandbox-exec
+    scripts/blood build puzzleprobe.main -o build/puzzleprobe
+    scripts/blood build puzzlepreview.main -o build/puzzlepreview
+fi
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
 export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"

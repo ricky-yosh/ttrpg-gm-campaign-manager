@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <netinet/in.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -105,18 +106,118 @@ int cgm_test_write(int fd, const uint8_t *buf, size_t n, int timeout) {
 int cgm_test_signal(int pid, int sig) {
     return pid > 0 ? kill(pid, sig) : -1;
 }
+int cgm_test_alive(int pid) {
+    siginfo_t info = {0};
+    return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) && !info.si_pid;
+}
+
+// One helper at a time. A monitor in its own group owns the new session,
+// including while the driver is suspended, interrupted or killed. Its private
+// control socket closes on driver death. The supervisor requires a completion
+// byte after group disappearance before allowing fixture removal.
+static int lifetime = -1;
+static int monitor = -1, commands = -1;
+static int session_action(int pid, char cmd) {
+    char ack;
+    return pid > 1 && pid == monitor && write(commands,&cmd,1) == 1 &&
+        cgm_test_poll(&commands,1,3000) == 1 && read(commands,&ack,1) == 1 && ack == cmd ? 0 : -1;
+}
+int cgm_test_session_kill(int pid) { return session_action(pid,'K'); }
+int cgm_test_session_stop(int pid) { return session_action(pid,'S'); }
+int cgm_test_session_alive(int pid) { return session_action(pid,'A') == 0; }
+
+static void close_above(int n) {
+#ifdef __APPLE__
+    int top = getdtablesize();
+    if (top < 0) _exit(126);
+    for (int i=n; i<top; i++) close(i);
+#else
+    if (close_range((unsigned)n, ~0u, 0)) {
+        long top = sysconf(_SC_OPEN_MAX);
+        if (top < 0) _exit(126);
+        for (int i=n; i<top; i++) close(i);
+    }
+#endif
+}
+
+static void session_monitor(pid_t child, int channel) {
+    // Keep no client streams (in particular no copy of helper stdin).
+    if (dup2(channel,0) < 0 || dup2(lifetime,1) < 0) _exit(125);
+    close_above(2);
+    int fd = 0, failed = 0;
+    uint64_t end = cgm_test_ns() + 4000000000ULL;
+    while (cgm_test_alive(child)) {
+        if (cgm_test_ns() >= end) { failed = 1; break; }
+        int rc = cgm_test_poll(&fd,1,5);
+        if (!rc) continue;
+        char command;
+        if (rc < 0 || read(0,&command,1) != 1 || !cgm_test_alive(child)) { failed = 1; break; }
+        if (command == 'S') {
+            // WNOWAIT preserves the PID even on an unexpected early exit.
+            siginfo_t state = {0};
+            if (kill(child,SIGSTOP) || waitid(P_PID,(id_t)child,&state,WSTOPPED|WEXITED|WNOWAIT) ||
+                state.si_code != CLD_STOPPED || state.si_status != SIGSTOP) { failed = 1; break; }
+        } else if (command == 'K') {
+            if (getpgid(child) != child || kill(-child,SIGKILL)) { failed = 1; break; }
+        } else if (command != 'A') { failed = 1; break; }
+        if (write(0,&command,1) != 1) { failed = 1; break; }
+    }
+    if (failed) {
+        // The direct child is still waitable. It may not have reached setsid.
+        (void)kill(child,SIGKILL);
+        (void)kill(-child,SIGKILL);
+    }
+    int status;
+    pid_t done;
+    do { done = waitpid(child,&status,0); } while (done < 0 && errno == EINTR);
+    if (done != child || !kill(-child,0) || errno != ESRCH || write(1,"-",1) != 1) _exit(125);
+    if (failed) _exit(125);
+    if (WIFEXITED(status)) _exit(WEXITSTATUS(status));
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) (void)kill(getpid(), SIGKILL);
+    _exit(125);
+}
+
+static pid_t start_session(void) {
+    int pair[2];
+    if (monitor >= 0 || lifetime < 0 || socketpair(AF_UNIX,SOCK_STREAM,0,pair)) return -1;
+    pid_t pid = fork();
+    if (pid < 0) { close(pair[0]); close(pair[1]); return -1; }
+    if (pid) {
+        close(pair[1]);
+        commands = pair[0];
+        monitor = pid;
+        return pid;
+    }
+    close(pair[0]);
+    if (setpgid(0,0) || write(lifetime,"+",1) != 1) _exit(125);
+    pid_t child = fork();
+    if (child < 0) _exit(125);
+    if (child) session_monitor(child,pair[1]);
+    return 0;
+}
+
+static int sessions_closed(int fd) {
+    int count = 0;
+    char c;
+    while (cgm_test_poll(&fd,1,6000) == 1) {
+        ssize_t n = read(fd,&c,1);
+        if (n == 0) return count == 0;
+        if (n < 0) break;
+        count += c == '+' ? 1 : -1;
+        if (count < 0) break;
+    }
+    return 0;
+}
+
 int cgm_test_wait(int pid, int *code) {
     if (pid <= 0) return -1;
     int status;
     pid_t p;
     do { p = waitpid(pid, &status, WNOHANG); } while (p < 0 && errno == EINTR);
     if (p <= 0) return (int)p;
+    if (pid == monitor) { close(commands); monitor = commands = -1; }
     *code = WIFEXITED(status) ? WEXITSTATUS(status) : -WTERMSIG(status);
     return 1;
-}
-int cgm_test_alive(int pid) {
-    siginfo_t info = {0};
-    return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) && !info.si_pid;
 }
 int cgm_test_capture(STR(path)) {
     if (!path_ok(path, path_n)) return -1;
@@ -141,26 +242,21 @@ static int split(STR(data), char **v) {
     return 0;
 }
 int cgm_test_spawn(STR(cwd), STR(args), STR(env), const int *fds, size_t n,
-                   uint64_t size, int fatal, int barrier) {
+                   uint64_t size, int fatal, int barrier, int session) {
     char *argv[256], *envp[256];
     if (!path_ok(cwd, cwd_n) || split(args,args_n,argv) || !argv[0] ||
         split(env,env_n,envp) || n < 3 || n > 32) return -1;
     int high[32];
-    pid_t child = fork();
+    pid_t child = session ? start_session() : fork();
     if (child) return child;
     for (size_t i=0; i<n; i++) if ((high[i] = fcntl(fds[i], F_DUPFD, 32)) < 0) _exit(126);
     for (size_t i=0; i<n; i++) if (dup2(high[i], (int)i) < 0) _exit(126);
-#ifdef __APPLE__
-    int top = getdtablesize();
-    for (int i=(int)n; i<top; i++) close(i);
-#else
-    if (close_range((unsigned)n, ~0u, 0)) {
-        long top = sysconf(_SC_OPEN_MAX);
-        if (top < 0) _exit(126);
-        for (int i=(int)n; i<top; i++) close(i);
-    }
-#endif
+    close_above((int)n);
     if (chdir(cwd) || signal(SIGPIPE, SIG_DFL) == SIG_ERR) _exit(126);
+    if (session) {
+        if (setsid() < 0) _exit(126);
+        alarm(4); // Backstop if the driver exits before its 3s watchdog.
+    }
     if (size) {
         struct rlimit cap = { size, size }, none = {0, 0};
         if (setrlimit(RLIMIT_FSIZE, &cap) || setrlimit(RLIMIT_CORE, &none) ||
@@ -243,13 +339,18 @@ int cgm_test_guard(void) {
     sigaddset(&blocked, SIGTERM);
     sigaddset(&blocked, SIGHUP);
     if (sigprocmask(SIG_BLOCK, &blocked, &prior)) return -1;
+    int monitors[2];
+    if (pipe(monitors)) return -1;
     pid_t leader = fork();
     if (leader < 0) return -1;
     if (!leader) {
+        close(monitors[0]);
+        lifetime = monitors[1];
         if (setpgid(0, 0) || sigprocmask(SIG_SETMASK, &prior, NULL)) _exit(125);
         alarm(1800); // Last resort for a stuck driver or platform call.
         return 0;
     }
+    close(monitors[1]);
     (void)setpgid(leader, leader);
     supervised = leader;
     if (signal(SIGINT, cancel_trial) == SIG_ERR || signal(SIGTERM, cancel_trial) == SIG_ERR ||
@@ -265,7 +366,8 @@ int cgm_test_guard(void) {
     if (status.si_code != CLD_EXITED || status.si_status) (void)kill(-leader, SIGKILL);
     pid_t waited;
     do { waited = waitpid(leader, NULL, 0); } while (waited < 0 && errno == EINTR);
-    if (waited != leader) _exit(125);
+    if (waited != leader || !sessions_closed(monitors[0])) _exit(125);
+    close(monitors[0]);
 #ifdef __linux__
     uint64_t deadline = cgm_test_ns() + 30000000000ULL;
     for (;;) {
@@ -361,4 +463,39 @@ int cgm_test_immutable(STR(path), int enable) {
     (void)path; (void)path_n; (void)enable;
     return -1;
 #endif
+}
+
+// Gate H dev probe only. A loopback listener and a deliberately inheritable
+// socket are negative controls. Neither endpoint is passed to the helper.
+int cgm_test_tcp(int *port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    if (!*port) return fd;
+    struct sockaddr_in a = {0};
+#ifdef __APPLE__
+    a.sin_len = sizeof(a);
+#endif
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t n = sizeof(a);
+    if (bind(fd, (struct sockaddr *)&a, n) || listen(fd, 1) ||
+        getsockname(fd, (struct sockaddr *)&a, &n)) {
+        close(fd);
+        return -1;
+    }
+    *port = ntohs(a.sin_port);
+    return fd;
+}
+
+int cgm_test_ids(STR(path), int *uid, int *gid) {
+    if (!path_n) {
+        *uid = (int)geteuid();
+        *gid = (int)getegid();
+        return 0;
+    }
+    struct stat st;
+    if (!path_ok(path,path_n) || lstat(path,&st)) return -1;
+    *uid = (int)st.st_uid;
+    *gid = (int)st.st_gid;
+    return 0;
 }

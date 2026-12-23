@@ -37,3 +37,18 @@ test "signed offsets respect both bounds and subscriber observations exclude han
     }
     assert cache_event(raw) == observation
 }
+
+test "synthetic lantern moves and public preview match fixed comparison bytes" {
+    let (actions, replies) = full_game()
+    assert sha(actions) == "1abb479309fc5b424b9ff47f2e498daa0a7f6272fba7117616c4dd4c969d78c3"
+    assert sha(replies) == "4f4aa46fb1403a992fea10541e14745e1e9630859cb23c0bb69b62bbe87d7201"
+    assert sha(amber_cross()) == "734d466690b86cbd740ca18cf800d4cf3174c43dfb31f80c394cf10b1e5d2321"
+    assert helper_cases().len() == 16
+    let normal = helper_case("normal","test")
+    assert normal.expected == CROSS && normal.exit == 0 && utf8(normal.input) == "test$PRESS"
+    for name in helper_cases() {
+        let c = helper_case(name,"abc")
+        if name != "normal" && name != "full-game" { assert c.exit != 0 }
+        if c.kill { assert c.exit == -9 && c.expected == CROSS }
+    }
+}
