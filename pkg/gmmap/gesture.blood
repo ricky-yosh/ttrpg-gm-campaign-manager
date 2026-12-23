@@ -1,0 +1,127 @@
+namespace gmmap;
+
+priv struct Gesture {
+    active: bool = false,
+    keyboard: bool = false,
+    id: str = "",
+    version: str = "",
+    origin: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
+    cursor: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
+    grab: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
+    drag: Option<maps.Drag> = .None,
+    brush: Option<maps.Brush> = .None,
+    preview: Vec<Vec<u64>> = [],
+    points: Vec<maps.Point> = [],
+}
+
+priv fn binding(ctx: gmview.Context) -> maps.Context {
+    maps.Context { campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), generation: ctx.generation }
+}
+
+priv fn matches(c: client.State, id: str, version: str) -> bool {
+    let .Some(row) = c.cache.rows.get_view(id) else { return false }
+    row.version == version && row.body != "null"
+}
+
+priv fn current(s: State, c: client.State, ctx: gmview.Context) -> bool {
+    s.generation == ctx.generation && !c.cache.stale && !c.isolated &&
+        matches(c, s.board.id, s.board.version) &&
+        (s.gesture.id.is_empty() || matches(c, s.gesture.id, s.gesture.version))
+}
+
+priv fn trace(mut path: Vec<maps.Point>, p: maps.Sample) {
+    let point = maps.Point { x: p.x.to_u64(), y: p.y.to_u64() }
+    if !path.is_empty() && path[path.len() - 1] == point { return }
+    if path.len() >= 32 {
+        let shorter: Vec<maps.Point> = []
+        for i in 0..path.len() {
+            if i % 2 == 0 { shorter.push(path[i]) }
+        }
+        path = move shorter
+    }
+    path.push(point)
+}
+
+priv fn preview(mut g: Gesture, p: maps.Sample, tool: Tool) fails { contract.Problem } {
+    g.cursor = maps.Sample { x: p.x + g.grab.x, y: p.y + g.grab.y }
+    if std.mem.replace(mut g.drag, .None) is .Some(d) {
+        d.sample(g.cursor)
+        g.drag = .Some(move d)
+    }
+    if std.mem.replace(mut g.brush, .None) is .Some(b) {
+        b.sample(p)?
+        g.preview = b.preview()?
+        g.brush = .Some(move b)
+    }
+    if tool == .Author { trace(mut g.points, p) }
+}
+
+priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample, keyboard: bool) fails { contract.Problem } {
+    cancel(mut s)
+    if !inside(s.board.map, p) || !current(s, c, ctx) { return }
+    if s.tool != .Pan && !client.ready(c) { fail contract.Problem { kind: "conflict.version" } }
+    s.status = ""
+    let g = Gesture { active: true, keyboard, origin: p }
+    if s.tool == .Move {
+        let chosen = if keyboard { find(s.board, s.marker) } else { hit(s.board, p, transform(s.camera, s.board.map)) }
+        let .Some(index) = chosen else { return }
+        let a = s.board.markers[index]
+        s.marker = a.id.clone()
+        g.id = a.id.clone()
+        g.version = a.version.clone()
+        let token = a.id.starts_with("token:")
+        let at = center(s.board.map, token, a.point)
+        g.grab = maps.Sample { x: at.x - p.x, y: at.y - p.y }
+        if token { g.drag = .Some(maps.begin_drag(binding(ctx), c.cache.rows, a.id)?) }
+    } else if s.tool == .Reveal || s.tool == .Conceal {
+        if s.board.fog.is_empty() {
+            s.status = "Add a fog layer in Records to use the brush."
+            return
+        }
+        g.id = s.board.fog.clone()
+        g.version = s.board.fogVersion.clone()
+        let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
+        g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)
+    }
+    preview(mut g, p, s.tool)?
+    s.gesture = move g
+}
+
+priv fn move_call(cmd: maps.Move) -> gmview.Effect {
+    let method = if cmd.id.starts_with("token:") { "token.move" } else { "pin.move" }
+    .Call { method, params: std.json.encode(cmd), key: cmd.key.clone() }
+}
+
+/// Take the local gesture before doing anything fallible. A second Up cannot
+/// resubmit it, even if the owner is still reconciling the first operation.
+priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample) -> gmview.Effect fails { contract.Problem } {
+    let valid = current(s, c, ctx) && inside(s.board.map, p)
+    let g = std.mem.replace(mut s.gesture, Gesture {})
+    if !g.active || !valid || s.tool == .Pan { return .None }
+    if s.tool == .Author {
+        trace(mut g.points, p)
+        s.path = move g.points
+        return .None
+    }
+    if !client.ready(c) || ctx.key.is_empty() { fail contract.Problem { kind: "conflict.version" } }
+    if g.brush is .Some(b) {
+        let .Some(cmd) = b.release(binding(ctx), c.cache.rows, ctx.key, p)? else { return .None }
+        return .Call { method: "fog.edit", params: std.json.encode(cmd), key: ctx.key.clone() }
+    }
+    let at = maps.Sample { x: p.x + g.grab.x, y: p.y + g.grab.y }
+    if g.drag is .Some(d) {
+        let .Some(cmd) = d.release(binding(ctx), c.cache.rows, ctx.key, at) else { return .None }
+        return move_call(cmd)
+    }
+    if !inside(s.board.map, at) || !g.id.starts_with("pin:") { return .None }
+    let .Some(i) = find(s.board, g.id) else { return .None }
+    let dest = maps.Point { x: at.x.to_u64(), y: at.y.to_u64() }
+    if s.board.markers[i].point == dest { return .None }
+    let expected: Map<str, str> = Map.new()
+    expected.insert(g.id.clone(), g.version)
+    expected.insert(s.board.id.clone(), s.board.version.clone())
+    move_call(maps.Move {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), actor: "human", key: ctx.key.clone(),
+        expected, map: s.board.id.clone(), id: g.id, x: dest.x, y: dest.y,
+    })
+}

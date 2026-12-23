@@ -1,0 +1,143 @@
+namespace gmmap;
+
+priv fn choose(mut s: State, tool: Tool) {
+    cancel(mut s)
+    s.tool = tool
+    s.status = ""
+}
+
+priv fn cycle(index: u64, length: u64, next: bool) -> u64 {
+    if next { (index + 1) % length } else { (index + length - 1) % length }
+}
+
+priv fn focus_marker(mut s: State, next: bool) {
+    choose(mut s, .Move)
+    if s.board.markers.is_empty() { return }
+    let i = cycle(find(s.board, s.marker) ?? 0, s.board.markers.len(), next)
+    s.marker = s.board.markers[i].id.clone()
+}
+
+priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> gmview.Effect fails { contract.Problem } {
+    if k == .Escape {
+        cancel(mut s)
+        return .None
+    }
+    if s.gesture.active && !s.gesture.keyboard { return .None }
+    if k == .Home {
+        cancel(mut s)
+        fit(mut s.camera)
+        return .None
+    }
+    if k is .Char { ch } {
+        if ch == '+' || ch == '=' || ch == '-' { zoom(mut s, ch != '-') }
+        if ch == 'n' || ch == 'N' { focus_marker(mut s, ch == 'n') }
+        return .None
+    }
+    let dx: f64 = if k == .Left { -1.0 } else if k == .Right { 1.0 } else { 0.0 }
+    let dy: f64 = if k == .Up { -1.0 } else if k == .Down { 1.0 } else { 0.0 }
+    if s.tool == .Pan {
+        pan(mut s.camera, s.board.map, -dx * 40.0, -dy * 40.0)
+        return .None
+    }
+    if s.gesture.active && k == .Enter {
+        let cursor = s.gesture.cursor
+        return release(mut s, c, ctx, cursor)?
+    }
+    let m = s.board.map
+    if !s.gesture.active {
+        let p = sample(transform(s.camera, m), s.camera.w / 2.0, s.camera.h / 2.0)
+        if s.tool == .Move {
+            let .Some(i) = find(s.board, s.marker) else { return .None }
+            p = center(m, s.marker.starts_with("token:"), s.board.markers[i].point)
+        }
+        begin(mut s, c, ctx, p, true)?
+    }
+    if !s.gesture.active { return .None }
+    let p = s.gesture.cursor
+    let fog = s.tool == .Reveal || s.tool == .Conceal
+    let step = if s.tool == .Move && s.marker.starts_with("token:") && m.snap { m.gridSize.to_f64() } else { 1.0 }
+    p.x += dx * (if fog { m.width.to_f64() / m.fogWidth.to_f64() } else { step })
+    p.y += dy * (if fog { m.height.to_f64() / m.fogHeight.to_f64() } else { step })
+    if inside(m, p) { preview(mut s.gesture, p, s.tool)? }
+    .None
+}
+
+priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputEvent) -> gmview.Effect fails { contract.Problem } {
+    let t = transform(s.camera, s.board.map)
+    let p = sample(t, e.x, e.y)
+    match e.kind {
+        .Down { button: .Left, .. } => begin(mut s, c, ctx, p, false)?
+        .Move if s.gesture.active && !s.gesture.keyboard => {
+            if s.tool == .Pan {
+                let dx = (p.x - s.gesture.origin.x) * t.scale
+                let dy = (p.y - s.gesture.origin.y) * t.scale
+                pan(mut s.camera, s.board.map, dx, dy)
+                s.gesture.origin = sample(transform(s.camera, s.board.map), e.x, e.y)
+            } else if s.tool != .Author || inside(s.board.map, p) {
+                preview(mut s.gesture, p, s.tool)?
+            }
+        }
+        .Up { button: .Left } if !s.gesture.keyboard => {
+            if e.x < 0.0 || e.y < 0.0 || e.x >= e.rect.w || e.y >= e.rect.h {
+                cancel(mut s)
+                return .None
+            }
+            return release(mut s, c, ctx, p)?
+        }
+        .Wheel { dx, dy, .. } if !s.gesture.active => pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+        .Key { key: k, .. } => return key(mut s, c, ctx, k)?
+        .Cancel | .Blur => cancel(mut s)
+        _ => ()
+    }
+    .None
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
+    match move msg {
+        .Pick => {
+            cancel(mut s)
+            discard_import(mut s)
+            s.pickedMap = s.board.id.clone()
+            s.pickedVersion = s.board.version.clone()
+            return .PickImage
+        }
+        .Create => return apply_import(mut s, mut c, ctx, false)?
+        .Replace => return apply_import(mut s, mut c, ctx, true)?
+        .Discard => discard_import(mut s)
+        .AddFog => return add_fog(s, mut c, ctx)?
+        .Input(e) => return pointer(mut s, c, ctx, e) catch {
+            contract.Problem { kind, .. } => {
+                cancel(mut s)
+                if kind == "limit.exceeded" { s.status = "Try a smaller brush or a shorter stroke." }
+                fail contract.Problem { kind }
+            }
+        }
+        .Map(next) => {
+            for i in 0..s.ids.len() {
+                if s.board.id == s.ids[i] {
+                    let id = s.ids[cycle(i, s.ids.len(), next)].clone()
+                    select(mut s, c, id)?
+                    return .None
+                }
+            }
+        }
+        .Choose(tool) => choose(mut s, tool)
+        .Marker(next) => focus_marker(mut s, next)
+        .EditMap if !s.board.id.is_empty() => return .Select(s.board.id.clone())
+        .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())
+        .Zoom(more) => zoom(mut s, more)
+        .Fit => {
+            cancel(mut s)
+            fit(mut s.camera)
+        }
+        .Grid => s.grid = !s.grid
+        .Radius(more) => {
+            cancel(mut s)
+            if more && s.radius < 64 { s.radius += 1 }
+            if !more && s.radius > 0 { s.radius -= 1 }
+        }
+        .Retry => s.art.error = ""
+        _ => ()
+    }
+    .None
+}

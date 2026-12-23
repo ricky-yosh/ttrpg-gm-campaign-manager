@@ -239,3 +239,9 @@ pub fn Brush.release(mut b: Brush, context: Context, rows: Map<str, contract.Row
         id: c.id.clone(), map: c.map.clone(), expected: c.expected.clone(), value: b.value, runs: runs,
     })
 }
+
+/// GM-only transient preview. Reading the selected cells never releases the stroke.
+pub fn Brush.preview(b: Brush) -> Vec<Vec<u64>> fails { contract.Problem } {
+    if !b.capture.active { return [] }
+    spans(b)?
+}

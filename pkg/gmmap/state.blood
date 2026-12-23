@@ -1,0 +1,230 @@
+namespace gmmap;
+
+@derive(Copy, std.Eq)
+pub enum Tool { Move, Pan, Reveal, Conceal, Author }
+
+pub enum Msg {
+    Input(ui.InputEvent)
+    Map(bool)
+    Choose(Tool)
+    Marker(bool)
+    EditMap
+    EditMarker
+    Zoom(bool)
+    Fit
+    Grid
+    Radius(bool)
+    Retry
+    Pick
+    Create
+    Replace
+    Discard
+    AddFog
+}
+
+priv struct Marker {
+    id: str,
+    version: str,
+    point: maps.Point,
+    name: str,
+    hidden: bool,
+}
+
+priv struct Board {
+    id: str = "",
+    version: str = "",
+    map: maps.MapRecord = maps.MapRecord { name: "", width: 1, height: 1 },
+    markers: Vec<Marker> = [],
+    fog: str = "",
+    fogVersion: str = "",
+    cells: maps.Fog = maps.Fog { map: "" },
+    parts: Vec<structure.Part> = [],
+}
+
+/// GM-only state. A preview never lives in the committed rows or editor drafts.
+pub struct State {
+    board: Board = Board {},
+    ids: Vec<str> = [],
+    camera: Camera = Camera {},
+    grid: bool = true,
+    tool: Tool = .Move,
+    radius: u64 = 0,
+    marker: str = "",
+    gesture: Gesture = Gesture {},
+    author: Option<Vec<structure.Part>> = .None,
+    path: Vec<maps.Point> = [],
+    art: Art = Art {},
+    imported: Option<Imported> = .None,
+    pickedMap: str = "",
+    pickedVersion: str = "",
+    created: str = "",
+    fog: Shade = Shade {},
+    status: str = "",
+    generation: u64 = 0,
+}
+
+pub fn open() -> State { State {} }
+pub fn selected(s: State) -> str { s.board.id.clone() }
+pub fn cancel(mut s: State) { s.gesture = Gesture {} }
+pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
+pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) { s.author = parts.clone() }
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn decode<T:std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail invalid() }
+}
+
+priv fn maps_in(c: client.State) -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in c.cache.rows.values_view() {
+        if row.id.starts_with("map:") && row.body != "null" { ids.push(row.id.clone()) }
+    }
+    ids.sort()
+    ids
+}
+
+priv fn marker(row: contract.Row, x: u64, y: u64, label: str, hidden: bool) -> Marker {
+    Marker {
+        id: row.id.clone(), version: row.version.clone(), point: maps.Point { x, y },
+        name: if label.is_empty() { row.id.clone() } else { label.clone() }, hidden,
+    }
+}
+
+priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
+    let .Some(base) = c.cache.rows.get_view(id) else { fail invalid() }
+    if !id.starts_with("map:") || base.body == "null" { fail invalid() }
+    let b = Board {
+        id: id.clone(), version: base.version.clone(), map: decode<maps.MapRecord>(base.body)?,
+        parts: structure.gm_parts(c.cache.rows, id)?,
+    }
+    for row in c.cache.rows.values_view() {
+        if row.body == "null" { continue }
+        if row.id.starts_with("pin:") {
+            let p = decode<maps.Pin>(row.body)?
+            if p.map == id {
+                let label = p.caption ?? p.label.clone()
+                b.markers.push(marker(row, p.x, p.y, label, p.hidden))
+            }
+        } else if row.id.starts_with("token:") {
+            let t = decode<maps.Token>(row.body)?
+            if t.map == id { b.markers.push(marker(row, t.x, t.y, t.label, t.hidden)) }
+        } else if row.id.starts_with("fog:") {
+            let f = decode<maps.Fog>(row.body)?
+            if f.map == id {
+                b.fog = row.id.clone()
+                b.fogVersion = row.version.clone()
+                b.cells = move f
+            }
+        }
+    }
+    b.markers.sort_by { a, b => a.id.cmp(b.id) }
+    b
+}
+
+priv fn find(b: Board, id: str) -> Option<u64> {
+    for i in 0..b.markers.len() {
+        if b.markers[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn install(mut s: State, move next: Board) {
+    if s.board.id != next.id {
+        cancel(mut s)
+        s.author = .None
+        s.path = []
+        s.marker = ""
+        fit(mut s.camera)
+        s.status = ""
+    }
+    if s.board.version != next.version || s.board.fog != next.fog || s.board.fogVersion != next.fogVersion {
+        s.fog.dirty = true
+    }
+    if s.board.map.image != next.map.image { reset_art(mut s.art, next.map.image) }
+    if find(next, s.marker).is_none() {
+        s.marker = if next.markers.is_empty() { "" } else { next.markers[0].id.clone() }
+    }
+    s.board = move next
+}
+
+pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
+    let next = project(c, id)?
+    s.ids = maps_in(c)
+    install(mut s, move next)
+}
+
+/// Install a complete synchronized snapshot. The pointer capture stays valid
+/// through unrelated writes, including a Save on the other side of the window.
+pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    if s.generation != ctx.generation || c.cache.stale || c.isolated {
+        cancel(mut s)
+        reset_reader(mut s.art)
+        discard_import(mut s)
+        s.created = ""
+    }
+    s.generation = ctx.generation
+    if c.isolated {
+        install(mut s, Board {})
+        s.ids = []
+        return
+    }
+    if c.cache.stale { return }
+    s.ids = maps_in(c)
+    if s.ids.is_empty() {
+        install(mut s, Board {})
+        return
+    }
+    let id = if s.ids.contains(s.board.id) { s.board.id.clone() } else { s.ids[0].clone() }
+    // Only the explicit New map action may open newly installed content.
+    if !s.created.is_empty() && s.ids.contains(s.created) {
+        if c.cache.rows.get_view(s.created) is .Some(record) {
+            let created = decode<maps.MapRecord>(record.body) ?? maps.MapRecord { name: "", width: 1, height: 1 }
+            if s.imported is .Some(pending) && created.image == pending.digest {
+                id = s.created.clone()
+                discard_import(mut s)
+            }
+        }
+        s.created = ""
+    }
+    let next = project(c, id) catch {
+        contract.Problem { .. } => {
+            install(mut s, Board {})
+            s.status = "This map could not be read."
+            return
+        }
+    }
+    if !current(s, c, ctx) { cancel(mut s) }
+    install(mut s, move next)
+}
+
+pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method == "image.import" {
+        s.status = ""
+        if result.error.is_empty() {
+            let image = decode<Imported>(result.value)?
+            if image.width == 0 || image.width > 4096 || image.height == 0 || image.height > 4096 ||
+                image.width * image.height > 8388608 || image.digest.len() != 64 ||
+                (std.text.from_hex(image.digest) ?? []).len() != 32 { fail invalid() }
+            s.imported = .Some(move image)
+        } else if result.error == "limit.exceeded" {
+            s.status = "Image limit · 64 MiB, 4096 pixels per side, 8,388,608 pixels total."
+        } else if result.error != "cancelled" {
+            s.status = "Select a readable PNG, JPEG or binary P6 PPM image."
+        }
+        return
+    }
+    if result.method.starts_with("media.") {
+        receive(mut s.art, result, s.board.map)?
+        return
+    }
+    if result.method == "campaign.edit" && !result.error.is_empty() { s.created = "" }
+    if result.error.is_empty() {
+        if result.method == "map.replaceImage" { discard_import(mut s) }
+        s.status = ""
+    } else if result.error == "conflict.version" {
+        s.status = "Map changed. Check the current position before trying again."
+    } else {
+        s.status = "Map edit was not confirmed. ${result.error}"
+    }
+}
