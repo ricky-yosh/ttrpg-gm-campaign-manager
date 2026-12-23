@@ -36,7 +36,7 @@ priv fn catalog(c: client.State) -> Catalog {
         if r.body == "null" { continue }
         let k = kind(r.id)
         if k == "members" || k == "fog" || k.starts_with("links") { continue }
-        if supported.contains(k) || k == "map" || k == "pin" || k == "token" {
+        if supported.contains(k) {
             result.ids.push(r.id.clone())
             result.names.insert(r.id.clone(), title(r.id, r.body) ?? "")
         }
@@ -66,6 +66,8 @@ priv fn picker_label(target: Target) -> str {
         .Faction => "Choose faction"
         .Session => "Choose session"
         .Map => "Map resets tokens"
+        .MarkerMap => "Choose map"
+        .MarkerTarget => "Choose target"
         .Actor => "Add participant"
         .Token(_) => "Choose token"
     }
@@ -91,7 +93,7 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
     if s.picker is .Some(target) {
         row_button(mut v, "cancel", "Cancel", send(.Browse))
         v.label(picker_label(target))
-        if target is .Map || target is .Token(_) { row_button(mut v, "clear", "Clear selection", send(.Choose(""))) }
+        if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
         row_button(mut v, "new", "New record", send(.Menu))
         if !s.group.is_empty() && client.ready(c) {

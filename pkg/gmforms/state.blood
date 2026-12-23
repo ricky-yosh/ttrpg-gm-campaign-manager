@@ -7,6 +7,8 @@ pub enum Target {
     Faction
     Actor
     Map
+    MarkerMap
+    MarkerTarget
     Token(str)
 }
 
@@ -30,6 +32,11 @@ pub enum Msg {
     Move { pub actor: str, pub up: bool }
     Turn(str)
     Next
+    Snap(bool)
+    PublicImage(bool)
+    Hidden(bool)
+    Caption(bool)
+    Read(str)
     Visibility(bool)
     Share(str)
     Delete
@@ -202,5 +209,6 @@ priv fn save(s: State, c: client.State, ctx: gmview.Context, ids: Vec<str>) -> g
         let .Some(d) = c.drafts.get_view(id) else { fail invalid() }
         command.rows.push(contract.Put { id: id.clone(), body: d.local.clone() })
     }
+    validate_maps(c, command)?
     .Save(command)
 }

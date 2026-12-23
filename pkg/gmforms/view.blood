@@ -9,8 +9,20 @@ priv fn input<M>(f: Form, key: str, caption: str, mut v: ui.View<M>, send: |move
         v.text_field("line/$i", "$caption · ${i+1}", items[i], ui.FieldSpec {}) { move change =>
             send(.Edit { key: key.clone(), line: i, change: move change })
         }
-        v.on_key(.Enter, ui.Mods {}, send(.Split { key: key.clone(), line: i }))
+        if !numeric(key) { v.on_key(.Enter, ui.Mods {}, send(.Split { key: key.clone(), line: i })) }
         if i > 0 { v.button("join/$i", "Join previous line", send(.Join { key: key.clone(), line: i })) }
+    }
+}
+
+priv fn reading<M>(f: Form, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(items) = f.fields.get_view(key) else { return }
+    if items.len() == 1 && items[0].value.is_empty() { return }
+    let expanded = f.reading.contains(key)
+    v.button("read/$key", if expanded { "Hide preview" } else { "Read $caption" }, send(.Read(key.clone())))
+    if expanded {
+        for i in 0..items.len() {
+            v.text_box("preview/$key/$i", items[i].value, .Fill, .Hug, ui.StyleId.none())
+        }
     }
 }
 
@@ -41,7 +53,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     if !s.form.deleting {
         let k = kind(id)
         input(s.form, "name", "Name", mut v, send)
-        if k == "encounter" {
+        if map_kind(k) {
+            map_fields(s, c, mut v, send)
+        } else if k == "encounter" {
             encounter(s, c, mut v, send)
         } else if k == "affiliation" {
             affiliation(s, c, mut v, send)
@@ -50,11 +64,13 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
                 row_button(mut v, "session", "Session · ${label(s, c, s.form.session)}", send(.Pick(.Session)))
             }
             input(s.form, "text", "Notes", mut v, send)
+            reading(s.form, "text", "notes", mut v, send)
             linked(s, c, mut v, send)
-            if k != "note" {
-                input(s.form, "publicLabel", "Public label", mut v, send)
-                input(s.form, "publicDescription", "Public description", mut v, send)
-            }
+        }
+        if s.form.fields.contains("publicLabel") {
+            input(s.form, "publicLabel", "Public label", mut v, send)
+            input(s.form, "publicDescription", "Public description", mut v, send)
+            reading(s.form, "publicDescription", "public description", mut v, send)
         }
         access(s, mut v, send)
     } else { v.label("Save deletion to remove this record.") }
