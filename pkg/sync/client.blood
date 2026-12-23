@@ -12,10 +12,28 @@ pub struct Cache {
     priv binding: Binding,
     priv active: bool = false,
     priv snapshot: bool = true,
-    priv started: u64 = 0,
     priv installed: str = "",
+    priv assembly: Assembly = Assembly {},
+    priv staging: Option<Snapshot> = .None,
+}
+
+priv struct Snapshot {
+    transfer: str,
+    revision: u64,
+    cutoff: u64,
+    pages: u64,
+    nextPage: u64 = 0,
+    rows: Map<str, contract.Row> = Map.new(),
+}
+
+/// Reassemble one bounded JSON value. The caller checks the connection and
+/// campaign binding before accepting any bytes and validates the complete value.
+pub struct Assembly {
+    priv started: u64 = 0,
     priv incoming: Option<Part> = .None,
 }
+
+pub fn assembly() -> Assembly { Assembly {} }
 
 pub fn cache() -> Cache {
     Cache { binding: Binding { identity: "", nonce: "", campaign: "", epoch: "", connection: 0 } }
@@ -31,7 +49,8 @@ pub struct Applied {
 pub fn disconnect(mut cache: Cache) {
     cache.active = false
     cache.stale = true
-    cache.incoming = .None
+    cache.assembly = Assembly {}
+    cache.staging = .None
 }
 
 pub fn block(mut cache: Cache) {
@@ -82,8 +101,12 @@ pub fn observe(mut cache: Cache, binding: Binding, status: Head) fails { contrac
     cache.cutoff = std.num.max(cache.cutoff, cutoff)
 }
 
+pub fn receiving(cache: Cache) -> bool {
+    cache.assembly.incoming.is_some() || cache.staging.is_some()
+}
+
 pub fn pending(cache: Cache) -> bool {
-    !cache.stale && cache.incoming.is_none() && cache.cursor < cache.latest
+    !cache.stale && !receiving(cache) && cache.cursor < cache.latest
 }
 
 priv fn validate_row(row: contract.Row, revision: u64) fails { contract.Problem } {
@@ -134,14 +157,23 @@ priv fn install(mut cache: Cache, part: Part) -> Applied fails { contract.Proble
         std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
     }
     if part.resyncRequired {
-        if !payload.groups.is_empty() { fail contract.Problem { kind: "invalid.params" } }
-        let fresh: Map<str, contract.Row> = Map.new()
+        if !payload.groups.is_empty() || (part.pages > 1 && payload.rows.is_empty()) {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        let fresh = cache.staging.take() ?? Snapshot {
+            transfer: part.transfer.clone(), revision, cutoff, pages: part.pages,
+        }
         for row in payload.rows {
             validate_row(row, revision)?
-            if fresh.contains(row.id) { fail contract.Problem { kind: "invalid.params" } }
-            fresh.insert(row.id.clone(), row.clone())
+            if fresh.rows.contains(row.id) { fail contract.Problem { kind: "invalid.params" } }
+            fresh.rows.insert(row.id.clone(), row.clone())
         }
-        cache.rows = move fresh
+        fresh.nextPage += 1
+        if fresh.nextPage < fresh.pages {
+            cache.staging = .Some(move fresh)
+            return Applied {}
+        }
+        cache.rows = move fresh.rows
     } else {
         if !payload.rows.is_empty() { fail contract.Problem { kind: "invalid.params" } }
         let staged = changes(cache, payload.groups, revision)?
@@ -157,17 +189,21 @@ priv fn install(mut cache: Cache, part: Part) -> Applied fails { contract.Proble
     Applied { done: true, quiet, snapshot: part.resyncRequired, groups: payload.groups }
 }
 
-priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
-    if limits.frame > 1_048_576 || part.bytes > limits.assembled || part.count > MAX_PARTS || part.data.len() > limits.frame
+pub fn assemble(mut assembly: Assembly, part: Part, nowMs: u64, limits: Limits) -> Option<Part> fails { contract.Problem } {
+    errdefer { assembly.incoming = .None }
+    if limits.frame > 1_048_576 || part.pages > MAX_PAGES || part.bytes > limits.assembled || part.count > MAX_PARTS || part.data.len() > limits.frame
         || std.json.encode(part).len() + ENVELOPE > limits.frame {
         fail contract.Problem { kind: "limit.exceeded" }
     }
-    if part.transfer.is_empty() || part.data.is_empty() || part.index >= part.count
-        || part.count > part.bytes || (part.index + 1 == part.count) != part.continuation.is_empty() {
+    if part.transfer.is_empty() || part.data.is_empty() || part.index >= part.count || part.page >= part.pages
+        || (!part.resyncRequired && part.pages != 1) || part.count > part.bytes
+        || (part.index + 1 == part.count && part.page + 1 == part.pages) != part.continuation.is_empty() {
         fail contract.Problem { kind: "invalid.params" }
     }
-    let combined = if cache.incoming.take() is .Some(previous) {
-        if previous.transfer != part.transfer || previous.index + 1 != part.index
+    let combined = if assembly.incoming.take() is .Some(previous) {
+        if previous.campaign != part.campaign || previous.epoch != part.epoch ||
+            previous.transfer != part.transfer || previous.index + 1 != part.index
+            || previous.page != part.page || previous.pages != part.pages
             || previous.count != part.count || previous.bytes != part.bytes
             || previous.revision != part.revision || previous.cutoff != part.cutoff
             || previous.resyncRequired != part.resyncRequired || part.data.len() > previous.bytes - previous.data.len() {
@@ -178,29 +214,40 @@ priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Ap
         previous
     } else {
         if part.index != 0 { fail contract.Problem { kind: "invalid.params" } }
-        cache.started = nowMs
+        if part.page == 0 { assembly.started = nowMs }
         part.clone()
     }
-    if elapsed(cache.started, nowMs, limits.lifetimeMs) || combined.data.len() > part.bytes {
+    if elapsed(assembly.started, nowMs, limits.lifetimeMs) || combined.data.len() > part.bytes {
         fail contract.Problem { kind: "invalid.params" }
     }
-    if !part.continuation.is_empty() {
+    if part.index + 1 < part.count {
         if part.count - part.index - 1 > part.bytes - combined.data.len() {
             fail contract.Problem { kind: "invalid.params" }
         }
-        cache.incoming = .Some(move combined)
-        return Applied {}
+        assembly.incoming = .Some(move combined)
+        return .None
     }
     if combined.data.len() != part.bytes { fail contract.Problem { kind: "invalid.params" } }
-    install(mut cache, combined)?
+    .Some(move combined)
 }
 
 /// Pass only the response for the outstanding request ID. Old connections
 /// cannot interrupt the current transfer. Reattach on broken part sequences.
 pub fn accept(mut cache: Cache, binding: Binding, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
     check(mut cache, binding, part.campaign, part.epoch)?
-    if !cache.installed.is_empty() && part.transfer == cache.installed { return Applied { done: true } }
-    assemble(mut cache, part, nowMs, limits) catch {
+    if !receiving(cache) && !cache.installed.is_empty() && part.transfer == cache.installed {
+        return Applied { done: true }
+    }
+    try {
+        if cache.staging is .Some(staged) {
+            if !part.resyncRequired || staged.transfer != part.transfer || staged.pages != part.pages ||
+                staged.nextPage != part.page || part.revision != "${staged.revision}" || part.cutoff != "${staged.cutoff}" {
+                fail contract.Problem { kind: "invalid.params" }
+            }
+        } else if part.page != 0 { fail contract.Problem { kind: "invalid.params" } }
+        let .Some(combined) = assemble(mut cache.assembly, part, nowMs, limits)? else { return Applied {} }
+        install(mut cache, combined)?
+    } catch {
         contract.Problem { kind, .. } => {
             disconnect(mut cache)
             if kind == "conflict.version" { cache.snapshot = true }

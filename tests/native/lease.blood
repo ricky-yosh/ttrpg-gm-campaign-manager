@@ -1,0 +1,110 @@
+namespace trial;
+
+// Only a private copy of the lab owner has this test sibling. Return its
+// inherited GM socket on the fixture's listener, using real SCM_RIGHTS.
+priv fn pass_gm(root: str) needs { OS, std.sys.Fs } {
+    assert permissions(root) == 448 && stat("$root/fixture.campaign").kind == .Dir
+    let fd = connect("$root/reattach")
+    assert OS.right(fd,3,71) == 0
+    close(fd)
+}
+priv fn reattach(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let listener = OS.socket(z("${t.root}/reattach"),1)
+    assert listener >= 0
+    assert t.data.get("gm.launch") == obj().put("launched",flag(true))
+    let client = OS.accept(listener)
+    assert client >= 0
+    let fd = OS.right(client,-1,71)
+    assert fd >= 0
+    close(client)
+    close(listener)
+    t.control.close()
+    t.control = peer(fd,"gm")
+    let fresh = t.control.call("hello",hello())
+    let keys: Vec<str> = ["nonce","campaign","epoch","packageId"]
+    assert fresh.only(keys) == t.binding.only(keys)
+    assert fresh.text("proof") != "" && fresh.text("proof") != t.binding.text("proof")
+    let old = t.ordinary()
+    old.deny("hello",t.binding.put("capabilities",words([])),"access.denied")
+    old.close()
+    t.binding = fresh
+    event("fresh-attach",number(t.owner.pid.to_u64()))
+}
+priv fn reveal_lost(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,true)
+    let old = t.baseline()
+    let proof = t.stage("map:b",B)
+    let held = old[2].text("raw")
+    let deadline: u64 = 0
+    if kind == "pending" || kind == "timeout" {
+        held = hold_ack(mut t,mut relay,proof)
+        t.deadline = std.num.max(now()+4500,t.deadline+1)
+        let marker = lease(t.generation,t.deadline)
+        let _ = t.control.call("presenter.renew",marker)
+        let events = t.capture(marker)
+        check_events(events,t.generation,t.deadline,0,plane(B,2))
+        deadline = events[0].get("value").num("deadline")
+    }
+    if kind == "expiry" {
+        // Keep both streams open. The receiver has to expire its own lease
+        // while the only owner capable of sending a stop is suspended.
+        t.owner.suspend()
+        assert t.blank() == [blank_event()] && now() >= t.deadline
+        let renewal = t.token().n("deadline",now()+4500)
+        send(t.control.fd(),"${frame("late","presenter.renew",renewal).raw()}\n")
+        event("late-renewal",renewal)
+        t.owner.resume()
+    } else {
+        if kind == "paused" || kind == "pending" { assert OS.shutdown(t.control.fd(),1) == 0 }
+        assert t.blank() == [blank_event()]
+        if kind == "timeout" { assert deadline > 0 && deadline <= now() && now() < t.deadline }
+    }
+    if kind != "timeout" {
+        assert t.control.reader.pending.is_empty() && ready(t.control.fd(),30000)
+        let buf = Vec.filled<u8>(1,0)
+        let n = OS.read(t.control.fd(),mut buf.items.slice_mut(0,1))
+        assert n == 0 || n == -2
+    }
+    assert chunk(relay.late,1,now()+30000).is_empty()
+    let sent = OS.write(relay.late,held,30000)
+    assert sent == 0 || sent == -2
+    event("late-ack-on-closed-stream",word(held))
+    relay.disconnect()
+    if kind != "timeout" { reattach(mut t) }
+    rearm(mut t,old,false)
+}
+priv fn reveal_idle(mut t: Trial, paused: bool, stop: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    let before = t.status()
+    let gate = "${runtime()}/${t.key}.lock"
+    let package_lock = "${t.path}/owner.lock"
+    let pid = t.owner.pid
+    t.disconnect()
+    let original = t.deadline
+    for _ in 0..5 {
+        assert t.sink.pending.is_empty() && t.control.reader.pending.is_empty()
+        let fds: Vec<i32> = [t.sink.fd,t.control.fd()]
+        assert OS.poll(fds,1000) == 0
+        assert t.owner.alive() && locked(gate) && locked(package_lock)
+        assert t.status() == before
+        t.quiet()
+        event("locks-held",number(pid.to_u64()))
+    }
+    assert now() >= original
+    assert t.cli("hello",obj()).text("nonce") == t.binding.text("nonce")
+    assert t.status() == before && locked(gate) && locked(package_lock)
+    t.quiet()
+    if stop {
+        t.end_view()
+        assert t.owner.alive()
+        t.control.close()
+    } else {
+        t.control.close()
+        assert t.blank() == [blank_event()]
+    }
+    assert t.owner.finish().code == 0 && !locked(gate) && !locked(package_lock)
+    assert !exists("${runtime()}/${t.key}.sock")
+    event("orderly-exit",number(pid.to_u64()))
+}

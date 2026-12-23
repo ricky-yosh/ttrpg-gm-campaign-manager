@@ -133,3 +133,70 @@ test "changed identity isolates drafts, old channels and blocked transfers canno
     assert state.drafts.get("session:s")?.local == "unsent"
     assert (try edit(mut state, "session:s", "old")).is_err() && !ready(state)
 }
+
+test "seven and eight maximum fog sheets reopen across a history gap without disturbing notes" {
+    let state = open()
+    let snapshot = rows()
+    let cells = "8"
+    cells.push(std.text.repeat("0", 4194303))
+    let stream = sync.stream()
+    for i in 1..=8 {
+        let map = "map:board$i"
+        let id = "fog:f$i"
+        let m = maps.MapRecord { name: "Field", width: 4096, height: 4096, fogWidth: 4096, fogHeight: 4096 }
+        let fog = maps.Fog { map: map.clone(), cells: cells.clone() }
+        snapshot.insert(map.clone(), contract.Row { id: map, version: "8", body: std.json.encode(m) })
+        snapshot.insert(id.clone(), contract.Row { id: id.clone(), version: "${i + 8}", body: std.json.encode(fog) })
+        if i < 7 { continue }
+        let generation = i - 6
+        let head = i + 13
+        let binding = connection(generation)
+        let cursor = attach(mut state, binding, 100)?
+        sync.admit(snapshot, sync.Limits {})?
+        let part = sync.start(mut stream, request(generation), true, cursor, head, 0, snapshot, [], sync.Limits {})?
+        assert part.resyncRequired && part.pages == generation && part.bytes <= 33554432
+        let draft = state.drafts.clone()
+        loop {
+            let applied = accept(mut state, binding, part, 100, sync.Limits {})?
+            assert state.drafts == draft
+            if applied.done {
+                assert applied.quiet && applied.snapshot && part.continuation.is_empty()
+                break
+            }
+            assert !ready(state) && !state.cache.rows.contains(id)
+            if i == 8 { assert state.cache.cursor == 20 && state.editor == typing() }
+            let next = sync.Continue { continuation: part.continuation }
+            part = sync.next(mut stream, request(generation), next)?
+        }
+        assert state.cache.rows == snapshot && state.cache.cursor == head && ready(state)
+        if i == 7 {
+            state.editor = typing()
+            edit(mut state, "session:s", r#"{"text":"本番"}"#)?
+            disconnect(mut state, binding, false)?
+        }
+    }
+    assert state.editor == typing() && !can_close(state) && entries(state).is_empty()
+    assert summary(state) == "History gap. Resynced from snapshot at 21"
+}
+
+test "a live resync suspends submission between pages even before a racing head hint" {
+    let state = fixture()?
+    state.editor = typing()
+    edit(mut state, "session:s", r#"{"text":"retain"}"#)?
+    let drafts = state.drafts.clone()
+    let stream = sync.stream()
+    let snapshot = rows()
+    snapshot.insert("pin:mill", contract.Row { id: "pin:mill", version: "22", body: mill(9, 9) })
+    let single = sync.start(mut stream, request(1), false, sync.cursor(state.cache), 22, 0, snapshot, [], sync.Limits {})?
+    let limits = sync.Limits { assembled: single.bytes - 1 }
+    let first = sync.start(mut stream, request(1), false, sync.cursor(state.cache), 22, 0, snapshot, [], limits)?
+    assert ready(state) && first.pages == 2 && first.count == 1
+    assert !accept(mut state, connection(1), first, 101, limits)?.done
+    assert !ready(state) && state.cache.cursor == 20 && state.cache.rows == rows()
+    assert state.drafts == drafts && state.editor == typing()
+    let next = sync.Continue { continuation: first.continuation }
+    let last = sync.next(mut stream, request(1), next)?
+    assert accept(mut state, connection(1), last, 102, limits)?.done
+    assert ready(state) && state.cache.cursor == 22 && state.cache.rows == snapshot
+    assert state.drafts == drafts && state.editor == typing()
+}

@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "contract" },
         Dep { name: "catalog" },
+        Dep { name: "sync" },
         Dep { name: "wire" },
         Dep { name: "ipc", allow_ffi: true },
     ],

@@ -4,23 +4,23 @@
 
 ## Where to resume
 
-Use `codex/dev` for the local beta. [The integration log](log.md) records
-source revisions, checks and limits. [The queue](queue.md) links all 53
-requirements to the acceptance steps and dependencies. Feature work can
+Start a local branch from `main`. See [native test comparisons](native-tests.md),
+[beta audit regressions](beta-audit.md) and the [integration log](log.md) for
+revisions, checks and limits.
+[The queue](queue.md) links all 53 requirements to the acceptance steps
+and dependencies. Feature work can
 proceed while specialist qualification is outstanding.
 
 1. Start with [the beta guide](../docs/beta.md) and the [remaining work](log.md#open-work). Keep a single writer for CLI and desktop.
-2. Run `scripts/test.sh pkg/NAME` on a prepared checkout and the matching process case when a boundary changes.
+2. Run `scripts/test.sh pkg/NAME` on a prepared checkout and the matching [process case](../tests/native/README.md) when a boundary changes.
 3. Use `scripts/test.sh --smoke` with both builds for a periodic CLI, permission, rollback and player privacy check.
 4. Keep physical displays, power loss, exhaustive exploration and extended performance measurements on the [manual QA list](log.md#deferred-and-manual-checks). Leave existing campaigns closed.
 
 ## Local branches
 
-This is a work allocation snapshot from `git worktree list` on 2026-12-23 UTC.
-Only `codex/dev` is active. All worker tips are ancestors of the integration
-branch. Check `git branch --no-merged codex/dev` before resuming integration.
-A branch name shows no passing evidence.
-The storage branch implements `pkg/storage` using Blood’s native `pkg/bsqlite` engine.
+This table records work allocation before the [beta squash](log.md#hosted-beta-checks)
+on 2026-12-23 UTC. The original worker tips were ancestors of `codex/dev`.
+New work does not require these local branches.
 
 | Area | Branches |
 | --- | --- |

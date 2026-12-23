@@ -29,8 +29,9 @@ private account and avoid shared or synchronized storage.
    update conditions and use **Next turn**. Save the encounter to commit
    the new turn and conditions together.
 
-**Undo** and **Redo** work during the current owner session. Closing the last
-client can end that session. Recent Activity can survive reopening.
+**Undo** and **Redo** offer the newest edit whose [versions](architecture/history.md#which-reversal-does-the-gm-confirm)
+still match. Check the target before confirming. Closing the last client
+can end the session and its reversal stacks. Recent Activity can survive reopening.
 In **Settings → Campaign · History**, clearing Activity hides past entries
 and keeps the reversal stacks. Clearing Undo/Redo releases those stacks.
 Neither action erases backups.
@@ -78,7 +79,8 @@ original operation key with `receipt` before attempting another edit.
 
 Press **⌘K**, type **Agent Activity** and press Enter. Filter by actor,
 pin the panel or inspect a change. **Show on Map** replays a retained
-movement privately when geometry allows it. An inline inspector is available.
+movement privately when geometry allows it. **Back** returns to the previous
+map and view when still available. An inline inspector is available.
 Detached inspectors are unsupported. **Follow** starts off. Turn it on for
 in-place emphasis or a quiet command-bar cue during typing. **Reduce motion**
 keeps the cues static. Changes still arrive with Follow off.
@@ -123,6 +125,12 @@ campaign restore "$HOME/River backup.campaign" "$HOME/Recovered.campaign"
 Restore starts a new epoch. Use fresh versions and operation keys. If a write
 is unconfirmed, preserve the complete package and consult the [recovery rules](architecture/save.md#failure-semantics).
 
+If a large fog edit returns `limit.exceeded`, check the [snapshot limits](architecture/sync.md#large-replies).
+For an older package that cannot open a full view, keep the original closed
+and inspect known IDs on a restored copy. A new edit must fit as a whole.
+If the CLI reports `ipc.identity`, stop and check the [owner and package](architecture/owner.md#hold-ownership).
+Keep both lock files intact. Reconcile any uncertain edit before retrying.
+
 **Settings → Copy Diagnostics** offers opt-in local failure recording and a
 preview. Only **Copy** writes to the clipboard. Reports contain limited
 operation and platform details. The owner can be closed when you run
@@ -140,6 +148,12 @@ verifies the assembled app and its nested executables before replacing the
 previous outputs. See [Apple's code signing note](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
 The embedded manifest identifies the build. `build/release/manifest.json`
 records the standalone binaries and the separately sealed app launcher.
+Keep that manifest for each distribution. The [workflow](../.github/workflows/campaign.yml)
+assigns a distinct number below 40000000 per run and attempt, shared by both platforms.
+For a manual distribution, set `CGM_BUILD_NUMBER` to an unused decimal number
+from 40000000 to 49999999 and reserve it against reuse. A local release without
+an assigned number gets a source and compiler fingerprint in 50000000–99999999.
+Those fingerprints can collide. Use assigned numbers for distribution.
 
 ```sh
 scripts/test.sh pkg/presenter
@@ -149,9 +163,9 @@ scripts/test.sh --smoke
 ```
 
 The development build adds the [Debug CLI and lab owner](architecture/debug.md).
-Keep them separate from release files. For a focused Mac check after those
-builds, run `python3 -I tests/gm/run.py build/dev build/release` for the
-hidden GM window or `python3 -B tests/reveal/run.py --case J3-P.2` for the
-puzzle and headless player. These checks use disposable campaigns.
+Keep them separate from release files. Choose a [focused process trial](../tests/native/README.md)
+after both builds. On a Mac, `scripts/test.sh --trial gm` exercises the hidden
+GM window. `scripts/test.sh --trial puzzle` checks the puzzle and headless
+player. Both use disposable campaigns. Mac comparison runs are pending.
 See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing
 conclusions about physical output, power loss or performance.

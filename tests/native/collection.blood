@@ -1,0 +1,54 @@
+namespace trial;
+
+// Independently distinguish an unconfirmed cleanup from a rolled-back edit
+// after the exact same public error. Only this lab probe includes the shim.
+priv fn collection_reports(root: str, unused: str) -> J needs { OS, std.sys.Env } {
+    let listing = incident_list(root)
+    let reports = json(listing)
+    assert !reports.yes("gap") && reports.get("incidents").len() == 2
+    let result = obj()
+    let forbidden: Vec<str> = [root.clone(),unused.clone(),"SECRET-7","SECRET-FAIL-4","PRIVATE-MAP-","note:one"]
+    for row in reports.get("incidents").list() {
+        let op = row.text("operation")
+        assert (op == "artwork" || op == "save") && !result.has(op)
+        assert row.text("phase") == (if op == "artwork" { "cleanup" } else { "before_commit" })
+        assert row.text("outcome") == (if op == "artwork" { "unconfirmed" } else { "rolled_back" })
+        assert row.text("kind") == "storage.write_failed"
+        let text = export_text(root,row.text("reference"))
+        assert text.contains("The edit rolled back.") == (op == "save")
+        assert text.contains("Some artwork may already be gone.") == (op == "artwork")
+        for marker in forbidden { assert !text.contains(marker) && !listing.contains(marker) }
+        result = result.s(op,text)
+    }
+    result
+}
+priv fn collection_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,true)
+    t.lab = probe("collection")
+    t.collect_fault = true
+    t.launch()
+    let _ = t.clue()
+    let keep = inventory(t.path)
+    let data = "P6\n2 2\n255\nabcdefghijkl"
+    let unused = sha(data)
+    let _ = t.data.call("media.put",image_data(data))
+    assert inventory(t.path) == keep.n(unused,data.len())
+    let held = publish_and_pause(mut t)
+    let head = t.data.get("state.head")
+    t.control.deny("media.collect",obj(),"storage.write_failed")
+    assert inventory(t.path) == keep && t.status() == held
+    t.quiet()
+    let _ = t.arm("rollback")
+    let request = note(mut t,"rollback")
+    t.data.deny("campaign.edit",request,"storage.write_failed")
+    assert t.data.call("receipt.get",by_key("rollback")).get("receipt").value.is_null()
+    assert t.data.get("state.head") == head && t.status() == held
+    t.quiet()
+    t.end_view()
+    assert t.stop().is_empty()
+    let reports = collection_reports(root,unused)
+    t.launch()
+    assert inventory(t.path) == keep && t.data.get("state.head") == head
+    assert collection_reports(root,unused) == reports
+    assert t.stop().is_empty()
+}

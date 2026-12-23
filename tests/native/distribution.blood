@@ -1,0 +1,108 @@
+namespace trial;
+
+// Inspect the actual distribution bytes and linker inventory. The Darwin
+// branch additionally checks the bundle signature and package registration.
+priv fn shipped(root: str, path: str, digest: str) needs { OS, std.sys.Fs } {
+    assert stat(path).kind == .File
+    let bytes = read_bytes(path)
+    assert sha(bytes) == digest
+    let args: Vec<str> = if mac() { ["/usr/bin/otool","-L",path.clone()] } else { ["/usr/bin/readelf","-d",path.clone()] }
+    let linked = command(root,args).run().ok()
+    let symbols = command(root,["/usr/bin/nm","-g",path.clone()]).run().ok()
+    let markers: Vec<str> = ["campaign-debug","campaign-lab-owner","labowner","labtool","--receiver",
+        "debug.arm","debug.binding","debug.status","save.before_commit","large-v1","clue-v1","presenter-v1",
+        "host-v1","pkg/verify/","verify.ShrinkCursor","verification.advance","campaign-tear","test-inspector",
+        "cgm_test_","trial.main"]
+    for marker in markers {
+        assert std.bytes.find(bytes,0,bytes.len(),marker) == bytes.len() && !linked.contains(marker) && !symbols.contains(marker)
+    }
+}
+priv fn strings(a: J) -> Vec<str> {
+    let items: Vec<str> = []
+    for item in a.list() { items.push(item.string()) }
+    items
+}
+priv fn app_bundle(root: str, manifest: J, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let app = "${base()}/build/Campaign GM.app"
+    let contents = "$app/Contents"
+    let executables = "$contents/MacOS"
+    let codesign = "/usr/bin/codesign"
+    let _ = command(root,[codesign.clone(),"--verify","--deep","--strict",app.clone()]).run().ok()
+    let sig = command(root,[codesign,"-dv",app.clone()]).run()
+    assert sig.code == 0 && "${sig.out}${sig.err}".lines().contains("Signature=adhoc")
+    assert names(contents) == ["Info.plist","MacOS","Resources","_CodeSignature"]
+    assert names("$contents/_CodeSignature") == ["CodeResources"]
+    assert names("$contents/Resources") == ["LICENSE","manifest.json"] && names(executables) == expected
+    assert json(read("$contents/Resources/manifest.json")) == manifest.only(["build","compiler","revision"])
+    let info = json(command(root,["/usr/bin/plutil","-convert","json","-o","-","$contents/Info.plist"]).run().ok())
+    let version = info.text("CFBundleVersion").split(".")
+    assert version.len() == 3
+    let major = decimal(version[0])
+    let minor = decimal(version[1])
+    let patch = decimal(version[2])
+    assert major > 0 && major <= 9999 && minor <= 99 && patch <= 99 && major*10000+minor*100+patch == manifest.num("build")
+    assert info.text("CFBundleExecutable") == "campaign-launcher" && info.text("CFBundlePackageType") == "APPL"
+    let kind = one(info.get("UTExportedTypeDeclarations"))
+    assert strings(kind.get("UTTypeConformsTo")).contains("com.apple.package")
+    assert kind.get("UTTypeTagSpecification").get("public.filename-extension") == words(["campaign"])
+    let doc = one(info.get("CFBundleDocumentTypes"))
+    assert doc.get("LSItemContentTypes") == words([kind.text("UTTypeIdentifier")])
+    assert doc.text("CFBundleTypeRole") == "Editor" && doc.yes("LSTypeIsPackage")
+    for name in expected {
+        let path = "$executables/$name"
+        assert stat(path).kind == .File
+        if name == "campaign-launcher" { shipped(root,path,manifest.text("appLauncherSha256")) }
+        else { assert file_sha(path) == manifest.get("files").text(name) }
+    }
+}
+priv fn release_artifacts(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let manifest = json(read("${release()}/manifest.json"))
+    let build = manifest.num("build")
+    assert manifest.get("build").raw() == "$build" && build >= 10000 && build < 100000000
+    if std.sys.Env.var("CGM_BUILD_NUMBER") is .Some(expected) { assert expected == "$build" }
+    assert manifest.text("revision") != "" && manifest.text("compiler") != ""
+    let files = manifest.get("files")
+    let actual = files.keys()
+    actual.sort()
+    let expected: Vec<str> = ["campaign","campaign-owner"]
+    if mac() { expected.append_cloned(["campaign-gm","campaign-player","campaign-launcher","campaign-puzzle"]); expected.sort() }
+    assert actual == expected
+    actual.push("manifest.json")
+    assert names(release()) == actual
+    if mac() { app_bundle(root,manifest,expected) }
+    for name in expected { shipped(root,"${release()}/$name",files.text(name)) }
+}
+
+priv fn overridden(root: str, args: Vec<str>) -> Output needs { OS } {
+    let c = command(root,args)
+    c.set("CGM_BUILD_NUMBER","12345")
+    c.run()
+}
+priv fn emitting_build(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,true)
+    assert t.stop().is_empty()
+    let manifest = json(read("${release()}/manifest.json"))
+    let build = manifest.num("build")
+    assert build != 1
+    let path = "${t.path}/manifest.json"
+    overwrite(path,json(read(path)).n("format",2).raw())
+    let folders: Vec<str> = [dev(),release()]
+    for folder in folders {
+        let failure = overridden(root,["$folder/campaign-owner",t.path.clone()])
+        assert failure.code != 0 && failure.err == "package.invalid\n"
+    }
+    let listing = overridden(root,[binary(),"diagnostics","list","--json"]).machine("")
+    assert !listing.yes("gap")
+    let builds: Vec<u64> = []
+    for row in listing.get("incidents").list() {
+        builds.push(row.num("build"))
+        assert row.text("kind") == "package.invalid"
+        let args: Vec<str> = [binary(),"diagnostics","export",row.text("reference")]
+        let text = overridden(root,args).ok().trim()
+        assert text.starts_with("Campaign GM build ${row.num("build")} on ") && !text.contains(manifest.text("revision"))
+        args.push("--json")
+        assert overridden(root,args).machine("") == obj().s("text",text)
+    }
+    builds.sort_u64()
+    assert builds == [1,build]
+}

@@ -1,0 +1,55 @@
+namespace trial;
+
+// Darwin only. Keep the original Mac comparison until a native run verifies
+// the confined TypeScript helper and this hand-authored amber cross together.
+priv fn lanterns(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert mac()
+    let _ = t.baseline()
+    let head = t.data.get("state.head")
+    t.data.deny("puzzle.start",obj(),"access.denied")
+    let dark = "121d30${repeat("314664",6)}121d30"
+    let lit = "121d30${repeat("ffd681",6)}121d30"
+    let edge = repeat("121d30",24)
+    let side = "$edge${repeat("$dark$lit$dark",6)}$edge"
+    let cross = "$side$edge${repeat(lit,18)}$edge$side"
+    let view = Plane { pixels: cross.clone(), frame: 2, width: 24, height: 24 }
+    for i in 0..2 {
+        let game = t.control.get("puzzle.start")
+        let session = game.text("session")
+        let identity = obj().s("session",session)
+        assert session != "" && game.num("turn") == 0
+        let deadline = now()+6000
+        while game.has("starting") && game.yes("starting") {
+            assert now() < deadline
+            OS.sleep(100)
+            t.quiet()
+            game = t.control.get("puzzle.status")
+            assert game.text("session") == session && game.num("turn") == 0
+        }
+        let played = t.control.call("puzzle.press",identity.n("turn",0).n("cell",4))
+        assert played.num("turn") == 1 && played.num("lights") == 186
+        let proof = t.stage_plane("puzzle:${session}_1",view,true)
+        let frozen = t.status()
+        let _ = t.control.call("puzzle.press",identity.n("turn",1).n("cell",0))
+        assert t.status() == frozen
+        t.quiet()
+        if i == 0 {
+            let _ = t.control.call("puzzle.finish",identity)
+            assert t.status().text("stage") == "" && t.status().text("live") == frame_digest(A)
+            t.control.deny("presenter.resume",proof,"presenter.state")
+            t.quiet()
+        } else {
+            let promoted = t.control.call("presenter.resume",proof)
+            assert promoted.text("live") == fingerprint(cross,24,24)
+            let _ = t.expect(view,false)
+            let _ = t.control.call("puzzle.finish",identity)
+            assert t.status().text("live") == promoted.text("live")
+            t.quiet()
+        }
+    }
+    assert t.data.get("state.head") == head
+    let body = obj().s("session","session:one").s("text","Revealed the lantern clue")
+    let _ = t.change("save-result",obj().put("note:result",body),obj().s("note:result","0").s("session:one","1"),true)
+    assert t.data.get("state.head").text("revision") == "2"
+    t.quiet()
+}

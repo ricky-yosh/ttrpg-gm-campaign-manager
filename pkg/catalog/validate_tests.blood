@@ -1,5 +1,16 @@
 namespace catalog;
 
+test "large read results must be a record or page or a complete transfer header" {
+    let part = r#"{"campaign":"c","epoch":"e","revision":"1","cutoff":"0","resyncRequired":false,"transfer":"t","index":0,"count":2,"bytes":2,"continuation":"n","data":"{"}"#
+    for method in ["record.get", "npc.get", "activity.list"] {
+        assert valid_result(method, part)
+        assert !valid_result(method, part.replace("bytes", "extra"))
+        assert !valid_result(method, "null")
+    }
+    assert valid_result("record.get", r#"{"id":"npc:a","version":"1","body":null}"#)
+    assert valid_result("activity.list", r#"{"groups":[],"cutoff":"1","more":false}"#)
+}
+
 test "results require correct types and canonical versions but permit extensions" {
     let head = r#"{"campaign":"c","epoch":"e","revision":"7","cutoff":"4","extra":true}"#
     assert valid_result("state.head", head)

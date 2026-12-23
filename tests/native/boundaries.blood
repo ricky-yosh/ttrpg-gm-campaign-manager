@@ -1,0 +1,134 @@
+namespace trial;
+
+priv fn audit_boundaries(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let m = mill(mut t,true,1)
+    let proof = limited_proof(t)
+    let peer = scoped(t,proof)
+    discovery(t,proof,mut peer)
+    let (cursor,token) = paired(mut t,proof,mut peer,false)
+    let invalid: Vec<J> = [obj().n("limit",0),obj().n("limit",51),obj().s("cursor",cursor).s("checkpoint",token),
+        obj().s("since",m.base).s("checkpoint",token),obj().s("since",m.base).s("cursor",cursor)]
+    for args in invalid {
+        let _ = t.history(proof,args,"invalid.params")
+        let _ = refused(mut peer,"history.query",target(PIN).merge(args),"invalid.params")
+    }
+    let _ = exact_page(t.page(proof,obj().n("limit",50)),[moved_pin(),projected([caption()])],false)
+    let error = refused(mut peer,"history.query",target(PIN).s("since",m.base),"invalid.params")
+    assert error == refused(mut peer,"history.query",target(PIN).s("since",m.last),"invalid.params")
+    assert error == refused(mut peer,"history.query",target(PIN).s("since","999999"),"invalid.params")
+    for i in 0..2 {
+        let (name,other,value) = if i == 0 { ("cursor","checkpoint",cursor.clone()) } else { ("checkpoint","cursor",token.clone()) }
+        let first = if value.starts_with("0") { "1" } else { "0" }
+        let modified = "$first${value[1..value.len()]}"
+        let wrong: Vec<J> = [target(PIN).s(other,value),target(PIN).s(name,modified),
+            target(LOCATION).s(name,value),target(PIN).s(name,value).put("related",flag(true))]
+        for args in wrong { assert peer.call("history.query",args) == incomplete() }
+    }
+    let loc = target(LOCATION)
+    let _ = exact_page(t.page(proof,loc.n("limit",1)),[projected([location_name()])],false)
+    let change = edit(t.binding,"dock",obj().s(LOCATION,m.last),obj().put(LOCATION,location("Dock")))
+    let position = t.data.call("campaign.edit",change).text("revision")
+    let pos = t.page(proof,loc.n("limit",1)).text("next")
+    let deleted = delete_location(mut t,"remove",position)
+    let renamed = json(r#"{"id":"location:ford","fields":[{"name":"name","before":"Mill","after":"Dock"}]}"#)
+    let removed = json(r#"{"id":"location:ford","fields":[{"name":"name","before":"Dock"}]}"#)
+    let end = exact_page(t.page(proof,loc.s("cursor",pos)),[projected([renamed])],false)
+    let _ = exact_page(t.page(proof,loc.s("checkpoint",end)),[projected([removed])],false)
+    let trusted = t.data.call("history.query",loc.s("since",m.base))
+    let revisions = words([m.last.clone(),position.clone(),deleted.clone()])
+    assert trusted.get("groups").column("revision") == revisions
+    assert t.cli("history.query",loc.s("since",position)).get("groups").column("revision") == words([deleted.clone()])
+    event("J2-A.4",json(r#"{"limits":[0,1,50,51],"rejectedAnchors":3,"rejectedTokens":8}"#).put("stableIdRevisions",revisions))
+
+    let fresh = edit(t.binding,"private",obj().s(LOCATION,deleted),obj().put(LOCATION,obj().s("name","Private")))
+    let hidden = t.data.call("campaign.edit",fresh).text("revision")
+    assert t.page(proof,loc.s("cursor",pos)) == incomplete() && t.page(proof,loc.s("checkpoint",end)) == incomplete()
+    let restricted = exact_page(t.page(proof,loc),[],false)
+    let erased = delete_location(mut t,"remove-again",hidden)
+    let restore = edit(t.binding,"shared",obj().s(LOCATION,erased),obj().put(LOCATION,location("Port")))
+    let _ = t.data.call("campaign.edit",restore)
+    assert t.page(proof,loc.s("checkpoint",end)) == incomplete() && t.page(proof,loc.s("checkpoint",restricted)) == incomplete()
+    peer.close()
+    event("J2-A.3 recreation",json(r#"{"narrowed":true,"widened":true}"#))
+}
+priv fn delete_location(mut t: Trial, key: str, version: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = obj().s(LOCATION,version).s("linkslocation:ford","0")
+    let request = edit(t.binding,key,expected,obj().put(LOCATION,J {}))
+    t.data.call("campaign.edit",request).text("revision")
+}
+priv fn audit_references(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let id = "npc:guide"
+    let item = "item:hidden"
+    let guide = location("Guide").put("links",words([LOCATION,item.clone()])).put("shared",words(["name","links"]))
+    let rows = obj().put(LOCATION,location("Crossing")).put(item,obj().s("name","Secret")).put(id,guide)
+    let request = seed_edit(t.binding,"links",rows)
+    let revision = t.data.call("campaign.edit",request).text("revision")
+    let proof = limited_proof(t)
+    let expected = projected([json(r#"{"id":"npc:guide","fields":[{"name":"name","after":"Guide"}]}"#)])
+    let _ = exact_page(t.page(proof,target(id)),[expected.clone()],false)
+    let grant = edit(t.binding,"share",obj().s(item,revision),obj().put(item,location("Secret")))
+    let _ = t.data.call("campaign.edit",grant)
+    let _ = exact_page(t.page(proof,target(id)),[expected],false)
+    event("J2-A.5 references",json(r#"{"mixedFieldWithheld":true,"historicalGrantRequired":true}"#))
+}
+priv fn audit_bytes(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let m = mill(mut t,false,1)
+    let proof = limited_proof(t)
+    let _ = t.control.get("history.clearActivity")
+    let guards = obj().s(LOCATION,m.last).s(PIN,m.last).s("map:m",m.base)
+    let rows = obj().put(PIN,pin(word("Bridge"),true,"")).put(LOCATION,location(repeat("x",524288)))
+    let request = edit(t.binding,"large",guards,rows)
+    let _ = t.data.call("campaign.edit",request)
+    let expected = json(r#"{"id":"pin:mill","fields":[{"name":"caption","before":"Ford","after":"Bridge"}]}"#)
+    let _ = exact_page(t.page(proof,obj()),[projected([expected])],false)
+    assert t.page(proof,obj().put("related",flag(true))) == incomplete()
+    event("J2-A.4 bytes",json(r#"{"siblingBytes":524288,"unexpandedCount":1,"expandedIncomplete":true}"#))
+}
+priv fn pin_change(group: J) -> J {
+    for change in group.get("changes").list() {
+        if change.get("after").text("id") == PIN { return change.clone() }
+    }
+    assert false
+    J {}
+}
+priv fn audit_reopen(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let m = mill(mut t,true,1)
+    let proof = limited_proof(t)
+    let peer = scoped(t,proof)
+    let (cursor,checkpoint) = paired(mut t,proof,mut peer,true)
+    peer.close()
+    t.restart()
+    let related = obj().put("related",flag(true))
+    let _ = t.history(proof,related.s("cursor",cursor),"access.denied")
+    let fresh = limited_proof(t)
+    assert t.page(fresh,related.s("cursor",cursor)) == incomplete()
+    assert t.page(fresh,related.s("checkpoint",checkpoint)) == incomplete()
+    let other = scoped(t,fresh)
+    let _ = paired(mut t,fresh,mut other,true)
+    let groups = t.data.get("activity.list").get("groups")
+    assert groups.len() == 3
+    let hidden = pin_change(groups.at(1))
+    let changed = pin_change(groups.at(2))
+    assert hidden.get("newAccess") == changed.get("oldAccess")
+    assert changed.get("oldAccess").get("fields").text("caption") == "private"
+    assert changed.get("newAccess").get("fields").text("caption") == "shared"
+    assert changed.get("before").get("body").text("caption") == "SECRET-7"
+    assert changed.get("after").get("body").text("caption") == "Ford"
+    other.close()
+    assert t.stop().is_empty() && t.path == "${t.root}/fixture.campaign" && t.valid()
+    let path = "${t.path}/campaign.db"
+    assert stat(path).kind == .File && (try std.sys.Fs.resolve(path)) == .Ok(path.clone())
+    sql_open(path)
+    let revision = m.first.text("revision")
+    let group = json(one(one(query("SELECT entry FROM journal WHERE revision=?",[revision.clone()],false))).string())
+    assert group.text("key") == "move"
+    let missing = json(r#"{"policy":"","object":"","fields":{},"references":{},"links":{}}"#)
+    let changelist = array([one(group.get("changes")).put("oldAccess",missing)])
+    let _ = query("UPDATE journal SET entry=? WHERE revision=?",[group.put("changes",changelist).raw(),revision],true)
+    sql_close()
+    t.launch()
+    let masked = json(r#"{"id":"pin:mill","fields":[{"name":"x","after":5},{"name":"y","after":5}]}"#)
+    let current = limited_proof(t)
+    let _ = exact_page(t.page(current,obj().n("limit",1)),[moved_pin().put("changes",array([masked]))],true)
+    event("J2-A.5 reopen",json(r#"{"oldProofDenied":true,"accessSides":["private","shared"],"missingSource":"withheld"}"#))
+}

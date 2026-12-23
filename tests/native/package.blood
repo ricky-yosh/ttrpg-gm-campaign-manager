@@ -1,0 +1,11 @@
+Package {
+    name: "trial",
+    caps: [.Env, .Stdio, .Fs, .Clock, .Random],
+    ffi: Ffi {
+        symbols: ["cgm_test_*"],
+        common: Link {
+            c_sources: ["posix.c", "sqlite.c"],
+            c_flags: ["-std=c11", "-Wall", "-Wextra"],
+        },
+    },
+}

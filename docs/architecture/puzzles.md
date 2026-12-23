@@ -10,7 +10,7 @@ The [launcher](../../pkg/puzzlerun/process.c) starts a dedicated helper with a r
 
 The [owner session](../../pkg/puzzlerun/session.blood) allows five seconds for a nonblocking startup handshake. **Cancel** is available during startup. The GM cannot play or stage before readiness. A turn has a 100 ms response budget. A game lasts up to 256 moves or 30 minutes. The process has a four-second CPU limit and checks peak resident memory against 96 MiB at startup and on each reply. A sampled limit cannot prove a hard memory ceiling.
 
-The [headless J3-P.2 path](../../tests/reveal/steps.py) uses the real helper, an inherited GM channel and an ordered test receiver. Keep its [observations](../../PROGRESS/log.md#beta-integration) separate from the physical and confinement trials below.
+The [headless J3-P.2 path](../../tests/native/lanterns.blood) uses the real helper, an inherited GM channel and an ordered test receiver. Keep the [earlier observations](../../PROGRESS/log.md#beta-integration) separate from the physical and confinement trials below.
 
 ## Candidate runtime
 

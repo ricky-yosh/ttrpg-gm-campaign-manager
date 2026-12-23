@@ -19,11 +19,22 @@ pub fn canonical(json: str) -> str fails { contract.Problem } {
 
 priv fn canonical_bytes(src: [u8]) -> str fails { contract.Problem } {
     if src.len() > MAX_FRAME { fail contract.Problem { kind: "limit.exceeded" } }
+    document(src, MAX_VALUES)?
+}
+
+/// A joined read is one JSON document, not another wire frame. Keep strict
+/// duplicate, depth and token checks with a larger bounded value budget.
+pub fn joined_read(json: str) -> str fails { contract.Problem } {
+    if json.len() > 32 * MAX_FRAME { fail contract.Problem { kind: "limit.exceeded" } }
+    document(json, 32 * MAX_VALUES)?
+}
+
+priv fn document(src: [u8], budget: u64) -> str fails { contract.Problem } {
     let p = std.json.Pull.with_surrogates(src, .Reject)
     let out = std.bytes.Bytes.new()
-    let count: u64 = 0
+    let left = budget
     try {
-        write_value(mut p, mut out, 0, mut count)?
+        write_value(mut p, mut out, 0, mut left)?
         if !p.at_end() { fail contract.Problem { kind: "parse.error" } }
         out.to_str()?
     } catch {
@@ -33,10 +44,10 @@ priv fn canonical_bytes(src: [u8]) -> str fails { contract.Problem } {
     }
 }
 
-priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, mut count: u64)
+priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, mut left: u64)
     fails { std.json.Bad, std.Malformed, contract.Problem } {
-    if count >= MAX_VALUES { fail contract.Problem { kind: "limit.exceeded" } }
-    count += 1
+    if left == 0 { fail contract.Problem { kind: "limit.exceeded" } }
+    left -= 1
     match p.peek_kind()? {
         .Object => {
             if depth >= MAX_DEPTH { fail contract.Problem { kind: "limit.exceeded" } }
@@ -47,7 +58,7 @@ priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, 
                 if fields.len() >= MAX_ITEMS { fail contract.Problem { kind: "limit.exceeded" } }
                 let name = std.text.from_utf8_slice(key)?
                 let value = std.bytes.Bytes.new()
-                write_value(mut p, mut value, depth + 1, mut count)?
+                write_value(mut p, mut value, depth + 1, mut left)?
                 fields.push(Field { name, value })
             }
             // Sorting also detects duplicate decoded names without hashing hostile keys.
@@ -72,7 +83,7 @@ priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, 
             while p.next_elem_kind()?.is_some() {
                 if items >= MAX_ITEMS { fail contract.Problem { kind: "limit.exceeded" } }
                 if items > 0 { out.push_byte(',') }
-                write_value(mut p, mut out, depth + 1, mut count)?
+                write_value(mut p, mut out, depth + 1, mut left)?
                 items += 1
             }
             out.push_byte(']')

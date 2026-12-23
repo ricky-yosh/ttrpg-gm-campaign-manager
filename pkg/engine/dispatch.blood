@@ -39,9 +39,9 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
     response
 }
 
-priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
+priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
-    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem, ConfirmedRollback } {
     if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
     bound(owner, session)?
     let ctx = context(owner, session)
@@ -101,20 +101,22 @@ priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, no
 pub fn dispatch(mut owner: Owner, session: wire.Session, method: str, params: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log } fails { contract.Problem } {
-    let outcome = try route(mut owner, session, method, params, nowMs, beforeCommit)
-    match outcome {
-        .Ok(raw) => raw,
-        .Err(problem) => {
-            if problem.kind == "storage.unknown" {
+    perform(mut owner, session, method, params, nowMs, beforeCommit) catch {
+        ConfirmedRollback {} => {
+            diagnostics.record(.SaveRollback)
+            fail contract.Problem { kind: "storage.write_failed" }
+        }
+        contract.Problem { kind, current, affected } => {
+            if kind == "storage.unknown" {
                 owner.uncertain = true
                 presenter.player_lost(mut owner.display)
                 diagnostics.record(.SaveUnknown)
-            } else if problem.kind == "storage.write_failed" {
-                diagnostics.record(.SaveRollback)
-            } else if problem.kind == "media.write_failed" {
+            } else if method == "media.collect" && kind == "storage.write_failed" {
+                diagnostics.record(.ArtworkCleanup)
+            } else if kind == "media.write_failed" {
                 diagnostics.record(.MediaWrite)
             }
-            fail problem
+            fail contract.Problem { kind, current, affected }
         },
     }
 }

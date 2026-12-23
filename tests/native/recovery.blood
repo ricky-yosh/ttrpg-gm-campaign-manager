@@ -1,0 +1,155 @@
+namespace trial;
+
+// A separate release owner and an actual stdio CLI with pipes. Only the
+// explicitly started owner gets the file-size limit and signal disposition.
+pub struct Live {
+    owner: Job,
+    cli: Job,
+    rpc: Peer,
+    head: J,
+    endpoint: str,
+}
+priv fn offline_command(root: str, args: Vec<str>) -> Command {
+    let c = command(root, args)
+    c.set("CGM_DIAGNOSTICS", "0")
+    c
+}
+priv fn offline(root: str, operation: str, paths: Vec<str>, error: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let args: Vec<str> = [binary(), "--json", operation.clone()]
+    args.append_cloned(paths)
+    let start = OS.ns()
+    let result = offline_command(root, args).run()
+    let reply = result.machine(error)
+    if error.is_empty() { assert reply == json(r#"{"ok":true}"#) }
+    event("offline", obj().s("operation",operation).n("start",start).s("code","${result.code}").s("kind",error))
+}
+priv fn live_limit(root: str, path: str, limit: u64, fatal: bool) -> Live needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = fixture(root,path,"${release()}/campaign-owner")
+    let c = offline_command(root, [t.exe.clone(), path.clone()])
+    c.limit = limit
+    c.fatal = fatal
+    let owner = t.start_owner(c)
+    let cli = offline_command(root,[binary(), "--package",path.clone(),"stdio"]).start()
+    let rpc = Peer { reader: Stream { fd: cli.output.fd }, input: cli.input, role: "stdio", immediate: true }
+    let head = rpc.get("state.head")
+    Live { owner, cli, rpc, head, endpoint: t.endpoint }
+}
+priv fn live(root: str, path: str) -> Live needs { OS, std.sys.Fs, std.sys.Env } { live_limit(root,path,0,false) }
+pub fn Live.stop(mut t: Live) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.rpc.reader.pending.is_empty()
+    let client = t.cli.finish()
+    let owner = t.owner.finish()
+    event("closed", obj().s("cli","${client.code}").s("owner","${owner.code}"))
+    assert client.code == 0 && owner.code == 0 && !exists(t.endpoint)
+}
+pub fn Live.interrupted(mut t: Live, signal: i32) needs { OS, std.sys.Fs, std.sys.Env } {
+    let owner = t.owner.finish()
+    assert owner.code == -signal
+    let client = t.cli.finish()
+    event("interrupted",obj().s("cli","${client.code}").s("owner","${owner.code}").s("signal","$signal"))
+}
+
+priv fn reject_package(root: str, path: str, kind: str, restore: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = snapshot_files(path)
+    event("before-refusal", before)
+    let endpoint = "${runtime()}/${identity(path)}.sock"
+    let reply = offline_command(root,["${release()}/campaign-owner",path.clone()]).run()
+    let code: i32 = match kind {
+        "package.invalid" => 65, "storage.corrupt" => 66, "ipc.identity" => 76,
+        _ => { assert false; 0 },
+    }
+    assert reply.code == code && reply.err.trim() == kind
+    assert !exists(endpoint) && snapshot_files(path) == before
+    let dest = "$root/rejected.campaign"
+    offline(root,if restore { "restore" } else { "backup" },[path.clone(),dest.clone()],kind)
+    let after = snapshot_files(path)
+    event("after-refusal", after)
+    assert after == before && !exists(dest)
+}
+
+priv fn independent(root: str, path: str) -> J needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    // SQLite may rebuild SHM on read. Copy each existing sidecar first.
+    let detached = "$root/reader-${OS.ns()}"
+    dir(detached)
+    for name in db_files() {
+        let file = "$path/$name"
+        if exists(file) { copy(file, "$detached/$name") }
+    }
+    sql_open("$detached/campaign.db")
+    assert scalar("PRAGMA integrity_check") == word("ok") && scalar("PRAGMA user_version") == number(1)
+    let state = one(sql("SELECT campaign,epoch,baseline,head,cutoff,pruned FROM campaign"))
+    let result = obj()
+    let i: u64 = 0
+    for key in ["campaign","epoch","baseline","head","cutoff","pruned"] {
+        result = result.s(key,state.at(i).string())
+        i += 1
+    }
+    let records = obj()
+    for r in sql("SELECT id,version,body FROM records").list() {
+        let id = r.at(0).string()
+        assert !records.has(id)
+        records = records.put(id,obj().s("version",r.at(1).string()).put("body",json(r.at(2).string())))
+    }
+    let receipts = obj()
+    let digests = obj()
+    for r in sql("SELECT op,result,digest FROM receipts").list() {
+        let key = r.at(0).string()
+        assert !receipts.has(key)
+        receipts = receipts.put(key,json(r.at(1).string()))
+        let data = unhex(r.at(2).text("blob"))
+        for byte in data { assert byte < 128 }
+        digests = digests.s(key,utf8(data))
+    }
+    let journal = obj()
+    for r in sql("SELECT revision,entry FROM journal").list() {
+        assert !journal.has(r.at(0).string())
+        journal = journal.put(r.at(0).string(), json(r.at(1).string()))
+    }
+    sql_close()
+    result = result.put("rows",records).put("receipts",receipts).put("digests",digests).put("journal",journal)
+    event("independent",result.only(["head","baseline","cutoff"]).s("stateSha256",sha(result.raw())).put("inventory",snapshot_files(path)))
+    result
+}
+
+priv fn image_data(data: [u8]) -> J { obj().s("digest",sha(data)).s("hex",hex(data)) }
+priv fn ppm(width: u64, height: u64, pixel: str) -> J {
+    assert pixel.len() == 6
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("P6\n$width $height\n255\n")
+    bytes.push_bytes(unhex(repeat(pixel, width*height)))
+    image_data(bytes)
+}
+priv fn original(state: J) -> str { state.get("rows").get("map:tile").get("body").text("image") }
+priv fn seed_recovery(root: str, path: str, size: u64) -> J needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    offline(root,"create",[path.clone()],"")
+    let image = ppm(size,size,"2a2928")
+    let owner = live(root,path)
+    assert owner.head.text("revision") == "0" && owner.rpc.call("media.put",image) == image.only(["digest"])
+    let body = obj().put("map:tile",obj().s("name","Tile").n("width",size).n("height",size).s("image",image.text("digest")))
+        .merge(json(r#"{"npc:hero":{"name":"Hero"},"npc:sage":{"name":"Sage"},"session:one":{"name":"First"},"note:prep":{"session":"session:one","text":"Clue","links":["npc:hero"]}}"#))
+    let request = seed_edit(owner.head, "seed", body)
+    let receipt = owner.rpc.call("campaign.edit", request)
+    assert receipt.text("revision") == "1" && receipt.text("key") == "seed"
+    owner.stop()
+    let state = independent(root,path)
+    assert state.text("head") == "1" && state.get("receipts") == obj().put("seed",receipt)
+    assert original(state) == image.text("digest")
+    state
+}
+
+priv fn recovery_cases() -> Vec<str> {
+    let cases: Vec<str> = ["J1-S.5-creators","J1-S.5-future-wal","J1-S.6-restore"]
+    for name in ["future-manifest","future-no-lock","current-no-lock","foreign","escape","symlink","identity","sidecar"] {
+        cases.push("J1-S.5-$name")
+    }
+    for name in ["header","missing-receipt","malformed-receipt","missing-journal","duplicate-journal-id",
+        "duplicate-record-id","non-wal","mismatched-row","unknown-schema","missing-image","bad-hash",
+        "damaged-backup","broken-link","malformed-image","wrong-geometry","replay-only"] {
+        cases.push("J1-S.6-$name")
+    }
+    for name in ["invalid-media","media-write","precommit-signal","commit-signal","installed-orphan","acknowledged","unread-reply"] {
+        cases.push("J1.3-$name")
+    }
+    assert cases.len() == 34
+    cases
+}

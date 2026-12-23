@@ -1,0 +1,204 @@
+namespace trial;
+
+pub fn Trial.subscriber(t: Trial) -> Peer needs { OS, std.sys.Fs, std.sys.Env } {
+    let p = t.ordinary()
+    p.role = "subscriber"
+    let login = p.call("hello",no_capabilities(t.binding))
+    let keys: Vec<str> = ["campaign","epoch","packageId","nonce"]
+    assert login.only(keys) == t.binding.only(keys) && strings(login.get("capabilities")).contains("state.read")
+    p
+}
+pub fn Trial.machine(t: Trial, args: Vec<str>, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let argv: Vec<str> = [binary(),"--package",t.path.clone()]
+    argv.append_cloned(args)
+    argv.push("--json")
+    let result = command(t.root,argv).run()
+    let body = result.machine(error)
+    assert decode(result.out,MAX_FRAME) == body
+    event("cli",obj().s("command",args[0]).s("kind",error).s("sha256",sha(result.out)))
+    body
+}
+priv fn seed_npc(t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let body = obj().s("name","Oak").s("text","行 one\nline two")
+    t.cli("campaign.edit",seed_edit(t.binding,"seed",obj().put("npc:n7",body)))
+}
+priv fn rename_npc(t: Trial, key: str, version: u64, name: str) -> J {
+    mutation(t.binding,key,obj().s("npc:n7","$version")).put("patch",by_id("npc:n7").s("name",name))
+}
+priv fn service_state(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let state = t.state()
+    state.put("receipt",t.data.call("receipt.get",by_key("seed")))
+}
+priv fn describe_service(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let help = command(t.root,[binary(),"--package",t.path.clone(),"--help"]).run().ok()
+    let methods = t.machine(["--help"],"").get("methods")
+    assert methods == t.data.get("catalog.methods") && methods == t.machine(["methods"],"")
+    let names = strings(methods)
+    for hidden in ["history.clearActivity","history.clearUndo"] {
+        assert !help.contains(hidden) && !names.contains(hidden)
+        t.data.deny("catalog.describe",obj().s("method",hidden),"method.not_found")
+    }
+    assert help.contains("npc update")
+    let specs = obj()
+    for method in ["npc.get","npc.update","campaign.edit","state.head","state.watch","state.continue"] {
+        assert names.contains(method)
+        let spec = t.machine(["describe",method.clone()],"")
+        assert spec == t.data.call("catalog.describe",obj().s("method",method))
+        assert spec.text("version") == "1.0" && spec.text("method") == method && spec.num("maxFrameBytes") == MAX_FRAME
+        for field in ["params","result","error"] {
+            assert spec.get(field).text(r"$schema") == "https://json-schema.org/draft/2020-12/schema"
+        }
+        assert valid(spec.get("params"),spec.get("example"))
+        assert !valid(spec.get("params"),spec.get("example").put("unadvertised",flag(true)))
+        specs = specs.put(method,spec)
+    }
+    specs
+}
+priv fn check_contract(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let specs = describe_service(mut t)
+    let first = seed_npc(t)
+    assert valid(specs.get("campaign.edit").get("result"),first) && first.text("revision") == "1"
+    let before = service_state(mut t)
+    assert before.get("activity").get("groups").len() == 1
+    let subscriber = t.subscriber()
+    for hidden in ["history.clearActivity","history.clearUndo"] {
+        subscriber.deny(hidden,obj(),"access.denied")
+        assert service_state(mut t) == before
+    }
+    subscriber.close()
+    assert t.control.get("history.clearActivity") == obj()
+    let cleared = service_state(mut t)
+    assert cleared == before.put("head",before.get("head").s("cutoff","1"))
+        .put("activity",json(r#"{"groups":[],"cutoff":"1","more":false}"#))
+    assert seed_npc(t) == first
+    let lookup = by_id("npc:n7")
+    let spec = specs.get("npc.get")
+    assert valid(spec.get("params"),lookup)
+    let row = t.machine(["npc","get","n7"],"")
+    assert valid(spec.get("result"),row) && valid(spec.get("result"),row.put("future",flag(true)))
+    assert row.get("body").text("text") == "行 one\nline two"
+    for _ in 0..2 {
+        let p = t.subscriber()
+        let reply = p.call("npc.get",lookup)
+        assert valid(spec.get("result"),reply) && reply == row
+        p.close()
+    }
+    let update = specs.get("npc.update")
+    let params = rename_npc(t,"rename",1,"Willow")
+    assert valid(update.get("params"),params)
+    let forged = params.s("permission","gm")
+    assert !valid(update.get("params"),forged)
+    t.data.deny("npc.update",forged,"invalid.params")
+    let args: Vec<str> = ["npc","update","n7","--campaign",params.text("campaign"),"--epoch",params.text("epoch"),
+        "--name","Willow","--expect","1","--key","rename"]
+    let receipt = t.machine(args,"")
+    assert valid(update.get("result"),receipt) && receipt.text("revision") == "2"
+    assert t.data.call("npc.update",params) == receipt && t.machine(["receipt","rename"],"").get("receipt") == receipt
+    assert (try args.set(args.len()-1,"stale")).is_ok()
+    let conflict = t.machine(args,"conflict.version").get("error")
+    assert valid(update.get("error"),conflict) && conflict.get("data").get("current") == obj().s("npc:n7","2")
+    assert strings(update.get("errors")).contains(conflict.get("data").text("kind"))
+    assert t.machine(["receipt","stale"],"").get("receipt").value.is_null()
+    let raw = t.ordinary()
+    let binding = no_capabilities(t.binding)
+    let invalid: Vec<(J,str)> = [(binding.n("major",2),"contract.incompatible"),
+        (binding.put("capabilities",words(["missing"])),"capability.unsupported"),
+        (binding.s("packageId","wrong"),"binding.mismatch"),(binding.s("campaign","wrong"),"binding.mismatch"),
+        (binding.s("epoch","wrong"),"binding.mismatch")]
+    for item in invalid {
+        let (change,kind) = item
+        raw.deny("hello",change,kind)
+        raw.deny("state.head",obj(),"access.denied")
+    }
+    raw.close()
+    assert t.data.get("state.head").text("revision") == "2"
+}
+
+priv fn malformed_frame(mut p: Peer, bytes: [u8], kind: str, code: str, ident: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let line = std.bytes.Bytes.new()
+    line.push_bytes(bytes)
+    line.push_str("\n")
+    send(p.fd(),line)
+    let reply = decode(p.reader.line(),MAX_FRAME)
+    event("malformed",obj().s("kind",kind).s("frame",hex(bytes)).put("reply",reply))
+    assert reply.text("jsonrpc") == "2.0" && reply.get("id") == ident && !reply.has("result")
+    assert reply.get("error").get("code").raw() == code && error_kind(reply) == kind
+}
+priv fn pad_frame(raw: str, size: u64) -> str { "$raw${repeat(" ",size-raw.len())}\n" }
+priv fn expect_closed(p: Peer, data: str) needs { OS } {
+    assert p.reader.pending.is_empty()
+    let sent = OS.write(p.fd(),data,30000)
+    if sent == -2 { return }
+    assert sent == 0 && ready(p.fd(),30000)
+    let byte = Vec.filled<u8>(1,0)
+    let received = OS.read(p.fd(),mut byte.items.slice_mut(0,1))
+    // cgm_test_read reserves -2 for ECONNRESET. EAGAIN stays -1 and fails.
+    assert received == 0 || received == -2
+}
+priv fn malformed(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let baseline = service_state(mut t)
+    let params = rename_npc(t,"bad",1,"Willow")
+    let raw = frame("test","npc.update",params).raw()
+    let duplicate = raw.replace(r#""npc:n7":"1""#,r#""npc:n7":"2","\u006epc:n7":"1""#)
+    assert duplicate != raw
+    let peer = t.subscriber()
+    malformed_frame(mut peer,r#"{"jsonrpc":"2.0","#,"parse.error","-32700",J {})
+    malformed_frame(mut peer,"\x01\x00\x03{}","parse.error","-32700",J {})
+    let binary = std.bytes.of_str(r#"{"bad":""#)
+    binary.push(255)
+    binary.push_bytes("\"}")
+    malformed_frame(mut peer,binary,"parse.error","-32700",J {})
+    malformed_frame(mut peer,duplicate,"parse.error","-32700",J {})
+    let nested = "${repeat("[",33)}0${repeat("]",33)}"
+    malformed_frame(mut peer,nested,"limit.exceeded","-32000",J {})
+    malformed_frame(mut peer,"[$raw]","invalid.request","-32600",J {})
+    malformed_frame(mut peer,frame("test","no.such.method",obj()).raw(),"method.not_found","-32601",word("test"))
+    let invalid = params.put("expected",obj().n("npc:n7",1))
+    malformed_frame(mut peer,frame("test","npc.update",invalid).raw(),"invalid.params","-32602",word("test"))
+    let notification = frame("test","npc.update",params).without(["id"])
+    send(peer.fd(),"${notification.raw()}\n")
+    assert peer.get("state.head") == baseline.get("head")
+    let sizes: Vec<u64> = [MAX_FRAME-1,MAX_FRAME]
+    for size in sizes {
+        send(peer.fd(),pad_frame(frame("$size","state.head",obj()).raw(),size))
+        let response = peer.read()
+        assert response.text("id") == "$size" && response.get("result") == baseline.get("head")
+        event("boundary-accepted",number(size))
+    }
+    peer.close()
+    let oversized = t.subscriber()
+    expect_closed(oversized,pad_frame(raw,MAX_FRAME+1))
+    oversized.close()
+    event("boundary-closed",number(MAX_FRAME+1))
+    assert service_state(mut t) == baseline && t.data.call("receipt.get",by_key("bad")).get("receipt").value.is_null()
+    let watcher = t.subscriber()
+    let _ = watcher.call("state.watch",anchor(t,1))
+    let change = rename_npc(t,"saved",1,"Willow")
+    let receipt = t.data.call("npc.update",change)
+    assert t.data.call("npc.update",change) == receipt
+    let stale = rename_npc(t,"saved",0,"Willow")
+    let different = rename_npc(t,"saved",1,"Different")
+    t.data.deny("npc.update",stale,"conflict.key")
+    t.data.deny("npc.update",different,"conflict.key")
+    let head = watcher.get("state.head")
+    assert head.text("revision") == "2" && watcher.events == [obj().s("jsonrpc","2.0").s("method","state.changed").put("params",head)]
+    watcher.close()
+}
+priv fn anchor(t: Trial, rev: u64) -> J { t.binding.only(["epoch"]).s("after","$rev") }
+priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,true)
+    match name {
+        "contract" => check_contract(mut t),
+        "malformed" => malformed(mut t),
+        "watch" => service_watch(mut t),
+        "faults" => service_faults(mut t),
+        "tokens" => invalid_tokens(mut t),
+        "uncertain" => uncertain(mut t),
+        "cutoff" => service_cutoff(mut t),
+        "expired" => expired_token(mut t),
+        "fog-pages" => fog_pages(mut t),
+        _ => { assert false },
+    }
+    assert t.stop().is_empty()
+}

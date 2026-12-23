@@ -21,7 +21,7 @@ test "reports identify the emitting build and distinguish unknown from rolled ba
 
 test "every supported failure tuple round trips, tagged and bounded" {
     provide { std.sys.Host, Native } {
-        for failure in [Failure.Open, .Recovery, .MediaWrite, .SaveRollback, .SaveUnknown] {
+        for failure in [Failure.Open, .Recovery, .MediaWrite, .ArtworkCleanup, .SaveRollback, .SaveUnknown] {
             let value = create(failure, current_hour())?
             let encoded = std.json.encode(value)
             assert encoded.len() <= 1024
@@ -34,6 +34,16 @@ test "every supported failure tuple round trips, tagged and bounded" {
             assert !text.contains(decoded.reference)
         }
     }
+}
+
+test "failed artwork cleanup cannot claim a transaction rollback" {
+    let value = provide { std.sys.Host, Native } { create(.ArtworkCleanup, 101)? }
+    assert valid(value) && value.operation == "artwork" && value.phase == "cleanup"
+    assert value.kind == "storage.write_failed" && value.outcome == "unconfirmed"
+    assert report(value).contains("Some artwork may already be gone.")
+    assert !report(value).contains("rolled back")
+    value.outcome = "rolled_back"
+    assert !valid(value)
 }
 
 test "route loss permanently hides and invalidates a frozen preview" {

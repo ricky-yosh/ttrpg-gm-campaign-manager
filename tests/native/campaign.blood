@@ -1,0 +1,178 @@
+namespace trial;
+
+// Historical release fixtures also supplied a separate runtime manifest.
+priv fn check_runtime_manifest() needs { std.sys.Env, std.sys.Fs } {
+    let path = "${release()}/runtime-manifest.json"
+    if exists(path) {
+        let manifest = json(read(path))
+        let files: Vec<str> = ["campaign","campaign-owner"]
+        for name in files {
+            assert manifest.get("sha256").text("build/release/$name") == file_sha("${release()}/$name")
+        }
+        assert !manifest.text("compiler").is_empty()
+    }
+}
+
+// Compare complete closed-package and logical state before/after reopen.
+pub fn Trial.state(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let head = t.data.get("state.head")
+    let records = t.snapshot()
+    obj().put("head",head).put("rows",records).put("activity",t.data.get("activity.list"))
+        .put("stacks",t.data.get("history.status"))
+}
+pub fn Trial.reopen(mut t: Trial, before: J, relocate: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert before.get("stacks") != empty_history() && t.stop().is_empty()
+    if relocate {
+        let closed = package_files(t.path)
+        let dest = "${t.root}/Moved game Ω.campaign"
+        rename(t.path,dest)
+        t.path = dest
+        assert package_files(t.path) == closed
+        event("moved",closed)
+    }
+    t.launch()
+    let saved = t.state()
+    assert saved == before.put("stacks",empty_history())
+    event("reopened",saved.get("head"))
+    saved
+}
+priv fn receipt_expected(key: str, revision: str, ids: Vec<str>) -> J {
+    by_key(key).s("revision",revision).put("versions",guards(ids,revision)).put("undoable",flag(true))
+}
+priv fn stacks(undo: Vec<str>, redo: Vec<str>) -> J {
+    obj().put("undo",words(undo)).put("redo",words(redo))
+}
+priv fn reversal(t: Trial, key: str, target: str) -> J {
+    t.binding.only(["campaign","epoch"]).s("key",key).s("target",target)
+}
+pub fn Trial.commit(mut t: Trial, before: J, method: str, request: J, delta: J) -> (J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = request.text("key")
+    let revision = "${decimal(before.get("head").text("revision"))+1}"
+    assert t.data.call("receipt.get",by_key(key)) == obj().put("receipt",J {})
+    let receipt = t.cli(method,request)
+    assert receipt == receipt_expected(key,revision,delta.keys())
+    assert t.data.call("receipt.get",by_key(key)) == obj().put("receipt",receipt)
+    let after = t.state()
+    assert after.get("head") == before.get("head").s("revision",revision)
+    let changed = obj()
+    for id in delta.keys() { changed = changed.put(id,row(id,delta.get(id)).s("version",revision)) }
+    let records = before.get("rows")
+    assert after.get("rows") == records.merge(changed)
+    let activity = after.get("activity")
+    assert activity.text("cutoff") == "0" && !activity.yes("more")
+    let groups = activity.get("groups").list()
+    let n = groups.len()-1
+    assert array(groups.slice(0,n)) == before.get("activity").get("groups")
+    let group = groups[n]
+    let binding: Vec<str> = ["campaign","epoch"]
+    assert group.only(binding) == request.only(binding)
+    assert group.text("revision") == revision && group.text("key") == key
+    assert group.text("method") == method && group.text("origin") == "cli"
+    let seen = Set.new<str>()
+    for change in group.get("changes").list() {
+        let id = change.get("after").text("id")
+        assert seen.insert(id.clone())
+        assert change.get("before") == records.or(id,row(id,J {}).s("version","0"))
+        assert change.get("after") == changed.get(id)
+    }
+    assert seen.len() == delta.len()
+    event("commit",obj().put("receipt",receipt).put("head",after.get("head")))
+    (after,receipt)
+}
+pub fn Trial.reject_edit(mut t: Trial, before: J, request: J, kind: str, affected: Vec<str>, current: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let data = t.data.ask("campaign.edit",request,kind).get("data")
+    if !affected.is_empty() {
+        let sorted = affected.clone()
+        sorted.sort()
+        assert data.get("affected") == words(sorted)
+    }
+    if !current.value.is_null() { assert data.get("current") == current }
+    assert t.state() == before
+    assert t.data.call("receipt.get",request.only(["key"])) == obj().put("receipt",J {})
+    event("rejected",request.only(["key"]).s("kind",kind))
+}
+pub fn Trial.invalid(mut t: Trial, before: J, request: J, affected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.reject_edit(before,request,"invalid.params",affected,J {})
+}
+
+priv fn hidden() -> J { obj().s("visibility","private").put("shared",array([])) }
+priv fn named(name: str) -> J {
+    hidden().s("name",name).s("text","").put("links",array([])).s("publicLabel","").s("publicDescription","")
+}
+priv fn linked(name: str, id: str) -> J { named(name).put("links",words([id.clone()])) }
+priv fn edge(slug: str, kind: str) -> J {
+    hidden().s("npc","npc:$slug").s("faction","faction:watch").s("kind",kind).s("role","Captain")
+}
+priv fn encounter(turn: u64, condition: str) -> J {
+    let first = obj().s("actor","npc:river").s("token","token:guard").put("conditions",words([condition.clone()])).s("stats","HP 8")
+    let second = obj().s("actor","npc:ash").s("token","").put("conditions",array([])).s("stats","HP 12")
+    hidden().s("name","Ambush").n("turn",turn).s("map","map:gate").put("participants",array([first,second]))
+}
+priv fn gate_image() -> J {
+    let bytes = std.bytes.of_str("P6\n4 4\n255\n")
+    for i in 0..48 { bytes.push(i.to_u8()) }
+    image_data(bytes)
+}
+priv fn gate_scene() -> J {
+    let grid = hidden().s("name","Gate").n("width",4).n("height",4).s("image",gate_image().text("digest"))
+        .put("publicImage",flag(false)).n("originX",0).n("originY",0).n("gridSize",2).put("snap",flag(false))
+        .n("fogWidth",4).n("fogHeight",4).s("publicLabel","").s("publicDescription","")
+    let marker = hidden().s("map","map:gate").n("x",1).n("y",1).s("label","")
+        .s("publicLabel","").s("publicDescription","").put("hidden",flag(true))
+    obj().put("npc:river",named("River")).put("npc:ash",named("Ash"))
+        .put("map:gate",grid).put("map:other",grid.s("name","Court").s("image",""))
+        .put("location:dock",named("Dock")).put("pin:dock",marker.s("target","location:dock").n("x",2).s("caption","Ferry"))
+        .put("token:guard",marker.s("target","npc:river")).put("fog:gate",hidden().s("map","map:gate").s("cells","8201"))
+        .put("encounter:gate",encounter(1,"Prone"))
+}
+priv fn scene_guards() -> Vec<str> { ["linksmap:gate","linksnpc:river","linksnpc:ash","linkslocation:dock","linkstoken:guard"] }
+priv fn with_references(changes: J, derived: Vec<str>) -> J {
+    let full = changes.clone()
+    for key in derived { full = full.put(key,obj()) }
+    full
+}
+pub fn Trial.seed(mut t: Trial, bodies: J, derived: Vec<str>) -> (J,J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let initial = t.state()
+    assert initial.get("head").text("revision") == "0" && initial.get("rows") == obj() && initial.get("stacks") == empty_history()
+    assert initial.get("activity") == json(r#"{"groups":[],"cutoff":"0","more":false}"#)
+    let required = guards(bodies.keys(),"0")
+    if derived.contains("members:watch") { required = required.s("members:watch","0") }
+    let request = edit(t.binding,"seed",required,bodies)
+    let (after,receipt) = t.commit(initial,"campaign.edit",request,with_references(bodies,derived))
+    assert after.get("stacks") == stacks(["seed"],[])
+    (after,request,receipt)
+}
+priv fn wake(text: str) -> J { hidden().s("session","session:dawn").s("text",text).put("links",words(["item:key"])) }
+priv fn save_move(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let session = named("Dawn").put("links",words(["npc:river","faction:watch","location:dock","item:key","thread:debt"]))
+        .s("text","  夜明け\nSecond line\t🗝️  ")
+    let records = gate_scene().put("item:key",linked("Brass key","npc:river")).put("faction:watch",named("Watch"))
+        .put("affiliation:river",edge("river","membership")).put("thread:debt",named("Debt"))
+        .put("session:dawn",session).put("note:wake",wake("\r\nDon't drop “quotes” or é.\n"))
+    let media = gate_image()
+    let digest = media.only(["digest"])
+    assert t.cli("media.put",media) == digest
+    let refs = scene_guards()
+    refs.append_cloned(["members:watch","linksfaction:watch","linksitem:key","linksthread:debt","linkssession:dawn"])
+    let (saved,request,receipt) = t.seed(records,refs)
+    let roster = obj().put("members",words(["npc:river"]))
+    assert t.data.call("roster.get",by_id("faction:watch")) == roster && t.data.call("media.get",digest) == media
+    let restored = t.reopen(saved,true)
+    assert t.cli("roster.get",by_id("faction:watch")) == roster && t.cli("media.get",digest) == media
+    assert t.cli("receipt.get",by_key("seed")) == obj().put("receipt",receipt)
+    assert t.cli("campaign.edit",request) == receipt && t.state() == restored
+    assert t.stop().is_empty()
+    let files = package_files(t.path)
+    let assets = obj()
+    for k in files.keys() { if k.starts_with("assets/") { assets = assets.s(k,files.get(k).text("sha256")) } }
+    let hash = digest.text("digest")
+    assert assets == obj().s("assets/$hash",hash)
+    event("exact-retry",obj().put("receipt",receipt).put("inventory",files))
+}
+priv fn close_redo(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (saved,_,_) = t.seed(obj().put("npc:river",named("River")),[])
+    let undo = reversal(t,"reverse","seed")
+    let (reversed,_) = t.commit(saved,"history.undo",undo,obj().put("npc:river",J {}))
+    assert reversed.get("stacks") == stacks([],["reverse"])
+    let _ = t.reopen(reversed,false)
+}

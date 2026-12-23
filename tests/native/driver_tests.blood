@@ -1,0 +1,54 @@
+namespace trial;
+
+test "compare typed objects without hiding duplicate names or extra events" {
+    let x = json("{\"a\":[{\"b\":true,\"d\":null},1]}")
+    assert x == obj().put("a", array([obj().put("d", J {}).put("b", flag(true)), number(1)]))
+    assert x != json("{\"a\":[{\"b\":1,\"d\":null},1]}")
+    assert x != json("{\"a\":[1,{\"b\":true,\"d\":null}]}")
+    assert x != x.n("other", 0)
+    assert !unique(std.json.Value.parse("[{\"a\":1,\"\\u0061\":2}]")?)
+    assert x.get("a").at(0).yes("b")
+    assert x.get("a").at(1).int() == 1
+}
+
+test "independent schema checks distinguish type, enum, shape, bounds and branches" {
+    let spec = json(r#"{"type":"object","required":["n"],"properties":{"n":{"type":"integer","minimum":0,"maximum":18446744073709551615},"k":{"type":"string","maxLength":1}},"additionalProperties":false,"dependentRequired":{"k":["n"]}}"#)
+    assert valid(spec,json(r#"{"n":18446744073709551615,"k":"🌲"}"#))
+    for bad in [r#"{"n":true}"#,r#"{"n":-1}"#,r#"{"n":1.0}"#,r#"{"n":0,"x":1}"#,r#"{"n":1,"k":"🌲x"}"#,"{}"] {
+        assert !valid(spec,json(bad))
+    }
+    let branch = json(r#"{"if":{"const":1},"then":{"enum":[1,2]},"else":{"oneOf":[{"type":"string"},{"const":"both"}]}}"#)
+    assert valid(branch,number(1)) && valid(branch,word("one")) && !valid(branch,word("both")) && !valid(branch,number(2))
+    assert matches(r"^(npc|item):[A-Za-z0-9_-]{1,64}$","npc:N-7")
+    assert !matches(r"^(npc):[A-Za-z0-9_-]{1,64}$","item:N-7")
+    assert !matches(r"^(0|[1-9][0-9]{0,19})$","01")
+}
+
+test "signed offsets respect both bounds and subscriber observations exclude handles" {
+    let spec = json(r#"{"type":"integer","minimum":-1048576,"maximum":-2}"#)
+    assert valid(spec,json("-1048576")) && valid(spec,json("-2"))
+    assert !valid(spec,json("-1048577")) && !valid(spec,json("-1")) && !valid(spec,number(0))
+    assert at_most(json("-1"),json("18446744073709551615"))
+    assert !at_most(json("18446744073709551615"),json("-1"))
+    let observation = obj().n("revision",7)
+    let raw = observation.clone()
+    for k in ["transfer","continuation","next","checkpoint","cursor","nonce","proof","packageId","rows","future"] {
+        raw = raw.s(k,"NEVER-LOG")
+    }
+    assert cache_event(raw) == observation
+}
+
+test "synthetic lantern moves and public preview match fixed comparison bytes" {
+    let (actions, replies) = full_game()
+    assert sha(actions) == "1abb479309fc5b424b9ff47f2e498daa0a7f6272fba7117616c4dd4c969d78c3"
+    assert sha(replies) == "4f4aa46fb1403a992fea10541e14745e1e9630859cb23c0bb69b62bbe87d7201"
+    assert sha(amber_cross()) == "734d466690b86cbd740ca18cf800d4cf3174c43dfb31f80c394cf10b1e5d2321"
+    assert helper_cases().len() == 16
+    let normal = helper_case("normal","test")
+    assert normal.expected == CROSS && normal.exit == 0 && utf8(normal.input) == "test$PRESS"
+    for name in helper_cases() {
+        let c = helper_case(name,"abc")
+        if name != "normal" && name != "full-game" { assert c.exit != 0 }
+        if c.kill { assert c.exit == -9 && c.expected == CROSS }
+    }
+}

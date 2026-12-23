@@ -56,16 +56,24 @@ priv fn staging(destination: str) -> str needs { Native } fails { contract.Probl
     defer Native.close(dir)
     let name = "$STAGE${nonce()}"
     check(Native.mkdir(dir, name), "storage.write_failed")?
+    // Until the assets directory succeeds the new stage is empty. Only remove
+    // the name we created, relative to the already validated parent.
+    errdefer {
+        let _ = Native.unlink(dir, name, 1)
+        let _ = Native.sync(dir)
+    }
     let root = require(Native.child(dir, name), "storage.write_failed")?
     defer Native.close(root)
+    let stage = resolve(root)?
     check(Native.mkdir(root, "assets"), "storage.write_failed")?
-    resolve(root)?
+    stage
 }
 
 /// Explicit creation only. Caller initializes and closes the new DB in staging.
 pub fn create(destination: str, campaign: str) -> str needs { Native } fails { contract.Problem } {
     if !valid_id(campaign) { fail problem("invalid.params") }
     let stage = staging(destination)?
+    errdefer { let _ = try discard(stage) }
     let root = package_dir(stage)?
     defer Native.close(root)
     let lock = require(open_file(root, "owner.lock", 1), "storage.write_failed")?
@@ -193,6 +201,8 @@ pub fn copy(source: str, destination: str) -> str needs { Native } fails { contr
     let root = package_dir(source)?
     defer Native.close(root)
     let stage = staging(destination)?
+    // The caller can take responsibility only once we return the stage path.
+    errdefer { let _ = try discard(stage) }
     let dst = package_dir(stage)?
     defer Native.close(dst)
     let copied = inventory(root, dst, false)?

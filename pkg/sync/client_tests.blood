@@ -262,3 +262,48 @@ test "within a major optional result fields are forward compatible" {
     let r = accept(mut c, connection(1), std.json.decode<Part>(encoded)?, 100, Limits {})?
     assert r.done && c.cursor == 1 && c.rows == rows(1)
 }
+
+priv fn two_pages(mut s: Stream, limits: Limits) -> Part fails { contract.Problem } {
+    let all = rows(2)
+    let second = row(2)
+    second.id = "pin:pond"
+    all.insert(second.id.clone(), move second)
+    start(mut s, request(), true, Cursor {}, 2, 0, all, [], limits)?
+}
+
+test "a snapshot switches pages under one transfer, deadline and head with no partial installation" {
+    let s = stream()
+    let first = start(mut s, request(), true, Cursor {}, 2, 0, rows(2), [], Limits {})?
+    let limits = Limits { assembled: first.bytes, lifetimeMs: 20 }
+    for fault in ["none", "interrupted", "expired", "transfer", "head", "cutoff", "page", "count", "duplicate", "delta", "skip"] {
+        let c = attached(1)?
+        let a = two_pages(mut s, limits)?
+        assert a.page == 0 && a.pages == 2 && a.count == 1 && !a.continuation.is_empty()
+        let b = next(mut s, request(), follow(a))?
+        assert b.page == 1 && b.transfer == a.transfer && b.continuation.is_empty()
+        if fault != "skip" {
+            assert !accept(mut c, connection(1), a, 100, limits)?.done
+            observe(mut c, connection(1), head(request(), 3, 1)?)?
+            assert !pending(c) && c.rows == rows(1) && c.cursor == 1
+        }
+        if fault == "interrupted" {
+            disconnect(mut c)
+            assert c.staging.is_none() && c.rows == rows(1) && c.cursor == 1
+            continue
+        }
+        if fault == "transfer" { b.transfer = "mismatch" }
+        if fault == "head" { b.revision = "3" }
+        if fault == "cutoff" { b.cutoff = "1" }
+        if fault == "page" { b.page = 0 }
+        if fault == "count" { b.pages = 3 }
+        if fault == "duplicate" { b.data = a.data.clone() }
+        if fault == "delta" { b.resyncRequired = false }
+        let time: u64 = if fault == "expired" { 120 } else { 119 }
+        let result = try accept(mut c, connection(1), b, time, limits)
+        if fault == "none" {
+            assert result.is_ok() && c.cursor == 2 && c.rows.len() == 2 && c.cutoff == 1 && pending(c)
+        } else {
+            assert result.is_err() && c.stale && c.staging.is_none() && c.cursor == 1 && c.rows == rows(1)
+        }
+    }
+}

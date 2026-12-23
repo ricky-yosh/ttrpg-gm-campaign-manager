@@ -1,0 +1,226 @@
+namespace trial;
+
+priv fn check_driver(root: str) needs { OS, std.sys.Fs } {
+    let c = command(root, ["/bin/cat"])
+    let p = c.start()
+    send(p.input, "line one\nline two\n")
+    assert p.output.line() == "line one\n" && p.output.line() == "line two\n"
+    assert p.finish().ok() == ""
+    let bad = command(root, ["/bin/cat", "absent"]).run()
+    assert bad.code > 0 && !bad.err.is_empty() && bad.out.is_empty()
+    let (a, b) = pair(true)
+    let paired = command(root, ["/bin/cat"])
+    paired.bridge = b
+    let echo = paired.start()
+    close(b)
+    send(a, "socket\n")
+    assert OS.shutdown(a, 1) == 0
+    assert utf8(drain_fd(a, now() + 3000)) == "socket\n"
+    close(a)
+    assert echo.finish().code == 0
+    let waiting = c.start()
+    assert waiting.alive()
+    waiting.signal(9)
+    assert waiting.finish().code == -9
+    let session = c.clone()
+    session.session = true
+    let held = session.start()
+    send(held.input,"group\n")
+    assert held.output.line() == "group\n"
+    assert held.alive()
+    held.suspend()
+    assert OS.session_kill(held.pid) == 0 && held.finish().code == -9
+    let clean = session.start()
+    send(clean.input,"clean\n")
+    assert clean.finish().ok() == "clean\n"
+    let port: i32 = 1
+    let socket = OS.tcp(mut port)
+    assert port > 1 && socket >= 0 && !ready(socket,0)
+    close(socket)
+    write("$root/test", "private")
+    assert permissions("$root/test") == 384
+    assert names(root) == ["test"]
+    symlink("$root/test","$root/alias")
+    assert stat("$root/alias").kind == .Symlink
+}
+
+priv fn cases(suite: str) -> Vec<str> {
+    match suite {
+        "cli" => ["discovery-edits-restore-fog"],
+        "storage" => ["before", "after", "future"],
+        "vault" => if mac() { ["races", "copies", "media", "links", "bounds"] } else { ["mount", "races", "copies", "media", "links", "bounds"] },
+        "diagnostics" => ["opt-in", "preference", "emitter", "unsafe", "rotation", "concurrent", "damaged", "duplicate", "unavailable"],
+        "ipc" => ["election-trust-replacement-recovery"],
+        "runtime" => ["owner-roles-watch-restart"],
+        "recovery" => recovery_cases(),
+        "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
+        "campaign" => campaign_cases(),
+        "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
+        "media" => ["transfer","readers","staged","backup"],
+        "collection" => ["cleanup-and-rollback"],
+        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages"],
+        "audit" => audit_cases(),
+        "reveal" => reveal_cases(),
+        "puzzle" => if mac() { ["J3-P.2"] } else { [] },
+        "render" => ["lanes","fog","cards"],
+        "gm" => if mac() { ["focus-save"] } else { [] },
+        "player" => if mac() { ["owner","lease","route"] } else { [] },
+        "gate-r" => if mac() { ["dev","release"] } else { [] },
+        "incident" => if mac() { ["media-denial"] } else { [] },
+        "gate-h" => if mac() { helper_cases() } else { [] },
+        "driver" => ["boundaries"],
+        _ => [],
+    }
+}
+
+priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    match suite {
+        "cli" => cli_trial(root),
+        "storage" => storage_trial(root, name),
+        "vault" => vault_trial(root, name),
+        "diagnostics" => offline_diagnostics(root, name),
+        "ipc" => ipc_trial(root),
+        "runtime" => runtime_trial(root),
+        "recovery" => recovery_trial(root, name),
+        "debug" => debug_trial(root,name),
+        "campaign" => campaign_trial(root,name),
+        "history" => history_trial(root,name),
+        "media" => media_trial(root,name),
+        "collection" => collection_trial(root),
+        "service" => service_trial(root,name),
+        "audit" => audit_trial(root,name),
+        "reveal" | "puzzle" => reveal_trial(root,name),
+        "render" => render_trial(root,name),
+        "gm" => window_trial(root),
+        "player" => player_trial(root,name),
+        "gate-r" => ui_trial(root,name),
+        "incident" => incident_trial(root),
+        "gate-h" => sandbox_trial(root,name),
+        "driver" => check_driver(root),
+        _ => { log_line("Unknown trial $name"); assert false },
+    }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if args.is_empty() { return 2 }
+    let suite = args[0]
+    let options = cases(suite)
+    if suite == "render" && args.len() == 2 && args[1] == "--large" { options = ["lanes","fog-large","cards-delivery"] }
+    let selected: Vec<str> = []
+    let i: u64 = 1
+    if suite == "render" && options.contains("fog-large") { i = 2 }
+    while i < args.len() {
+        if args[i] != "--case" || i + 1 == args.len() { return 2 }
+        let before = selected.len()
+        for name in options {
+            if name == args[i+1] || (suite == "reveal" && name.split("-")[0] == args[i+1]) {
+                if selected.contains(name) { return 2 }
+                selected.push(name.clone())
+            }
+        }
+        if selected.len() == before { return 2 }
+        i += 2
+    }
+    if selected.is_empty() { selected = options }
+    if selected.is_empty() { return 2 }
+    let scratch = env("TRIAL_DIR")
+    assert scratch.starts_with("/") && names(scratch).is_empty() && permissions(scratch) == 448
+    let output = env("TRIAL_LOG")
+    assert output.starts_with("/")
+    let inputs = obj().s("suite", suite).put("cases", words(selected)).s("compiler", env("TRIAL_BLOOD"))
+        .s("platform", env("TRIAL_PLATFORM")).s("revision", env("TRIAL_REVISION"))
+        .s("driverSha256", file_sha(probe("trial")))
+        .put("devOverride",flag(!env("TRIAL_DEV").is_empty()))
+        .put("releaseOverride",flag(!env("TRIAL_RELEASE").is_empty()))
+    let sources = contents("${base()}/tests/native")
+    inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
+    inputs = inputs.put("adapterSources",trial_sources(suite))
+    let manifest = "${release()}/manifest.json"
+    if exists(manifest) {
+        inputs = inputs.s("releaseManifestSha256", file_sha(manifest)).put("release", json(read(manifest)))
+    }
+    let hashes = obj()
+    let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
+    if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
+       suite == "collection" || suite == "storage" || suite == "gm" || suite == "player" {
+        paths.push("trials/$suite")
+        assert stat(probe(suite)).kind == .File
+    }
+    if suite == "gate-h" {
+        paths.append_cloned(["puzzleprobe","puzzlepreview"])
+        for name in ["puzzleprobe","puzzlepreview"] { assert stat("${base()}/build/$name").kind == .File }
+    }
+    if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
+    if suite == "puzzle" { paths.push("dev/campaign-puzzle") }
+    for path in paths {
+        let file = artifact_path(path)
+        if exists(file) { hashes = hashes.s(path, file_sha(file)) }
+    }
+    if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
+    if suite == "render" {
+        inputs = inputs.put("journeys",words(["J3-M.1","J3-M.2"])).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
+            .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",
+                "real window exposure","draws and presents","energy","other operating systems"]))
+    }
+    let record = inputs.put("artifacts", hashes).put("complete", flag(false))
+    let passed: Vec<str> = []
+    write("$output/inputs.json", record.raw())
+    for name in selected {
+        let root = "$scratch/cgm-lab-${passed.len()}"
+        dir(root)
+        log_line("RUN $suite $name")
+        write("$output/manifest.json", record.s("running", name).put("passed", words(passed)).raw())
+        event("begin", word(name))
+        exercise(suite, name, root)
+        event("pass", word(name))
+        passed.push(name.clone())
+        log_line("PASS $suite $name")
+    }
+    assert passed == selected
+    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
+    assert inputs.get("adapterSources") == trial_sources(suite)
+    for path in hashes.keys() { assert hashes.text(path) == file_sha(artifact_path(path)) }
+    if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
+    if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
+    write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
+        .s("traceSha256", file_sha("$output/events.jsonl")).raw())
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, OS } {
+        assert OS.prepare() == 1
+        if std.os.args() == ["--relay"] && env("TRIAL_BASE").is_empty() { relay_child(); return 0 }
+        if executable().ends_with("/ipc-child") { ipc_child(std.os.args()); return 0 }
+        let exe = executable()
+        let root = std.path.parent(exe) ?? ""
+        if exe.ends_with("/campaign-gm") || exe.ends_with("/campaign-player") {
+            assert root.contains("/cgm-test-") && root.contains("/cgm-lab-")
+            if exe.ends_with("/campaign-gm") {
+                if std.os.args() == ["$root/fixture.campaign"] { pass_gm(root) }
+                else { gm_child(root, std.os.args()) }
+            }
+            else { player_child(root, std.os.args()) }
+            return 0
+        }
+        let args = std.os.args()
+        if args.is_empty() || args[0] != env("TRIAL_SUITE") { return 2 }
+        let scratch = env("TRIAL_DIR")
+        let output = env("TRIAL_LOG")
+        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" {
+            "/tmp"
+        } else { "${base()}/build" }
+        if !fresh_dir(scratch,"$location/cgm-test-") || !fresh_dir(output,"${base()}/build/evidence/native/run-") { return 2 }
+        let fixture_id = identity(scratch)
+        let status = OS.guard()
+        if status < 0 { return 125 }
+        if status == 0 { return run(std.os.args()) }
+        // setsid() descendants are outside the leader's signal group. Only
+        // inspect our private fixtures. Never signal PIDs read from a file.
+        if stat(scratch).kind != .Dir || identity(scratch) != fixture_id { return 125 }
+        if mac() && env("TRIAL_SUITE") == "incident" && !incident_cleanup(scratch) { return 125 }
+        let ready = fixtures_unlocked(scratch,now()+30000)
+        if !ready { return 125 }
+        return (status-1).to_u8()
+    }
+}

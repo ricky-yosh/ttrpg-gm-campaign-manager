@@ -1,0 +1,203 @@
+namespace trial;
+
+// The existing Blood diagnostics adapter is built separately under the same
+// pin. Every invocation opens the native store in a new process.
+priv fn incident_call(c: Command, args: Vec<str>, status: i32) -> str needs { OS } {
+    let req = c.clone()
+    req.args.append_cloned(args)
+    let job = req.start()
+    let result = job.finish_by(now() + 10000)
+    assert result.code == status && result.err == ""
+    result.out
+}
+priv fn incident(c: Command, action: str) -> str needs { OS } { incident_call(c, [action.clone()], 0) }
+priv fn listing(c: Command) -> J needs { OS } { json(incident(c, "list")) }
+priv fn incidents(c: Command) -> J needs { OS } { listing(c).get("incidents") }
+priv fn unavailable(c: Command, args: Vec<str>) needs { OS } {
+    assert incident_call(c, args, 1) == "diagnostics.unavailable"
+}
+
+priv fn preference(mut c: Command, state: str, log: str) needs { OS, std.sys.Fs } {
+    c.set("CGM_DIAGNOSTICS", "")
+    assert incident(c, "recording") == "false false" && !exists(state)
+    let _ = incident(c, "enable")
+    assert incident(c, "recording") == "true false"
+    let marker = "$state/diagnostics-enabled"
+    assert permissions(marker) == 384 && read_bytes(marker).is_empty()
+    let _ = incident(c, "media")
+    assert incidents(c).len() == 1
+    c.set("CGM_DIAGNOSTICS", "0")
+    assert incident(c, "recording") == "false true"
+    unavailable(c, ["enable"])
+    let _ = incident(c, "media")
+    c.set("CGM_DIAGNOSTICS", "")
+    let _ = incident(c, "disable")
+    assert !exists(marker)
+    let _ = incident(c, "media")
+    assert incidents(c).len() == 1
+    symlink("$log/0.json", marker)
+    let _ = incident(c, "media")
+    unavailable(c, ["recording"])
+    assert incidents(c).len() == 1
+}
+priv fn uuid4(s: str) -> bool {
+    let .Ok(id) = try std.Uuid.parse(s) else { return false }
+    id.version() == 4 && id.text() == s && "89ab".contains(s[19..20])
+}
+priv fn emitter(mut c: Command) needs { OS, std.sys.Fs } {
+    c.set("CGM_STATE_DIR", "")
+    let _ = incident(c, "media")
+    let row = one(incidents(c))
+    assert stat("${c.root}/.campaign-gm/diagnostics/0.json").kind == .File
+    assert row == row.only(["version", "reference", "hour", "build", "os", "major", "arch",
+                            "operation", "phase", "kind", "outcome"])
+    assert row.num("build") == 1 && uuid4(row.text("reference"))
+    let version = if mac() { command(c.root, ["/usr/bin/sw_vers", "-productVersion"]).run().ok() }
+        else { command(c.root, ["/usr/bin/uname", "-r"]).run().ok() }
+    let arch = command(c.root, ["/usr/bin/uname", "-m"]).run().ok().trim()
+    assert row.text("os") == (if mac() { "macOS" } else { "Linux" })
+    assert row.num("major") == decimal(version.split(".")[0])
+    assert row.text("arch") == (if arch == "aarch64" || arch == "arm64" { "arm64" } else { "x86_64" })
+}
+priv fn burst(c: Command, state: str, log: str) needs { OS, std.sys.Fs } {
+    let cmd = c.clone()
+    cmd.args.push("burst")
+    let first = cmd.start()
+    let second = cmd.start()
+    for output in [first.finish(), second.finish()] { assert output.ok() == "" && output.err == "" }
+    let summary = listing(c)
+    assert !summary.yes("gap")
+    let rows = summary.get("incidents")
+    assert rows.len() == 32 && names(log).len() == 32
+    assert permissions(state) == 448 && permissions(log) == 448
+    let refs = Set.new<str>()
+    for i in 0..32 {
+        let path = "$log/$i.json"
+        let item = rows.at(i)
+        assert refs.insert(item.text("reference"))
+        assert permissions(path) == 384 && stat(path).len <= 1024 && item == json(read(path))
+    }
+}
+priv fn damaged(mut c: Command, log: str) needs { OS, std.sys.Fs } {
+    let marker = "PRIVATE-MARKER"
+    c.set("API_KEY", marker)
+    let _ = incident_call(c, ["media", marker.clone()], 0)
+    let selected = one(incidents(c))
+    assert selected.text("kind") == "media.write_failed" && !read("$log/0.json").contains(marker)
+    let hour = selected.num("hour")
+    let changes: Vec<J> = [obj().n("version", 2)]
+    for field in ["extra", "outcome", "kind", "operation", "phase", "arch", "os", "build"] {
+        changes.push(obj().s(field, marker))
+    }
+    changes.append_cloned([obj().n("hour", hour+99), obj().n("hour", hour-168), obj().s("outcome", "rolled_back"),
+                           obj().n("major", 0), obj().n("build", 0)])
+    let refs: Vec<str> = [marker.clone(), "338d22fb-8b79-40ef-8bf7-de58c1e733fe"]
+    let expired: str = ""
+    for i in 0..changes.len() {
+        let id = "5745198a-b216-4cf0-9000-${std.text.fmt_hex_u64(i, 12)}"
+        assert uuid4(id)
+        refs.push(id.clone())
+        let path = "$log/${i+1}.json"
+        let row = selected.s("reference", id).merge(changes[i])
+        write(path, row.raw())
+        chmod(path, 384)
+        if row.num("hour") < hour { expired = path }
+    }
+    let malformed: Vec<Vec<u8>> = [std.bytes.of_str("{\"kind\":"), [255], Vec.filled<u8>(1025, 'x')]
+    for i in 0..malformed.len() {
+        let path = "$log/${changes.len()+1+i}.json"
+        write_bytes(path, malformed[i])
+        chmod(path, 384)
+    }
+    write("$log/.pending", marker)
+    symlink("$log/0.json", "$log/25.json")
+    assert OS.fifo(z("$log/26.json")) == 0
+    assert listing(c) == obj().put("gap", flag(true)).put("incidents", array([selected.clone()]))
+    assert !incident(c, "summaries").contains(marker)
+    for id in refs { unavailable(c, ["export", id.clone()]) }
+    let text = incident_call(c, ["export", selected.text("reference")], 0)
+    assert text.contains("media.write_failed")
+    for forbidden in [marker, selected.text("reference"), "$hour"] { assert !text.contains(forbidden) }
+    assert !expired.is_empty() && exists(expired)
+    let _ = incident(c, "prune")
+    assert !exists(expired)
+}
+priv fn offline_diagnostics(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let state = "$root/state"
+    let log = "$state/diagnostics"
+    let c = command(root, [probe("diagnostics")])
+    match name {
+        "opt-in" => {
+            c.set("CGM_DIAGNOSTICS", "")
+            let _ = incident(c, "media")
+            let _ = incident(c, "prune")
+            assert incidents(c) == array([]) && !exists(state)
+            c.set("CGM_DIAGNOSTICS", "true")
+            let _ = incident(c, "media")
+            assert !exists(state)
+        },
+        "preference" => preference(mut c, state, log),
+        "emitter" => emitter(mut c),
+        "unsafe" => {
+            dir(state)
+            chmod(state, 493)
+            let _ = incident(c, "media")
+            assert !exists(log)
+            unavailable(c, ["list"])
+            chmod(state, 448)
+            dir("$root/target")
+            symlink("$root/target", log)
+            let _ = incident(c, "media")
+            assert names("$root/target").is_empty()
+            unavailable(c, ["list"])
+        },
+        "rotation" => {
+            let _ = incident(c, "media")
+            let id = one(incidents(c)).text("reference")
+            let text = incident_call(c, ["export", id.clone()], 0)
+            assert text == incident_call(c, ["rotate", id.clone()], 0)
+            assert incidents(c).len() == 32
+            unavailable(c, ["export", id])
+            let ring = incidents(c).list()
+            let _ = incident(c, "recovery")
+            let after = incidents(c).list()
+            assert after.len() == 32 && after.slice(1,32) == ring.slice(0,31)
+        },
+        "concurrent" => burst(c, state, log),
+        "damaged" => damaged(mut c, log),
+        "duplicate" => {
+            let _ = incident(c, "unknown")
+            let row = one(incidents(c)).n("build", 104).s("os", "Linux").n("major", 6).s("arch", "x86_64")
+            overwrite("$log/0.json", row.raw())
+            let text = incident_call(c, ["export", row.text("reference")], 0)
+            assert text.contains("build 104 on Linux 6 (x86_64)")
+            assert text.contains("outcome is unknown") && !text.contains("rolled back")
+            copy("$log/0.json", "$log/1.json")
+            assert listing(c) == json(r#"{"incidents":[],"gap":true}"#)
+            unavailable(c, ["export", row.text("reference")])
+        },
+        "unavailable" => {
+            let _ = incident(c, "rollback")
+            let prior = listing(c)
+            let lock = OS.lock(z(log))
+            assert lock >= 0
+            let _ = incident(c, "media")
+            unavailable(c, ["list"])
+            close(lock)
+            assert listing(c) == prior
+            if OS.uid() != 0 {
+                chmod(log, 320)
+                let _ = incident(c, "media")
+                chmod(log, 448)
+                assert listing(c) == prior
+            }
+            c.limit = 1
+            let _ = incident(c, "media")
+            c.limit = 0
+            assert listing(c) == prior && !exists("$log/.pending")
+            let _ = incident(c, "media")
+            assert incidents(c).len() == 2
+        },
+        _ => { assert false },
+    }
+}

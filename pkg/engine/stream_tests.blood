@@ -62,6 +62,9 @@ test "small watch frames retain the barrier, expire once and never revive a cont
             assert (try stream_part(mut owner, peer, "state.watch", invalid, 133)).is_err()
         }
         owner.streamLimits.assembled = fresh.bytes - 1
+        let paged = stream_part(mut owner, peer, "state.watch", "{}", 134)?
+        assert paged.page == 0 && paged.pages == 2 && !paged.continuation.is_empty()
+        owner.streamLimits.assembled = fresh.bytes / 2
         let failure = try stream_part(mut owner, peer, "state.watch", "{}", 134)
         let .Err(problem) = failure else { assert false; return }
         assert problem.kind == "limit.exceeded"
@@ -69,5 +72,155 @@ test "small watch frames retain the barrier, expire once and never revive a cont
         assert cache.blocked && cache.stale && !sync.pending(cache)
         assert cache.cursor == 1 && cache.rows == original
         assert revision(owner) == 2 && owner.state.rows.len() == 2
+    }
+}
+
+test "refuse an unwatchable post-state before saving a receipt, revision or delivery" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-admit-")?
+        defer tmp.close()?
+        let path = tmp.join("full.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = test_client(owner)
+        let a = contract.Put { id: "npc:a", body: r#"{"name":"A"}"# }
+        let _ = submit(mut owner, peer, test_edit(peer, "first", [a]))?
+        let single = stream_part(mut owner, peer, "state.watch", "{}", 1)?
+        owner.streamLimits.assembled = single.bytes
+        let b = contract.Put { id: "npc:b", body: r#"{"name":"B"}"# }
+        let _ = submit(mut owner, peer, test_edit(peer, "second", [b]))?
+        let page = stream_part(mut owner, peer, "state.watch", "{}", 2)?
+        assert page.pages == 2 && page.bytes == single.bytes
+        let c = contract.Put { id: "npc:c", body: r#"{"name":"C"}"# }
+        let rejected = try submit(mut owner, peer, test_edit(peer, "third", [c]))
+        let .Err(problem) = rejected else { assert false; return }
+        assert problem.kind == "limit.exceeded" && revision(owner) == 2
+        assert owner.state.journal.len() == 2 && !owner.state.rows.contains("npc:c")
+        assert storage.lookup(mut owner.db, "third")?.is_none() && take_output(mut owner).is_empty()
+        let next = std.json.encode(sync.Continue { continuation: page.continuation })
+        let last = stream_part(mut owner, peer, "state.continue", next, 3)?
+        assert last.page == 1 && last.revision == "2" && last.continuation.is_empty()
+    }
+}
+
+priv fn complete_read(mut owner: Owner, peer: wire.Session, method: str, params: str) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let part = stream_part(mut owner, peer, method, params, 10)?
+    assert part.count > 1 && !part.resyncRequired
+    let assembly = sync.assembly()
+    loop {
+        if sync.assemble(mut assembly, part, 10, owner.streamLimits)? is .Some(result) { return result.data }
+        let next = std.json.encode(sync.Continue { continuation: part.continuation })
+        part = stream_part(mut owner, peer, "state.continue", next, 10)?
+    }
+}
+
+test "large fog rows and Activity groups survive repeated edits, Undo and bounded transfers" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-fog-read-")?
+        defer tmp.close()?
+        let path = tmp.join("fog.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = test_client(owner)
+        let board = maps.MapRecord { name: "Field", width: 2048, height: 2048, fogWidth: 2048, fogHeight: 2048 }
+        let seed = test_edit(peer, "seed", [
+            contract.Put { id: "map:m", body: std.json.encode(board) },
+            contract.Put { id: "fog:f", body: std.json.encode(maps.Fog { map: "map:m" }) },
+        ])
+        let _ = submit(mut owner, peer, seed)?
+        let original = ""
+        for i in 1..3 {
+            let expected: Map<str, str> = Map.new()
+            expected.insert("map:m", "1")
+            expected.insert("fog:f", "$i")
+            let stroke = maps.Stroke { campaign: campaign(owner), epoch: epoch(owner), key: "stroke$i",
+                id: "fog:f", map: "map:m", expected, value: 1, runs: [[i, 0, 1]] }
+            let raw = route(mut owner, peer, "fog.edit", std.json.encode(stroke), 5) { _key => .None }?
+            assert decode<contract.Receipt>(raw)?.undoable
+            let row = complete_read(mut owner, peer, "record.get", r#"{"id":"fog:f"}"#)?
+            assert row.len() > wire.MAX_FRAME && decode<contract.Row>(row)? == owner.state.rows.get("fog:f")?
+            if i == 1 { original = decode<contract.Row>(row)?.body }
+            let page = decode<Activity>(complete_read(mut owner, peer, "activity.list", "{}")?)?
+            assert page.more && page.groups.len() == 1 && page.groups[0] == owner.state.journal[i]
+        }
+        let previous = complete_read(mut owner, peer, "activity.list", r#"{"before":"3"}"#)?
+        assert decode<Activity>(previous)?.groups[0].key == "stroke1"
+        let undo = history.Request { campaign: campaign(owner), epoch: epoch(owner), key: "undo", target: "stroke2" }
+        let _ = route(mut owner, peer, "history.undo", std.json.encode(undo), 11) { _key => .None }?
+        assert revision(owner) == 4 && owner.state.rows.get("fog:f")?.body == original
+        let pending = stream_part(mut owner, peer, "activity.list", "{}", 12)?
+        let gm = peer.clone()
+        gm.role = "gm"
+        gm.id = 2
+        gm.capabilities = ["gm.control"]
+        connected(mut owner, gm)?
+        let _ = route(mut owner, gm, "history.clearActivity", "{}", 13) { _key => .None }?
+        let next = std.json.encode(sync.Continue { continuation: pending.continuation })
+        let .Err(e) = try stream_part(mut owner, peer, "state.continue", next, 14) else { assert false; return }
+        assert e.kind == "history.expired" && revision(owner) == 4
+        let empty = route(mut owner, peer, "activity.list", "{}", 15) { _key => .None }?
+        assert decode<Activity>(empty)?.groups.is_empty()
+    }
+}
+
+@tag("extended")
+test "an eighth full resolution fog stroke remains watchable after a cold owner reopen" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-cold-watch-")?
+        defer tmp.close()?
+        let path = tmp.join("full.campaign")?
+        lifecycle.create(path)?
+        let expected = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let writer = open(lock)?
+            defer close(move writer)?
+            let peer = test_client(writer)
+            let puts: Vec<contract.Put> = []
+            let board = maps.MapRecord { name: "Field", width: 4096, height: 4096, fogWidth: 4096, fogHeight: 4096 }
+            for i in 0..8 {
+                puts.push(contract.Put { id: "map:m$i", body: std.json.encode(board) })
+                puts.push(contract.Put { id: "fog:f$i", body: std.json.encode(maps.Fog { map: "map:m$i" }) })
+            }
+            let _ = submit(mut writer, peer, test_edit(peer, "initial", puts))?
+            for i in 0..8 {
+                let guards: Map<str, str> = Map.new()
+                guards.insert("map:m$i", "1")
+                guards.insert("fog:f$i", "1")
+                let stroke = maps.Stroke { campaign: campaign(writer), epoch: epoch(writer), key: "stroke$i",
+                    id: "fog:f$i", map: "map:m$i", expected: guards, value: 1, runs: [[0, 0, 1]] }
+                let result = route(mut writer, peer, "fog.edit", std.json.encode(stroke), i) { _key => .None }?
+                assert decode<contract.Receipt>(result)?.undoable
+            }
+            assert revision(writer) == 9 && take_output(mut writer).is_empty()
+            writer.state.rows.clone()
+        }
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let reader = open(lock)?
+        defer close(move reader)?
+        let peer = test_client(reader)
+        let binding = sync.Binding { identity: peer.packageId.clone(), nonce: peer.nonce.clone(),
+            connection: peer.id, campaign: peer.campaign.clone(), epoch: peer.epoch.clone() }
+        let cache = sync.cache()
+        let cursor = sync.attach(mut cache, binding)?
+        let part = stream_part(mut reader, peer, "state.watch", std.json.encode(cursor), 100)?
+        assert part.resyncRequired && part.pages == 2
+        loop {
+            let update = sync.accept(mut cache, binding, part, 100, reader.streamLimits)?
+            if update.done { break }
+            assert cache.cursor == 0 && cache.rows.is_empty()
+            let next = std.json.encode(sync.Continue { continuation: part.continuation })
+            part = stream_part(mut reader, peer, "state.continue", next, 100)?
+        }
+        assert cache.cursor == 9 && cache.rows == expected && reader.state.rows == expected
+        assert take_output(mut reader).is_empty()
     }
 }

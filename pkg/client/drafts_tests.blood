@@ -1,5 +1,27 @@
 namespace client;
 
+test "generated fog tracks only a new private sheet and never adopts an editable draft" {
+    let state = fixture()?
+    let guards: Map<str, str> = Map.new()
+    guards.insert("map:m", "6")
+    guards.insert("fog:f", "0")
+    let sheet = contract.Edit { campaign: "c", epoch: "e", key: "sheet", expected: guards,
+        rows: [contract.Put { id: "fog:f", body: r#"{"map":"map:m"}"# }] }
+    assert (try submit_fog(mut state, save())).is_err() && can_close(state)
+    assert (try submit_fog(mut state, sheet)).is_err() && can_close(state)
+    sheet.actor = "human"
+    sheet.rows[0].body = r#"{"map":"map:m","cells":"8"}"#
+    assert (try submit_fog(mut state, sheet)).is_err() && can_close(state)
+    sheet.rows[0].body = r#"{"map":"map:m"}"#
+    edit(mut state, "fog:f", "manual")?
+    assert (try submit_fog(mut state, sheet)).is_err() && state.drafts.get("fog:f")?.local == "manual"
+    discard(mut state, "fog:f")?
+    submit_fog(mut state, sheet)?
+    assert !can_close(state) && state.drafts.is_empty()
+    rejected(mut state, connection(1), "sheet")?
+    assert can_close(state) && ready(state)
+}
+
 priv fn save() -> contract.Edit {
     let guards: Map<str, str> = Map.new()
     guards.insert("session:s", "5")

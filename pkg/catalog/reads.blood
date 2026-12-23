@@ -31,6 +31,20 @@ priv fn head_fields() -> Vec<Field> {
     ]
 }
 
+priv fn part_result() -> str {
+    let fields = head_fields()
+    fields.push(field("resyncRequired", BOOLEAN))
+    fields.push(field("transfer", REQUIRED_TEXT))
+    fields.push(optional("page", NUMBER))
+    fields.push(optional("pages", NUMBER))
+    fields.push(field("index", NUMBER))
+    fields.push(field("count", NUMBER))
+    fields.push(field("bytes", NUMBER))
+    fields.push(field("continuation", TEXT))
+    fields.push(field("data", TEXT))
+    result(fields)
+}
+
 priv fn transfer(method: str) -> Spec {
     let more = method == "state.continue"
     let query = if more {
@@ -39,21 +53,17 @@ priv fn transfer(method: str) -> Spec {
         let rules = r#","dependentRequired":{"epoch":["after"],"after":["epoch"]},"if":{"properties":{"epoch":{"const":""}}},"then":{"properties":{"after":{"const":""}}},"else":{"properties":{"after":VERSION}}"#
         object([optional("epoch", TEXT), optional("after", TEXT)], true, rules.replace("VERSION", VERSION))
     }
-    let fields = head_fields()
-    fields.push(field("resyncRequired", BOOLEAN))
-    fields.push(field("transfer", REQUIRED_TEXT))
-    fields.push(field("index", NUMBER))
-    fields.push(field("count", NUMBER))
-    fields.push(field("bytes", NUMBER))
-    fields.push(field("continuation", TEXT))
-    fields.push(field("data", TEXT))
     Spec {
-        params: query, result: result(fields),
+        params: query, result: part_result(),
         guards: "For a snapshot omit both epoch and after, or send both empty. Otherwise send epoch and a decimal after. Continue in order on the same connection.",
         effects: if method == "state.watch" { "Subscribe to state.changed and start a fixed transfer." } else { "Read a fixed transfer." },
-        limits: "One transfer per connection. Use stdio for continuations and subscriptions.",
+        limits: "One transfer per connection. Use stdio for continuations and subscriptions. Join index/count parts per page (default 0 of 1). Install only after all pages at this head arrive. Up to 2 snapshot pages of 32 MiB each.",
         example: if more { r#"{"continuation":"opaque"}"# } else { "{}" },
     }
+}
+
+priv fn bounded(shape: str) -> str {
+    "{\"anyOf\":[$shape,${part_result()}]}"
 }
 
 priv fn nullable(shape: str) -> str {
@@ -85,7 +95,9 @@ priv fn activity() -> str {
 priv fn read(method: str) -> Spec fails { contract.Problem } {
     match method {
         "record.get" | "npc.get" => Spec {
-            params: params([field("id", if method == "npc.get" { typed_id("npc") } else { ID })]), result: row(), example: r#"{"id":"npc:n7"}"#,
+            params: params([field("id", if method == "npc.get" { typed_id("npc") } else { ID })]),
+            result: bounded(row()), example: r#"{"id":"npc:n7"}"#,
+            limits: "Large rows start a fixed transfer. Join data in order using state.continue on this connection.",
         }
         "roster.get" => Spec {
             params: params([field("id", typed_id("faction"))]), result: result([field("members", array(ID))]),
@@ -97,12 +109,13 @@ priv fn read(method: str) -> Spec fails { contract.Problem } {
             example: r#"{"key":"k9"}"#,
         }
         "history.status" => Spec {
-            params: params([]), result: result([field("undo", array(TEXT)), field("redo", array(TEXT))]),
-            limits: "Retained reversal keys in this owner session only.",
+            params: params([optional("eligibleOnly", BOOLEAN)]),
+            result: result([field("undo", array(TEXT)), field("redo", array(TEXT))]),
+            limits: "Retained keys in this owner session, oldest first. eligibleOnly filters to matching version guards. Recheck all constraints on reversal.",
         }
         "activity.list" => Spec {
-            params: params([optional("before", VERSION)]), result: activity(),
-            limits: "Newest retained groups after cutoff in ascending order, up to 786432 bytes. When more is true, pass the first revision as before.",
+            params: params([optional("before", VERSION)]), result: bounded(activity()),
+            limits: "Newest retained groups after cutoff, ascending, normally up to 786432 bytes. For an oversized group join data using state.continue. When more is true pass the first revision as before.",
         }
         _ => fail contract.Problem { kind: "method.not_found" }
     }

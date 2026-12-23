@@ -1,0 +1,154 @@
+namespace trial;
+
+// One real lab route. Capture validated player traffic only. "redraw" is
+// receiver intent, never a measurement of OS drawing, energy or visibility.
+pub struct Screen {
+    trial: Trial,
+    label: str,
+    width: u64,
+    height: u64,
+    frame: u64 = 0,
+    generation: str = "",
+    live: str = "",
+    previous: str = "",
+    deliveries: Vec<J> = [],
+}
+
+priv fn screen(root: str, label: str, width: u64, height: u64) -> Screen needs { OS, std.sys.Fs, std.sys.Env } {
+    let trial = start_trial(nested(root,label),.Lab,false)
+    trial.render = true
+    assert env("TRIAL_SUITE") == "render"
+    event("render-start",extent(width,height).s("fixture",label))
+    Screen { trial, label: label.clone(), width, height }
+}
+pub fn Screen.record(mut s: Screen, phase: str, events: Vec<J>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = std.mem.take(mut s.trial.observations)
+    let times = std.mem.take(mut s.trial.stamps)
+    assert rows == events && rows.len() == times.len()
+    let data = std.bytes.Bytes.new()
+    for i in 0..rows.len() {
+        let record = if rows[i].text("kind") == "wire" { rows[i].only(["kind","raw"]) } else { rows[i].clone() }
+        data.push_str(record.s("phase",phase).n("timeNs",times[i]).raw())
+        data.push_str("\n")
+    }
+    let path = "${env("TRIAL_LOG")}/${s.label}.jsonl.gz"
+    let .Ok(file) = try std.sys.Fs.open(path,.Append) else { assert false; return }
+    let compressed = std.compress.gzip.compress_level(data,1)
+    let ok = (try std.sys.Fs.write_all(file,compressed)).is_ok()
+    assert (try std.sys.Fs.close(move file)).is_ok() && ok
+}
+pub fn Screen.finish(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert s.trial.receiver.pid < 0 && s.trial.observations.is_empty() && s.trial.stamps.is_empty()
+    assert s.trial.stop().is_empty()
+    let report = obj().put("deliveries",array(s.deliveries)).s("fixture",s.label)
+        .s("captureSha256",file_sha("${env("TRIAL_LOG")}/${s.label}.jsonl.gz"))
+    event("render-complete",report)
+    report
+}
+pub fn Screen.observe(mut s: Screen, phase: str, pixels: str, start: bool, began: u64, digest: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let frame = if pixels.is_empty() { 0 } else { s.frame+1 }
+    let redraw = digest != s.live
+    let view = Plane { frame, pixels: pixels.clone(), width: s.width, height: s.height, redraw }
+    let boundary = OS.ns()
+    let seen = s.trial.expect(view,start)
+    let done = OS.ns()
+    let leases: u64 = 0
+    let chunks: u64 = 0
+    let lease_bytes: u64 = 0
+    let frame_bytes: u64 = 0
+    let ack_bytes: u64 = 0
+    let ack: u64 = 0
+    for i in 0..seen.len() {
+        let packet = seen[i]
+        if packet.text("kind") == "wire" {
+            if packet.get("value").has("frame") { chunks += 1; frame_bytes += packet.text("raw").len() }
+            else { leases += 1; lease_bytes += packet.text("raw").len() }
+        } else if packet.text("kind") == "ack" {
+            ack = s.trial.stamps[i]
+            ack_bytes += packet.text("raw").len()
+        }
+    }
+    let entry = obj().s("fixture",s.label).s("phase",phase).n("barrierNs",done-boundary)
+        .n("leaseCount",leases).n("leaseBytes",lease_bytes).n("frameBytes",frame_bytes).n("ackBytes",ack_bytes)
+    if began != 0 { assert ack >= began; entry = entry.n("ackCaptureNs",ack-began) }
+    if !pixels.is_empty() {
+        s.live = digest.clone()
+        s.frame = frame
+        s.deliveries.push(obj().s("phase",phase).n("frame",frame).s("digest",digest).n("chunks",chunks).put("redraw",flag(redraw)))
+    }
+    s.record(phase,seen)
+    let status = s.trial.status()
+    assert !status.yes("pending") && status.text("generation") == s.generation
+    assert status.num("frame") == s.frame && status.text("live") == s.live
+    event("render-phase",entry)
+    status
+}
+pub fn Screen.check(mut s: Screen, phase: str) -> J needs { OS, std.sys.Fs, std.sys.Env } { s.observe(phase,"",false,0,"") }
+pub fn Screen.start(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
+    let status = s.trial.start()
+    assert status.text("generation") != s.generation
+    s.generation = status.text("generation")
+    s.frame = 0
+    s.live = ""
+    s.previous = ""
+    let _ = s.observe("start","",true,0,"")
+}
+pub fn Screen.preview(mut s: Screen, source: str, expected: str) -> (J,str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let began = OS.ns()
+    let token = s.trial.token()
+    let status = s.trial.control.call("presenter.stage",token.s("source",source))
+    let stage = status.text("stage")
+    assert stage != "" && stage != s.previous && !status.yes("stale") && !status.yes("reviewed")
+    s.previous = stage.clone()
+    let proof = token.s("stage",stage).s("digest",status.text("digest"))
+    let length = s.width*s.height*6
+    let offset: u64 = 0
+    let pixels = ""
+    while offset < length {
+        if s.trial.deadline < now()+2000 { let _ = s.check("preview-renewal") }
+        let request = token.s("stage",stage).n("offset",offset)
+        let preview = s.trial.control.call("presenter.preview",request)
+        let part = preview.text("pixels")
+        assert preview.without(["pixels"]) == proof.merge(extent(s.width,s.height)).n("offset",offset)
+        assert part.len() == std.num.min(length-offset,CHUNK)
+        if expected == "" { pixels.push(part) }
+        else { assert part == chunk_at(expected,offset) }
+        offset += CHUNK
+    }
+    let ready = OS.ns()-began
+    if expected != "" { pixels = expected.clone() }
+    assert fingerprint(pixels,s.width,s.height) == proof.text("digest")
+    assert !s.check("preview").yes("reviewed")
+    event("render-preview",obj().s("fixture",s.label).n("previewNs",ready).s("previewDigest",proof.text("digest")))
+    (proof,pixels)
+}
+pub fn Screen.stage(mut s: Screen, source: str, pixels: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let (proof,_) = s.preview(source,pixels)
+    assert s.trial.control.call("presenter.review",proof).yes("reviewed") && s.check("review").yes("reviewed")
+    proof
+}
+pub fn Screen.promote(mut s: Screen, method: str, proof: J, pixels: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let began = OS.ns()
+    let result = s.trial.control.call("presenter.$method",proof)
+    assert result.yes("pending") && result.text("stage") == ""
+    assert s.observe(method,pixels,false,began,proof.text("digest")).text("mode") == "running"
+}
+pub fn Screen.approve(mut s: Screen, method: str, source: str, pixels: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let proof = s.stage(source,pixels)
+    s.promote(method,proof,pixels)
+}
+pub fn Screen.pause(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
+    let token = s.trial.token()
+    let _ = s.trial.control.call("presenter.pause",token)
+    assert s.check("pause").text("mode") == "paused"
+}
+pub fn Screen.stop(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
+    let began = OS.ns()
+    let token = s.trial.token()
+    let status = s.trial.control.call("presenter.stop",token)
+    assert status.text("mode") == "stopped" && status.text("live") == "" && status.text("stage") == ""
+    let blank = s.trial.blank()
+    assert blank == [blank_event()]
+    event("render-phase",obj().s("fixture",s.label).s("phase","stop").n("blankNs",OS.ns()-began))
+    s.record("stop",blank)
+}

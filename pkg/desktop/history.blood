@@ -27,7 +27,7 @@ priv fn review(mut s: State, direction: Direction) fails { contract.Problem } {
     if !client.ready(s.c) || !s.ctrl.trusted { fail issue("access.denied") }
     if s.reverse.is_some() { fail issue("owner.busy") }
     s.reverse = .Some(Reversal { direction, revision: s.c.cache.cursor, generation: s.ctx.generation })
-    enqueue(mut s, .History, "history.status", .Call { method: "history.status", params: "{}" })
+    enqueue(mut s, .History, "history.status", .Call { method: "history.status", params: r#"{"eligibleOnly":true}"# })
 }
 
 priv fn history_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {

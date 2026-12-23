@@ -191,3 +191,38 @@ test "author stroke keeps endpoints and never submits a direct map write" {
     assert path[path.len() - 1] == maps.Point { x: 6, y: 6 }
     assert drawn(mut f.s).is_empty()
 }
+
+test "return positions keep pan, zoom and marker but never restore obsolete rows or a gesture" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:b", maps.MapRecord { name: "Other", width: 64, height: 64 })
+    zoom(mut f.s, true)
+    zoom(mut f.s, true)
+    pan(mut f.s.camera, f.s.board.map, 75.0, -50.0)
+    focus_marker(mut f.s, true)
+    assert f.s.marker == "token:t" && f.s.camera.dx == 75.0 && f.s.camera.dy == -50.0
+    let mark = bookmark(f.s)
+    for id in ["map:m", "map:b"] {
+        select(mut f.s, f.c, id)?
+        fit(mut f.s.camera)
+        f.s.marker = ""
+        f.s.gesture.active = true
+        assert restore(mut f.s, f.c, mark) && bookmark(f.s) == mark && !f.s.gesture.active
+    }
+    select(mut f.s, f.c, "map:b")?
+    // At 4x the square map is now 800px across. A 760px viewport permits
+    // only 20px of horizontal offset. The original vertical pan still fits.
+    resize(mut f.s, 760.0, 320.0)
+    let _ = f.c.cache.rows.remove("token:t")
+    assert restore(mut f.s, f.c, mark)
+    assert f.s.camera.w == 760.0 && f.s.camera.h == 200.0 && f.s.marker == "pin:p"
+    assert f.s.camera.dx == 20.0 && f.s.camera.dy == -50.0 && f.s.camera.zoom == 4.0
+    let changed = f.c.cache.rows.get("map:m")?
+    changed.version = "2"
+    f.c.cache.rows.insert("map:m", changed)
+    assert !restore(mut f.s, f.c, mark) && f.s.camera.zoom == 1.0 && f.s.board.version == "2"
+    select(mut f.s, f.c, "map:b")?
+    let _ = f.c.cache.rows.remove("map:m")
+    assert !restore(mut f.s, f.c, mark) && selected(f.s) == "map:b"
+    let empty = bookmark(open())
+    assert !restore(mut f.s, f.c, empty) && selected(f.s) == "map:b"
+}

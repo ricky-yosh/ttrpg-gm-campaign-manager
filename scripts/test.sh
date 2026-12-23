@@ -1,11 +1,11 @@
 #!/bin/sh
 # Pass package paths for a focused check. --smoke uses existing binaries.
+# --trial SUITE [--case NAME] runs a single native process suite.
 set -eu
-unset CDPATH BLOOD_DB PYTHONOPTIMIZE
+unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 export BLOOD_SRC="$PWD/build/blood-src"
-export PYTHONDONTWRITEBYTECODE=1
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
@@ -32,18 +32,16 @@ native_checks() {
     scripts/blood test --engine native --skip-tag extended "$@"
 }
 
-if [ "${1:-}" = --smoke ]; then
-    python3 tests/cli/run.py build/release/campaign
-    python3 tests/recovery/run.py --case J1-S.6-missing-receipt
-    python3 tests/runtime/run.py build/release
-    PYTHONPATH=tests python3 -m unittest -v \
-        lab.test_debug.Debug.test_j2_s6_release_artifacts \
-        lab.test_debug.Debug.test_j2_s6_ordinary_denial \
-        lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
-    python3 tests/reveal/run.py --case J3.1 --case J3.2-visibility --case J3.3-edit \
-        --case J3.4-identical-resume --case J3.5-paused --case J3.6-snapshot
-    exit
-fi
+case ${1:-} in
+    --smoke) shift; exec scripts/trial.sh smoke "$@" ;;
+    --trial)
+        shift
+        if [ "$#" -eq 0 ]; then
+            echo "Use --trial SUITE [--case NAME]. See tests/native/README.md." >&2
+            exit 2
+        fi
+        exec scripts/trial.sh "$@" ;;
+esac
 
 if [ "$#" -gt 0 ]; then
     native_checks "$@"
@@ -60,6 +58,11 @@ for path in pkg/* cmd/*; do
 done
 [ "$#" -gt 0 ]
 scripts/blood --version
-python3 scripts/check-coverage.py
-python3 scripts/check-doc-links.py
 native_checks "$@"
+# The external driver has its own package graph and never links into an app.
+(
+    cd tests
+    ../scripts/blood check native
+    ../scripts/blood lint native
+    ../scripts/blood test --engine native native/driver_tests.blood
+)

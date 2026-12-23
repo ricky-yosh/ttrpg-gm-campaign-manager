@@ -1,0 +1,110 @@
+#!/bin/sh
+# Build only the external driver, in its own Blood workspace. Product builds
+# never see the driver's package manifest, FFI, or test-only entry points.
+set -eu
+unset CDPATH BLOOD_DB
+umask 077
+cd "$(dirname "$0")/.."
+export TRIAL_BASE="$(pwd -P)"
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
+case ${BLOOD_BIN:-} in
+    */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
+esac
+case ${1:-} in
+    gm|player|gate-r|gate-h|puzzle|incident)
+        if [ "$(uname -s)" != Darwin ]; then
+            echo "This trial requires macOS." >&2
+            exit 2
+        fi ;;
+esac
+# Keep optional binary profiles separate from the disposable test roots.
+# Only the comparing suites accept overrides. Smoke and distribution checks
+# always inspect this checkout's own builds.
+unset TRIAL_DEV TRIAL_RELEASE
+case ${1:-} in
+    history|media|service|audit|reveal|render|gm|puzzle|campaign|recovery|incident|cli|runtime)
+        suite=$1
+        shift
+        while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
+            [ -n "${2:-}" ] || exit 2
+            folder=$(cd -P -- "$2" && pwd -P)
+            if [ "$1" = --dev ]; then
+                [ -z "${TRIAL_DEV:-}" ] || exit 2
+                case $suite in campaign|recovery|incident|cli|runtime) exit 2 ;; esac
+                export TRIAL_DEV="$folder"
+            else
+                [ -z "${TRIAL_RELEASE:-}" ] || exit 2
+                export TRIAL_RELEASE="$folder"
+            fi
+            shift 2
+        done
+        set -- "$suite" "$@"
+        ;;
+esac
+if [ "${1:-}" = gate-h ]; then
+    TRIAL_NODE=$(command -v node)
+    export TRIAL_NODE
+    test -x /usr/bin/sandbox-exec
+    scripts/blood build puzzleprobe.main -o build/puzzleprobe
+    scripts/blood build puzzlepreview.main -o build/puzzlepreview
+fi
+export TRIAL_BIN="$TRIAL_BASE/build/trials"
+mkdir -p "$TRIAL_BIN" build/evidence/native
+export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"
+export TRIAL_PRESENTER_BLOB="$(git hash-object docs/architecture/presenter-checks.md)"
+export TRIAL_PUZZLE_BLOB="$(git hash-object docs/architecture/puzzles.md)"
+export TRIAL_BLOOD="$(scripts/blood --version)"
+export TRIAL_PLATFORM="$(uname -smr)"
+TRIAL_REVISION=$(git rev-parse HEAD 2>/dev/null || echo archive)
+if [ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
+    TRIAL_REVISION="$TRIAL_REVISION-dirty"
+fi
+export TRIAL_REVISION
+(
+    cd tests
+    ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
+)
+
+# Build the driver once per invocation. Smoke runs still get a fresh private
+# root, supervisor, case list and evidence directory for each suite.
+run_trial() (
+    case ${1:-} in
+        storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
+    esac
+    scratch="$TRIAL_BASE/build"
+    # The private observation sockets must fit sockaddr_un even under a long
+    # Actions checkout. Keep storage trials on the checkout's filesystem.
+    case "${1:-}" in runtime|reveal) scratch=/tmp ;; esac
+    if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
+    TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
+    export TRIAL_DIR
+    export TRIAL_SUITE="${1:-}"
+    trap 'rm -rf "$TRIAL_DIR"' EXIT
+    TRIAL_LOG=$(mktemp -d "$TRIAL_BASE/build/evidence/native/run-XXXXXXXX")
+    export TRIAL_LOG
+    echo "Native evidence $TRIAL_LOG"
+    # A signal delivered to the wrapper alone must not remove a live package.
+    # POSIX defers these traps until the foreground supervisor returns.
+    cancelled=0
+    trap 'cancelled=1' HUP INT TERM
+    result=0
+    "$TRIAL_BIN/trial" "$@" || result=$?
+    if [ "$result" = 125 ]; then
+        trap - EXIT
+        echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
+    fi
+    if [ "$cancelled" = 1 ] && [ "$result" = 0 ]; then result=143; fi
+    exit "$result"
+)
+
+if [ "${1:-}" = smoke ]; then
+    [ "$#" -eq 1 ] || exit 2
+    run_trial cli
+    run_trial recovery --case J1-S.6-missing-receipt
+    run_trial runtime
+    run_trial debug --case release-artifacts --case emitting-build --case ordinary-denial --case one-write
+    run_trial reveal --case J3.1 --case J3.2-visibility --case J3.3-edit \
+        --case J3.4-identical-resume --case J3.5-paused --case J3.6-snapshot
+else
+    run_trial "$@"
+fi

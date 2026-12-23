@@ -167,6 +167,22 @@ priv fn created(n: u64) -> contract.Group {
     }
 }
 
+test "an expired Activity continuation discards partial pages and rechecks the cutoff" {
+    let f = fixture()
+    defer finish(move f)
+    let rows: Map<str, contract.Row> = Map.new()
+    for n in 1..=2 { rows.insert("npc:n$n", created(n).changes[0].after.clone()) }
+    let _ = pump(mut f.link, mut f.client, 800, false)
+    watch(mut f, 2, rows)?
+    let latest = Page { groups: [created(2)], more: true, cutoff: "0" }
+    assert !answer(mut f, "activity.list", std.json.encode(latest), "").ready
+    assert !answer(mut f, "activity.list", "", "history.expired").ready
+    assert f.link.state.pages.newestFirst.is_empty()
+    let _ = answer(mut f, "state.head", r#"{"campaign":"c","epoch":"e","revision":"2","cutoff":"2"}"#, "")
+    assert answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"2","more":false}"#, "").ready
+    assert client.entries(f.client).is_empty() && f.client.cache.cutoff == 2
+}
+
 test "Activity pagination installs complete ascending pages only and a hint wakes exactly one pull" {
     let f = fixture()
     defer finish(move f)
@@ -203,4 +219,64 @@ test "only an explicit picker effect dispatches local image import" {
     let .Some(result) = answer.reply else { assert false; return }
     assert result.method == "image.import" && result.value.is_empty() && result.error == "invalid.params"
     assert answer.ready
+}
+
+priv fn sheet(key: str) -> gmview.Effect {
+    let guards: Map<str, str> = Map.new()
+    guards.insert("map:m", "1")
+    guards.insert("fog:sheet-1", "0")
+    .CreateFog(contract.Edit {
+        campaign: "c", epoch: "e", actor: "human", key: key.clone(), expected: guards,
+        rows: [contract.Put { id: "fog:sheet-1", body: r#"{"map":"map:m"}"# }],
+    })
+}
+
+test "a rejected fog creation leaves only real notes and a lost retry waits for its receipt" {
+    let f = fixture()
+    defer finish(move f)
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1", body: r#"{"name":"Map","width":8,"height":8}"# })
+    rows.insert("session:s", contract.Row { id: "session:s", version: "1", body: r#"{"name":"Play"}"# })
+    let _ = pump(mut f.link, mut f.client, 800, false)
+    watch(mut f, 1, rows)?
+    let _ = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    let note = r#"{"session":"session:s","text":"Private note"}"#
+    client.edit(mut f.client, "note:n", note)?
+    let drafts = f.client.drafts.clone()
+    for _ in 0..2 {
+        assert f.link.input.try_send(Work { generation: 1, method: "occupied" }).is_ok()
+    }
+    let .Err(stopped) = try submit(mut f.link, mut f.client, sheet("unsent")) else { assert false; return }
+    assert stopped.kind == "ipc.closed" && client.pending_key(f.client).is_empty() && f.client.drafts == drafts
+    for _ in 0..2 { let _ = take(f, "occupied") }
+    submit(mut f.link, mut f.client, sheet("attempt"))?
+    let failed = answer(mut f, "campaign.edit", "", "storage.write_failed")
+    assert failed.ready && f.client.drafts == drafts && client.pending_key(f.client).is_empty()
+    submit(mut f.link, mut f.client, sheet("retry"))?
+    let lost = answer(mut f, "campaign.edit", "", "write.uncertain")
+    assert !lost.ready && client.pending_key(f.client) == "retry" && !client.can_close(f.client)
+    assert (try submit(mut f.link, mut f.client, sheet("duplicate"))).is_err()
+    let _ = take(f, "close")
+    f.time = 1601
+    let _ = pump(mut f.link, mut f.client, f.time, false)
+    rows.insert("fog:sheet-1", contract.Row { id: "fog:sheet-1", version: "2", body: r#"{"map":"map:m"}"# })
+    watch(mut f, 2, rows)?
+    let recovered = answer(mut f, "receipt.get",
+        r#"{"receipt":{"key":"retry","revision":"2","versions":{"fog:sheet-1":"2"},"undoable":true}}"#, "")
+    assert recovered.reply.is_some() && client.pending_key(f.client).is_empty() && f.client.drafts == drafts
+    assert answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "").ready
+    let guards: Map<str, str> = Map.new()
+    guards.insert("session:s", "1")
+    guards.insert("note:n", "0")
+    submit(mut f.link, mut f.client, .Save(contract.Edit { campaign: "c", epoch: "e", key: "note",
+        expected: guards, rows: [contract.Put { id: "note:n", body: note.clone() }] }))?
+    let saved = answer(mut f, "campaign.edit",
+        r#"{"key":"note","revision":"3","versions":{"note:n":"3"},"undoable":true}"#, "")
+    assert !saved.ready && !client.can_close(f.client)
+    rows.insert("note:n", contract.Row { id: "note:n", version: "3", body: note })
+    let stream = sync.stream()
+    let request = sync.Request { binding: f.link.state.binding.clone(), allowed: true, nowMs: 1602 }
+    let part = sync.start(mut stream, request, false, sync.Cursor {}, 3, 0, rows, [], sync.Limits {})?
+    let installed = answer(mut f, "state.changesSince", std.json.encode(part), "")
+    assert installed.reply.is_some() && client.can_close(f.client) && f.client.drafts.is_empty()
 }

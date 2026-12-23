@@ -1,0 +1,231 @@
+namespace trial;
+
+priv const PART: u64 = 262144
+priv const HARBOR: str = "map:harbor"
+
+pub struct Asset {
+    digest: str,
+    data: str,
+    size: u64,
+}
+priv fn asset(width: u64, height: u64, pixel: str) -> Asset {
+    let image = ppm(width,height,pixel)
+    let data = image.text("hex")
+    let size = data.len()/2
+    Asset { digest: image.text("digest"), data, size }
+}
+pub fn Asset.id(a: Asset) -> J { obj().s("digest",a.digest) }
+pub fn Asset.inline(a: Asset) -> J { a.id().s("hex",a.data) }
+pub fn Asset.part(a: Asset, offset: u64) -> J {
+    let end = 2*std.num.min(offset+PART,a.size)
+    a.id().n("offset",offset).n("size",a.size).s("hex",a.data[2*offset..end])
+}
+pub fn Asset.upload(a: Asset, mut p: Peer) needs { OS, std.sys.Fs, std.sys.Env } {
+    let offset: u64 = 0
+    while offset < a.size {
+        let result = p.call("media.putPart",a.part(offset))
+        offset = std.num.min(offset+PART,a.size)
+        assert result == a.id().n("next",offset).put("complete",flag(offset == a.size))
+    }
+}
+pub fn Asset.check(a: Asset, mut p: Peer, offset: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let result = p.call("media.getPart",a.id().n("offset",offset))
+    assert result == a.part(offset)
+}
+priv fn inventory(path: str) -> J needs { std.sys.Fs } {
+    let result = obj()
+    for name in names("$path/assets") {
+        let file = "$path/assets/$name"
+        assert stat(file).kind == .File && file_sha(file) == name
+        result = result.n(name,stat(file).len)
+    }
+    result
+}
+priv fn collect(mut t: Trial, count: u64, expected: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.control.get("media.collect") == obj().n("removed",count)
+    let after = inventory(t.path)
+    assert after == expected
+    event("vault",after)
+}
+priv fn media_chunks(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let image = asset(4096,2048,"00ff23")
+    let key = image.digest
+    let methods = strings(t.data.get("catalog.methods"))
+    assert methods.contains("media.putPart") && methods.contains("media.getPart") && methods.contains("media.release")
+    assert !methods.contains("media.collect")
+    t.data.deny("media.collect",obj(),"access.denied")
+    t.data.deny("catalog.describe",obj().s("method","media.collect"),"method.not_found")
+    let head = t.data.get("state.head")
+    assert head.text("revision") == "0"
+    let first = image.id().n("size",image.size).n("offset",0).s("hex","50")
+    let invalid: Vec<J> = [first.s("hex",""),first.s("hex","F0"),first.s("hex","0"),first.s("digest",std.text.upper(key)),
+        first.put("offset",json("-1")),first.put("offset",flag(true)),first.put("size",json("1.5")),first.s("path","outside")]
+    for row in invalid { t.data.deny("media.putPart",row,"invalid.params") }
+    t.data.deny("media.putPart",first.n("size",25165851),"limit.exceeded")
+    t.data.deny("media.putPart",first.s("hex",repeat("ab",PART+1)),"limit.exceeded")
+    t.data.deny("media.putPart",first.n("size",1),"invalid.params")
+    t.data.deny("media.putPart",first.s("digest",sha("P")).n("size",1),"invalid.params")
+    assert inventory(t.path) == obj()
+    let one_byte = image.id().n("next",1).put("complete",flag(false))
+    assert t.cli("media.putPart",first) == one_byte
+    t.data.deny("media.putPart",first.n("offset",1).s("hex","36"),"invalid.params")
+    assert t.data.call("media.putPart",first) == one_byte
+    t.data.deny("media.putPart",first.n("offset",2),"invalid.params")
+    t.data.deny("media.putPart",first.n("offset",1).n("size",image.size-1),"invalid.params")
+    t.data.deny("media.putPart",first.n("offset",1).s("digest",sha("x")),"invalid.params")
+    let requested = image.id().n("offset",0)
+    t.data.deny("media.getPart",requested,"record.missing")
+    image.upload(mut t.data)
+    assert inventory(t.path) == obj().n(key,image.size)
+    t.data.deny("media.get",image.id(),"limit.exceeded")
+    image.check(mut t.data,0)
+    t.data.deny("media.getPart",requested.s("path","outside"),"invalid.params")
+    t.data.deny("media.release",image.id().s("path","outside"),"invalid.params")
+    let _ = t.refuse("media.getPart",requested.n("offset",PART),"invalid.params")
+    t.data.deny("media.getPart",requested.n("offset",PART+1),"invalid.params")
+    let offset = PART
+    while offset < image.size {
+        image.check(mut t.data,offset)
+        t.data.deny("media.getPart",requested.n("offset",offset),"invalid.params")
+        offset += PART
+    }
+    t.data.deny("media.getPart",requested.n("offset",image.size),"invalid.params")
+    assert t.data.call("media.release",image.id()) == obj()
+    assert t.data.get("state.head") == head && t.data.get("activity.list").get("groups") == array([]) && t.snapshot() == obj()
+    event("transfer",image.id().n("bytes",image.size).n("parts",(image.size+PART-1)/PART).s("revision","0"))
+}
+
+priv fn put_harbor(mut t: Trial, image: Asset, w: u64, h: u64, public: bool, before: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let body = obj().s("name","Harbor").n("width",w).n("height",h).s("image",image.digest).put("publicImage",flag(public))
+    let key = if before == "0" { "create" } else { "private" }
+    let params = edit(t.binding,key,guards([HARBOR],before),obj().put(HARBOR,body))
+    let result = t.data.call("campaign.edit",params)
+    assert result.get("versions") == obj().s(HARBOR,"${decimal(before)+1}") && result.yes("undoable")
+}
+priv fn replace_asset(mut t: Trial, old: Asset, next: Asset, version: str, inline: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let params = mutation(t.binding,"replace",obj().s(HARBOR,version)).s("id",HARBOR).s("oldDigest",old.digest).s("digest",next.digest)
+    if inline { params = params.s("hex",next.data) }
+    let result = t.data.call("map.replaceImage",params)
+    assert result == receipt_expected("replace","${decimal(version)+1}",[HARBOR])
+    assert t.data.call("map.replaceImage",params) == result
+    assert t.data.call("receipt.get",by_key("replace")) == obj().put("receipt",result)
+    result
+}
+priv fn clear_history(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let undo = t.data.get("history.status").get("undo")
+    assert undo.at(undo.len()-1).string() == "replace"
+    assert t.control.get("history.clearUndo") == obj() && t.data.get("history.status") == empty_history()
+}
+priv fn replay_asset(mut t: Trial, old: Asset, next: Asset, receipt: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let page = t.data.get("activity.list")
+    let groups = page.get("groups")
+    let group = groups.at(groups.len()-1)
+    assert group.text("key") == "replace" && group.text("revision") == receipt.text("revision")
+    let change = one(group.get("changes"))
+    assert change.get("before").get("body").text("image") == old.digest && change.get("after").get("body").text("image") == next.digest
+    collect(mut t,1,obj().n(next.digest,next.size))
+    t.data.deny("media.getPart",old.id().n("offset",0),"record.missing")
+    for i in 0..2 {
+        if i == 1 { t.restart() }
+        assert t.data.get("activity.list") == page
+        assert t.data.call("receipt.get",by_key("replace")) == obj().put("receipt",receipt)
+        assert t.data.call("record.get",by_id(HARBOR)) == change.get("after")
+        assert t.data.get("state.head").text("revision") == receipt.text("revision")
+        collect(mut t,0,obj().n(next.digest,next.size))
+    }
+    event("replay-only",obj().s("old",old.digest).s("current",next.digest).put("receipt",receipt))
+}
+
+priv fn media_readers(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = asset(512,342,"616263")
+    let next = asset(512,342,"78797a")
+    let both = obj().n(old.digest,old.size).n(next.digest,next.size)
+    old.upload(mut t.data)
+    collect(mut t,0,obj().n(old.digest,old.size))
+    put_harbor(mut t,old,512,342,false,"0")
+    assert t.data.call("media.release",old.id()) == obj()
+    old.check(mut t.data,0)
+    t.ensure_editor()
+    old.check(mut t.editor,0)
+    // Closing a one-shot reader drops its unfinished read pin.
+    assert t.cli("media.getPart",old.id().n("offset",0)) == old.part(0)
+    next.upload(mut t.data)
+    let receipt = replace_asset(mut t,old,next,"1",false)
+    assert t.data.call("media.release",next.id()) == obj()
+    collect(mut t,0,both)
+    clear_history(mut t)
+    collect(mut t,0,both)
+    assert t.data.call("media.release",old.id()) == obj()
+    t.data.deny("media.getPart",old.id().n("offset",PART),"invalid.params")
+    collect(mut t,0,both)
+    let offset = PART
+    while offset < old.size { old.check(mut t.editor,offset); offset += PART }
+    assert t.editor.call("media.release",old.id()) == obj()
+    replay_asset(mut t,old,next,receipt)
+}
+priv fn media_staged(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = asset(2,2,"616263")
+    let next = asset(2,2,"78797a")
+    assert t.cli("media.put",old.inline()) == old.id()
+    put_harbor(mut t,old,2,2,true,"0")
+    let _ = t.start()
+    let token = t.token()
+    let stage = t.control.call("presenter.stage",token.s("source",HARBOR))
+    assert stage.text("stage") != "" && !stage.yes("stale") && stage.text("live") == ""
+    put_harbor(mut t,old,2,2,false,"1")
+    let receipt = replace_asset(mut t,old,next,"2",true)
+    clear_history(mut t)
+    let stale = t.status()
+    assert stale.text("stage") == stage.text("stage") && stale.yes("stale") && stale.text("live") == ""
+    collect(mut t,0,obj().n(old.digest,old.size).n(next.digest,next.size))
+    let _ = t.expect(Plane {},true)
+    t.end_view()
+    replay_asset(mut t,old,next,receipt)
+}
+priv fn media_backup(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = asset(512,320,"616263")
+    let next = asset(512,320,"78797a")
+    let original = obj().n(old.digest,old.size)
+    assert t.data.call("media.put",old.inline()) == old.id()
+    put_harbor(mut t,old,512,320,false,"0")
+    let dest = "${t.root}/copy.campaign"
+    let backup = command(t.root,[binary(),"backup",t.path.clone(),dest.clone(),"--json"])
+    let _ = backup.run().machine("owner.busy")
+    assert !exists(dest) && t.stop().is_empty()
+    let child = backup.start()
+    child.close_in()
+    let end = now()+30000
+    let stage = false
+    while !stage {
+        for path in names(t.root) { if path.starts_with(".campaign-stage-") { stage = true } }
+        assert child.alive() && now() < end
+        if !stage { OS.sleep(1) }
+    }
+    // A missed schedule is a failure. Confirm WIFSTOPPED before the second
+    // owner tries to acquire the same source lock.
+    child.suspend()
+    assert !exists(dest)
+    let blocked = command(t.root,["${release()}/campaign-owner",t.path.clone()]).run()
+    assert blocked.code == 1 && blocked.err.trim() == "owner.busy" && inventory(t.path) == original
+    child.resume()
+    assert child.finish().machine("") == json(r#"{"ok":true}"#)
+    assert inventory(dest) == original
+    t.launch()
+    let receipt = replace_asset(mut t,old,next,"1",true)
+    collect(mut t,0,original.n(next.digest,next.size))
+    clear_history(mut t)
+    replay_asset(mut t,old,next,receipt)
+    assert inventory(dest) == original
+    event("backup",json(r#"{"backupBlockedOwner":true,"ownerBlockedBackup":true,"copyPreserved":true}"#))
+}
+priv fn media_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,if name == "transfer" { .Auto } else { .Lab },false)
+    match name {
+        "transfer" => media_chunks(mut t),
+        "readers" => media_readers(mut t),
+        "staged" => media_staged(mut t),
+        "backup" => media_backup(mut t),
+        _ => { assert false },
+    }
+    assert t.stop().is_empty()
+}

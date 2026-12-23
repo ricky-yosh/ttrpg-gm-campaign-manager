@@ -1,0 +1,113 @@
+namespace trial;
+
+// Independent evaluator for the advertised 2020-12 subset. Refuse new
+// keywords and patterns until this evaluator knows their semantics.
+priv fn ascii_word(text: str, prefix: bool) -> bool {
+    if text.len() == 0 || text.len() > 64 { return false }
+    for ch in text.chars() {
+        if ch >= 97 && ch <= 122 { continue }
+        if !prefix && (ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 || ch == 95 || ch == 45) { continue }
+        return false
+    }
+    true
+}
+priv fn matches(pattern: str, text: str) -> bool {
+    match pattern {
+        "" => true,
+        r"^[^\x00-\x1f\x7f]+$" => key_matches(pattern,text),
+        r"^(0|[1-9][0-9]{0,19})$" => {
+            if text == "0" { return true }
+            if text.len() == 0 || text.len() > 20 || text.starts_with("0") { return false }
+            for ch in text.chars() { if ch < 48 || ch > 57 { return false } }
+            true
+        },
+        r"^[0-9a-f]{32}$" => text.len() == 32 && lowercase_hex(text),
+        r"^[0-9a-f]{64}$" => text.len() == 64 && lowercase_hex(text),
+        r"^[A-Za-z0-9_-]{1,64}$" => ascii_word(text,false),
+        _ => {
+            let parts = pattern.split(":")
+            assert parts.len() == 2 && parts[1] == r"[A-Za-z0-9_-]{1,64}$"
+            let id = text.split(":")
+            let kind = parts[0]
+            let generic = kind == "^[a-z]{1,64}"
+            if !generic {
+                assert kind.starts_with("^(") && kind.ends_with(")")
+                for k in kind[2..kind.len()-1].clone().split("|") { assert ascii_word(k,true) }
+            }
+            if id.len() != 2 || !ascii_word(id[0],true) || !ascii_word(id[1],false) { return false }
+            generic || kind[2..kind.len()-1].clone().split("|").contains(id[0])
+        },
+    }
+}
+priv fn is_type(v: J, ty: str) -> bool {
+    match ty {
+        "string" => v.value.is_str(),
+        "array" => v.value.is_array(),
+        "object" => v.value.is_object(),
+        "boolean" => v.value.is_bool(),
+        "integer" => v.value.as_u64().is_some() || v.value.as_i64().is_some(),
+        "null" => v.value.is_null(),
+        _ => { assert false; false },
+    }
+}
+priv fn within(spec: J, size: u64, min: str, max: str) -> bool {
+    (!spec.has(min) || spec.num(min) <= size) && (!spec.has(max) || size <= spec.num(max))
+}
+priv fn required(fields: J, value: J) -> bool {
+    for field in fields.list() { if !value.has(field.string()) { return false } }
+    true
+}
+// Compare signed offsets and u64 revision limits without converting through a float.
+priv fn at_most(a: J, b: J) -> bool {
+    assert is_type(a,"integer") && is_type(b,"integer")
+    if a.value.as_u64() is .Some(left) {
+        if b.value.as_u64() is .Some(right) { return left <= right }
+        return left == 0 && b.value.as_i64() == .Some(0)
+    }
+    if b.value.as_u64().is_some() { return true }
+    let .Some(x) = a.value.as_i64() else { assert false; return false }
+    let .Some(y) = b.value.as_i64() else { assert false; return false }
+    x <= y
+}
+priv fn valid(spec: J, value: J) -> bool {
+    if spec.value.is_bool() { return spec == flag(true) }
+    let known: Vec<str> = [r"$schema","description","default","type","enum","const","anyOf","oneOf","if","then",
+        "else","required","dependentRequired","properties","additionalProperties","items","minLength","maxLength",
+        "minItems","maxItems","minimum","maximum","pattern"]
+    for k in spec.keys() { assert known.contains(k) }
+    if spec.has("type") && !is_type(value,spec.text("type")) { return false }
+    if spec.has("enum") && !spec.get("enum").list().contains(value) { return false }
+    if spec.has("const") && value != spec.get("const") { return false }
+    for key in ["anyOf","oneOf"] {
+        if spec.has(key) {
+            let count: u64 = 0
+            for option in spec.get(key).list() { if valid(option,value) { count += 1 } }
+            if count == 0 || key == "oneOf" && count != 1 { return false }
+        }
+    }
+    if spec.has("if") {
+        let branch = if valid(spec.get("if"),value) { "then" } else { "else" }
+        if !valid(spec.or(branch,obj()),value) { return false }
+    }
+    if value.value.is_object() {
+        if !required(spec.or("required",array([])),value) { return false }
+        let deps = spec.or("dependentRequired",obj())
+        for k in deps.keys() { if value.has(k) && !required(deps.get(k),value) { return false } }
+        let fields = spec.or("properties",obj())
+        let extra = spec.or("additionalProperties",obj())
+        for k in value.keys() {
+            if !valid(fields.or(k,extra),value.get(k)) { return false }
+        }
+    } else if value.value.is_str() {
+        let s = value.string()
+        return within(spec,s.char_count(),"minLength","maxLength") && matches(spec.or("pattern",word("")).string(),s)
+    } else if value.value.is_array() {
+        if !within(spec,value.len(),"minItems","maxItems") { return false }
+        let items = spec.or("items",obj())
+        for item in value.list() { if !valid(items,item) { return false } }
+    } else if is_type(value,"integer") {
+        if spec.has("minimum") && !at_most(spec.get("minimum"),value) { return false }
+        if spec.has("maximum") && !at_most(value,spec.get("maximum")) { return false }
+    }
+    true
+}

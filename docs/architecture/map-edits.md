@@ -15,6 +15,8 @@ Keep the preview local to the GM view. Capture the target ID, map, geometry and 
 
 ## Commit and reverse
 
+**Add concealed fog** sends one guarded creation. The [private client](../../pkg/client/drafts.blood) tracks the key and new row until the receipt and change feed agree. It creates no editor draft. A rejected request can be retried without leaving an inaccessible record. After uncertain I/O, look up the original key before allowing a retry. Other drafts stay untouched.
+
 Use the [owner commit protocol](save.md#commit-protocol), including receipt lookup before version checks. Reject unchanged destinations, empty edits, malformed, overlapping or out-of-bounds spans and cells already at the requested value. Validate sorted maximal runs and bound their total area before expansion.
 
 Admit these gestures only if the [request](rpc.md#wire-contract) and its complete inverse fit their respective limits. Otherwise ask for a smaller gesture before writing anything. Never split a release into independent commits. See [history limits](history.md#one-journal-different-lifetimes) for other commands.

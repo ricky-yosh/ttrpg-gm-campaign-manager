@@ -6,19 +6,11 @@ Build both configurations from the [beta guide](../beta.md#building-and-checking
 
 ```sh
 build/dev/campaign-debug --help
-PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
+scripts/test-debug.sh --case one-write
+scripts/test-debug.sh --case unused-arms
 ```
 
-Use [Trial](../../tests/lab/host.py) to explore the command set from a development checkout. This example creates a new scratch package, seeds the small `clue-v1` recipe and arms one operation. Leaving the block discards the unused arm and the fixture.
-
-```sh
-PYTHONPATH=tests python3 -B - <<'PY'
-from lab.host import Trial
-with Trial() as trial:
-    trial.clue()
-    print(trial.arm("k9"))
-PY
-```
+The [Blood driver](../../tests/native/debug.blood) uses a [private launch](../../tests/native/host.blood) for `clue-v1`. The first case targets one operation and retries it. The second checks that an unused arm expires. The [runner](../../tests/native/README.md) accepts no campaign path.
 
 ## Disposable setup
 

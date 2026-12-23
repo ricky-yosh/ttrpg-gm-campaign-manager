@@ -166,6 +166,8 @@ test "session reversals require a confirmed current key, identity and revision" 
     review(mut s, .Undo)?
     let .Some(read) = s.ordinary.take() else { assert false; return }
     assert read.method == "history.status" && s.privateCall.is_none()
+    let .Call { params: filter, .. } = read.effect else { assert false; return }
+    assert filter == r#"{"eligibleOnly":true}"#
     history_reply(mut s, status)?
     let .Some(seen) = s.reverse.clone() else { assert false; return }
     assert seen.target == "b" && s.privateCall.is_none()
@@ -180,6 +182,25 @@ test "session reversals require a confirmed current key, identity and revision" 
     assert call.method == "history.redo" && call.port == .History
     let params = std.json.decode<history.Request>(call.params)?
     assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
+}
+
+test "a filtered Undo confirmation sends the independent key and cannot follow a newer revision" {
+    let s = connected()?
+    let status = gmview.Reply { method: "history.status", value: r#"{"undo":["prep"],"redo":["undo-b"]}"# }
+    review(mut s, .Undo)?
+    let _ = s.ordinary.take()
+    history_reply(mut s, status)?
+    let .Some(old) = s.reverse.clone() else { assert false; return }
+    assert old.target == "prep"
+    s.c.cache.cursor += 1
+    assert (try reverse(mut s, old)).is_err() && s.privateCall.is_none()
+    review(mut s, .Undo)?
+    let _ = s.ordinary.take()
+    history_reply(mut s, status)?
+    let .Some(current) = s.reverse.clone() else { assert false; return }
+    reverse(mut s, current)?
+    let .Some(call) = s.privateCall.take() else { assert false; return }
+    assert call.method == "history.undo" && std.json.decode<history.Request>(call.params)?.target == "prep"
 }
 
 test "a quiet Follow cue leaves a matched search command usable" {
@@ -209,4 +230,75 @@ test "closing guards pending map writes while ignoring background reads" {
     assert dirty(s)
     s.writing = false
     assert !dirty(s)
+}
+
+test "Show on Map twice and Back restore private notes, focus and the original board without publication" {
+    let s = connected()?
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let rows = s.c.cache.rows.clone()
+    for id in ["map:a", "map:b"] {
+        let body = std.json.encode(maps.MapRecord { name: id.clone(), width: 64, height: 64 })
+        rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body })
+    }
+    let before = contract.Row { id: "pin:p", version: "1",
+        body: std.json.encode(maps.Pin { map: "map:b", label: "Mill", x: 2, y: 3 }) }
+    let after = contract.Row { id: "pin:p", version: "2",
+        body: std.json.encode(maps.Pin { map: "map:b", label: "Mill", x: 5, y: 5 }) }
+    rows.insert("pin:p", after.clone())
+    let access = audit.classify(after, maps.links(after)?, rows)?
+    let change = contract.Change { before, after, oldAccess: access.clone(), newAccess: access, geometry: "1" }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: "move",
+        actor: "agent", origin: "cli", method: "pin.move", changes: [change] }
+    let stream = sync.stream()
+    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 20 },
+        false, sync.Cursor {}, 2, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, part, 20, sync.Limits {})?
+    client.refresh(mut s.c, b, [group], "0")?
+    assert client.command(mut s.c, "Agent Activity")
+    s.notes = true
+    navigate(mut s, .Map)
+    refresh(mut s)
+    assert s.ctx.map == "map:a"
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    let original = gmmap.bookmark(s.board)
+    s.lastField = ui.key("notes")
+    s.c.editor = client.Editor { route: "Map", focus: "notes", caret: 2, anchor: 1, scroll: 80, composition: "書" }
+    let editor = s.c.editor.clone()
+    client.edit(mut s.c, "note:private", "private notes")?
+    let drafts = s.c.drafts.clone()
+    s.table.current.mode = "paused"
+    s.table.current.frame = 9
+    s.table.current.live = "approved"
+    let live = s.table.current.clone()
+    update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
+    assert s.back.is_none() && gmmap.bookmark(s.board) == original
+    for _ in 0..2 {
+        update(mut s, .Activity(.Replay { revision: 2, id: "pin:p" }), mut cmds)?
+        assert s.tab == .Map && s.ctx.map == "map:b" && s.back.is_some()
+    }
+    assert cmds.is_empty()
+    update(mut s, .Back, mut cmds)?
+    let .Some(.Focus { key }) = cmds.pop() else { assert false; return }
+    assert key == ui.key("notes") && cmds.is_empty() && s.back.is_none()
+    assert gmmap.bookmark(s.board) == original && s.ctx.map == "map:a"
+    assert s.c.drafts == drafts && s.c.editor == editor && s.c.panel.selected == 0
+    assert s.c.cache.cursor == 2 && s.table.current == live && s.press.is_none()
+    assert s.ordinary.is_none() && s.privateCall.is_none()
+
+    // A replacement snapshot during replay can remove the original board.
+    // Back still restores the private editor and never resurrects old artwork.
+    update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
+    update(mut s, .Activity(.Replay { revision: 2, id: "pin:p" }), mut cmds)?
+    rows.insert("map:a", contract.Row { id: "map:a", version: "3", body: "null" })
+    let replacement = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 30 },
+        false, sync.Cursor {}, 3, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, replacement, 30, sync.Limits {})?
+    refresh(mut s)
+    update(mut s, .Back, mut cmds)?
+    let .Some(.Focus { key: restored }) = cmds.pop() else { assert false; return }
+    assert restored == ui.key("notes") && cmds.is_empty() && s.back.is_none()
+    assert s.ctx.map == "map:b" && s.notice == "The original map changed or is unavailable."
+    assert s.c.drafts == drafts && s.c.editor == editor && s.c.cache.cursor == 3
+    assert s.table.current == live && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
 }

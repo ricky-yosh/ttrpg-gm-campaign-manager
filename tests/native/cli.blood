@@ -1,0 +1,222 @@
+namespace trial;
+
+// Each call starts the installed regular CLI. No command registry is shared.
+pub struct Cli { root: str, path: str = "" }
+
+pub fn Cli.prepare(c: Cli, args: Vec<str>) -> Command needs { std.sys.Env } {
+    let argv: Vec<str> = [binary()]
+    if !c.path.is_empty() { argv.append_cloned(["--package", c.path.clone()]) }
+    argv.append_cloned(args)
+    let cmd = command(c.root, argv)
+    cmd.set("CGM_DIAGNOSTICS", "0")
+    cmd
+}
+pub fn Cli.machine(c: Cli, args: Vec<str>, error: str) -> J needs { OS, std.sys.Env } {
+    let cmd = c.prepare(args)
+    cmd.args.push("--json")
+    let child = cmd.start()
+    child.finish_by(now() + 45000).machine(error)
+}
+pub fn Cli.call(c: Cli, args: Vec<str>) -> J needs { OS, std.sys.Env } { c.machine(args, "") }
+pub fn Cli.deny(c: Cli, args: Vec<str>, error: str) needs { OS, std.sys.Env } {
+    assert !error.is_empty()
+    let _ = c.machine(args, error)
+}
+
+priv fn key_matches(pattern: str, s: str) -> bool {
+    // Independent interpretation of the exact published regular expression.
+    // Reject unknown patterns instead of silently treating them as equivalent.
+    assert pattern == r"^[^\x00-\x1f\x7f]+$"
+    for ch in s.chars() { if ch < 32 || ch == 127 { return false } }
+    !s.is_empty()
+}
+
+priv fn cli_offline(c: Cli, path: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let help = c.prepare(["--help"]).run().ok()
+    assert help.contains("diagnostics export REF") && help.contains("npc update")
+    assert help.contains("media import FILE") && help.contains("media export DIGEST NEW.ppm")
+    let meta = c.call(["--help"])
+    assert meta.text("source") == "local" && help.contains("Static command reference")
+    c.deny(["--capability", "history.query", "--help"], "invalid.params")
+    for hidden in ["debug.", "history.clear", "presenter.", "map.apply", "map.review", "media.collect"] {
+        assert !help.contains(hidden) && !meta.raw().contains(hidden)
+    }
+    for name in ["npc.get", "npc.update", "history.query", "map.propose"] {
+        assert meta.get("methods").list().contains(word(name))
+        let spec = c.call(["describe", name.clone()])
+        assert spec.text("method") == name && spec.text("version") == "1.0" && spec.text("source") == "local"
+        assert !spec.get("params").yes("additionalProperties")
+        for member in ["params", "result", "error"] {
+            assert spec.get(member).text(r"$schema") == "https://json-schema.org/draft/2020-12/schema"
+        }
+        for key in spec.get("params").get("required").list() { assert spec.get("example").has(key.string()) }
+    }
+    for name in ["media.getPart", "media.putPart", "media.release"] {
+        assert meta.get("methods").list().contains(word(name))
+        let spec = c.call(["describe", name.clone()])
+        let grant = if name == "media.putPart" { "media.write" } else { "state.read" }
+        assert spec.get("capabilities") == words([grant])
+        assert !spec.get("params").yes("additionalProperties")
+    }
+    c.deny(["describe", "media.collect"], "method.not_found")
+    for name in ["campaign.edit", "npc.update"] {
+        let spec = c.call(["describe", name.clone()])
+        let pattern = spec.get("params").get("properties").get("key").text("pattern")
+        for key in ["x", "k9", spec.get("example").text("key")] { assert key_matches(pattern, key) }
+        for key in ["\x00", "k\x1f", "\x7f"] { assert !key_matches(pattern, key) }
+    }
+    c.deny(["describe", "debug.arm"], "method.not_found")
+    c.deny(["--role", "gm"], "invalid.params")
+    assert c.call(["diagnostics", "list"]).get("incidents") == array([])
+    let denied = c.prepare(["diagnostics", "export", "PRIVATE_REF", "--json"]).run()
+    assert !denied.out.contains("PRIVATE_REF") && !denied.err.contains("PRIVATE_REF")
+    let _ = denied.machine("diagnostics.unavailable")
+    assert c.call(["create", path.clone()]) == json(r#"{"ok":true}"#)
+    let manifest = read_bytes("$path/manifest.json")
+    assert c.prepare(["create", path.clone(), "--json"]).run().code != 0
+    assert manifest == read_bytes("$path/manifest.json")
+}
+
+priv fn cli_media(c: Cli) needs { OS, std.sys.Fs, std.sys.Env } {
+    let source = "${c.root}/Private map.ppm"
+    let dest = "${c.root}/Exported map.ppm"
+    let content = std.bytes.of_str("P6\n384 256\n255\n")
+    for i in 0..294912 { content.push((i % 256).to_u8()) }
+    write_bytes(source, content)
+    let digest = sha(content)
+    c.deny(["--capability", "state.read", "media", "import", source.clone()], "access.denied")
+    let info = c.call(["--capability", "media.write", "media", "import", source])
+    let meta = obj().s("digest", digest).n("size", content.len())
+    assert info == meta.n("width", 384).n("height", 256)
+    c.deny(["--capability", "media.write", "media", "export", digest.clone(), dest.clone()], "access.denied")
+    assert !exists(dest)
+    assert c.call(["--capability", "state.read", "media", "export", digest, dest.clone()]) == meta
+    assert read_bytes(dest) == content && permissions(dest) == 384
+}
+
+priv fn frame(id: str, method: str, params: J) -> J {
+    obj().s("jsonrpc", "2.0").s("id", id).s("method", method).put("params", params)
+}
+
+priv fn cli_catalog(c: Cli, local: Cli) needs { OS, std.sys.Env } {
+    let live = c.call(["describe", "npc.update"])
+    let spec = local.call(["describe", "npc.update"])
+    assert live.text("source") == "owner" && spec.text("source") == "local"
+    assert live.without(["source"]) == spec.without(["source"])
+    for method in ["media.getPart", "media.putPart", "media.release", "map.replaceImage"] {
+        let desc = c.call(["describe", method.clone()])
+        assert desc.text("source") == "owner"
+        assert desc.get("params") == local.call(["describe", method.clone()]).get("params")
+        if method == "map.replaceImage" { assert !desc.get("params").get("required").list().contains(word("hex")) }
+    }
+    c.deny(["describe", "media.collect"], "method.not_found")
+    let discovery = c.call(["--help"])
+    assert discovery.text("source") == "owner" && discovery.get("methods") == c.call(["methods"])
+    let limited = c.call(["--capability", "catalog", "--capability", "history.query", "--help"])
+    assert limited.text("source") == "owner"
+    assert limited.get("methods") == words(["catalog.methods", "catalog.describe", "history.query"])
+    assert !limited.raw().contains("npc.update") && !limited.raw().contains("search TEXT")
+    c.deny(["--capability", "history.query", "list"], "access.denied")
+    assert c.call(["--capability", "history.query", "--help"]).get("methods") == array([])
+    c.deny(["--capability", "catalog", "describe", "history.query"], "method.not_found")
+    c.deny(["--capability", "history.query", "head"], "access.denied")
+}
+
+priv fn cli_edit(c: Cli, local: Cli, binding: J) needs { OS, std.sys.Env } {
+    let campaign = binding.text("campaign")
+    let epoch = binding.text("epoch")
+    let empty = c.call(["types"])
+    assert empty.get("types").num("npc") == 0 && empty.text("epoch") == epoch
+    let create: Vec<str> = ["put", "npc:n7", r#"{"name":"Oak","text":"line one\nline two"}"#,
+                  "--campaign", campaign.clone(), "--epoch", epoch.clone(), "--key", "add", "--expect", "0"]
+    let prepare = create.clone()
+    prepare.push("--prepare")
+    let prepared = c.call(prepare)
+    assert prepared.get("expected") == obj().s("npc:n7", "0")
+    let first = c.call(create)
+    assert c.call(["edit", prepared.raw()]) == first
+    let before = c.call(["npc", "get", "n7"])
+    assert before.text("version") == first.get("versions").text("npc:n7")
+    let rename: Vec<str> = ["npc", "update", "n7", "--campaign", campaign.clone(), "--epoch", epoch.clone(),
+                  "--expect", before.text("version"), "--name", "Willow 日本", "--actor", "agent", "--key", "rename"]
+    let receipt = c.call(rename)
+    let rev = receipt.text("revision")
+    assert c.call(rename) == receipt
+    let stale = rename.slice(0, rename.len()-1)
+    stale.push("stale")
+    let conflict = c.machine(stale, "conflict.version").get("error").get("data")
+    assert conflict.get("current").text("npc:n7") == rev && conflict.text("retry") == "reconcile"
+    assert c.call(["receipt", "rename"]).get("receipt") == receipt
+    let found = c.call(["search", "WILLOW", "--type", "npc"])
+    assert found.get("records") == array([obj().s("id", "npc:n7").s("version", rev).s("label", "Willow 日本")])
+    assert c.call(["receipt", "stale"]).get("receipt").value.is_null()
+    assert c.call(["get", "npc:n7"]).get("body").text("text") == "line one\nline two"
+    let activity = c.call(["activity"])
+    assert activity.get("groups").column("key") == words(["add", "rename"]) && !activity.yes("more")
+    assert c.call(["activity", "--before", rev.clone()]).get("groups").column("key") == words(["add"])
+    let page = c.call(["history", "--target", "npc:n7", "--limit", "1"])
+    assert page.num("count") == 1 && page.text("next") != "" && !page.yes("incompleteHistory")
+    for key in ["key", "epoch", "campaign", "head", "method"] { assert !page.get("groups").at(0).has(key) }
+
+    let params = obj().s("id", "npc:n7")
+    let stream = c.prepare(["stdio"]).start()
+    for req in [frame("read", "npc.get", params), frame("bad", "npc.get", params.s("role", "gm")), frame("unknown", "debug.arm", obj())] {
+        send(stream.input, "${req.raw()}\n")
+    }
+    let lines = stream.finish().ok().lines()
+    assert lines.len() == 3
+    let replies = array([json(lines[0]), json(lines[1]), json(lines[2])])
+    assert replies.column("id") == words(["read", "bad", "unknown"])
+    assert replies.at(0).get("result").get("body").text("name") == "Willow 日本"
+    assert replies.at(1).get("error").get("code") == json("-32602")
+    assert replies.at(2).get("error").get("code") == json("-32601")
+    assert c.call(["head"]).text("revision") == rev
+
+    let backup = "${c.root}/backup.campaign"
+    let end = now() + 10000
+    while true {
+        let output = local.prepare(["backup", c.path.clone(), backup.clone(), "--json"]).run()
+        if output.code == 0 { break }
+        let _ = output.machine("owner.busy")
+        assert now() < end
+        OS.sleep(50)
+    }
+    let restored = Cli { root: c.root.clone(), path: "${c.root}/restored.campaign" }
+    let _ = local.call(["restore", backup, restored.path.clone()])
+    let after = restored.call(["head"])
+    assert after.text("campaign") == campaign && after.text("epoch") != epoch && after.text("revision") == rev
+    restored.deny(create, "binding.mismatch")
+    let _ = restored.call(["delete", "npc:n7", "--campaign", after.text("campaign"), "--epoch", after.text("epoch"),
+                           "--key", "remove", "--expect", rev])
+    assert restored.call(["list", "--type", "npc"]).get("records") == array([])
+}
+
+priv fn cli_fog(c: Cli) needs { OS, std.sys.Env } {
+    let binding = c.call(["hello"]).only(["campaign", "epoch"])
+    let seed = binding.merge(json(r#"{"key":"seed","rows":[{"id":"map:m","body":{"name":"Field","width":2048,"height":2048,"fogWidth":2048,"fogHeight":2048}},{"id":"fog:f","body":{"map":"map:m"}}],"expected":{"map:m":"0","fog:f":"0"}}"#))
+    let v = c.call(["edit", seed.raw()]).text("revision")
+    let stroke = binding.merge(json(r#"{"key":"stroke","id":"fog:f","map":"map:m","value":1,"runs":[[0,0,1]]}"#))
+        .put("expected", obj().s("map:m", v).s("fog:f", v))
+    let receipt = c.call(["fog", "edit", stroke.raw()])
+    let row = c.call(["get", "fog:f"])
+    assert row.text("version") == receipt.text("revision")
+    assert row.get("body").text("cells") == "8${repeat("0", 1048575)}"
+    let page = c.call(["activity"])
+    assert page.yes("more") && page.get("groups").len() == 1
+    assert page.get("groups").at(0).get("changes").at(0).get("after") == row
+    assert c.call(["activity", "--before", receipt.text("revision")]).get("groups").at(0).text("key") == "seed"
+}
+
+priv fn cli_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    dir("$root/state")
+    let local = Cli { root: root.clone() }
+    let c = Cli { root: root.clone(), path: "$root/One shot.campaign" }
+    cli_offline(local, c.path)
+    let hello = c.call(["hello"])
+    assert hello.text("campaign") != "" && hello.text("epoch") != ""
+    cli_media(c)
+    cli_catalog(c, local)
+    cli_edit(c, local, hello)
+    let _ = local.call(["create", "$root/fog.campaign"])
+    cli_fog(Cli { root: root.clone(), path: "$root/fog.campaign" })
+}
