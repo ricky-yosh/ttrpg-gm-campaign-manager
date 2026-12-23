@@ -1,0 +1,10 @@
+Package {
+    name: "gmmedia",
+    caps: [.Fs],
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "remote", allow_ffi: true },
+        Dep { name: "imageimport", caps: [.Fs] },
+    ],
+}

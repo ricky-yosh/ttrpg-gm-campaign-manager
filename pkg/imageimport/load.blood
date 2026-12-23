@@ -1,0 +1,52 @@
+namespace imageimport
+
+pub struct Asset {
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub bytes: Vec<u8>,
+}
+
+priv const MAX_INPUT: u64 = 64 * 1024 * 1024
+
+priv fn convert(move raw: Vec<u8>) -> Asset fails { image.Error } {
+    let caps = image.Caps { max_pixels: 8388608 }
+    let header = image.inspect(raw, caps)?
+    if header.w > 4096 || header.h > 4096 { fail .PixelLimit { w: header.w, h: header.h } }
+    let width = header.w.to_u64()
+    let height = header.h.to_u64()
+    let bytes = match header.format {
+        .Png => {
+            // PPM discards alpha. Composite first to remove hidden color channels.
+            let source = image.png_decode(raw, caps, .Libpng)?
+            image.ppm_encode(image.flatten_rgba(source, 0xffffff)?)?
+        }
+        .Jpeg => image.ppm_encode(image.jpeg_decode_with(raw, caps, image.JpegOptions {})?)?
+        .Ppm => {
+            let prefix = "P6\n$width $height\n255\n"
+            if raw.len() != prefix.len() + 3 * width * height || !std.bytes.eq(raw.view_of()[0..prefix.len()], prefix) {
+                fail .Malformed
+            }
+            move raw
+        }
+        _ => fail .Unsupported
+    }
+    Asset { digest: std.enc.hex_32(std.crypto.sha256(bytes)), width, height, bytes: move bytes }
+}
+
+/// Only the importing client opens a local path. The owner receives canonical RGB8.
+/// Keep stored dimensions and orientation. The decoder omits EXIF rotation and ICC color transforms.
+pub fn load(path: str) -> Asset needs { std.sys.Fs } fails { contract.Problem } {
+    let stat = std.sys.Fs.stat(path) catch { _ => fail contract.Problem { kind: "invalid.params" } }
+    if stat.kind != .File { fail contract.Problem { kind: "invalid.params" } }
+    if stat.len > MAX_INPUT { fail contract.Problem { kind: "limit.exceeded" } }
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_INPUT) catch {
+        _ => fail contract.Problem { kind: "invalid.params" }
+    }
+    convert(std.bytes.Bytes.into_vec(move raw)) catch {
+        e => {
+            if e is .PixelLimit { .. } { fail contract.Problem { kind: "limit.exceeded" } }
+            fail contract.Problem { kind: "invalid.params" }
+        }
+    }
+}
