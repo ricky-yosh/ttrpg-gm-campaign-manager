@@ -29,6 +29,9 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read # Read deployment environment requirements on version tags.
     outputs:
       runners: ${{ steps.plan.outputs.runners }}
       full: ${{ steps.plan.outputs.full }}
@@ -71,8 +74,10 @@ jobs:
       - name: Check CI, packaging and signing regressions
         run: |
           python3 -B -m unittest discover -s scripts/ci -v
-          python3 -B scripts/test-coverage.py
           shellcheck -x scripts/verified-archive.sh scripts/ci/*.sh
+      - name: Check journey validation outside the documentation workflow
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        run: python3 -B scripts/test-coverage.py
       - name: Verify workflow tools and lint Actions
         run: |
           sh scripts/verified-archive.sh "$RUNNER_TEMP/actionlint.tgz" \
@@ -112,7 +117,9 @@ jobs:
         run: |
           test "$(uname -m)" = x86_64
           sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 libssl-dev
+          # Bring the linked OS libraries up to date before compiling and scanning.
+          sudo apt-get install -y clang-18 lld-18 libc6 libc6-dev libssl-dev libssl3t64
+          dpkg-query -W libc6 libssl3t64
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           /usr/lib/llvm-18/bin/ld.lld --version
@@ -211,7 +218,9 @@ jobs:
 
   sign:
     needs: [plan, infrastructure, test]
-    if: needs.plan.outputs.release == 'true' && needs.plan.outputs.signing != 'ad-hoc'
+    if: >-
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
+      needs.plan.outputs.release == 'true' && needs.plan.outputs.signing != 'ad-hoc'
     runs-on: macos-15
     timeout-minutes: 45
     environment: macos-signing
@@ -225,6 +234,7 @@ jobs:
           sparse-checkout: |
             /VERSION
             /scripts/ci/distribution.py
+            /scripts/ci/test-only-markers.txt
             /scripts/ci/sign-macos.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -237,9 +247,9 @@ jobs:
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY_BASE64: ${{ secrets.APPLE_API_KEY_BASE64 }}
-          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_BASE64: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_KEY_BASE64 || '' }}
+          APPLE_API_KEY_ID: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_KEY_ID || '' }}
+          APPLE_API_ISSUER_ID: ${{ env.SIGNING == 'notarized' && secrets.APPLE_API_ISSUER_ID || '' }}
         run: python3 -I scripts/ci/sign-macos.py "build/Campaign GM.app" "$SIGNING"
       - run: python3 -I scripts/ci/distribution.py package signed --signing "$SIGNING"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -271,6 +281,7 @@ jobs:
           sparse-checkout: |
             /VERSION
             /scripts/ci/distribution.py
+            /scripts/ci/test-only-markers.txt
             /scripts/ci/smoke.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -301,7 +312,7 @@ jobs:
     timeout-minutes: 10
     environment: release
     permissions:
-      contents: write
+      contents: write # Only this approved job can publish the verified tag assets.
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:

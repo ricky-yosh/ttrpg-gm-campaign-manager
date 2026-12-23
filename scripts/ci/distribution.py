@@ -144,9 +144,13 @@ def extract(archive, root, target, signing):
     parents = {str(parent) for item in allowed for parent in Path(item).parents} - {"."}
     seen = set()
 
-    def member(key, directory, regular):
+    def member(key, directory, regular, mode):
         require(key not in seen and ((directory and key in parents) or (regular and key in allowed)),
                 f"Duplicate or unsafe archive member: {key}")
+        # Reject unsafe modes before extraction filters can silently normalize them.
+        executable = directory or Path(key).name in DESKTOP
+        require(not mode & 0o7022 and bool(mode & 0o100) == executable,
+                f"Unsafe archive permissions: {key}")
         seen.add(key)
 
     root.mkdir(mode=0o700)
@@ -155,12 +159,12 @@ def extract(archive, root, target, signing):
             for item in z.infolist():
                 mode = item.external_attr >> 16
                 member(item.filename.removesuffix("/"), item.is_dir() and stat.S_ISDIR(mode),
-                       stat.S_ISREG(mode))
+                       stat.S_ISREG(mode), mode)
         subprocess.run(["/usr/bin/ditto", "-x", "-k", archive, root], check=True, timeout=120)
     else:
         with tarfile.open(archive, "r:gz") as tar:
             for item in tar.getmembers():
-                member(item.name, item.isdir(), item.isfile())
+                member(item.name, item.isdir(), item.isfile(), item.mode)
             tar.extractall(root, filter="data")
     return check_tree(root, target, signing)
 
@@ -198,11 +202,15 @@ def check_binaries(binaries, target, data):
     build = json.loads((resources / "manifest.json").read_bytes())
     require(build["revision"] == data["commit"] and build["compiler"] == data["compiler"]
             and build["build"] == data["build"], "Embedded build identity mismatch")
+    forbidden = Path(__file__).with_name("test-only-markers.txt").read_bytes().splitlines()
+    require(b"debug.arm" in forbidden, "Missing distribution exclusions")
     for binary in sorted(expected):
         path = binaries / binary
         require(os.access(path, os.X_OK) and not (path.stat().st_mode & 0o6022),
                 f"Unsafe permissions on {binary}")
         require(digest(path) == data["binaries"][binary], f"Unexpected binary: {binary}")
+        content = path.read_bytes()
+        require(not any(marker in content for marker in forbidden), f"Test-only code in {binary}")
         if target == MAC:
             require(output("lipo", "-archs", path).strip() == "arm64", f"Wrong architecture: {binary}")
             linked = output("otool", "-L", path).splitlines()[1:]

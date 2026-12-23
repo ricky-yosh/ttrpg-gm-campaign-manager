@@ -124,6 +124,27 @@ class Distribution(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unsafe"):
             dist.extract(archive, self.root / "zip", dist.MAC, "ad-hoc")
 
+    def test_reject_unsafe_permissions_before_extraction(self):
+        self.archive.parent.mkdir()
+        for mode in (0o644, 0o4755, 0o777):
+            with tarfile.open(self.archive, "w:gz") as archive:
+                item = tarfile.TarInfo(f"{dist.HEADLESS}/campaign")
+                item.mode = mode
+                archive.addfile(item, io.BytesIO(b""))
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, "permissions"):
+                dist.extract(self.archive, self.root / str(mode), dist.LINUX, "unsigned")
+
+    def test_reject_debug_in_an_otherwise_matching_binary(self):
+        (self.release / "campaign").write_bytes(b"synthetic debug.arm")
+        info = json.loads((self.release / "manifest.json").read_text())
+        info["files"]["campaign"] = dist.digest(self.release / "campaign")
+        dist.save(self.release / "manifest.json", info)
+        self.pack()
+        _, _, data = self.read()
+        binaries = dist.extract(self.archive, self.root / "installed", dist.LINUX, "unsigned")
+        with self.assertRaisesRegex(ValueError, "Test-only"):
+            dist.check_binaries(binaries, dist.LINUX, data)
+
 
 if __name__ == "__main__":
     unittest.main()

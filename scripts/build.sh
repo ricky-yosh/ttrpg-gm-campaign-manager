@@ -48,7 +48,8 @@ mode, compiler, revision = sys.argv[1:]
 # Archives and local edits need an identity beyond the base Git commit.
 if mode == "release" and (not revision or revision.endswith("-dirty")):
     source = hashlib.sha256()
-    inputs = [Path("VERSION"), Path("workspace.blood"), Path("package.lock"), Path("scripts/blood"), Path("scripts/build.sh")]
+    inputs = [Path("VERSION"), Path("LICENSE"), Path("workspace.blood"), Path("package.lock"),
+              Path("scripts/blood"), Path("scripts/build.sh")]
     for directory in ("cmd", "pkg"):
         inputs.extend(Path(directory).rglob("*"))
     for path in sorted(inputs):

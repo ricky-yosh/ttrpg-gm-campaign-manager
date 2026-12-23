@@ -111,7 +111,8 @@ def election(exe, path):
             assert time.monotonic() < until
             time.sleep(0.01)
         owner, loser = (a, b) if b.poll() is not None else (b, a)
-        assert line(loser) == "owner.busy"
+        result = line(loser)
+        assert result == "owner.busy", (result, loser.returncode, owner.poll())
         nonce, endpoint, gate = ready(owner, path)
         assert locked(gate) and locked(path / "owner.lock")
         with concurrent.futures.ThreadPoolExecutor(2) as pool:
