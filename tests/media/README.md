@@ -8,12 +8,11 @@ ordered test receiver. The trial closes the Debug channel without using it.
 
 ```sh
 BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 scripts/blood test --engine native pkg/engine/chunks_tests.blood
-python3 tests/media/trial.py
+scripts/test.sh --trial media
 ```
 
-Use `--release DIR` for the directory containing `campaign` and `campaign-owner`
-and `--dev DIR` for `campaign-lab-owner`. The default directories are
-`build/release` and `build/dev`. Record the actual build profile separately.
+The [process trial](../native/media.blood) uses `build/release` and `build/dev`.
+See the [runner](../native/README.md) for alternate binary directories.
 Each case creates its own disposable package.
 
 - Transfer a 4096 × 2048 P6 image in 97 chunks. Reject malformed, oversized,
@@ -26,7 +25,7 @@ Each case creates its own disposable package.
 - The backup case briefly stops its own child during staging to test lock
   exclusion in both directions. Missing that interval fails the run.
 
-Require exit zero and four passing cases in `build/evidence/media/trial.json`.
-It records binary and harness hashes, platform, call order, outcomes,
-inventories and receipts. The headless receiver cannot qualify a physical
-projector or real GUI.
+Require exit zero and four passing cases in the [run manifest](../native/README.md#evidence).
+Check the binary and harness hashes, platform and outcomes there.
+The event trace records inventories and receipts. The headless receiver
+cannot qualify a physical projector or real GUI.

@@ -11,7 +11,7 @@ and dependencies. Feature work can
 proceed while specialist qualification is outstanding.
 
 1. Start with [the beta guide](../docs/beta.md) and the [remaining work](log.md#open-work). Keep a single writer for CLI and desktop.
-2. Run `scripts/test.sh pkg/NAME` on a prepared checkout and the matching process case when a boundary changes.
+2. Run `scripts/test.sh pkg/NAME` on a prepared checkout and the matching [process case](../tests/native/README.md) when a boundary changes.
 3. Use `scripts/test.sh --smoke` with both builds for a periodic CLI, permission, rollback and player privacy check.
 4. Keep physical displays, power loss, exhaustive exploration and extended performance measurements on the [manual QA list](log.md#deferred-and-manual-checks). Leave existing campaigns closed.
 

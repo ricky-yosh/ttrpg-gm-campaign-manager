@@ -22,7 +22,7 @@ The beta starts with recording **off**. In Settings, open **Copy Diagnostics** a
 
 ## Offline export
 
-`campaign diagnostics list` shows local references and safe summaries. `campaign diagnostics export REF` revalidates one record against its closed schema and prints the complete issue text. Append `--json` to obtain the same text inside JSON. Neither command needs a package, owner, network or Debug. Missing, expired, invalid and unsupported selections give safe nonzero errors. Reports omit selection references and times. They use the original emitter’s metadata. See the [media denial and owner-down check](../../tests/diagnostics/trial.py).
+`campaign diagnostics list` shows local references and safe summaries. `campaign diagnostics export REF` revalidates one record against its closed schema and prints the complete issue text. Append `--json` to obtain the same text inside JSON. Neither command needs a package, owner, network or Debug. Missing, expired, invalid and unsupported selections give safe nonzero errors. Reports omit selection references and times. They use the original emitter’s metadata. See the [media denial and owner-down check](../../tests/native/mac_incident.blood).
 
 ### Example GitHub issue text with fictional values
 

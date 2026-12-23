@@ -163,9 +163,9 @@ scripts/test.sh --smoke
 ```
 
 The development build adds the [Debug CLI and lab owner](architecture/debug.md).
-Keep them separate from release files. For a focused Mac check after those
-builds, run `python3 -I tests/gm/run.py build/dev build/release` for the
-hidden GM window or `python3 -B tests/reveal/run.py --case J3-P.2` for the
-puzzle and headless player. These checks use disposable campaigns.
+Keep them separate from release files. Choose a [focused process trial](../tests/native/README.md)
+after both builds. On a Mac, `scripts/test.sh --trial gm` exercises the hidden
+GM window. `scripts/test.sh --trial puzzle` checks the puzzle and headless
+player. Both use disposable campaigns. Mac comparison runs are pending.
 See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing
 conclusions about physical output, power loss or performance.

@@ -10,12 +10,12 @@ remain open, including visible Mac interaction, physical projection and power lo
 
 | Regression | Implementation and check |
 | --- | --- |
-| A small stroke could break reads or a fresh connection | `ccd36b5`, `276ffb1`, `027ee22` · [Bounded reads and whole-row paging](../docs/architecture/sync.md#large-replies). [Owner tests](../pkg/engine/stream_tests.blood) cover two strokes, Undo, Clear Activity and refusal before a receipt or revision. [The subscriber](../tests/service/streams.py) compares eight 4096² masks and all receipt versions after restart. |
-| Failed package copies could leave private data | `9d688a9` · The [creator](../pkg/vault/lifecycle.blood) cleans up until handoff. [Repeated faults](../tests/vault/run.py) check the entire directory and preserve unrelated stages. A crash or failed cleanup can still leave files. |
+| A small stroke could break reads or a fresh connection | `ccd36b5`, `276ffb1`, `027ee22` · [Bounded reads and whole-row paging](../docs/architecture/sync.md#large-replies). [Owner tests](../pkg/engine/stream_tests.blood) cover two strokes, Undo, Clear Activity and refusal before a receipt or revision. [The subscriber](../tests/native/subscriber.blood) compares eight 4096² masks and all receipt versions after restart. |
+| Failed package copies could leave private data | `9d688a9` · The [creator](../pkg/vault/lifecycle.blood) cleans up until handoff. [Repeated faults](../tests/native/vault.blood) check the entire directory and preserve unrelated stages. A crash or failed cleanup can still leave files. |
 | An obsolete Undo key hid unrelated work | `8e1f759` · [Checking version guards](../pkg/engine/reversals_tests.blood) leaves an independent edit reachable. A changed key or revision invalidates confirmation. |
 | Rejected fog creation left a hidden draft | `f022d50` · [Receipt recovery](../pkg/gmdata/session_tests.blood) keeps uncertain requests pending and leaves unrelated notes editable. |
 | Back lost the GM’s map | `2346a91`, `02935e6` · [Map return](../pkg/gmmap/draw_tests.blood) checks framing, marker removal and resizing. [Desktop replay](../pkg/desktop/window_tests.blood) checks repeated replay, deleted-board fallback, draft, focus and paused output. |
-| Copy Diagnostics claimed a rollback after artwork removal | `59ae691`, `fbde816`, `abecbcd` · [Faulted cleanup](../tests/diagnostics/collection.py) distinguishes partial removal from a confirmed rollback. [Release export](../tests/lab/test_debug.py) preserves the original build across upgrades. |
+| Copy Diagnostics claimed a rollback after artwork removal | `59ae691`, `fbde816`, `abecbcd` · [Faulted cleanup](../tests/native/collection.blood) distinguishes partial removal from a confirmed rollback. [Release export](../tests/native/distribution.blood) preserves the original build across upgrades. |
 
 ## Reproduction
 
@@ -37,18 +37,20 @@ The release manifest identified local build `78097302`, SHA-256
   cannot open a host on this Linux build without Wayland/XCB/xkbcommon headers.
 - Both builds and smoke checks passed, including 6/6 headless Presenter
   cases. The [Debug suite](../scripts/test-debug.sh) passed 10/10.
-  The [service cases](../tests/service/main.py) passed 9/9, including
-  `fog-pages`. The [campaign](../tests/campaign/run.py), [history](../tests/history/trial.py),
-  [access](../tests/audit/run.py), [media](../tests/media/trial.py) and
-  [recovery](../tests/recovery/run.py) trials passed, including 34 recovery cases.
+  The [service cases](../tests/native/service.blood) passed 9/9, including
+  `fog-pages`. The [campaign](../tests/native/campaign.blood), [history](../tests/native/history.blood),
+  [access](../tests/native/authority.blood), [media](../tests/native/media.blood) and
+  [recovery](../tests/native/recovery.blood) trials passed, including 34 recovery cases.
 - The test-only lab owner lost a directory sync after unlinking artwork.
   The release CLI reported unconfirmed removal and a distinct confirmed
   rollback offline and after restart. The paused receiver got no update.
   Exports from test build 10503 retained that number in 78097302. The
-  CLI’s decoded JSON matched its plain text. The [Mac distribution trial](../tests/diagnostics/trial.py)
+  CLI’s decoded JSON matched its plain text. The [Mac distribution trial](../tests/native/mac_incident.blood)
   remains separate.
 
-Use a [prepared checkout](../docs/beta.md#building-and-checking-changes).
+These results used the original Python process drivers. The links and
+commands below use the [Blood equivalents](../tests/native/README.md)
+in a [prepared checkout](../docs/beta.md#building-and-checking-changes).
 
 ```sh
 export BLOOD_JOBS=1 BLOOD_NO_VERDICT_CACHE=1
@@ -57,12 +59,11 @@ scripts/build.sh dev
 scripts/build.sh release
 scripts/test.sh --smoke
 scripts/test-debug.sh
-python3 -B tests/service/build.py
-python3 -B tests/service/main.py
+scripts/test.sh --trial service
 scripts/blood test --engine native pkg/engine/stream_tests.blood --timeout 120
-python3 -B tests/vault/run.py
-python3 -B tests/diagnostics/test_offline.py
-python3 -B tests/diagnostics/collection.py
+scripts/test.sh --trial vault
+scripts/test.sh --trial diagnostics
+scripts/test.sh --trial collection
 scripts/blood test --engine native pkg/gmdata/*_tests.blood pkg/gmmap/*_tests.blood pkg/gmactivity/*_tests.blood
 scripts/blood test --engine native pkg/desktop/window_tests.blood -k 'Show on Map twice' -k 'filtered Undo'
 ```
@@ -81,7 +82,7 @@ original file inventory and hashes were unchanged.
 **Unexplained refusal.** The first attempt with test build 10503 returned
 `ipc.identity` on the list immediately after the repair receipt. Fresh trials
 with 10503 and 78097302 passed.
-The [IPC probe](../tests/ipc/run.py), 48 consecutive CLI operations and eight
+The [IPC probe](../tests/native/ipc.blood), 48 consecutive CLI operations and eight
 pairs of reads during shutdown and after exit passed. Those pairs retained
 the same package, lock and election-file identities. Keep [identity checks](../docs/architecture/owner.md#hold-ownership)
 in force.
