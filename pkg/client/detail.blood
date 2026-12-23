@@ -1,0 +1,135 @@
+namespace client;
+
+pub struct Movement {
+    pub map: str,
+    pub geometry: str,
+    pub before: maps.Point,
+    pub after: maps.Point,
+}
+
+pub struct Detail {
+    pub id: str,
+    pub revision: u64,
+    pub fields: Vec<audit.Field> = [],
+    pub removed: bool,
+    pub movement: Option<Movement> = .None,
+    pub overlay: bool = false,
+}
+
+priv fn current(mut grants: Map<str, contract.Access>, state: State, id: str) {
+    if grants.contains(id) { return }
+    let .Some(row) = state.cache.rows.get_view(id) else { return }
+    if row.body != "null" {
+        let access = audit.classify(row, Map.new(), state.cache.rows) catch {
+            contract.Problem { .. } => return
+        }
+        grants.insert(id.clone(), access)
+        return
+    }
+    // A retained deletion carries the last known grant for a tombstone.
+    for item in state.activity.items {
+        if item.group.revision != row.version { continue }
+        for change in item.group.changes {
+            if change.after.id == id && change.after.body == "null" {
+                grants.insert(id.clone(), change.oldAccess.clone())
+                return
+            }
+        }
+    }
+}
+
+priv fn allowed(change: contract.Change, name: str, grants: Map<str, contract.Access>) -> bool {
+    let id = change.after.id
+    (change.before.body == "null" || audit.readable(change.oldAccess, id, name, grants, true)) &&
+        (change.after.body == "null" || audit.readable(change.newAccess, id, name, grants, true))
+}
+
+priv fn movement(change: contract.Change, grants: Map<str, contract.Access>) -> Option<Movement> {
+    if change.before.body == "null" || change.after.body == "null" ||
+        !(change.after.id.starts_with("pin:") || change.after.id.starts_with("token:")) { return .None }
+    for field in ["map", "x", "y"] {
+        if !allowed(change, field, grants) { return .None }
+    }
+    // Pin is a strict superset of the token position fields.
+    let old = std.json.decode<maps.Pin>(change.before.body) catch { std.json.Bad { .. } => return .None }
+    let next = std.json.decode<maps.Pin>(change.after.body) catch { std.json.Bad { .. } => return .None }
+    if old.map != next.map || (old.x == next.x && old.y == next.y) ||
+        change.oldAccess.links.lookup("map") != .Some([old.map]) ||
+        change.newAccess.links.lookup("map") != .Some([next.map.clone()]) { return .None }
+    .Some(Movement {
+        map: next.map.clone(), geometry: change.geometry.clone(),
+        before: maps.Point { x: old.x, y: old.y }, after: maps.Point { x: next.x, y: next.y },
+    })
+}
+
+priv fn properties(body: str) -> Map<str, std.json.Value> {
+    if body == "null" { return Map.new() }
+    std.json.decode<Map<str, std.json.Value>>(body) catch { std.json.Bad { .. } => Map.new() }
+}
+
+/// Only the full GM feed can reach this path. Unknown historical or current
+/// policy withholds the entire comparison, including any derived motion.
+priv fn detail(state: State, change: contract.Change, revision: u64) -> Option<Detail> {
+    let id = change.after.id
+    if state.cache.stale || revision <= state.activity.floor ||
+        change.before.id != id || change.after.version != "$revision" { return .None }
+    let grants: Map<str, contract.Access> = Map.new()
+    current(mut grants, state, id)
+    for ref in change.oldAccess.references.keys_view() { current(mut grants, state, ref) }
+    for ref in change.newAccess.references.keys_view() { current(mut grants, state, ref) }
+    let old = properties(change.before.body)
+    let next = properties(change.after.body)
+    let names: Set<str> = Set.new()
+    for name in old.keys_view() { let _ = names.insert(name.clone()) }
+    for name in next.keys_view() { let _ = names.insert(name.clone()) }
+    let result = Detail { id: id.clone(), revision, removed: change.after.body == "null" }
+    for name in names.items_view() {
+        if !allowed(change, name, grants) { continue }
+        let before = old.lookup(name)
+        let after = next.lookup(name)
+        if before != after { result.fields.push(audit.Field { name: name.clone(), before, after }) }
+    }
+    if result.fields.is_empty() { return .None }
+    result.movement = movement(change, grants)
+    .Some(result)
+}
+
+priv fn find(state: State, revision: u64, id: str, filtered: bool) -> Option<Detail> {
+    if revision > state.cache.cursor { return .None }
+    let offset = state.cache.cursor - revision
+    let items = state.activity.items
+    if offset >= items.len() { return .None }
+    let item = items[items.len() - offset - 1]
+    if item.revision != revision || (filtered && !matches(state.panel, item.group)) { return .None }
+    for change in item.group.changes {
+        if change.after.id == id { return detail(state, change, revision) }
+    }
+    .None
+}
+
+pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
+    dismiss(mut state)
+    let .Some(result) = find(state, revision, id, true) else {
+        fail contract.Problem { kind: "history.expired" }
+    }
+    if result.movement is .Some(path) { result.overlay = visible(state, view, path) }
+    state.panel.selected = revision
+    state.panel.target = id.clone()
+    result
+}
+
+/// Only an explicit Show on Map navigates. Reusing the single tab preserves
+/// its framing. Uncertain geometry leaves just the textual comparison.
+pub fn show_on_map(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
+    let result = inspect(mut state, revision, id, view)?
+    if result.movement.is_none() { fail invalid() }
+    if state.returnTo.is_none() { state.returnTo = .Some(state.editor.clone()) }
+    state.mapOpen = true
+    state.editor.route = "Map"
+    result
+}
+
+pub fn back(mut state: State) {
+    if state.returnTo.take() is .Some(editor) { state.editor = editor }
+    dismiss(mut state)
+}

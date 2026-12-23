@@ -1,0 +1,182 @@
+namespace client;
+
+/// Map bounds are half-open map units in the current GM framing. Only pass
+/// fully visible fields and rows with reserved read-only comparison space.
+pub struct View {
+    pub map: str = "",
+    pub geometry: str = "",
+    pub left: u64 = 0,
+    pub top: u64 = 0,
+    pub right: u64 = 0,
+    pub bottom: u64 = 0,
+    pub radius: u64 = 0,
+    pub fields: Map<str, Vec<str>> = Map.new(),
+    pub reserved: Vec<u64> = [],
+    pub typing: bool = false,
+}
+
+priv fn inside(view: View, point: maps.Point) -> bool {
+    point.x >= view.left && point.x < view.right && point.y >= view.top && point.y < view.bottom &&
+        point.x - view.left >= view.radius && view.right - point.x > view.radius &&
+        point.y - view.top >= view.radius && view.bottom - point.y > view.radius
+}
+
+priv fn visible(state: State, view: View, path: Movement) -> bool {
+    let .Some(map) = state.cache.rows.get_view(path.map) else { return false }
+    map.body != "null" && !path.geometry.is_empty() && map.version == path.geometry &&
+        path.map == view.map && path.geometry == view.geometry &&
+        inside(view, path.before) && inside(view, path.after)
+}
+
+priv struct Cue {
+    id: str,
+    field: str,
+    first: u64,
+    last: u64,
+    updated: u64,
+    quiet: bool = false,
+}
+
+pub struct Highlight {
+    pub id: str,
+    pub field: str,
+    pub movement: Option<Movement> = .None,
+    pub fading: bool = false,
+}
+
+pub struct Frame {
+    pub animated: bool,
+    pub quiet: bool = false,
+    pub fading: bool = false,
+    pub highlights: Vec<Highlight> = [],
+    pub inlineRows: Vec<u64> = [],
+}
+
+@derive(Copy)
+pub struct Feedback {
+    pub follow: bool = false,
+    pub reduced: bool = false,
+}
+
+pub fn configure(mut state: State, options: Feedback) {
+    state.follow = options.follow
+    state.reduced = options.reduced
+    if !state.follow {
+        state.cues.clear()
+        state.held = false
+    }
+}
+
+priv fn elapsed(start: u64, now: u64) -> u64 {
+    if now < start { return 0 }
+    now - start
+}
+
+priv fn active(state: State, cue: Cue, nowMs: u64) -> bool {
+    state.held || elapsed(cue.updated, nowMs) < (if state.reduced { 2000 } else { 2150 })
+}
+
+/// The command cue remains held while either hovered or keyboard-focused.
+pub fn hold(mut state: State, held: bool, nowMs: u64) {
+    if state.held == held { return }
+    for key in state.cues.keys_view().to_vec() {
+        let .Some(cue) = state.cues.remove(key) else { continue }
+        if !active(state, cue, nowMs) { continue }
+        if !held { cue.updated = nowMs }
+        state.cues.insert(key.clone(), cue)
+    }
+    state.held = held
+}
+
+priv fn update(mut state: State, id: str, field: str, revision: u64, nowMs: u64) {
+    let key = "$id/$field"
+    let cue = Cue { id: id.clone(), field: field.clone(), first: revision, last: revision, updated: nowMs }
+    if state.cues.get_view(key) is .Some(previous) {
+        if active(state, previous, nowMs) {
+            cue.first = previous.first
+            cue.quiet = previous.quiet
+        }
+    }
+    state.cues.insert(key, cue)
+}
+
+priv fn update_cues(mut state: State, change: contract.Change, revision: u64, nowMs: u64) {
+    let id = change.after.id
+    let comparison = detail(state, change, revision)
+    if change.after.body == "null" || comparison.is_none() {
+        for key in state.cues.keys_view().to_vec() {
+            if key.starts_with("$id/") { let _ = state.cues.remove(key) }
+        }
+    }
+    let .Some(d) = comparison else { return }
+    if d.removed {
+        update(mut state, id, "removed", revision, nowMs)
+        return
+    }
+    if d.movement.is_some() {
+        update(mut state, id, "position", revision, nowMs)
+    } else {
+        let _ = state.cues.remove("$id/position")
+    }
+    for field in d.fields {
+        if d.movement.is_some() && (field.name == "x" || field.name == "y") { continue }
+        update(mut state, id, field.name, revision, nowMs)
+    }
+}
+
+priv fn highlight(state: State, view: View, cue: Cue, latest: Detail, fading: bool) -> Option<Highlight> {
+    if cue.quiet || view.typing || !state.editor.composition.is_empty() ||
+        state.drafts.contains(cue.id) || latest.removed { return .None }
+    let result = Highlight { id: cue.id.clone(), field: cue.field.clone(), fading }
+    if cue.field == "position" {
+        let .Some(path) = latest.movement.clone() else { return .None }
+        if cue.first != cue.last {
+            let .Some(first) = find(state, cue.first, cue.id, false) else { return .None }
+            let .Some(origin) = first.movement else { return .None }
+            if origin.map != path.map || origin.geometry != path.geometry { return .None }
+            path.before = origin.before
+        }
+        if !visible(state, view, path) { return .None }
+        result.movement = .Some(path)
+    } else {
+        let .Some(fields) = view.fields.get_view(cue.id) else { return .None }
+        if !fields.contains(cue.field) { return .None }
+    }
+    .Some(result)
+}
+
+priv fn retained(detail: Detail, field: str) -> bool {
+    if field == "position" { return detail.movement.is_some() }
+    if field == "removed" { return detail.removed }
+    for change in detail.fields {
+        if change.name == field { return true }
+    }
+    false
+}
+
+/// Private, noninteractive feedback only. A cue first shown quietly remains
+/// quiet even if focus or framing changes before the next frame.
+pub fn frame(mut state: State, view: View, nowMs: u64) -> Frame {
+    let result = Frame { animated: !state.reduced }
+    if !state.follow || state.cache.stale { return result }
+    for key in state.cues.keys_view().to_vec() {
+        let .Some(cue) = state.cues.remove(key) else { continue }
+        if !active(state, cue, nowMs) { continue }
+        let .Some(latest) = find(state, cue.last, cue.id, false) else { continue }
+        if !retained(latest, cue.field) { continue }
+        let fading = !state.held && !state.reduced && elapsed(cue.updated, nowMs) >= 2000
+        if highlight(state, view, cue, latest, fading) is .Some(mark) {
+            result.highlights.push(mark)
+        } else {
+            result.fading = fading && (!result.quiet || result.fading)
+            result.quiet = true
+            cue.quiet = true
+            if state.panel.open && state.panel.pinned && view.reserved.contains(cue.last) &&
+                !result.inlineRows.contains(cue.last) && find(state, cue.last, cue.id, true).is_some() {
+                result.inlineRows.push(cue.last)
+            }
+        }
+        state.cues.insert(key.clone(), cue)
+    }
+    result
+}

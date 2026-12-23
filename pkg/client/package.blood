@@ -1,0 +1,11 @@
+Package {
+    name: "client"
+    caps: []
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "sync" },
+        Dep { name: "history" },
+        Dep { name: "audit" },
+        Dep { name: "maps" },
+    ]
+}
