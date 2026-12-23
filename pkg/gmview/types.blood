@@ -1,0 +1,33 @@
+namespace gmview;
+
+/// A single private GUI turn. The generation is the data connection serial.
+/// Only update receives a fresh operation key. Never retain it across actions.
+pub struct Context {
+    pub campaign: str = "",
+    pub epoch: str = "",
+    pub generation: u64 = 0,
+    pub key: str = "",
+    pub nowMs: u64 = 0,
+    pub map: str = "",
+    pub view: client.View = client.View {},
+    pub frame: client.Frame = client.Frame { animated: false },
+    pub detail: Option<client.Detail> = .None,
+}
+
+/// Child views cannot choose a transport or publish. The window validates
+/// each request and routes the result back to the initiating view.
+pub enum Effect {
+    None
+    Save(contract.Edit)
+    Call { pub method: str, pub params: str, pub key: str = "" }
+    ShowMap(str)
+    Select(str)
+    Back
+    Copy(str)
+}
+
+pub struct Reply {
+    pub method: str,
+    pub value: str = "",
+    pub error: str = "",
+}

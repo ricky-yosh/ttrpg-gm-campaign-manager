@@ -1,0 +1,5 @@
+Package {
+    name: "subscriber"
+    entry: "subscriber.main"
+    deps: [Dep { name: "contract" }, Dep { name: "client" }, Dep { name: "sync" }]
+}

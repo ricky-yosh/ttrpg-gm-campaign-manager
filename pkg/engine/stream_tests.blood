@@ -1,0 +1,73 @@
+namespace engine
+
+priv fn stream_part(mut owner: Owner, session: wire.Session, method: str, params: str, now: u64) -> sync.Part
+    needs { std.sys.Fs, vault.Native, artwork.Native } fails { contract.Problem } {
+    let raw = route(mut owner, session, method, params, now) { _key => .None }?
+    if wire.result("service", raw)?.len() > owner.streamLimits.frame + 1 {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    decode<sync.Part>(raw)?
+}
+
+test "small watch frames retain the barrier, expire once and never revive a continuation" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-stream-")?
+        defer tmp.close()?
+        let path = tmp.join("service.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        owner.streamLimits = sync.Limits { frame: 1200, lifetimeMs: 20 }
+        owner.stack = history.open([], history.Limits { journalCount: 1 })?
+        let peer = test_client(owner)
+        let binding = sync.Binding {
+            identity: peer.packageId.clone(), nonce: peer.nonce.clone(), connection: 1,
+            campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+        }
+        let body = std.json.encode(model.Prep { name: "Linden", text: std.text.repeat("森", 1000) })
+        let first = test_edit(peer, "first", [contract.Put { id: "npc:first", body }])
+        let _ = submit(mut owner, peer, first)?
+        let original = owner.state.rows.clone()
+        let cache = sync.cache()
+        let watch = sync.attach(mut cache, binding)?
+        let part = stream_part(mut owner, peer, "state.watch", std.json.encode(watch), 100)?
+        assert part.resyncRequired && part.count > 2
+        let second = test_edit(peer, "second", [contract.Put { id: "npc:second", body: r#"{"name":"Elm"}"# }])
+        let _ = submit(mut owner, peer, second)?
+        loop {
+            assert part.revision == "1"
+            let installed = sync.accept(mut cache, binding, part, 100, owner.streamLimits)?
+            if installed.done { break }
+            assert cache.cursor == 0 && cache.rows.is_empty()
+            let next = std.json.encode(sync.Continue { continuation: part.continuation.clone() })
+            part = stream_part(mut owner, peer, "state.continue", next, 101)?
+        }
+        assert cache.cursor == 1 && cache.rows == original && revision(owner) == 2
+        let old = sync.Cursor { epoch: peer.epoch.clone(), after: "0" }
+        let expired = stream_part(mut owner, peer, "state.watch", std.json.encode(old), 110)?
+        assert expired.resyncRequired && expired.revision == "2"
+        let stale = std.json.encode(sync.Continue { continuation: expired.continuation.clone() })
+        let _ = tick(mut owner, 130)
+        assert (try stream_part(mut owner, peer, "state.continue", stale, 130)).is_err()
+        let fresh = stream_part(mut owner, peer, "state.watch", "{}", 131)?
+        assert fresh.transfer != expired.transfer
+        assert (try stream_part(mut owner, peer, "state.continue", stale, 131)).is_err()
+        let again = stream_part(mut owner, peer, "state.watch", "{}", 132)?
+        assert again.transfer != fresh.transfer
+        let token = std.json.encode(sync.Continue { continuation: fresh.continuation.clone() })
+        assert (try stream_part(mut owner, peer, "state.continue", token, 132)).is_err()
+        for invalid in [r#"{"epoch":"x"}"#, r#"{"after":"0"}"#, r#"{"after":"0","epoch":""}"#] {
+            assert (try stream_part(mut owner, peer, "state.watch", invalid, 133)).is_err()
+        }
+        owner.streamLimits.assembled = fresh.bytes - 1
+        let failure = try stream_part(mut owner, peer, "state.watch", "{}", 134)
+        let .Err(problem) = failure else { assert false; return }
+        assert problem.kind == "limit.exceeded"
+        sync.block(mut cache)
+        assert cache.blocked && cache.stale && !sync.pending(cache)
+        assert cache.cursor == 1 && cache.rows == original
+        assert revision(owner) == 2 && owner.state.rows.len() == 2
+    }
+}
