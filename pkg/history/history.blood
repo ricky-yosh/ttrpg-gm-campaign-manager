@@ -1,0 +1,274 @@
+namespace history;
+
+@derive(Copy)
+pub struct Limits {
+    pub journalCount: u64 = 1000,
+    pub journalBytes: u64 = 33554432,
+    pub activityCount: u64 = 500,
+    pub activityBytes: u64 = 16777216,
+    pub reversalCount: u64 = 100,
+    pub reversalBytes: u64 = 33554432,
+    pub mediaBytes: u64 = 268435456,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Request {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub target: str,
+    pub actor: str = "unknown",
+}
+
+/// Never recovered from the journal. A single chronological list lets both
+/// directions share one eviction order without invalidating unrelated redo.
+@derive(std.Json)
+priv struct Reversal {
+    priv group: contract.Group,
+    priv expected: Map<str, str>,
+    priv media: Map<str, u64>,
+    priv structural: bool,
+}
+
+priv struct Entry {
+    priv data: Reversal,
+    priv bytes: u64,
+}
+
+pub struct Session {
+    priv limits: Limits,
+    priv head: u64 = 0,
+    priv campaign: str = "",
+    priv epoch: str = "",
+    priv sizes: Vec<u64> = [],
+    priv entries: Vec<Entry> = [],
+}
+
+pub struct Pending {
+    pub pruneThrough: u64,
+    pub undoable: bool,
+    priv head: u64,
+    priv sizes: Vec<u64>,
+    priv entry: Entry,
+    priv target: str,
+    priv keep: u64,
+}
+
+priv fn revision(session: Session, group: contract.Group) -> u64 fails { contract.Problem } {
+    let n = contract.version(group.revision)?
+    if n == 0 || (session.head > 0 && (n - 1 != session.head ||
+        group.campaign != session.campaign || group.epoch != session.epoch)) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    n
+}
+
+/// Rebuild byte accounting only. The owner supplies the validated contiguous
+/// journal suffix, which can be empty after pruning or an epoch change.
+pub fn open(journal: Vec<contract.Group>, limits: Limits) -> Session fails { contract.Problem } {
+    let session = Session { limits }
+    for group in journal {
+        session.head = revision(session, group)?
+        session.campaign = group.campaign.clone()
+        session.epoch = group.epoch.clone()
+        session.sizes.push(std.json.encode(group).len())
+    }
+    session
+}
+
+priv fn suffix(sizes: Vec<u64>, count: u64, bytes: u64) -> u64 {
+    let left = bytes
+    let kept: u64 = 0
+    while kept < sizes.len() && kept < count {
+        let cost = sizes[sizes.len() - kept - 1]
+        if cost > left { break }
+        left -= cost
+        kept += 1
+    }
+    kept
+}
+
+/// Inclusive lower boundary. A clear never removes journal rows from sync.
+pub fn floor(session: Session, cutoff: u64, head: u64) -> u64 {
+    let count = suffix(session.sizes, session.limits.activityCount, session.limits.activityBytes)
+    std.num.max(cutoff, head - std.num.min(head, count))
+}
+
+/// Full-access GM only. Apply actor filters after the retention window.
+pub fn activity(session: Session, journal: Vec<contract.Group>, cutoff: u64) -> Vec<contract.Group> {
+    let hidden = floor(session, cutoff, session.head)
+    if hidden >= session.head { return [] }
+    let count = session.head - hidden
+    journal.slice(journal.len() - count, journal.len())
+}
+
+pub fn clear(mut session: Session) {
+    session.entries.clear()
+}
+
+pub fn keys(session: Session, redo: bool) -> Vec<str> {
+    let result: Vec<str> = []
+    for entry in session.entries {
+        if (entry.data.group.method == "history.undo") == redo {
+            result.push(entry.data.group.key.clone())
+        }
+    }
+    result
+}
+
+pub fn structural(session: Session, target: str) -> bool {
+    for entry in session.entries {
+        if entry.data.group.key == target { return entry.data.structural }
+    }
+    false
+}
+
+/// These are only the session's claims. Activity has no media claim.
+pub fn pins(session: Session) -> Map<str, u64> {
+    let result: Map<str, u64> = Map.new()
+    for entry in session.entries {
+        entry.data.media.for_each { digest, bytes => result.insert(digest.clone(), bytes) }
+    }
+    result
+}
+
+priv fn index(session: Session, target: str, redo: bool) -> u64 fails { contract.Problem } {
+    for i in 0..session.entries.len() {
+        let group = session.entries[i].data.group
+        if group.key == target && (group.method == "history.undo") == redo { return i }
+    }
+    fail contract.Problem { kind: "history.expired" }
+}
+
+/// Called after authority, binding and receipt checks. Revalidate the returned
+/// edit against domain rules and occupancy in the same owner transaction.
+pub fn reverse(
+    session: Session, current: Map<str, contract.Row>, request: Request, method: str, trusted: bool,
+) -> contract.Edit fails { contract.Problem } {
+    if method != "history.undo" && method != "history.redo" {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let i = index(session, request.target, method == "history.redo")?
+    let data = session.entries[i].data
+    if (data.structural && !trusted) || data.group.campaign != request.campaign ||
+        data.group.epoch != request.epoch {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    if request.key.is_empty() || request.key == request.target {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let conflict = contract.Problem { kind: "conflict.version" }
+    data.expected.for_each { id, version =>
+        let actual = if current.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if actual != version {
+            conflict.current.insert(id.clone(), actual)
+            conflict.affected.push(id.clone())
+        }
+    }
+    if !conflict.affected.is_empty() { fail conflict }
+    let rows: Vec<contract.Put> = []
+    for change in data.group.changes {
+        let id = change.before.id
+        // The owner regenerates collection rows from these writes. Keep their guards.
+        if id.starts_with("links") || id.starts_with("members:") { continue }
+        rows.push(contract.Put { id: id.clone(), body: change.before.body.clone() })
+    }
+    contract.Edit {
+        campaign: request.campaign.clone(), epoch: request.epoch.clone(), actor: request.actor.clone(),
+        key: request.key.clone(), expected: data.expected.clone(), rows,
+    }
+}
+
+/// Spend a separate budget on distinct immutable assets, including those
+/// shared by a retained undo and redo. Stop at the first whole group over cap.
+priv fn retained(session: Session, next: Entry, target: str) -> u64 {
+    let bytes = session.limits.reversalBytes
+    let media = session.limits.mediaBytes
+    let seen: Set<str> = Set.new()
+    let kept: u64 = 0
+    let n = session.entries.len()
+    for offset in 0..=n {
+        if kept == session.limits.reversalCount { break }
+        let entry = if offset == 0 { next } else { session.entries[n - offset] }
+        if entry.data.group.key == target { continue }
+        if entry.bytes > bytes { break }
+        bytes -= entry.bytes
+        for digest in entry.data.media.keys_view() {
+            if seen.insert(digest.clone()) {
+                let size = entry.data.media.get(digest) ?? 0
+                if size > media { return kept }
+                media -= size
+            }
+        }
+        kept += 1
+    }
+    kept
+}
+
+/// Stage only. Call once per new operation after validation, then commit the
+/// receipt and inclusive prune threshold in the transaction with the group.
+pub fn prepare(
+    session: Session, group: contract.Group, expected: Map<str, str>,
+    media: Map<str, u64>, target: str, structural: bool,
+) -> Pending fails { contract.Problem } {
+    let head = revision(session, group)?
+    let undo = group.method == "history.undo"
+    let redo = group.method == "history.redo"
+    if group.key.is_empty() || group.key == target || (undo || redo) == target.is_empty() {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let requiresGm = structural
+    let assets = if target.is_empty() {
+        media.clone()
+    } else {
+        // An exact reversal needs the same two sets of immutable bytes.
+        let i = index(session, target, redo)?
+        requiresGm = session.entries[i].data.structural
+        session.entries[i].data.media.clone()
+    }
+    let guards = expected.clone()
+    for change in group.changes {
+        guards.insert(change.after.id.clone(), change.after.version.clone())
+    }
+    let data = Reversal { group: group.clone(), expected: guards, media: assets, structural: requiresGm }
+    let bytes = std.json.encode(data).len()
+    let entry = Entry { data, bytes }
+    let keep = retained(session, entry, target)
+    if keep == 0 && (requiresGm || undo || redo || group.method == "token.move" || group.method == "fog.edit") {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    let sizes = session.sizes.clone()
+    sizes.push(std.json.encode(group).len())
+    let count = suffix(sizes, session.limits.journalCount, session.limits.journalBytes)
+    Pending { pruneThrough: head - count, undoable: keep > 0, head, sizes, entry, target: target.clone(), keep }
+}
+
+/// Move the suffix in place without deep-copying any historical values.
+priv fn keep_last<T>(mut items: Vec<T>, count: u64) {
+    let skip = items.len() - count
+    if skip == 0 { return }
+    for i in 0..count { items.swap(i, i + skip) }
+    items.truncate(count)
+}
+
+/// Install only after a successful durable commit. Discard Pending on rollback.
+pub fn accept(
+    mut session: Session, mut journal: Vec<contract.Group>, move group: contract.Group, move pending: Pending,
+) {
+    session.head = pending.head
+    session.campaign = group.campaign.clone()
+    session.epoch = group.epoch.clone()
+    session.sizes = pending.sizes
+    journal.push(move group)
+    let count = session.head - pending.pruneThrough
+    keep_last(mut session.sizes, count)
+    keep_last(mut journal, count)
+    if pending.undoable {
+        if !pending.target.is_empty() {
+            session.entries.retain { entry => entry.data.group.key != pending.target }
+        }
+        session.entries.push(pending.entry)
+        keep_last(mut session.entries, pending.keep)
+    }
+}
