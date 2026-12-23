@@ -135,6 +135,30 @@ pub fn refresh(mut state: State, binding: sync.Binding, groups: Vec<contract.Gro
     prune(mut state)
 }
 
+priv fn entry(state: State, item: Item) -> Option<Entry> {
+    let row = Entry {
+        revision: item.revision, actor: item.group.actor.clone(), origin: item.group.origin.clone(),
+    }
+    for change in item.group.changes {
+        if detail(state, change, item.revision) is .Some(d) {
+            row.targets.push(d.id.clone())
+            if d.removed { row.removed.push(d.id.clone()) }
+        }
+    }
+    if row.targets.is_empty() { return .None }
+    .Some(row)
+}
+
+/// Undo/Redo confirmation is independent of the Activity panel's actor filter.
+/// A reversal key alone never grants access to a hidden or expired change.
+pub fn operation(state: State, key: str) -> Option<Entry> {
+    if key.is_empty() || state.cache.stale { return .None }
+    for item in state.activity.items {
+        if item.group.key == key { return entry(state, item) }
+    }
+    .None
+}
+
 pub fn entries(state: State) -> Vec<Entry> {
     let result: Vec<Entry> = []
     if state.cache.stale { return result }
@@ -142,16 +166,7 @@ pub fn entries(state: State) -> Vec<Entry> {
     for offset in 0..items.len() {
         let item = items[items.len() - offset - 1]
         if !matches(state.panel, item.group) { continue }
-        let row = Entry {
-            revision: item.revision, actor: item.group.actor.clone(), origin: item.group.origin.clone(),
-        }
-        for change in item.group.changes {
-            if detail(state, change, item.revision) is .Some(d) {
-                row.targets.push(d.id.clone())
-                if d.removed { row.removed.push(d.id.clone()) }
-            }
-        }
-        if !row.targets.is_empty() { result.push(row) }
+        if entry(state, item) is .Some(row) { result.push(row) }
     }
     result
 }
