@@ -1,0 +1,88 @@
+namespace trial;
+
+// These are independent opaque planes. None of the renderer, scene builder
+// or player decoder packages are linked into this test driver.
+priv fn scan() -> J {
+    let text = ""
+    for line in ["111 111 111 110 111 111 ","100 100 100 101 100 010 ","111 111 100 110 110 010 ",
+        "001 100 100 101 100 010 ","111 111 111 101 111 010 "] { text.push(line) }
+    text.push(repeat(" ",24*12-text.len()))
+    let data = ""
+    for ch in text.chars() { data.push(if ch == 49 { "ffffff" } else { "310203" }) }
+    ppm_plane(24,12,data)
+}
+priv fn town(t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let image = scan()
+    assert t.cli("media.put",image) == image.only(["digest"])
+    let map = json(r#"{"name":"Private scan","width":24,"height":12,"publicImage":false,"fogWidth":2,"fogHeight":1}"#)
+    obj().put("map:m",map.s("image",image.text("digest"))).put("fog:f",obj().s("map","map:m").s("cells","c"))
+        .put("session:s",obj().s("name","GM")).put("note:n",obj().s("session","session:s").s("text","Private draft"))
+        .put("pin:p",json(r#"{"map":"map:m","target":"note:n","hidden":false,"x":12,"y":3}"#))
+        .put("token:t",json(r#"{"map":"map:m","hidden":true,"x":14,"y":10}"#))
+}
+priv fn point(x: u64,y: u64) -> J { obj().n("x",x).n("y",y) }
+priv fn extent(width: u64,height: u64) -> J { obj().n("width",width).n("height",height) }
+priv fn reveal_part(group: str, part: str) -> J {
+    obj().put("reveal",obj().s("group",group).s("part",part).put("visible",flag(true)))
+}
+priv fn detail_names() -> Vec<str> { ["tracks","foliage","shadow"] }
+priv fn tracing(x: u64, end: u64) -> J {
+    let floor = json(r#"{"id":"floor","kind":"floor","x":0,"y":0,"width":3,"height":2,"color":"70aabb"}"#)
+    let clue = json(r#"{"id":"clue","kind":"mark","x":1,"y":0,"width":1,"height":1,"color":"ffffff"}"#)
+    let asset = json(r#"{"id":"asset:inn","name":"Inn","version":"1","origin":"tracing","kind":"group","width":3,"height":2}"#)
+        .put("parts",array([floor,clue]))
+    let roads: Vec<J> = [
+        json(r#"{"kind":"brush","id":"stone","recipe":{"width":1,"paving":1,"left":1,"right":1,"stones":["ff0000"],"curb":"aa1100"}}"#),
+        json(r#"{"kind":"node","id":"west","node":{"site":{"x":2,"y":5},"visible":true}}"#),
+        json(r#"{"kind":"node","id":"east","node":{"site":{"x":22,"y":5},"visible":true}}"#),
+        json(r#"{"kind":"draw","id":"lane","brush":"stone","line":["west","east"],"visible":true}"#),
+        obj().s("kind","node").s("id","gap").put("node",obj().put("site",point(x,6))),
+        obj().s("kind","node").s("id","end").put("node",obj().put("site",point(x,end))),
+        json(r#"{"kind":"draw","id":"route","brush":"stone","line":["gap","end"]}"#),
+        obj().s("kind","clear").s("id","opening").put("opening",obj().put("site",point(x,6)).n("width",1).n("height",1).s("purpose","private entry"))]
+    let colors: Vec<str> = ["735324","256633","353535"]
+    let names = detail_names()
+    for i in 0..3 {
+        let detail = obj().s("anchor","end").n("dx",i+2).s("kind","mark").s("color",colors[i]).put("visible",flag(i == 0))
+        roads.push(obj().s("kind","detail").s("id",names[i]).put("detail",detail))
+    }
+    let place = json(r#"{"place":{"id":"inn","asset":"asset:inn","x":0,"y":1}}"#)
+    let ops: Vec<J> = [obj().put("asset",asset),place,reveal_part("inn","floor")]
+    for road in roads { ops.push(obj().put("road",road)) }
+    array(ops)
+}
+priv fn check_geometry(scene: J, x: u64, end: u64) {
+    let roads = scene.get("roads")
+    let lane = roads.get("runs").get("lane").get("legs").at(0).get("pieces")
+    let curb: Vec<u64> = []
+    for part in lane.list() { if part.text("kind") == "right" { curb.push(part.get("start").num("x")) } }
+    let expected: Vec<u64> = []
+    for i in 2..22 { if i != x { expected.push(i) } }
+    assert curb == expected
+    assert roads.get("nodes").get("end").get("site") == point(x,end)
+    assert !roads.get("runs").get("route").yes("visible")
+    let names = detail_names()
+    for i in 0..3 { assert roads.get("details").get(names[i]).get("site") == point(x+i+2,end) }
+}
+priv fn expected_lane(clue: bool) -> str {
+    let blank = repeat("000000",24)
+    let inn = "${repeat("70aabb",3)}${repeat("000000",21)}"
+    let first = if clue { "70aabbffffff70aabb${repeat("000000",21)}" } else { inn.clone() }
+    let curb = "000000000000${repeat("aa1100",20)}000000000000"
+    let lane = "000000000000${repeat("ff0000",20)}000000000000"
+    "$blank$first$inn$blank$curb$lane$curb${repeat(blank,5)}"
+}
+priv fn clue_point(side: u64) -> J { point(side*3/4,side/2) }
+priv fn clue_floor(side: u64) -> J {
+    let ground = by_id("ground").s("kind","floor").merge(point(0,0)).s("color","163344").merge(extent(side,side))
+    let clue = by_id("clue").s("kind","mark").merge(extent(1,1)).s("color","ffffff").merge(clue_point(side))
+    let asset = by_id("asset:plain").s("name","Landscape").s("version","1").s("origin","manual").s("kind","group")
+        .put("parts",array([ground,clue])).merge(extent(side,side))
+    let place = obj().put("place",by_id("field").s("asset","asset:plain").merge(point(0,0)))
+    array([obj().put("asset",asset),place,reveal_part("field","ground"),reveal_part("field","clue")])
+}
+priv fn halves(side: u64) -> (str,str) {
+    let row = "${repeat("163344",side/2)}${repeat("0000ff",side/2)}"
+    let clue = (side/2)*side+side*3/4
+    (repeat(row,side),"${repeat("163344",clue)}ffffff${repeat("163344",side*side-clue-1)}")
+}

@@ -47,6 +47,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
         "puzzle" => if mac() { ["J3-P.2"] } else { [] },
+        "render" => ["lanes","fog","cards"],
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -69,6 +70,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "service" => service_trial(root,name),
         "audit" => audit_trial(root,name),
         "reveal" | "puzzle" => reveal_trial(root,name),
+        "render" => render_trial(root,name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
@@ -78,8 +80,10 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if args.is_empty() { return 2 }
     let suite = args[0]
     let options = cases(suite)
+    if suite == "render" && args.len() == 2 && args[1] == "--large" { options = ["lanes","fog-large","cards-delivery"] }
     let selected: Vec<str> = []
     let i: u64 = 1
+    if suite == "render" && options.contains("fog-large") { i = 2 }
     while i < args.len() {
         if args[i] != "--case" || i + 1 == args.len() { return 2 }
         let before = selected.len()
@@ -120,6 +124,11 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
     if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
+    if suite == "render" {
+        inputs = inputs.put("journeys",words(["J3-M.1","J3-M.2"])).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
+            .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",
+                "real window exposure","draws and presents","energy","other operating systems"]))
+    }
     let record = inputs.put("artifacts", hashes).put("complete", flag(false))
     let passed: Vec<str> = []
     write("$output/inputs.json", record.raw())

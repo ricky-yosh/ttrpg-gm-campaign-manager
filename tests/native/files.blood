@@ -95,6 +95,7 @@ priv fn snapshot_files(path: str) -> J needs { std.sys.Fs } {
 // Append before the next step. A trap leaves a partial trace and an explicitly
 // incomplete manifest. Callers pass observations, never environments or proofs.
 priv fn event(kind: str, observation: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    if env("TRIAL_SUITE") == "render" && kind != "begin" && kind != "pass" && !kind.starts_with("render-") { return }
     let directory = env("TRIAL_LOG")
     assert directory.starts_with("/")
     let line = obj().n("timeNs", OS.ns()).s("kind", kind).put("value", observation)

@@ -29,6 +29,7 @@ scratch="$TRIAL_BASE/build"
 if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
 TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
 export TRIAL_DIR
+export TRIAL_SUITE="${1:-}"
 trap 'rm -rf "$TRIAL_DIR"' EXIT
 TRIAL_LOG=$(mktemp -d "$TRIAL_BASE/build/evidence/native/run-XXXXXXXX")
 export TRIAL_LOG

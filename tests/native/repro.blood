@@ -44,6 +44,11 @@ priv fn presenter_inputs(inputs: J, puzzle: bool, hashes: J) -> J needs { std.sy
     result
 }
 pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    if t.render {
+        t.stamps.push(OS.ns())
+        t.observations.push(packet.clone())
+        return
+    }
     let kind = packet.text("kind")
     if t.counts.value.is_null() { t.counts = obj() }
     if kind == "wire" {
