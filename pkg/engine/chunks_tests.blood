@@ -1,0 +1,169 @@
+namespace engine
+
+priv fn media_peer(id: u64) -> wire.Session {
+    wire.Session {
+        id, role: "data", caller: "local", generation: "1", editor: true, capabilities: ["state.read", "media.write"],
+        packageId: "fixture", campaign: "trial", epoch: "1", nonce: "owner",
+    }
+}
+
+priv fn part_error(result: Result<str, contract.Problem>) -> str {
+    match result { .Ok(_) => "", .Err(problem) => problem.kind.clone() }
+}
+
+priv fn transfer_pins(transfers: Transfers) -> Set<str> {
+    let keep: Set<str> = Set.new()
+    protect_transfers(transfers, mut keep)
+    keep
+}
+
+test "chunked artwork commits only after contiguous validated bytes on one connection" {
+    provide { std.sys.Host, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-parts-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("trial.campaign")?, "trial")?
+        let t = Transfers {}
+        let a = media_peer(1)
+        let b = media_peer(2)
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("P6\n512 171\n255\n")
+        bytes.resize(bytes.len() + 512 * 171 * 3, 253)
+        let hash = vault.digest(bytes)
+        let one = MediaPart {
+            digest: hash.clone(), offset: 0, size: bytes.len(), hex: std.enc.hex_str(bytes.view_of()[0..262144]),
+        }
+        let two = MediaPart {
+            digest: hash.clone(), offset: 262144, size: bytes.len(), hex: std.enc.hex_str(bytes.view_of()[262144..bytes.len()]),
+        }
+        let start = transfer(mut t, path, a, "media.putPart", std.json.encode(one), 1)?
+        let receipt = decode<PartReceipt>(start)?
+        assert receipt.digest == hash && receipt.next == 262144 && !receipt.complete
+        assert transfer_pins(t).is_empty()
+        let first = std.json.encode(ReadPart { digest: hash.clone(), offset: 0 })
+        let second = std.json.encode(ReadPart { digest: hash.clone(), offset: 262144 })
+        assert part_error(try transfer(mut t, path, b, "media.getPart", first, 2)) == "record.missing"
+        assert part_error(try put_part(mut t, path, 2, two, 2)) == "invalid.params"
+        let bad = two.clone()
+        bad.offset -= 1
+        assert part_error(try put_part(mut t, path, 1, bad, 2)) == "invalid.params"
+        bad = two.clone()
+        bad.size += 1
+        assert part_error(try put_part(mut t, path, 1, bad, 2)) == "invalid.params"
+        bad = two.clone()
+        bad.digest = vault.digest("other")
+        assert part_error(try put_part(mut t, path, 1, bad, 2)) == "invalid.params"
+        let end = transfer(mut t, path, a, "media.putPart", std.json.encode(two), 3)?
+        let done = decode<PartReceipt>(end)?
+        assert done.digest == hash && done.next == bytes.len() && done.complete
+        assert transfer_pins(t).contains(hash)
+        assert part_error(try put_part(mut t, path, 1, two, 4)) == "invalid.params"
+        assert part_error(try transfer(mut t, path, b, "media.getPart", second, 4)) == "invalid.params"
+        assert transfer(mut t, path, b, "media.getPart", first, 4)? == std.json.encode(one)
+        assert part_error(try transfer(mut t, path, a, "media.getPart", second, 4)) == "invalid.params"
+        assert transfer(mut t, path, b, "media.getPart", second, 5)? == std.json.encode(two)
+        assert part_error(try transfer(mut t, path, b, "media.getPart", second, 6)) == "invalid.params"
+        let release = std.json.encode(Asset { digest: hash.clone() })
+        assert transfer(mut t, path, b, "media.release", release, 7)? == "{}"
+        assert vault.collect(path, transfer_pins(t))? == 0
+        assert transfer(mut t, path, b, "media.getPart", first, 8)? == std.json.encode(one)
+        release_transfers(mut t, 1)
+        sweep_transfers(mut t, 60000)
+        assert vault.collect(path, transfer_pins(t))? == 0
+        assert transfer(mut t, path, b, "media.release", release, 60001)? == "{}"
+        assert vault.collect(path, transfer_pins(t))? == 1
+        assert part_error(try transfer(mut t, path, b, "media.getPart", first, 60002)) == "record.missing"
+    }
+}
+
+test "closed schemas, grants and canonical bounds reject unsafe transfers before install" {
+    provide { std.sys.Host, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-invalid-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("trial.campaign")?, "trial")?
+        let t = Transfers {}
+        let peer = media_peer(1)
+        let invalid = MediaPart { digest: vault.digest("A"), offset: 0, size: 1, hex: "41" }
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
+        invalid.digest = vault.digest("B")
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
+        invalid.size = 10
+        for value in ["", "1", "fG", "F1", "ab0077001100ff1100ac11"] {
+            invalid.hex = value.clone()
+            assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
+        }
+        invalid.hex = "ab"
+        invalid.offset = std.u64.MAX
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
+        invalid.offset = 0
+        invalid.size = 25165851
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "limit.exceeded"
+        invalid.size = 262145
+        invalid.hex = std.enc.hex_str(Vec.filled<u8>(262145, 0))
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "limit.exceeded"
+        invalid.hex = "aa"
+        invalid.digest = "../campaign.db"
+        assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
+        for method in ["media.putPart", "media.getPart", "media.release"] {
+            assert part_error(try transfer(mut t, path, peer, method, r#"{"path":"bad"}"#, 0)) == "invalid.params"
+        }
+        peer.capabilities = ["state.read"]
+        assert part_error(try transfer(mut t, path, peer, "media.putPart", "{}", 0)) == "access.denied"
+        peer.capabilities = ["media.write"]
+        assert part_error(try transfer(mut t, path, peer, "media.getPart", "{}", 0)) == "access.denied"
+        assert part_error(try transfer(mut t, path, peer, "media.release", "{}", 0)) == "access.denied"
+        assert t.uploads.is_empty() && transfer_pins(t).is_empty()
+        assert vault.collect(path, transfer_pins(t))? == 0
+    }
+}
+
+test "incomplete uploads share a bounded reservation and expire after thirty idle seconds" {
+    provide { vault.Native } {
+        let t = Transfers {}
+        let part = MediaPart { digest: vault.digest("fixture"), offset: 0, size: 25165850, hex: "50" }
+        let _ = put_part(mut t, "", 1, part, 0)?
+        let _ = put_part(mut t, "", 2, part, 1)?
+        let _ = put_part(mut t, "", 2, part, 2)?
+        assert part_error(try put_part(mut t, "", 3, part, 29999)) == "limit.exceeded"
+        let _ = put_part(mut t, "", 3, part, 30000)?
+        part.offset = 1
+        assert part_error(try put_part(mut t, "", 1, part, 30000)) == "invalid.params"
+        let _ = put_part(mut t, "", 2, part, 30001)?
+        release_transfers(mut t, 3)
+        assert part_error(try put_part(mut t, "", 3, part, 30001)) == "invalid.params"
+        sweep_transfers(mut t, 60000)
+        assert t.uploads.contains(2)
+        sweep_transfers(mut t, 60001)
+        assert t.uploads.is_empty() && transfer_pins(t).is_empty()
+    }
+}
+
+test "failed rotation and unrelated release preserve the reader, verified restart replaces it" {
+    provide { std.sys.Host, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-readers-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("trial.campaign")?, "trial")?
+        let t = Transfers {}
+        let peer = media_peer(1)
+        let old = vault.put(path, "P6\n1 1\n255\nabc")?
+        let new = vault.put(path, "P6\n1 1\n255\ndef")?
+        let first = ReadPart { digest: old.clone(), offset: 0 }
+        let next = ReadPart { digest: new.clone(), offset: 0 }
+        let _ = get_part(mut t, path, 1, first)?
+        let _ = get_part(mut t, path, 1, first)?
+        let eof = ReadPart { digest: old.clone(), offset: 14 }
+        assert part_error(try get_part(mut t, path, 1, eof)) == "invalid.params"
+        let wrong = ReadPart { digest: new.clone(), offset: 14 }
+        assert part_error(try get_part(mut t, path, 1, wrong)) == "invalid.params"
+        let absent = ReadPart { digest: vault.digest("missing"), offset: 0 }
+        assert part_error(try get_part(mut t, path, 1, absent)) == "record.missing"
+        let _ = transfer(mut t, path, peer, "media.release", std.json.encode(Asset { digest: new.clone() }), 3)?
+        assert transfer_pins(t).contains(old) && !transfer_pins(t).contains(new)
+        let _ = get_part(mut t, path, 1, next)?
+        assert transfer_pins(t).contains(new) && !transfer_pins(t).contains(old)
+        assert vault.collect(path, transfer_pins(t))? == 1
+        std.sys.write_text("$path/assets/$new", "corrupt")?
+        assert part_error(try get_part(mut t, path, 1, next)) == "storage.corrupt"
+        release_transfers(mut t, 1)
+        assert transfer_pins(t).is_empty()
+    }
+}

@@ -384,6 +384,7 @@ class Trial:
             # short ACK interval. Wait for the validated Start lease, then
             # include it in the first observed interval.
             self.started = []
+            self.parts = []
             self.started = self._capture(dict(generation=self.generation, deadline=self.deadline))
         if method == "presenter.renew":
             self.deadline = params["deadline"]
@@ -405,6 +406,18 @@ class Trial:
             if kind == "wire":
                 event["value"] = json.loads(event["raw"])
                 matched = event["value"] == barrier
+                if "pixels" in event["value"] and event["value"].get("generation") == self.generation:
+                    self.parts.append(event["value"]["pixels"])
+            if kind == "swap":
+                if "rgbHash" in event:
+                    self.record("receiver", "swap", event.copy())
+                    pixels = "".join(self.parts)
+                    if len(pixels) != event["width"] * event["height"] * 6:
+                        raise AssertionError("incomplete player capture")
+                    if hashlib.sha256(bytes.fromhex(pixels)).hexdigest() != event.pop("rgbHash"):
+                        raise AssertionError("wire pixels differ from the decoded receiver plane")
+                    event["pixels"] = pixels
+                self.parts.clear()
             events.append(event)
             self.record("player", "receive", event)
             if kind == "blank":

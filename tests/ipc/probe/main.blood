@@ -80,6 +80,18 @@ priv fn client(path: str, mode: str, payload: str) needs { ipc.Native, std.sys.S
 }
 
 priv fn run(args: Vec<str>) needs { ipc.Native, vault.Native, std.sys.Stdio } fails { contract.Problem } {
+    if args.len() == 2 && args[0] == "receiver" {
+        let conn = ipc.channel(3)?
+        defer { ipc.close(move conn) }
+        let _ = ipc.read(mut conn, 3000)?
+        if !ipc.connected(conn) { fail contract.Problem { kind: "ipc.closed" } }
+        report("connected")
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut bytes) ?? 0
+        if ipc.connected(conn) { fail contract.Problem { kind: "ipc.open" } }
+        report("disconnected")
+        return
+    }
     if args.len() == 1 { return owner(args[0], "auto")? }
     if args.len() == 2 { return owner(args[1], args[0])? }
     if args.len() == 3 { return client(args[1], args[0], args[2])? }

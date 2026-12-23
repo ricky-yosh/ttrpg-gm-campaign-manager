@@ -5,7 +5,8 @@ priv struct Swap {
     kind: str = "swap",
     width: u64,
     height: u64,
-    pixels: str,
+    @std.Json(omit_empty: true) pixels: str = "",
+    @std.Json(omit_empty: true) rgbHash: str = "",
     redraw: bool,
 }
 
@@ -38,9 +39,16 @@ priv fn capture() needs { ipc.Native, vault.Native } fails { contract.Problem } 
         let delivery = presenter.receive(mut receiver, frame, ipc.now_ms()) { s => vault.digest(s) }?
         if !delivery.ack.is_empty() {
             let image = presenter.image(receiver)
-            let swap = std.json.encode(Swap {
-                width: image.width, height: image.height, pixels: image.pixels, redraw: delivery.redraw,
-            })
+            let display = Swap { width: image.width, height: image.height, redraw: delivery.redraw }
+            // For a multi-chunk plane the original pixels already crossed
+            // the capture stream. Bind them to the decoded receiver bytes
+            // without trying to send the entire plane in one IPC message.
+            if image.pixels.len() > presenter.CHUNK {
+                display.rgbHash = vault.digest(presenter.rgb(receiver))
+            } else {
+                display.pixels = image.pixels
+            }
+            let swap = std.json.encode(display)
             if presenter.expired(mut receiver, ipc.now_ms()) { return }
             ipc.write(mut sink, "$swap\n", 500)?
             if presenter.expired(mut receiver, ipc.now_ms()) { return }
