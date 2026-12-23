@@ -1,0 +1,87 @@
+namespace gmmap;
+
+@derive(std.Json)
+priv struct Imported {
+    digest: str,
+    width: u64,
+    height: u64,
+}
+
+@derive(std.Json)
+priv struct Replacement {
+    campaign: str,
+    epoch: str,
+    key: str,
+    actor: str = "human",
+    expected: Map<str, str>,
+    id: str,
+    oldDigest: str,
+    digest: str,
+}
+
+priv fn replaceable(s: State, pending: Imported) -> bool {
+    let m = s.board.map
+    s.board.fog.is_empty() && s.board.markers.is_empty() && s.board.parts.is_empty() &&
+        !m.image.is_empty() && m.image != pending.digest && !m.publicImage && m.visibility == "private" &&
+        m.publicLabel.is_empty() && m.publicDescription.is_empty() &&
+        m.width == pending.width && m.height == pending.height &&
+        s.pickedMap == s.board.id && s.pickedVersion == s.board.version
+}
+
+priv fn discard_import(mut s: State) {
+    if s.imported is .Some(pending) { s.art.upload = pending.digest.clone() }
+    s.created = ""
+    s.imported = .None
+    s.pickedMap = ""
+    s.pickedVersion = ""
+}
+
+priv fn unique(c: client.State, kind: str) -> str {
+    let i: u64 = 1
+    loop {
+        let id = "$kind:sheet-$i"
+        if !c.cache.rows.contains(id) && !c.drafts.contains(id) { return id }
+        i += 1
+    }
+}
+
+priv fn save_new(mut c: client.State, ctx: gmview.Context, move id: str, move body: str,
+    move expected: Map<str, str>) -> gmview.Effect fails { contract.Problem } {
+    if !client.ready(c) || ctx.key.is_empty() { fail invalid() }
+    expected.insert(id.clone(), "0")
+    client.edit(mut c, id, body)?
+    .Save(contract.Edit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), actor: "human", key: ctx.key.clone(),
+        expected, rows: [contract.Put { id, body }],
+    })
+}
+
+priv fn apply_import(mut s: State, mut c: client.State, ctx: gmview.Context, replace: bool) -> gmview.Effect fails { contract.Problem } {
+    let .Some(pending) = s.imported else { fail invalid() }
+    if !s.created.is_empty() || !client.ready(c) || ctx.key.is_empty() || s.generation != ctx.generation { fail invalid() }
+    if replace {
+        if !replaceable(s, pending) || !current(s, c, ctx) { fail invalid() }
+        let expected: Map<str, str> = Map.new()
+        expected.insert(s.board.id.clone(), s.board.version.clone())
+        let cmd = Replacement {
+            campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), expected,
+            id: s.board.id.clone(), oldDigest: s.board.map.image.clone(), digest: pending.digest.clone(),
+        }
+        return .Call { method: "map.replaceImage", params: std.json.encode(cmd), key: ctx.key.clone() }
+    }
+    let id = unique(c, "map")
+    let record = maps.MapRecord {
+        name: "Imported ${id[4..id.len()]}", width: pending.width, height: pending.height, image: pending.digest.clone(),
+    }
+    s.created = id.clone()
+    save_new(mut c, ctx, move id, std.json.encode(record), Map.new())?
+}
+
+priv fn add_fog(s: State, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
+    if !current(s, c, ctx) || !s.board.fog.is_empty() { fail invalid() }
+    let expected: Map<str, str> = Map.new()
+    expected.insert(s.board.id.clone(), s.board.version.clone())
+    let fog = maps.Fog { map: s.board.id.clone() }
+    let id = unique(c, "fog")
+    save_new(mut c, ctx, move id, std.json.encode(fog), move expected)?
+}

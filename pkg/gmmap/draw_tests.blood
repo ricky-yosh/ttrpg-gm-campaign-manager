@@ -1,0 +1,168 @@
+namespace gmmap;
+
+priv struct Fixture {
+    s: State,
+    c: client.State,
+    ctx: gmview.Context,
+    calls: Vec<gmview.Effect> = [],
+    errors: Vec<str> = [],
+}
+
+priv fn put<T: std.Json>(mut rows: Map<str, contract.Row>, id: str, body: T) {
+    rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: std.json.encode(body) })
+}
+
+priv fn fixture() -> Fixture fails { contract.Problem } {
+    let rows: Map<str, contract.Row> = Map.new()
+    put(mut rows, "map:m", maps.MapRecord {
+        name: "Moat", width: 8, height: 8, gridSize: 2, snap: true, fogWidth: 4, fogHeight: 4,
+    })
+    put(mut rows, "pin:p", maps.Pin { map: "map:m", x: 4, y: 4, label: "Mill" })
+    put(mut rows, "token:t", maps.Token { map: "map:m", x: 1, y: 1, label: "Hero" })
+    put(mut rows, "fog:f", maps.Fog { map: "map:m", cells: "0800" })
+    let c = client.open()
+    let conn = sync.Binding { campaign: "c", epoch: "e", connection: 1, identity: "test", nonce: "owner" }
+    let cursor = client.attach(mut c, conn, 0)?
+    let stream = sync.stream()
+    let request = sync.Request { binding: conn.clone(), nowMs: 1, allowed: true }
+    let part = sync.start(mut stream, request, true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, conn, part, 1, sync.Limits {})?
+    let ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "edit1", map: "map:m" }
+    let s = open()
+    refresh(mut s, c, ctx)
+    Fixture { s, c, ctx }
+}
+
+priv fn render(f: Fixture, mut v: ui.View<Msg>) {
+    draw(f.s, f.c, f.ctx, mut v, { move msg => move msg })
+}
+
+priv fn dispatch(mut f: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let result = update(mut f.s, mut f.c, f.ctx, move msg) catch {
+        contract.Problem { kind, .. } => {
+            f.errors.push(kind)
+            return move cmds
+        }
+    }
+    if !(result is .None) { f.calls.push(move result) }
+    move cmds
+}
+
+priv fn event(mut scene: ui.Scene<Msg>, mut f: Fixture, input: ui.Input) {
+    scene.input_with(mut f, input, render, dispatch)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+}
+
+test "native UI routes a captured token drag to one move on release and cancels on blur" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let canvas = ui.key("panel").child("canvas")
+    assert scene.rect_of(canvas) == .Some(ui.Rect.new(0.0, 120.0, 560.0, 260.0))
+    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    assert f.s.gesture.active && f.s.gesture.drag.is_some() && f.calls.is_empty()
+    event(mut scene, mut f, .Cancel)
+    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    assert !f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Down { x: 182.5, y: 152.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Up { x: 247.5, y: 217.5 })
+    assert f.errors.is_empty() && f.calls.len() == 1
+    let .Call { method, params, key } = f.calls[0] else { fail invalid() }
+    assert method == "token.move" && key == "edit1"
+    let movement = decode<maps.Move>(params)?
+    assert movement.x == 3 && movement.y == 3
+    let edit = maps.edit(method, params, f.c.cache.rows)?
+    assert edit.rows.len() == 1 && edit.rows[0].id == "token:t"
+    assert decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
+    scene.close()
+}
+
+test "Reveal button and canvas keep every sample private and send maximal changed spans" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    event(mut scene, mut f, .Activate(ui.key("panel").child("tools").child("Reveal")))
+    assert f.s.tool == .Reveal
+    event(mut scene, mut f, .Down { x: 182.5, y: 217.5 })
+    event(mut scene, mut f, .Move { x: 247.5, y: 217.5 })
+    event(mut scene, mut f, .Move { x: 312.5, y: 217.5 })
+    event(mut scene, mut f, .Move { x: 312.5, y: 282.5 })
+    assert f.calls.is_empty() && f.s.gesture.preview == [[1, 1, 3], [2, 2, 3]]
+    assert f.s.board.cells.cells == "0800" && f.c.drafts.is_empty()
+    event(mut scene, mut f, .Up { x: 312.5, y: 217.5 })
+    assert f.errors.is_empty() && f.calls.len() == 1 && !f.s.gesture.active
+    let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
+    assert method == "fog.edit"
+    let patch = maps.edit(method, params, f.c.cache.rows)?
+    assert decode<maps.Fog>(patch.rows[0].body)?.cells == "0e20"
+    scene.close()
+}
+
+test "keyboard arrows preview a pin until Enter and Escape cancels" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    event(mut scene, mut f, .Focus(ui.key("panel").child("canvas")))
+    event(mut scene, mut f, .Key { key: .Right })
+    assert f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Key { key: .Escape })
+    assert !f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Key { key: .Right })
+    event(mut scene, mut f, .Key { key: .Enter })
+    assert f.calls.len() == 1 && f.errors.is_empty()
+    let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
+    assert method == "pin.move"
+    let patch = maps.edit(method, params, f.c.cache.rows)?
+    let pin = decode<maps.Pin>(patch.rows[0].body)?
+    assert pin.x == 5 && pin.y == 4 && pin.label == "Mill"
+    scene.close()
+}
+
+test "remote edits replace committed hit targets and fog without disturbing camera or editor" {
+    let f = fixture()?
+    f.c.editor = client.Editor { focus: "note", composition: "雪", scroll: 13 }
+    client.edit(mut f.c, "note:n", "unfinished")?
+    let draft = f.c.drafts.clone()
+    let editor = f.c.editor.clone()
+    zoom(mut f.s, true)
+    pan(mut f.s.camera, f.s.board.map, 0.0, 24.0)
+    let original = f.s.camera
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x: 4.5, y: 4.5 }, false)?
+    assert f.s.gesture.active
+    refresh(mut f.s, f.c, f.ctx)
+    assert f.s.gesture.active
+    f.c.cache.rows.insert("pin:p", contract.Row {
+        id: "pin:p", version: "2", body: std.json.encode(maps.Pin { map: "map:m", x: 3, y: 3 }),
+    })
+    f.c.cache.rows.insert("fog:f", contract.Row {
+        id: "fog:f", version: "2", body: std.json.encode(maps.Fog { map: "map:m", cells: "0e20" }),
+    })
+    refresh(mut f.s, f.c, f.ctx)
+    assert !f.s.gesture.active
+    assert release(mut f.s, f.c, f.ctx, maps.Sample { x: 5.5, y: 5.5 })? is .None
+    let t = transform(f.s.camera, f.s.board.map)
+    assert hit(f.s.board, maps.Sample { x: 3.5, y: 3.5 }, t) == .Some(0)
+    assert hit(f.s.board, maps.Sample { x: 4.5, y: 4.5 }, t).is_none()
+    assert f.s.board.cells.cells == "0e20"
+    assert f.s.camera == original && f.c.editor == editor && f.c.drafts == draft
+}
+
+test "author stroke keeps endpoints and never submits a direct map write" {
+    let f = fixture()?
+    choose(mut f.s, .Author)
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x: 0.0, y: 0.0 }, false)?
+    for i in 0..40 {
+        preview(mut f.s.gesture, maps.Sample { x: (i % 8).to_f64(), y: (i / 8).to_f64() }, .Author)?
+    }
+    assert release(mut f.s, f.c, f.ctx, maps.Sample { x: 6.5, y: 6.5 })? is .None
+    let path = drawn(mut f.s)
+    assert path.len() <= 32 && path[0] == maps.Point { x: 0, y: 0 }
+    assert path[path.len() - 1] == maps.Point { x: 6, y: 6 }
+    assert drawn(mut f.s).is_empty()
+}

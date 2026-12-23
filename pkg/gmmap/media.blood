@@ -1,0 +1,172 @@
+namespace gmmap;
+
+priv struct Art {
+    digest: str = "",
+    reading: str = "",
+    release: str = "",
+    upload: str = "",
+    bytes: Vec<u8> = [],
+    size: u64 = 0,
+    pixels: Vec<u8> = [],
+    texture: ui.ImageId = ui.ImageId.none(),
+    dirty: bool = false,
+    error: str = "",
+}
+
+@derive(std.Json)
+priv struct Chunk {
+    digest: str,
+    offset: u64,
+    size: u64,
+    hex: str,
+}
+
+priv fn reset_reader(mut a: Art) {
+    a.reading = ""
+    a.bytes = []
+    a.size = 0
+}
+
+priv fn reset_art(mut a: Art, digest: str) {
+    if !a.bytes.is_empty() || !a.reading.is_empty() { a.release = a.digest.clone() }
+    reset_reader(mut a)
+    a.pixels = []
+    a.digest = digest.clone()
+    a.dirty = true
+    a.error = ""
+}
+
+/// One outstanding ordinary call, polled only while the parent channel is idle.
+pub fn media(mut s: State, c: client.State) -> gmview.Effect {
+    if !client.ready(c) || !s.art.reading.is_empty() { return .None }
+    // Releasing an imported digest also releases a reader of those bytes.
+    // Never interrupt the reader between chunks or drop a pending import.
+    if !s.art.upload.is_empty() && (s.art.upload != s.art.digest || s.art.bytes.is_empty()) {
+        let digest = std.mem.replace(mut s.art.upload, "")
+        if s.art.release == digest { s.art.release = "" }
+        return .Call { method: "media.release", params: "{\"digest\":\"$digest\"}" }
+    }
+    if !s.art.release.is_empty() && !(s.imported is .Some(p) && p.digest == s.art.release) {
+        let digest = std.mem.replace(mut s.art.release, "")
+        return .Call { method: "media.release", params: "{\"digest\":\"$digest\"}" }
+    }
+    let a = s.art
+    if a.digest.is_empty() || !a.error.is_empty() || !a.pixels.is_empty() ||
+        (!a.dirty && !a.texture.is_none()) { return .None }
+    let params = "{\"digest\":\"${a.digest}\",\"offset\":${a.bytes.len()}}"
+    s.art.reading = a.digest.clone()
+    .Call { method: "media.getPart", params }
+}
+
+priv fn append(mut a: Art, raw: str, m: maps.MapRecord) fails { contract.Problem } {
+    let part = decode<Chunk>(raw)?
+    if part.digest != a.digest || part.offset != a.bytes.len() || part.size > 25165850 ||
+        part.size <= part.offset || (part.offset > 0 && part.size != a.size) ||
+        part.hex.len() != 2 * std.num.min(262144, part.size - part.offset) { fail invalid() }
+    let bytes = std.text.from_hex(part.hex) catch { std.Malformed { .. } => fail invalid() }
+    a.size = part.size
+    for byte in bytes { a.bytes.push(byte) }
+    if a.bytes.len() != a.size { return }
+    if std.enc.hex_32(std.crypto.sha256(a.bytes)) != a.digest { fail invalid() }
+    artwork.validate(a.bytes, m.width, m.height)?
+    let count = m.width * m.height
+    let start = a.bytes.len() - count * 3
+    let pixels: Vec<u8> = Vec.with_capacity(4 * count)
+    for i in 0..count {
+        let o = start + i * 3
+        pixels.push(a.bytes[o])
+        pixels.push(a.bytes[o + 1])
+        pixels.push(a.bytes[o + 2])
+        pixels.push(255)
+    }
+    a.pixels = move pixels
+    a.dirty = true
+    a.release = a.digest.clone()
+    reset_reader(mut a)
+}
+
+priv fn receive(mut a: Art, result: gmview.Reply, m: maps.MapRecord) fails { contract.Problem } {
+    if result.method != "media.getPart" || a.reading.is_empty() { return }
+    let requested = std.mem.replace(mut a.reading, "")
+    if requested != a.digest { return }
+    if !result.error.is_empty() {
+        a.error = result.error.clone()
+        a.release = requested
+        reset_reader(mut a)
+        return
+    }
+    append(mut a, result.value, m) catch {
+        contract.Problem { kind, .. } => {
+            a.error = kind.clone()
+            a.release = requested
+            reset_reader(mut a)
+            fail contract.Problem { kind }
+        }
+    }
+}
+
+priv struct Shade {
+    dirty: bool = false,
+    texture: ui.ImageId = ui.ImageId.none(),
+    runs: Vec<Vec<u64>> = [],
+}
+
+/// Preserve hard boundaries on small grids. Bound the number of paint marks for
+/// dense fragmented layers and use a separate texture for those instead.
+priv fn shade_runs(b: Board) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let m = b.map
+    if b.cells.cells.is_empty() || m.fogWidth * m.fogHeight > 262144 { return out }
+    for row in 0..m.fogHeight {
+        let x: u64 = 0
+        while x < m.fogWidth {
+            if maps.revealed(m, b.cells, x, row) {
+                x += 1
+                continue
+            }
+            let first = x
+            while x < m.fogWidth && !maps.revealed(m, b.cells, x, row) { x += 1 }
+            out.push([row, first, x])
+            if out.len() > 4096 { return out }
+        }
+    }
+    out
+}
+
+pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    let m = s.board.map
+    if s.art.dirty {
+        w.release_image(s.art.texture)
+        s.art.texture = ui.ImageId.none()
+        if !s.art.pixels.is_empty() {
+            s.art.texture = w.upload_image(s.art.pixels, m.width, m.height)
+            if s.art.texture.is_none() { s.art.error = "Image unavailable" }
+            s.art.pixels = []
+        }
+        s.art.dirty = false
+    }
+    if !s.fog.dirty { return }
+    w.release_image(s.fog.texture)
+    s.fog = Shade { runs: shade_runs(s.board) }
+    if s.board.cells.cells.is_empty() ||
+        (m.fogWidth * m.fogHeight <= 262144 && s.fog.runs.len() <= 4096) { return }
+    s.fog.runs = []
+    let pixels: Vec<u8> = Vec.with_capacity(m.fogWidth * m.fogHeight * 4)
+    for y in 0..m.fogHeight {
+        for x in 0..m.fogWidth {
+            pixels.push(24)
+            pixels.push(36)
+            pixels.push(65)
+            pixels.push(if maps.revealed(m, s.board.cells, x, y) { 0 } else { 144 })
+        }
+    }
+    s.fog.texture = w.upload_image(pixels, m.fogWidth, m.fogHeight)
+    if s.fog.texture.is_none() { s.status = "Fog could not be drawn." }
+}
+
+pub fn close(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    w.release_image(s.art.texture)
+    w.release_image(s.fog.texture)
+    s.art = Art {}
+    s.fog = Shade {}
+}

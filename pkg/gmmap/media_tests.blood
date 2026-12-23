@@ -1,0 +1,52 @@
+namespace gmmap;
+
+test "only complete digest-verified chunks become a reusable map texture" {
+    let f = fixture()?
+    let bytes = std.bytes.of_str("P6\n2 2\n255\nabcdefghijkl")
+    let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+    let m = maps.MapRecord { name: "Map", width: 2, height: 2, image: digest.clone() }
+    f.s.board.map = m
+    reset_art(mut f.s.art, digest)
+    let .Call { method, params, .. } = media(mut f.s, f.c) else { fail invalid() }
+    assert method == "media.getPart" && params == "{\"digest\":\"$digest\",\"offset\":0}"
+    assert media(mut f.s, f.c) is .None
+    let chunk = Chunk { digest: digest.clone(), offset: 0, size: bytes.len(), hex: std.enc.hex_str(bytes) }
+    reply(mut f.s, gmview.Reply { method: method.clone(), value: std.json.encode(chunk) })?
+    assert f.s.art.pixels.len() == 16
+    assert f.s.art.pixels[0] == 'a' && f.s.art.pixels[3] == 255 && f.s.art.pixels[14] == 'l'
+    assert media(mut f.s, f.c) is .Call { method: "media.release", .. }
+    assert media(mut f.s, f.c) is .None
+    reset_art(mut f.s.art, digest)
+    let _ = media(mut f.s, f.c)
+    chunk.hex = std.text.repeat("00", bytes.len())
+    assert (try reply(mut f.s, gmview.Reply { method, value: std.json.encode(chunk) })).is_err()
+    assert f.s.art.pixels.is_empty() && !f.s.art.error.is_empty()
+}
+
+test "import creates only a guarded private map with explicit confirmation" {
+    let f = fixture()?
+    assert update(mut f.s, mut f.c, f.ctx, .Pick)? is .PickImage
+    let item = Imported { digest: std.text.repeat("a", 64), width: 64, height: 32 }
+    reply(mut f.s, gmview.Reply { method: "image.import", value: std.json.encode(item) })?
+    assert f.c.drafts.is_empty()
+    let .Save(cmd) = update(mut f.s, mut f.c, f.ctx, .Create)? else { fail invalid() }
+    assert cmd.rows.len() == 1 && cmd.expected.get(cmd.rows[0].id)? == "0"
+    let m = decode<maps.MapRecord>(cmd.rows[0].body)?
+    assert m.image == item.digest && !m.publicImage && m.visibility == "private"
+    client.submit(mut f.c, cmd)?
+    let id = cmd.rows[0].id.clone()
+    f.c.cache.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "2", body: cmd.rows[0].body.clone() })
+    refresh(mut f.s, f.c, f.ctx)
+    assert f.s.board.id == id && f.s.imported.is_none() && f.s.art.digest == item.digest
+}
+
+test "discarding an import does not release a matching reader mid-stream" {
+    let f = fixture()?
+    let digest = std.text.repeat("a", 64)
+    f.s.imported = .Some(Imported { digest: digest.clone(), width: 900, height: 900 })
+    reset_art(mut f.s.art, digest)
+    f.s.art.bytes = [80, 54, 10]
+    discard_import(mut f.s)
+    let .Call { method, params, .. } = media(mut f.s, f.c) else { fail invalid() }
+    assert method == "media.getPart" && params.contains("\"offset\":3")
+}
