@@ -115,8 +115,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
 
 priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
     heading(mut v, "Campaign · History")
-    if !s.notice.is_empty() { v.label(s.notice) }
-    if s.active.is_some() || waiting(s, c) {
+    if (s.confirm is .Some(ask) && ask.which == .Artwork) || (s.active is .Some(job) && job.which == .Artwork) {
+        v.label("Removing unused artwork leaves Activity, Undo and Redo unchanged.")
+    } else if s.active.is_some() || waiting(s, c) {
         v.label("Waiting for the campaign owner.")
     } else if !controls(c, ctx) {
         v.label("History controls need a current campaign connection.")
@@ -139,6 +140,24 @@ priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
             } else { row.label("No Activity to clear.") }
             row.button("undo", "Clear Undo/Redo", send(.Ask(.Undo)))
         }
+    }
+}
+
+priv fn artwork<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    heading(mut v, "Campaign · Artwork")
+    if s.active is .Some(request) && request.which == .Artwork {
+        v.label("Removing unused artwork…")
+    } else if s.confirm is .Some(request) && request.which == .Artwork {
+        v.label("Permanently remove unused artwork, including unattached uploads?")
+        v.label("Save uploads to a map first. You can’t undo this removal.")
+        v.row("artwork-confirm", ui.Box.row(8.0)) { mut row =>
+            row.button("cancel", "Cancel", send(.Cancel))
+            row.button("remove", "Permanently remove artwork", send(.Confirm(.Artwork)))
+        }
+    } else if s.confirm.is_none() && available(s, c, ctx, .Artwork) {
+        v.button("artwork", "Remove unused artwork", send(.Ask(.Artwork)))
+    } else {
+        v.label("Removal needs a current GM connection with no pending changes.")
     }
 }
 
@@ -182,7 +201,9 @@ pub fn settings<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
         if s.reports.open {
             reports(s.reports, mut body, send)
         } else {
+            if !s.notice.is_empty() { body.label(s.notice) }
             history(s, c, ctx, mut body, send)
+            artwork(s, c, ctx, mut body, send)
             heading(mut body, "Activity feedback")
             feedback(c, mut body, send)
             body.label("Follow highlights visible changes. Your edits keep syncing when Follow is off.")

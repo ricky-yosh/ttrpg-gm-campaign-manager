@@ -1,7 +1,11 @@
 namespace gmactivity;
 
 @derive(Copy, std.Eq)
-pub enum Clear { Activity, Undo }
+pub enum Clear { Activity, Undo, Artwork }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Collection { removed: u64 }
 
 pub enum Msg {
     Pin(bool)
@@ -55,6 +59,7 @@ priv fn method(which: Clear) -> str {
     match which {
         .Activity => "history.clearActivity",
         .Undo => "history.clearUndo",
+        .Artwork => "media.collect",
     }
 }
 
@@ -74,7 +79,12 @@ priv fn waiting(s: State, c: client.State) -> bool {
 
 priv fn available(s: State, c: client.State, ctx: gmview.Context, which: Clear) -> bool {
     controls(c, ctx) && s.active.is_none() && !waiting(s, c) &&
-        (which == .Undo || c.cache.cursor > c.cache.cutoff)
+        (which != .Activity || c.cache.cursor > c.cache.cutoff)
+}
+
+/// A queued removal may wait behind a control reply or a player lease renewal.
+pub fn collection_ready(s: State, c: client.State, ctx: gmview.Context) -> bool {
+    controls(c, ctx) && !s.reports.open && s.active == .Some(intent(.Artwork, c, ctx))
 }
 
 /// Recheck authorization, current geometry and retention on each frame.
@@ -90,12 +100,14 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     if s.confirm is .Some(request) {
         if !available(s, c, ctx, request.which) || request != intent(request.which, c, ctx) {
             s.confirm = .None
-            s.notice = "Campaign changed. Review before clearing."
+            s.notice = "Campaign changed. Review the action again."
         }
     }
     if c.cache.stale || c.panel.selected == 0 { s.replay = false }
     if s.active is .Some(request) {
-        if !bound(request, c, ctx) { s.active = .None }
+        // A collection already sent on the control channel stays pending
+        // through data reconnects. Only its reply or control loss ends it.
+        if request.which != .Artwork && !bound(request, c, ctx) { s.active = .None }
     }
     if s.awaitingCutoff is .Some(request) {
         // The request head is only a lower bound. The owner may have cleared
@@ -150,7 +162,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Follow(value) => client.configure(mut c, client.Feedback { follow: value, reduced: c.reduced }),
         .Reduced(value) => client.configure(mut c, client.Feedback { follow: c.follow, reduced: value }),
         .Ask(which) => {
-            if !available(s, c, ctx, which) { fail stale() }
+            if s.reports.open || !available(s, c, ctx, which) { fail stale() }
             s.notice = ""
             s.confirm = .Some(intent(which, c, ctx))
         },
@@ -194,10 +206,29 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     .None
 }
 
+priv fn collection_notice(result: gmview.Reply) -> str {
+    if !result.error.is_empty() {
+        if result.error == "owner.busy" { return "Removal is busy. Review and try again." }
+        if result.error == "display.unsafe" || result.error == "access.denied" || result.error == "conflict.version" {
+            return "Removal cancelled. Check the private GM connection and review again."
+        }
+        return "Removal could not be confirmed. Some artwork may already be gone."
+    }
+    let count = std.json.decode<Collection>(result.value) catch {
+        std.json.Bad { .. } => return "Removal could not be confirmed. Check the campaign before retrying."
+    }
+    if count.removed == 1 { "Removed 1 unused artwork file." }
+    else { "Removed ${count.removed} unused artwork files." }
+}
+
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     let .Some(request) = s.active.clone() else { fail stale() }
     if result.method != method(request.which) { fail stale() }
     s.active = .None
+    if request.which == .Artwork {
+        s.notice = collection_notice(result)
+        return
+    }
     if !result.error.is_empty() { fail contract.Problem { kind: result.error.clone() } }
     if result.value != "{}" { fail stale() }
     if request.which == .Activity {

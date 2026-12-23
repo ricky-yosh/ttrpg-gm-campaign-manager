@@ -182,6 +182,12 @@ priv fn explain(kind: str) -> str {
 
 priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.Problem } {
     s.changed = true
+    if result.method == "media.collect" {
+        if port != .Activity { fail issue("access.denied") }
+        // Only show the bounded count or safe failure message in Settings.
+        gmactivity.reply(mut s.activity, result)?
+        return
+    }
     if result.method == "history.clearActivity" && result.error.is_empty() {
         s.clearing = s.c.cache.cursor
         client.dismiss(mut s.c)
@@ -231,6 +237,10 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
         .None => {}
         .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))
         .Call { method, params, key } => {
+            if method == "media.collect" && (port != .Activity || params != "{}" || !key.is_empty() ||
+                s.tab != .Settings || !s.safe || !gmactivity.collection_ready(s.activity, s.c, s.ctx)) {
+                fail issue("access.denied")
+            }
             if privileged(port, method) {
                 if s.privateCall.is_some() || !s.ctrl.trusted {
                     refused(mut s, port, method, if s.ctrl.trusted { "owner.busy" } else { "access.denied" })

@@ -88,6 +88,57 @@ priv fn connected() -> State fails { contract.Problem } {
     s
 }
 
+priv fn settings_text(s: State) -> str {
+    let v = ui.View.empty<Msg>(560.0, 380.0)
+    gmactivity.settings(s.activity, s.c, s.ctx, mut v) { move msg => .Activity(move msg) }
+    std.text.from_utf8_slice(v.decl.bytes) ?? ""
+}
+
+test "unused artwork requires a confirmed private Settings action" {
+    let s = connected()?
+    let cmds = ui.Cmds.new<Msg>()
+    s.c.cache.cutoff = s.c.cache.cursor
+    s.checking = false
+    for port in [Port.Records, Port.Map, Port.Puzzle, Port.Author, Port.History, Port.Table] {
+        assert !privileged(port, "media.collect")
+        assert (try act(mut s, port, .Call { method: "media.collect", params: "{}" }, mut cmds)).is_err()
+    }
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    navigate(mut s, .Settings)
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    s.safe = true
+    s.ctrl.trusted = false
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    s.ctrl.trusted = true
+    assert settings_text(s).contains("Remove unused artwork")
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    assert settings_text(s).contains("including unattached uploads")
+    update(mut s, .Activity(.Cancel), mut cmds)?
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    s.ctx.generation = 2
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    assert s.ordinary.is_none() && s.privateCall.is_none()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)?
+    let .Some(req) = s.privateCall.take() else { assert false; return }
+    assert req.port == .Activity && privileged(req.port, req.method) && req.method == "media.collect" && req.params == "{}"
+    assert gmactivity.collection_ready(s.activity, s.c, s.ctx)
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    reply(mut s, req.port, gmview.Reply { method: req.method.clone(), error: "private/path" })?
+    assert settings_text(s).contains("could not be confirmed") && !settings_text(s).contains("private/path")
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    assert s.privateCall.is_none()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)?
+    let .Some(retry) = s.privateCall.take() else { assert false; return }
+    reply(mut s, retry.port, gmview.Reply { method: retry.method, value: r#"{"removed":2}"# })?
+    assert settings_text(s).contains("Removed 2 unused artwork files.")
+    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && s.clearing == 0
+    assert !s.checking && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
 test "a late puzzle start is closed without blocking a new private game" {
     let s = connected()?
     s.ctrl.port = .Puzzle

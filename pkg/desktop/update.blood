@@ -101,6 +101,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Author, move effect, mut cmds)?
         }
         .Activity(m) => {
+            if (m is .Ask(.Artwork) || m is .Confirm(.Artwork)) &&
+                (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if m is .CancelPreview || m is .CloseReports { s.copy = "" }
             let effect = gmactivity.update(mut s.activity, mut s.c, s.ctx, move m)?
             act(mut s, .Activity, move effect, mut cmds)?
