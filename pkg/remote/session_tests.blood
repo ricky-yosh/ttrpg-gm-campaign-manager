@@ -58,3 +58,19 @@ test "discovery cannot expand the negotiated method list" {
     assert correlated("catalog.describe", r#"{"method":"history.query"}"#, catalog.describe("history.query")?, hello)
     assert !correlated("catalog.describe", r#"{"method":"state.head"}"#, catalog.describe("state.head")?, hello)
 }
+
+test "media parts bind the digest, offset, byte count and completion flag" {
+    let digest = "3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3"
+    let read = "{\"digest\":\"$digest\",\"offset\":3}"
+    let part = "{\"digest\":\"$digest\",\"offset\":3,\"size\":5,\"hex\":\"ffff\"}"
+    let done = "{\"digest\":\"$digest\",\"next\":5,\"complete\":true}"
+    assert correlated("media.getPart", read, part, binding())
+    assert !correlated("media.getPart", read, part.replace(":3", ":2"), binding())
+    assert !correlated("media.getPart", read, part.replace(":5", ":6"), binding())
+    assert !correlated("media.getPart", read, part.replace("3aaa", "4aaa"), binding())
+    assert correlated("media.putPart", part, done, binding())
+    assert !correlated("media.putPart", part, done.replace(":5", ":4"), binding())
+    assert !correlated("media.putPart", part, done.replace("true", "false"), binding())
+    assert correlated("media.putPart", part.replace(":5", ":6"), done.replace("true", "false"), binding())
+    assert !correlated("media.putPart", part, done.replace("3aaa", "4aaa"), binding())
+}

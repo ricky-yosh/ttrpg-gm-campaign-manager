@@ -173,6 +173,10 @@ priv fn request(words: Vec<str>) -> Request fails { contract.Problem } {
         "map" | "assets" | "media" if count == 3 => {
             let method = if words[0] == "map" && words[1] == "replace-image" {
                 "map.replaceImage"
+            } else if words[0] == "media" && words[1] == "put-part" {
+                "media.putPart"
+            } else if words[0] == "media" && words[1] == "get-part" {
+                "media.getPart"
             } else {
                 "${words[0]}.${words[1]}"
             }

@@ -33,7 +33,7 @@ def offline(binary, env, root):
     help_json = machine(binary, env, "--help")
     assert help_json["source"] == "local" and "Static command reference" in help_text
     machine(binary, env, "--capability", "history.query", "--help", error="invalid.params")
-    for hidden in ("debug.", "history.clear", "presenter.", "map.apply", "map.review"):
+    for hidden in ("debug.", "history.clear", "presenter.", "map.apply", "map.review", "media.collect"):
         assert hidden not in help_text and hidden not in json.dumps(help_json)
     for name in ("npc.get", "npc.update", "history.query", "map.propose"):
         assert name in help_json["methods"]
@@ -43,6 +43,13 @@ def offline(binary, env, root):
         for member in ("params", "result", "error"):
             assert spec[member]["$schema"] == "https://json-schema.org/draft/2020-12/schema"
         assert set(spec["params"]["required"]) <= set(spec["example"])
+    for name, capability in (("media.getPart", "state.read"), ("media.putPart", "media.write"),
+                             ("media.release", "state.read")):
+        assert name in help_json["methods"]
+        spec = machine(binary, env, "describe", name)
+        assert spec["capabilities"] == [capability]
+        assert spec["params"]["additionalProperties"] is False
+    machine(binary, env, "describe", "media.collect", error="method.not_found")
     for name in ("campaign.edit", "npc.update"):
         spec = machine(binary, env, "describe", name)
         pattern = re.compile(spec["params"]["properties"]["key"]["pattern"])
@@ -74,6 +81,13 @@ def owner(binary, env, path):
     local = machine(binary, env, "describe", "npc.update")
     assert live.pop("source") == "owner" and local.pop("source") == "local"
     assert live == local
+    for method in ("media.getPart", "media.putPart", "media.release", "map.replaceImage"):
+        spec = call("describe", method)
+        assert spec["source"] == "owner"
+        assert spec["params"] == machine(binary, env, "describe", method)["params"]
+        if method == "map.replaceImage":
+            assert "hex" not in spec["params"]["required"]
+    call("describe", "media.collect", error="method.not_found")
     discovery = call("--help")
     assert discovery["source"] == "owner" and discovery["methods"] == call("methods")
     limited = call("--capability", "catalog", "--capability", "history.query", "--help")
