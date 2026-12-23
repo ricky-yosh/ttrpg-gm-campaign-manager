@@ -1,0 +1,23 @@
+namespace campaign;
+
+test "exports refuse existing names, symlinks and campaign interiors" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let dir = std.r#test.TempDir.new_in(base, "media-export")?
+        defer std.r#test.TempDir.close(move dir)?
+        let image = dir.join("original.ppm")?
+        write_new(image, "original")?
+        let link = dir.join("link.ppm")?
+        std.sys.Fs.symlink(image, link)?
+        let campaign_dir = dir.join("test.campaign")?
+        std.sys.Fs.create_dir(campaign_dir)?
+        for path in [image.clone(), link.clone(), campaign_dir.clone()] {
+            let .Err(problem) = try write_new(path, "new") else { assert false; return }
+            assert problem.kind == "media.destination_exists"
+        }
+        assert std.sys.Fs.read_text(image)? == "original"
+        assert std.sys.Fs.read_link(link)? == image
+        assert (try write_new("$campaign_dir/campaign.db", "new")).is_err()
+        assert std.sys.Fs.list(campaign_dir)?.is_empty()
+    }
+}

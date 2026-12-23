@@ -1,0 +1,46 @@
+namespace imageimport
+
+test "P6 files keep their identity and never expose a filename on failure" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("art.ppm", "P6\n1 1\n255\nabc")?
+        let asset = load("art.ppm")?
+        assert asset.width == 1 && asset.height == 1
+        assert std.bytes.eq(asset.bytes, "P6\n1 1\n255\nabc")
+        assert asset.digest == "6f34bb241e4a2536aa5fbba892a060f9da38cb2fdbd4a5c66728bf714e5e46a5"
+        std.sys.Fs.symlink("art.ppm", "private-link.ppm")?
+        std.sys.Fs.make_dir_all("private-dir")?
+        for path in ["private-link.ppm", "private-dir", "private-missing"] {
+            let .Err(problem) = try load(path) else { assert false; return }
+            assert problem.kind == "invalid.params" && problem.affected.is_empty() && problem.current.is_empty()
+        }
+    }
+}
+
+test "map photos become metadata-free RGB with transparent pixels composited onto white" {
+    provide { std.sys.MemFs } {
+        let rgba = image.Image { w: 3, h: 1, pixels: [21, 13, 5, 0, 255, 0, 0, 128, 8, 6, 4, 255] }
+        std.sys.Fs.write("drawing.png", image.png_encode(rgba)?)?
+        let drawing = load("drawing.png")?
+        assert drawing.width == 3 && drawing.height == 1
+        assert std.enc.hex_str(drawing.bytes) == "50360a3320310a3235350affffffff7f7f080604"
+        let black = image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }
+        std.sys.Fs.write("photo.jpg", image.jpeg_encode(black, 95)?)?
+        let photo = load("photo.jpg")?
+        assert photo.width == 1 && photo.height == 1
+        assert std.enc.hex_str(photo.bytes) == "50360a3120310a3235350a000000"
+    }
+}
+
+test "malformed, noncanonical and oversized maps cannot be imported" {
+    provide { std.sys.MemFs } {
+        for sample in ["", "not a photo", "P3\n1 1\n255\n1 2 3", "P6\n1 1\n255\nabcx", "P6\n1 1\n255\nab"] {
+            std.sys.write_text("photo.png", sample)?
+            assert (try load("photo.png")).is_err()
+        }
+        for sample in ["P6\n4097 1\n255\n", "P6\n4096 2049\n255\n"] {
+            std.sys.write_text("large.ppm", sample)?
+            let .Err(problem) = try load("large.ppm") else { assert false; return }
+            assert problem.kind == "limit.exceeded"
+        }
+    }
+}

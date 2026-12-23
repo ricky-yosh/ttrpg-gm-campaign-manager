@@ -87,7 +87,13 @@ priv fn show_error(problem: contract.Problem, machine: bool) -> u8 needs { std.s
     if machine {
         let _ = print_line(failure(problem))
     } else {
-        std.sys.Stdio.eprintln(failure(problem))
+        let message = match problem.kind {
+            "media.destination_exists" => "Destination already exists. Choose a new filename."
+            "media.import_failed" => "Cannot read this image. Use a regular PNG, JPEG or binary P6 PPM file."
+            "media.export_failed" => "Cannot export here. Choose a writable local folder outside any campaign."
+            _ => failure(problem)
+        }
+        std.sys.Stdio.eprintln(message)
     }
     1
 }

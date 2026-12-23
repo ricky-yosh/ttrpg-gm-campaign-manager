@@ -5,6 +5,7 @@ Package {
     deps: [
         Dep { name: "contract" },
         Dep { name: "catalog" },
+        Dep { name: "imageimport", caps: [.Fs] },
         Dep { name: "ipc", allow_ffi: true },
         Dep { name: "wire" },
         Dep { name: "remote", allow_ffi: true },

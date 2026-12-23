@@ -1,5 +1,6 @@
 """Run against sibling campaign and campaign-owner binaries with synthetic data."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,7 @@ def machine(binary, env, *args, error=None):
 def offline(binary, env, root):
     help_text = invoke(binary, env, "--help").stdout
     assert "diagnostics export REF" in help_text and "npc update" in help_text
+    assert "media import FILE" in help_text and "media export DIGEST NEW.ppm" in help_text
     help_json = machine(binary, env, "--help")
     assert help_json["source"] == "local" and "Static command reference" in help_text
     machine(binary, env, "--capability", "history.query", "--help", error="invalid.params")
@@ -70,6 +72,22 @@ def offline(binary, env, root):
     return path
 
 
+def media(call, path):
+    source = path.with_name("Private map.ppm")
+    output = path.with_name("Exported map.ppm")
+    content = b"P6\n384 256\n255\n" + bytes(range(256)) * 1152
+    source.write_bytes(content)
+    digest = hashlib.sha256(content).hexdigest()
+    call("--capability", "state.read", "media", "import", source, error="access.denied")
+    info = call("--capability", "media.write", "media", "import", source)
+    assert info == dict(digest=digest, size=len(content), width=384, height=256)
+    call("--capability", "media.write", "media", "export", digest, output, error="access.denied")
+    assert not output.exists()
+    saved = call("--capability", "state.read", "media", "export", digest, output)
+    assert saved == dict(digest=digest, size=len(content))
+    assert output.read_bytes() == content and output.stat().st_mode & 0o777 == 0o600
+
+
 def owner(binary, env, path):
     def call(*args, error=None):
         return machine(binary, env, "--package", path, *args, error=error)
@@ -77,6 +95,7 @@ def owner(binary, env, path):
     hello = call("hello")
     binding = {field: hello[field] for field in ("campaign", "epoch")}
     assert all(binding.values())
+    media(call, path)
     live = call("describe", "npc.update")
     local = machine(binary, env, "describe", "npc.update")
     assert live.pop("source") == "owner" and local.pop("source") == "local"
@@ -171,7 +190,7 @@ def main(binary):
         env = dict(os.environ, CGM_STATE_DIR=str(state), CGM_DIAGNOSTICS="0")
         path = offline(binary, env, root)
         owner(binary, env, path)
-    print("CLI discovery, offline diagnostics, guarded edits, stdio and restore passed")
+    print("CLI discovery, media transfers, offline diagnostics, guarded edits, stdio and restore passed")
 
 
 if __name__ == "__main__":

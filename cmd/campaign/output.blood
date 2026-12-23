@@ -32,6 +32,8 @@ priv fn help(opts: Options, methods: Vec<str>) -> str {
     if methods.contains("history.query") {
         usage.push("  history --target ID [--related] [--limit 1..50] [--since REV | --cursor TOKEN | --checkpoint TOKEN]")
     }
+    if methods.contains("media.putPart") { usage.push("  media import FILE  (PNG, JPEG or binary P6 PPM)") }
+    if methods.contains("media.getPart") { usage.push("  media export DIGEST NEW.ppm  (never overwrites)") }
     if methods.contains("media.get") { usage.push("  media get JSON") }
     if methods.contains("media.getPart") { usage.push("  media get-part JSON") }
     if methods.contains("media.release") { usage.push("  media release JSON") }
@@ -50,7 +52,7 @@ priv fn help(opts: Options, methods: Vec<str>) -> str {
         "After an uncertain write, check its receipt in the original campaign and epoch before retrying.",
     ]
     if methods.contains("media.getPart") || methods.contains("media.putPart") {
-        notes.push("Keep all parts of a media transfer on one stdio connection. Offsets and sizes count bytes.")
+        notes.push("Media import and export keep file paths local. For raw RPC parts use one stdio connection and byte offsets.")
     }
     if local { notes.push("Local reference only. Use campaign --package PATH --help for authorized discovery.") }
     if opts.json { return std.json.encode(Help { source, usage, methods: methods.clone(), notes }) }
