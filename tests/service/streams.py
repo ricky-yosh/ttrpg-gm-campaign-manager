@@ -2,7 +2,7 @@
 
 import time
 
-from lab.host import MAX_FRAME, encode
+from lab.host import MAX_FRAME, encode, transfer_pages
 from run import frame, rejects, subscriber
 from schema import valid
 
@@ -24,18 +24,7 @@ def more(part):
 
 
 def collect(peer, first):
-    assert 1 <= first["count"] <= 65536
-    pages = [first]
-    for i in range(first["count"]):
-        if i:
-            pages.append(peer.call("state.continue", more(pages[-1])))
-        page = pages[i]
-        assert page["index"] == i and page["data"]
-        assert all(page[k] == first[k] for k in ("campaign", "epoch", "revision", "cutoff", "transfer",
-                                                  "count", "bytes", "resyncRequired"))
-        assert bool(page["continuation"]) == (i + 1 < first["count"])
-    assert sum(len(part["data"].encode()) for part in pages) == first["bytes"]
-    return pages
+    return [part for page in transfer_pages(peer, first) for part in page]
 
 
 def apply(send, pages, expected, revisions, quiet):
@@ -96,6 +85,38 @@ def watch(t):
         assert apply(send, collect(peer, pull), t.snapshot(), ["6"], False)["ready"]
         assert not send("part", pull)["applied"]
         assert not send("head", status)["pull"]
+
+
+def fog_pages(t):
+    """One cell on each of eight maximum grids crosses the single-page limit."""
+    rows = []
+    for i in range(8):
+        board = dict(name=f"Board{i}", width=4096, height=4096, fogWidth=4096, fogHeight=4096)
+        rows.extend([dict(id=f"map:m{i}", body=board), dict(id=f"fog:f{i}", body=dict(map=f"map:m{i}"))])
+    seed = t.cli("campaign.edit", t.mutation("initial", {r["id"]: "0" for r in rows}, rows=rows))
+    versions = dict(seed["versions"])  # Includes the generated collection guards.
+    for i in range(8):
+        board, layer = f"map:m{i}", f"fog:f{i}"
+        stroke = t.mutation(f"stroke{i}", {layer: "1", board: "1"}, id=layer, map=board, value=1, runs=[[0, 0, 1]])
+        receipt = t.cli("fog.edit", stroke)
+        assert receipt["revision"] == str(i + 2) and receipt["undoable"]
+        versions.update(receipt["versions"])
+        if i >= 6:
+            listing = t.machine("list", "--type", "map")
+            assert len(listing["records"]) == 8 and listing["revision"] == receipt["revision"]
+    t.restart()
+    expected = t.snapshot()
+    assert {key: row["version"] for key, row in expected.items()} == versions
+    for i in range(8):
+        assert expected[f"map:m{i}"]["body"]["name"] == f"Board{i}"
+        row = expected[f"fog:f{i}"]
+        assert row["version"] == str(i + 2) and row["body"]["cells"] == "8" + "0" * (4194304 - 1)
+    assert t.cli("record.get", {"id": "fog:f7"}) == expected["fog:f7"]
+    assert t.cli("activity.list", {})["groups"][0]["changes"][0]["after"] == expected["fog:f7"]
+    with subscriber(t) as send, t.peer() as peer:
+        first = peer.call("state.watch", send("attach")["cursor"])
+        assert first["resyncRequired"] and first["pages"] == 2 and first["revision"] == "9"
+        assert apply(send, collect(peer, first), expected, [], True)["ready"]
 
 
 def faults(t):

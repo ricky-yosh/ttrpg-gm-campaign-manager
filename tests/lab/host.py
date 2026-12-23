@@ -109,6 +109,35 @@ class Channel:
             return reply["result"]
 
 
+def transfer_pages(peer, first):
+    """Collect complete pages from one fixed-head state transfer."""
+    fixed = ("campaign", "epoch", "revision", "cutoff", "transfer", "resyncRequired")
+    total = first.get("pages", 1)
+    if not 1 <= total <= (2 if first["resyncRequired"] else 1):
+        raise AssertionError("invalid page count")
+    part = first
+    for page in range(total):
+        pieces = []
+        if page:
+            part = peer.call("state.continue", {"continuation": part["continuation"]})
+        count, size = part["count"], part["bytes"]
+        if not 1 <= count <= 65536 or not 1 <= size <= (32 << 20):
+            raise AssertionError("invalid page bounds")
+        for index in range(count):
+            if index:
+                part = peer.call("state.continue", {"continuation": part["continuation"]})
+            last = index + 1 == count and page + 1 == total
+            if (any(part[k] != first[k] for k in fixed) or part.get("pages", 1) != total
+                    or part.get("page", 0) != page or part["index"] != index
+                    or part["count"] != count or part["bytes"] != size or not part["data"]
+                    or bool(part["continuation"]) == last):
+                raise AssertionError("inconsistent transfer")
+            pieces.append(part)
+        if sum(len(piece["data"].encode()) for piece in pieces) != size:
+            raise AssertionError("incomplete page")
+        yield pieces
+
+
 class Trial:
     def __init__(self, dev=ROOT / "build/dev", release=ROOT / "build/release", *,
                  distribution=False, gm=None, debug=True):
@@ -343,18 +372,12 @@ class Trial:
                     key=key, expected=expected, **kwargs)
 
     def snapshot(self):
-        part = self.rpc("state.changesSince")
-        pages = []
-        for i in range(part["count"]):
-            if i:
-                part = self.rpc("state.continue", {"continuation": part["continuation"]})
-            if part["index"] != i:
-                raise AssertionError("out-of-order snapshot")
-            pages.append(part["data"])
-        payload = "".join(pages)
-        if part["continuation"] or len(payload.encode()) != part["bytes"]:
-            raise AssertionError("incomplete snapshot")
-        rows = json.loads(payload)["rows"]
+        first = self.rpc("state.changesSince")
+        if not first["resyncRequired"]:
+            raise AssertionError("expected snapshot")
+        rows = []
+        for page in transfer_pages(self.data, first):
+            rows.extend(json.loads("".join(part["data"] for part in page))["rows"])
         result = {row["id"]: row for row in rows}
         if len(result) != len(rows):
             raise AssertionError("duplicate snapshot row")

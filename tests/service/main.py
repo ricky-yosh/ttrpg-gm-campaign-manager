@@ -9,11 +9,12 @@ import sys
 import traceback
 
 from run import ROOT, Service, check_contract, malformed, sha
-from streams import cutoff, expired, faults, invalid_tokens, uncertain, watch
+from streams import cutoff, expired, faults, fog_pages, invalid_tokens, uncertain, watch
 from lab import host
 
 CASES = {"contract": check_contract, "malformed": malformed, "watch": watch, "faults": faults,
-         "tokens": invalid_tokens, "uncertain": uncertain, "cutoff": cutoff, "expired": expired}
+         "tokens": invalid_tokens, "uncertain": uncertain, "cutoff": cutoff, "expired": expired,
+         "fog-pages": fog_pages}
 
 
 def main():
