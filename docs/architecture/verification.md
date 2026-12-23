@@ -1,8 +1,14 @@
 # Which checks belong in Blood?
 
-[Architecture](README.md) · **Use Blood in development and CI. Retire the planned Tear host.** The [release evidence](../research/blood-verification.md)
-supports one independent model per contract and ordinary integration tests
-for external effects. Campaign GM tests are still proposed.
+[Architecture](README.md) · **Keep beta checks focused.** Test changed behavior and protect core workflows, data integrity, permissions and player privacy. Use the [pinned compiler](../../scripts/blood) and existing tests.
+
+- In a [prepared checkout](../../scripts/prepare.sh), run `scripts/blood test` on the affected package or file. For example, use `scripts/blood test pkg/presenter` for changes to approval or blanking.
+- Periodically smoke-test real binaries with disposable synthetic data. Use the [save trial](../../tests/campaign/run.py) or select a [service](../../tests/service/main.py) or [fixed Presenter](../../tests/reveal/run.py) case with `--case`. Keep CLI edits, GM controls and ordered player observations separate.
+- Reserve independent Luna review for significant architecture or high-risk changes, including authority, storage, concurrency and private output. Routine work needs no review.
+
+Defer exhaustive models, extra permutations, power-loss simulations, projector and hardware qualification, extended benchmarks and repeat qualification. Avoid redundant harnesses. Record manual QA gaps without passing credit. Continue beta features while these checks remain open.
+
+The following criteria apply to **full qualification**. At `5c34072`, the [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
 
 ## Properties and models
 
@@ -53,7 +59,7 @@ sidecars, rollback and durability on the actual storage stack.
 
 ## What counts
 
-Run pinned checks on affected changes in development and CI once qualified.
+For a qualification claim, rerun affected checks on the exact build in development and CI.
 Record target, engine, source and build hashes, inputs, bounds and actual
 counts. Bypass verdict caches for qualification and replay. Reject missing
 cases, skips, refusals, drift and empty coverage. `Sampled` supports only

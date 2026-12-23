@@ -1,16 +1,16 @@
 # Which work comes first?
 
-[Architecture](README.md) · **Accepted delivery order.** Track completion in the [progress queue](../../PROGRESS/queue.md). Build the owner and storage, then the regular CLI and dev-only Debug CLI, before product GUI work. Debug never ships. The [probes](gates.md) name technical prerequisites. A passing probe alone earns no product claim.
+[Architecture](README.md) · **Deliver a usable beta.** Build on the owner, storage and both CLIs. Finish the native GUI, player and puzzle workflows. Debug never ships. The [queue](../../PROGRESS/queue.md) and [gates](gates.md) track evidence prerequisites. Deferred checks carry no passing credit and do not block feature work.
 
 ## Backend and CLI first
 
-Use the [Blood verification plan](verification.md) as each contract becomes
-testable. Reproduce the [runner probes](../research/blood-verification.md)
-per target. Start model work with Presenter privacy. Exercise pure transitions
-and schedule models before connecting them to actual implementations.
-Keep direct checks runnable while generated replay is blocked.
+At `5c34072` the [build](../../scripts/build.sh) targets the regular CLI and
+owner, plus the Debug CLI and lab owner in development. The [engine](../../pkg/engine/dispatch.blood)
+connects command handling to the [Presenter](../../pkg/presenter/owner.blood).
+Use [focused tests](verification.md) and occasional real smoke runs during beta.
+The table preserves the criteria for full acceptance.
 
-| Stage | Prerequisites | Exit evidence |
+| Stage | Qualification prerequisites | Exit evidence |
 | --- | --- | --- |
 | Local owner | B on Linux and macOS | [Lock replacement](owner.md#hold-ownership), peer checks, shutdown and both launch orders with test peers. Repeat with the real CLI below. |
 | Durable campaign | Owner and T | Check [creation and admission](migration.md#format-and-compatibility). Run [J1.1–3](journeys.md#j1-save-and-reopen), [owner history checks](journeys.md#j1-history-controls), [J1-S.3–4](storage-checks.md#guarded-records) and [J1-S.5–7](storage-checks.md#recovery-and-media) with test peers. Use the [test GM](presenter-checks.md#test-channels) for clears. Exercise staged media later with Presenter. Run J1.4 per [admitted reader](migration.md) separately. |
@@ -18,7 +18,7 @@ Keep direct checks runnable while generated replay is blocked.
 | Dev-only Debug CLI | Regular CLI and isolated test owner | [Seed disposable fixtures](diagnostic-checks.md#disposable-setup). Arm a named fault, exercise the real CLI, complete J1-M.3 rollback and [prove direct denial](diagnostic-checks.md#release-boundary) on ordinary development and distribution endpoints. No GUI or projector needed. |
 | Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. |
 
-**Independent generated checks.** Once B/T, the owner, CLI, trusted GM and
+**Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.
 After E require [generated paths](presenter-checks.md#qualification-and-replay)
 and the separate [small fault trial](presenter-checks.md#using-debug-for-setup)
@@ -26,15 +26,19 @@ with Debug. Keep these off the critical path for direct J3, the Blood GUI and D.
 
 ## GUI and the table
 
+Implement these workflows now. The [GM view contract](../../pkg/gmview/types.blood)
+defines private state, requested effects and correlated replies. Complete the
+native windows and puzzle integration independently of the manual trials below.
+
 - **Shared editing.** After both CLIs, headless Presenter and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat Pause, edits through the real GUI and CLI, and Resume with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
 - **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
-- **Later features.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
+- **Puzzle and Copy acceptance.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 
-Isolated feasibility probes can run when technically possible. Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
+Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
 ## Map authoring
 
-Proposed work within the same sequence. Preserve the [live gesture checks](map-checks.md) throughout.
+Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.
 
 1. **Owner and CLI.** After B/T, use disposable fixtures for [parts, links and refits](map-authoring-checks.md#parts-and-roads). With the regular CLI and a trusted test GM, check [scoped search and handoff in J2-M.4 and J2-M.6](map-authoring-checks.md#tools-and-the-open-window) and [atomic Apply and reversal](map-authoring-checks.md#apply-and-reverse). Repeat rollback with dev-only Debug.
 2. **Headless Presenter.** Compare [public artwork](map-authoring-checks.md#player-artwork) at the ordered sink. Add [J3-T.3](presenter-checks.md#qualification-and-replay) after E, separately from the first clue pilot.
