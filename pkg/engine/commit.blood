@@ -140,19 +140,23 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
     Commit { group, receipt, pending, changedPolicy }
 }
 
+/// Only a successful ROLLBACK can produce this diagnostic outcome.
+priv struct ConfirmedRollback {}
+
 /// Never install a prepared group in the cache or the reversal stack until the
 /// database has acknowledged the entire tuple. A failed finish fences the owner.
 priv fn persist(mut db: storage.Db, commit: Commit, digest: str, beforeCommit: str -> Option<contract.Problem>)
-    needs { std.sys.Fs } fails { contract.Problem } {
+    needs { std.sys.Fs } fails { contract.Problem, ConfirmedRollback } {
     storage.begin(mut db)?
     storage.write(mut db, commit.group, digest, commit.receipt, commit.pending.pruneThrough) catch {
         contract.Problem { .. } => {
             storage.finish(mut db, false)?
-            fail contract.Problem { kind: "storage.write_failed" }
+            fail ConfirmedRollback {}
         }
     }
     if beforeCommit(commit.receipt.key) is .Some(problem) {
         storage.finish(mut db, false)?
+        if problem.kind == "storage.write_failed" { fail ConfirmedRollback {} }
         fail problem
     }
     storage.finish(mut db, true)?
@@ -160,7 +164,7 @@ priv fn persist(mut db: storage.Db, commit: Commit, digest: str, beforeCommit: s
 
 priv fn write(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
-    needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {
     let i = intent(owner, raw)?
     let trusted = session.role == "gm"
     // Binding and method authority precede durable receipt lookup. Include

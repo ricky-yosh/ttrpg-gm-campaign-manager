@@ -6,6 +6,7 @@ pub enum Failure {
     Open,
     Recovery,
     MediaWrite,
+    ArtworkCleanup,
     SaveRollback,
     SaveUnknown,
 }
@@ -41,6 +42,7 @@ priv fn codes(failure: Failure) -> (str, str, str, str) {
         .Open => ("open", "admission", "package.invalid", "refused"),
         .Recovery => ("recovery", "validation", "storage.corrupt", "quarantined"),
         .MediaWrite => ("save", "media", "media.write_failed", "failed"),
+        .ArtworkCleanup => ("artwork", "cleanup", "storage.write_failed", "unconfirmed"),
         .SaveRollback => ("save", "before_commit", "storage.write_failed", "rolled_back"),
         .SaveUnknown => ("save", "commit", "storage.unknown", "unknown"),
     }
@@ -55,7 +57,7 @@ priv fn valid(value: Incident) -> bool {
     let id = std.Uuid.parse(value.reference) catch { std.Malformed { .. } => return false }
     if id.version() != 4 || id.text() != value.reference ||
         !"89ab".contains(value.reference[19..20]) { return false }
-    for failure in [Failure.Open, .Recovery, .MediaWrite, .SaveRollback, .SaveUnknown] {
+    for failure in [Failure.Open, .Recovery, .MediaWrite, .ArtworkCleanup, .SaveRollback, .SaveUnknown] {
         let (operation, phase, kind, outcome) = codes(failure)
         if operation == value.operation && phase == value.phase &&
             kind == value.kind && outcome == value.outcome { return true }
@@ -84,6 +86,7 @@ priv fn report(value: Incident) -> str {
         "rolled_back" => "The edit rolled back.",
         "unknown" => "The commit outcome is unknown. Check the receipt before retrying.",
         "failed" => "The media write failed.",
+        "unconfirmed" => "Removal could not be confirmed. Some artwork may already be gone.",
         "quarantined" => "The campaign was quarantined.",
         _ => "Opening the campaign was refused.",
     }

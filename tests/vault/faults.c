@@ -5,14 +5,17 @@
 #define cgm_vault_file real_file
 #define cgm_vault_sync real_sync
 #define cgm_vault_rename real_rename
+#define cgm_vault_unlink real_unlink
 #include "posix.c"
 #undef cgm_vault_write
 #undef cgm_vault_mkdir
 #undef cgm_vault_file
 #undef cgm_vault_sync
 #undef cgm_vault_rename
+#undef cgm_vault_unlink
 
 static int renamed;
+static int removed_asset;
 
 static int fault(const char *name) {
     const char *value = getenv("VAULT_FAULT");
@@ -44,9 +47,20 @@ int cgm_vault_write(int fd, const uint8_t *bytes, size_t len) {
     return real_write(fd, bytes, len);
 }
 
+int cgm_vault_unlink(int parent, const uint8_t *name, size_t len, int directory) {
+    int result = real_unlink(parent, name, len, directory);
+    if (!result && !directory && len == 64) removed_asset = 1;
+    return result;
+}
+
 int cgm_vault_sync(int fd) {
     struct stat st;
     if (fstat(fd, &st) < 0) return -1;
+    if (fault("collect-sync") && removed_asset && S_ISDIR(st.st_mode)) {
+        removed_asset = 0;
+        errno = EIO;
+        return -1;
+    }
     static int paused;
     if (fault("mutate") && !paused && S_ISDIR(st.st_mode)) {
         paused = 1;

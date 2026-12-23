@@ -14,16 +14,20 @@ ROOT = HERE.parents[1]
 DB_FILES = ("campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal")
 
 
-def build(work):
-    for name in ("contract", "vault"):
-        shutil.copytree(ROOT / "pkg" / name, work / "pkg" / name)
-    (work / "workspace.blood").write_text('Workspace { members: ["pkg/*", "cmd/*"] }\n')
+def stage_faults(work):
     vault = work / "pkg/vault"
     shutil.copy(HERE / "faults.c", vault)
     manifest = vault / "package.blood"
     original = manifest.read_text()
     assert original.count('"posix.c"') == 1
     manifest.write_text(original.replace('"posix.c"', '"faults.c"'))
+
+
+def build(work):
+    for name in ("contract", "vault"):
+        shutil.copytree(ROOT / "pkg" / name, work / "pkg" / name)
+    (work / "workspace.blood").write_text('Workspace { members: ["pkg/*", "cmd/*"] }\n')
+    stage_faults(work)
     probe = work / "cmd/probe"
     probe.mkdir(parents=True)
     shutil.copy(HERE / "probe.blood", probe)

@@ -4,6 +4,8 @@
 
 ## Record only what support needs
 
+Report `rolled_back` only after a successful database rollback. An unknown commit needs receipt recovery. [Remove unused artwork](history.md#old-map-images) can delete files before the directory flush fails. Its `storage.write_failed` incident uses `artwork / cleanup / unconfirmed`. Settings and the issue text both warn that some artwork may already be gone. [Exercise both outcomes](diagnostic-checks.md#offline-report) without retrying removal.
+
 Record operational failures such as open, save or recovery. Skip routine edits. Construct a versioned record at the failure site from bounded build metadata and closed codes. Allow only the emitting build ID, OS family and major, architecture, operation, phase, [stable error kind](rpc.md#error-identity) and outcome. Distinguish confirmed rollback from an unknown outcome. Keep a coarse time and fresh random incident reference local for selection.
 
 Never accept free text, raw errors, paths, arguments, SQL, RPC payloads, keys, user or campaign IDs, names, notes, unpublished material, maps, frames, dumps or screenshots. Apply [exclusions](https://github.com/OWASP/CheatSheetSeries/blob/4d7a5dbd3868a5b3155194461b2a421e5ce69d1f/cheatsheets/Logging_Cheat_Sheet.md?plain=1#L182-L211) before any diagnostic sink. [Activity and receipts](history.md) answer edit questions. [Generated test traces](presenter-checks.md#actions-and-oracle) reproduce tests. Neither supplies log data.

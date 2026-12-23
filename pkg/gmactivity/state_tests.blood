@@ -1,5 +1,10 @@
 namespace gmactivity;
 
+test "a failed artwork removal warns about partial deletion" {
+    let result = gmview.Reply { method: "media.collect", error: "storage.write_failed" }
+    assert collection_notice(result) == "Removal could not be confirmed. Some artwork may already be gone."
+}
+
 priv fn context() -> gmview.Context {
     gmview.Context { campaign: "c", epoch: "e", generation: 1,
         view: client.View { map: "map:m", geometry: "1", right: 64, bottom: 64 } }
