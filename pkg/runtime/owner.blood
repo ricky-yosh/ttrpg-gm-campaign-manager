@@ -1,7 +1,7 @@
 namespace runtime;
 
 pub fn start(path: str)
-    needs { ipc.Native, vault.Native, artwork.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
     fails { contract.Problem } {
     let server = ipc.acquire(path)?
     defer { ipc.release(move server) }
@@ -11,7 +11,7 @@ pub fn start(path: str)
 
 /// Ownership locks enclose the whole database lifetime, including failures.
 pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
-    needs { ipc.Native, vault.Native, artwork.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
     fails { contract.Problem } {
     diagnostics.prune()
     ipc.verify(server)?
@@ -34,7 +34,7 @@ pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
 }
 
 priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions, mut host: H)
-    needs { ipc.Native, vault.Native, artwork.Native, diagnostics.Log, std.sys.Fs }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
     ipc.listen(mut server)?
     let deadline = ipc.now_ms().saturating_add(HELLO_MS)
@@ -66,7 +66,7 @@ priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clie
 }
 
 priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, id: u64)
-    needs { ipc.Native } {
+    needs { ipc.Native, puzzlerun.Native } {
     if id == clients.gm { close_control(mut clients, mut server) }
     let _ = clients.pending.remove(id)
     let _ = clients.watchers.remove(id)
@@ -95,7 +95,7 @@ priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: e
 }
 
 priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, now: u64)
-    needs { ipc.Native } {
+    needs { ipc.Native, puzzlerun.Native } {
     if engine.tick(mut owner, now) || (clients.gm != 0 && !ipc.alive(server, clients.gm)) {
         let id = clients.gm
         disconnected(mut clients, mut server, mut owner, id)
@@ -110,7 +110,7 @@ priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
 
 priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions,
     mut host: H, event: ipc.Event)
-    needs { ipc.Native, vault.Native, artwork.Native, diagnostics.Log, std.sys.Fs }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
     let call = wire.parse_request(event.frame) catch {
         e => {
@@ -145,7 +145,7 @@ priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
 
 priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions,
     mut host: H, event: ipc.Event, call: wire.Request) -> str
-    needs { ipc.Native, vault.Native, artwork.Native, diagnostics.Log, std.sys.Fs }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
     ipc.verify(server)?
     if call.method == "hello" {

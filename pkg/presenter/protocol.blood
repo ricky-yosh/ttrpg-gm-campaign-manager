@@ -12,6 +12,7 @@ pub struct Candidate {
     pub height: u64 = 0,
     pub pixels: str = "",
     pub dependencies: Map<str, str> = Map.new(),
+    pub puzzleSession: str = "",
 }
 
 @derive(std.Json)

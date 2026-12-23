@@ -1,0 +1,37 @@
+namespace engine
+
+test "puzzle control requires the attached GM, closed games cannot stage or write" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-puzzle-")?
+        defer tmp.close()?
+        let path = tmp.join("fixture.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let client = test_client(owner)
+        let gm = client.clone()
+        gm.role = "gm"
+        gm.id = 2
+        gm.capabilities = ["gm.control"]
+        connected(mut owner, gm)?
+        for method in ["puzzle.start", "puzzle.press", "puzzle.finish", "puzzle.status", "presenter.stage"] {
+            let result = try route(mut owner, client, method, "{}", 1) { _key => .None }
+            assert (match result { .Err(e) => e.kind, .Ok(_) => "" }) == "access.denied"
+        }
+        let status = route(mut owner, gm, "puzzle.status", "{}", 1) { _key => .None }?
+        assert status == r#"{"session":"","turn":0,"lights":0,"solved":false}"#
+        let start = route(mut owner, gm, "presenter.start", r#"{"deadline":5001}"#, 1) { _key => .None }?
+        let generation = decode<presenter.Status>(start)?.generation
+        assert take_output(mut owner).len() == 1
+        let source = "puzzle:1234567890abcdef1234567890abcdef_1"
+        let stage = std.json.encode(presenter.Stage { generation, source })
+        let rejected = try route(mut owner, gm, "presenter.stage", stage, 1) { _key => .None }
+        assert (match rejected { .Err(e) => e.kind, .Ok(_) => "" }) == "conflict.version"
+        assert presenter.status(owner.display, owner.state.rows).stage.is_empty()
+        disconnect(mut owner, gm)
+        assert (try route(mut owner, gm, "puzzle.status", "{}", 1) { _key => .None }).is_err()
+        assert revision(owner) == 0 && take_output(mut owner).is_empty() && !player_active(owner)
+    }
+}
