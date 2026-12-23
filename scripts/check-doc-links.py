@@ -69,8 +69,14 @@ def check(root, files):
 
 def main():
     root = Path(__file__).resolve().parent.parent
-    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
-    files = [root / path for path in tracked.decode().split("\0") if Path(path).suffix.lower() == ".md"]
+    if (root / ".git").exists():
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=root)
+        files = [root / path for path in tracked.decode().split("\0") if Path(path).suffix.lower() == ".md"]
+    else:
+        # An exported source tree has no index. Skip prepared dependencies.
+        files = list(root.glob("*.md"))
+        for directory in ("PROGRESS", "docs", "cmd", "tests"):
+            files.extend((root / directory).rglob("*.md"))
     failures = check(root, files)
     for path, line, link, reason in failures:
         print(f"{path}:{line}: {reason}: {link}")

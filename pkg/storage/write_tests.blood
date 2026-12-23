@@ -306,6 +306,7 @@ priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Di
     edges
 }
 
+@tag("extended")
 test "simulated crashes around every commit write and flush recover one complete outcome" {
     let edges = provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Random.Fixed } {
         crash_commit(0, false, 0)?

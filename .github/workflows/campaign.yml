@@ -46,3 +46,8 @@ jobs:
         run: scripts/prepare.sh
       - name: Test Campaign GM
         run: scripts/test.sh
+      - name: Build and smoke-test the clients and owner
+        run: |
+          scripts/build.sh dev
+          scripts/build.sh release
+          scripts/test.sh --smoke

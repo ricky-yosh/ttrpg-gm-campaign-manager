@@ -30,7 +30,7 @@ def evidence(event, **data):
 
 def build(work):
     # No probe or test entry point is a member of the shipped workspace.
-    shutil.copy(ROOT / "workspace.blood", work)
+    (work / "workspace.blood").write_text('Workspace { members: ["pkg/*"] }\n')
     for package in ("contract", "vault", "ipc"):
         shutil.copytree(ROOT / "pkg" / package, work / "pkg" / package)
     shutil.copytree(HERE / "probe", work / "pkg" / "probe")
