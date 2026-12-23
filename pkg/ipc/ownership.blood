@@ -1,0 +1,146 @@
+namespace ipc;
+
+priv struct Anchor {
+    priv root: i32,
+    priv runtime: i32,
+    priv gate: i32,
+    priv lock: i32,
+    priv key: str,
+}
+
+priv fn unlock(anchor: Anchor) needs { Native } {
+    Native.close(anchor.lock)
+    Native.close(anchor.gate)
+    Native.close(anchor.runtime)
+    Native.close(anchor.root)
+}
+
+priv fn file_id(fd: i32) -> str needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(48, 0)
+        let size = Native.identity(fd, mut buf)
+        returned_text(buf, size)?
+    }
+}
+
+priv fn endpoint(key: str) -> str needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(48, 0)
+        let size = Native.endpoint(key, mut buf)
+        returned_text(buf, size)?
+    }
+}
+
+priv fn opened(path: str, create: i32) -> Anchor needs { Native } fails { contract.Problem } {
+    let root = Native.root(path)
+    if root < 0 { fail issue("ipc.identity") }
+    errdefer { Native.close(root) }
+    let key = file_id(root)?
+    let lock = Native.file(root, "owner.lock", 0)
+    if lock < 0 { fail issue("ipc.identity") }
+    errdefer { Native.close(lock) }
+    let runtime = Native.runtime(create)
+    if runtime < 0 { fail issue("ipc.unavailable") }
+    errdefer { Native.close(runtime) }
+    let gate = Native.file(runtime, "$key.lock", create)
+    if gate < 0 { fail issue("ipc.unavailable") }
+    Anchor { root, runtime, gate, lock, key }
+}
+
+priv fn recheck(path: str, anchor: Anchor) needs { Native } fails { contract.Problem } {
+    let current = opened(path, 0)?
+    defer { unlock(current) }
+    if Native.same(anchor.root, current.root) == 0 ||
+        Native.same(anchor.runtime, current.runtime) == 0 ||
+        Native.same(anchor.gate, current.gate) == 0 ||
+        Native.same(anchor.lock, current.lock) == 0 {
+        fail issue("ipc.identity")
+    }
+}
+
+priv fn advertisement(anchor: Anchor, nonce: str, socket: str, pid: i32) -> str needs { Native } fails { contract.Problem } {
+    let lock = file_id(anchor.lock)?
+    "$nonce $pid $lock $socket"
+}
+
+priv fn advertised(anchor: Anchor) -> str needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(256, 0)
+        let size = Native.get(anchor.gate, mut buf)
+        if size < 0 { fail issue("ipc.unavailable") }
+        returned_text(buf, size)?
+    }
+}
+
+/// Keep these handles through database close. The runtime file remains at a
+/// stable name across crashes and normal release, including package lock loss.
+pub linear struct Server {
+    pub identity: str,
+    pub nonce: str,
+    pub path: str,
+    priv anchor: Anchor,
+    priv listener: i32 = -1,
+    priv socket: str = "",
+    priv peers: Vec<Peer> = [],
+    priv children: Vec<i32> = [],
+    priv serial: u64 = 0,
+    priv cursor: u64 = 0,
+}
+
+pub fn acquire(path: str) -> Server needs { Native, vault.Native } fails { contract.Problem } {
+    let anchor = opened(path, 1)?
+    errdefer { unlock(anchor) }
+    if Native.lock(anchor.gate) != 1 || Native.lock(anchor.lock) != 1 {
+        fail issue("owner.busy")
+    }
+    recheck(path, anchor)?
+    let canonical = provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(4096, 0)
+        let size = Native.path(anchor.root, mut buf)
+        returned_text(buf, size)?
+    }
+    recheck(canonical, anchor)?
+    Server { identity: anchor.key.clone(), nonce: vault.nonce(), path: canonical, anchor }
+}
+
+/// Revalidate both held files and their directories before admitting work.
+pub fn verify(server: Server) needs { Native } fails { contract.Problem } {
+    recheck(server.path, server.anchor)?
+    if server.listener >= 0 {
+        let current = endpoint(server.identity)?
+        if current != server.socket || advertised(server.anchor)? !=
+            advertisement(server.anchor, server.nonce, current, Native.pid())? {
+            fail issue("ipc.identity")
+        }
+    }
+}
+
+pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
+    verify(server)?
+    if server.listener >= 0 || Native.interrupts() == 0 { fail issue("ipc.unavailable") }
+    // Only the double lock winner may retire an abandoned socket.
+    if !endpoint(server.identity)?.is_empty() && Native.unlink(server.identity) == 0 {
+        fail issue("ipc.identity")
+    }
+    server.listener = Native.bind(server.identity)
+    if server.listener < 0 { fail issue("ipc.unavailable") }
+    server.socket = endpoint(server.identity)?
+    if server.socket.is_empty() { fail issue("ipc.identity") }
+    recheck(server.path, server.anchor)?
+    let info = advertisement(server.anchor, server.nonce, server.socket, Native.pid())?
+    if Native.put(server.anchor.gate, info) == 0 || Native.listen(server.listener) != 0 {
+        fail issue("ipc.unavailable")
+    }
+    verify(server)?
+}
+
+pub fn release(move server: Server) needs { Native } {
+    for peer in server.peers { Native.close(peer.fd) }
+    for child in server.children { let _ = Native.reap(child) }
+    Native.close(server.listener)
+    if !server.socket.is_empty() && (endpoint(server.identity) ?? "") == server.socket {
+        let _ = Native.unlink(server.identity)
+    }
+    let Server { anchor, .. } = move server
+    unlock(anchor)
+}

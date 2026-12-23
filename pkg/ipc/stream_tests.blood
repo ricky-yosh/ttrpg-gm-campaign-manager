@@ -1,0 +1,69 @@
+namespace ipc;
+
+test "single trailing LF and inclusive frame boundary" {
+    assert !framed("")
+    assert !framed("line")
+    assert !framed("a\nb\n")
+    assert framed("one\\ntwo\n")
+    let payload = Vec.filled<u8>(FRAME_LIMIT, 'a')
+    let q = Queue {}
+    assert queue_append(mut q, payload)
+    assert !queue_ready(mut q)
+    assert queue_append(mut q, "\n")
+    assert queue_ready(mut q)
+    let frame = queue_line(mut q)?
+    assert framed(frame)
+    assert frame.len() == FRAME_LIMIT + 1
+    assert queue_pending(q) == 0
+    assert queue_append(mut q, payload)
+    assert queue_append(mut q, "b")
+    assert queue_ready(mut q)
+    assert (try queue_line(mut q)).is_err()
+    assert !framed("b$frame")
+}
+
+test "fragmented UTF-8 and multiple frames preserve exact ordered bytes" (seed: u64) {
+    let first = "{\"name\":\"樹🌳\"}\n"
+    let second = "{\"text\":\"a\\nb\"}\n"
+    let both = std.bytes.of_str("$first$second")
+    let split = seed % (both.len() + 1)
+    let q = Queue {}
+    assert queue_append(mut q, both.view_of()[0..split])
+    assert queue_ready(mut q) == (split >= first.len())
+    assert queue_append(mut q, both.view_of()[split..both.len()])
+    assert queue_ready(mut q)
+    assert queue_line(mut q)? == first
+    assert queue_ready(mut q)
+    assert queue_line(mut q)? == second
+    assert !queue_ready(mut q)
+}
+
+test "invalid UTF-8 rejects only its own frame without text substitution" {
+    let q = Queue {}
+    let invalid: Vec<u8> = [0xc0, 0x80, 10, 123, 125, 10]
+    assert queue_append(mut q, invalid)
+    assert queue_ready(mut q)
+    assert queue_line(mut q)? == ""
+    assert queue_ready(mut q)
+    assert queue_line(mut q)? == "{}\n"
+}
+
+test "backpressure is bounded across partial writes and compaction" {
+    let q = Queue {}
+    let payload = Vec.filled<u8>(CAPACITY - 1, 'x')
+    assert queue_append(mut q, payload)
+    assert queue_append(mut q, "y")
+    assert !queue_append(mut q, "z")
+    queue_advance(mut q, CAPACITY - 1)
+    assert !queue_ready(mut q)
+    assert queue_append(mut q, "z\n")
+    assert queue_ready(mut q)
+    assert queue_line(mut q)? == "yz\n"
+}
+
+test "owner nonce is exactly 128 bits of lowercase hex" {
+    assert valid_nonce("0123456789abcdef0123456789abcdef")
+    assert !valid_nonce("0123456789abcdef0123456789abcdeF")
+    assert !valid_nonce("0123456789abcdef0123456789abcde")
+    assert !valid_nonce("0123456789abcdef0123456789abcdeg")
+}

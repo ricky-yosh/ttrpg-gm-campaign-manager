@@ -1,0 +1,62 @@
+namespace ipc;
+
+pub extern service Native {
+    priv fn root(path: [u8]) -> i32 = "cgm_ipc_root"
+    priv fn path(fd: i32, mut out: [u8]) -> i32 = "cgm_vault_path"
+    priv fn runtime(create: i32) -> i32 = "cgm_ipc_runtime"
+    priv fn file(dir: i32, name: [u8], create: i32) -> i32 = "cgm_ipc_file"
+    priv fn lock(fd: i32) -> i32 = "cgm_ipc_lock"
+    priv fn identity(fd: i32, mut out: [u8]) -> i32 = "cgm_ipc_id"
+    priv fn same(a: i32, b: i32) -> i32 = "cgm_ipc_same"
+    priv fn put(fd: i32, data: [u8]) -> i32 = "cgm_ipc_put"
+    priv fn get(fd: i32, mut data: [u8]) -> i32 = "cgm_ipc_get"
+    priv fn endpoint(key: [u8], mut out: [u8]) -> i32 = "cgm_ipc_endpoint"
+    priv fn unlink(key: [u8]) -> i32 = "cgm_ipc_unlink"
+    priv fn bind(key: [u8]) -> i32 = "cgm_ipc_bind"
+    priv fn listen(fd: i32) -> i32 = "cgm_ipc_listen"
+    priv fn pid() -> i32 = "cgm_ipc_pid"
+    priv fn peer(fd: i32) -> i32 = "cgm_ipc_peer"
+    priv fn stream(fd: i32) -> i32 = "cgm_ipc_stream"
+    priv fn connect(key: [u8]) -> i32 = "cgm_ipc_connect"
+    priv fn accept(fd: i32) -> i32 = "cgm_ipc_accept"
+    priv fn close(fd: i32) = "cgm_ipc_close"
+    priv fn clock() -> u64 = "cgm_ipc_clock"
+    priv fn interrupts() -> i32 = "cgm_ipc_interrupts"
+    priv fn stopping() -> i32 = "cgm_ipc_stopping"
+    priv fn poll(fds: [i32], mut flags: [u8], timeout: i32) -> i32 = "cgm_ipc_poll"
+    priv fn alive(fd: i32) -> i32 = "cgm_ipc_alive"
+    priv fn read(fd: i32, mut buf: [u8]) -> i32 = "cgm_ipc_read"
+    priv fn write(fd: i32, buf: [u8]) -> i32 = "cgm_ipc_write"
+    priv fn finish(fd: i32) -> i32 = "cgm_ipc_finish"
+    priv fn exe(mut buf: [u8]) -> i32 = "cgm_ipc_exe"
+    priv fn spawn(exe: [u8], path: [u8], trusted: i32, mut pid: i32) -> i32 = "cgm_ipc_spawn"
+    priv fn reap(pid: i32) -> i32 = "cgm_ipc_reap"
+}
+
+pub fn now_ms() -> u64 needs { Native } {
+    Native.clock()
+}
+
+priv fn issue(kind: str) -> contract.Problem {
+    contract.Problem { kind: kind.clone() }
+}
+
+priv fn returned_text(buf: [u8], size: i32) -> str fails { contract.Problem } {
+    if size < 0 { fail issue("ipc.identity") }
+    std.text.from_utf8_slice(buf[0..size.to_u64()]) catch {
+        std.Malformed { .. } => fail issue("ipc.identity")
+    }
+}
+
+pub fn sibling(name: str) -> str needs { Native } fails { contract.Problem } {
+    if name.is_empty() || name == "." || name == ".." || name.contains("/") {
+        fail issue("invalid.params")
+    }
+    provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(4096, 0)
+        let size = Native.exe(mut buf)
+        let exe = returned_text(buf, size)?
+        let dir = std.path.parent(exe) catch { NotFound { .. } => fail issue("ipc.launch") }
+        std.path.join(dir, name)
+    }
+}
