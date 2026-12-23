@@ -1,0 +1,36 @@
+namespace roads;
+
+priv fn permits(pass: Pass, mode: str) -> bool {
+    if !pass.supported || pass.locked { return false }
+    pass.mode == "cart" || (mode == "foot" && (pass.mode == "stairs" || pass.mode == "foot"))
+}
+
+/// Search explicit endpoints only. A painted intersection cannot add a turn.
+/// The result describes recorded access, never inferred physical clearance.
+pub fn passage(network: Network, from: str, to: str, mode: str) -> bool {
+    if mode != "foot" && mode != "cart" { return false }
+    let .Some(start) = network.nodes.get_view(from) else { return false }
+    if start.blocked { return false }
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert(from.clone())
+    let frontier: Vec<str> = [from.clone()]
+    let i: u64 = 0
+    while i < frontier.len() {
+        let current = frontier[i].clone()
+        if current == to { return true }
+        i += 1
+        for id in network.runs.keys_view() {
+            let .Some(run) = network.runs.get_view(id) else { continue }
+            if !permits(run.access, mode) { continue }
+            for leg in run.legs {
+                if leg.a != current && leg.b != current { continue }
+                let .Some(a) = network.nodes.get_view(leg.a) else { continue }
+                let .Some(b) = network.nodes.get_view(leg.b) else { continue }
+                if a.blocked || b.blocked || (a.level != b.level && run.access.mode != "stairs") { continue }
+                let next = if leg.a == current { leg.b.clone() } else { leg.a.clone() }
+                if seen.insert(next.clone()) { frontier.push(move next) }
+            }
+        }
+    }
+    false
+}
