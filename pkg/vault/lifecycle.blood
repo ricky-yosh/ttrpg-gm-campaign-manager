@@ -1,0 +1,242 @@
+namespace vault;
+
+priv const STAGE: str = ".campaign-stage-"
+priv const MAX_DB: u64 = 1024 * 1024 * 1024
+priv const MAX_MANIFEST: u64 = 4096
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Manifest {
+    pub format: u64,
+    pub campaign: str,
+    pub database: str,
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b == '-' || b == '_' || (b >= '0' && b <= '9') { continue }
+        if !(b >= 'a' && b <= 'z') && !(b >= 'A' && b <= 'Z') { return false }
+    }
+    true
+}
+
+priv fn stage_name(name: str) -> bool {
+    name.starts_with(STAGE) && hex(name[STAGE.len()..name.len()], 32)
+}
+
+priv fn campaign_name(path: str) -> str fails { contract.Problem } {
+    let name = std.path.file_name(path) ?? ""
+    if !name.ends_with(".campaign") || name == ".campaign" { fail problem("package.invalid") }
+    name
+}
+
+priv fn package_dir(path: str) -> i32 needs { Native } fails { contract.Problem } {
+    if !stage_name(std.path.file_name(path) ?? "") { let _ = campaign_name(path)? }
+    let fd = require(Native.directory(path), "package.invalid")?
+    errdefer Native.close(fd)
+    if Native.owned(fd) != 1 { fail problem("package.invalid") }
+    fd
+}
+
+priv fn parent(path: str) -> i32 needs { Native } fails { contract.Problem } {
+    let dir = std.path.parent(path) ?? ""
+    let fd = require(Native.directory(if dir.is_empty() { "." } else { dir }), "package.invalid")?
+    errdefer Native.close(fd)
+    for part in resolve(fd)?.split("/") {
+        if part.ends_with(".campaign") || stage_name(part) { fail problem("package.invalid") }
+    }
+    fd
+}
+
+priv fn staging(destination: str) -> str needs { Native } fails { contract.Problem } {
+    let _ = campaign_name(destination)?
+    let dir = parent(destination)?
+    defer Native.close(dir)
+    let name = "$STAGE${nonce()}"
+    check(Native.mkdir(dir, name), "storage.write_failed")?
+    let root = require(Native.child(dir, name), "storage.write_failed")?
+    defer Native.close(root)
+    check(Native.mkdir(root, "assets"), "storage.write_failed")?
+    resolve(root)?
+}
+
+/// Explicit creation only. Caller initializes and closes the new DB in staging.
+pub fn create(destination: str, campaign: str) -> str needs { Native } fails { contract.Problem } {
+    if !valid_id(campaign) { fail problem("invalid.params") }
+    let stage = staging(destination)?
+    let root = package_dir(stage)?
+    defer Native.close(root)
+    let lock = require(open_file(root, "owner.lock", 1), "storage.write_failed")?
+    defer Native.close(lock)
+    let file = require(open_file(root, "manifest.json", 1), "storage.write_failed")?
+    defer Native.close(file)
+    let manifest = Manifest { format: 1, campaign: campaign.clone(), database: "campaign.db" }
+    check(Native.write(file, std.json.encode(manifest)), "storage.write_failed")?
+    stage
+}
+
+priv fn parse(file: i32) -> Manifest needs { Native } fails { contract.Problem } {
+    let data = load(file, MAX_MANIFEST)?
+    let raw = std.text.from_utf8(data) catch {
+        std.Malformed { .. } => fail problem("package.invalid")
+    }
+    let manifest = std.json.decode<Manifest>(raw) catch {
+        std.json.Bad { .. } => fail problem("package.invalid")
+    }
+    if manifest.format != 1 || !valid_id(manifest.campaign) || manifest.database != "campaign.db" {
+        fail problem("package.invalid")
+    }
+    manifest
+}
+
+/// Stream bounded bytes, and rehash each freshly written file independently.
+priv fn visit(file: i32, dst: i32, name: str, len: u64, flush: bool) -> str needs { Native } fails { contract.Problem } {
+    if flush { check(Native.sync(file), "storage.write_failed")? }
+    if dst < 0 { return stream(file, -1, len)? }
+    let out = require(open_file(dst, name, 1), "storage.write_failed")?
+    defer Native.close(out)
+    let hash = stream(file, out, len)?
+    check(Native.sync(out), "storage.write_failed")?
+    if stream(out, -1, len)? != hash { fail problem("storage.corrupt") }
+    hash
+}
+
+/// bsqlite's pager and snapshot guard use WAL, a shared index and a rollback
+/// journal. Keep every present sidecar, including an empty one. The database
+/// adapter checks whether their contents form a supported, coherent snapshot.
+priv fn database_file(name: str) -> bool {
+    name == "campaign.db" || name == "campaign.db-wal" || name == "campaign.db-shm"
+        || name == "campaign.db-journal"
+}
+
+/// bsqlite creates files under the default umask within the private directory.
+/// Only those engine files may have group or other read bits.
+priv fn open_file(dir: i32, name: str, create: i32) -> i32 needs { Native } {
+    Native.file(dir, name, create, if database_file(name) { 1 } else { 0 })
+}
+
+priv fn files(root: i32) -> Vec<str> needs { Native } fails { contract.Problem } {
+    let entries = names(root, 7)?
+    for name in entries {
+        if name != "manifest.json" && name != "owner.lock" && name != "assets"
+            && !database_file(name) {
+            fail problem("package.invalid")
+        }
+    }
+    entries
+}
+
+@derive(std.Eq)
+priv struct Entry {
+    name: str,
+    hash: str,
+}
+
+@derive(std.Eq)
+priv struct Inventory {
+    manifest: Manifest,
+    files: Vec<Entry>,
+    media: Vec<Entry>,
+}
+
+priv fn inventory(root: i32, dst: i32, flush: bool) -> Inventory needs { Native } fails { contract.Problem } {
+    let entries = files(root)?
+    entries.sort()
+    for name in ["manifest.json", "campaign.db", "owner.lock", "assets"] {
+        if !entries.contains(name) { fail problem("package.invalid") }
+    }
+    let file = require(open_file(root, "manifest.json", 0), "package.invalid")?
+    defer Native.close(file)
+    let manifest = parse(file)?
+    let records: Vec<Entry> = []
+    for name in entries {
+        if name == "assets" { continue }
+        let fd = require(open_file(root, name, 0), "package.invalid")?
+        defer Native.close(fd)
+        let limit = if name == "manifest.json" { MAX_MANIFEST }
+            else if name == "owner.lock" { 0 } else { MAX_DB }
+        let len = size(fd, limit)?
+        if name == "campaign.db" && len == 0 { fail problem("storage.corrupt") }
+        let hash = visit(fd, dst, name, len, flush)?
+        records.push(Entry { name: name.clone(), hash })
+    }
+    let from = require(Native.child(root, "assets"), "package.invalid")?
+    defer Native.close(from)
+    let media = if dst >= 0 {
+        let to = require(Native.child(dst, "assets"), "storage.write_failed")?
+        defer Native.close(to)
+        let copied = assets(from, to, false)?
+        check(Native.sync(dst), "storage.write_failed")?
+        copied
+    } else {
+        assets(from, -1, flush)?
+    }
+    if flush { check(Native.sync(root), "storage.write_failed")? }
+    Inventory { manifest, files: records, media }
+}
+
+/// Read-only, including on missing locks and unsupported formats. The owner
+/// separately checks the effective schema, campaign identity and required media.
+pub fn inspect(path: str) -> Manifest needs { Native } fails { contract.Problem } {
+    let _ = campaign_name(path)?
+    let root = package_dir(path)?
+    defer Native.close(root)
+    inventory(root, -1, false)?.manifest
+}
+
+/// Requires exclusive ownership and closed source DB handles. Use source as
+/// destination for a disposable preflight clone. No destination is installed.
+pub fn copy(source: str, destination: str) -> str needs { Native } fails { contract.Problem } {
+    let _ = campaign_name(source)?
+    let root = package_dir(source)?
+    defer Native.close(root)
+    let stage = staging(destination)?
+    let dst = package_dir(stage)?
+    defer Native.close(dst)
+    let copied = inventory(root, dst, false)?
+    // Catch changes to earlier files while later sidecars or media were copied.
+    if copied != inventory(root, -1, false)? { fail problem("storage.corrupt") }
+    stage
+}
+
+pub fn install(stage: str, destination: str) needs { Native } fails { contract.Problem } {
+    let target = campaign_name(destination)?
+    let name = std.path.file_name(stage) ?? ""
+    if !stage_name(name) { fail problem("package.invalid") }
+    let dir = parent(destination)?
+    defer Native.close(dir)
+    let root = require(Native.child(dir, name), "package.invalid")?
+    defer Native.close(root)
+    if resolve(root)? != stage { fail problem("package.invalid") }
+    let _ = inventory(root, -1, true)?
+    check(Native.rename(dir, name, target), "storage.write_failed")?
+    check(Native.sync(dir), "storage.unknown")?
+}
+
+/// Explicit cleanup only. Never recurse or remove a selected campaign.
+pub fn discard(stage: str) needs { Native } fails { contract.Problem } {
+    let name = std.path.file_name(stage) ?? ""
+    if !stage_name(name) { fail problem("package.invalid") }
+    let dir = parent(stage)?
+    defer Native.close(dir)
+    let root = require(Native.child(dir, name), "package.invalid")?
+    defer Native.close(root)
+    if resolve(root)? != stage { fail problem("package.invalid") }
+    let entries = files(root)?
+    if entries.contains("assets") {
+        let media_dir = require(Native.child(root, "assets"), "package.invalid")?
+        defer Native.close(media_dir)
+        for asset in names(media_dir, MAX_ASSETS)? {
+            if !hex(asset, 64) && !temporary(asset) { fail problem("package.invalid") }
+            check(Native.unlink(media_dir, asset, 0), "storage.write_failed")?
+        }
+        check(Native.unlink(root, "assets", 1), "storage.write_failed")?
+    }
+    for file in entries {
+        if file != "assets" { check(Native.unlink(root, file, 0), "storage.write_failed")? }
+    }
+    check(Native.unlink(dir, name, 1), "storage.write_failed")?
+    check(Native.sync(dir), "storage.write_failed")?
+}

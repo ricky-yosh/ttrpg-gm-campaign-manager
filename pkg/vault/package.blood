@@ -1,0 +1,14 @@
+Package {
+    name: "vault",
+    caps: [],
+    test_caps: [.Fs, .Env],
+    deps: [Dep { name: "contract" }],
+    ffi: Ffi {
+        symbols: ["cgm_vault_*"],
+        common: Link {
+            c_sources: ["posix.c"],
+            c_flags: ["-std=c11", "-Wall", "-Wextra"],
+        },
+        linux: Link { libs: ["crypto"] },
+    },
+}
