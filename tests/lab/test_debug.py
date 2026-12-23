@@ -168,10 +168,15 @@ class Debug(unittest.TestCase):
             expected.update({"campaign-gm", "campaign-player", "campaign-launcher", "campaign-puzzle"})
             contents = ROOT / "build/Campaign GM.app/Contents"
             executables = contents / "MacOS"
-            self.assertEqual({p.name for p in contents.iterdir()}, {"MacOS", "Resources", "Info.plist"})
+            subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", contents.parent], check=True)
+            signature = subprocess.check_output(["/usr/bin/codesign", "-dv", contents.parent], stderr=subprocess.STDOUT)
+            self.assertIn(b"Signature=adhoc", signature.splitlines())
+            self.assertEqual({p.name for p in contents.iterdir()}, {"MacOS", "Resources", "Info.plist", "_CodeSignature"})
+            self.assertEqual({p.name for p in (contents / "_CodeSignature").iterdir()}, {"CodeResources"})
             self.assertEqual({p.name for p in (contents / "Resources").iterdir()}, {"manifest.json", "LICENSE"})
             self.assertEqual({p.name for p in executables.iterdir()}, expected)
-            self.assertEqual(json.loads((contents / "Resources/manifest.json").read_bytes()), manifest)
+            self.assertEqual(json.loads((contents / "Resources/manifest.json").read_bytes()),
+                             {key: manifest[key] for key in ("build", "compiler", "revision")})
             info = plistlib.loads((contents / "Info.plist").read_bytes())
             self.assertEqual(info["CFBundleExecutable"], "campaign-launcher")
             self.assertEqual(info["CFBundlePackageType"], "APPL")
@@ -184,15 +189,19 @@ class Debug(unittest.TestCase):
             self.assertTrue(doc["LSTypeIsPackage"])
         self.assertEqual(names, expected)
         inspect = ["otool", "-L"] if sys.platform == "darwin" else ["readelf", "-d"]
-        for name, pinned in manifest["files"].items():
-            path = release / name
+        checks = [(release / name, digest) for name, digest in manifest["files"].items()]
+        if sys.platform == "darwin":
+            for name, digest in manifest["files"].items():
+                bundled = executables / name
+                self.assertFalse(bundled.is_symlink())
+                if name == "campaign-launcher":
+                    checks.append((bundled, manifest["appLauncherSha256"]))
+                else:
+                    self.assertEqual(hashlib.sha256(bundled.read_bytes()).hexdigest(), digest)
+        for path, pinned in checks:
             self.assertFalse(path.is_symlink())
             data = path.read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), pinned)
-            if sys.platform == "darwin":
-                bundled = executables / name
-                self.assertFalse(bundled.is_symlink())
-                self.assertEqual(hashlib.sha256(bundled.read_bytes()).hexdigest(), pinned)
             linked = subprocess.check_output([*inspect, path])
             symbols = subprocess.check_output(["nm", "-g", path])
             for marker in (
@@ -202,7 +211,7 @@ class Debug(unittest.TestCase):
                 b"verification.advance", b"campaign-tear", b"test-inspector",
             ):
                 if any(marker in part for part in (data, linked, symbols)):
-                    self.fail(f"test-only marker {marker!r} in {name}")
+                    self.fail(f"test-only marker {marker!r} in {path.name}")
 
     def test_j2_s6_ordinary_denial(self):
         for distribution in (False, True):

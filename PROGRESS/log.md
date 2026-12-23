@@ -296,6 +296,15 @@ and user actions were synthetic.
   back one matching write. The separate J1-M.9 Apply retry and J2-S.7
   offline diagnostics tests passed against the release CLI. See
   [remaining diagnostic limits](#integration-review).
+- **Q46 follow-up.** The standalone executables at `afadd1e` passed
+  signature checks. The assembled app failed because the launcher did
+  not seal its resources. The revised [Mac packaging](../scripts/build.sh)
+  uses only ad hoc signing and verifies the staged bundle before installation.
+  The [distribution regression](../tests/lab/test_debug.py) failed on
+  the original app and passed on a temporary bundle made from those same
+  executables. Changing the temporary embedded manifest caused strict
+  verification to fail as expected. Independent review cleared the fix.
+  This supplies no Developer ID, notarization or physical launch claim.
 - **Q26.** The release CLI, development lab owner, trusted test GM and
   ordered receiver passed six selected J3 cases. The local manifest is
   `build/evidence/reveal/J3-8wxagtdb/manifest.json`. These are fixed cases.
@@ -319,6 +328,7 @@ and user actions were synthetic.
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1
 scripts/build.sh release
 scripts/build.sh dev
+codesign --verify --deep --strict "build/Campaign GM.app"
 scripts/test.sh --smoke
 PYTHONPATH=tests python3 -B -m unittest lab.test_debug.Debug.test_j1_m9_apply_rollback_and_retry
 python3 -B tests/diagnostics/trial.py build/release

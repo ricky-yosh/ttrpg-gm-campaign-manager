@@ -134,7 +134,12 @@ upload occurs. Review the text before sharing it.
 Use the [pinned Blood wrapper](../scripts/blood). The build scripts put all
 dependencies and outputs inside the checkout. Linux x86-64 and ARM64 target
 headless work. Use an Apple Silicon Mac for the native windows and helper.
-The Mac build is local and has no Developer ID signature or notarization.
+The Mac build uses an ad hoc signature for local use. It requires no
+account key and has no Developer ID signature or notarization. The build
+verifies the assembled app and its nested executables before replacing the
+previous outputs. See [Apple's code signing note](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+The embedded manifest identifies the build. `build/release/manifest.json`
+records the standalone binaries and the separately sealed app launcher.
 
 ```sh
 scripts/test.sh pkg/presenter

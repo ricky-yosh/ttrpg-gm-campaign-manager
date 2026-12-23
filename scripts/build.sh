@@ -82,9 +82,7 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
     if set(p.name for p in stage.iterdir()) != set(targets):
         sys.exit("Unexpected build outputs")
     if mode == "release":
-        files = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in targets}
-        manifest = {"build": 1, "revision": revision, "compiler": compiler, "files": files}
-        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        manifest = {"build": 1, "revision": revision, "compiler": compiler}
 
     if app is not None:
         # Resolve fixed siblings from the bundle, never the invoking directory.
@@ -94,7 +92,8 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
         (contents / "Resources").mkdir()
         for name in targets:
             shutil.copy2(stage / name, contents / "MacOS" / name)
-        shutil.copy2(stage / "manifest.json", contents / "Resources")
+        # The launcher signature seals this file. Keep its own final hash outside the bundle.
+        (contents / "Resources/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         shutil.copy2("LICENSE", contents / "Resources")
         document = "org.ricky-yosh.campaign-package"
         info = {
@@ -115,6 +114,15 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
             }],
         }
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+        # Ad hoc only. Never look up a developer identity or use an account key.
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", bundle], check=True)
+        subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", bundle], check=True)
+        launcher = contents / "MacOS" / info["CFBundleExecutable"]
+        manifest["appLauncherSha256"] = hashlib.sha256(launcher.read_bytes()).hexdigest()
+
+    if mode == "release":
+        manifest["files"] = {name: hashlib.sha256((stage / name).read_bytes()).hexdigest() for name in targets}
+        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     # Stage the full family before replacing either location. Keep existing
     # directories outside temporary cleanup, including any locally changed files.
     previous = Path(work + ".previous")
