@@ -15,6 +15,7 @@ pub struct Context {
 priv struct Plan {
     owner: Context,
     comparison: Comparison,
+    image: str,
     reviewed: bool = false,
 }
 
@@ -35,6 +36,13 @@ priv struct Binding {
 
 pub fn expire(mut plans: Plans, window: u64, nowMs: u64) {
     plans.active.retain { _, p => window != 0 && p.owner.window == window && nowMs < p.comparison.offer.expiresMs }
+}
+
+/// A pending review retains the image in its original coordinate system.
+pub fn protect_media(plans: Plans, mut keep: Set<str>) {
+    for plan in plans.active.values_view() {
+        if !plan.image.is_empty() { let _ = keep.insert(plan.image.clone()) }
+    }
 }
 
 pub fn revoke(mut plans: Plans, caller: str) {
@@ -107,7 +115,7 @@ priv fn proposal(
     if !hex(comparison.offer.digest, 64) { fail invalid() }
     if std.json.encode(comparison).len() > 524288 { fail excess() }
     let result = comparison.offer.clone()
-    plans.active.insert(id, Plan { owner: ctx.clone(), comparison })
+    plans.active.insert(id, Plan { owner: ctx.clone(), comparison, image: dimensions(cache, request.map)?.image })
     result
 }
 

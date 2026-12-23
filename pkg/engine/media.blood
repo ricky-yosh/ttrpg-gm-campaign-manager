@@ -24,10 +24,12 @@ priv struct ImageEdit {
     id: str,
     oldDigest: str,
     digest: str,
-    hex: str,
+    hex: str = "",
 }
 
 priv fn content(digest: str, hex: str) -> Vec<u8> needs { vault.Native } fails { contract.Problem } {
+    if hex.len() > 1048000 { fail contract.Problem { kind: "limit.exceeded" } }
+    if !std.enc.is_lower_hex(hex) { fail contract.Problem { kind: "invalid.params" } }
     let data = std.enc.hex_decode_vec(hex) catch { _ => fail contract.Problem { kind: "invalid.params" } }
     if data.is_empty() || vault.digest(data) != digest { fail contract.Problem { kind: "invalid.params" } }
     data
@@ -71,11 +73,39 @@ priv fn replace_image(owner: Owner, raw: str) -> contract.Edit needs { vault.Nat
         if other.body == "null" || other.id.starts_with("links") || other.id.starts_with("members:") { continue }
         if model.references(other)?.contains(id) { fail contract.Problem { kind: "access.denied" } }
     }
-    let data = content(req.digest, req.hex)?
+    let data = if req.hex.is_empty() {
+        vault.fetch(owner.path, req.digest)?
+    } else {
+        content(req.digest, req.hex)?
+    }
     artwork.validate(data, map.width, map.height)?
     map.image = vault.put(owner.path, data)?
     contract.Edit {
         campaign: req.campaign, epoch: req.epoch, key: req.key, actor: req.actor, expected: req.expected,
         rows: [contract.Put { id: id.clone(), body: std.json.encode(map) }],
     }
+}
+
+
+@derive(std.Json)
+priv struct Collection { removed: u64 }
+
+/// Offline backups own both locks and cannot overlap a live collection.
+/// The journal and Activity keep hashes only. Each other claim has a lifetime.
+priv fn collect(owner: Owner) -> str needs { vault.Native } fails { contract.Problem } {
+    let keep: Set<str> = Set.new()
+    for row in owner.state.rows.values_view() {
+        if row.id.starts_with("map:") && row.body != "null" {
+            let image = decode<maps.MapRecord>(row.body)?.image
+            if !image.is_empty() { let _ = keep.insert(image) }
+        }
+    }
+    for hash in history.pins(owner.stack).keys_view() { let _ = keep.insert(hash.clone()) }
+    if presenter.armed(owner.display) {
+        for hash in owner.liveMedia.items_view() { let _ = keep.insert(hash.clone()) }
+        for hash in owner.stagedMedia.items_view() { let _ = keep.insert(hash.clone()) }
+    }
+    structure.protect_media(owner.plans, mut keep)
+    protect_transfers(owner.transfers, mut keep)
+    std.json.encode(Collection { removed: vault.collect(owner.path, keep)? })
 }

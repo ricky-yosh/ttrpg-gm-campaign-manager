@@ -12,6 +12,9 @@ pub linear struct Owner {
     priv registry: audit.Registry,
     priv streams: Map<u64, sync.Stream> = Map.new(),
     priv streamLimits: sync.Limits = sync.Limits {},
+    priv transfers: Transfers = Transfers {},
+    priv stagedMedia: Set<str> = Set.new(),
+    priv liveMedia: Set<str> = Set.new(),
     priv display: presenter.Owner,
     priv plans: structure.Plans,
     priv uncertain: bool = false,
@@ -58,6 +61,7 @@ pub fn connected(mut owner: Owner, session: wire.Session) fails { contract.Probl
 }
 
 pub fn disconnect(mut owner: Owner, session: wire.Session) {
+    release_transfers(mut owner.transfers, session.id)
     let _ = owner.streams.remove(session.id)
     if session.role == "gm" && presenter.detach(mut owner.display, session.id) {
         structure.expire(mut owner.plans, 0, 0)
@@ -65,6 +69,7 @@ pub fn disconnect(mut owner: Owner, session: wire.Session) {
 }
 
 pub fn tick(mut owner: Owner, nowMs: u64) -> bool {
+    sweep_transfers(mut owner.transfers, nowMs)
     owner.streams.for_each_mut { _id, mut stream => sync.expire(mut stream, nowMs) }
     let stopped = presenter.tick(mut owner.display, nowMs)
     let window = presenter.control(owner.display)

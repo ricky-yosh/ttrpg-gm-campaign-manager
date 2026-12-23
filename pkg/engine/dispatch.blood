@@ -3,18 +3,34 @@ namespace engine
 priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
     needs { vault.Native, artwork.Native } fails { contract.Problem } {
     let candidate = presenter.Candidate {}
+    let sources: Set<str> = Set.new()
     let generation = if method == "presenter.start" { vault.nonce() } else { "" }
     if method == "presenter.stage" {
         let source = presenter.stage_request(raw)?.source
         let path = owner.path.clone()
-        let art = artwork.build(owner.state.rows, source) { hash => try vault.read(path, hash) }?
+        let art = artwork.build(owner.state.rows, source) { hash =>
+            let _ = sources.insert(hash.clone())
+            try vault.read(path, hash)
+        }?
         candidate = presenter.Candidate {
             width: art.width, height: art.height, pixels: art.pixels, dependencies: art.dependencies,
         }
     }
-    presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
+    let response = presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
         data => vault.digest(data)
     }?
+    // Only a successful Presenter transition moves the corresponding claims.
+    if method == "presenter.stage" {
+        owner.stagedMedia = move sources
+    } else if method == "presenter.publish" || method == "presenter.resume" {
+        owner.liveMedia = std.mem.replace(mut owner.stagedMedia, Set.new())
+    } else if method == "presenter.continue" {
+        owner.stagedMedia.clear()
+    } else if method == "presenter.start" || method == "presenter.stop" {
+        owner.liveMedia.clear()
+        owner.stagedMedia.clear()
+    }
+    response
 }
 
 priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
@@ -45,6 +61,14 @@ priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, no
         return structure.handle(mut owner.plans, ctx, method, raw, owner.state.rows, nowMs, fresh) {
             bytes => vault.digest(bytes)
         }?
+    }
+    if method == "media.collect" {
+        if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+        empty(raw)?
+        return collect(owner)?
+    }
+    if method == "media.putPart" || method == "media.getPart" || method == "media.release" {
+        return transfer(mut owner.transfers, owner.path, session, method, raw, nowMs)?
     }
     if method == "media.put" || method == "map.replaceImage" {
         if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
