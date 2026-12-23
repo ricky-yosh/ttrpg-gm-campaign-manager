@@ -118,6 +118,23 @@ def copies(exe, root):
         probe(exe, "install", clone, destination)
         assert inventory(destination) == inventory(path) == before
 
+    # Failed staging must leave neither a destination nor a private duplicate.
+    # Unrelated stages and previously installed copies must survive.
+    probe(exe, "put", path, "fixture")
+    destination = root / "failed.campaign"
+    sibling = root / "concurrent.campaign"
+    in_progress = prepare(exe, sibling, "concurrent")
+    before = inventory(root)
+    for _ in range(2):
+        for fault in ("setup", "write"):
+            probe(exe, "stage", destination, "new", fault=fault, expected=1,
+                  kind="storage.write_failed")
+            assert inventory(root) == before, fault
+        for fault in ("setup", "file", "sidecar", "asset"):
+            probe(exe, "copy", path, destination, fault=fault,
+                  expected=1, kind="storage.write_failed")
+            assert inventory(root) == before, fault
+
     # Change an already copied main file, preserving size. No mixed clone can pass.
     child = subprocess.Popen([exe, "copy", path, path], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -129,6 +146,10 @@ def copies(exe, root):
     db.write_bytes(data.replace(b"copy", b"edit"))
     _, error = child.communicate(input=b"G", timeout=20)
     assert child.returncode == 1 and error.strip() == b"storage.corrupt", error
+    before[path.name]["campaign.db"] = inventory(db)
+    assert inventory(root) == before
+    probe(exe, "install", in_progress, sibling)
+    assert inventory(sibling) == before[in_progress.name]
 
 
 def media(exe, root):
