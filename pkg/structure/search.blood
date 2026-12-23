@@ -1,0 +1,49 @@
+namespace structure;
+
+priv fn select_site(cache: Map<str, contract.Row>, map: str, id: str) -> Brief fails { contract.Problem } {
+    if !slug(id) { fail invalid() }
+    let scene = scene_for(cache, map)?
+    let site = scene.sites.get(id) catch { NotFound { .. } => fail denied() }
+    Brief { map: map.clone(), version: current(cache, map), sceneVersion: current(cache, scene_id(map)), site }
+}
+
+priv fn rank(item: Candidate) -> u64 {
+    let score: u64 = 0
+    if item.r#match { score += 8 }
+    if item.editable { score += 4 }
+    if item.fits { score += 2 }
+    if item.entrance { score += 1 }
+    score
+}
+
+/// Only search the collection explicitly attached to the selected plot.
+/// Fit concerns the ground footprint, independent of overhangs and decoration.
+priv fn find(cache: Map<str, contract.Row>, q: Search) -> Candidates fails { contract.Problem } {
+    if !check_text(q.query) || q.limit == 0 || q.limit > 50 || !q.need.is_empty() && !piece_kind(q.need) {
+        fail invalid()
+    }
+    let brief = select_site(cache, q.map, q.site)?
+    let hits: Vec<Candidate> = []
+    for id in brief.site.assets {
+        let a = load<Asset>(cache, id)?
+        if !a.name.contains(q.query) { continue }
+        let kinds: Set<str> = Set.new()
+        for p in a.parts { let _ = kinds.insert(p.kind.clone()) }
+        let matched = q.need.is_empty() || kinds.contains(q.need)
+        if q.need.is_empty() {
+            for need in brief.site.need {
+                if !kinds.contains(need) { matched = false }
+            }
+        }
+        hits.push(Candidate {
+            id: id.clone(), name: a.name, version: a.version, editable: a.kind != "stamp", kind: a.kind,
+            origin: a.origin, uncertain: a.uncertain, permission: a.permission, width: a.width, height: a.height,
+            entrance: kinds.contains("door"), fits: a.width <= brief.site.width && a.height <= brief.site.height,
+            r#match: matched,
+        })
+    }
+    hits.sort_by { a, b =>
+        if rank(a) == rank(b) { a.id.cmp(b.id) } else { rank(b).cmp(rank(a)) }
+    }
+    Candidates { candidates: hits.slice(0, std.num.min(q.limit, hits.len())) }
+}

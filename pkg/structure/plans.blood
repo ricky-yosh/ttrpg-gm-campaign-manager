@@ -1,0 +1,195 @@
+namespace structure;
+
+/// Supplied by the authenticated owner, never decoded from the request.
+pub struct Context {
+    pub caller: str,
+    pub generation: str,
+    pub campaign: str,
+    pub epoch: str,
+    pub nonce: str,
+    pub window: u64,
+    pub trusted: bool,
+    pub editor: bool,
+}
+
+priv struct Plan {
+    owner: Context,
+    comparison: Comparison,
+    reviewed: bool = false,
+}
+
+pub struct Plans {
+    active: Map<str, Plan> = Map.new(),
+}
+
+@derive(std.Json)
+priv struct Binding {
+    campaign: str,
+    epoch: str,
+    nonce: str,
+    window: u64,
+    caller: str,
+    generation: str,
+    comparison: Comparison,
+}
+
+pub fn expire(mut plans: Plans, window: u64, nowMs: u64) {
+    plans.active.retain { _, p => window != 0 && p.owner.window == window && nowMs < p.comparison.offer.expiresMs }
+}
+
+pub fn revoke(mut plans: Plans, caller: str) {
+    plans.active.retain { _, p => p.owner.caller != caller }
+}
+
+priv fn authorized(p: Plan, ctx: Context, nowMs: u64) -> bool {
+    let owner = p.owner
+    ctx.campaign == owner.campaign && ctx.epoch == owner.epoch && ctx.nonce == owner.nonce &&
+        ctx.window == owner.window && ctx.window != 0 && nowMs < p.comparison.offer.expiresMs &&
+        (ctx.trusted || ctx.editor && ctx.caller == owner.caller && ctx.generation == owner.generation)
+}
+
+priv fn obtain(plans: Plans, ctx: Context, id: str, version: str, nowMs: u64) -> Plan fails { contract.Problem } {
+    let .Some(p) = plans.active.get_view(id) else { fail denied() }
+    if !authorized(p, ctx, nowMs) || version != p.comparison.offer.version { fail denied() }
+    p.to_owned()
+}
+
+priv fn dependencies(mut expected: Map<str, str>, cache: Map<str, contract.Row>, row: contract.Row) fails { contract.Problem } {
+    let refs = links(row)?
+    for targets in refs.values_view() {
+        for id in targets {
+            expected.insert(id.clone(), current(cache, id))
+        }
+    }
+}
+
+priv fn proposal(
+    mut plans: Plans, ctx: Context, request: Proposal, cache: Map<str, contract.Row>,
+    nowMs: u64, fresh: str, digest: str -> str,
+) -> Offer fails { contract.Problem } {
+    if ctx.window == 0 { fail denied() }
+    let id = fresh.clone()
+    let version = "1"
+    if request.replace.is_empty() {
+        if !request.planVersion.is_empty() || !hex(fresh, 32) || plans.active.contains(fresh) { fail invalid() }
+        if plans.active.len() >= 16 { fail excess() }
+    } else {
+        let old = obtain(plans, ctx, request.replace, request.planVersion, nowMs)?
+        if old.comparison.offer.map != request.map { fail invalid() }
+        id = request.replace.clone()
+        let n = contract.version(request.planVersion)?
+        if n == std.u64.MAX { fail excess() }
+        version = "${n + 1}"
+    }
+    if nowMs > std.u64.MAX - 300000 { fail excess() }
+    let after = changes(request, cache)?
+    let before: Vec<contract.Row> = []
+    let affected: Vec<str> = []
+    let expected: Map<str, str> = Map.new()
+    expected.insert(request.map.clone(), request.version.clone())
+    expected.insert(scene_id(request.map), request.sceneVersion.clone())
+    for put in after {
+        let old = cache.get(put.id) ?? (contract.Row { id: put.id.clone() })
+        dependencies(mut expected, cache, old)?
+        dependencies(mut expected, cache, contract.Row { id: put.id.clone(), body: put.body.clone() })?
+        expected.insert(put.id.clone(), old.version.clone())
+        affected.push(put.id.clone())
+        before.push(move old)
+    }
+    let offer = Offer { id: id.clone(), version, digest: "", map: request.map.clone(), expiresMs: nowMs + 300000, affected }
+    let comparison = Comparison { offer, before, after, expected }
+    guard(cache, contract.Edit { campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: "", expected: Map.new(), rows: comparison.after.clone() })?
+    let bound = Binding {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), nonce: ctx.nonce.clone(), window: ctx.window,
+        caller: ctx.caller.clone(), generation: ctx.generation.clone(), comparison: comparison.clone(),
+    }
+    comparison.offer.digest = digest(std.json.encode(bound))
+    if !hex(comparison.offer.digest, 64) { fail invalid() }
+    if std.json.encode(comparison).len() > 524288 { fail excess() }
+    let result = comparison.offer.clone()
+    plans.active.insert(id, Plan { owner: ctx.clone(), comparison })
+    result
+}
+
+/// Proposals outlive their submitting socket only while a trusted GM can review
+/// them. Replacing any intent constructs a new comparison and clears approval.
+pub fn handle(
+    mut plans: Plans, ctx: Context, method: str, params: str, cache: Map<str, contract.Row>,
+    nowMs: u64, freshPlan: str, digest: str -> str,
+) -> str fails { contract.Problem } {
+    if ctx.campaign.is_empty() || ctx.epoch.is_empty() || ctx.nonce.is_empty() { fail denied() }
+    expire(mut plans, ctx.window, nowMs)
+    if ctx.trusted {
+        if ctx.window == 0 { fail denied() }
+        if method == "map.offers" {
+            if params != "{}" { fail invalid() }
+            let result = Offers {}
+            for p in plans.active.values_view() {
+                if authorized(p, ctx, nowMs) { result.offers.push(p.comparison.offer.clone()) }
+            }
+            return std.json.encode(result)
+        }
+        if method == "map.review" {
+            let r = decode<Ref>(params)?
+            let p = obtain(plans, ctx, r.id, r.version, nowMs)?
+            p.reviewed = true
+            let result = std.json.encode(p.comparison)
+            plans.active.insert(r.id, move p)
+            return result
+        }
+    } else {
+        if !ctx.editor || ctx.caller.is_empty() || ctx.generation.is_empty() { fail denied() }
+        if method == "map.site" {
+            let r = decode<Selection>(params)?
+            return std.json.encode(select_site(cache, r.map, r.site)?)
+        }
+        if method == "assets.find" { return std.json.encode(find(cache, decode<Search>(params)?)?) }
+        if method == "map.propose" {
+            let r = decode<Proposal>(params)?
+            return std.json.encode(proposal(mut plans, ctx, r, cache, nowMs, freshPlan, digest)?)
+        }
+        if method == "map.inspect" {
+            let r = decode<Ref>(params)?
+            return std.json.encode(obtain(plans, ctx, r.id, r.version, nowMs)?.comparison.offer)
+        }
+    }
+    if method == "map.cancel" {
+        let r = decode<Ref>(params)?
+        let _ = obtain(plans, ctx, r.id, r.version, nowMs)?
+        let _ = plans.active.remove(r.id)
+        return "{}"
+    }
+    fail denied()
+}
+
+/// Call after checking the durable operation receipt. The owner writes the
+/// reviewed bytes verbatim and retires the review only after durable success.
+pub fn apply(
+    plans: Plans, ctx: Context, params: str, cache: Map<str, contract.Row>, nowMs: u64,
+) -> contract.Edit fails { contract.Problem } {
+    if !ctx.trusted { fail denied() }
+    let r = decode<Apply>(params)?
+    if r.campaign != ctx.campaign || r.epoch != ctx.epoch { fail denied() }
+    if r.key.is_empty() || !(r.actor == "human" || r.actor == "agent" || r.actor == "unknown") { fail invalid() }
+    let p = obtain(plans, ctx, r.id, r.version, nowMs)?
+    if !p.reviewed || p.comparison.offer.digest != r.digest { fail denied() }
+    let conflict = stale()
+    for id in p.comparison.expected.keys_view() {
+        let version = current(cache, id)
+        if version != (p.comparison.expected.get(id) ?? "") { conflict.current.insert(id.clone(), version) }
+    }
+    if !conflict.current.is_empty() { fail conflict }
+    let edit = contract.Edit {
+        campaign: r.campaign, epoch: r.epoch, key: r.key, actor: r.actor,
+        expected: p.comparison.expected, rows: p.comparison.after,
+    }
+    guard(cache, edit)?
+    edit
+}
+
+pub fn retire(mut plans: Plans, params: str) {
+    let .Ok(r) = try std.json.decode<Apply>(params) else { return }
+    let .Some(p) = plans.active.get_view(r.id) else { return }
+    if p.comparison.offer.version != r.version || p.comparison.offer.digest != r.digest { return }
+    let _ = plans.active.remove(r.id)
+}

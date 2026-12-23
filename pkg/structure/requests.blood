@@ -1,0 +1,153 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Selection {
+    pub map: str,
+    pub site: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Search {
+    pub map: str,
+    pub site: str,
+    pub need: str = "",
+    pub query: str = "",
+    pub limit: u64 = 10,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Brief {
+    pub map: str,
+    pub version: str,
+    pub sceneVersion: str,
+    pub site: Site,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Candidate {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub kind: str,
+    pub origin: str,
+    pub uncertain: bool,
+    pub permission: str,
+    pub width: u64,
+    pub height: u64,
+    pub fits: bool,
+    pub editable: bool,
+    pub entrance: bool,
+    pub r#match: bool,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Candidates {
+    pub candidates: Vec<Candidate> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Place {
+    pub id: str,
+    pub asset: str,
+    pub x: u64,
+    pub y: u64,
+    pub halls: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Move {
+    pub group: str,
+    pub part: str = "",
+    pub x: i64,
+    pub y: i64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Add {
+    pub group: str,
+    pub piece: Piece,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Swap {
+    pub group: str,
+    pub part: str,
+    pub asset: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Link {
+    pub group: str,
+    pub door: str,
+    pub hall: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Reveal {
+    pub group: str,
+    pub part: str,
+    pub visible: bool,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Remove {
+    pub group: str,
+    pub part: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Ref {
+    pub id: str,
+    pub version: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Apply {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub id: str,
+    pub version: str,
+    pub digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Offer {
+    pub id: str,
+    pub version: str,
+    pub digest: str,
+    pub map: str,
+    pub expiresMs: u64,
+    pub affected: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Offers {
+    pub offers: Vec<Offer> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Comparison {
+    pub offer: Offer,
+    pub before: Vec<contract.Row>,
+    pub after: Vec<contract.Put>,
+    pub expected: Map<str, str>,
+}

@@ -1,0 +1,68 @@
+namespace structure;
+
+test "empty structural set guards absent membership at the selected map" {
+    let cache: Map<str, contract.Row> = Map.new()
+    cache.insert("map:m", contract.Row { id: "map:m", version: "1", body: r#"{"name":"Mill","width":99,"height":88}"# })
+    let layer = public_parts(cache, "map:m")?
+    assert layer.parts.is_empty()
+    assert layer.dependencies.get("scene:m")? == "0"
+    assert layer.dependencies.get("map:m")? == "1"
+}
+
+test "only geometry with a fully public transform chain enters the player layer" {
+    let cache = town()
+    let steps = inn()
+    steps.push(r#",{"reveal":{"group":"first","part":"step","visible":true}}"#)
+    let puts = changes(request("0", steps)?, cache)?
+    install(mut cache, puts, "3")?
+    assert public_parts(cache, "map:m")?.parts.is_empty()
+    let admit = changes(request("3", r#"{"reveal":{"group":"first","part":"entry","visible":true}}"#)?, cache)?
+    install(mut cache, admit, "4")?
+    let art = public_parts(cache, "map:m")?
+    assert art.parts.len() == 2
+    assert art.parts[0] == (Part { kind: "door", x: 22, y: 15, width: 2, height: 1, color: "443311" })
+    assert art.parts[1] == (Part { kind: "steps", x: 22, y: 16, width: 2, height: 1, color: "445544" })
+    let move_roof = changes(request("4", r#"{"move":{"group":"first","part":"roof","x":2,"y":3}}"#)?, cache)?
+    install(mut cache, move_roof, "5")?
+    let other = public_parts(cache, "map:m")?
+    assert art.parts == other.parts
+    assert art.dependencies.get("scene:m")? != other.dependencies.get("scene:m")?
+}
+
+test "dangling entrances, cycles, off-map overhangs and digest mismatches cannot be adopted" {
+    let cache = town()
+    let steps = inn()
+    for malformed in [
+        steps.replace(r#""parent":"entry""#, r#""parent":"step""#),
+        steps.replace(r#""kind":"wall""#, r#""kind":"wall","parent":"roof""#).replace(r#""kind":"roof""#, r#""kind":"roof","parent":"wall""#),
+        steps.replace("location:hall", "location:absent"),
+        steps.replace(r#""x":20"#, r#""x":0"#),
+        steps.replace("aaaaaaaa", "bbbbbbbb"),
+        steps.replace("Stone inn", "/etc/passwd"),
+        steps.replace(r#""x":-1"#, r#""x":-9223372036854775808"#),
+    ] {
+        let r = request("0", malformed)?
+        assert (try changes(r, cache)).is_err()
+    }
+    let puts = changes(request("0", steps)?, cache)?
+    install(mut cache, puts, "3")?
+    for op in [
+        r#"{"remove":{"group":"first","part":"entry"}}"#,
+        r#"{"move":{"group":"missing","x":0,"y":1}}"#,
+        r#"{"move":{"group":"first","part":"missing","x":0,"y":1}}"#,
+        r#"{"move":{"group":"first","x":0,"y":1}}"#,
+    ] {
+        let r = request("3", op)?
+        assert (try changes(r, cache)).is_err()
+    }
+}
+
+test "a private patch keeps the original artwork ineligible for player staging" {
+    let cache = town()
+    let puts = changes(request("0", inn())?, cache)?
+    install(mut cache, puts, "3")?
+    let map = cache.get("map:m")?
+    map.body = map.body.replace(r#""width":160"#, r#""width":160,"publicImage":true"#)
+    cache.insert("map:m", move map)
+    assert (try validate(cache)).is_err()
+}

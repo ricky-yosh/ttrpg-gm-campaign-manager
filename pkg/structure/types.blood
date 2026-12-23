@@ -1,0 +1,127 @@
+namespace structure;
+
+/// Reusable local artwork and the GM-selected catalog at a plot.
+@derive(std.Json, std.Eq, Copy)
+@std.Json(deny_unknown_fields: true)
+pub struct Rect {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Site {
+    pub id: str,
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub view: str = "top",
+    pub facing: str = "north",
+    pub pixelsPerMeter: u64 = 0,
+    pub level: u64 = 0,
+    pub exclude: Vec<Rect> = [],
+    pub need: Vec<str> = [],
+    pub assets: Vec<str> = [],
+    pub examples: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Piece {
+    pub id: str,
+    pub kind: str,
+    pub x: i64,
+    pub y: i64,
+    pub width: u64,
+    pub height: u64,
+    pub color: str,
+    pub parent: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Asset {
+    pub id: str,
+    pub name: str,
+    pub version: str,
+    pub kind: str,
+    pub origin: str,
+    pub uncertain: bool = false,
+    pub permission: str = "campaign",
+    pub width: u64,
+    pub height: u64,
+    pub parts: Vec<Piece>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Patch {
+    pub id: str,
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub color: str,
+    pub image: str,
+}
+
+/// Identity is group ID + local part ID. No link or publication flag is inherited.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Group {
+    pub id: str,
+    pub asset: str,
+    pub sourceVersion: str,
+    pub width: u64,
+    pub height: u64,
+    pub x: u64,
+    pub y: u64,
+    pub parts: Vec<Piece>,
+    pub halls: Map<str, str> = Map.new(),
+    pub sources: Map<str, str> = Map.new(),
+    pub visible: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Scene {
+    pub map: str,
+    pub groups: Map<str, Group> = Map.new(),
+    pub sites: Map<str, Site> = Map.new(),
+    pub patches: Map<str, Patch> = Map.new(),
+    pub roads: roads.Network = roads.Network {},
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Part {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub color: str,
+    pub kind: str,
+}
+
+pub struct Layer {
+    pub parts: Vec<Part> = [],
+    pub dependencies: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json)
+priv struct Dimensions {
+    width: u64,
+    height: u64,
+    image: str = "",
+    publicImage: bool = false,
+}
+
+@derive(std.Json)
+priv struct Occupant {
+    map: str,
+    x: u64,
+    y: u64,
+}
