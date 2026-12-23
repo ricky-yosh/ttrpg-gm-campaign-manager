@@ -77,3 +77,23 @@ test "watch and suffix discovery bind both cursor fields" {
         assert query.field("else")?.field("properties")?.field("after")?.field("pattern")?.as_str()? == std.json.Cursor.new(VERSION).field("pattern")?.as_str()?
     }
 }
+
+test "media parts require separate grants and collection stays off ordinary discovery" {
+    assert !has("media.collect")
+    assert (try describe("media.collect")).is_err()
+    assert !allowed("media.putPart", ["state.read"])
+    assert allowed("media.putPart", ["media.write"])
+    for method in ["media.getPart", "media.release"] {
+        assert allowed(method, ["state.read"])
+        assert !allowed(method, ["media.write"])
+    }
+    let upload = std.json.decode<Description>(describe("media.putPart")?)?
+    assert !upload.errors.contains("write.uncertain")
+    let fields = std.json.Cursor.new(upload.params).field("properties")?
+    assert fields.field("offset")?.field("maximum")?.as_u64()? == MEDIA_BYTES - 1
+    assert fields.field("size")?.field("maximum")?.as_u64()? == MEDIA_BYTES
+    assert fields.field("hex")?.field("maxLength")?.as_u64()? == PART_BYTES * 2
+    let image = std.json.decode<Description>(describe("map.replaceImage")?)?
+    let required = std.json.Cursor.new(image.params).field("required")?
+    while required.next_elem()? is .Some(name) { assert name.as_str()? != "hex" }
+}

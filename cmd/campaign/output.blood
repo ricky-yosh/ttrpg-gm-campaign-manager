@@ -33,7 +33,10 @@ priv fn help(opts: Options, methods: Vec<str>) -> str {
         usage.push("  history --target ID [--related] [--limit 1..50] [--since REV | --cursor TOKEN | --checkpoint TOKEN]")
     }
     if methods.contains("media.get") { usage.push("  media get JSON") }
+    if methods.contains("media.getPart") { usage.push("  media get-part JSON") }
+    if methods.contains("media.release") { usage.push("  media release JSON") }
     if methods.contains("media.put") { usage.push("  media put JSON") }
+    if methods.contains("media.putPart") { usage.push("  media put-part JSON") }
     if methods.contains("map.replaceImage") { usage.push("  map replace-image JSON") }
     if methods.contains("map.site") {
         usage.push("  map site JSON | assets find JSON | map propose JSON | map inspect JSON | map cancel JSON")
@@ -46,6 +49,9 @@ priv fn help(opts: Options, methods: Vec<str>) -> str {
         "For scoped paging, pipe the hello proof to --proof-stdin with the same capabilities and live owner.",
         "After an uncertain write, check its receipt in the original campaign and epoch before retrying.",
     ]
+    if methods.contains("media.getPart") || methods.contains("media.putPart") {
+        notes.push("Keep all parts of a media transfer on one stdio connection. Offsets and sizes count bytes.")
+    }
     if local { notes.push("Local reference only. Use campaign --package PATH --help for authorized discovery.") }
     if opts.json { return std.json.encode(Help { source, usage, methods: methods.clone(), notes }) }
     let title = if local { "Static command reference" } else { "Methods available from this owner" }

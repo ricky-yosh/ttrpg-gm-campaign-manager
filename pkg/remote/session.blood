@@ -105,8 +105,30 @@ priv fn receive(mut session: Session) -> str needs { ipc.Native } fails { contra
     fail malformed()
 }
 
+priv fn media_part(method: str, params: str, value: str) -> bool fails { std.json.Bad } {
+    let input = std.json.Cursor.new(params)
+    let reply = std.json.Cursor.new(value)
+    if input.field("digest")?.as_str()? != reply.field("digest")?.as_str()? { return false }
+    let offset = input.field("offset")?.as_u64()?
+    if method == "media.getPart" {
+        let size = reply.field("size")?.as_u64()?
+        if offset >= size || reply.field("offset")?.as_u64()? != offset { return false }
+        return reply.field("hex")?.as_str()?.len() == std.num.min(catalog.PART_BYTES, size - offset) * 2
+    }
+    let size = input.field("size")?.as_u64()?
+    let length = input.field("hex")?.as_str()?.len()
+    if size > catalog.MEDIA_BYTES || offset >= size || length == 0 || length > catalog.PART_BYTES * 2 || length % 2 != 0 {
+        return false
+    }
+    let next = offset + length / 2
+    next <= size && reply.field("next")?.as_u64()? == next && reply.field("complete")?.as_bool()? == (next == size)
+}
+
 priv fn correlated(method: str, params: str, value: str, hello: wire.Hello) -> bool {
     if !catalog.valid_result(method, value) { return false }
+    if method == "media.putPart" || method == "media.getPart" {
+        return media_part(method, params, value) catch { std.json.Bad { .. } => false }
+    }
     if method.starts_with("state.") { return bound(hello, value) }
     if method == "catalog.methods" {
         let names = std.json.decode<Vec<str>>(value) catch { std.json.Bad { .. } => return false }

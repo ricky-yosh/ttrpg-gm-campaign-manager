@@ -84,10 +84,46 @@ priv fn gesture(method: str) -> Spec {
 priv const DIGEST: str = r#"{"type":"string","pattern":"^[0-9a-f]{64}$"}"#
 priv const HEX: str = r#"{"type":"string","pattern":"^([0-9a-f]{2})+$"}"#
 
+pub const MEDIA_BYTES: u64 = 25165850
+pub const PART_BYTES: u64 = 262144
+
+priv fn media_part(upload: bool) -> Spec {
+    let offset = "{\"type\":\"integer\",\"minimum\":0,\"maximum\":${MEDIA_BYTES - 1}}"
+    let size = "{\"type\":\"integer\",\"minimum\":1,\"maximum\":$MEDIA_BYTES}"
+    let hex = "{\"type\":\"string\",\"minLength\":2,\"maxLength\":${PART_BYTES * 2},\"pattern\":\"^([0-9a-f]{2})+$\"}"
+    let limits = "Up to $MEDIA_BYTES bytes per file. Use one stdio connection, starting at byte offset 0."
+    if upload {
+        return Spec {
+            params: params([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex)]),
+            result: result([field("digest", DIGEST), field("next", size), field("complete", BOOLEAN)]),
+            guards: "Keep the digest and total size fixed. Send the next byte offset in order. Offset 0 restarts the upload.",
+            effects: "Install verified P6 PPM artwork and hold the last completed upload until replacement, release or disconnect. Drop incomplete uploads on disconnect or after 30 seconds idle.",
+            limits: "$limits One upload per connection, 1 to $PART_BYTES bytes per part. Unfinished uploads reserve at most ${MEDIA_BYTES * 2} bytes in total across all connections.",
+            example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","offset":0,"size":14,"hex":"50360a3120310a3235350affffff"}"#,
+        }
+    }
+    Spec {
+        params: params([field("digest", DIGEST), field("offset", offset)]),
+        result: result([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex)]),
+        guards: "Use consecutive byte offsets for the same digest. Offset 0 starts or replaces the reader.",
+        effects: "Pin verified artwork until media.release, replacement or disconnect.",
+        limits: "$limits Each read returns exactly $PART_BYTES bytes or all remaining bytes, whichever is smaller.",
+        example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","offset":0}"#,
+    }
+}
+
 priv fn media(method: str) -> Spec fails { contract.Problem } {
     let digest = field("digest", DIGEST)
     let hex = field("hex", HEX)
     match method {
+        "media.putPart" => media_part(true)
+        "media.getPart" => media_part(false)
+        "media.release" => Spec {
+            params: params([digest]), result: result([]),
+            guards: "Use the same connection and digest as the reader or completed upload.",
+            effects: "Release matching holds for this connection. Leave artwork, incomplete uploads and other connections unchanged.",
+            example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3"}"#,
+        }
         "media.get" => Spec {
             params: params([digest.clone()]), result: result([digest, hex]),
             limits: "At most 524000 bytes encoded as lowercase hexadecimal.",
@@ -100,9 +136,9 @@ priv fn media(method: str) -> Spec fails { contract.Problem } {
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,
         }
         "map.replaceImage" => Spec {
-            params: guarded([field("id", typed_id("map")), field("oldDigest", DIGEST), digest, hex]),
+            params: guarded([field("id", typed_id("map")), field("oldDigest", DIGEST), digest, optional("hex", HEX)]),
             result: receipt(),
-            guards: "Expected map version and current digest. Only a private unlinked flat map with unchanged dimensions and calibration.",
+            guards: "Expected map version and current digest. Only a private unlinked flat map with unchanged dimensions and calibration. Omit hex to reference previously uploaded artwork by digest.",
             effects: "Install artwork and commit the changed image reference.",
             example: r#"{"campaign":"c","epoch":"e","key":"r","expected":{"map:m":"1"},"id":"map:m","oldDigest":"3ff6c5463ace13c0f26a735ac1af2bb96ab8a9ba1cb4398359cf2466f63a4d1b","digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,
         }

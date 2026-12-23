@@ -2,9 +2,12 @@ namespace runtime;
 
 test "ordinary methods never imply trusted control" {
     let grants = catalog.capabilities()
-    for method in ["history.clearUndo", "history.clearActivity", "map.apply", "presenter.start", "presenter.resume"] {
+    for method in ["history.clearUndo", "history.clearActivity", "map.apply", "map.offers",
+        "map.review", "media.collect", "presenter.start", "presenter.resume"] {
         assert (try authorize(method, false, grants)).is_err()
+        assert (try authorize(method, false, ["gm.control"])).is_err()
         authorize(method, true, ["gm.control"])?
+        assert !catalog.available(grants).contains(method)
         assert (try describe(std.json.encode(Describe { method: method.clone() }), grants)).is_err()
     }
     for method in ["gm.launch", "campaign.edit", "history.query", "catalog.methods", "state.watch"] {

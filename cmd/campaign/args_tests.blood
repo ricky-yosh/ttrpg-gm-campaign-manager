@@ -66,3 +66,10 @@ test "activity backward pages send an exclusive canonical revision" {
     assert page.params == r#"{"before":"20"}"#
     assert (try request(["activity", "--before", "00"])).is_err()
 }
+
+test "media verbs map to ordinary parts without exposing collection" {
+    assert request(["media", "get-part", "{}"])?.method == "media.getPart"
+    assert request(["media", "put-part", "{}"])?.method == "media.putPart"
+    assert request(["media", "release", "{}"])?.method == "media.release"
+    assert (try request(["media", "collect", "{}"])).is_err()
+}

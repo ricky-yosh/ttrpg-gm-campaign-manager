@@ -7,7 +7,8 @@ priv fn registry() -> Map<str, str> {
     entries.insert("catalog.describe", "catalog")
     for method in [
         "state.head", "state.watch", "state.changesSince", "state.continue",
-        "record.get", "npc.get", "roster.get", "receipt.get", "history.status", "activity.list", "media.get",
+        "record.get", "npc.get", "roster.get", "receipt.get", "history.status", "activity.list",
+        "media.get", "media.getPart", "media.release",
     ] {
         entries.insert(method.clone(), "state.read")
     }
@@ -15,6 +16,7 @@ priv fn registry() -> Map<str, str> {
         entries.insert(method.clone(), "state.write")
     }
     entries.insert("media.put", "media.write")
+    entries.insert("media.putPart", "media.write")
     entries.insert("map.replaceImage", "media.write")
     for method in ["map.site", "assets.find", "map.propose", "map.inspect", "map.cancel"] {
         entries.insert(method.clone(), "structure.author")
@@ -118,7 +120,7 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
             effects: "Request a GM window from the owner. The caller retains ordinary access.",
         }
         "record.get" | "npc.get" | "roster.get" | "receipt.get" | "history.status" | "activity.list" => read(method)?
-        "media.get" | "media.put" | "map.replaceImage" => media(method)?
+        "media.get" | "media.put" | "media.getPart" | "media.putPart" | "media.release" | "map.replaceImage" => media(method)?
         "map.site" | "assets.find" | "map.propose" | "map.inspect" | "map.cancel" => structure(method)?
         "history.query" => history()
         "state.head" => Spec { params: params([]), result: result(head_fields()) }
@@ -161,7 +163,7 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
     let spec = specification(method)?
     let errors: Vec<str> = ["invalid.params", "access.denied", "limit.exceeded"]
     let write = grant == "state.write" || grant == "media.write"
-    if write && method != "media.put" {
+    if grant == "state.write" || method == "map.replaceImage" {
         errors.push("conflict.version")
         errors.push("conflict.key")
         errors.push("storage.write_failed")
@@ -170,13 +172,13 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
     }
     if grant == "structure.author" { errors.push("conflict.version") }
     if grant == "media.write" { errors.push("media.write_failed") }
-    if method == "npc.get" || method == "record.get" || method == "map.replaceImage" {
+    if method == "npc.get" || method == "record.get" || method == "map.replaceImage" || method == "media.getPart" {
         errors.push("record.missing")
     }
     if method == "history.undo" || method == "history.redo" { errors.push("history.expired") }
     std.json.encode(Description {
         source: source.clone(), method: method.clone(), authority: move grant, capabilities: requirements(method),
-        readOnly: !write && method != "gm.launch" && method != "map.propose" && method != "map.cancel",
+        readOnly: !write && method != "media.release" && method != "gm.launch" && method != "map.propose" && method != "map.cancel",
         guards: spec.guards, sideEffects: spec.effects, limits: spec.limits,
         params: schema(spec.params), result: schema(spec.result), error: schema(rpc_error()),
         example: spec.example, errors: move errors,
