@@ -335,3 +335,30 @@ int cgm_test_right(int socket, int descriptor, int tag) {
     memcpy(&descriptor, CMSG_DATA(header), sizeof(int));
     return descriptor;
 }
+
+// Exercise an actual Darwin file-creation denial, keeping vault mode 0700.
+// Toggle only UF_IMMUTABLE on the newly created test user's directory.
+int cgm_test_immutable(STR(path), int enable) {
+#ifdef __APPLE__
+    if (!path_ok(path,path_n) || !geteuid()) return -1;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    struct stat st;
+    int ok = !fstat(fd,&st) && st.st_uid == geteuid() && (st.st_mode & 07777) == 0700;
+    if (ok && enable) {
+        ok = !(st.st_flags & UF_IMMUTABLE) && !fchflags(fd, st.st_flags | UF_IMMUTABLE);
+        if (ok) {
+            int probe = openat(fd,"probe",O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,0600);
+            ok = probe < 0 && (errno == EPERM || errno == EACCES);
+            if (probe >= 0) close(probe);
+        }
+    } else if (ok && (st.st_flags & UF_IMMUTABLE)) {
+        ok = !fchflags(fd, st.st_flags & ~UF_IMMUTABLE);
+    }
+    close(fd);
+    return ok ? 0 : -1;
+#else
+    (void)path; (void)path_n; (void)enable;
+    return -1;
+#endif
+}

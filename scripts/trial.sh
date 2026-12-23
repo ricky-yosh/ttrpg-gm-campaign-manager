@@ -11,7 +11,7 @@ case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
 esac
 case ${1:-} in
-    gm|player|gate-r|puzzle)
+    gm|player|gate-r|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
             exit 2

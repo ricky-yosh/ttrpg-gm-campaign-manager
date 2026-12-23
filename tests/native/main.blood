@@ -51,6 +51,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "gm" => if mac() { ["focus-save"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
+        "incident" => if mac() { ["media-denial"] } else { [] },
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -77,6 +78,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "gm" => window_trial(root),
         "player" => player_trial(root,name),
         "gate-r" => ui_trial(root,name),
+        "incident" => incident_trial(root),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
@@ -178,13 +180,22 @@ pub fn main() -> u8 {
             else { player_child(root, std.os.args()) }
             return 0
         }
+        let args = std.os.args()
+        if args.is_empty() || args[0] != env("TRIAL_SUITE") { return 2 }
+        let scratch = env("TRIAL_DIR")
+        let output = env("TRIAL_LOG")
+        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" {
+            "/tmp"
+        } else { "${base()}/build" }
+        if !fresh_dir(scratch,"$location/cgm-test-") || !fresh_dir(output,"${base()}/build/evidence/native/run-") { return 2 }
+        let fixture_id = identity(scratch)
         let status = OS.guard()
         if status < 0 { return 125 }
         if status == 0 { return run(std.os.args()) }
         // setsid() descendants are outside the leader's signal group. Only
         // inspect our private fixtures. Never signal PIDs read from a file.
-        let scratch = env("TRIAL_DIR")
-        if !scratch.starts_with("/") || !scratch.contains("/cgm-test-") { return 125 }
+        if stat(scratch).kind != .Dir || identity(scratch) != fixture_id { return 125 }
+        if mac() && env("TRIAL_SUITE") == "incident" && !incident_cleanup(scratch) { return 125 }
         let ready = fixtures_unlocked(scratch,now()+30000)
         if !ready { return 125 }
         return (status-1).to_u8()

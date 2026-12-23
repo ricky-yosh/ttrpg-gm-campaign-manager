@@ -95,6 +95,7 @@ priv fn snapshot_files(path: str) -> J needs { std.sys.Fs } {
 // Append before the next step. A trap leaves a partial trace and an explicitly
 // incomplete manifest. Callers pass observations, never environments or proofs.
 priv fn event(kind: str, observation: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    if env("TRIAL_SUITE") == "incident" && kind != "begin" && kind != "pass" && kind != "owner-exit" { return }
     if env("TRIAL_SUITE") == "render" && kind != "begin" && kind != "pass" && !kind.starts_with("render-") { return }
     let directory = env("TRIAL_LOG")
     assert directory.starts_with("/")
@@ -129,4 +130,12 @@ priv fn contents(path: str) -> J needs { std.sys.Fs } {
         .Symlink => word(link_target(path)),
         .Other => { assert false; J {} },
     }
+}
+
+// Refuse pre-existing contents before the supervisor or the worker can
+// change anything. The shell supplies two independently allocated roots.
+priv fn fresh_dir(path: str, prefix: str) -> bool needs { OS, std.sys.Fs } {
+    if !path.starts_with("/") || !path.starts_with(prefix) || path.len() != prefix.len()+8 { return false }
+    if path[prefix.len()..].contains("/") || OS.owned(z(path),448) != 1 { return false }
+    stat(path).kind == .Dir && names(path).is_empty()
 }

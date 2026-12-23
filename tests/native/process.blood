@@ -37,6 +37,7 @@ pub shareable extern service OS {
     fn rewind(fd: i32) -> i32 = "cgm_test_rewind"
     fn spawn(cwd: [u8], args: [u8], env: [u8], fds: [i32], limit: u64, fatal: i32, barrier: i32) -> i32 = "cgm_test_spawn"
     fn chmod(path: [u8], mode: i32) -> i32 = "cgm_test_chmod"
+    fn immutable(path: [u8], enable: i32) -> i32 = "cgm_test_immutable"
     fn fifo(path: [u8]) -> i32 = "cgm_test_fifo"
     fn lock(path: [u8]) -> i32 = "cgm_test_lock"
     fn socket(path: [u8], server: i32) -> i32 = "cgm_test_socket"
@@ -173,7 +174,9 @@ priv fn environment(root: str) -> Vec<str> {
 }
 
 priv fn command(root: str, args: Vec<str>) -> Command {
-    Command { root: root.clone(), args: args.clone(), env: environment(root) }
+    let env = environment(root)
+    if root.ends_with("/cgm-lab-incident") { env.push("API_KEY=synthetic-private-credential") }
+    Command { root: root.clone(), args: args.clone(), env }
 }
 
 pub fn Command.set(mut c: Command, name: str, value: str) {
