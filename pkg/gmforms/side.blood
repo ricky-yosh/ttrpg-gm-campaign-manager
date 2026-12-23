@@ -17,6 +17,7 @@ pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
         v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
             if s.comparing { comparison(s, c, stale, mut v, send) }
             input(s.form, "text", "Notes", mut v, send)
+            reading(s.form, "text", "notes", mut v, send)
             note_list(s, c, mut v, send)
         }
     } else {
