@@ -45,7 +45,7 @@ smoke and distribution checks to this checkout’s own builds.
 Authored map planes and matched public-text cards check privacy. Redraw
 intent and ACK timing cannot establish physical output or power use.
 
-## Mac comparisons pending
+## Mac comparisons
 
 Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
 [incident](mac_incident.blood) needs an unprivileged user. [puzzle](lanterns.blood)

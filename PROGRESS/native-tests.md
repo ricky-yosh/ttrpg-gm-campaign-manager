@@ -2,9 +2,9 @@
 
 [Progress](README.md) · [Commands and case names](../tests/native/README.md) · [Beta fixes](beta-audit.md)
 
-**Local Linux evidence, 2026-12-23 UTC.** Python and Blood drove the same
-CLI, owners and subscriber on disposable packages. The [Mac comparisons](../tests/native/mac-comparison.md)
-and [manual gates](../docs/architecture/gates.md) remain pending.
+**Local trials, 2026-12-23 UTC.** Python and Blood drove matching binaries
+on disposable packages on Linux and [Apple Silicon](#apple-silicon-comparisons).
+The [manual gates](../docs/architecture/gates.md) remain open.
 
 ## Comparison
 
@@ -70,3 +70,30 @@ child cleanup. A [system SQLite adapter](../tests/native/sqlite.c)
 checks detached copies and prepares the future-schema WAL independently
 of bsqlite. Neither adapter ships. Existing [models](../tests/verification/README.md)
 keep their own evidence requirements.
+
+## Apple Silicon comparisons
+
+On macOS 27.3.1 arm64 with Metal, Blood v0.0.19 `54f5e63e`, one job and
+verdict caching off, the [paired trials](../tests/native/mac-comparison.md)
+used the same dev and release binaries throughout. Local build `71401435`
+predates the typed map error catch. Its source fingerprint was
+`3c78cfdf90bfe4efe1286116153f054c915c53989a267fda9cfce8e80800aae5`
+and release manifest SHA-256 was
+`21e8a82c2a768460fa59a6555c740e9c80bcd55d6395002dcceeaaf1a90ba880`.
+
+- The driver initially mistook a Darwin stop for an exit. After the monitor fix,
+  30 consecutive driver trials passed. `scripts/test.sh --smoke` passed 13 cases.
+  `--integration` passed 135 shared case executions, the extended storage test,
+  diagnostics incident, puzzle, helper and hidden GM checks before failing at player loss.
+- The receiver rejected the driver's out-of-order chunk fields. With the corrected
+  [test encoder](../tests/native/mac.blood), `--trial player` passed owner, lease
+  and route loss. `--trial gate-r` passed in both modes. The Mac references passed
+  separately, including the signed bundle, offline diagnostics, incident, hidden
+  draft and CLI catch-up, player loss, composition and blanking. No failing run
+  counts as a full pass.
+- The 16 helper cases matched on input and output hashes, exit codes and byte counts.
+  Both card captures matched on 11 and 50 ordered events after accounting for
+  timestamps, deadlines and generation IDs. J3-P.2 initially had two extra lease
+  renewals during helper startup polling. A repeat with two status polls per driver
+  matched all 25 player events, including two swaps, two ACKs and the final blank.
+  These checks give no physical routing, timing or projector credit.

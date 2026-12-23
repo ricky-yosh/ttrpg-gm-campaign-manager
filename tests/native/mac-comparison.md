@@ -2,7 +2,8 @@
 
 [Process trials](README.md) · [Manual gates](../../docs/architecture/gates.md)
 
-**Pending on Apple Silicon.** Keep each reference until its replacement
+See [local Apple Silicon results](../../PROGRESS/native-tests.md#apple-silicon-comparisons).
+Keep each reference until its replacement
 agrees on the same checkout, compiler, app builds and synthetic inputs.
 Use an unprivileged account with Metal and both [builds](../../docs/beta.md#building-and-checking-changes).
 Run from the repository root with `PYTHONOPTIMIZE` unset.

@@ -1,6 +1,6 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **Native beta.** Each execution cell starts with its stable [queue ID](../../PROGRESS/queue.md#requirements). Links identify the implementation and relevant checks. See [the integration log](../../PROGRESS/log.md) for runs, exact revisions and known limits. [Current drivers](../../tests/native/README.md) have [local Linux results](../../PROGRESS/native-tests.md) and pending Mac comparisons.
+[Architecture](README.md) · **Native beta.** Each execution cell starts with its stable [queue ID](../../PROGRESS/queue.md#requirements). Links identify the implementation and relevant checks. See [the integration log](../../PROGRESS/log.md) for runs, exact revisions and known limits. [Current drivers](../../tests/native/README.md) have [local Linux and Mac results](../../PROGRESS/native-tests.md).
 
 Each row retains its [qualification prerequisites](milestones.md). Use [focused checks](verification.md) for beta work. Deferred manual QA and extended trials limit claims without blocking feature implementation. Link each verification ID to the heading that defines it so the [coverage check](../../scripts/check-coverage.py) can verify the route.
 
