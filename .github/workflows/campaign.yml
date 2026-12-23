@@ -49,5 +49,9 @@ jobs:
       - name: Build and smoke-test the clients and owner
         run: |
           scripts/build.sh dev
+          # Keep 40,000,000 and above available for manual and local builds.
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
+          test "$GITHUB_RUN_NUMBER" -lt 399900
+          export CGM_BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           scripts/build.sh release
           scripts/test.sh --smoke

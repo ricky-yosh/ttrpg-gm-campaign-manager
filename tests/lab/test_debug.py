@@ -2,6 +2,7 @@
 import gzip
 import hashlib
 import json
+import os
 import platform
 import plistlib
 from pathlib import Path
@@ -158,7 +159,11 @@ class Debug(unittest.TestCase):
     def test_j2_s6_release_artifacts(self):
         release = ROOT / "build/release"
         manifest = json.loads((release / "manifest.json").read_text())
-        self.assertEqual(manifest["build"], 1)
+        build = manifest["build"]
+        self.assertIs(type(build), int)
+        self.assertTrue(10_000 <= build < 100_000_000)
+        if "CGM_BUILD_NUMBER" in os.environ:
+            self.assertEqual(str(build), os.environ["CGM_BUILD_NUMBER"])
         self.assertTrue(manifest["revision"])
         self.assertTrue(manifest["compiler"])
         names = set(manifest["files"])
@@ -178,6 +183,9 @@ class Debug(unittest.TestCase):
             self.assertEqual(json.loads((contents / "Resources/manifest.json").read_bytes()),
                              {key: manifest[key] for key in ("build", "compiler", "revision")})
             info = plistlib.loads((contents / "Info.plist").read_bytes())
+            major, minor, patch = map(int, info["CFBundleVersion"].split("."))
+            self.assertTrue(1 <= major <= 9999 and 0 <= minor <= 99 and 0 <= patch <= 99)
+            self.assertEqual(major * 10000 + minor * 100 + patch, build)
             self.assertEqual(info["CFBundleExecutable"], "campaign-launcher")
             self.assertEqual(info["CFBundlePackageType"], "APPL")
             kind, = info["UTExportedTypeDeclarations"]
@@ -212,6 +220,32 @@ class Debug(unittest.TestCase):
             ):
                 if any(marker in part for part in (data, linked, symbols)):
                     self.fail(f"test-only marker {marker!r} in {path.name}")
+
+    def test_j2_s7_emitting_build(self):
+        with self.trial() as t:
+            t.stop()
+            release = json.loads((t.release / "manifest.json").read_bytes())
+            self.assertNotEqual(release["build"], 1)
+            manifest = t.package / "manifest.json"
+            future = json.loads(manifest.read_bytes())
+            future["format"] = 2
+            manifest.write_text(json.dumps(future))
+            # Neither emitter nor exporter may consult an ambient build override.
+            t.env["CGM_BUILD_NUMBER"] = "12345"
+            for folder in (t.dev, t.release):
+                failure = t.run(folder / "campaign-owner", t.package, check=False)
+                self.assertNotEqual(failure.returncode, 0)
+                self.assertEqual(failure.stderr, b"package.invalid\n")
+            listing = json.loads(t.run(t.campaign, "diagnostics", "list", "--json").stdout)
+            self.assertFalse(listing["gap"])
+            self.assertCountEqual([row["build"] for row in listing["incidents"]], [1, release["build"]])
+            for row in listing["incidents"]:
+                self.assertEqual(row["kind"], "package.invalid")
+                args = (t.campaign, "diagnostics", "export", row["reference"])
+                text = t.run(*args).stdout.decode().rstrip("\n")
+                self.assertTrue(text.startswith(f"Campaign GM build {row['build']} on "))
+                self.assertNotIn(release["revision"], text)
+                self.assertEqual(json.loads(t.run(*args, "--json").stdout), {"text": text})
 
     def test_j2_s6_ordinary_denial(self):
         for distribution in (False, True):

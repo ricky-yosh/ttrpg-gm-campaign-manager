@@ -33,8 +33,6 @@ pub struct Listing {
     pub gap: bool = false,
 }
 
-/// Campaign GM application build. Keep this independent of the diagnostic record version.
-pub const BUILD: u64 = 1
 priv const HOUR_NS: i64 = 3_600_000_000_000
 
 priv fn codes(failure: Failure) -> (str, str, str, str) {

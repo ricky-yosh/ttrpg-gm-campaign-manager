@@ -140,6 +140,12 @@ verifies the assembled app and its nested executables before replacing the
 previous outputs. See [Apple's code signing note](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
 The embedded manifest identifies the build. `build/release/manifest.json`
 records the standalone binaries and the separately sealed app launcher.
+Keep that manifest for each distribution. The [workflow](../.github/workflows/campaign.yml)
+assigns a distinct number below 40000000 per run and attempt, shared by both platforms.
+For a manual distribution, set `CGM_BUILD_NUMBER` to an unused decimal number
+from 40000000 to 49999999 and reserve it against reuse. A local release without
+an assigned number gets a source and compiler fingerprint in 50000000–99999999.
+Those fingerprints can collide. Use assigned numbers for distribution.
 
 ```sh
 scripts/test.sh pkg/presenter

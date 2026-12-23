@@ -38,6 +38,7 @@ if [ "${1:-}" = --smoke ]; then
     python3 tests/runtime/run.py build/release
     PYTHONPATH=tests python3 -m unittest -v \
         lab.test_debug.Debug.test_j2_s6_release_artifacts \
+        lab.test_debug.Debug.test_j2_s7_emitting_build \
         lab.test_debug.Debug.test_j2_s6_ordinary_denial \
         lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
     python3 tests/reveal/run.py --case J3.1 --case J3.2-visibility --case J3.3-edit \

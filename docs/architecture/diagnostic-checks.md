@@ -24,6 +24,8 @@
 
 ## Offline report
 
+In `scripts/test.sh --smoke`, the [emitter check](../../tests/lab/test_debug.py) opens a disposable future-format package with development and release owners. The release CLI must export both incidents with their original build numbers, including when a different number is present in the runtime environment.
+
 Run the [cleanup control](../../tests/diagnostics/collection.py) with both builds. Fail a directory sync after unlinking unused artwork and compare with an armed precommit rollback. Keep referenced assets and the paused frame intact. Require distinct outcomes, no revision or receipt, and identical plain text and decoded JSON offline and after restart. This uses a test-only lab owner and does not qualify the distribution fault below.
 
 - **J2-S.7** Use the distribution build as an unprivileged user. Plant distinct markers in notes, unpublished material, filenames, map bytes and synthetic credentials. Identify the [package’s media destination](migration.md#format-and-compatibility) for that build and deny creation there on the disposable copy. Use the regular CLI for a [media-only replacement](rpc.md#proposed-map-tools) with a new digest on an unlinked private flat map. Keep dimensions and calibration fixed. Confirm authorization succeeded and the attempted install reached that denial. Require the same stable error kind in the RPC error, CLI result and local record, a confirmed media write failure, unchanged map, no receipt and a complete matching diagnostic record before stopping the owner. An empty log fails. Repeat on a fresh copy with a new RPC ID and locale and require the same error kind.

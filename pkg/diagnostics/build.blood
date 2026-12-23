@@ -1,0 +1,4 @@
+namespace diagnostics;
+
+/// Development only. The release builder stamps its private source copy.
+pub const BUILD: u64 = 1

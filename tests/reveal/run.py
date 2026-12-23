@@ -151,7 +151,8 @@ def main():
     distribution = None
     if release in artifacts:
         manifest = json.loads(release.read_text())
-        assert manifest["build"] == 1 and manifest["compiler"] == version
+        assert type(manifest["build"]) is int and 10_000 <= manifest["build"] < 100_000_000
+        assert manifest["compiler"] == version
         assert all(manifest["files"][k] == hashes[k] for k in ("campaign", "campaign-owner"))
         distribution = dict(sha256=hashes["manifest.json"], revision=manifest["revision"])
     folder = ROOT / "build/evidence/reveal"
