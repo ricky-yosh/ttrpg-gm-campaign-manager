@@ -1,0 +1,50 @@
+namespace maps;
+
+test "J1-M.1 reveal the right half of a 256 by 256 raster in one change" {
+    let half = std.text.repeat("f", 32)
+    let line = "${half}${std.text.repeat("0", 32)}"
+    let initial = std.text.repeat(line, 256)
+    let rows = fixture(MapRecord { name: "Field", width: 2048, height: 2048, gridSize: 8 },
+        Fog { map: "map:m", cells: initial.clone() })
+    let runs: Vec<Vec<u64>> = []
+    for y in 0..256 { runs.push([y, 128, 256]) }
+    let request = std.json.encode(brush(1, runs))
+    assert request.len() < 4096
+    let patch = edit("fog.edit", request, rows)?
+    assert patch.rows.len() == 1
+    assert decode<Fog>(patch.rows[0].body)?.cells == std.text.repeat("f", 16384)
+    assert decode<Fog>(rows.get("fog:f")?.body)?.cells == initial
+}
+
+test "J1-M.3 total area and item caps are inclusive and checked before expansion" {
+    let m = MapRecord { name: "Large", width: 4096, height: 4096, fogWidth: 4096, fogHeight: 4096 }
+    let rows = fixture(m, Fog { map: "map:m" })
+    let runs: Vec<Vec<u64>> = []
+    for y in 0..256 { runs.push([y, 0, 4096]) }
+    assert runs.len() * m.fogWidth == MAX_AREA
+    check_runs(m, 1, runs)?
+    runs.push([256, 0, 1])
+    assert refusal("fog.edit", std.json.encode(brush(1, runs)), rows) == "limit.exceeded"
+    runs.clear()
+    for y in 0..4096 { runs.push([y, 0, 1]) }
+    assert runs.len() == MAX_RUNS
+    check_runs(m, 1, runs)?
+    runs.push([4095, 2, 3])
+    assert refusal("fog.edit", std.json.encode(brush(1, runs)), rows) == "limit.exceeded"
+}
+
+test "non-byte-aligned rows share digits without leaking a neighboring cell" {
+    let m = MapRecord { name: "Odd", width: 3, height: 3, fogWidth: 3, fogHeight: 3 }
+    let world = fixture(m, Fog { map: "map:m" })
+    let cmd = brush(1, [[0, 2, 3], [1, 0, 1], [2, 2, 3]])
+    let patch = edit("fog.edit", std.json.encode(cmd), world)?
+    let fog = decode<Fog>(patch.rows[0].body)?
+    assert fog.cells == "308"
+    assert revealed(m, fog, 2, 0)
+    assert revealed(m, fog, 0, 1)
+    assert revealed(m, fog, 2, 2)
+    assert !revealed(m, fog, 1, 1)
+    assert !revealed(m, fog, 3, 0)
+    assert !revealed(m, fog, 0, 3)
+    assert painted(m, fog, 0, cmd.runs)? == "000"
+}

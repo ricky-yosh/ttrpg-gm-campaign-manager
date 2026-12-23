@@ -1,0 +1,74 @@
+namespace maps;
+
+pub const MAX_RUNS: u64 = 4096
+pub const MAX_AREA: u64 = 1048576
+priv const HEX: str = "0123456789abcdef"
+
+priv fn nibble(b: u8) -> u64 {
+    if b >= 'a' { b.to_u64() - 87 } else { b.to_u64() - 48 }
+}
+
+priv fn check_cells(m: MapRecord, cells: str) fails { contract.Problem } {
+    if cells.is_empty() { return }
+    let count = m.fogWidth * m.fogHeight
+    if cells.len() != (count + 3) / 4 { fail invalid() }
+    for i in 0..cells.len() {
+        if !hex_digit(cells.byte(i)) { fail invalid() }
+    }
+    let padding = cells.len() * 4 - count
+    let last = nibble(cells.byte(cells.len() - 1))
+    if (last & ((1 << padding) - 1)) != 0 { fail invalid() }
+}
+
+priv fn mask(index: u64) -> u64 { 8 >> (index % 4) }
+
+/// Read one raster cell in a validated snapshot. Missing cells stay concealed.
+pub fn revealed(m: MapRecord, fog: Fog, column: u64, row: u64) -> bool {
+    if m.fogWidth > 4096 || m.fogHeight > 4096 || column >= m.fogWidth || row >= m.fogHeight {
+        return false
+    }
+    let index = row * m.fogWidth + column
+    if index / 4 >= fog.cells.len() { return false }
+    let b = fog.cells.byte(index / 4)
+    hex_digit(b) && (nibble(b) & mask(index)) != 0
+}
+
+/// Check the whole request before allocating or visiting any selected cells.
+priv fn check_runs(m: MapRecord, value: u64, runs: Vec<Vec<u64>>) fails { contract.Problem } {
+    if value > 1 || runs.is_empty() { fail invalid() }
+    if runs.len() > MAX_RUNS { fail limit() }
+    let area: u64 = 0
+    for i in 0..runs.len() {
+        let span = runs[i]
+        if span.len() != 3 || span[0] >= m.fogHeight || span[1] >= span[2] || span[2] > m.fogWidth {
+            fail invalid()
+        }
+        if i > 0 {
+            let prev = runs[i - 1]
+            if span[0] < prev[0] || (span[0] == prev[0] && span[1] <= prev[2]) { fail invalid() }
+        }
+        area += span[2] - span[1]
+        if area > MAX_AREA { fail limit() }
+    }
+}
+
+priv fn painted(m: MapRecord, fog: Fog, value: u64, runs: Vec<Vec<u64>>) -> str fails { contract.Problem } {
+    check_runs(m, value, runs)?
+    check_cells(m, fog.cells)?
+    let bytes = if fog.cells.is_empty() {
+        std.bytes.of_str(std.text.repeat("0", (m.fogWidth * m.fogHeight + 3) / 4))
+    } else {
+        std.bytes.of_str(fog.cells)
+    }
+    for span in runs {
+        let base = span[0] * m.fogWidth
+        for x in span[1]..span[2] {
+            let index = base + x
+            let digit = nibble(bytes[index / 4])
+            let bit = mask(index)
+            if ((digit & bit) != 0) == (value == 1) { fail invalid() }
+            bytes[index / 4] = HEX.byte(digit ^ bit)
+        }
+    }
+    std.text.from_utf8(bytes) catch { std.Malformed { .. } => fail invalid() }
+}
