@@ -1,6 +1,8 @@
-"""Process checks for scripts/test.sh using matching dev and release builds."""
+"""Check native run evidence and run the pending Mac comparisons for trial.sh."""
 
 from contextlib import suppress
+import hashlib
+import json
 import os
 from pathlib import Path
 import shlex
@@ -10,11 +12,46 @@ import sys
 import tempfile
 
 
-def run(*command, timeout=600, **env):
-    label = shlex.join(command)
-    print(f"+ {label}", flush=True)
-    # Bound the whole probe (including any compiler, owner and client children).
-    with subprocess.Popen(command, start_new_session=True, env=dict(os.environ, **env)) as child:
+def digest(path):
+    result = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def verify():
+    # Only inspect the current supervisor's private output. Keep traces out of CI logs.
+    folder = Path(os.environ["TRIAL_LOG"])
+    suite = os.environ["TRIAL_SUITE"]
+    inputs = json.loads((folder / "inputs.json").read_bytes())
+    report = json.loads((folder / "manifest.json").read_bytes())
+    cases = inputs["cases"]
+    events = folder / "events.jsonl"
+    if (inputs["suite"] != suite or not cases or inputs["complete"] is not False
+            or report["complete"] is not True
+            or report != dict(inputs, complete=True, passed=cases, traceSha256=digest(events))):
+        raise SystemExit(f"Incomplete or inconsistent native evidence for {suite}")
+    if suite == "render":
+        pending = {"west", "east", "fog", "cards"}
+        with events.open("rb") as stream:
+            for line in stream:
+                event = json.loads(line)
+                if event["kind"] == "render-complete":
+                    capture = event["value"]
+                    label = capture["fixture"]
+                    if label not in pending or capture["captureSha256"] != digest(folder / f"{label}.jsonl.gz"):
+                        raise SystemExit("Unexpected or inconsistent render capture")
+                    pending.remove(label)
+        if pending:
+            raise SystemExit("Missing render captures")
+    print(f"Verified {suite} evidence for {len(cases)} case{'s' if len(cases) != 1 else ''}.")
+
+
+def reference(*args, timeout=600):
+    label = shlex.join(args)
+    print(f"+ python3 -B {label}", flush=True)
+    with subprocess.Popen([sys.executable, "-B", *args], start_new_session=True) as child:
         try:
             status = child.wait(timeout)
         except subprocess.TimeoutExpired:
@@ -27,63 +64,21 @@ def run(*command, timeout=600, **env):
             raise SystemExit(f"Exit {status}: {label}")
 
 
-def python(*args, **kwargs):
-    run(sys.executable, *args, **kwargs)
-
-
-def processes(full):
-    python("tests/cli/run.py", "build/release/campaign")
-    recovery = [] if full else ["--case", "J1-S.6-missing-receipt"]
-    python("tests/recovery/run.py", *recovery)
-    python("tests/runtime/run.py", "build/release")
-    debug = ["lab.test_debug"] if full else [
-        "lab.test_debug.Debug.test_j2_s6_release_artifacts",
-        "lab.test_debug.Debug.test_j2_s6_ordinary_denial",
-        "lab.test_debug.Debug.test_j2_s6_fault_targets_one_write",
-    ]
-    python("-m", "unittest", "-v", *debug, PYTHONPATH="tests")
-    reveal = [] if full else [
-        "--case", "J3.1", "--case", "J3.2-visibility", "--case", "J3.3-edit",
-        "--case", "J3.4-identical-resume", "--case", "J3.5-paused", "--case", "J3.6-snapshot",
-    ]
-    python("tests/reveal/run.py", *reveal)
-    if not full:
+def mac_references(device):
+    # tests/native/mac-comparison.md pairs the bundle assertion separately in CI.
+    # gate-h has already built the helper and preview used by check-puzzle.
+    reference("tests/diagnostics/test_offline.py")
+    reference("tests/diagnostics/trial.py")
+    reference("tests/render/run.py")
+    reference("tests/render/run.py", "--large")
+    reference("tests/reveal/run.py", "--case", "J3-P.2")
+    reference("scripts/check-puzzle.py")
+    if device == "no-metal":
+        print("UNSUPPORTED: no default Metal device. Native and reference GM, player and gate-r did not run.")
         return
-
-    python("tests/campaign/run.py", "build/release")
-    python("tests/audit/run.py")
-    python("tests/history/trial.py")
-    python("tests/media/trial.py")
-    python("tests/render/run.py")
-    python("tests/service/build.py")
-    python("tests/service/main.py")
-    python("tests/diagnostics/test_offline.py", "-v")
-    python("tests/ipc/run.py")
-    python("tests/vault/run.py")
-    python("tests/storage/check.py")
-    # Simulated disk cuts only. The ordinary application tests exclude this tag.
-    run("scripts/blood", "test", "--engine", "native", "--tag", "extended",
-        "pkg/storage/write_tests.blood")
-    if sys.platform == "darwin":
-        mac()
-
-
-def mac():
-    from smoke import has_metal
-
-    python("tests/diagnostics/trial.py", "build/release")
-    python("tests/reveal/run.py", "--case", "J3-P.2")
-    for probe in ("puzzleprobe", "puzzlepreview"):
-        run("scripts/blood", "build", probe + ".main", "-o", "build/" + probe)
-    python("scripts/check-puzzle.py")
-
-    # Rune v0.0.19 requires Metal even for Runner.open_headless on macOS.
-    if not has_metal():
-        print("UNSUPPORTED: no default Metal device. Hidden GM, player and UI checks did not run.")
-        return
-    python("-I", "tests/gm/run.py", "build/dev", "build/release")
-    python("tests/player/run.py")
-    python("scripts/check-ui.py", timeout=1200)
+    reference("-I", "tests/gm/run.py", "build/dev", "build/release")
+    reference("tests/player/run.py")
+    reference("scripts/check-ui.py", timeout=1200)
 
 
 def terminate(signum, _frame):
@@ -91,15 +86,16 @@ def terminate(signum, _frame):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in (["--smoke"], ["--integration"]):
-        raise SystemExit("Usage: scripts/test.sh --smoke|--integration")
-    for path in ("build/dev/campaign-lab-owner", "build/dev/campaign-debug",
-                 "build/release/campaign", "build/release/campaign-owner", "build/release/manifest.json"):
-        if not Path(path).is_file():
-            raise SystemExit(f"Missing {path}. Run scripts/build.sh dev and scripts/build.sh release first.")
-    signal.signal(signal.SIGTERM, terminate)
-    # Keep Mac Unix socket paths short. On Linux honor the runner's disk-backed TMPDIR.
-    base = "/private/tmp" if sys.platform == "darwin" else None
-    with tempfile.TemporaryDirectory(prefix="cgm-", dir=base) as scratch:
-        os.environ["TMPDIR"] = scratch
-        processes(sys.argv[1] == "--integration")
+    if sys.argv[1:] == ["--verify"]:
+        verify()
+    elif sys.platform == "darwin" and sys.argv[1:] == ["--metal"]:
+        from smoke import has_metal
+
+        print("metal" if has_metal() else "no-metal")
+    elif sys.platform == "darwin" and sys.argv[1:] in (["--references", "metal"], ["--references", "no-metal"]):
+        signal.signal(signal.SIGTERM, terminate)
+        with tempfile.TemporaryDirectory(prefix="cgm-", dir="/private/tmp") as scratch:
+            os.environ["TMPDIR"] = scratch
+            mac_references(sys.argv[2])
+    else:
+        raise SystemExit("Use scripts/test.sh --integration")

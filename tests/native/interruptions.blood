@@ -1,0 +1,190 @@
+namespace trial;
+
+priv const LIMIT: u64 = 131072
+priv fn replacement(head: J, state: J, size: u64) -> J {
+    mutation(head,"replace",obj().s("map:tile","1")).s("id","map:tile").s("oldDigest",original(state))
+        .merge(ppm(size,size,"090807"))
+}
+priv fn verify_old(root: str, prior: J, request: J) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let path = "$root/table.campaign"
+    assert independent(root,path) == prior
+    let asset = original(prior)
+    assert file_sha("$path/assets/$asset") == asset
+    let t = live(root,path)
+    assert t.head.text("revision") == prior.text("head")
+    assert t.rpc.call("receipt.get",request.only(["key"])) == obj().put("receipt",J {})
+    assert t.rpc.call("record.get",by_id("map:tile")).get("body").text("image") == asset
+    assert t.rpc.get("history.status") == empty_history()
+    assert t.rpc.get("activity.list").get("groups") == array([prior.get("journal").get("1")])
+    assert prior.get("journal").len() == 1
+    t.stop()
+}
+
+priv fn media_failure(root: str, path: str, fatal: bool) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,256)
+    let before = snapshot_files("$path/assets").get("children")
+    let t = live_limit(root,path,LIMIT,fatal)
+    let request = replacement(t.head,prior,256)
+    if fatal {
+        let _ = t.rpc.send_request("map.replaceImage",request,"")
+        t.interrupted(OS.xfsz())
+    } else {
+        t.rpc.deny("map.replaceImage",request,"media.write_failed")
+        assert t.rpc.get("state.head") == t.head
+        assert t.rpc.call("receipt.get",by_key("replace")) == obj().put("receipt",J {})
+        t.stop()
+    }
+    let after = snapshot_files("$path/assets").get("children")
+    let old = original(prior)
+    assert before.get(old) == after.get(old)
+    let partial = after.without(before.keys())
+    if fatal {
+        assert partial.len() == 1
+        let temp = partial.keys()[0].clone()
+        assert temp.starts_with(".pending-") && partial.get(temp).num("size") == LIMIT
+    } else { assert partial.len() == 0 }
+    verify_old(root,prior,request)
+}
+priv fn wal_failure(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,2)
+    let wal = "$path/campaign.db-wal"
+    let t = live_limit(root,path,LIMIT,true)
+    let old: u64 = if exists(wal) { stat(wal).len } else { 0 }
+    let bodies = obj().put("npc:hero",obj().s("name","Revised").s("text",repeat("x",196608)))
+        .put("npc:sage",obj().s("name","Also revised"))
+    let request = edit(t.head,"large",guards(bodies.keys(),"1"),bodies)
+    let _ = t.rpc.send_request("campaign.edit",request,"")
+    t.interrupted(OS.xfsz())
+    let size = stat(wal).len
+    event("interrupted-wal",obj().n("initial",old).n("final",size).n("limit",LIMIT))
+    assert old < size && size <= LIMIT
+    verify_old(root,prior,request)
+    let retry = live(root,path)
+    let receipt = retry.rpc.call("campaign.edit",request)
+    assert receipt.text("revision") == "2" && retry.rpc.call("campaign.edit",request) == receipt
+    retry.stop()
+    let state = independent(root,path)
+    assert state.text("head") == "2" && state.get("receipts") == prior.get("receipts").put("large",receipt)
+    for item in request.get("rows").list() {
+        let saved = state.get("rows").get(item.text("id"))
+        assert saved.text("version") == "2" && saved.get("body").text("name") == item.get("body").text("name")
+    }
+}
+priv fn orphan(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,2)
+    let wal = "$path/campaign.db-wal"
+    let size = stat(wal).len
+    let limit = size+1024
+    let t = live_limit(root,path,limit,true)
+    let request = replacement(t.head,prior,2)
+    let _ = t.rpc.send_request("map.replaceImage",request,"")
+    t.interrupted(OS.xfsz())
+    event("interrupted-wal",obj().n("initial",size).n("final",stat(wal).len).n("limit",limit))
+    assert stat(wal).len == limit
+    let asset = "$path/assets/${request.text("digest")}"
+    assert read_bytes(asset) == unhex(request.text("hex"))
+    let installed = snapshot_files(asset)
+    verify_old(root,prior,request)
+    let retry = live(root,path)
+    let receipt = retry.rpc.call("map.replaceImage",request)
+    assert receipt.text("revision") == "2" && retry.rpc.call("map.replaceImage",request) == receipt
+    retry.stop()
+    assert snapshot_files(asset) == installed
+    let state = independent(root,path)
+    assert state.text("head") == "2" && original(state) == request.text("digest")
+}
+
+priv fn witness(root: str, path: str, key: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let end = now()+30000
+    while now() < end {
+        let c = offline_command(root,[binary(),"--package",path.clone(),"rpc","receipt.get",by_key(key).raw()])
+        let receipt = json(c.run().ok()).get("receipt")
+        event("witness",obj().s("key",key).put("receipt",receipt))
+        if !receipt.value.is_null() { return receipt }
+        OS.sleep(20)
+    }
+    assert false
+    J {}
+}
+priv fn committed(root: str, path: str, unread: bool) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,2)
+    let t = live(root,path)
+    let request = replacement(t.head,prior,2)
+    let receipt = if unread {
+        // A second process sees the receipt while the caller is still attached.
+        // Do not read the caller's stdout until after the owner is dead.
+        let _ = t.rpc.send_request("map.replaceImage",request,"")
+        let observed = witness(root,path,"replace")
+        assert t.cli.alive()
+        observed
+    } else { t.rpc.call("map.replaceImage",request) }
+    assert receipt.text("revision") == "2" && receipt.get("versions") == obj().s("map:tile","2")
+    t.owner.signal(9)
+    t.interrupted(9)
+    let recovered = independent(root,path)
+    assert recovered.text("head") == "2" && recovered.get("receipts") == prior.get("receipts").put("replace",receipt)
+    assert recovered.get("journal") == recovered.get("journal").only(["1","2"])
+    assert original(recovered) == request.text("digest")
+    let next = live(root,path)
+    assert next.head.text("revision") == "2"
+    assert next.rpc.call("receipt.get",by_key("replace")) == obj().put("receipt",receipt)
+    assert next.rpc.call("map.replaceImage",request) == receipt && next.rpc.get("state.head") == next.head
+    assert next.rpc.get("history.status") == empty_history()
+    assert next.rpc.call("media.get",request.only(["digest"])) == ppm(2,2,"090807")
+    next.stop()
+    assert independent(root,path) == recovered
+}
+priv fn replay_only(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,2)
+    let old = original(prior)
+    let t = live(root,path)
+    let request = replacement(t.head,prior,2)
+    let receipt = t.rpc.call("map.replaceImage",request)
+    t.stop()
+    remove("$path/assets/$old")
+    let next = live(root,path)
+    assert next.head.text("revision") == "2" && receipt.text("revision") == "2"
+    assert next.rpc.call("record.get",by_id("map:tile")).get("body").text("image") == request.text("digest")
+    let groups = next.rpc.get("activity.list").get("groups")
+    assert groups.column("revision") == words(["1","2"])
+    assert groups.at(1).get("changes").at(0).get("before").get("body").text("image") == old
+    assert next.rpc.get("history.status") == empty_history()
+    next.stop()
+    assert !exists("$path/assets/$old") && original(independent(root,path)) == request.text("digest")
+}
+priv fn invalid_media(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let prior = seed_recovery(root,path,2)
+    let t = live(root,path)
+    let request = replacement(t.head,prior,2)
+    let before = snapshot_files("$path/assets")
+    for fields in [obj().s("digest",repeat("0",64)),obj().s("hex","not-hex"),ppm(1,1,"090807"),obj().s("oldDigest",repeat("0",64))] {
+        let kind = if fields.has("oldDigest") { "conflict.version" } else { "invalid.params" }
+        t.rpc.deny("map.replaceImage",request.merge(fields),kind)
+        assert t.rpc.get("state.head") == t.head
+    }
+    assert snapshot_files("$path/assets") == before
+    t.stop()
+    verify_old(root,prior,request)
+}
+
+priv fn recovery_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let path = "$root/table.campaign"
+    dir("$root/state")
+    match name {
+        "J1-S.5-creators" => creators(root,path),
+        "J1-S.5-future-wal" => wal_only(root,path),
+        "J1-S.6-restore" => restore_trial(root,path),
+        "J1-S.6-replay-only" => replay_only(root,path),
+        "J1.3-invalid-media" => invalid_media(root,path),
+        "J1.3-media-write" => media_failure(root,path,false),
+        "J1.3-precommit-signal" => media_failure(root,path,true),
+        "J1.3-commit-signal" => wal_failure(root,path),
+        "J1.3-installed-orphan" => orphan(root,path),
+        "J1.3-acknowledged" => committed(root,path,false),
+        "J1.3-unread-reply" => committed(root,path,true),
+        _ => {
+            if name.starts_with("J1-S.5-") { invalid_package(root,path,name[7..name.len()]) }
+            else { assert name.starts_with("J1-S.6-"); corrupt(root,path,name[7..name.len()]) }
+        },
+    }
+}

@@ -1,0 +1,163 @@
+namespace trial;
+
+priv fn render_seed(t: Trial, records: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+}
+priv fn render_apply(mut t: Trial, key: str, version: str, operations: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = obj().s("map","map:m").s("version","1").s("sceneVersion",version).put("operations",operations)
+    let offer = t.cli("map.propose",request)
+    let ref = offer.only(["id","version"])
+    let review = t.control.call("map.review",ref)
+    assert review.get("offer") == offer && review.get("expected").text("scene:m") == version
+    let change = t.binding.only(["campaign","epoch"]).s("key",key).merge(ref).s("digest",offer.text("digest"))
+    let receipt = t.control.call("map.apply",change)
+    let scene = t.gm_data("record.get",by_id("scene:m"))
+    assert receipt.yes("undoable") && receipt.get("versions").get("scene:m") == scene.get("version")
+    let found = false
+    for r in review.get("after").list() {
+        if r.text("id") == "scene:m" { assert !found && r.get("body") == scene.get("body"); found = true }
+    }
+    assert found
+    scene
+}
+priv fn private_edit(mut s: Screen, gm: bool, key: str, version: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = obj().s("note:n",version).s("session:s","1")
+    let body = obj().s("session","session:s").s("text",key)
+    let result = s.trial.change(key,obj().put("note:n",body),expected,gm)
+    let r = s.trial.data.call("record.get",by_id("note:n"))
+    assert r.get("body").text("text") == key && r.text("version") == result.text("revision")
+    let _ = s.check(key)
+    result.text("revision")
+}
+priv fn render_lane(root: str, label: str, x: u64, end: u64) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let s = screen(root,label,24,12)
+    render_seed(s.trial,town(s.trial))
+    let first = render_apply(mut s.trial,"lane","0",tracing(x,end))
+    check_geometry(first.get("body"),x,end)
+    let private = sha(ordered(first.get("body")).raw())
+    let a = expected_lane(false)
+    let b = expected_lane(true)
+    s.start()
+    let forbidden = s.trial.token().s("source","map:m")
+    s.trial.control.deny("presenter.stage",forbidden,"access.denied")
+    assert s.check("scan-denied").text("stage") == ""
+    s.approve("publish","scene:m",a)
+    let version = private_edit(mut s,false,"cli-while-running","1")
+    s.approve("publish","scene:m",a)
+    s.pause()
+    let same = s.stage("scene:m",a)
+    let _ = private_edit(mut s,true,"gm-while-paused",version)
+    s.promote("resume",same,a)
+    s.pause()
+    let clue = render_apply(mut s.trial,"admit",first.text("version"),array([reveal_part("inn","clue")]))
+    assert s.check("admit").text("mode") == "paused"
+    let old = s.stage("scene:m",b)
+    let moved = array([obj().put("move",point(1,1).s("group","inn"))])
+    let changed = render_apply(mut s.trial,"move",clue.text("version"),moved)
+    assert changed.get("body") != clue.get("body") && s.check("move").yes("stale")
+    s.trial.control.deny("presenter.resume",old,"conflict.version")
+    assert s.check("stale-after-apply").text("mode") == "paused"
+    let undo = reversal(s.trial,"undo-move","move")
+    let receipt = s.trial.control.call("history.undo",undo)
+    let restored = s.trial.gm_data("record.get",by_id("scene:m"))
+    assert restored.get("body") == clue.get("body") && restored.get("version") == receipt.get("revision")
+    assert decimal(restored.text("version")) > decimal(changed.text("version"))
+    assert s.check("undo").yes("stale")
+    s.trial.control.deny("presenter.resume",old,"conflict.version")
+    assert s.check("stale-after-undo").text("mode") == "paused"
+    let versions = words([first.text("version"),clue.text("version"),changed.text("version"),restored.text("version")])
+    event("render-route",obj().s("fixture",label).put("route",array([number(x),number(end)]))
+        .s("privateGeometry",private).put("sceneVersions",versions))
+    s.approve("resume","scene:m",b)
+    s.pause()
+    s.stop()
+    s.start()
+    s.approve("publish","scene:m",b)
+    s.stop()
+    s.finish().s("privateGeometry",private)
+}
+priv fn render_lanes(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let west = render_lane(root,"west",5,9)
+    let east = render_lane(root,"east",16,11)
+    assert west.text("privateGeometry") != east.text("privateGeometry") && west.get("deliveries") == east.get("deliveries")
+    assert west.get("deliveries").column("redraw") == json("[true,false,false,true,true]")
+}
+priv fn render_fog(root: str, side: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let s = screen(root,"fog",side,side)
+    let mask = repeat("${repeat("f",32)}${repeat("0",32)}",256)
+    let board = extent(side,side).s("name","Plain").n("fogWidth",256).n("fogHeight",256)
+    render_seed(s.trial,obj().put("map:m",board).put("fog:f",obj().s("map","map:m").s("cells",mask)))
+    let _ = render_apply(mut s.trial,"landscape","0",clue_floor(side))
+    let hidden = clue_point(side).s("map","map:m").put("hidden",flag(true))
+    let _ = s.trial.change("token",obj().put("token:t",hidden),obj().s("map:m","1").s("token:t","0"),false)
+    let (a,b) = halves(side)
+    s.start()
+    s.approve("publish","map:m",a)
+    s.pause()
+    let spans: Vec<J> = []
+    for i in 0..256 { spans.push(array([number(i),number(128),number(256)])) }
+    let request = mutation(s.trial.binding,"fog",guards(["map:m","fog:f"],"1")).s("id","fog:f")
+        .s("map","map:m").n("value",1).put("runs",array(spans))
+    let start = OS.ns()
+    let receipt = s.trial.cli("fog.edit",request)
+    let elapsed = OS.ns()-start
+    let after = s.trial.gm_data("record.get",by_id("fog:f"))
+    assert receipt.yes("undoable") && receipt.get("revision") == after.get("version")
+    let revealed = after.get("body").text("cells")
+    assert revealed == repeat("f",16384)
+    let before_bytes = unhex(mask)
+    let after_bytes = unhex(revealed)
+    let cells: u64 = 0
+    for i in 0..before_bytes.len() {
+        let changed = before_bytes[i] ^ after_bytes[i]
+        for _ in 0..8 { cells += (changed & 1).to_u64(); changed = changed >> 1 }
+    }
+    assert cells == 32768
+    event("render-stroke",obj().n("cliReceiptNs",elapsed).n("changedCells",cells))
+    assert s.check("reveal-stroke").text("mode") == "paused"
+    s.approve("resume","map:m",b)
+    s.stop()
+    let _ = s.finish()
+}
+priv fn render_cards(root: str, publish: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    // Compare equal public text with different private fields. This checks
+    // disclosure, not typography. Only fog uses a 2048² plane in --large.
+    let s = screen(root,"cards",960,540)
+    let first = obj().s("publicLabel","Inn").s("publicDescription","Go east.")
+    let second = first.s("publicLabel",if mac() { "橋" } else { "Bridge" })
+    let private = obj().s("name","Private ally").s("text","undisclosed").put("links",words(["note:n"]))
+    let records = obj().put("session:s",obj().s("name","Private"))
+        .put("note:n",obj().s("session","session:s").s("text","private note"))
+        .put("npc:reference",first.s("name","Reference")).put("npc:other",second.s("name","Reference"))
+        .put("npc:target",private.merge(first))
+        .put("npc:unsupported",json(r#"{"name":"Missing glyph","publicLabel":"\u0378"}"#))
+    render_seed(s.trial,records)
+    s.start()
+    let bad = s.trial.token().s("source","npc:unsupported")
+    s.trial.control.deny("presenter.stage",bad,"access.denied")
+    let _ = s.check("unsupported-glyph")
+    let (_,a) = s.preview("npc:reference","")
+    assert a != repeat("111d24",960*540)
+    let proof = s.stage("npc:target",a)
+    if publish { s.promote("publish",proof,a); s.pause() }
+    let (_,b) = s.preview("npc:other","")
+    assert b != a
+    let change = edit(s.trial.binding,"label",guards(["npc:target","note:n"],"1"),obj().put("npc:target",private.merge(second)))
+    assert s.trial.cli("campaign.edit",change).text("revision") == "2"
+    let _ = s.check("new-label")
+    let fresh = s.stage("npc:target",b)
+    if publish { s.promote("resume",fresh,b) }
+    s.stop()
+    event("render-cards",obj().s("renderer",if mac() { "CoreText" } else { "ASCII fallback" }).put("checkedDelivery",flag(publish)))
+    let _ = s.finish()
+}
+priv fn render_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    match name {
+        "lanes" => render_lanes(root),
+        "fog" => render_fog(root,256),
+        "fog-large" => render_fog(root,2048),
+        "cards" => render_cards(root,false),
+        "cards-delivery" => render_cards(root,true),
+        _ => { assert false },
+    }
+}

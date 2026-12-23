@@ -77,11 +77,15 @@ priv fn apply_import(mut s: State, mut c: client.State, ctx: gmview.Context, rep
     save_new(mut c, ctx, move id, std.json.encode(record), Map.new())?
 }
 
-priv fn add_fog(s: State, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
-    if !current(s, c, ctx) || !s.board.fog.is_empty() { fail invalid() }
+priv fn add_fog(s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
+    if !client.ready(c) || ctx.key.is_empty() || !current(s, c, ctx) || !s.board.fog.is_empty() { fail invalid() }
     let expected: Map<str, str> = Map.new()
     expected.insert(s.board.id.clone(), s.board.version.clone())
     let fog = maps.Fog { map: s.board.id.clone() }
     let id = unique(c, "fog")
-    save_new(mut c, ctx, move id, std.json.encode(fog), move expected)?
+    expected.insert(id.clone(), "0")
+    .CreateFog(contract.Edit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), actor: "human", key: ctx.key.clone(),
+        expected, rows: [contract.Put { id, body: std.json.encode(fog) }],
+    })
 }

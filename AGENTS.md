@@ -44,7 +44,7 @@ CLI edits, presentation and GM-operated puzzles. Keep the owner and both CLIs wo
 | Native GM | `cmd/launcher`, `cmd/gm`, `pkg/desktop` and `pkg/gm*` (Rune views and tools), `pkg/gmdata`, `pkg/sync` and `pkg/client` (updates and drafts) |
 | Player | `pkg/artwork` (public pixels), `pkg/presenter` (approval and delivery), `pkg/routing` (displays), `cmd/player` (receiver window) |
 | Puzzles | `pkg/gmpuzzle` (GM actions), `pkg/puzzle` and `pkg/puzzlerun` (protocol and session), `cmd/puzzle` (Mac helper) |
-| Development | `cmd/labtool` and `cmd/labowner` (Debug), `tests/` (process suites and [fixtures](tests/lab/host.py)), `scripts/` (wrappers) |
+| Development | `cmd/labtool` and `cmd/labowner` (Debug), [native process trials and fixtures](tests/native/README.md), `scripts/` (wrappers), `scripts/ci/` (packaging and download checks) |
 
 ## Invariants to preserve
 
@@ -86,7 +86,7 @@ and put `ld.lld` on PATH for the [Linux linker issue](docs/research/blood-linux.
   [pinned sources](scripts/blood-sources.sh) in `build/blood-src` and populates ignored `pkg/abi`,
   `pkg/bsqlite`, `pkg/image`, `pkg/ui` (Rune) and `pkg/verify`. Never edit these copies.
   Missing `pkg/ui/app` blocks even focused checks through [workspace.blood](workspace.blood).
-  For intended dependency changes run `scripts/blood pkg lock --offline` and review [package.lock](package.lock).
+  Regenerate and review the affected [offline locks](docs/builds.md#reproduce-the-checks) for intentional dependency changes.
 
 | Operation | Command from the repository root |
 | --- | --- |
@@ -113,7 +113,7 @@ With Node 24 run `python3 cmd/puzzle/prepare.py`, review `cmd/puzzle/bundle.bloo
 **Use [`scripts/test.sh`](scripts/test.sh) for app tests.** It clears `BLOOD_DB`, sets `BLOOD_SRC`,
 disables verdict caching, checks and lints, then runs project `*_tests.blood` natively excluding
 `extended`. This avoids v0.0.19 selecting SDK UI tests with unavailable permissions. Packages without
-test files get static checks only. Run `scripts/test.sh` with no arguments for broader checks including docs.
+test files get static checks only. With no arguments it also checks the [isolated driver](tests/workspace.blood). Run docs checks separately.
 
 - Narrow to `scripts/test.sh pkg/presenter/receiver_tests.blood`. To isolate one case after those checks,
   use `scripts/blood test --engine native -k 'earliest safety deadline' pkg/presenter/receiver_tests.blood`.
@@ -122,13 +122,13 @@ test files get static checks only. Run `scripts/test.sh` with no arguments for b
   [model per contract](tests/verification/README.md) for transitions, conformance and deterministic races.
   Run `BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused` as on PRs. Omit the flag for all seven. Keep `pkg/verify` test-only.
   Reuse existing harnesses. Keep original and reduced failures with replay tokens or schedules. No parallel Tear suite.
-- Exercise changed process boundaries. With release binaries use `python3 -B tests/campaign/run.py build/release`
-  for create/edit/save/reopen or `python3 -B tests/recovery/run.py --case J1-S.6-missing-receipt` for recovery.
-- With **matching dev and release builds already present**, run `scripts/test.sh --smoke` periodically for
-  CLI, owner, permissions, rollback, distribution and reveal checks. `scripts/test.sh --integration`
-  includes those cases in the [full process suite](docs/builds.md#reproduce-the-checks). Focus on a reviewed reveal with
-  `python3 -B tests/reveal/run.py --case J3.1` or a hidden Mac GM draft during a CLI edit with
-  `python3 -I tests/gm/run.py build/dev build/release`.
+- With **matching dev and release builds already present**, run one [process trial](tests/native/README.md)
+  at a time. Use `scripts/test.sh --trial campaign` for create/edit/save/reopen or
+  `scripts/test.sh --trial recovery --case J1-S.6-missing-receipt` for recovery. For reviewed publication
+  use `scripts/test.sh --trial reveal --case J3.1`, or `scripts/test.sh --trial gm` for a draft during a CLI edit on Mac.
+- Run `scripts/test.sh --smoke` periodically for CLI, owner, permissions, rollback, distribution and reveal.
+  `scripts/test.sh --integration` includes those cases in the [full suite](docs/builds.md#reproduce-the-checks).
+  Keep [Mac comparison checks](tests/native/mac-comparison.md) until agreement is documented.
 - Scale [verification](docs/architecture/verification.md) to risk. Prioritize integrity, caller identity and privacy.
   Keep process, replay and [projector evidence](docs/architecture/display.md) separate. Defer exhaustive models,
   extra permutations, power-loss simulations, hardware, extended benchmarks and repeat qualification to [manual QA](PROGRESS/log.md#deferred-and-manual-checks).

@@ -1,0 +1,127 @@
+namespace trial;
+
+// Build the independent expected IDs, relationships, coordinates, roster
+// order and private fields. A total count alone cannot identify a wrong edge.
+priv fn indexed(records: J) -> Map<str,J> {
+    let .Object { keys, values } = records.value else { assert false; return Map.new() }
+    let index = Map.new<str,J>()
+    for i in 0..keys.len() { index.insert(keys.get(i).clone(),J { value: values.get(i).clone() }) }
+    assert index.len() == keys.len()
+    index
+}
+priv fn take_body(mut index: Map<str,J>, key: str) -> J {
+    let .Some(entry) = index.remove(key) else { assert false; return J {} }
+    entry.get("body")
+}
+priv fn graph(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let recipe = t.run_debug(["seed","large-v1","--seed","17"]).machine("")
+    assert recipe == json(r#"{"recipe":"large-v1","seed":17,"groups":50,"npcs":5000,"factions":50,"affiliations":5000,"notes":50,"pins":1000}"#)
+    t.restart()
+    assert t.data.get("state.head").text("revision") == "51"
+    let records = t.snapshot()
+    let index = indexed(records)
+    let basics: Vec<str> = ["map:lands","npc:one","note:one","session:one","fog:a","fog:b","token:a","token:b"]
+    for id in basics { let _ = take_body(mut index,id) }
+    let labels: Vec<str> = ["a","b"]
+    for label in labels {
+        let img = ppm_plane(2,2,if label == "a" { A } else { B })
+        assert take_body(mut index,"map:$label").text("image") == img.text("digest")
+        assert t.data.call("media.get",img.only(["digest"])).text("hex") == img.text("hex")
+    }
+    for f in 0..50 {
+        let faction = "faction:f$f"
+        assert take_body(mut index,faction).text("name") == "Guild $f"
+        let private = take_body(mut index,"note:n$f")
+        assert private.get("links") == words([faction.clone()]) && private.text("session") == "session:one"
+        assert private.text("text") == "PRIVATE-NOTE-$f"
+        let roster: Vec<str> = []
+        for i in 0..100 {
+            let n = (100*f+17+i)%5000
+            let npc = "npc:n$n"
+            roster.push(npc.clone())
+            assert take_body(mut index,npc).text("name") == "Ranger $n"
+            let rel = take_body(mut index,"affiliation:a$n")
+            assert rel.text("npc") == npc && rel.text("faction") == faction && rel.text("kind") == "membership"
+            if i < 20 {
+                let pin = take_body(mut index,"pin:p$n")
+                assert pin.text("map") == "map:lands" && pin.text("target") == npc
+                assert pin.num("x") == n%100 && pin.num("y") == n/100
+            }
+        }
+        roster.sort()
+        assert t.data.call("roster.get",by_id(faction)).get("members") == words(roster)
+    }
+    for key in index.keys() { assert key.starts_with("links") || key.starts_with("members:") }
+    event("seed-checked",recipe.n("rows",records.len()))
+    records
+}
+priv fn clean_report(data: [u8]) {
+    let forbidden: Vec<str> = ["SECRET","PRIVATE","map:b",B,"note:one"]
+    for marker in forbidden { assert std.bytes.find(data,0,data.len(),marker) == data.len() }
+}
+priv fn inspect_records(path: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for entry in names(path) {
+        let file = "$path/$entry"
+        if stat(file).kind == .Dir { count += inspect_records(file) }
+        else { assert stat(file).kind == .File; clean_report(read_bytes(file)); count += 1 }
+    }
+    count
+}
+priv fn incident_list(root: str) -> str needs { OS, std.sys.Env } {
+    command(root,[binary(),"diagnostics","list","--json"]).run().ok()
+}
+priv fn export_text(root: str, reference: str) -> str needs { OS, std.sys.Env } {
+    let args: Vec<str> = [binary(),"diagnostics","export",reference.clone()]
+    let result = command(root,args).run().ok()
+    assert result.ends_with("\n")
+    let text = result[0..result.len()-1].clone()
+    args.push("--json")
+    assert command(root,args).run().machine("") == obj().s("text",text)
+    text
+}
+priv fn private_report(root: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let listing = incident_list(root)
+    let reference = one(json(listing).get("incidents")).text("reference")
+    let report = export_text(root,reference)
+    assert report.trim() == report && report.contains("storage.write_failed")
+    clean_report(listing)
+    clean_report(report)
+    assert inspect_records("$root/state/diagnostics") > 0
+    report
+}
+priv fn reopened_graph(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = start_trial(nested(root,"first"),.Lab,true)
+    let manifest = graph(mut first)
+    assert first.stop().is_empty()
+    let t = start_trial(nested(root,"second"),.Lab,true)
+    assert graph(mut t) == manifest
+    let params = note(mut t,"k9")
+    let head = t.data.get("state.head")
+    let cursor = head.only(["epoch"]).s("after",head.text("revision"))
+    let _ = t.data.call("state.watch",cursor)
+    let held = publish_and_pause(mut t)
+    assert t.arm("k9") == armed("k9",0,"")
+    let _ = t.refuse("campaign.edit",params,"storage.write_failed")
+    assert t.lab_peer.get("debug.status") == armed("",1,"k9")
+    assert t.data.get("state.head") == head
+    assert t.data.call("receipt.get",by_key("k9")).get("receipt").value.is_null()
+    assert json(t.data.call("state.changesSince",cursor).text("data")).get("groups") == array([])
+    assert t.data.events.is_empty()
+    t.quiet()
+    let report = private_report(t.root)
+    t.quiet()
+    assert t.status() == held && t.snapshot() == manifest
+    t.quiet()
+    assert t.kill() == [blank_event()]
+    assert private_report(t.root) == report
+    t.launch()
+    assert private_report(t.root) == report && t.snapshot() == manifest
+    assert t.data.call("receipt.get",by_key("k9")).get("receipt").value.is_null()
+    assert t.status().text("mode") == "stopped"
+    retry_once(mut t,params)
+    assert t.data.call("record.get",by_id("note:one")).get("body").text("text") == "SECRET-FAIL-4"
+    assert t.lab_peer.get("debug.status") == armed("",0,"") && t.status().text("mode") == "stopped"
+    assert t.stop().is_empty()
+}

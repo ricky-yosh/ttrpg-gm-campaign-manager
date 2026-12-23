@@ -1,0 +1,164 @@
+namespace trial;
+
+// A separate unmodified pkg/client process owns the GM cache, pending writes,
+// readiness and feedback. The trial controls real delivery ordering only.
+pub struct Cache {
+    process: Job,
+    stream: Stream,
+    generation: u64 = 0,
+}
+priv fn cache(t: Trial) -> Cache needs { OS, std.sys.Env } {
+    let (client,child) = pair(true)
+    let cmd = command(t.root,[probe("service")])
+    cmd.bridge = child
+    let process = cmd.start()
+    close(child)
+    Cache { process, stream: Stream { fd: client } }
+}
+pub fn Cache.close(mut c: Cache) needs { OS } {
+    assert c.stream.pending.is_empty()
+    c.stream.close()
+    assert c.process.finish().code == 0
+}
+priv fn cache_event(seen: J) -> J {
+    observed_fields(seen,["error","done","quiet","applied","revision","cutoff","pending",
+        "stale","blocked","ready","pull","summary","entries","feedback"])
+}
+pub fn Cache.action(mut c: Cache, op: str, value: J, options: J, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = obj().s("kind",op).put("value",value).n("now",now()).merge(options)
+    send(c.stream.fd,"${request.raw()}\n")
+    let seen = decode(c.stream.line_limit(40*1048576),40*1048576)
+    event("native-client",cache_event(seen).s("action",op))
+    assert seen.text("error") == error
+    seen
+}
+pub fn Cache.deliver(mut c: Cache, op: str, value: J) -> J needs { OS, std.sys.Fs, std.sys.Env } { c.action(op,value,obj(),"") }
+pub fn Cache.attach(mut c: Cache, t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    c.generation += 1
+    let binding = t.binding.only(["nonce","campaign","epoch"]).s("identity",t.key).n("connection",c.generation)
+    c.deliver("attach",binding).get("cursor")
+}
+pub fn Cache.install(mut c: Cache, pieces: Vec<J>, expected: J, revisions: Vec<str>, quiet: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let result = J {}
+    for i in 0..pieces.len() {
+        let last = i+1 == pieces.len()
+        result = c.action("part",pieces[i],obj().put("inspect",flag(last)),"")
+        assert result.yes("done") == last
+        if !last { assert result.get("applied") == array([]) }
+    }
+    assert result.get("rows") == expected && !result.yes("stale")
+    assert result.num("revision") == decimal(pieces[0].text("revision")) && result.yes("quiet") == quiet
+    assert result.get("applied") == words(revisions)
+    result
+}
+priv fn service_large(mut t: Trial, n: u64, previous: u64) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let id = "npc:large$n"
+    let key = "write-$n-$previous"
+    let body = obj().s("name",key).s("text","${repeat("x",620000)}🌲\n")
+    let request = edit(t.binding,key,obj().s(id,"$previous"),obj().put(id,body))
+    t.data.call("campaign.edit",request)
+}
+priv fn more(part: J) -> J {
+    assert part.text("continuation") != ""
+    part.only(["continuation"])
+}
+priv fn pieces(mut p: Peer, first: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } { transfer(mut p,first,true).pieces }
+
+// Count the equivalent ASCII-escaped form too. Non-BMP codepoints take
+// twelve ASCII characters when represented as a JSON surrogate pair.
+priv fn escaped_bytes(text: str) -> u64 {
+    let n: u64 = 0
+    for ch in text.chars() {
+        if ch > 65535 { n += 12 } else if ch >= 127 { n += 6 } else { n += 1 }
+    }
+    n
+}
+priv fn service_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let _ = service_large(mut t,1,0)
+    let _ = service_large(mut t,2,0)
+    let expected = t.snapshot()
+    let specs = obj()
+    for name in ["state.watch","state.changesSince","state.continue"] {
+        specs = specs.put(name,t.data.call("catalog.describe",obj().s("method",name)))
+    }
+    let client = cache(t)
+    let p = t.subscriber()
+    let cursor = client.attach(t)
+    assert valid(specs.get("state.watch").get("params"),cursor)
+    let first = p.call("state.watch",cursor)
+    assert first.text("revision") == "3" && first.num("count") >= 3 && first.yes("resyncRequired")
+    assert t.cli("npc.update",rename_npc(t,"race",1,"Willow")).text("revision") == "4"
+    let pages = pieces(mut p,first)
+    for i in 0..pages.len() {
+        let spec = specs.get(if i == 0 { "state.watch" } else { "state.continue" })
+        assert valid(spec.get("result"),pages[i])
+        if i > 0 { assert valid(spec.get("params"),more(pages[i-1])) }
+        assert escaped_bytes(pages[i].raw())+300 <= MAX_FRAME
+    }
+    assert p.events.len() == 1
+    let hint = p.events[0].get("params")
+    p.events = []
+    assert hint.text("revision") == "4" && client.deliver("head",hint).yes("stale")
+    assert client.install(pages,expected,[],true).yes("pull")
+    let live = p.call("state.changesSince",anchor(t,3))
+    assert client.install(pieces(mut p,live),t.snapshot(),["4"],false).yes("ready")
+    assert !client.deliver("head",hint).yes("pull")
+    assert service_large(mut t,1,2).text("revision") == "5"
+    expected = t.snapshot()
+    first = p.call("state.changesSince",anchor(t,4))
+    assert !first.yes("resyncRequired") && first.num("count") >= 3
+    assert valid(specs.get("state.changesSince").get("result"),first)
+    assert t.cli("npc.update",rename_npc(t,"after",4,"Beech")).text("revision") == "6"
+    pages = pieces(mut p,first)
+    assert array(p.events).column("params").column("revision") == words(["5","6"])
+    // Withhold revision six. A subsequent head observation must recover it.
+    assert client.install(pages,expected,["5"],false).yes("ready")
+    let status = p.get("state.head")
+    assert client.deliver("head",status.put("future",flag(true))).yes("pull")
+    let pull = p.call("state.changesSince",anchor(t,5))
+    assert client.install(pieces(mut p,pull),t.snapshot(),["6"],false).yes("ready")
+    assert client.deliver("part",pull).get("applied") == array([]) && !client.deliver("head",status).yes("pull")
+    p.close()
+    client.close()
+}
+priv fn fog_pages(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let boards = obj()
+    for i in 0..8 {
+        let map = obj().s("name","Board$i").n("width",4096).n("height",4096).n("fogWidth",4096).n("fogHeight",4096)
+        boards = boards.put("map:m$i",map).put("fog:f$i",obj().s("map","map:m$i"))
+    }
+    let versions = t.cli("campaign.edit",seed_edit(t.binding,"initial",boards)).get("versions")
+    for i in 0..8 {
+        let map = "map:m$i"
+        let layer = "fog:f$i"
+        let stroke = mutation(t.binding,"stroke$i",obj().s(layer,"1").s(map,"1")).s("id",layer).s("map",map)
+            .n("value",1).put("runs",json("[[0,0,1]]"))
+        let receipt = t.cli("fog.edit",stroke)
+        assert receipt.text("revision") == "${i+2}" && receipt.yes("undoable")
+        versions = versions.merge(receipt.get("versions"))
+        if i >= 6 {
+            let listing = t.machine(["list","--type","map"],"")
+            assert listing.get("records").len() == 8 && listing.text("revision") == receipt.text("revision")
+        }
+    }
+    t.restart()
+    let expected = t.snapshot()
+    assert expected.len() == versions.len()
+    for key in expected.keys() { assert expected.get(key).get("version") == versions.get(key) }
+    let mask = "8${repeat("0",4194303)}"
+    for i in 0..8 {
+        assert expected.get("map:m$i").get("body").text("name") == "Board$i"
+        let fog = expected.get("fog:f$i")
+        assert fog.text("version") == "${i+2}" && fog.get("body").text("cells") == mask
+    }
+    assert t.cli("record.get",by_id("fog:f7")) == expected.get("fog:f7")
+    assert t.cli("activity.list",obj()).get("groups").at(0).get("changes").at(0).get("after") == expected.get("fog:f7")
+    let client = cache(t)
+    let p = t.subscriber()
+    let first = p.call("state.watch",client.attach(t))
+    assert first.yes("resyncRequired") && first.num("pages") == 2 && first.text("revision") == "9"
+    assert client.install(pieces(mut p,first),expected,[],true).yes("ready")
+    p.close()
+    client.close()
+}

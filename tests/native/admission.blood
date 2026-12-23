@@ -1,0 +1,219 @@
+namespace trial;
+
+priv fn creators(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let c = offline_command(root,[binary(),"--json","create",path.clone()])
+    c.barrier = true
+    let a = c.start()
+    let b = c.start()
+    send(a.input, "G")
+    send(b.input, "G")
+    let wins: u64 = 0
+    for result in [a.finish(),b.finish()] {
+        if result.code == 0 {
+            wins += 1
+            assert result.machine("") == json(r#"{"ok":true}"#)
+        } else {
+            assert result.code > 0
+            let _ = result.machine("storage.write_failed")
+        }
+    }
+    assert wins == 1
+    let before = snapshot_files(path)
+    offline(root,"create",[path.clone()],"storage.write_failed")
+    assert snapshot_files(path) == before
+    let empty = "$root/empty.campaign"
+    dir(empty)
+    let untouched = snapshot_files(empty)
+    offline(root,"create",[empty.clone()],"storage.write_failed")
+    assert snapshot_files(empty) == untouched
+    let state = independent(root,path)
+    assert state.text("head") == "0" && state.text("baseline") == "0"
+    for key in ["rows","journal","receipts"] { assert state.get(key) == obj() }
+    let owner = live(root,path)
+    assert owner.head == state.only(["campaign","epoch"]).s("revision","0").s("cutoff","0")
+    owner.stop()
+}
+
+priv fn invalid_package(root: str, path: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    offline(root,"create",[path.clone()],"")
+    let manifest = "$path/manifest.json"
+    let contents = json(read(manifest))
+    let outside = "$root/other.db"
+    write(outside,"outside")
+    let kind = "package.invalid"
+    if name == "future-manifest" || name == "future-no-lock" { contents = contents.n("format",2) }
+    match name {
+        "current-no-lock" | "future-no-lock" => { remove("$path/owner.lock"); kind = "ipc.identity" },
+        "future-manifest" => {},
+        "foreign" => {
+            contents = contents.s("database","campaign.sqlite")
+            rename("$path/campaign.db","$path/campaign.sqlite")
+        },
+        "escape" => { contents = contents.s("database","../other.db") },
+        "symlink" => { remove("$path/campaign.db"); symlink(outside,"$path/campaign.db") },
+        "identity" => { contents = contents.s("campaign","another") },
+        "sidecar" => write("$path/campaign.db-mj123","unsupported"),
+        _ => { assert false },
+    }
+    overwrite(manifest, contents.raw())
+    reject_package(root,path,kind,false)
+    assert read(outside) == "outside"
+}
+
+priv fn wal_only(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let _ = seed_recovery(root,path,2)
+    let writer = "$root/producer"
+    tree_copy(path,writer)
+    for name in db_files() { if exists("$path/$name") { remove("$path/$name") } }
+    future_wal("$writer/campaign.db","$path/campaign.db")
+    let control = "$root/control.campaign"
+    tree_copy(path,control)
+    copy("$writer/campaign.db-wal","$path/campaign.db-wal")
+    sql_close()
+    assert read_bytes("$path/campaign.db").slice(60,64) == [0,0,0,1]
+    let live_control = live(root,control)
+    assert live_control.head.text("revision") == "1"
+    live_control.stop()
+    tree_copy(path,"$root/oracle")
+    sql_open("$root/oracle/campaign.db")
+    assert scalar("PRAGMA user_version") == number(2)
+    sql_close()
+    reject_package(root,path,"storage.corrupt",false)
+}
+
+priv fn alter(path: str, statement: str, params: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sql_open("$path/campaign.db")
+    let _ = query(statement,params,!statement.starts_with("CREATE TABLE"))
+    assert scalar("PRAGMA integrity_check") == word("ok")
+    sql_close()
+}
+
+// Corrupt one cell in a detached synthetic table leaf, independently confirming
+// the duplicate with a table scan. A normal INSERT would hit the unique index.
+priv fn duplicate_record(db: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sql_open(db)
+    assert one(sql("PRAGMA wal_checkpoint(TRUNCATE)")).at(0).int() == 0
+    let page = scalar("SELECT rootpage FROM sqlite_schema WHERE name='records'").int()
+    let size = scalar("PRAGMA page_size").int()
+    sql_close()
+    let start = (page-1)*size
+    let bytes = read_bytes(db)
+    assert bytes[start] == 13 && start+size <= bytes.len()
+    let at = std.bytes.find(bytes,start,start+size,"npc:sage")
+    assert at+8 <= start+size && std.bytes.find(bytes,at+8,start+size,"npc:sage") == start+size
+    bytes.copy_from_str(at,"npc:hero",0,8)
+    overwrite(db,bytes)
+    sql_open(db)
+    let count: u64 = 0
+    for record in sql("SELECT id FROM records NOT INDEXED").list() {
+        assert record.at(0).string() != "npc:sage"
+        if record.at(0).string() == "npc:hero" { count += 1 }
+    }
+    assert count == 2 && sql("PRAGMA integrity_check") != json(r#"[["ok"]]"#)
+    sql_close()
+}
+
+priv fn corrupt(root: str, source: str, name: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let state = seed_recovery(root,source,2)
+    let path = source.clone()
+    let asset = "$path/assets/${original(state)}"
+    let db = "$path/campaign.db"
+    match name {
+        "header" => {
+            let data = read_bytes(db)
+            data.copy_from_str(0,"invalid database",0,16)
+            overwrite(db,data)
+        },
+        "duplicate-record-id" => duplicate_record(db),
+        "non-wal" => {
+            sql_open(db)
+            assert scalar("PRAGMA journal_mode=DELETE") == word("delete")
+            assert scalar("PRAGMA integrity_check") == word("ok")
+            sql_close()
+        },
+        "missing-receipt" => {
+            alter(path,"DELETE FROM receipts WHERE op='seed'",[])
+            let before = snapshot_files(path)
+            let failure = offline_command(root,[binary(),"--package",path.clone(),"rpc","state.head","{}"]).run()
+            assert failure.code != 0 && error_kind(json(failure.out)) == "storage.corrupt"
+            assert snapshot_files(path) == before
+        },
+        "malformed-receipt" => alter(path,"UPDATE receipts SET digest=x'00' WHERE op='seed'",[]),
+        "missing-journal" => alter(path,"DELETE FROM journal",[]),
+        "duplicate-journal-id" => {
+            let group = state.get("journal").get("1")
+            let changes = group.get("changes").list()
+            let first = changes[0].clone()
+            assert (try changes.set(1,first)).is_ok()
+            alter(path,"UPDATE journal SET entry=?",[group.put("changes",array(changes)).raw()])
+        },
+        "mismatched-row" => alter(path,"UPDATE records SET body='{}' WHERE id='npc:hero'",[]),
+        "unknown-schema" => alter(path,"CREATE TABLE unsupported (x TEXT)",[]),
+        "missing-image" => remove(asset),
+        "bad-hash" => overwrite(asset,"tampered"),
+        "damaged-backup" => {
+            let backup = "$root/backup.campaign"
+            offline(root,"backup",[path.clone(),backup.clone()],"")
+            overwrite("$backup/assets/${original(state)}","tampered")
+            reject_package(root,backup,"storage.corrupt",true)
+            assert independent(root,path) == state
+            return
+        },
+        "broken-link" | "malformed-image" | "wrong-geometry" => {
+            // Isolate domain validation from journal and receipt validation.
+            path = "$root/baseline.campaign"
+            offline(root,"restore",[source.clone(),path.clone()],"")
+            let id = if name == "broken-link" { "note:prep" } else { "map:tile" }
+            let body = state.get("rows").get(id).get("body")
+            if name == "broken-link" { body = body.s("session","session:missing") }
+            else if name == "malformed-image" {
+                let data = "invalid PPM"
+                body = body.s("image",sha(data))
+                write("$path/assets/${sha(data)}",data)
+            } else { body = body.n("width",body.num("width")+1) }
+            alter(path,"UPDATE records SET body=? WHERE id=?",[body.raw(),id.clone()])
+            assert independent(root,path).get("rows").get(id).get("body") == body
+        },
+        _ => { assert false },
+    }
+    reject_package(root,path,"storage.corrupt",false)
+}
+
+priv fn separate_copy(source: J, backup: J) {
+    assert source.num("inode") != backup.num("inode")
+    if source.has("children") {
+        let src = source.get("children")
+        let dest = backup.get("children")
+        assert src.len() == dest.len()
+        for key in src.keys() { separate_copy(src.get(key),dest.get(key)) }
+    } else { assert source.text("sha256") == backup.text("sha256") }
+}
+priv fn restore_trial(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let state = seed_recovery(root,path,2)
+    let source = snapshot_files(path)
+    let backup = "$root/backup.campaign"
+    let fresh = "$root/restored.campaign"
+    offline(root,"backup",[path.clone(),backup.clone()],"")
+    assert independent(root,backup) == state && snapshot_files(path) == source
+    let saved = snapshot_files(backup)
+    separate_copy(source,saved)
+    offline(root,"restore",[backup.clone(), fresh.clone()],"")
+    let baseline = independent(root,fresh)
+    assert baseline.text("campaign") == state.text("campaign") && baseline.text("epoch") != state.text("epoch")
+    for key in ["baseline","cutoff","head","pruned"] { assert baseline.text(key) == state.text("head") }
+    assert baseline.get("journal") == obj() && baseline.get("receipts") == obj() && baseline.get("rows") == state.get("rows")
+    let owner = live(root,fresh)
+    assert owner.head.text("epoch") == baseline.text("epoch")
+    assert owner.rpc.call("receipt.get",by_key("seed")) == obj().put("receipt",J {})
+    assert owner.rpc.get("history.status") == empty_history() && owner.rpc.get("activity.list").get("groups") == array([])
+    let req = edit(owner.head,"next",obj().s("npc:sage","1"),json(r#"{"npc:sage":{"name":"After"}}"#))
+    owner.rpc.deny("campaign.edit", req.s("epoch",state.text("epoch")), "access.denied")
+    assert owner.rpc.get("state.head") == owner.head
+    let saved_edit = owner.rpc.call("campaign.edit", req)
+    assert saved_edit.text("revision") == "2" && owner.rpc.call("campaign.edit",req) == saved_edit
+    owner.stop()
+    let after = independent(root,fresh)
+    assert after.text("head") == "2" && after.get("receipts") == obj().put("next",saved_edit)
+    assert after.get("rows").get("npc:sage").get("body").text("name") == "After"
+    assert snapshot_files(backup) == saved && snapshot_files(path) == source
+}

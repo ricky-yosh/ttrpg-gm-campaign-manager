@@ -1,0 +1,66 @@
+# Which process trial should I run?
+
+[Beta guide](../../docs/beta.md#building-and-checking-changes) · [Verification](../../docs/architecture/verification.md)
+
+**Run one suite for the boundary you changed.** Use a prepared checkout
+and the [pinned compiler](../../scripts/blood). Build dev and release first
+for app trials. The [driver](main.blood) creates its own private fixtures.
+Never supply a campaign. Run one build at a time in the same checkout.
+
+```sh
+scripts/test.sh pkg/presenter
+scripts/test.sh --trial reveal --case J3.1 --case J3.5-paused
+scripts/test.sh --trial service --case fog-pages
+scripts/test-debug.sh --case one-write
+scripts/test.sh --smoke
+```
+
+`scripts/test.sh` runs the application tests and [driver checks](driver_tests.blood)
+in separate Blood workspaces. `--smoke` runs the [short selection](../../scripts/trial.sh)
+against existing binaries. `--trial SUITE` builds the driver and any necessary
+[test probe](../../scripts/trial-probe.sh). Omit `--case` to run that suite.
+See [case names](main.blood) and the linked sources below. For a
+[full integration run](../../docs/builds.md#reproduce-the-checks), use
+`scripts/test.sh --integration`. It runs the smoke cases within the full suites.
+
+For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
+before `--case` to select trusted alternate binary directories. Paths resolve
+from the repository root. The [launcher](../../scripts/trial.sh) fixes the
+smoke and distribution checks to this checkout’s own builds.
+
+## Linux and Mac
+
+| Suite | Observed boundary |
+| --- | --- |
+| [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
+| [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
+| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, image transfers and backup locks |
+| [service](service.blood) | Schemas, reconnects and a separate [GM cache process](subscriber.blood) |
+| [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
+| [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
+| [reveal](reveal.blood), [render](render.blood) | Ordered [receiver](capture.blood) events and public pixels |
+| [driver](process.blood) | Pipes, sockets, process lifetime and private fixtures |
+
+`render --large` covers 2048² fog and adds delivery of 960×540 cards.
+Authored map planes and matched public-text cards check privacy. Redraw
+intent and ACK timing cannot establish physical output or power use.
+
+## Mac comparisons pending
+
+Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
+[incident](mac_incident.blood) needs an unprivileged user. [puzzle](lanterns.blood)
+drives J3-P.2. [gate-h](sandbox.blood) is the separate development probe using
+the fixed synthetic bundle, Node with TypeScript stripping and `sandbox-exec`.
+Use the [paired Mac checks](mac-comparison.md) before retiring their Python
+references. Keep the [manual gates](../../docs/architecture/gates.md) open.
+
+## Evidence
+
+Require exit zero, `complete: true` and every requested case in the run’s
+`manifest.json` under `build/evidence/native/run-*`. Check `inputs.json`,
+`events.jsonl` and any compressed player captures against their hashes.
+Each supervisor checks fixture locks. Status 125 means shutdown is uncertain
+and the isolated directory may remain. Never attach trial artifacts to
+[Copy Diagnostics](../../docs/architecture/diagnostics.md).
+
+Next → [Progress](../../PROGRESS/README.md) · [Presenter qualification](../../docs/architecture/presenter-checks.md#qualification-and-replay)

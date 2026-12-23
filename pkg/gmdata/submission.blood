@@ -43,6 +43,13 @@ pub fn submit(mut link: Link, mut c: client.State, move effect: gmview.Effect) f
             client.submit(mut c, edit)?
             params
         }
+        .CreateFog(edit) => {
+            pending.key = edit.key.clone()
+            pending.method = "campaign.edit"
+            let params = wire.canonical(std.json.encode(edit))?
+            client.submit_fog(mut c, edit)?
+            params
+        }
         .ImportImage(path) => {
             if !path.starts_with("/") || path.len() > 4096 || path.contains("\u{0}") {
                 fail problem("invalid.params")

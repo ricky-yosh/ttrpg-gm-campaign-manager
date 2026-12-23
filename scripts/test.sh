@@ -1,11 +1,11 @@
 #!/bin/sh
-# Pass package paths for a focused check. Process suites use existing binaries.
+# Pass package paths for a focused check. --smoke and --integration use existing binaries.
+# --trial SUITE [--case NAME] runs a single native process suite.
 set -eu
-unset CDPATH BLOOD_DB PYTHONOPTIMIZE
+unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 export BLOOD_SRC="$PWD/build/blood-src"
-export PYTHONDONTWRITEBYTECODE=1
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
@@ -33,7 +33,15 @@ native_checks() {
 }
 
 case ${1:-} in
-    --smoke|--integration) exec python3 scripts/ci/integration.py "$@" ;;
+    --smoke) shift; exec scripts/trial.sh smoke "$@" ;;
+    --integration) shift; exec scripts/trial.sh integration "$@" ;;
+    --trial)
+        shift
+        if [ "$#" -eq 0 ]; then
+            echo "Use --trial SUITE [--case NAME]. See tests/native/README.md." >&2
+            exit 2
+        fi
+        exec scripts/trial.sh "$@" ;;
 esac
 
 if [ "$#" -gt 0 ]; then
@@ -51,6 +59,11 @@ for path in pkg/* cmd/*; do
 done
 [ "$#" -gt 0 ]
 scripts/blood --version
-python3 scripts/check-coverage.py
-python3 scripts/check-doc-links.py
 native_checks "$@"
+# The external driver has its own package graph and never links into an app.
+(
+    cd tests
+    ../scripts/blood check native
+    ../scripts/blood lint native
+    ../scripts/blood test --engine native native/driver_tests.blood
+)

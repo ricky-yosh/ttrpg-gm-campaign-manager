@@ -73,7 +73,10 @@ use ad hoc signing. Linux ships unsigned.
    [physical display and loss checks](architecture/display.md#physical-checks)
    for in-person play. No automated result establishes projector safety,
    power-loss durability or full release qualification.
-5. On approval the job requires two full-suite manifests from this run.
+5. On approval the job requires two full-suite manifests from this run
+   with the same CI build number. If rebuilding one target would mix build
+   attempts, rerun the full workflow. Retrying a download check alone keeps
+   the original build number.
    It rechecks smoke results, checksums and the tag
    commit, then publishes the two archives and four sidecars with generated
    release notes. A prerelease suffix marks a GitHub prerelease. Confirm

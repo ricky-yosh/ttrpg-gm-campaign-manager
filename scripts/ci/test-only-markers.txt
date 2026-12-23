@@ -16,3 +16,5 @@ verify.ShrinkCursor
 verification.advance
 campaign-tear
 test-inspector
+cgm_test_
+trial.main

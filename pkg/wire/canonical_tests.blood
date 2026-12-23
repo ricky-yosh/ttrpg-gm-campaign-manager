@@ -1,5 +1,14 @@
 namespace wire;
 
+test "a joined read keeps strict JSON checks without relaxing the frame limit" {
+    let large = std.json.encode(std.text.repeat("0", MAX_FRAME))
+    assert json_failure(large) == "limit.exceeded"
+    assert joined_read(large)? == large
+    for data in [r#"{"a":0,"\u0061":1}"#, "{}{}", "[]true", r#"{"a":1"#] {
+        assert (try joined_read(data)).is_err()
+    }
+}
+
 test "canonical sorts nested names and retains array order and numeric tokens" {
     assert canonical(r#" {"b":[{"z":1.0, "b":-0, "a":1e9},null],"\u0061":true} "#)?
         == r#"{"a":true,"b":[{"a":1e9,"b":-0,"z":1.0},null]}"#

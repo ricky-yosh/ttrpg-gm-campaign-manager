@@ -70,6 +70,7 @@ def reject_install(t):
 
 def records(t, start):
     log = Path(t.env["CGM_STATE_DIR"]) / "diagnostics"
+    build = json.loads((t.release / "manifest.json").read_bytes())["build"]
     assert {file.name for file in log.iterdir()} == {"0.json", "1.json"}
     major = int(platform.mac_ver()[0].split(".")[0])
     rows = []
@@ -78,7 +79,7 @@ def records(t, start):
         row = json.loads(path.read_bytes())
         ref = uuid.UUID(row["reference"])
         assert ref.version == 4 and start <= row["hour"] <= int(time.time() // 3600)
-        assert row == dict(version=1, reference=str(ref), hour=row["hour"], build=1,
+        assert row == dict(version=1, reference=str(ref), hour=row["hour"], build=build,
                            os="macOS", major=major, arch=platform.machine(), operation="save",
                            phase="media", kind=KIND, outcome="failed")
         rows.append(row)

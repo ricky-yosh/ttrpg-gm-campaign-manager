@@ -1,0 +1,124 @@
+namespace trial;
+
+priv fn relationship_errors(mut t: Trial, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let guard = guards(["npc:river","faction:watch","members:watch"],"1").s("affiliation:duplicate","0")
+    let duplicate = edit(t.binding,"duplicate",guard,obj().put("affiliation:duplicate",edge("river","membership")))
+    t.invalid(before,duplicate,["affiliation:duplicate","affiliation:river"])
+    let pair = obj().put("affiliation:new",edge("new","membership")).put("npc:new",named("New"))
+    let bad = edit(t.binding,"unguarded-pair",guards(pair.keys(),"0").s("faction:watch","1"),pair)
+    t.invalid(before,bad,[])
+    let dangling = edit(t.binding,"missing",guards(["thread:new","npc:missing"],"0"),obj().put("thread:new",linked("Rumor","npc:missing")))
+    t.invalid(before,dangling,["npc:missing","thread:new"])
+
+    let foreign = start_trial(nested(t.root,"foreign"),.Release,false)
+    let (away,_,_) = foreign.seed(obj().put("npc:away",named("Away")),[])
+    let incoming = edit(t.binding,"foreign",guards(["thread:new","npc:away"],"0"),obj().put("thread:new",linked("Rumor","npc:away")))
+    t.invalid(before,incoming,["npc:away","thread:new"])
+    let valid = edit(t.binding,"bound",guards(["npc:river"],"1"),obj().put("npc:river",named("Crossed")))
+    let fields: Vec<str> = ["campaign","epoch"]
+    for k in fields {
+        assert foreign.binding.get(k) != t.binding.get(k)
+        let crossed = valid.s("key","wrong-$k").put(k,foreign.binding.get(k))
+        t.reject_edit(before,crossed,"access.denied",[],J {})
+    }
+    assert foreign.state() == away && foreign.stop().is_empty()
+}
+priv fn affiliations(mut t: Trial, race: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let ties = json(r#"{"river":"membership","ash":"friendly","pine":"enemy","reed":"unclassified"}"#)
+    let bodies = obj().put("faction:watch",named("Watch")).put("item:key",named("Iron key"))
+        .put("session:dawn",linked("Dawn","item:key")).put("note:wake",wake("Lock"))
+    let refs: Vec<str> = ["members:watch","linksfaction:watch","linksitem:key","linkssession:dawn"]
+    for slug in ties.keys() {
+        bodies = bodies.put("npc:$slug",named(slug)).put("affiliation:$slug",edge(slug,ties.text(slug)))
+        refs.push("linksnpc:$slug")
+    }
+    let (saved,_,_) = t.seed(bodies,refs)
+    let faction = by_id("faction:watch")
+    assert t.data.call("roster.get",faction) == obj().put("members",words(["npc:river"]))
+    if !race { relationship_errors(mut t,saved) }
+    let delta = obj().put("item:key",named("Silver key")).put("affiliation:river",J {})
+    let guard = guards(["item:key","affiliation:river","npc:river","faction:watch","members:watch"],"1").s("linksaffiliation:river","0")
+    let change = edit(t.binding,"rename",guard,delta)
+    let (renamed,_) = t.commit(saved,"campaign.edit",change,with_references(delta,["members:watch","linksfaction:watch","linksnpc:river"]))
+    let before = t.reopen(renamed,false)
+    assert t.data.call("roster.get",faction) == obj().put("members",array([]))
+    assert t.data.call("record.get",by_id("item:key")).get("body") == named("Silver key")
+    for slug in ties.keys() {
+        if slug != "river" { assert t.data.call("record.get",by_id("affiliation:$slug")).get("body") == edge(slug,ties.text(slug)) }
+    }
+    let remove = obj().put("item:key",J {})
+    let versions = obj().s("item:key","2").s("linksitem:key","1")
+    let cascade = edit(t.binding,"cascade",versions,remove)
+    t.invalid(before,cascade,["item:key","session:dawn","note:wake"])
+    let unlink = remove.put("session:dawn",named("Dawn")).put("note:wake",bodies.get("note:wake").put("links",array([])))
+    versions = versions.s("session:dawn","1").s("note:wake","1")
+    let unsafe_edit = edit(t.binding,"unguarded-delete",versions.without(["linksitem:key"]),unlink)
+    t.invalid(before,unsafe_edit,[])
+    let prepared = edit(t.binding,"unlink",versions,unlink)
+    if race {
+        // Keep A's guards frozen while a second CLI commits a new reference.
+        event("prepared",prepared.only(["key","expected"]))
+        let extra = obj().put("thread:race",linked("Intrigue","item:key"))
+        let other = edit(t.binding,"new-link",obj().s("thread:race","0").s("item:key","2"),extra)
+        let (next,_) = t.commit(before,"campaign.edit",other,extra.put("linksitem:key",obj()))
+        t.reject_edit(next,prepared,"conflict.version",[],obj().s("linksitem:key","3"))
+        return
+    }
+    let (unlinked,_) = t.commit(before,"campaign.edit",prepared,unlink.put("linksitem:key",obj()))
+    assert unlinked.get("rows").get("item:key").get("body").value.is_null()
+    let _ = t.reopen(unlinked,false)
+}
+priv fn combat(mut t: Trial, step: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let records = gate_scene()
+    let media = gate_image()
+    assert t.data.call("media.put",media) == media.only(["digest"])
+    let (initial,_,_) = t.seed(records,scene_guards())
+    let updated = obj().put("npc:river",named("Reed")).put("map:gate",records.get("map:gate").n("originX",1))
+    let calibrate = edit(t.binding,"calibrate",guards(updated.keys(),"1"),updated)
+    let (before,_) = t.commit(initial,"campaign.edit",calibrate,updated)
+    let changes = obj().put("pin:dock",records.get("pin:dock").n("x",3).n("y",3)).put("encounter:gate",encounter(0,"Dazed"))
+    let advanced: Vec<str> = ["npc:river","map:gate"]
+    let versions = guards(["npc:ash","pin:dock","location:dock","encounter:gate","token:guard"],"1").merge(guards(advanced,"2"))
+    for id in advanced {
+        let unguarded = edit(t.binding,"unguarded-$id",versions.without([id.clone()]),changes)
+        t.invalid(before,unguarded,[])
+        let stale = edit(t.binding,"stale-$id",versions.s(id,"1"),changes)
+        t.reject_edit(before,stale,"conflict.version",[],obj().s(id,"2"))
+    }
+    let other = versions.s("map:other","1")
+    let wrong_map = changes.put("encounter:gate",encounter(0,"Dazed").s("map","map:other"))
+    let wrong_pin = changes.put("pin:dock",changes.get("pin:dock").s("map","map:other"))
+    let mismatched = edit(t.binding,"wrong-map",other,wrong_map)
+    let pin = edit(t.binding,"wrong-pin",other,wrong_pin)
+    t.invalid(before,mismatched,["encounter:gate","token:guard"])
+    t.invalid(before,pin,[])
+    let turn = edit(t.binding,"turn",versions,changes)
+    let (accepted,_) = t.commit(before,"campaign.edit",turn,changes)
+    assert accepted.get("stacks") == stacks(["seed","calibrate","turn"],[])
+    if step == "commit" { let _ = t.reopen(accepted,false); return }
+    let undo = reversal(t,"undo","turn")
+    let (undone,_) = t.commit(accepted,"history.undo",undo,records.only(changes.keys()))
+    assert undone.get("stacks") == stacks(["seed","calibrate"],["undo"])
+    if step == "undo" { let _ = t.reopen(undone,false); return }
+    assert step == "redo"
+    let redo = reversal(t,"redo","undo")
+    let (redone,_) = t.commit(undone,"history.redo",redo,changes)
+    assert redone.get("stacks") == stacks(["seed","calibrate","redo"],[])
+    let _ = t.reopen(redone,false)
+}
+priv fn campaign_cases() -> Vec<str> {
+    ["J1.1-J1.2-move","J1.2-close-redo","J1-S.3-affiliations","J1-S.3-concurrent-reference",
+     "J1-S.4-commit","J1-S.4-undo","J1-S.4-redo"]
+}
+priv fn campaign_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    check_runtime_manifest()
+    let t = start_trial(root,.Release,false)
+    match name {
+        "J1.1-J1.2-move" => save_move(mut t),
+        "J1.2-close-redo" => close_redo(mut t),
+        "J1-S.3-affiliations" => affiliations(mut t,false),
+        "J1-S.3-concurrent-reference" => affiliations(mut t,true),
+        _ => combat(mut t,name.split("-")[2]),
+    }
+    assert t.stop().is_empty()
+}

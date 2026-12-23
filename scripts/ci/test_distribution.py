@@ -17,6 +17,14 @@ COMMIT = "abc12345" * 5
 
 
 class Policy(unittest.TestCase):
+    def test_bundle_build_numbers(self):
+        self.assertEqual(dist.bundle_version(10_000), "1.0.0")
+        self.assertEqual(dist.bundle_version(40_010_201), "4001.2.1")
+        self.assertEqual(dist.bundle_version(99_999_999), "9999.99.99")
+        for number in (1, 100_000_000, 12_345.0, "12345"):
+            with self.subTest(number=number), self.assertRaises(ValueError):
+                dist.bundle_version(number)
+
     def test_profiles(self):
         focused = plan("pull_request", "refs/pull/1/merge", "full", "linux", "notarized", "1.0.0")
         self.assertEqual(focused, dict(runners=["ubuntu-24.04", "macos-26"], package=False,
@@ -71,7 +79,7 @@ class Distribution(unittest.TestCase):
             binary = self.release / item
             binary.write_bytes(b"synthetic " + item.encode())
             binary.chmod(0o755)
-        info = dict(build=1, revision=COMMIT, compiler="probe",
+        info = dict(build=12_301, revision=COMMIT, compiler="probe",
                     files={key: dist.digest(self.release / key) for key in dist.CLI})
         dist.save(self.release / "manifest.json", info)
         self.download = self.root / "incoming"
@@ -167,10 +175,14 @@ class Distribution(unittest.TestCase):
             results = dict(status="verified", run="42", suite="full", ownerCli="passed",
                            launcherArguments="passed" if mac else "not-applicable",
                            appKitStartup="unverified-no-metal" if mac else "not-applicable")
-            data = dict(archive=archive.name, sha256=digest, version=dist.version(), commit=COMMIT,
+            data = dict(archive=archive.name, sha256=digest, version=dist.version(), commit=COMMIT, build=12_301,
                         target=target, signing="ad-hoc" if mac else "unsigned", verification=results)
             dist.save(manifest, data)
         dist.check_release(assets, tag, COMMIT, "ad-hoc", "42")
+        dist.save(manifest, dict(data, build=12_302))
+        with self.assertRaisesRegex(ValueError, "one CI build"):
+            dist.check_release(assets, tag, COMMIT, "ad-hoc", "42")
+        dist.save(manifest, data)
         for wrong_tag, mode, run in [(tag + "-rc", "ad-hoc", "42"), (tag, "notarized", "42"),
                                     (tag, "ad-hoc", "43")]:
             with self.subTest(tag=wrong_tag, mode=mode, run=run), self.assertRaises(ValueError):

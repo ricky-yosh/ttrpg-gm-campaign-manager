@@ -6,16 +6,17 @@ Run from the repository root with the pinned Blood workspace and local campaign
 binaries. Each case creates a fresh disposable campaign.
 
 ```sh
-python3 tests/history/trial.py
+scripts/test.sh --trial history
 BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 scripts/blood test --engine native --show-output pkg/engine/retention_tests.blood
 ```
 
-The Python trial uses `build/release/campaign` and the inherited GM channel of
-`build/dev/campaign-lab-owner`. Use `--release DIR` and `--dev DIR` for alternate
-binary directories. It writes counters, measured sizes and hashes to
-`build/evidence/history/cli.json`. The native test prints the measured group,
-inverse, cap and receipt flag per case. Require a successful exit and every
-case before crediting either run.
+The [process trial](../native/history.blood) uses `build/release/campaign`
+and the inherited GM channel of `build/dev/campaign-lab-owner`. See the
+[runner](../native/README.md) for alternate binary directories and the
+per-run manifest with build hashes. `events.jsonl` records counters and
+measured sizes. The owner test prints the group size, inverse size, cap
+and receipt flag per case. Require a successful exit and every case before
+crediting either run.
 
 | Scope | Evidence |
 | --- | --- |

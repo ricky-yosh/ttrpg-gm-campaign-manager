@@ -54,6 +54,11 @@ def name(target, commit):
     return f"{product}-{version()}-{target}-{commit[:8]}"
 
 
+def bundle_version(number):
+    require(type(number) is int and 10_000 <= number < 100_000_000, "Invalid build number")
+    return f"{number // 10000}.{number // 100 % 100}.{number % 100}"
+
+
 def files(folder, target, commit):
     base = name(target, commit)
     archive = base + (".zip" if target == MAC else ".tar.gz")
@@ -101,6 +106,9 @@ def package(build, out, target, commit, signing):
         source = build / "release/manifest.json"
     info = json.loads(source.read_bytes())
     require(info["revision"] == commit, "Build does not match the clean checkout")
+    bundle_version(info["build"])
+    assigned = os.getenv("CGM_BUILD_NUMBER")
+    require(assigned is None or assigned == str(info["build"]), "Build number differs from this run")
     if target == MAC:
         binaries = check_tree(build, target, signing)
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--norsrc", "--keepParent", build / APP, archive],
@@ -131,6 +139,7 @@ def read_package(folder, target, commit, signing, status):
     actual = digest(archive)
     require(checksum.read_text() == f"{actual}  {archive.name}\n", "Package checksum mismatch")
     data = json.loads(manifest.read_bytes())
+    bundle_version(data["build"])
     require(data["sha256"] == actual and data["archive"] == archive.name and data["target"] == target
             and data["version"] == version() and data["commit"] == commit and data["signing"] == signing
             and data["verification"]["status"] == status, "Package manifest mismatch")
@@ -179,7 +188,7 @@ def check_deployment_target(load_commands):
             "Expected a macOS executable compatible with macOS 15.0")
 
 
-def check_mac(app, signing):
+def check_mac(app, signing, number):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True, timeout=60)
     for item in [app, *(app / "Contents/MacOS").iterdir()]:
         signature = output("/usr/bin/codesign", "-dv", "--verbose=4", item)
@@ -195,8 +204,10 @@ def check_mac(app, signing):
     doc, = info["CFBundleDocumentTypes"]
     require(info["CFBundleExecutable"] == "campaign-launcher" and info["CFBundlePackageType"] == "APPL"
             and info["CFBundleIdentifier"] == "org.ricky-yosh.campaign-gm"
+            and info["CFBundleVersion"] == bundle_version(number)
             and info["CFBundleShortVersionString"] == version().split("-")[0]
             and doc["LSItemContentTypes"] == [kind["UTTypeIdentifier"]] and doc["LSTypeIsPackage"]
+            and doc["CFBundleTypeRole"] == "Editor" and "com.apple.package" in kind["UTTypeConformsTo"]
             and kind["UTTypeTagSpecification"]["public.filename-extension"] == ["campaign"],
             "Bundle metadata or campaign association changed")
 
@@ -231,7 +242,7 @@ def check_binaries(binaries, target, data):
                     for lib in re.findall(r"=> (\S+)", links)), f"Unresolved Linux dependency: {binary}")
         print(f"Checked {binary} permissions, architecture, dependencies and SHA-256")
     if target == MAC:
-        check_mac(binaries.parents[1], data["signing"])
+        check_mac(binaries.parents[1], data["signing"], data["build"])
 
 
 def check_smoke_results(target, checks):
@@ -275,14 +286,17 @@ def check_release(folder, tag, commit, mac_signing, run):
     require(tag == "v" + version(), "Tag differs from VERSION")
     expected = {"verified-" + name(t, commit) for t in (MAC, LINUX)}
     require({p.name for p in folder.iterdir()} == expected, "Unexpected release asset set")
+    builds = set()
     for target in (MAC, LINUX):
         signing = mac_signing if target == MAC else "unsigned"
         package_dir = folder / ("verified-" + name(target, commit))
         require(package_dir.is_dir() and not package_dir.is_symlink(), "Invalid asset directory")
         _, _, data = read_package(package_dir, target, commit, signing, "verified")
+        builds.add(data["build"])
         checks = data["verification"]
         require(checks["run"] == run and checks["suite"] == "full", "Wrong verification run or suite")
         check_smoke_results(target, checks)
+    require(len(builds) == 1 and builds.pop() < 40_000_000, "Expected one CI build number across targets")
 
 
 def main():

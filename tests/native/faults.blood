@@ -1,0 +1,178 @@
+namespace trial;
+
+priv fn service_fault(mut p: Peer, mut c: Cache, t: Trial, original: J, fault: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let inspect = obj().put("inspect",flag(true))
+    if fault == "gap" {
+        let part = p.call("state.watch",anchor(t,2))
+        let pages = pieces(mut p,part)
+        let final_index = pages.len()-1
+        for index in 0..final_index { assert !c.deliver("part",pages[index]).yes("done") }
+        return c.action("part",pages[final_index],inspect,"conflict.version")
+    }
+    let after = if fault == "crossed" { obj().s("epoch","older").s("after","1") } else { anchor(t,99) }
+    let first = p.call("state.watch",after)
+    assert first.yes("resyncRequired") && first.num("count") >= 3
+    if fault == "limit" {
+        return c.action("part",first,inspect.n("assembled",first.num("bytes")-1),"limit.exceeded")
+    }
+    let partial = c.action("part",first,inspect,"")
+    assert !partial.yes("done") && partial.get("rows") == original && partial.num("revision") == 1
+    if fault == "dropped" { return c.action("disconnect",obj(),inspect,"") }
+    if fault == "reordered" {
+        let second = p.call("state.continue",more(first))
+        let third = p.call("state.continue",more(second))
+        return c.action("part",third,inspect,"invalid.params")
+    }
+    assert fault == "crossed"
+    let other = t.subscriber()
+    let crossed = other.get("state.watch")
+    let next = other.call("state.continue",more(crossed))
+    assert next.text("transfer") != first.text("transfer")
+    let failed = c.action("part",next,inspect,"invalid.params")
+    other.close()
+    failed
+}
+priv fn service_faults(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let original = t.snapshot()
+    let small = t.data.get("state.changesSince")
+    let _ = service_large(mut t,1,0)
+    let _ = service_large(mut t,2,0)
+    let latest = t.snapshot()
+    for fault in ["dropped","reordered","crossed","limit","gap"] {
+        event("schedule-fault",word(fault))
+        let client = cache(t)
+        let _ = client.attach(t)
+        let _ = client.install([small.clone()],original,[],true)
+        let p = t.subscriber()
+        let failed = service_fault(mut p,mut client,t,original,fault)
+        p.close()
+        assert failed.yes("stale") && !failed.yes("ready") && !failed.yes("pull")
+        assert failed.get("rows") == original && failed.num("revision") == 1
+        assert failed.yes("blocked") == (fault == "limit")
+        let fresh = t.subscriber()
+        let cursor = client.attach(t)
+        assert cursor.text("after") == (if fault == "gap" { "" } else { "1" })
+        let replacement = fresh.call("state.watch",cursor)
+        assert replacement.yes("resyncRequired") == (fault == "gap")
+        let groups: Vec<str> = if fault == "gap" { [] } else { ["2","3"] }
+        assert client.install(pieces(mut fresh,replacement),latest,groups,true).yes("ready")
+        fresh.close()
+        client.close()
+    }
+}
+priv fn latest_piece(mut p: Peer) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = p.get("state.watch")
+    let all = pieces(mut p,first)
+    all[all.len()-1].text("revision")
+}
+priv fn invalid_tokens(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let _ = service_large(mut t,1,0)
+    let p = t.subscriber()
+    let other = t.subscriber()
+    let first = p.get("state.watch")
+    let second = other.get("state.watch")
+    assert first.text("transfer") != second.text("transfer")
+    other.deny("state.continue",more(first),"invalid.params")
+    let token = more(p.get("state.watch"))
+    other.close()
+    p.close()
+    let fresh = t.subscriber()
+    fresh.deny("state.continue",token,"invalid.params")
+    let before = more(fresh.get("state.watch"))
+    fresh.close()
+    t.restart()
+    fresh = t.subscriber()
+    fresh.deny("state.continue",before,"invalid.params")
+    assert fresh.call("state.watch",anchor(t,1)).text("revision") == "2"
+    fresh.close()
+    let watch = t.gm_data("state.watch",obj())
+    t.control.close()
+    assert t.data.get("state.head").text("revision") == "2"
+    expect_closed(t.editor,"${frame("revoked","state.continue",more(watch)).raw()}\n")
+    event("gm-data-revoked",obj().s("method","state.continue").n("bytesReceived",0))
+    fresh = t.subscriber()
+    fresh.deny("state.continue",more(watch),"invalid.params")
+    assert latest_piece(mut fresh) == "2"
+    fresh.close()
+}
+priv fn expired_token(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = service_large(mut t,1,0)
+    let p = t.subscriber()
+    let token = more(p.get("state.watch"))
+    // Exercise the actual production deadline. Do not replace the owner clock.
+    let start = OS.ns()
+    OS.sleep(30100)
+    p.deny("state.continue",token,"invalid.params")
+    event("expiredAfterNs",number(OS.ns()-start))
+    assert latest_piece(mut p) == "1"
+    p.close()
+}
+priv fn uncertain(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let client = cache(t)
+    let _ = client.attach(t)
+    let part = t.data.get("state.watch")
+    let _ = client.install([part],t.snapshot(),[],true)
+    let request = edit(t.binding,"lost",guards(["npc:n7"],"1"),obj().put("npc:n7",obj().s("name","Birch")))
+    assert client.deliver("submit",request).text("pending") == "lost"
+    let writer = t.subscriber()
+    send(writer.fd(),"${frame("lost","campaign.edit",request).raw()}\n")
+    // The owner sent the revision hint. Withhold both hint and reply from
+    // the subscriber, kill the owner, then resolve the outcome by receipt.
+    assert t.data.read().get("params").text("revision") == "2"
+    writer.close()
+    assert t.kill().is_empty()
+    let lost = client.deliver("disconnect",obj())
+    assert lost.text("pending") == "lost" && lost.yes("stale") && !lost.yes("ready")
+    t.launch()
+    let cursor = client.attach(t)
+    let replay = t.data.call("state.watch",cursor)
+    let waiting = client.install([replay],t.snapshot(),["2"],true)
+    assert !waiting.yes("ready") && waiting.text("pending") == "lost"
+    let receipt = t.cli("receipt.get",by_key("lost")).get("receipt")
+    assert client.deliver("receipt",receipt).yes("ready")
+    assert t.cli("campaign.edit",request) == receipt && t.data.get("state.head").text("revision") == "2"
+    client.close()
+}
+priv fn service_cutoff(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = seed_npc(t)
+    let client = cache(t)
+    let p = t.subscriber()
+    let first = p.call("state.watch",client.attach(t))
+    let prior = t.snapshot()
+    let _ = client.install([first.clone()],prior,[],true)
+    assert t.cli("npc.update",rename_npc(t,"move",1,"Willow")).text("revision") == "2"
+    let before = p.get("state.head")
+    let delayed = p.call("state.changesSince",anchor(t,1))
+    assert before.text("cutoff") == "0" && delayed.text("cutoff") == "0"
+    let query = obj().s("target","npc:n7")
+    assert t.data.call("history.query",query).num("count") == 2
+    assert t.control.get("history.clearActivity") == obj()
+    let head = p.get("state.head")
+    assert head == before.s("cutoff","2")
+    assert array(p.events).column("params") == array([before.clone(),head.clone()])
+    assert client.deliver("head",head).num("cutoff") == 2 && client.deliver("head",before).num("cutoff") == 2
+    let installed = client.install([delayed],t.snapshot(),["2"],false)
+    assert installed.get("entries") == array([]) && installed.num("cutoff") == 2 && !installed.yes("feedback")
+    p.close()
+    client.close()
+    client = cache(t)
+    p = t.subscriber()
+    let _ = client.attach(t)
+    let _ = client.install([first],prior,[],true)
+    let _ = client.deliver("disconnect",obj())
+    let replay = p.call("state.watch",client.attach(t))
+    assert replay.text("cutoff") == "2" && !replay.yes("resyncRequired")
+    let caught = client.install([replay],t.snapshot(),["2"],true)
+    assert caught.get("entries") == array([]) && caught.text("summary") == "Up to date" && !caught.yes("feedback")
+    assert t.data.call("history.query",query).get("groups") == array([])
+    assert t.data.get("activity.list").get("groups") == array([]) && t.data.get("state.head") == head
+    assert t.cli("npc.update",rename_npc(t,"new",2,"Chestnut")).text("revision") == "3"
+    let live = p.call("state.changesSince",anchor(t,2))
+    let current = client.install([live],t.snapshot(),["3"],false)
+    assert current.get("entries") == array([number(3)]) && current.yes("feedback")
+    p.close()
+    client.close()
+}

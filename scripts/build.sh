@@ -8,6 +8,9 @@ if [ "$#" -ne 1 ] || { [ "$1" != dev ] && [ "$1" != release ]; }; then
     exit 1
 fi
 mode=$1
+case ${BLOOD_BIN:-} in
+    */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
+esac
 for dir in build build/blood-src build/blood-src/pkg pkg; do
     if [ -L "$dir" ]; then
         echo "Refusing symlink at $dir" >&2
@@ -57,6 +60,19 @@ if mode == "release" and (not revision or revision.endswith("-dirty")):
             source.update(os.fsencode(path) + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     revision = f"{revision} source-sha256:{source.hexdigest()}".lstrip()
 
+if mode == "release":
+    assigned = os.environ.get("CGM_BUILD_NUMBER")
+    if assigned is None:
+        # Local fingerprints aid reproduction but are not distribution numbers.
+        digest = hashlib.sha256((revision + "\0" + compiler).encode()).digest()
+        number = 50_000_000 + int.from_bytes(digest[:8], "big") % 50_000_000
+    elif (5 <= len(assigned) <= 8 and assigned.isascii() and assigned.isdecimal()
+          and not assigned.startswith("0") and int(assigned) < 50_000_000):
+        number = int(assigned)
+    else:
+        sys.exit("CGM_BUILD_NUMBER must be a decimal integer from 10000 to 49999999")
+    manifest = {"build": number, "revision": revision, "compiler": compiler}
+
 output = Path("build") / mode
 app = Path("build/Campaign GM.app") if mode == "release" and sys.platform == "darwin" else None
 destinations = [output] if app is None else [output, app]
@@ -74,17 +90,27 @@ if mode == "dev":
 with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
     stage = Path(work) / mode
     stage.mkdir()
+    source_dir = Path.cwd()
+    if mode == "release":
+        # v0.0.19 has no build-constant flag. Never edit the live checkout,
+        # read a manifest at runtime or accept a build number from a caller.
+        source_dir = Path(work) / "src"
+        source_dir.mkdir()
+        for path in ("workspace.blood", "package.lock"):
+            if Path(path).is_file():
+                shutil.copyfile(path, source_dir / path)
+        for path in ("cmd", "pkg"):
+            shutil.copytree(path, source_dir / path)
+        stamp = source_dir / "pkg/diagnostics/build.blood"
+        stamp.write_text(f"namespace diagnostics;\n\npub const BUILD: u64 = {number}\n")
     for name, package in targets.items():
         binary = stage / name
-        subprocess.run(["scripts/blood", "build", f"{package}.main", f"--{mode}",
-                        "-o", binary], check=True)
+        subprocess.run([Path("scripts/blood").resolve(), "build", f"{package}.main", f"--{mode}",
+                        "-o", binary.absolute()], check=True, cwd=source_dir)
         if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
             sys.exit(f"Missing executable {binary}")
     if set(p.name for p in stage.iterdir()) != set(targets):
         sys.exit("Unexpected build outputs")
-    if mode == "release":
-        manifest = {"build": 1, "revision": revision, "compiler": compiler}
-
     if app is not None:
         # Resolve fixed siblings from the bundle, never the invoking directory.
         bundle = Path(work) / app.name
@@ -102,7 +128,7 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
             "CFBundleIdentifier": "org.ricky-yosh.campaign-gm",
             "CFBundleExecutable": "campaign-launcher", "CFBundlePackageType": "APPL",
             "CFBundleInfoDictionaryVersion": "6.0",
-            "CFBundleVersion": str(manifest["build"]),
+            "CFBundleVersion": f"{number // 10000}.{number // 100 % 100}.{number % 100}",
             "CFBundleShortVersionString": Path("VERSION").read_text().strip().partition("-")[0],
             "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
             "CFBundleDocumentTypes": [{

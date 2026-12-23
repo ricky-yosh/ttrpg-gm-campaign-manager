@@ -38,7 +38,8 @@ headless owner and CLI. The [Debug CLI](docs/architecture/debug.md) requires a d
 
 The scripts pin Blood v0.0.19 and check the compiler and package sources.
 If that release is installed under `~/.blood/toolchains/v0.0.19`, omit
-the first two commands. See [the build and test notes](docs/beta.md#building-and-checking-changes)
+the first two commands. See [the build and test notes](docs/beta.md#building-and-checking-changes),
+the [process trial index](tests/native/README.md)
 and [toolchain evidence](docs/architecture/gates.md). Maintainers can
 [run the pipeline](docs/builds.md#choose-a-run) or [prepare a release](docs/releases.md).
 

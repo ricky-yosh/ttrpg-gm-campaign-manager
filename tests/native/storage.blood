@@ -1,0 +1,131 @@
+namespace trial;
+
+// The independent reader must not be the owner's bsqlite implementation.
+// Only detached copies or closed synthetic fixture writers may be opened.
+priv fn sql_open(path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    assert path.starts_with("${env("TRIAL_DIR")}/") && !path.contains("/../") && stat(path).kind == .File
+    let buf = Vec.filled<u8>(80, 0)
+    let n = OS.sql_init(mut buf.items.slice_mut(0, 80))
+    if n < 1 { log_line("System SQLite unavailable for the independent fixture reader."); assert false }
+    event("independent-sqlite", word(utf8(buf.view_of()[0..n.to_u64()])))
+    assert OS.sql_open(z(path)) == 0
+}
+priv fn sql_close() needs { OS } { assert OS.sql_close() == 0 }
+
+priv fn query(sql: str, params: Vec<str>, edited: bool) -> J needs { OS } {
+    assert OS.sql_prepare(sql) == params.len().to_i32()
+    for i in 0..params.len() { assert OS.sql_bind((i+1).to_i32(), params[i]) == 0 }
+    let columns = OS.sql_columns()
+    assert columns >= 0
+    let rows: Vec<J> = []
+    while true {
+        let rc = OS.sql_step()
+        if rc == 101 { break } // SQLITE_DONE
+        assert rc == 100 // SQLITE_ROW
+        let row: Vec<J> = []
+        for index in 0..columns.to_u64() {
+            let i = index.to_i32()
+            let kind = OS.sql_kind(i)
+            let n = OS.sql_bytes(i)
+            assert n >= 0 && n <= 33554432
+            let bytes = Vec.filled<u8>(n.to_u64(), 0)
+            assert OS.sql_get(i, mut bytes.items.slice_mut(0, n.to_u64())) == 0
+            match kind {
+                1 => row.push(number(decimal(utf8(bytes)))),
+                3 => row.push(word(utf8(bytes))),
+                4 => row.push(obj().s("blob", hex(bytes))),
+                _ => { assert false },
+            }
+        }
+        rows.push(array(row))
+    }
+    let changes = OS.sql_finish()
+    assert changes >= 0 && (!edited || changes == 1)
+    array(rows)
+}
+priv fn sql(text: str) -> J needs { OS } { query(text, [], false) }
+priv fn one(rows: J) -> J {
+    assert rows.value.is_array() && rows.len() == 1
+    rows.at(0)
+}
+priv fn scalar(text: str) -> J needs { OS } { one(one(sql(text))) }
+priv fn storage_invoke(root: str, db: str, mode: str) needs { OS, std.sys.Env } {
+    assert command(root, [probe("storage"), db.clone(), mode.clone()]).run().code == 0
+}
+
+priv fn interrupted_storage(root: str, mode: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let path = "$root/subject"
+    let db = "$path/campaign.db"
+    dir(path)
+    storage_invoke(root, db, "seed")
+    let job = command(root, [probe("storage"), db.clone(), mode.clone()]).start()
+    assert job.output.line() == "$mode\n"
+    job.signal(9)
+    assert job.finish().code == -9
+    let before = snapshot_files(path)
+    assert exists(db)
+    let allowed: Vec<str> = ["campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal"]
+    for entry in names(path) { assert allowed.contains(entry) }
+    let after = mode == "after"
+    if after { assert stat("$db-wal").len > 32 }
+    event("crash-inventory", before)
+    tree_copy(path, "$root/reader")
+    sql_open("$root/reader/campaign.db")
+    let revision = if after { "2" } else { "1" }
+    let body = if after { r#"{"name":"新しい 🐉"}"# } else { r#"{"name":"Old"}"# }
+    assert sql("SELECT id, version, body FROM records") == array([words(["npc:hero", revision.clone(), body])])
+    assert scalar("SELECT head FROM campaign") == word(revision)
+    let ops: Vec<J> = [array([word("op-1"), obj().s("blob", hex(repeat("a", 64)))])]
+    if after { ops.push(array([word("op-2"), obj().s("blob", hex(repeat("b", 64)))])) }
+    assert sql("SELECT op, digest FROM receipts ORDER BY rowid") == array(ops)
+    sql_close()
+    let expected = if after { "new" } else { "old" }
+    storage_invoke(root, db, expected)
+    assert before == snapshot_files(path)
+    storage_invoke(root, db, "recover-$expected")
+    storage_invoke(root, db, expected)
+}
+
+priv fn future_wal(source: str, dest: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    sql_open(source)
+    assert scalar("PRAGMA journal_mode=WAL") == word("wal")
+    let _ = sql("PRAGMA wal_autocheckpoint=0")
+    assert scalar("PRAGMA user_version") == number(1)
+    assert one(sql("PRAGMA wal_checkpoint(TRUNCATE)")).at(0).int() == 0
+    let _ = sql("PRAGMA user_version=2")
+    copy(source, dest)
+    // Leave this writer open while the caller copies the uncheckpointed WAL.
+}
+// Report only the filesystem type of the actual disposable fixture.
+priv fn filesystem_type(root: str) -> str needs { OS } {
+    if !mac() { return command(root,["/usr/bin/stat","-f","-c","%T",root.clone()]).run().ok().trim() }
+    let lines = command(root,["/bin/df","-P",root.clone()]).run().ok().trim().split("\n")
+    let device = lines[lines.len()-1].split(" ")[0]
+    for line in command(root,["/sbin/mount"]).run().ok().lines() {
+        if line.starts_with("$device on ") {
+            let fields = line.split(" (")
+            if fields.len() > 1 { return fields[fields.len()-1].split(",")[0].split(")")[0].clone() }
+        }
+    }
+    "unknown"
+}
+priv fn storage_trial(root: str, mode: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    event("filesystem", word(filesystem_type(root)))
+    if mode != "future" { interrupted_storage(root, mode); return }
+    let source = "$root/seed.db"
+    storage_invoke(root, source, "seed")
+    let folder = "$root/future"
+    let dest = "$folder/campaign.db"
+    dir(folder)
+    future_wal(source, dest)
+    let baseline = snapshot_files(folder)
+    storage_invoke(root, dest, "old")
+    assert snapshot_files(folder) == baseline
+    copy("$source-wal", "$dest-wal")
+    sql_close()
+    assert read_bytes(dest).slice(60, 64) == [0, 0, 0, 1]
+    let before = snapshot_files(folder)
+    event("wal-only", before)
+    storage_invoke(root, dest, "reject")
+    assert snapshot_files(folder) == before
+}

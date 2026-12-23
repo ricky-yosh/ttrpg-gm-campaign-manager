@@ -197,7 +197,7 @@ priv fn correlated(method: str, params: str, value: str, hello: wire.Hello) -> b
     } catch { std.json.Bad { .. } => false }
 }
 
-pub fn request(mut session: Session, method: str, params: str) -> str
+priv fn exchange(mut session: Session, method: str, params: str) -> str
     needs { ipc.Native } fails { contract.Problem } {
     if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
     if !catalog.has(method) { fail contract.Problem { kind: "method.not_found" } }
@@ -214,11 +214,48 @@ pub fn request(mut session: Session, method: str, params: str) -> str
             fail lost(method, e)
         }
     }
-    let value = wire.parse_response(answer, id) catch {
+    wire.parse_response(answer, id) catch {
         e => {
             if e.kind != "invalid.response" { fail e }
             session.usable = false
             fail lost(method, e)
+        }
+    }
+}
+
+priv fn partial(value: str) -> bool {
+    try { std.json.Cursor.new(value).get_field("transfer")?.is_some() } catch { std.json.Bad { .. } => false }
+}
+
+/// The regular CLI and GM worker consume a single complete logical read. A
+/// stdio caller drives the identical sequence of bounded RPCs explicitly.
+priv fn read_parts(mut session: Session, move value: str) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    let assembly = sync.assembly()
+    loop {
+        if !correlated("state.continue", "{}", value, session.hello) { fail malformed() }
+        let part = std.json.decode<sync.Part>(value) catch { std.json.Bad { .. } => fail malformed() }
+        if part.resyncRequired { fail malformed() }
+        let complete = sync.assemble(mut assembly, part, ipc.now_ms(), sync.Limits {}) catch { _ => fail malformed() }
+        if complete is .Some(result) {
+            let joined = wire.joined_read(result.data) catch { _ => fail malformed() }
+            if partial(joined) { fail malformed() }
+            return joined
+        }
+        let next = sync.Continue { continuation: part.continuation }
+        value = exchange(mut session, "state.continue", std.json.encode(next))?
+    }
+}
+
+pub fn request(mut session: Session, method: str, params: str) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    let value = exchange(mut session, method, params)?
+    if (method == "record.get" || method == "npc.get" || method == "activity.list") && partial(value) {
+        value = read_parts(mut session, move value) catch {
+            e => {
+                if e.kind == "invalid.response" { session.usable = false }
+                fail e
+            }
         }
     }
     if !correlated(method, params, value, session.hello) {

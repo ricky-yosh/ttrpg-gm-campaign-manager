@@ -1,0 +1,205 @@
+namespace trial;
+
+priv fn db_files() -> Vec<str> { ["campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal"] }
+@derive(Copy)
+priv enum VaultOp { Stage, Copy, Install, Inspect, Put, Collect }
+priv fn verb(action: VaultOp) -> str {
+    match action {
+        .Stage => "stage", .Copy => "copy", .Install => "install",
+        .Inspect => "inspect", .Put => "put", .Collect => "collect",
+    }
+}
+
+priv fn vault_command(root: str, action: VaultOp, path: str, value: str, fault: str) -> Command needs { std.sys.Env } {
+    let c = command(root, [probe("vault"), verb(action), path.clone(), value.clone()])
+    c.set("VAULT_FAULT", fault)
+    c
+}
+priv fn vault_fail(root: str, action: VaultOp, path: str, value: str, fault: str, status: i32, kind: str) needs { OS, std.sys.Env } {
+    let child = vault_command(root, action, path, value, fault).start()
+    let result = child.finish_by(now() + 20000)
+    assert result.code == status && (kind.is_empty() || result.err.trim() == kind)
+}
+priv fn vault_ok(root: str, action: VaultOp, path: str, value: str) -> str needs { OS, std.sys.Env } {
+    let child = vault_command(root, action, path, value, "").start()
+    child.finish_by(now() + 20000).ok()
+}
+priv fn staged(root: str, path: str, label: str) -> str needs { OS, std.sys.Env, std.sys.Fs } {
+    let stage = vault_ok(root, .Stage, path, label)
+    assert stage.starts_with("$root/.campaign-stage-") && !stage.contains("/../")
+    for name in db_files() { write("$stage/$name", "$name $label") }
+    stage
+}
+priv fn install(root: str, path: str, label: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let _ = vault_ok(root, .Install, staged(root, path, label), path)
+}
+priv fn vault_race(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let dest = "$root/race.campaign"
+    let a = staged(root, dest, "a")
+    let b = staged(root, dest, "b")
+    let before = [contents(a), contents(b)]
+    let first = vault_command(root, .Install, a, dest, "race").start()
+    let second = vault_command(root, .Install, b, dest, "race").start()
+    let end = now() + 20000
+    for fd in [first.output.fd, second.output.fd] { assert utf8(chunk(fd, 1, end)) == "R" }
+    send(first.input, "G")
+    send(second.input, "G")
+    let x = first.finish_by(end).code
+    let y = second.finish_by(end).code
+    assert (x == 0 && y == 1) || (x == 1 && y == 0)
+    let winner: u64 = if x == 0 { 0 } else { 1 }
+    assert contents(dest) == before[winner]
+    assert contents(if x == 0 { b } else { a }) == before[1-winner]
+    assert vault_ok(root, .Inspect, dest, "") == (if x == 0 { "a" } else { "b" })
+    for fault in ["before", "after", "directory"] {
+        let target = "$root/$fault.campaign"
+        let stage = staged(root, target, "test")
+        let prior = contents(stage)
+        let status: i32 = if fault == "before" { 81 } else if fault == "after" { 82 } else { 1 }
+        vault_fail(root, .Install, stage, target, fault, status, if status == 1 { "storage.unknown" } else { "" })
+        assert (!exists(target)) == (fault == "before")
+        assert contents(if fault == "before" { stage } else { target }) == prior
+    }
+}
+priv fn vault_copy(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let combinations: Vec<Vec<str>> = [[], ["-journal"], ["-wal"], ["-wal", "-shm"], ["-wal", "-shm", "-journal"]]
+    for i in 0..combinations.len() {
+        let path = "$root/source-$i.campaign"
+        let stage = staged(root, path, "copy")
+        for suffix in ["-wal", "-shm", "-journal"] {
+            if !combinations[i].contains(suffix) { remove("$stage/campaign.db$suffix") }
+        }
+        let _ = vault_ok(root, .Install, stage, path)
+        let before = contents(path)
+        let dest = "$root/copy-$i.campaign"
+        let clone = vault_ok(root, .Copy, path, dest)
+        assert contents(clone) == before
+        let _ = vault_ok(root, .Install, clone, dest)
+        assert contents(dest) == before && contents(path) == before
+    }
+    let path = "$root/source-4.campaign"
+    let _ = vault_ok(root, .Put, path, "fixture")
+    let dest = "$root/failed.campaign"
+    let other = "$root/concurrent.campaign"
+    let progress = staged(root, other, "concurrent")
+    let in_flight = contents(progress)
+    let before = contents(root)
+    for _ in 0..2 {
+        for fault in ["setup", "write"] {
+            vault_fail(root, .Stage, dest, "new", fault, 1, "storage.write_failed")
+            assert contents(root) == before
+        }
+        for fault in ["setup", "file", "sidecar", "asset"] {
+            vault_fail(root, .Copy, path, dest, fault, 1, "storage.write_failed")
+            assert contents(root) == before
+        }
+    }
+    let child = vault_command(root, .Copy, path, path, "mutate").start()
+    assert utf8(chunk(child.output.fd, 1, now()+20000)) == "R"
+    let db = "$path/campaign.db"
+    let data = read(db)
+    let changed = data.replace("copy", "edit")
+    assert data != changed && changed.len() == data.len()
+    overwrite(db, changed)
+    send(child.input, "G")
+    let result = child.finish_by(now()+20000)
+    assert result.code == 1 && result.err.trim() == "storage.corrupt"
+    assert contents(root) == before.put("source-4.campaign", before.get("source-4.campaign").put("campaign.db", contents(db)))
+    let _ = vault_ok(root, .Install, progress, other)
+    assert contents(other) == in_flight
+}
+priv fn vault_media(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    for fault in ["write", "file", "install", "directory", "before", "after"] {
+        let path = "$root/media-$fault.campaign"
+        install(root, path, "media")
+        let keep = vault_ok(root, .Put, path, "old")
+        assert keep == sha("old")
+        let before = contents(path)
+        let status: i32 = if fault == "before" { 81 } else if fault == "after" { 82 } else { 1 }
+        vault_fail(root, .Put, path, "new", fault, status, if status == 1 { "media.write_failed" } else { "" })
+        assert vault_ok(root, .Inspect, path, "") == "media"
+        let orphan = fault == "before" || fault == "after" || fault == "directory"
+        assert vault_ok(root, .Collect, path, keep) == (if orphan { "1" } else { "0" })
+        assert contents(path) == before
+    }
+}
+priv fn vault_bounds(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let path = "$root/limits.campaign"
+    install(root, path, "limits")
+    let asset = vault_ok(root, .Put, path, "small")
+    let before = contents(path)
+    let entries = db_files()
+    entries.append_cloned(["manifest.json", "assets/$asset"])
+    for name in entries {
+        let file = "$path/$name"
+        let size: u64 = if name == "manifest.json" { 4096 } else if name.starts_with("assets/") { 67108864 } else { 1073741824 }
+        let data = read_bytes(file)
+        set_len(file, size+1)
+        vault_fail(root, .Inspect, path, "", "", 1, "limit.exceeded")
+        assert stat(file).len == size+1
+        overwrite(file, data)
+    }
+    chmod(path, 493)
+    vault_fail(root, .Inspect, path, "", "", 1, "")
+    chmod(path, 448)
+    for name in db_files() { chmod("$path/$name", 420) }
+    assert vault_ok(root, .Inspect, path, "") == "limits" && contents(path) == before
+}
+priv fn vault_links(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let sentinel = "$root/sentinel"
+    write(sentinel, "outside")
+    let path = "$root/table.campaign"
+    install(root, path, "links")
+    let asset = vault_ok(root, .Put, path, "outside")
+    let entries = db_files()
+    entries.append_cloned(["manifest.json", "owner.lock", "assets", "assets/$asset"])
+    for name in entries {
+        let item = "$path/$name"
+        let original = "$root/original"
+        rename(item, original)
+        symlink(original, item)
+        let before = contents(root)
+        vault_fail(root, .Inspect, path, "", "", 1, "")
+        assert contents(root) == before
+        remove(item)
+        rename(original, item)
+    }
+    let item = "$path/assets/$asset"
+    remove(item)
+    hardlink(sentinel, item)
+    vault_fail(root, .Inspect, path, "", "", 1, "")
+    vault_fail(root, .Put, path, "outside", "", 1, "")
+    assert read(sentinel) == "outside"
+    remove(item)
+    assert OS.fifo(z(item)) == 0
+    vault_fail(root, .Inspect, path, "", "", 1, "")
+    remove(item)
+    symlink(path, "$root/alias.campaign")
+    vault_fail(root, .Inspect, "$root/alias.campaign", "", "", 1, "")
+    symlink(root, "$root/alias")
+    vault_fail(root, .Inspect, "$root/alias/table.campaign", "", "", 1, "")
+    vault_fail(root, .Stage, "$root/alias/new.campaign", "test", "", 1, "")
+    assert vault_ok(root, .Inspect, path, "") == "links"
+}
+
+priv fn vault_trial(root: str, name: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    match name {
+        "races" => vault_race(root),
+        "copies" => vault_copy(root),
+        "media" => vault_media(root),
+        "bounds" => vault_bounds(root),
+        "links" => vault_links(root),
+        "mount" => {
+            assert !mac()
+            let kind = command(root, ["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--target", root.clone()]).run().ok().trim()
+            event("filesystem", word(kind))
+            assert command(root, ["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--target", "/dev/shm"]).run().ok().trim() == "tmpfs"
+            let tmpfs = "/dev/shm/cgm-vault-${OS.pid()}-${OS.ns()}"
+            dir(tmpfs)
+            vault_fail(root, .Stage, "$tmpfs/volatile.campaign", "tmpfs", "", 1, "package.invalid")
+            assert names(tmpfs).is_empty()
+            remove(tmpfs)
+        },
+        _ => { assert false },
+    }
+}

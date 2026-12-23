@@ -1,0 +1,90 @@
+namespace trial;
+
+priv fn ordered(j: J) -> J {
+    if j.value.is_object() {
+        let b = std.json.object()
+        for k in sorted(j.keys()) { b.push(k,ordered(j.get(k)).value) }
+        return J { value: b.finish() }
+    }
+    if j.value.is_array() {
+        let parts: Vec<J> = []
+        for item in j.list() { parts.push(ordered(item)) }
+        return array(parts)
+    }
+    j.clone()
+}
+
+priv fn presenter_inputs(inputs: J, puzzle: bool, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
+    let recipe = ordered(clue_recipe()).raw()
+    let digest = sha(recipe)
+    // Same byte contract as the original clue-v1. A recipe change needs a
+    // version bump and explicit review, even if both sides still render.
+    assert digest == "4afe36021905fc18cd99de83081238b2ac5dbff1a23741bea8182ee4ce091d40"
+    let compiler = env("TRIAL_COMPILER")
+    let spec = if puzzle { "puzzles" } else { "presenter-checks" }
+    let path = "${base()}/docs/architecture/$spec.md"
+    let blob = if puzzle { env("TRIAL_PUZZLE_BLOB") } else { env("TRIAL_PRESENTER_BLOB") }
+    assert compiler != "" && blob != "" && hashes.has("dev/campaign-lab-owner")
+    let result = inputs.s("fixture","clue-v1").s(r"test","presenter-v1").s("adapter","host-v1").s("protocol","1.0")
+        .s("display","headless").s("owner","campaign-lab-owner").s("receiver","campaign-lab-owner --receiver")
+        .s("engine","native").s("driverFlags","--dev").s("compilerSha256",file_sha(compiler)).s("recipeSha256",digest)
+        .s("specificationBlob",blob).s("specificationSha256",file_sha(path)).s("specification",spec)
+    if inputs.has("release") {
+        let manifest = inputs.get("release")
+        let build = manifest.num("build")
+        assert build >= 10000 && build < 100000000 && manifest.get("build").raw() == "$build"
+        assert manifest.text("compiler") == inputs.text("compiler")
+        for name in ["campaign","campaign-owner"] { assert manifest.get("files").text(name) == hashes.text("release/$name") }
+        assert !manifest.text("revision").is_empty()
+    }
+    if puzzle {
+        assert mac() && hashes.has("dev/campaign-puzzle")
+        result = result.s("lanternsSha256",file_sha("${base()}/cmd/puzzle/lanterns.ts"))
+    }
+    result
+}
+pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    if t.render {
+        t.stamps.push(OS.ns())
+        t.observations.push(packet.clone())
+        return
+    }
+    let kind = packet.text("kind")
+    if t.counts.value.is_null() { t.counts = obj() }
+    if kind == "wire" {
+        kind = if packet.get("value").has("pixels") { "chunk" } else { "lease" }
+        let key = "${kind}Bytes"
+        t.counts = t.counts.n(key,t.counts.or(key,number(0)).int()+packet.text("raw").len())
+    }
+    if kind == "swap" {
+        let drew: u64 = if packet.yes("redraw") { 1 } else { 0 }
+        t.counts = t.counts.n("redraw",t.counts.or("redraw",number(0)).int()+drew)
+    }
+    t.counts = t.counts.n(kind,t.counts.or(kind,number(0)).int()+1)
+    event("player",packet)
+}
+
+// Bind the staged adapters as well as the runner and resulting executables.
+// Release source identity lives separately in the product manifest.
+priv fn trial_sources(suite: str) -> J needs { std.sys.Fs, std.sys.Env } {
+    let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood"]
+    if suite == "debug" { paths.push("scripts/test-debug.sh") }
+    if suite == "reveal" || suite == "puzzle" { paths.push("docs/architecture/journeys.md") }
+    let adapter: Vec<str> = match suite {
+        "gm" => ["tests/gm/main.blood","tests/gm/window.blood","cmd/gm/package.blood"],
+        "player" => ["tests/player/hidden.blood","cmd/player/package.blood","cmd/player/receiver.blood"],
+        "gate-r" => ["tests/rprobe"],
+        "gate-h" => ["cmd/puzzleprobe","cmd/puzzlepreview"],
+        "ipc" => ["tests/ipc/probe"],
+        "storage" => ["tests/storage/probe.blood"],
+        "diagnostics" => ["tests/diagnostics/driver.blood"],
+        "vault" => ["tests/vault/probe.blood","tests/vault/faults.c"],
+        "collection" => ["cmd/labowner","tests/vault/faults.c"],
+        "service" => ["tests/service/package.blood","tests/service/subscriber.blood"],
+        _ => [],
+    }
+    paths.append_cloned(adapter)
+    let result = obj()
+    for path in paths { result = result.put(path,contents("${base()}/$path")) }
+    result
+}

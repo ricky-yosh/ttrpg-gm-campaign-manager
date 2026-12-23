@@ -117,6 +117,31 @@ pub fn keys(session: Session, redo: bool) -> Vec<str> {
     result
 }
 
+/// Read-only hint for GM confirmation. The owner still checks these exact
+/// guards and all other invariants when it receives the selected key.
+pub fn eligible(session: Session, current: Map<str, contract.Row>, redo: bool) -> Vec<str> {
+    let result: Vec<str> = []
+    for entry in session.entries {
+        if (entry.data.group.method == "history.undo") != redo { continue }
+        if conflicts(entry.data.expected, current).affected.is_empty() {
+            result.push(entry.data.group.key.clone())
+        }
+    }
+    result
+}
+
+priv fn conflicts(expected: Map<str, str>, current: Map<str, contract.Row>) -> contract.Problem {
+    let conflict = contract.Problem { kind: "conflict.version" }
+    expected.for_each { id, version =>
+        let actual = if current.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if actual != version {
+            conflict.current.insert(id.clone(), actual)
+            conflict.affected.push(id.clone())
+        }
+    }
+    conflict
+}
+
 pub fn structural(session: Session, target: str) -> bool {
     for entry in session.entries {
         if entry.data.group.key == target { return entry.data.structural }
@@ -158,14 +183,7 @@ pub fn reverse(
     if request.key.is_empty() || request.key == request.target {
         fail contract.Problem { kind: "invalid.params" }
     }
-    let conflict = contract.Problem { kind: "conflict.version" }
-    data.expected.for_each { id, version =>
-        let actual = if current.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
-        if actual != version {
-            conflict.current.insert(id.clone(), actual)
-            conflict.affected.push(id.clone())
-        }
-    }
+    let conflict = conflicts(data.expected, current)
     if !conflict.affected.is_empty() { fail conflict }
     let rows: Vec<contract.Put> = []
     for change in data.group.changes {

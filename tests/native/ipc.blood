@@ -1,0 +1,227 @@
+namespace trial;
+
+// Executed by the real IPC probe with a scrubbed environment. Check the
+// descriptor inventory before opening any files, including evidence files.
+priv fn ipc_child(args: Vec<str>) needs { OS } {
+    assert OS.open_fd(3) == 1
+    for i in 4..256 { assert OS.open_fd(i.to_i32()) == 0 }
+    send(3, "args=${args.len()} extra=[]\n")
+    let _ = chunk(3, 1, now()+10000)
+}
+
+pub struct SocketFixture {
+    root: str,
+    path: str,
+    exe: str,
+    key: str,
+    gate: str,
+    lock: str,
+    endpoint: str,
+}
+
+priv fn fixture(root: str, path: str, exe: str) -> SocketFixture needs { OS, std.sys.Fs } {
+    let key = identity(path)
+    SocketFixture { root: root.clone(), path: path.clone(), exe: exe.clone(), key: key.clone(),
+        gate: "${runtime()}/$key.lock", lock: "$path/owner.lock", endpoint: "${runtime()}/$key.sock" }
+}
+pub fn SocketFixture.spawn(t: SocketFixture, mode: str, pass: Vec<i32>) -> Job needs { OS } {
+    let cmd = command(t.root, [t.exe.clone(), mode.clone(), t.path.clone()])
+    cmd.pass = pass.clone()
+    cmd.start()
+}
+pub fn SocketFixture.ready(t: SocketFixture, mut child: Job) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let fields = child.output.line().trim().split(" ")
+    assert fields.len() == 3 && fields[0] == "ready" && fields[1] == t.key
+    assert OS.owned(z(t.endpoint), 384) == 1 && OS.owned(z(t.gate), 384) == 1
+    assert OS.owned(z(runtime()), 448) == 1
+    event("ready", obj().n("pid", child.pid.to_u64()))
+    fields[2].clone()
+}
+pub fn SocketFixture.request(t: SocketFixture, body: str, mode: str, status: i32) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let start = OS.ns()
+    let job = command(t.root, [t.exe.clone(), mode.clone(), t.path.clone(), body.clone()]).start()
+    let result = job.finish_by(now()+10000)
+    event("call", obj().s("mode", mode).s("body", body).n("start", start).s("code", "${result.code}").s("replySha256", sha(result.out)))
+    assert result.code == status
+    result.out.trim()
+}
+
+priv fn ipc_election(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
+    let a = t.spawn("owner", [])
+    let b = command(t.root, [t.exe.clone(), "owner", "${t.path}/./"]).start()
+    let fds: Vec<i32> = [a.output.fd, b.output.fd]
+    assert OS.poll(fds, 10000) > 0
+    let end = now()+10000
+    while a.alive() && b.alive() { assert now() < end; OS.sleep(10) }
+    let (owner, loser) = if a.alive() { (a, b) } else { (b, a) }
+    assert loser.output.line() == "owner.busy\n" && loser.finish().code == 1
+    let nonce = t.ready(mut owner)
+    assert locked(t.gate) && locked(t.lock)
+    let first = r#"{"id":1}"#
+    let second = r#"{"name":"樹"}"#
+    let time = OS.ns()
+    // Launch both clients behind independent pre-exec pipe barriers.
+    let left_cmd = command(t.root, [t.exe.clone(), "client", t.path.clone(), first.clone()])
+    let right_cmd = command(t.root, [t.exe.clone(), "client", "${t.path}/./", second.clone()])
+    left_cmd.barrier = true
+    right_cmd.barrier = true
+    let p = left_cmd.start()
+    let q = right_cmd.start()
+    assert p.alive() && q.alive()
+    send(p.input,"G")
+    send(q.input,"G")
+    let left = p.finish().ok().trim().split(" ")
+    let right = q.finish().ok().trim().split(" ")
+    assert left.len() == 4 && right.len() == 4 && left[0] == nonce && right[0] == nonce
+    assert (left[1] == "1" && right[1] == "2") || (left[1] == "2" && right[1] == "1")
+    assert left[3] == first && right[3] == second
+    event("election", obj().n("start", time).s("left", left[1]).s("right", right[1]))
+    let alias = "${t.root}/fixture.link"
+    symlink(t.path, alias)
+    let bad = command(t.root, [t.exe.clone(), "client", alias, "unsafe"]).run()
+    assert bad.code == 1 && bad.out.trim() == "ipc.identity"
+    let bridge = command(t.root, [t.exe.clone(), "stdio", t.path.clone(), ""]).start()
+    send(bridge.input, "one\ntwo\n")
+    assert bridge.finish().ok() == "$nonce 3 data one\n$nonce 4 data two\n"
+    let slow = Stream { fd: connect(t.endpoint) }
+    send(slow.fd, "partial")
+    assert t.request("live", "client", 0).ends_with(" data live")
+    let malformed: Vec<u8> = [10, 255, 10]
+    send(slow.fd, malformed)
+    assert slow.line().ends_with(" data partial\n") && slow.line().ends_with(" data parse.error\n")
+    slow.close()
+    let flood = connect(t.endpoint)
+    send(flood, "flood\n")
+    assert owner.output.line() == "bounded\n"
+    assert t.request("other", "client", 0).ends_with(" data other")
+    let _ = drain_fd(flood, now()+10000)
+    close(flood)
+    assert t.request("launch", "client", 0).ends_with(" gm args=1 extra=[]")
+    assert t.request("player", "client", 0).ends_with(" player args=0 extra=[]")
+    owner.signal(2)
+    assert owner.finish().code == 0
+    assert exists(t.gate) && !locked(t.gate) && !exists(t.endpoint)
+}
+
+priv fn ipc_before_listen(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fd = OS.socket(z(t.endpoint), 2) // bind only, before listen
+    assert fd >= 0
+    chmod(t.endpoint, 493)
+    let gate = OS.lock(z(t.gate))
+    let lock = OS.lock(z(t.lock))
+    assert gate >= 0 && lock >= 0
+    assert t.request("starting", "client", 1) == "ipc.unavailable"
+    close(gate)
+    close(lock)
+    assert t.request("unsafe", "client", 1) == "ipc.identity"
+    remove(t.endpoint)
+    close(fd)
+}
+
+priv fn ipc_replace(t: SocketFixture, target: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let owner = t.spawn("owner", [])
+    let _ = t.ready(mut owner)
+    let client = connect(t.endpoint)
+    send(client, "hold\n")
+    assert owner.output.line() == "accepted\n"
+    match target {
+        "lock" => { remove(t.lock); write(t.lock, "") },
+        "socket" => { remove(t.endpoint); write(t.endpoint, "substitute") },
+        "peer" => {
+            let ad = read(t.gate).trim().split(" ")
+            assert ad.len() == 4
+            overwrite(t.gate, "${ad[0]} ${OS.pid()} ${ad[2]} ${ad[3]}")
+        },
+        _ => { assert false },
+    }
+    assert locked(t.gate)
+    let loser = t.spawn("owner", [])
+    assert loser.output.line() == "owner.busy\n" && loser.finish().code == 1
+    assert t.request("unsafe", "client", 1) == "ipc.identity"
+    send(client, "never-accept\n")
+    send(owner.input, "drain")
+    assert owner.output.line() == "drained\n" && owner.output.line() == "ipc.identity\n"
+    assert owner.finish().code == 1
+    if target == "socket" {
+        assert read(t.endpoint) == "substitute"
+        remove(t.endpoint)
+    }
+    close(client)
+    assert !locked(t.gate) && !locked(t.lock)
+    event("replacement", word(target))
+}
+
+priv fn ipc_recover(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
+    let hold = t.spawn("hold", [])
+    assert hold.output.line() == "held\n"
+    remove(t.lock)
+    write(t.lock, "")
+    send(hold.input, "go")
+    assert hold.output.line() == "ipc.identity\n" && hold.finish().code == 1
+    let broken = t.spawn("owner", [])
+    let _ = t.ready(mut broken)
+    remove(t.lock)
+    assert broken.output.line() == "ipc.identity\n" && broken.finish().code == 1
+    assert !exists(t.endpoint) && !locked(t.gate)
+    let other = t.spawn("owner", [])
+    assert other.output.line() == "ipc.identity\n" && other.finish().code == 1 && !exists(t.lock)
+    write(t.lock, "")
+    let owner = t.spawn("owner", [])
+    let old = t.ready(mut owner)
+    let alive = Stream { fd: connect(t.endpoint) }
+    send(alive.fd, "active\n")
+    assert alive.line().ends_with(" data active\n")
+    owner.signal(9)
+    assert owner.finish().code == -9
+    assert exists(t.endpoint) && !locked(t.gate) && !locked(t.lock)
+    let reply = t.request("restart", "attach", 0).split(" ")
+    assert reply.len() == 4 && reply[0] != old && reply.slice(1,4) == ["1", "data", "restart"]
+    alive.close()
+    let end = now()+10000
+    while exists(t.endpoint) || locked(t.gate) || locked(t.lock) {
+        assert now() < end
+        OS.sleep(10)
+    }
+}
+
+priv fn ipc_trusted(t: SocketFixture) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (child, control) = pair(true)
+    let owner = t.spawn("trusted", [child])
+    close(child)
+    let nonce = t.ready(mut owner)
+    send(control, "first\n")
+    assert exact(control, nonce.len()+12) == "$nonce 1 gm first\n"
+    assert t.request("gm", "client", 0) == "$nonce 2 data gm"
+    send(control, "hold\nqueued\n")
+    assert owner.output.line() == "accepted\n"
+    close(control)
+    send(owner.input, "drain")
+    assert owner.output.line() == "drained\n"
+    assert t.request("after", "client", 0) == "$nonce 4 data after"
+    owner.signal(15)
+    assert owner.finish().code == 0
+    let (receiver, peer) = pair(true)
+    let client = t.spawn("receiver", [receiver])
+    close(receiver)
+    send(peer, "first\nqueued\n")
+    assert client.output.line() == "connected\n"
+    assert OS.shutdown(peer, 1) == 0
+    send(client.input, "check")
+    assert client.output.line() == "disconnected\n" && client.finish().code == 0
+    close(peer)
+}
+
+priv fn ipc_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let path = "$root/fixture.campaign"
+    dir(path)
+    write("$path/owner.lock", "")
+    let exe = "$root/ipc-probe"
+    executable_copy(probe("ipc"), exe)
+    executable_copy(executable(), "$root/ipc-child")
+    let t = fixture(root, path, exe)
+    ipc_election(t)
+    ipc_before_listen(t)
+    ipc_trusted(t)
+    for target in ["lock", "socket", "peer"] { ipc_replace(t, target) }
+    ipc_recover(t)
+}

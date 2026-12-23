@@ -1,0 +1,219 @@
+namespace trial;
+
+pub fn Trial.body(mut t: Trial, id: str) -> J needs { OS, std.sys.Fs, std.sys.Env } { t.data.call("record.get",by_id(id)).get("body") }
+pub fn Trial.change(mut t: Trial, key: str, bodies: J, guards: J, gm: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = edit(t.binding,key,guards,bodies)
+    let receipt = if gm { t.gm_data("campaign.edit",request) } else { t.cli("campaign.edit",request) }
+    assert receipt.text("key") == key
+    for id in bodies.keys() { assert receipt.get("versions").get(id) == receipt.get("revision") }
+    event("journey-commit",receipt.only(["key","revision"]).put("gm",flag(gm)))
+    receipt
+}
+priv fn conceal_request(t: Trial, key: str) -> J {
+    mutation(t.binding,key,guards(["map:b","fog:b"],"1")).s("id","fog:b").s("map","map:b")
+        .n("value",0).put("runs",json("[[0,0,1]]"))
+}
+priv fn conceal(t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let receipt = t.cli("fog.edit",conceal_request(t,"conceal"))
+    assert receipt.get("versions").text("fog:b") == "2" && receipt.text("revision") == "2"
+    event("journey-commit",by_key("conceal").s("revision","2"))
+}
+priv fn stale_stage(mut t: Trial, proof: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = proof.s("mode","paused").s("live",frame_digest(A)).n("frame",1).n("width",2).n("height",2)
+        .put("pending",flag(false)).put("stale",flag(true)).put("reviewed",flag(false))
+    assert t.status() == expected
+    t.control.deny("presenter.resume",proof,"conflict.version")
+    assert t.status().text("mode") == "paused"
+    t.quiet()
+}
+priv fn reveal_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let private = t.body("map:a").put("publicImage",flag(false))
+    let pin = json(r#"{"map":"map:a","x":0,"y":0,"hidden":false,"target":"session:one","publicLabel":"Public pin"}"#)
+    let expected = guards(["pin:private","map:unsafe"],"0").merge(guards(["map:a","session:one"],"1"))
+    let _ = t.change("private",obj().put("pin:private",pin).put("map:unsafe",private),expected,false)
+    t.begin_view()
+    let bad = unhex(ppm_plane(2,2,A).text("hex"))
+    bad.push_bytes("trailer")
+    t.data.deny("media.put",image_data(bad),"invalid.params")
+    let token = t.token()
+    t.control.deny("presenter.stage",token.s("source","map:unsafe"),"access.denied")
+    t.control.deny("presenter.stage",token.s("source","map:a").s("private","extra"),"invalid.params")
+    let unknown = t.body("map:a").s("futureOverlay","extra")
+    let extra = edit(t.binding,"unknown",guards(["map:a"],"1"),obj().put("map:a",unknown))
+    t.data.deny("campaign.edit",extra,"invalid.params")
+    assert t.status().text("stage").is_empty()
+    t.quiet()
+    let _ = t.publish()
+    t.pause()
+    t.pause()
+    assert t.gm_data("record.get",by_id("note:one")).get("body").text("text") == "SECRET-7"
+    let clue = t.stage("map:b",B)
+    let held = t.status()
+    let note = obj().s("session","session:one").s("text","Private edit")
+    let _ = t.change("unrelated",obj().put("note:one",note),guards(["note:one","session:one"],"1"),false)
+    t.quiet()
+    for method in strings(t.data.get("catalog.methods")) { assert !method.starts_with("presenter.") }
+    let calls = obj().put("start",obj().n("deadline",now()+4500)).put("status",obj()).put("stop",token).put("pause",token)
+        .put("renew",token.n("deadline",now()+4500)).put("stage",token.s("source","map:a"))
+        .put("preview",token.s("stage",clue.text("stage")).n("offset",0)).put("review",clue).put("resume",clue)
+        .put("publish",clue).put("continue",token.s("digest",frame_digest(A)))
+    for name in calls.keys() {
+        let method = "presenter.$name"
+        t.data.deny(method,calls.get(name),"access.denied")
+        t.data.deny("catalog.describe",obj().s("method",method),"method.not_found")
+        assert t.status() == held
+        t.quiet()
+    }
+    t.editor.deny("presenter.resume",clue,"access.denied")
+    t.data.deny("presenter.resume",clue.s("role","gm"),"access.denied")
+    let _ = t.refuse("presenter.resume",clue.s("role","gm"),"method.not_found")
+    assert t.status() == held
+    t.quiet()
+    let _ = t.show("resume",clue,plane(B,2))
+}
+priv fn reveal_dependency(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if kind == "reference" || kind == "membership" {
+        let pin = json(r#"{"map":"map:b","x":1,"y":1,"hidden":false,"target":"npc:one"}"#)
+        let expected = obj().s("map:b","1").s("pin:p","0")
+        let records = obj().put("pin:p",pin)
+        if kind == "membership" {
+            records = records.put("pin:p",pin.s("target","faction:f"))
+                .put("faction:f",obj().s("name","Private").s("publicLabel","Public"))
+            expected = expected.s("faction:f","0")
+        } else { expected = expected.s("npc:one","1") }
+        let _ = t.change("link",records,expected,false)
+    }
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    match kind {
+        "private" | "transform" => {
+            let patch = if kind == "private" { obj().s("name","Secret map name") } else { obj().n("originX",1) }
+            let body = t.body("map:b").merge(patch)
+            let _ = t.change("metadata",obj().put("map:b",body),guards(["map:b"],"1"),true)
+        },
+        "reference" => {
+            let request = mutation(t.binding,"npc-name",guards(["npc:one"],"1")).put("patch",by_id("npc:one").s("name","New name"))
+            let _ = t.cli("npc.update",request)
+        },
+        "visibility" => {
+            let body = t.body("token:b").put("hidden",flag(false))
+            let _ = t.change("visibility",obj().put("token:b",body),guards(["token:b","map:b"],"1"),false)
+        },
+        "membership" => {
+            let edge = obj().s("npc","npc:one").s("faction","faction:f").s("kind","membership")
+            let expected = guards(["affiliation:m","members:f"],"0").s("npc:one","1").s("faction:f","2")
+            let _ = t.change("membership",obj().put("affiliation:m",edge),expected,false)
+        },
+        "collection" => {
+            let body = obj().s("map","map:b").n("x",1).n("y",0)
+            let _ = t.change("new-pin",obj().put("pin:new",body),obj().s("pin:new","0").s("map:b","1"),false)
+        },
+        "fog" => conceal(t),
+        _ => { assert false },
+    }
+    stale_stage(mut t,proof)
+    let after = if kind == "fog" { A } else { B }
+    let fresh = t.stage("map:b",after)
+    let _ = t.show("resume",fresh,Plane { pixels: after.clone(), frame: 2, redraw: after != A })
+}
+priv fn reveal_media(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    let source = t.body("map:b").put("publicImage",flag(false))
+    let fog = t.body("fog:b")
+    let token = t.body("token:b")
+    let expected = guards(["map:b","fog:b","token:b"],"1").merge(guards(["linksfog:b","linkstoken:b"],"0"))
+    let _ = t.change("unlink",obj().put("map:b",source).put("fog:b",J {}).put("token:b",J {}),expected,false)
+    stale_stage(mut t,proof)
+    let replacement = mutation(t.binding,"image",guards(["map:b"],"2")).s("id","map:b")
+        .s("oldDigest",source.text("image")).merge(ppm_plane(2,2,A))
+    assert t.cli("map.replaceImage",replacement).text("revision") == "3"
+    stale_stage(mut t,proof)
+    let current = t.body("map:b")
+    assert current.text("image") == replacement.text("digest")
+    let rows = obj().put("map:b",current.put("publicImage",flag(true))).put("fog:b",fog).put("token:b",token)
+    let _ = t.change("relink",rows,guards(["fog:b","token:b"],"2").s("map:b","3"),false)
+    stale_stage(mut t,proof)
+    let fresh = t.stage("map:b",A)
+    let _ = t.show("resume",fresh,Plane { pixels: A, frame: 2, redraw: false })
+}
+
+priv fn reveal_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.begin_view()
+    let first = t.stage("map:a",A)
+    t.control.deny("presenter.resume",first,"presenter.state")
+    t.quiet()
+    let _ = t.show("publish",first,plane(A,1))
+    t.pause()
+    t.control.deny("presenter.resume",first,"presenter.state")
+    let clue = t.stage("map:b",B)
+    let fresh = t.stage("map:b",B)
+    assert fresh.text("stage") != clue.text("stage") && fresh.text("digest") == clue.text("digest")
+    let held = t.status()
+    let confirm = t.token().s("digest",frame_digest(A))
+    let invalid: Vec<(str,J,str)> = [
+        ("publish",fresh.clone(),"presenter.state"),
+        ("resume",fresh.s("digest",frame_digest(A)),"conflict.version"),
+        ("resume",fresh.s("generation",repeat("0",32)),"conflict.version"),
+        ("resume",clue,"conflict.version"), ("resume",t.token(),"invalid.params"),
+        ("continue",confirm.s("digest",frame_digest(B)),"conflict.version")]
+    for attempt in invalid {
+        let (method,params,error) = attempt
+        t.control.deny("presenter.$method",params,error)
+        assert t.status() == held
+        t.quiet()
+    }
+    let _ = t.refuse("presenter.continue",confirm,"method.not_found")
+    assert t.status() == held
+    let continued = t.control.call("presenter.continue",confirm)
+    assert continued == held.s("mode","running").s("stage","").s("digest","").n("width",0).n("height",0).put("reviewed",flag(false))
+    t.quiet()
+}
+priv fn reveal_identical(mut t: Trial, action: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.begin_view()
+    let _ = t.publish()
+    if action == "resume" { t.pause() }
+    let proof = t.stage("map:a",A)
+    let _ = t.show(action,proof,Plane { pixels: A, frame: 2, redraw: false })
+}
+priv fn reveal_cases() -> Vec<str> {
+    ["J3.1-controls","J3.2-private","J3.2-reference","J3.2-visibility","J3.2-membership","J3.2-collection",
+     "J3.2-transform","J3.2-fog","J3.2-media","J3.3-edit","J3.3-resume","J3.4-rejections","J3.4-identical-publish","J3.4-identical-resume",
+     "J3.5-stop","J3.5-restart","J3.5-duplicate","J3.5-partial","J3.5-timeout","J3.5-paused","J3.5-pending","J3.5-expiry",
+     "J3.6-journal","J3.6-snapshot","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss"]
+}
+priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    if name == "J3.5-paused" || name == "J3.5-pending" || name == "J3.5-expiry" {
+        executable_copy(t.lab,"$root/campaign-lab-owner")
+        executable_copy(executable(),"$root/campaign-gm")
+        t.lab = "$root/campaign-lab-owner"
+    }
+    t.launch()
+    assert t.clue().text("revision") == "1"
+    let parts = name.split("-")
+    match parts[0] {
+        "J3" => { assert name == "J3-P.2"; lanterns(mut t) },
+        "J3.1" => reveal_controls(mut t),
+        "J3.2" => {
+            if parts[1] == "media" { reveal_media(mut t) }
+            else { reveal_dependency(mut t,parts[1]) }
+        },
+        "J3.3" => reveal_race(mut t,parts[1]),
+        "J3.5" => {
+            if parts[1] == "stop" || parts[1] == "restart" { stop_or_restart(mut t,parts[1] == "restart") }
+            else if parts[1] == "duplicate" || parts[1] == "partial" { damaged_frame(mut t,parts[1] == "duplicate") }
+            else { reveal_lost(mut t,parts[1]) }
+        },
+        "J3.7" => reveal_idle(mut t,parts[1] == "paused",parts[2] == "stop"),
+        "J3.6" => reveal_reconnect(mut t,parts[1] == "journal"),
+        "J3.4" => {
+            if parts[1] == "rejections" { reveal_rejections(mut t) }
+            else { reveal_identical(mut t,parts[2]) }
+        },
+        _ => { assert false },
+    }
+    if t.receiver.pid > 0 { t.end_view() }
+    assert t.stop().is_empty()
+    event("player-counts",t.counts)
+}

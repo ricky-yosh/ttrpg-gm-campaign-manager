@@ -1,0 +1,163 @@
+namespace trial;
+
+// Test inputs and independent replies. Never run an app sanitizer or decoder
+// on a value before checking it. Missing, duplicate and mistyped fields fail.
+pub struct J {
+    value: std.json.Value = .Null,
+}
+
+priv fn unique(v: std.json.Value) -> bool {
+    if v is .Object { keys, values } {
+        let seen = Set.new<str>()
+        for i in 0..keys.len() {
+            if !seen.insert(keys.get(i).clone()) || !unique(values.get(i)) { return false }
+        }
+    } else if v is .List { items } {
+        for i in 0..items.len() { if !unique(items.get(i)) { return false } }
+    }
+    true
+}
+
+priv fn json(raw: str) -> J {
+    let .Ok(value) = try std.json.Value.parse(raw) else { assert false; return J {} }
+    assert unique(value)
+    J { value }
+}
+
+priv fn obj() -> J { J { value: std.json.object().finish() } }
+priv fn word(s: str) -> J { J { value: .Str { value: s.clone() } } }
+priv fn number(n: u64) -> J { J { value: std.json.Value.from_u64(n) } }
+priv fn flag(b: bool) -> J { J { value: .Bool { value: b } } }
+priv fn array(items: Vec<J>) -> J {
+    let values = std.buf.new<std.json.Value>()
+    for item in items { values.push(item.value.clone()) }
+    J { value: .List { items: values } }
+}
+priv fn words(items: Vec<str>) -> J { json(std.json.encode(items)) }
+pub fn J.raw(j: J) -> str { j.value.encode() }
+pub fn J.has(j: J, key: str) -> bool {
+    assert j.value.is_object()
+    j.value.get_view(key).is_some()
+}
+pub fn J.keys(j: J) -> Vec<str> {
+    let .Object { keys, .. } = j.value else { assert false; return [] }
+    let result: Vec<str> = []
+    for i in 0..keys.len() { result.push(keys.get(i).clone()) }
+    result
+}
+pub fn J.get(j: J, key: str) -> J {
+    let .Ok(value) = try j.value.get(key) else { assert false; return J {} }
+    J { value }
+}
+pub fn J.or(j: J, key: str, fallback: J) -> J {
+    if j.has(key) { j.get(key) } else { fallback.clone() }
+}
+pub fn J.at(j: J, index: u64) -> J {
+    let .Ok(value) = try j.value.at(index) else { assert false; return J {} }
+    J { value }
+}
+pub fn J.list(j: J) -> Vec<J> {
+    assert j.value.is_array()
+    let result: Vec<J> = []
+    for i in 0..j.value.len() { result.push(j.at(i)) }
+    result
+}
+pub fn J.len(j: J) -> u64 {
+    assert j.value.is_array() || j.value.is_object()
+    j.value.len()
+}
+pub fn J.string(j: J) -> str {
+    let .Some(s) = j.value.as_str() else { assert false; return "" }
+    s
+}
+pub fn J.int(j: J) -> u64 {
+    let .Some(n) = j.value.as_u64() else { assert false; return 0 }
+    n
+}
+pub fn J.text(j: J, key: str) -> str { j.get(key).string() }
+pub fn J.num(j: J, key: str) -> u64 { j.get(key).int() }
+pub fn J.yes(j: J, key: str) -> bool {
+    let .Some(b) = j.get(key).value.as_bool() else { assert false; return false }
+    b
+}
+pub fn J.put(j: J, key: str, item: J) -> J {
+    let .Object { keys, values } = j.value else { assert false; return J {} }
+    let b = std.json.object()
+    for i in 0..keys.len() {
+        let k = keys.get(i)
+        if k == key { b.push(k, item.value) } else { b.push(k, values.get(i)) }
+    }
+    if !j.has(key) { b.push(key, item.value) }
+    J { value: b.finish() }
+}
+pub fn J.s(j: J, key: str, s: str) -> J { j.put(key, word(s)) }
+pub fn J.n(j: J, key: str, n: u64) -> J { j.put(key, number(n)) }
+pub fn J.merge(j: J, overlay: J) -> J {
+    let result = j.clone()
+    for k in overlay.keys() { result = result.put(k, overlay.get(k)) }
+    result
+}
+pub fn J.only(j: J, keep: Vec<str>) -> J {
+    let b = std.json.object()
+    for k in keep { b.push(k, j.get(k).value) }
+    J { value: b.finish() }
+}
+pub fn J.without(j: J, drop: Vec<str>) -> J {
+    let b = std.json.object()
+    for k in j.keys() { if !drop.contains(k) { b.push(k, j.get(k).value) } }
+    J { value: b.finish() }
+}
+pub fn J.column(j: J, key: str) -> J {
+    let result: Vec<J> = []
+    for item in j.list() { result.push(item.get(key)) }
+    array(result)
+}
+
+priv fn equal(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.kind() != b.kind() || a.len() != b.len() { return false }
+    if a is .Object { keys, values } {
+        let .Object { keys: right, values: items } = b else { return false }
+        for i in 0..keys.len() {
+            if keys.get(i) == right.get(i) {
+                if !equal(values.get(i), items.get(i)) { return false }
+            } else {
+                let .Some(item) = b.get_view(keys.get(i)) else { return false }
+                if !equal(values.get(i), item) { return false }
+            }
+        }
+        return true
+    }
+    if a is .List { items } {
+        for i in 0..items.len() {
+            let .Some(item) = b.at_view(i) else { return false }
+            if !equal(items.get(i), item) { return false }
+        }
+        return true
+    }
+    a == b
+}
+
+impl std.Eq for J {
+    fn eq(a: Self, b: Self) -> bool { equal(a.value, b.value) }
+}
+
+priv fn repeat(s: str, count: u64) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() * count)
+    for _ in 0..count { out.push_str(s) }
+    utf8(out)
+}
+priv fn utf8(bytes: [u8]) -> str {
+    let .Ok(s) = try std.text.from_utf8_slice(bytes) else { assert false; return "" }
+    s
+}
+priv fn sha(bytes: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(bytes)) }
+priv fn hex(bytes: [u8]) -> str { std.enc.hex_str(bytes) }
+priv fn unhex(encoded: str) -> Vec<u8> {
+    let .Ok(v) = try std.enc.hex_decode_vec(encoded) else { assert false; return [] }
+    v
+}
+priv fn decimal(s: str) -> u64 {
+    let parsed: Option<u64> = try std.num.parse_u64(s)
+    let .Some(n) = parsed else { assert false; return 0 }
+    n
+}

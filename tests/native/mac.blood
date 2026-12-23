@@ -1,0 +1,75 @@
+namespace trial;
+
+// These cases need a real Mac. The GM adapter receives only two explicit
+// checkpoints on FD 4. FD 3 and the private data proof stay in the window.
+priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    t.window_probe = true
+    t.launch()
+    let records = obj().put("session:one",obj().s("name","The crossing"))
+        .put("map:ford",extent(300,200).s("name","Ford"))
+        .put("pin:mill",point(60,80).s("map","map:ford").s("label","Mill"))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    assert t.control.get("window.edit") == obj()
+    let change = mutation(t.binding,"move",guards(["pin:mill","map:ford"],"1"))
+        .s("actor","agent").s("id","pin:mill").s("map","map:ford").merge(point(180,120))
+    assert t.cli("pin.move",change).text("revision") == "2"
+    assert t.control.get("window.save") == obj()
+    let final = t.snapshot()
+    assert final.get("session:one").get("body").text("text") == "Unsent\nnote"
+    assert final.get("pin:mill").get("body").only(["x","y"]) == point(180,120)
+    assert t.stop().is_empty()
+}
+
+priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
+    let (child, socket) = pair(true)
+    let cmd = command(root,[probe("player"),loss.clone()])
+    cmd.pass = [child]
+    let player = cmd.start()
+    close(child)
+    let peer = Stream { fd: socket }
+    let generation = repeat("a",32)
+    let active = obj().s("generation",generation)
+    send(socket,"${active.n("deadline",now()+4500).raw()}\n")
+    // An old generation must produce no ACK. The hidden receiver checks
+    // every pixel and exactly KABK across a same-blue second delivery.
+    for i in 0..4 {
+        let n = if i == 0 { 1 } else { i }
+        let pixel = if i == 0 { "ff0000" } else if i == 3 { "00ff00" } else { "0000ff" }
+        let digest = fingerprint(pixel,1,1)
+        let header = obj().s("generation",if i == 0 { repeat("c",32) } else { generation })
+        let ack = header.n("frame",n).s("digest",digest)
+        let packet = ack.n("deadline",now()+1900).merge(extent(1,1)).n("offset",0).s("pixels",pixel)
+        send(socket,"${packet.raw()}\n")
+        if i > 0 && !(n == 3 && loss == "route") {
+            assert peer.line_by(MAX_FRAME,now()+6000) == "${ack.raw()}\n"
+        }
+    }
+    if loss == "owner" { assert OS.shutdown(socket,1) == 0 }
+    if loss == "lease" {
+        let wrong = obj().s("generation",repeat("b",32)).n("deadline",now()+4800)
+        send(socket,"${wrong.raw()}\n")
+    }
+    assert peer.pending.is_empty() && chunk(socket,1,now()+6000).is_empty()
+    peer.close()
+    assert player.finish_by(now()+6000).code == 0
+}
+
+priv fn role(root: str, exe: str, name: str, handles: Vec<i32>) -> Job needs { OS } {
+    let cmd = command(root,[exe.clone(),name.clone()])
+    cmd.pass = handles.clone()
+    cmd.start()
+}
+priv fn ui_trial(root: str, mode: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let exe = probe("gate-r-$mode")
+    let (player,frames) = pair(true)
+    let (gm,control) = pair(true)
+    let (data,notices) = pair(true)
+    let receiver = role(root,exe,"player",[player])
+    let window = role(root,exe,"gm",[gm,data])
+    let owner = role(root,exe,"owner",[frames,control,notices])
+    for fd in [player,frames,gm,control,data,notices] { close(fd) }
+    let end = now()+20000
+    assert receiver.finish_by(end).code == 0 && window.finish_by(end).code == 0 && owner.finish_by(end).code == 0
+    event("gate-r",obj().s("mode",mode).s("probeSha256",file_sha(exe)))
+}

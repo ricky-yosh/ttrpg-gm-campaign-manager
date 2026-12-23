@@ -65,6 +65,42 @@ pub struct State {
 
 pub fn open() -> State { State {} }
 pub fn selected(s: State) -> str { s.board.id.clone() }
+
+/// Only private navigation state. Never retain historical map data, a texture,
+/// a gesture or a publication candidate in the return position.
+@derive(std.Eq)
+pub struct Bookmark {
+    priv id: str,
+    priv version: str,
+    priv marker: str,
+    priv camera: Camera,
+}
+
+pub fn bookmark(s: State) -> Bookmark {
+    Bookmark { id: s.board.id.clone(), version: s.board.version.clone(), marker: s.marker.clone(), camera: s.camera }
+}
+
+/// Reproject from the current cache. If the board has changed, fit its new
+/// geometry instead of applying old offsets. Keep the current window size.
+pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
+    cancel(mut s)
+    if mark.id.is_empty() { return s.board.id.is_empty() }
+    if c.cache.stale || c.isolated { return false }
+    select(mut s, c, mark.id) catch { _ => return false }
+    if s.board.version != mark.version {
+        fit(mut s.camera)
+        return false
+    }
+    if find(s.board, mark.marker).is_some() { s.marker = mark.marker.clone() }
+    s.camera.zoom = mark.camera.zoom
+    s.camera.dx = mark.camera.dx
+    s.camera.dy = mark.camera.dy
+    if s.camera.w != mark.camera.w || s.camera.h != mark.camera.h {
+        pan(mut s.camera, s.board.map, 0.0, 0.0)
+    }
+    true
+}
+
 pub fn cancel(mut s: State) { s.gesture = Gesture {} }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) { s.author = parts.clone() }

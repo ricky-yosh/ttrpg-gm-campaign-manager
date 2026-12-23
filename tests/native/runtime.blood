@@ -1,0 +1,234 @@
+namespace trial;
+
+priv fn runtime_edit(binding: J, name: str, version: str) -> J {
+    let body = json(r#"{"text":"PRIVATE","visibility":"shared","shared":["name"]}"#).s("name", name)
+    edit(binding, name, obj().s("npc:one", version), obj().put("npc:one", body))
+}
+priv fn runtime_owner(t: SocketFixture) -> Job needs { OS, std.sys.Fs, std.sys.Env } {
+    let c = command(t.root, [t.exe.clone(), t.path.clone()])
+    c.set("CGM_STATE_DIR", t.root)
+    c.set("CGM_DIAGNOSTICS", "")
+    t.start_owner(c)
+}
+priv fn limited() -> Vec<str> { ["catalog", "history.query"] }
+priv fn runtime_scopes(t: SocketFixture, pid: i32) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let proof = json(rpc_cli(t.root, t.path, "hello", obj(), limited(), "").ok()).text("proof")
+    assert !proof.is_empty()
+    let options = t.offer().put("capabilities", words(limited())).s("proof", proof)
+    let p = t.ordinary(pid)
+    let _ = p.call("hello", options)
+    let methods = p.get("catalog.methods").list()
+    assert methods.len() == 3
+    for m in ["catalog.methods", "catalog.describe", "history.query"] { assert methods.contains(word(m)) }
+    for method in ["state.head", "state.watch", "receipt.get", "history.clearActivity", "campaign.edit"] {
+        p.deny(method, obj(), "access.denied")
+    }
+    p.close()
+    let other = t.ordinary(pid)
+    other.deny("hello", options.put("capabilities", array([])), "access.denied")
+    other.close()
+    let query = obj().s("target", "npc:one").n("limit", 1)
+    let first = json(rpc_cli(t.root, t.path, "history.query", query, limited(), proof).ok())
+    assert first.num("count") == 1 && !first.raw().contains("PRIVATE")
+    let next = query.s("cursor", first.text("next"))
+    let denied = json(rpc_cli(t.root, t.path, "history.query", next, limited(), "").ok())
+    assert denied.yes("incompleteHistory") && denied.get("groups") == array([])
+    let page = json(rpc_cli(t.root, t.path, "history.query", next, limited(), proof).ok())
+    assert page.num("count") == 1 && page.has("checkpoint")
+    proof
+}
+
+// Invoked only through the production owner's scrubbed trusted launch.
+priv fn gm_child(root: str, args: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let path = "$root/tiny.campaign"
+    assert args == [path.clone()] && env("CGM_STATE_DIR") == root && std.sys.Env.var("HOME").is_none()
+    let t = fixture(root, path, "")
+    let pid = decimal(read(t.gate).trim().split(" ")[1]).to_i32()
+    let control = peer(3, "gm")
+    control.immediate = true
+    let witness = connect("$root/observations")
+    let binding = control.call("hello", hello())
+    assert binding.get("capabilities") == words(["gm.control"])
+    let _ = control.get("history.clearActivity")
+    let _ = control.get("history.clearUndo")
+    assert control.get("media.collect") == obj().n("removed", 0)
+    let ordinary = t.ordinary(pid)
+    let login = t.offer().s("proof", binding.text("proof"))
+    let _ = ordinary.call("hello", login)
+    ordinary.deny("history.clearActivity", obj(), "access.denied")
+    ordinary.deny("media.collect", obj(), "access.denied")
+    let _ = ordinary.call("campaign.edit", runtime_edit(binding, "Third", "2"))
+    ordinary.detach()
+    send(witness, "R")
+    assert exact(witness, 1) == "X"
+    assert control.get("presenter.status").text("mode") == "stopped"
+    let first = control.call("presenter.start", obj().n("deadline", now()+4500))
+    assert first.text("mode") == "running"
+    assert exact(witness, 1) == "S"
+    assert control.get("presenter.status").text("mode") == "stopped"
+    let fresh = control.call("presenter.start", obj().n("deadline", now()+4000))
+    assert fresh.text("generation") != first.text("generation")
+    assert exact(witness, 1) == "N"
+    let renewal = fresh.only(["generation"]).n("deadline", now()+4500)
+    assert control.call("presenter.renew", renewal) == fresh
+    assert exact(witness, 1) == "Y"
+    let bound = t.ordinary(pid)
+    let _ = bound.call("hello", login)
+    assert OS.shutdown(3, 2) == 0
+    bound.reader.eof()
+    bound.close()
+    send(witness, "D")
+    close(witness)
+    control.close()
+}
+
+priv fn player_child(root: str, args: Vec<str>) needs { OS, std.sys.Env } {
+    assert args.is_empty()
+    for key in ["CGM_STATE_DIR", "CGM_DIAGNOSTICS", "HOME"] { assert std.sys.Env.var(key).is_none() }
+    let witness = connect("$root/observations")
+    let player = Stream { fd: 3 }
+    let lease = decode(player.line(), MAX_FRAME)
+    assert lease == lease.only(["generation", "deadline"]) && lease.text("generation").len() == 32
+    send(witness, lease.text("generation"))
+    let generation = exact(witness, 32)
+    let ack = obj().s("generation", generation).n("frame", 1).s("digest", repeat("0",64))
+    send(3, "${ack.raw()}\n")
+    if generation != lease.text("generation") {
+        send(witness, "L")
+        let renewed = decode(player.line(), MAX_FRAME)
+        assert renewed == lease.n("deadline", renewed.num("deadline")) && renewed.num("deadline") > lease.num("deadline")
+        lease = renewed
+        send(witness, "R")
+    }
+    player.eof()
+    assert now() < lease.num("deadline")
+    send(witness, "D")
+    close(witness)
+    player.close()
+}
+
+priv fn trusted_children(mut watch: Peer, monitor: i32) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert watch.get("gm.launch") == obj().put("launched", flag(true))
+    let gm = OS.accept(monitor)
+    assert gm >= 0 && exact(gm, 1) == "R"
+    watch.hint("2", "2")
+    watch.hint("3", "2")
+    let groups = watch.get("activity.list").get("groups")
+    assert groups.at(groups.len()-1).text("origin") == "gm"
+    assert watch.get("gm.launch") == obj().put("launched", flag(false))
+    watch.detach()
+    send(gm, "X")
+    let player = OS.accept(monitor)
+    assert player >= 0
+    let old = exact(player, 32)
+    send(player, old)
+    assert exact(player, 1) == "D"
+    close(player)
+    event("unexpected-current-ack-stopped", obj())
+    send(gm, "S")
+    let next = OS.accept(monitor)
+    assert next >= 0 && exact(next, 32) != old
+    send(next, old)
+    assert exact(next, 1) == "L"
+    send(gm, "N")
+    assert exact(next, 1) == "R"
+    event("stale-ack-ignored", obj())
+    send(gm, "Y")
+    assert exact(next, 1) == "D" && exact(gm, 1) == "D"
+    event("player-closed-on-control-loss", obj())
+    close(next)
+    close(gm)
+}
+
+// An identity-lost peer may see a reset, EOF or a single explicit refusal.
+// A different error or a successful reply is never interchangeable with EOF.
+priv fn lost_identity(fd: i32, request: J) needs { OS } {
+    let sent = OS.write(fd, "${request.raw()}\n", 15000)
+    if sent == -2 { return }
+    assert sent == 0
+    let reply: Vec<u8> = []
+    let end = now()+15000
+    while true {
+        let start = now()
+        assert start < end && ready(fd, end-start)
+        let b = Vec.filled<u8>(4096, 0)
+        let n = OS.read(fd, mut b.items.slice_mut(0,4096))
+        if n == 0 || n == -2 { break }
+        assert n > 0
+        reply.push_bytes(b.view_of()[0..n.to_u64()])
+        assert reply.len() <= MAX_FRAME+1
+    }
+    if !reply.is_empty() { assert error_kind(decode(utf8(reply), MAX_FRAME)) == "ipc.identity" }
+}
+
+priv fn runtime_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let path = "$root/tiny.campaign"
+    let create = command(root, [binary(), "create", path.clone()])
+    create.set("CGM_STATE_DIR", root)
+    create.set("CGM_DIAGNOSTICS", "")
+    assert create.run().code == 0
+    let t = fixture(root, path, "$root/campaign-owner")
+    executable_copy("${release()}/campaign-owner", t.exe)
+    for name in ["campaign-gm", "campaign-player"] { executable_copy(executable(), "$root/$name") }
+    let owner = runtime_owner(t)
+    let monitor = OS.socket(z("$root/observations"), 1)
+    assert monitor >= 0
+    let watch = t.ordinary(owner.pid)
+    watch.deny("state.head", obj(), "access.denied")
+    watch.deny("hello", t.offer().s("nonce", "incorrect"), "binding.mismatch")
+    watch.deny("hello", hello(), "binding.mismatch")
+    watch.deny("hello", t.offer().put("capabilities",words(["gm.control"])), "capability.unsupported")
+    let binding = watch.call("hello", t.offer())
+    watch.deny("hello", t.offer(), "access.denied")
+    watch.deny("gm.launch", obj().s("role","gm"), "invalid.params")
+    watch.deny("presenter.start", obj(), "access.denied")
+    watch.deny("media.collect", obj(), "access.denied")
+    assert !watch.get("catalog.methods").list().contains(word("media.collect"))
+    watch.deny("catalog.describe",obj().s("method","media.collect"),"method.not_found")
+    assert watch.get("state.watch").text("revision") == "0"
+    let first = runtime_edit(binding, "First", "0")
+    let notification = frame("absent", "campaign.edit", first).without(["id"])
+    send(watch.fd(), "${notification.raw()}\n")
+    assert watch.get("state.head").text("revision") == "0"
+    let receipt = json(rpc_cli(root, path, "campaign.edit", first, [], "").ok())
+    watch.hint("1", "0")
+    assert json(rpc_cli(root, path, "campaign.edit", first, [], "").ok()) == receipt
+    // An intervening duplicate hint fails immediate response matching.
+    assert watch.get("state.head").text("revision") == "1"
+    let _ = json(rpc_cli(root,path,"campaign.edit",runtime_edit(binding,"Second","1"),[],"").ok())
+    watch.hint("2", "0")
+    let proof = runtime_scopes(t, owner.pid)
+    trusted_children(mut watch, monitor)
+    close(monitor)
+    assert owner.finish().code == 0
+
+    let reopened = runtime_owner(t)
+    let p = t.ordinary(reopened.pid)
+    p.deny("hello",t.offer().put("capabilities",words(limited())).s("proof",proof),"access.denied")
+    assert p.call("hello",t.offer()).text("nonce") != binding.text("nonce")
+    assert p.get("history.status") == empty_history() && p.call("campaign.edit",first) == receipt
+    assert p.get("state.head").text("revision") == "3"
+    rename(t.lock, "$root/original-lock")
+    write(t.lock, "")
+    lost_identity(p.fd(), frame("lost","campaign.edit",runtime_edit(binding,"Forbidden","3")))
+    p.close()
+    assert reopened.finish().code == 76
+    let killed = runtime_owner(t)
+    let live = t.ordinary(killed.pid)
+    let _ = live.call("hello", t.offer())
+    assert live.get("state.head").text("revision") == "3"
+    killed.signal(9)
+    assert killed.finish().code == -9
+    live.close()
+    let restored = runtime_owner(t)
+    let again = t.ordinary(restored.pid)
+    let _ = again.call("hello", t.offer())
+    assert again.call("campaign.edit", first) == receipt && again.get("state.head").text("revision") == "3"
+    again.close()
+    assert restored.finish().code == 0
+    let last = runtime_owner(t)
+    let idle = t.ordinary(last.pid)
+    idle.reader.eof()
+    assert last.finish().code == 0
+    idle.close()
+}

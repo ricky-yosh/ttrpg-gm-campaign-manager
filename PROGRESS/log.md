@@ -2,13 +2,25 @@
 
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 
-## Resume on the local dev branch
+The commands and artifact paths below describe the revisions tested then.
+Process-test links point to their current equivalents. See the
+[Blood trial index](../tests/native/README.md) for current commands.
+See the [Linux comparison](native-tests.md) for the port. Earlier Mac
+results do not qualify the replacement drivers.
 
-Use `git status -sb`, `git rev-parse HEAD` and `git worktree list`. The integration
-branch is `codex/dev`, based on personal origin/main at `56e826a`. The original
-worker transfer was a local fast-forward to `0f605be`. Subsequent integration
-keeps the reviewed worker commits as ancestors. No remote publication is part
-of these steps.
+## Hosted beta checks
+
+[PR #20](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/20)
+landed on `main` at `4e2df4c`. The PR head `0c8ac9b`, Actions merge `e0c48e4`
+and squash share tree `77d47a25fe939711bb9c0e7d249f6299dfbc8a02`.
+[Ubuntu 24.04](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51254901245/job/158322846525)
+passed 289/289 native tests and [macOS 15](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51254901245/job/158322847392)
+passed 346/346. Both jobs built dev and release binaries and passed smoke
+checks. These runs cover that tree only. Physical display safety remains open.
+
+The earlier log records local work on `codex/dev` from `56e826a`, including
+the fast-forward to `0f605be`. Its worker hashes predate the squash. See
+[where to resume](README.md#where-to-resume) for current instructions.
 
 ## Tested tools and targets
 
@@ -24,6 +36,9 @@ They concern disposable synthetic fixtures. Recheck on Linux before claiming
 either cross-platform gate. Avoid user campaigns and connected audience screens.
 
 ## Continuous build trials
+
+These results predate the [native process driver](native-tests.md) and
+numbered CI builds. They apply only to the revisions and commands recorded here.
 
 At [`92346ea9`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/92346ea9844795be7c31da40ce5b60d4876309b3)
 both [full profiles](../docs/builds.md#choose-a-run) used Blood v0.0.19,
@@ -61,7 +76,7 @@ probe observed `ENOENT` on the losing create. After the [Darwin fix](../pkg/ipc/
   These included five sampled properties with eight cases each. This was
   a package suite before integrating storage.
 - `7b8f691` adds [Blood storage](../pkg/storage/write.blood) and
-  [the process check](../tests/storage/check.py). The native suite passed
+  [the process check](../tests/native/storage.blood). The native suite passed
   12/12, including simulated write and sync cuts. An independent SQLite
   3.50.4 reader observed the old tuple before COMMIT and the new tuple
   after COMMIT on SIGKILL. WAL sizes were 70,072 and 103,032 bytes.
@@ -77,7 +92,7 @@ probe observed `ENOENT` on the losing create. After the [Darwin fix](../pkg/ipc/
   lifecycle, vault and sync. It covered rollback, retry authority, a restored
   epoch with an image and tombstone, and checkpoint invalidation on ID reuse.
 - `41b6067` integrates the ordinary and Debug CLIs, owner and
-  [campaign journeys](../tests/campaign/run.py). See the targeted results below.
+  [campaign journeys](../tests/native/campaign.blood). See the targeted results below.
 
 ```sh
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1
@@ -109,7 +124,7 @@ projector observation with an independent audience observer.
 The current package format uses [Blood bsqlite](../pkg/storage/admission.blood).
 The [regular CLI](../cmd/campaign/README.md), GM and lab use the same typed
 operations against [one owner](../pkg/runtime/owner.blood). Each package is
-independent. The [lab](../tests/lab/host.py) starts fresh synthetic data and
+independent. The [lab](../tests/native/host.blood) starts fresh synthetic data and
 supplies the inherited test channel. Neither Debug nor test fixtures ship.
 
 - `41b6067` passed the Linux ARM64 bsqlite crash/reopen and WAL-only future
@@ -117,21 +132,21 @@ supplies the inherited test channel. Neither Debug nor test fixtures ship.
   probe stopped before execution because it inherited missing UI workspace
   paths. `2d1698d` gives that probe its own package list. The
   [next ARM64 run](#linux-arm64-beta) passed.
-- `0c02275` includes [the audit cases](../tests/audit/run.py) and corrections
+- `0c02275` includes [the audit cases](../tests/native/authority.blood) and corrections
   for a replaced record identity and a delayed acknowledgement. On the Mac,
   14 scoped history observations and 28 headless reveal cases passed using
   development binaries. Earlier worker runs covered seven campaign trials,
   34 recovery trials and seven Debug checks. These apply to the tested builds.
 - `9c63f2d` protects map bytes during transfer, Undo/Redo, plan review and
   presentation. The integration candidate passed 55 native tests and
-  [four media trials](../tests/media/trial.py), including a 97-part transfer.
+  [four media trials](../tests/native/media.blood), including a 97-part transfer.
   `f0744c3` adds bounded local PNG, JPEG and P6 import and verified P6 export.
   The combined CLI trial passed against the development owner.
 - `d769a61` reports a missing receipt as `storage.corrupt` through automatic
   owner launch and preserves the package inventory. The runtime trial checked
   that a player receives no diagnostics environment. A disposable owner paused
   for 100 ms after bind reproduced a discovery failure while the mode changed
-  from 0755 to 0600. The same check passed after the fix. The [regression](../tests/ipc/run.py)
+  from 0755 to 0600. The same check passed after the fix. The [regression](../tests/native/ipc.blood)
   distinguishes an in-progress bind from an unsafe socket without a lock holder.
 - `bf1f1c1` combines worker I/O with proof binding and correlated media replies.
   A focused native run passed 19 tests across IPC, the remote client and the
@@ -215,7 +230,7 @@ independent backup. Development uses only disposable fixtures.
   asynchronously with a five-second handshake, cancellation and no play
   or staging before readiness. Thirteen focused native tests passed.
 - **Q30–31, J3-P.2.** With the development binaries at `5a0c7ee`, the
-  [headless puzzle case](../tests/reveal/steps.py) at `2611a51` passed.
+  [headless puzzle case](../tests/native/lanterns.blood) at `2611a51` passed.
   The owner refused ordinary control. The independent sink captured two
   deliveries, two acknowledgements and one blank. It observed the reviewed
   24 × 24 still after further private play. Finish invalidated the pending
@@ -232,7 +247,7 @@ independent backup. Development uses only disposable fixtures.
   notes preview and keeps name emphasis in place. The combined native run
   passed 34 tests. The inline inspector is available. Detached inspectors
   are unsupported. Keyboard, mouse, IME and monitor routing need human QA.
-- **Q41, J1-M.9.** [The rollback test](../tests/lab/test_debug.py) at
+- **Q41, J1-M.9.** [The rollback test](../tests/native/debug.blood) at
   `5ecd191` passed with the development CLI and lab owner. A single
   `save.before_commit` failure left the original snapshot, history,
   receipt query, Activity and images unchanged. The comparison stayed
@@ -268,11 +283,11 @@ device or shared host folder. The [pinned bootstrap](../scripts/bootstrap-blood.
 and [package preparation](../scripts/prepare.sh) used local archives.
 
 The release owner and CLI passed discovery, media transfer, browsing, guarded
-edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/ipc/run.py)
+edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/native/ipc.blood)
 exited successfully. Both ordinary access denial and the targeted one-shot
 write failure passed after the dev build. The guest reported exit 0.
-These are Linux ARM64 observations. See [continuous builds](#continuous-build-trials)
-for separate Linux x86-64 results.
+These Linux ARM64 observations preceded the [hosted checks](#hosted-beta-checks)
+and [download trials](#continuous-build-trials).
 
 ```sh
 scripts/build.sh release
@@ -300,10 +315,10 @@ Runtime observations are recorded separately below.
   The correction in `76ed904` preserves intervening movement and privacy
   changes. A malformed numeric paste now prevents saving until corrected.
 - **Q48, J2-S.7–8.** A standalone log test did not establish owner behavior.
-  `3b8134d` adds [the macOS process trial](../tests/diagnostics/trial.py).
+  `3b8134d` adds [the macOS process trial](../tests/native/mac_incident.blood).
   Development binaries returned `media.write_failed` from the ordinary
   RPC and CLI. Head, rows and receipt state stayed unchanged. With the owner
-  down, text and JSON exported matching local reports. The [offline cases](../tests/diagnostics/test_offline.py)
+  down, text and JSON exported matching local reports. The [offline cases](../tests/native/diagnostics.blood)
   cover bounded logs separately. Full-volume failure, locale, upgrade and
   damaged-log cases across all interfaces remain unqualified.
 
@@ -332,7 +347,7 @@ and user actions were synthetic.
   signature checks. The assembled app failed because the launcher did
   not seal its resources. The revised [Mac packaging](../scripts/build.sh)
   uses only ad hoc signing and verifies the staged bundle before installation.
-  The [distribution regression](../tests/lab/test_debug.py) failed on
+  The [distribution regression](../tests/native/distribution.blood) failed on
   the original app and passed on a temporary bundle made from those same
   executables. Changing the temporary embedded manifest caused strict
   verification to fail as expected. Independent review cleared the fix.
@@ -350,7 +365,7 @@ and user actions were synthetic.
   option, projector and full performance trial were excluded.
 - **Q05, Q17–18, Q22, Q36.** A regression at `2b90e2f` reproduced internal
   condition keys in the encounter comparison. After the fix, 12 native
-  tests passed with zero lint findings. The [integrated hidden window](../tests/gm/run.py)
+  tests passed with zero lint findings. The [integrated hidden window](../tests/native/mac.blood)
   built from that revision passed with the paired CLI and lab owner. It
   retained the two-line draft, focus and caret through an external pin
   move, showed the quiet cue and saved both edits. This test never arms
@@ -372,7 +387,7 @@ python3 -I tests/gm/run.py build/dev build/release
 
 ## Open work
 
-Use the [first session guide](../docs/beta.md) for beta testing. Work on
-`codex/dev` and keep it local. The implementation worktrees are integrated.
+Use the [first session guide](../docs/beta.md) for beta testing and follow
+the [current branch guidance](README.md#where-to-resume).
 The [queue](queue.md) separates remaining manual checks from proposals
 and trial defaults. No representative campaign or legacy import is approved.

@@ -1,0 +1,160 @@
+namespace trial;
+
+// The production receiver writes exact wire bytes, its decoded plane (or
+// independent RGB hash), swap and ACK to a second socket. A lease seals each
+// observation interval. No unauthorized intermediate swap may disappear.
+priv const CHUNK: u64 = 196608
+priv fn lease(token: str, deadline: u64) -> J { obj().s("generation",token).n("deadline",deadline) }
+priv fn blank_event() -> J { obj().s("kind","blank") }
+priv fn wire(packet: J) -> J { obj().s("kind","wire").s("raw","${packet.raw()}\n").put("value",packet) }
+priv fn lowercase_hex(s: str) -> bool {
+    if s.is_empty() { return false }
+    for c in s.chars() { if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false } }
+    true
+}
+priv fn fingerprint(pixels: str, width: u64, height: u64) -> str {
+    assert pixels.len() == width*height*6 && lowercase_hex(pixels)
+    sha("RGB8/$width/$height/$pixels")
+}
+priv fn frame_digest(pixels: str) -> str { fingerprint(pixels,2,2) }
+pub fn Trial.token(t: Trial) -> J { obj().s("generation",t.generation) }
+pub fn Trial.status(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } { t.control.get("presenter.status") }
+
+pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let seen = std.mem.take(mut t.started)
+    let matched = false
+    while true {
+        let observation = decode(t.sink.line(),MAX_FRAME)
+        let kind = observation.text("kind")
+        if kind == "done" {
+            assert observation == obj().s("kind","done")
+            if matched { break }
+            continue
+        }
+        if kind == "wire" {
+            let packet = decode(observation.text("raw"),MAX_FRAME)
+            assert !observation.has("value")
+            observation = observation.put("value",packet)
+            matched = packet == barrier
+            if packet.has("pixels") && packet.text("generation") == t.generation {
+                t.parts.push(packet.text("pixels"))
+            }
+        }
+        if kind == "swap" {
+            if observation.has("rgbHash") {
+                t.swaps.push(observation.clone())
+                event("receiver",observation)
+                assert t.parts.len() == observation.num("width")*observation.num("height")*6
+                assert sha(unhex(t.parts)) == observation.text("rgbHash")
+                assert !observation.has("pixels")
+                observation = observation.without(["rgbHash"]).s("pixels",t.parts)
+            }
+            t.parts = ""
+        }
+        t.record_player(observation)
+        seen.push(observation)
+        if kind == "blank" { assert barrier.value.is_null(); break }
+    }
+    seen
+}
+pub fn Trial.blank(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.receiver.pid > 0
+    let seen = t.capture(J {})
+    t.sink.eof()
+    t.sink.close()
+    assert t.receiver.finish().code == 0
+    seen
+}
+pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let deadline = now()+4500
+    let status = t.control.call("presenter.start",obj().n("deadline",deadline))
+    if t.receiver.pid > 0 { assert t.blank() == [blank_event()] }
+    t.generation = status.text("generation")
+    t.deadline = deadline
+    assert !t.routes.is_empty()
+    let route = t.routes[0]
+    t.routes = t.routes.slice(1,t.routes.len())
+    let (sink, child) = pair(true)
+    let cmd = command(t.root,[t.lab.clone(),"--receiver"])
+    cmd.pass = [route,child]
+    t.receiver = cmd.start()
+    t.receiver.close_in()
+    close(route)
+    close(child)
+    t.sink = Stream { fd: sink }
+    t.parts = ""
+    t.started = []
+    // Wait for Start before sending content. Include the unconsumed lease
+    // in the first drain so a slow fork never eats the delivery ACK window.
+    let initial = lease(t.generation,t.deadline)
+    t.started = t.capture(initial)
+    status
+}
+pub fn Trial.drain(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    t.deadline = std.num.max(now()+4500,t.deadline+1)
+    let marker = lease(t.generation,t.deadline)
+    let _ = t.control.call("presenter.renew",marker)
+    let result = t.capture(marker)
+    while t.status().yes("pending") { assert now() < t.deadline }
+    result
+}
+
+pub struct Plane {
+    pixels: str = "",
+    frame: u64 = 0,
+    redraw: bool = true,
+    width: u64 = 2,
+    height: u64 = 2,
+}
+priv fn plane(pixels: str, frame: u64) -> Plane { Plane { pixels: pixels.clone(), frame } }
+priv fn header(generation: str, plane: Plane, limit: u64) -> J {
+    obj().s("generation",generation).n("frame",plane.frame).n("deadline",limit)
+        .s("digest",fingerprint(plane.pixels,plane.width,plane.height)).n("width",plane.width).n("height",plane.height)
+}
+priv fn chunk_at(data: str, index: u64) -> str {
+    let end = std.num.min(data.len(),index+CHUNK)
+    data[index..end].clone()
+}
+priv fn check_events(events: Vec<J>, generation: str, deadline: u64, initial: u64, view: Plane) needs { OS } {
+    assert generation.len() == 32 && lowercase_hex(generation)
+    let i: u64 = 0
+    if initial > 0 {
+        assert initial < deadline && events[i] == wire(lease(generation,initial))
+        i += 1
+    }
+    if !view.pixels.is_empty() {
+        assert view.frame > 0 && i < events.len()
+        let limit = events[i].get("value").num("deadline")
+        assert limit > 0 && limit <= now()+2000
+        let head = header(generation,view,limit)
+        let offset: u64 = 0
+        while offset < view.pixels.len() {
+            let packet = head.n("offset",offset).s("pixels",chunk_at(view.pixels,offset))
+            assert events[i] == wire(packet)
+            i += 1
+            offset += CHUNK
+        }
+        let swap = obj().s("kind","swap").n("width",view.width).n("height",view.height)
+            .s("pixels",view.pixels).put("redraw",flag(view.redraw))
+        assert events[i] == swap
+        let ack = head.only(["generation","frame","digest"])
+        assert events[i+1] == obj().s("kind","ack").s("raw","${ack.raw()}\n")
+        i += 2
+    } else { assert view.frame == 0 }
+    assert events.len() == i+1 && events[i] == wire(lease(generation,deadline))
+}
+pub fn Trial.expect(mut t: Trial, view: Plane, start: bool) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let initial = if start { t.deadline } else { 0 }
+    if start { assert initial > 0 }
+    let events = t.drain()
+    check_events(events,t.generation,t.deadline,initial,view)
+    events
+}
+pub fn Trial.quiet(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.expect(Plane {},false)
+}
+pub fn Trial.end_view(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let token = t.token()
+    assert t.control.call("presenter.stop",token).text("mode") == "stopped"
+    assert t.blank() == [blank_event()]
+}

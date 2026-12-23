@@ -20,6 +20,9 @@ The application runs offline without Blood or a source checkout.
    archive **before** extracting it. Stop on any mismatch. A checksum detects
    changed bytes. Download only from a trusted run.
 
+Failed build jobs retain synthetic input and result manifests separately
+for troubleshooting. They exclude the raw event streams and player captures.
+
 | Target | Inner archive | Included |
 | --- | --- | --- |
 | Apple Silicon, macOS 15+ with Metal | `Campaign-GM-<version>-macos-arm64-<sha>.zip` | Campaign GM.app with launcher, GM, player, puzzle helper, owner and ordinary CLI |
@@ -104,12 +107,17 @@ use Python 3, Clang 18, LLD 18 and OpenSSL headers (`libssl-dev`). Put
 `/usr/lib/llvm-18/bin` first on PATH. On Mac use Xcode Command Line Tools
 and Node 24 for the puzzle checks. From a clean checkout with the pinned
 compiler selected, use these steps in place of the release build and launch.
+Process checks need the system SQLite runtime (`libsqlite3-0` on Ubuntu)
+as an independent test oracle. The app uses pure Blood bsqlite.
 
 ```sh
 scripts/check-blood.sh
 scripts/prepare.sh
 scripts/blood pkg lock --offline
-git diff --exit-code HEAD -- package.lock
+(cd tests && ../scripts/blood pkg lock --offline)
+git diff --exit-code HEAD -- package.lock tests/package.lock
+python3 scripts/check-coverage.py
+python3 scripts/check-doc-links.py
 scripts/test.sh
 BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused
 BLOOD_JOBS=1 scripts/build.sh dev
@@ -118,11 +126,23 @@ scripts/test.sh --smoke
 ```
 
 For full checks omit `--focused` and replace `--smoke` with `--integration`.
-Both process modes need the existing dev and release builds. The
-[integration driver](../scripts/ci/integration.py) adds create/save/reopen,
-recovery, owner and IPC races, access, service, history, private output,
-Pause, reconnect, blanking, rollback and distribution checks. It uses only
-synthetic fixtures. See the [model bounds](../tests/verification/README.md).
+Both modes need the existing dev and release builds. Keep the same
+[build number](beta.md#building-and-checking-changes) throughout. The
+[native driver](../scripts/trial.sh) runs the [process suites](../tests/native/README.md)
+sequentially on disposable fixtures, including create/save/reopen, recovery,
+owner races, permissions, private output, Pause, reconnect, blanking and rollback.
+Full runs check [evidence hashes](../scripts/ci/integration.py), both render sizes,
+the extended storage simulation and applicable Mac comparisons. See the
+[model bounds](../tests/verification/README.md). Run just the affected boundary
+with e.g. `scripts/test.sh --trial ipc` while developing.
+
+On Mac both profiles also run the original bundle comparison after the native checks.
+Full Mac trials need an unprivileged user and `/usr/bin/sandbox-exec`. See the
+[remaining comparison criteria](../tests/native/mac-comparison.md).
+
+```sh
+PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts
+```
 
 The [package verifier](../scripts/ci/distribution.py) needs a clean release build
 whose revision matches HEAD. Use an unused destination under `build`.
@@ -152,9 +172,10 @@ remain separate from automated results.
   have separate pins. Download caches are keyed by runner, architecture,
   compiler, lock and build inputs. Only main populates them. Every hit is
   hashed again. No compiler store or test verdict is restored.
-- [package.lock](../package.lock) currently contains no external resolutions.
-  The SDK packages are verified workspace copies. Run `scripts/blood pkg lock --offline`
-  after intentional dependency changes and review the diff. Changes to the
+- The [app lock](../package.lock) and [driver lock](../tests/package.lock)
+  currently contain no external resolutions. The SDK packages are verified
+  workspace copies. Regenerate the affected lock offline after intentional
+  dependency changes and review the diff. Changes to the
   [puzzle source](../cmd/puzzle/lanterns.ts) also require reviewing the generated bundle and digest.
 - The infrastructure job verifies tool downloads and runs actionlint,
   ShellCheck and [zizmor](https://docs.zizmor.sh/audits/#known-vulnerable-actions).

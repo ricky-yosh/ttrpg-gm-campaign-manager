@@ -98,7 +98,7 @@ def campaign(binaries, options):
     socket = runtime / (identity + ".sock")
 
     def session(*args, data=b""):
-        # As in tests/campaign, own the process explicitly. The normal CLI
+        # Own the process explicitly for each synthetic reopen. The normal CLI
         # auto-starts a detached owner, which a timeout could leave behind.
         with child([binaries / "campaign-owner", package], options) as owner:
             deadline = time.monotonic() + TIMEOUT

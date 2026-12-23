@@ -1,0 +1,103 @@
+namespace trial;
+
+// A fresh unprivileged macOS account can set this flag on its own test
+// directory. The parent supervisor also restores both changes on failure.
+priv fn incident_cleanup(scratch: str) -> bool needs { OS, std.sys.Fs } {
+    let path = scratch.clone()
+    for name in ["cgm-lab-0","cgm-lab-incident","private-filename.campaign"] {
+        path = "$path/$name"
+        let .Ok(info) = try std.sys.Fs.lstat(path) else { return true }
+        if info.kind != .Dir { return false }
+    }
+    if permissions(path) == 0 && OS.chmod(z(path),448) != 0 { return false }
+    let dir = "$path/assets"
+    let .Ok(info) = try std.sys.Fs.lstat(dir) else { return true }
+    info.kind == .Dir && OS.immutable(z(dir),0) == 0
+}
+
+priv fn rejected_asset(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = asset(4,2,hex("OLD"))
+    let next = asset(4,2,hex("INK"))
+    let _ = t.cli("media.put",old.inline())
+    put_harbor(mut t,old,4,2,false,"0")
+    let bodies = obj().put("session:one",obj().s("name","Game"))
+        .put("note:one",obj().s("session","session:one").s("text","private-note"))
+        .put("npc:one",obj().s("name","unpublished-name"))
+    let _ = t.data.call("campaign.edit",seed_edit(t.binding,"seed",bodies))
+    assert t.data.get("catalog.methods").list().contains(word("map.replaceImage"))
+    let before = t.state()
+    let files = obj().n(old.digest,old.size)
+    assert inventory(t.path) == files
+    let request = mutation(t.binding,"private-request",guards([HARBOR],"1"))
+        .s("id",HARBOR).s("oldDigest",old.digest).merge(next.inline())
+    let error = json(r#"{"code":-32000,"message":"Campaign operation failed","data":{"kind":"media.write_failed","current":{},"affected":[],"retry":"stop"}}"#)
+    let assets = "${t.path}/assets"
+    assert t.valid() && stat(assets).kind == .Dir && OS.immutable(z(assets),1) == 0
+    assert permissions(assets) == 448
+    let id = t.data.send_request("map.replaceImage",request,"")
+    let response = t.data.read()
+    let result = rpc_cli(t.root,t.path,"map.replaceImage",request,[],"")
+    assert OS.immutable(z(assets),0) == 0
+    assert response == obj().s("jsonrpc","2.0").s("id",id).put("error",error)
+    assert result.code == 1 && result.err == "" && json(result.out) == obj().put("error",error)
+    assert t.state() == before && inventory(t.path) == files
+    assert t.data.call("receipt.get",request.only(["key"])) == obj().put("receipt",J {})
+}
+
+priv fn wall_hour(root: str) -> u64 needs { OS } {
+    decimal(command(root,["/bin/date","+%s"]).run().ok().trim()) / 3600
+}
+priv fn incident_records(root: str, start: u64) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let directory = "$root/state/diagnostics"
+    let build = json(read("${release()}/manifest.json")).num("build")
+    let major = decimal(command(root,["/usr/bin/sw_vers","-productVersion"]).run().ok().split(".")[0])
+    let arch = command(root,["/usr/bin/uname","-m"]).run().ok().trim()
+    let fields = obj().n("version",1).n("build",build).s("os","macOS").n("major",major).s("arch",arch)
+        .s("operation","save").s("phase","media").s("kind","media.write_failed").s("outcome","failed")
+    assert names(directory) == ["0.json","1.json"]
+    let rows: Vec<J> = []
+    for name in names(directory) {
+        let path = "$directory/$name"
+        assert stat(path).kind == .File && permissions(path) == 384
+        let item = json(read(path))
+        let hour = item.num("hour")
+        let ref = item.text("reference")
+        assert uuid4(ref) && start <= hour && hour <= wall_hour(root)
+        assert item == fields.s("reference",ref).n("hour",hour)
+        rows.push(item)
+    }
+    assert rows[0].get("reference") != rows[1].get("reference")
+    array(rows)
+}
+priv fn offline_report(root: str, records: J) needs { OS, std.sys.Env } {
+    let c = command(root,[binary()])
+    let help = incident(c,"--help")
+    assert help.contains("diagnostics list") && help.contains("diagnostics export")
+    let listed = json(incident_call(c,["diagnostics","list","--json"],0))
+    assert listed == obj().put("incidents",records).put("gap",flag(false))
+    let row = records.at(0)
+    let args: Vec<str> = ["diagnostics","export",row.text("reference")]
+    let heading = "Campaign GM build ${row.num("build")} on macOS ${row.num("major")} (${row.text("arch")})"
+    let message = "Operation `save`, phase `media`, error `media.write_failed`. The media write failed."
+    let expected = "$heading\n\n$message\n\n- Steps to reproduce (omit private details)\n- Expected result\n- Observed result"
+    assert incident_call(c,args,0) == "$expected\n"
+    args.push("--json")
+    assert json(incident_call(c,args,0)) == obj().s("text",expected)
+}
+priv fn incident_trial(directory: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert mac() && OS.uid() != 0
+    let root = nested(directory,"incident")
+    let t = prepare(root,.Release,false)
+    let renamed = "$root/private-filename.campaign"
+    rename(t.path,renamed)
+    t.path = renamed
+    t.launch()
+    let start = wall_hour(root)
+    rejected_asset(mut t)
+    let rows = incident_records(root,start)
+    assert t.stop().is_empty() && permissions(t.path) == 448
+    chmod(t.path,0)
+    offline_report(root,rows)
+    chmod(t.path,448)
+    assert !exists("${runtime()}/${t.key}.sock") && incident_records(root,start) == rows
+}

@@ -1,5 +1,15 @@
 namespace engine
 
+/// Unit tests exercise the same routes without writing the account's incident log.
+priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    perform(mut owner, session, method, raw, nowMs, beforeCommit) catch {
+        ConfirmedRollback {} => fail contract.Problem { kind: "storage.write_failed" }
+        _ => ?
+    }
+}
+
 priv fn test_client(owner: Owner) -> wire.Session {
     wire.Session {
         id: 1, role: "data", caller: "local", generation: "1", editor: true,

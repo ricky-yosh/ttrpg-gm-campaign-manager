@@ -1,0 +1,214 @@
+namespace trial;
+
+priv fn token_move(t: Trial, key: str, version: str, y: u64) -> J {
+    mutation(t.binding,key,obj().s("map:a","1").s("token:a",version))
+        .s("id","token:a").s("map","map:a").n("x",0).n("y",y).s("actor","agent")
+}
+priv fn activity(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let page = t.data.get("activity.list")
+    assert !page.yes("more")
+    page
+}
+priv fn history_state(mut t: Trial, keys: Vec<str>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let records = t.snapshot()
+    let hash = records.get("map:a").get("body").text("image")
+    let media = t.data.call("media.get",obj().s("digest",hash))
+    assert sha(unhex(media.text("hex"))) == hash
+    let state = obj().put("rows",records).put("head",t.data.get("state.head")).put("media",media).put("activity",activity(mut t))
+    let receipts: Vec<J> = []
+    for key in keys { receipts.push(t.data.call("receipt.get",by_key(key)).get("receipt")) }
+    state.put("receipts",array(receipts)).put("stacks",t.data.get("history.status")).put("presenter",t.status())
+}
+priv fn history_replay(mut t: Trial, method: str, params: J, receipt: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let head = t.data.get("state.head")
+    assert t.data.call("receipt.get",params.only(["key"])) == obj().put("receipt",receipt)
+    assert t.cli(method,params) == receipt
+    t.data.deny(method,params.s("actor","human"),"conflict.key")
+    assert t.data.get("state.head") == head
+}
+priv fn independent_undo(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let first = token_move(t,"move","1",0)
+    let before = t.data.call("record.get",by_id("token:a")).get("body")
+    let saved = t.cli("token.move",first)
+    assert saved.text("revision") == "2" && saved.yes("undoable")
+    assert t.cli("history.status",obj()) == stacks(["clue-v1","move"],[])
+    let changed = t.data.call("record.get",by_id("token:a")).get("body")
+    assert changed == before.n("x",0).n("y",0)
+    let body = obj().s("session","session:one").s("text","Keep")
+    let params = edit(t.binding,"note",guards(["note:one","session:one"],"1"),obj().put("note:one",body))
+    assert t.cli("campaign.edit",params).text("revision") == "3"
+    let expected = t.snapshot()
+    assert expected.get("note:one").get("body").text("text") == "Keep"
+    for i in 0..2 {
+        let (key,target,rev,token,latest) = if i == 0 {
+            ("undo","move","4",before.clone(),stacks(["clue-v1","note"],["undo"]))
+        } else {
+            ("redo","undo","5",changed.clone(),stacks(["clue-v1","note","redo"],[]))
+        }
+        let request = reversal(t,key,target)
+        let method = "history.$key"
+        let receipt = t.cli(method,request)
+        assert receipt == receipt_expected(key,rev,["token:a"])
+        history_replay(mut t,method,request,receipt)
+        assert t.data.get("history.status") == latest
+        expected = expected.put("token:a",row("token:a",token).s("version",rev))
+        assert t.snapshot() == expected
+    }
+    let groups = activity(mut t).get("groups")
+    assert groups.column("key") == words(["clue-v1","move","note","undo","redo"])
+    event("history",obj().put("revisions",groups.column("revision")).n("exactRetries",2).n("changedKeysRejected",2))
+}
+priv fn overlapping(mut t: Trial, redo: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let first = token_move(t,"move","1",0)
+    let _ = t.data.call("token.move",first)
+    if redo { let undo = reversal(t,"undo","move"); let _ = t.data.call("history.undo",undo) }
+    let next = token_move(t,"overlap",if redo { "3" } else { "2" },1)
+    let overlap = t.data.call("token.move",next)
+    let method = if redo { "history.redo" } else { "history.undo" }
+    let params = reversal(t,"refused",if redo { "undo" } else { "move" })
+    let keys: Vec<str> = ["move","undo","overlap","refused"]
+    let before = history_state(mut t,keys)
+    assert before.get("receipts").at(3).value.is_null()
+    let error = t.refuse(method,params,"conflict.version")
+    assert error.get("data").get("current") == obj().s("token:a",overlap.text("revision"))
+    assert history_state(mut t,keys) == before
+    event("overlap-refused",overlap.only(["revision"]).s("method",method))
+}
+priv fn history_watch(t: Trial, cursor: J, revision: str, cutoff: str, groups: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let part = t.cli("state.watch",cursor)
+    assert part.text("epoch") == cursor.text("epoch") && part.text("campaign") == t.binding.text("campaign")
+    assert part.num("count") == 1 && part.num("index") == 0 && part.text("continuation") == ""
+    assert part.num("bytes") == part.text("data").len() && !part.yes("resyncRequired")
+    let data = json(part.text("data"))
+    assert data.get("rows") == array([]) && data.get("groups") == groups
+    assert part.text("revision") == revision && part.text("cutoff") == cutoff
+}
+priv fn history_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let seed = t.clue()
+    let cursor = t.binding.only(["epoch"]).s("after","1")
+    history_watch(t,cursor,"1","0",array([]))
+    let params = token_move(t,"move","1",0)
+    let saved = t.cli("token.move",params)
+    let keys: Vec<str> = ["clue-v1","move","undo"]
+    let state = history_state(mut t,keys)
+    assert state.get("receipts") == array([seed.clone(),saved.clone(),J {}])
+    let groups = state.get("activity").get("groups")
+    let hidden = groups.at(groups.len()-1)
+    assert hidden.text("key") == "move"
+    t.data.deny("history.clearActivity",obj(),"access.denied")
+    t.data.deny("history.clearUndo",obj(),"access.denied")
+    assert history_state(mut t,keys) == state
+    assert t.control.get("history.clearActivity") == obj()
+    state = state.put("head",state.get("head").s("cutoff","2"))
+        .put("activity",json(r#"{"groups":[],"cutoff":"2","more":false}"#))
+    assert history_state(mut t,keys) == state
+    history_watch(t,cursor,"2","2",array([hidden.clone()]))
+    let query = obj().s("target","token:a")
+    assert t.data.call("history.query",query).num("count") == 0
+    history_replay(mut t,"token.move",params,saved)
+    assert history_state(mut t,keys) == state
+    let undo = reversal(t,"undo","move")
+    let receipt = t.cli("history.undo",undo)
+    assert receipt.text("revision") == "3"
+    state = history_state(mut t,keys)
+    assert state.get("stacks") == stacks(["clue-v1"],["undo"])
+    assert state.get("activity").get("groups").column("key") == words(["undo"])
+    assert state.get("receipts") == array([seed,saved.clone(),receipt.clone()])
+    assert state.get("rows").get("token:a").get("body") == hidden.get("changes").at(0).get("before").get("body")
+    assert t.control.get("history.clearUndo") == obj()
+    state = state.put("stacks",empty_history())
+    assert history_state(mut t,keys) == state
+    let expired = reversal(t,"expired","undo")
+    t.data.deny("history.redo",expired,"history.expired")
+    for i in 0..2 {
+        if i == 1 { t.restart() }
+        history_replay(mut t,"token.move",params,saved)
+        history_replay(mut t,"history.undo",undo,receipt)
+        assert history_state(mut t,keys) == state
+        assert t.data.call("history.query",query).get("groups").column("revision") == words(["3"])
+    }
+}
+
+priv fn journal_since(mut t: Trial, after: u64, latest: u64, required: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let cursor = t.binding.only(["epoch"]).s("after","$after")
+    let first = t.data.call("state.changesSince",cursor)
+    assert first.text("revision") == "$latest" && first.yes("resyncRequired") == required
+    assert first.text("campaign") == t.binding.text("campaign") && first.text("epoch") == t.binding.text("epoch")
+    let pages = transfer(mut t.data,first,false).pages
+    assert pages.len() == 1
+    let data = pages[0]
+    if required {
+        let records = t.snapshot()
+        assert data.get("groups") == array([]) && data.get("rows").len() == records.len()
+        let seen = Set.new<str>()
+        for r in data.get("rows").list() { assert seen.insert(r.text("id")) && r == records.get(r.text("id")) }
+    } else { assert data.get("rows") == array([]) }
+    data.get("groups")
+}
+priv fn recent(keys: Vec<str>, cap: u64) -> Vec<str> {
+    keys.slice(keys.len()-std.num.min(keys.len(),cap),keys.len())
+}
+priv fn count_expiry(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let seed = t.clue()
+    let keys: Vec<str> = ["clue-v1"]
+    let visible = J {}
+    let journal = J {}
+    let early = J {}
+    let original = J {}
+    // All 1,000 edits share one persistent release stdio CLI.
+    let checkpoints: Vec<u64> = [100,101,500,501,1000,1001]
+    for rev in 2..1002 {
+        let body = obj().s("session","session:one").s("text","Turn $rev")
+        let params = edit(t.binding,"note-$rev",obj().s("session:one","1").s("note:one","${rev-1}"),obj().put("note:one",body))
+        let result = t.data.call("campaign.edit",params)
+        assert result.text("revision") == "$rev" && result.yes("undoable")
+        keys.push(params.text("key"))
+        if rev == 2 { early = params; original = result }
+        if !checkpoints.contains(rev) { continue }
+        assert t.data.get("history.status") == stacks(recent(keys,100),[])
+        visible = activity(mut t).get("groups")
+        assert visible.column("key") == words(recent(keys,500))
+        journal = journal_since(mut t,rev-std.num.min(rev,1000),rev,false)
+        assert journal.column("key") == words(recent(keys,1000))
+        assert array(journal.list().slice(journal.len()-visible.len(),journal.len())) == visible
+        for group in journal.list() {
+            let n = decimal(group.text("revision"))
+            if n > 1 {
+                let change = one(group.get("changes"))
+                assert group.text("key") == "note-$n" && change.get("before").text("version") == "${n-1}"
+                assert change.get("after").text("version") == "$n"
+                assert change.get("after").get("body").text("text") == "Turn $n"
+            }
+        }
+        event("checkpoint",obj().n("revision",rev).n("undo",std.num.min(100,rev)).n("activity",visible.len()).n("journal",journal.len()))
+    }
+    let expired = reversal(t,"expired","clue-v1")
+    t.data.deny("history.undo",expired,"history.expired")
+    assert t.data.call("receipt.get",by_key("expired")) == obj().put("receipt",J {})
+    for i in 0..2 {
+        if i == 1 { t.restart() }
+        assert t.data.call("receipt.get",by_key("clue-v1")) == obj().put("receipt",seed)
+        assert t.clue() == seed
+        history_replay(mut t,"campaign.edit",early,original)
+        assert t.data.get("history.status") == (if i == 1 { empty_history() } else { stacks(recent(keys,100),[]) })
+        assert activity(mut t).get("groups") == visible
+        assert journal_since(mut t,0,1001,true) == array([]) && journal_since(mut t,1,1001,false) == journal
+    }
+    let sizes: Vec<J> = []
+    for g in journal.list() { sizes.push(number(g.raw().len())) }
+    event("journal-bytes",array(sizes))
+}
+priv fn history_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,true)
+    match name {
+        "independent" => independent_undo(mut t),
+        "overlapping-undo" => overlapping(mut t,false),
+        "overlapping-redo" => overlapping(mut t,true),
+        "controls" => history_controls(mut t),
+        "count-limits" => count_expiry(mut t),
+        _ => { assert false },
+    }
+    assert t.stop().is_empty()
+}

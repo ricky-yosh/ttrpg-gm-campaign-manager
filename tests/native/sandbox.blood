@@ -1,0 +1,212 @@
+namespace trial;
+
+// Gate H development probe only. The legacy synthetic helper runs out of
+// process under its existing sandbox-exec profile. Never run a user bundle.
+priv const ANSWER: str = "indigo-hidden-gate"
+priv const CROSS: str = "{\"turn\":1,\"lights\":186}\n"
+priv const PRESS: str = "{\"turn\":1,\"cell\":4}\n"
+priv const FIXED: str = "e2b086ac8920049cc7e2e521b8f15f749e6feda57dd4a218420ed525ba6187a8"
+
+priv fn permissions_row(path: str) -> J needs { OS, std.sys.Fs } {
+    let uid: i32 = -1
+    let gid: i32 = -1
+    let name = if path == "" { "" } else { z(path) }
+    assert OS.ids(name,mut uid,mut gid) == 0 && uid >= 0 && gid >= 0
+    let user = obj().n("uid",uid.to_u64()).n("gid",gid.to_u64())
+    if path == "" { user } else { user.n("mode",stat(path).mode.to_u64() & 4095) }
+}
+priv fn sandbox_inputs(root: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let project = base()
+    let node = env("TRIAL_NODE")
+    let version = command(root,[node.clone(),"--version"]).run().ok().trim()
+    let source = "$project/cmd/puzzleprobe/lanterns.ts"
+    let js = r#"process.stdout.write(require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(0,"utf8")))"#
+    let build = command(root,[node,"--disable-warning=ExperimentalWarning","-e",js]).start()
+    send(build.input,read_bytes(source))
+    let bundle = build.finish().ok()
+    assert bundle.len() == 300 && sha(bundle) == FIXED
+    let macos = command(root,["/usr/bin/sw_vers","-productVersion"]).run().ok().trim()
+    let permissions = obj().put("driver",permissions_row("")).put("fixtureSource",permissions_row(source))
+        .put("helper",permissions_row("$project/build/puzzleprobe")).put("preview",permissions_row("$project/build/puzzlepreview"))
+        .put("policy",permissions_row("$project/cmd/puzzleprobe/darwin.sb"))
+    let denials = words(["campaign read","profile write","TCP loopback","UNIX RPC","fork","exec /usr/bin/true",
+        "ambient environment and descriptors","fetch","WebSocket","require","read","picker","navigation","clipboard",
+        "process","campaign RPC","stage","publish"])
+    let limits = obj().n("bundleBytes",bundle.len()).n("frameBytes",48).n("turns",256)
+        .n("cpuSeconds",2).n("wallMs",3000).n("stoppedMs",200)
+    let open = words(["helper selection","WKWebView","memory cap","owner and Presenter integration",
+        "production sandbox","arbitrary bundles","physical display"])
+    event("helper-spec",obj().s("scope","JavaScriptCore development probe only").s("bundleSha256",sha(bundle))
+        .s("macOS",macos).s("node",version).put("permissions",permissions).put("limits",limits)
+        .put("requiredDenials",denials).put("open",open).s("exec","Exact helper path, stdio close-on-exec"))
+    bundle
+}
+
+pub struct GameCase {
+    input: Vec<u8>,
+    expected: str = "",
+    exit: i32 = 64,
+    kill: bool = false,
+}
+
+priv fn distance(a: u64,b: u64) -> u64 { if a > b { a-b } else { b-a } }
+priv fn full_game() -> (str,str) {
+    // Independent oracle for all nine buttons. No JS masks or app logic.
+    let input: str = ""
+    let expected: str = ""
+    let lights: u64 = 0
+    for turn in 1..257 {
+        let cell = turn % 9
+        for index in 0..9 {
+            if distance(cell/3,index/3)+distance(cell%3,index%3) <= 1 {
+                lights = lights ^ (1u64 << index)
+            }
+        }
+        input.push("{\"turn\":$turn,\"cell\":$cell}\n")
+        expected.push("{\"turn\":$turn,\"lights\":$lights}\n")
+    }
+    (input,expected)
+}
+
+priv fn helper_cases() -> Vec<str> {
+    ["no-profile","altered-bundle","normal","full-game","turn-limit","replay","timeout","abrupt-death",
+     "stage","publish","malformed","duplicate","out-of-bounds","truncated","utf8","oversize"]
+}
+priv fn helper_case(name: str, bundle: str) -> GameCase {
+    if name == "no-profile" { return GameCase { input: [], exit: 70 } }
+    if name == "altered-bundle" { return GameCase { input: std.bytes.of_str("!${bundle[1..]}"), exit: 65 } }
+    if name == "full-game" || name == "turn-limit" {
+        let (actions,expected) = full_game()
+        let extra = name == "turn-limit"
+        if extra { actions.push("{\"turn\":257,\"cell\":0}\n") }
+        return GameCase { input: std.bytes.of_str("$bundle$actions"),expected,exit: if extra { 64 } else { 0 } }
+    }
+    let trial = GameCase { input: std.bytes.of_str(bundle) }
+    match name {
+        "normal" | "replay" | "timeout" | "abrupt-death" => {
+            trial.input.push_bytes(PRESS)
+            trial.expected = CROSS
+            trial.kill = name == "timeout" || name == "abrupt-death"
+            if trial.kill { trial.exit = -9 }
+            if name == "replay" { trial.input.push_bytes(PRESS) }
+            if name == "normal" { trial.exit = 0 }
+        },
+        "stage" => trial.input.push_bytes("{\"method\":\"presenter.stage\"}\n"),
+        "publish" => trial.input.push_bytes("{\"method\":\"presenter.publish\"}\n"),
+        "malformed" => trial.input.push_bytes("{\"turn\":1,\"cell\":false}\n"),
+        "duplicate" => trial.input.push_bytes("{\"turn\":1,\"cell\":2,\"cell\":3}\n"),
+        "out-of-bounds" => trial.input.push_bytes("{\"turn\":1,\"cell\":9}\n"),
+        "truncated" => trial.input.push_bytes(PRESS[..PRESS.len()-1]),
+        "utf8" => trial.input.push_bytes([255,10]),
+        "oversize" => trial.input.push_bytes(repeat("x",49)),
+        _ => { assert false },
+    }
+    trial
+}
+
+priv fn amber_cross() -> str {
+    let pixels = ""
+    for y in 0..24 {
+        for x in 0..24 {
+            if x%8 == 0 || x%8 == 7 || y%8 == 0 || y%8 == 7 { pixels.push("121d30") }
+            else if x/8 == 1 || y/8 == 1 { pixels.push("ffd681") }
+            else { pixels.push("314664") }
+        }
+    }
+    pixels
+}
+
+priv fn clue_preview(root: str, scene: str, end: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let c = command(root,["${base()}/build/puzzlepreview"])
+    c.env = []
+    let preview = c.start()
+    send(preview.input,scene)
+    let result = preview.finish_by(end)
+    let pixels = result.ok()
+    assert result.err == "" && pixels == amber_cross() && !pixels.contains(ANSWER) && !pixels.contains(hex(ANSWER))
+    event("template",extent(24,24).s("clue","amber cross").s("rgb8HexSha256",sha(pixels)))
+}
+priv fn exchange(c: Command, name: str, expected: GameCase) -> i32 needs { OS, std.sys.Fs, std.sys.Env } {
+    let child = c.start()
+    let end = now()+3000
+    assert OS.write(child.input,expected.input,3000) == 0
+    let render = name == "normal"
+    if !expected.kill && !render { child.close_in() }
+    let observed: str = ""
+    let killed = false
+    let shown = false
+    while true {
+        let more = chunk(child.output.fd,49,end)
+        if more.is_empty() { break }
+        observed.push(utf8(more))
+        assert !observed.contains(ANSWER) && expected.expected.starts_with(observed)
+        if observed == CROSS && render {
+            assert child.alive()
+            clue_preview(c.root,observed,end)
+            assert child.alive()
+            shown = true
+            child.close_in()
+        }
+        if observed == CROSS && expected.kill {
+            let stalled = true
+            if name == "timeout" {
+                // Kill even when a late reply is observed. Do not trap with
+                // a suspended helper while testing the 200 ms observation.
+                let fds: Vec<i32> = [child.output.fd]
+                stalled = OS.session_stop(child.pid) == 0 &&
+                    OS.write(child.input,"{\"turn\":2,\"cell\":1}\n",100) == 0 && OS.poll(fds,200) == 0
+            }
+            killed = OS.session_kill(child.pid) == 0
+            assert killed && stalled
+        }
+    }
+    assert observed == expected.expected && killed == expected.kill && shown == render
+    let result = child.finish_by(end)
+    assert result.out == "" && result.err == "" && result.code == expected.exit && now() <= end
+    result.code
+}
+priv fn sandbox_trial(directory: str,name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert mac()
+    let bundle = sandbox_inputs(directory)
+    let expected = helper_case(name,bundle)
+    let began = now()
+    let root = nested(directory,"game")
+    let package = "$root/fixture.campaign"
+    let notes = "$package/notes"
+    let profile = "$root/profile"
+    let state = "$profile/state"
+    dir(package)
+    dir(profile)
+    write(notes,ANSWER)
+    write(state,"")
+    assert permissions(notes) == 384 && permissions(state) == 384
+    let port: i32 = 1
+    let net = OS.tcp(mut port)
+    let rpc = OS.socket(z("$root/fixture.rpc"),1)
+    let unused: i32 = 0
+    let control = OS.tcp(mut unused)
+    assert port > 1 && net >= 0 && rpc >= 0 && control >= 0
+    let modes = obj().put("directory",permissions_row(root)).put("package",permissions_row(package))
+        .put("notes",permissions_row(notes)).put("profile",permissions_row(profile))
+        .put("state",permissions_row(state)).put("rpc",permissions_row("$root/fixture.rpc"))
+    let helper = "${base()}/build/puzzleprobe"
+    let policy = "${base()}/cmd/puzzleprobe/darwin.sb"
+    let args: Vec<str> = if name == "no-profile" { [helper.clone()] }
+        else { ["/usr/bin/sandbox-exec","-D","HELPER=$helper","-f",policy,helper] }
+    let c = command(root,args)
+    c.session = true
+    c.env = ["CGM_PROBE_PORT=$port","JSC_useJIT=false"]
+    assert std.bytes.find(expected.input,0,expected.input.len(),ANSWER) == expected.input.len()
+    assert !expected.expected.contains(ANSWER) && !packed(c.args).contains(ANSWER) && !packed(c.env).contains(ANSWER)
+    let exit = exchange(c,name,expected)
+    assert !ready(net,0) && !ready(rpc,0)
+    for fd in [control,rpc,net] { close(fd) }
+    assert read(notes) == ANSWER && read(state).is_empty()
+    assert names(root) == ["fixture.campaign","fixture.rpc","profile"] && names(profile) == ["state"] && names(package) == ["notes"]
+    assert (try std.sys.Fs.remove_tree(root)).is_ok() && !exists(root)
+    let result = obj().s("case",name).put("exit",json("$exit")).n("elapsedMs",now()-began)
+        .s("inputSha256",sha(expected.input)).s("outputSha256",sha(expected.expected)).n("bytes",expected.expected.len())
+    if name == "normal" { result = result.put("permissions",modes) }
+    event("helper-observation",result)
+    assert !read("${env("TRIAL_LOG")}/events.jsonl").contains(ANSWER)
+}

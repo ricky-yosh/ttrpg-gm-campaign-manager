@@ -1,14 +1,11 @@
-"""Run fixed J3 trials against build/dev and build/release, with no Debug channel."""
+"""Original Mac J3-P.2 comparator. Use the native reveal suite for J3.1–7."""
 import argparse
 from collections import Counter
-from contextlib import contextmanager
-from functools import partial
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -21,52 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 
 from lab import host
-from reveal import loss, steps
-
-
-def cases():
-    yield "J3.1-controls", steps.controls
-    for name in ("private", "reference", "visibility", "membership", "collection", "transform", "fog"):
-        yield "J3.2-" + name, partial(steps.dependency, variant=name)
-    yield "J3.2-media", steps.media
-    for name in ("edit", "resume"):
-        yield "J3.3-" + name, partial(loss.race, winner=name)
-    yield "J3.4-rejections", steps.rejection
-    for name in ("publish", "resume"):
-        yield "J3.4-identical-" + name, partial(steps.identical, action=name)
-    for name in ("stop", "restart"):
-        yield "J3.5-" + name, partial(loss.stop_or_restart, kind=name)
-    for name in ("duplicate", "partial"):
-        yield "J3.5-" + name, partial(loss.damaged, kind=name)
-    for name in ("timeout", "paused", "pending", "expiry"):
-        yield "J3.5-" + name, partial(loss.lost, kind=name)
-    for name in ("journal", "snapshot"):
-        yield "J3.6-" + name, partial(loss.reconnect, mode=name)
-    for name in ("running-stop", "paused-stop", "running-loss", "paused-loss"):
-        yield "J3.7-" + name, partial(loss.idle, variant=name)
-
-
-@contextmanager
-def binaries(dev, name):
-    if name not in {"J3.5-paused", "J3.5-pending", "J3.5-expiry"}:
-        yield dev
-        return
-    # Only this private copy can launch the test GM. Its sole job is passing
-    # the newly inherited socket to the headless controller in this same trial.
-    with tempfile.TemporaryDirectory(prefix="cgm-rearm-") as directory:
-        private = Path(directory)
-        shutil.copy2(dev / "campaign-lab-owner", private)
-        gm = private / "campaign-gm"
-        gm.write_text(f"#!{sys.executable} -I\n" + """
-from pathlib import Path
-import socket, sys
-with socket.socket(socket.AF_UNIX) as channel:
-    channel.settimeout(10)
-    channel.connect(str(Path(sys.argv[1]).parent / "reattach"))
-    socket.send_fds(channel, [b"G"], [3])
-""")
-        gm.chmod(0o700)
-        yield private
+from reveal import steps
 
 
 def evidence(t):
@@ -118,21 +70,13 @@ def main():
     parser.add_argument("--dev", type=Path, default=ROOT / "build/dev")
     parser.add_argument("--release", type=Path, default=ROOT / "build/release")
     parser.add_argument("--specification", type=Path)
-    parser.add_argument("--case", action="append", help="step (J3.1) or exact case, repeatable")
+    parser.add_argument("--case", choices=["J3-P.2"], default="J3-P.2")
     args = parser.parse_args()
-    suite = dict(cases())
-    if args.case and "J3-P.2" in args.case:
-        if sys.platform != "darwin":
-            parser.error("the confined TypeScript helper requires macOS")
-        suite["J3-P.2"] = steps.lanterns
-    for name in args.case or []:
-        if not any(name in (c, c.split("-")[0]) for c in suite):
-            parser.error(f"unknown case {name}")
-    if args.case:
-        suite = {k: v for k, v in suite.items() if k in args.case or k.split("-")[0] in args.case}
+    if sys.platform != "darwin":
+        parser.error("the confined TypeScript helper requires macOS")
+    suite = {"J3-P.2": steps.lanterns}
     if not args.specification:
-        page = "puzzles.md" if set(suite) == {"J3-P.2"} else "presenter-checks.md"
-        args.specification = ROOT / "docs/architecture" / page
+        args.specification = ROOT / "docs/architecture/puzzles.md"
     compiler = Path(os.environ.get("BLOOD_BIN", Path.home() / ".blood/toolchains/v0.0.19/blood"))
     version = subprocess.check_output([ROOT / "scripts/blood", "--version"], text=True).strip()
     spec = subprocess.check_output(["git", "hash-object", args.specification], text=True).strip()
@@ -140,8 +84,7 @@ def main():
                  args.release / "campaign-owner", Path(sys.executable), compiler, args.specification,
                  Path(host.__file__), *Path(__file__).parent.glob("*.py")]
     release = args.release / "manifest.json"
-    if "J3-P.2" in suite:
-        artifacts.extend([args.dev / "campaign-puzzle", ROOT / "cmd/puzzle/lanterns.ts",
+    artifacts.extend([args.dev / "campaign-puzzle", ROOT / "cmd/puzzle/lanterns.ts",
                           ROOT / "docs/architecture/puzzles.md"])
     if release.exists():
         artifacts.append(release)
@@ -151,7 +94,8 @@ def main():
     distribution = None
     if release in artifacts:
         manifest = json.loads(release.read_text())
-        assert manifest["build"] == 1 and manifest["compiler"] == version
+        assert type(manifest["build"]) is int and 10_000 <= manifest["build"] < 100_000_000
+        assert manifest["compiler"] == version
         assert all(manifest["files"][k] == hashes[k] for k in ("campaign", "campaign-owner"))
         distribution = dict(sha256=hashes["manifest.json"], revision=manifest["revision"])
     folder = ROOT / "build/evidence/reveal"
@@ -170,29 +114,28 @@ def main():
     passed = 0
     for name, test in suite.items():
         outcome = {"passed": False}
-        with binaries(args.dev, name) as dev:
-            trial = host.Trial(debug=False, dev=dev, release=args.release)
-            try:
-                with trial as t:
-                    assert t.clue()["revision"] == "1"
-                    test(t)
-                    if t.receiver is not None:
-                        assert t.gm("presenter.stop", steps.control(t))["mode"] == "stopped"
-                        assert t.blank() == [{"kind": "blank"}]
-                outcome["passed"] = True
-                passed += 1
-            except Exception as exc:
-                outcome["failure"] = failure(exc)
-                traceback.print_exc()
-            finally:
-                trace = list(evidence(trial))
-                result = output / (name + ".json")
-                result.write_text(json.dumps(trace, separators=(",", ":")))
-                outcome["sha256"] = hashlib.sha256(result.read_bytes()).hexdigest()
-                outcome["events"] = counts(trace)
-                report["cases"][name] = outcome
-                (output / "manifest.json").write_text(json.dumps(report, indent=2))
-                print(name, "PASS" if outcome["passed"] else "FAIL", outcome["events"], flush=True)
+        trial = host.Trial(debug=False, dev=args.dev, release=args.release)
+        try:
+            with trial as t:
+                assert t.clue()["revision"] == "1"
+                test(t)
+                if t.receiver is not None:
+                    assert t.gm("presenter.stop", steps.control(t))["mode"] == "stopped"
+                    assert t.blank() == [{"kind": "blank"}]
+            outcome["passed"] = True
+            passed += 1
+        except Exception as exc:
+            outcome["failure"] = failure(exc)
+            traceback.print_exc()
+        finally:
+            trace = list(evidence(trial))
+            result = output / (name + ".json")
+            result.write_text(json.dumps(trace, separators=(",", ":")))
+            outcome["sha256"] = hashlib.sha256(result.read_bytes()).hexdigest()
+            outcome["events"] = counts(trace)
+            report["cases"][name] = outcome
+            (output / "manifest.json").write_text(json.dumps(report, indent=2))
+            print(name, "PASS" if outcome["passed"] else "FAIL", outcome["events"], flush=True)
     assert hashes == {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}, "artifact drift"
     assert passed == len(suite) > 0, f"passed {passed}/{len(suite)}"
     report["complete"] = True

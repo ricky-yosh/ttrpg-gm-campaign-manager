@@ -52,6 +52,10 @@ jobs:
           PLATFORM: ${{ inputs.platform }}
           MACOS_SIGNING: ${{ vars.MACOS_SIGNING }}
         run: python3 -B scripts/ci/plan.py
+      - name: Validate coverage and documentation links before building
+        run: |
+          python3 -B scripts/check-coverage.py
+          python3 -B scripts/check-doc-links.py
       - name: Require configured release approval before any tag deployment
         if: steps.plan.outputs.release == 'true'
         env:
@@ -118,7 +122,7 @@ jobs:
           test "$(uname -m)" = x86_64
           sudo apt-get update
           # Bring the linked OS libraries up to date before compiling and scanning.
-          sudo apt-get install -y clang-18 lld-18 libc6 libc6-dev libssl-dev libssl3t64
+          sudo apt-get install -y clang-18 lld-18 libc6 libc6-dev libssl-dev libssl3t64 libsqlite3-0
           dpkg-query -W libc6 libssl3t64
           echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
@@ -135,18 +139,19 @@ jobs:
         id: downloads
         with:
           path: ${{ env.CI_DOWNLOAD_CACHE }}
-          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
+          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
       - name: Verify Blood and the native toolchain
         run: |
           clang --version
           scripts/bootstrap-blood.sh
           scripts/check-blood.sh
-      - name: Verify workspace sources and offline lock
+      - name: Verify workspace sources and both offline locks
         run: |
           scripts/prepare.sh
-          git ls-files --error-unmatch package.lock
+          git ls-files --error-unmatch package.lock tests/package.lock
           scripts/blood pkg lock --offline
-          git diff --exit-code HEAD -- package.lock
+          (cd tests && ../scripts/blood pkg lock --offline)
+          git diff --exit-code HEAD -- package.lock tests/package.lock
       - name: Check the embedded puzzle against Node 24
         if: runner.os == 'macOS'
         run: |
@@ -157,9 +162,11 @@ jobs:
           tar -xzf "$RUNNER_TEMP/node.tgz" -C "$RUNNER_TEMP/node24" --strip-components 2 node-v24.24.0-darwin-arm64/bin/node
           export PATH="$RUNNER_TEMP/node24:$PATH"
           echo "$RUNNER_TEMP/node24" >> "$GITHUB_PATH"
-          python3 cmd/puzzle/prepare.py
+          python3 cmd/puzzle/prepare.py > "$RUNNER_TEMP/puzzle-pin"
+          pin=$(tail -n 1 "$RUNNER_TEMP/puzzle-pin")
+          grep -Fx "priv const PIN: str = \"$pin\"" cmd/puzzle/main.blood
           git diff --exit-code HEAD -- cmd/puzzle/bundle.blood
-      - name: Check, lint and run native Campaign GM tests
+      - name: Check, lint and test Campaign GM and its isolated Blood driver
         run: scripts/test.sh
       - name: Check Presenter models, schedules and replay
         env:
@@ -173,8 +180,13 @@ jobs:
       - name: Build development and optimized distribution binaries once
         run: |
           scripts/build.sh dev
+          # Reserve 40,000,000 and above for manual and local builds.
+          test "$GITHUB_RUN_ATTEMPT" -lt 100
+          test "$GITHUB_RUN_NUMBER" -lt 399900
+          export CGM_BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
+          echo "CGM_BUILD_NUMBER=$CGM_BUILD_NUMBER" >> "$GITHUB_ENV"
           scripts/build.sh release
-          git diff --exit-code HEAD -- package.lock
+          git diff --exit-code HEAD -- package.lock tests/package.lock
       - name: Scan linked Ubuntu libraries and supported package ecosystems
         if: runner.os == 'Linux'
         run: bash scripts/ci/scan-linux.sh
@@ -184,6 +196,9 @@ jobs:
       - name: Run smoke cases and broader process, storage and UI trials
         if: needs.plan.outputs.full == 'true'
         run: scripts/test.sh --integration
+      - name: Compare the native distribution checks with the original Mac bundle test
+        if: runner.os == 'macOS'
+        run: PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts
       - name: Package the release build
         if: needs.plan.outputs.package == 'true'
         run: python3 -I scripts/ci/distribution.py package build/candidate
@@ -197,16 +212,15 @@ jobs:
           compression-level: 0
           retention-days: 1
           overwrite: true
-      - name: Retain only synthetic failure evidence
+      - name: Retain failure manifests without raw events, captures or fixtures
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: diagnostics-${{ runner.os }}-${{ github.run_attempt }}
           path: |
             build/release/manifest.json
-            build/evidence/**/*.json
-            build/evidence/**/*.json.gz
-            build/debug-trials/*.json.gz
+            build/evidence/**/inputs.json
+            build/evidence/**/manifest.json
           if-no-files-found: ignore
           retention-days: 14
       - name: Populate trusted archive cache only from main

@@ -1,0 +1,152 @@
+namespace trial;
+
+priv fn player_denials(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    for method in ["catalog.methods","history.query"] {
+        let deadline = now()+4500
+        let status = t.control.call("presenter.start",obj().n("deadline",deadline))
+        let incoming = Stream { fd: t.routes[0] }
+        t.routes = t.routes.slice(1,t.routes.len())
+        assert decode(incoming.line(),MAX_FRAME) == lease(status.text("generation"),deadline)
+        let args = if method == "history.query" { target(PIN) } else { obj() }
+        send(incoming.fd,"${frame("q",method,args).raw()}\n")
+        incoming.eof()
+        assert now() < deadline
+        incoming.close()
+        assert t.status().text("mode") == "stopped"
+    }
+}
+priv fn audit_restrictions(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let m = mill(mut t,true,1)
+    let before = t.data.get("state.head")
+    let guest = t.ordinary()
+    denied(mut guest,"history.query",target(PIN))
+    guest.close()
+    player_denials(mut t)
+    let peer = scoped(t,limited_proof(t))
+    let attempts = obj()
+    for name in ["state.head","state.watch","state.changesSince","activity.list","history.status",
+        "history.clearActivity","history.clearUndo","presenter.status"] { attempts = attempts.put(name,obj()) }
+    attempts = attempts.put("state.continue",obj().s("continuation","unused")).put("record.get",by_id(PIN))
+        .put("receipt.get",by_key("rename")).put("presenter.start",obj().n("deadline",now()+4500))
+        .put("pin.move",m.moved.s("actor","human"))
+    for name in attempts.keys() { denied(mut peer,name,attempts.get(name)) }
+    let visible = peer.call("history.query",target(PIN))
+    let _ = exact_page(visible,[moved_pin(),projected([caption()])],false)
+    denied(mut peer,"state.changesSince",t.binding.only(["epoch"]).s("after",m.base))
+    let _ = refused(mut peer,"history.query",target(PIN).s("actor","human"),"invalid.params")
+    assert t.status().text("mode") == "stopped" && t.data.get("state.head") == before && peer.events.is_empty()
+    peer.close()
+    event("J2-S.4 authority",json(r#"{"anonymousDenied":true,"playerMethodsRejected":2,"campaignUnchanged":true}"#)
+        .n("rawAndControlDenials",attempts.len()+1))
+}
+priv fn audit_attribution(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let version = "0"
+    let expected: Vec<J> = []
+    let request = J {}
+    let receipt = J {}
+    for origin in ["cli","gm"] {
+        for actor in ["human","agent","unknown"] {
+            let key = "$origin-$actor"
+            request = edit(t.binding,key,obj().s("npc:guide",version),obj().put("npc:guide",location(key)))
+            if actor != "unknown" { request = request.s("actor",actor) }
+            receipt = if origin == "cli" { t.cli("campaign.edit",request) } else { t.gm_data("campaign.edit",request) }
+            version = receipt.text("revision")
+            expected.push(words([origin.clone(),actor.clone()]))
+        }
+    }
+    let proof = limited_proof(t)
+    let result = t.page(proof,target("npc:guide"))
+    let actual: Vec<J> = []
+    for group in result.get("groups").list() { actual.push(words([group.text("origin"),group.text("actor")])) }
+    assert actual == expected
+    let before = t.data.get("state.head")
+    assert OS.shutdown(t.control.fd(),2) == 0
+    t.editor.reader.eof()
+    let stale = t.ordinary()
+    denied(mut stale,"hello",t.binding.put("capabilities",array([])))
+    denied(mut stale,"campaign.edit",request)
+    stale.close()
+    let limited = scoped(t,limited_proof(t))
+    denied(mut limited,"campaign.edit",request)
+    denied(mut limited,"receipt.get",request.only(["key"]))
+    assert t.data.get("state.head") == before
+    assert t.data.call("receipt.get",request.only(["key"])) == obj().put("receipt",receipt)
+    limited.close()
+    event("J2-S.4 retry",obj().put("declarations",array(expected)).s("revoked","GM control loss").n("duplicateCommits",0))
+}
+priv fn wait_detached(path: str) needs { OS, std.sys.Fs } {
+    let endpoint = "${runtime()}/${identity(path)}.sock"
+    let deadline = now()+30000
+    while exists(endpoint) { assert now() < deadline; OS.sleep(10) }
+}
+priv fn audit_distribution(mut t: Trial, mut other: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let version = "0"
+    for name in ["First","Second"] {
+        let body = location(name).s("text","private")
+        let request = edit(t.binding,name,obj().s("npc:guide",version),obj().put("npc:guide",body))
+        version = t.cli("campaign.edit",request).text("revision")
+    }
+    let proof = limited_proof(t)
+    let guide = target("npc:guide")
+    let first = projected([json(r#"{"id":"npc:guide","fields":[{"name":"name","after":"First"}]}"#)])
+    let second = projected([json(r#"{"id":"npc:guide","fields":[{"name":"name","before":"First","after":"Second"}]}"#)])
+    let cursor = exact_page(t.page(proof,guide.n("limit",1)),[first],true)
+    let continuation = guide.s("cursor",cursor)
+    assert t.page("",continuation) == incomplete()
+    let token = exact_page(t.page(proof,continuation),[second],false)
+    let checkpoint = guide.s("checkpoint",token)
+    let _ = exact_page(t.page(proof,checkpoint),[],false)
+    assert other.binding.get("campaign") != t.binding.get("campaign")
+    let _ = other.history(proof,continuation,"access.denied")
+    let cross = limited_proof(other)
+    assert other.page(cross,continuation) == incomplete()
+    let alt = limited_proof(other)
+    assert other.page(alt,checkpoint) == incomplete()
+
+    let binding = t.binding.clone()
+    let editor = t.data.call("history.query",guide.n("limit",1)).text("next")
+    let saved = t.data.call("history.query",guide).text("checkpoint")
+    assert t.stop().is_empty()
+    wait_detached(t.path)
+    let restored = "${t.root}/restored.campaign"
+    let _ = command(t.root,[binary(),"restore",t.path.clone(),restored.clone(),"--json"]).run().ok()
+    let head = command(t.root,[binary(),"--package",restored.clone(),"head","--json"]).run().machine("")
+    wait_detached(restored)
+    assert head.get("campaign") == binding.get("campaign") && head.get("epoch") != binding.get("epoch")
+    for i in 0..2 {
+        let (option,value) = if i == 0 { ("--cursor",editor.clone()) } else { ("--checkpoint",saved.clone()) }
+        let args: Vec<str> = [binary(),"--package",restored.clone(),"history","--target","npc:guide",option,value,"--json"]
+        let reply = command(t.root,args).run().machine("")
+        wait_detached(restored)
+        assert reply == incomplete()
+    }
+    event("J2-S.4 production",json(r#"{"proofResumed":true,"noProofDenied":true,"campaignAndEpochBound":true}"#))
+}
+priv fn audit_cases() -> Vec<str> {
+    ["public","mixed","boundaries","references","byte-cap","retention","restrictions","attribution","reopen","distribution"]
+}
+priv fn audit_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    if name == "distribution" {
+        let t = start_trial(nested(root,"first"),.Auto,false)
+        let other = start_trial(nested(root,"second"),.Auto,false)
+        audit_distribution(mut t,mut other)
+        assert t.stop().is_empty() && other.stop().is_empty()
+        wait_detached(t.path)
+        wait_detached(other.path)
+        return
+    }
+    let t = start_trial(root,.Lab,true)
+    match name {
+        "public" => history_compare(mut t,false),
+        "mixed" => history_compare(mut t,true),
+        "boundaries" => audit_boundaries(mut t),
+        "references" => audit_references(mut t),
+        "byte-cap" => audit_bytes(mut t),
+        "retention" => history_retention(mut t),
+        "restrictions" => audit_restrictions(mut t),
+        "attribution" => audit_attribution(mut t),
+        "reopen" => audit_reopen(mut t),
+        _ => { assert false },
+    }
+    assert t.stop().is_empty()
+}
