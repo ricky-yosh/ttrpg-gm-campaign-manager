@@ -21,6 +21,6 @@ Replaying a few small **published-only** patches could save bytes after a short 
 
 Choose the [Presenter recovery rule](../architecture/presenter.md#idle-and-reconnect). The OS may composite a retained surface without an app draw. A broken player session loses authority. Start blank and send one newly reviewed, explicitly published snapshot. This costs a full frame and GM action on re-arm, with no persistent player history.
 
-[Apple documents invalidated regions](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/CocoaViewsGuide/Optimizing/Optimizing.html) and [on-demand drawing](https://developer.apple.com/documentation/metalkit/mtkview). Qualify Rune's actual behavior, including safety blanking without continuous painting.
+[Apple documents invalidated regions](https://developer.apple.com/library/archive/documentation/Cocoa/Conceptual/CocoaViewsGuide/Optimizing/Optimizing.html) and [on-demand drawing](https://developer.apple.com/documentation/metalkit/mtkview). Measure the native Blood UI’s behavior, including safety blanking without continuous painting.
 
 Next → [Map contract](../architecture/map-edits.md) · [Payload evidence](fog-payloads.md) · [Mac benchmark](live-map-benchmark.md) · [Acceptance](../architecture/matrix.md#live-maps)

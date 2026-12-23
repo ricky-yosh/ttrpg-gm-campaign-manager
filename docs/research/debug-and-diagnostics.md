@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | Seed valid data through normal commands | Default for a large linked campaign or scene. Generate repeatable, bounded groups and check the result. | Costs setup time, but exercises validation, links and receipts. |
 | Import a pinned synthetic copy | Repeated setup dominates measured run time, or the exact historical format is the subject. | Verify the closed package and schema on each fresh copy. This skips creation coverage. [Django fixtures](https://github.com/django/django/blob/56b3b1bf02099ec86c6a4ef7ed17dd674689cedd/docs/topics/db/fixtures.txt#L116-L125) illustrate how loading can skip normal save logic. |
-| Introduce one named defect | Break a disposable copy offline for admission tests. For a transient save error, arm one operation at a precise boundary. | Require proof it fired. [SQLite’s test-only I/O hooks](https://github.com/sqlite/sqlite/blob/78a3a3bfe7aaedced579e98c0547c423392986a0/src/os_common.h#L50-L87) are a precedent. Turso still needs its [own durability tests](../architecture/gates.md). |
+| Introduce one named defect | Break a disposable copy offline for admission tests. For a transient save error, arm one operation at a precise boundary. | Require proof it fired. [SQLite’s test-only I/O hooks](https://github.com/sqlite/sqlite/blob/78a3a3bfe7aaedced579e98c0547c423392986a0/src/os_common.h#L50-L87) are a precedent. Campaign GM still needs [bsqlite durability tests](../architecture/gates.md). |
 
 ## What should a GM share?
 

@@ -1,14 +1,14 @@
 # Which requirements have evidence?
 
-[Architecture](README.md) · **All Campaign GM runtime checks remain pending.** The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Each row inherits its milestone prerequisites. Execution highlights blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+[Architecture](README.md) · **Acceptance criteria and prerequisites.** See [progress](../../PROGRESS/README.md) for implementation and run records. The [product brief](../../README.md) and [delivery order](milestones.md) record accepted direction. Mechanisms such as [watch recovery](sync.md#subscribe-without-a-gap) and [package upgrades](migration.md) remain proposed. Each row inherits its milestone prerequisites. Execution highlights blockers. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
 
 [Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification progress](#verification-progress) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 
 | Requirement | Owning contract | Verification contract | Execution |
 | --- | --- | --- | --- |
 | Blood launch, IPC and cancellation | [Owner](owner.md) | [B on both targets](gates.md) | Blocked on owner and client trials on Linux and macOS. Starter passed on [Linux](../research/blood-linux.md) and [macOS](../research/blood-macos.md) |
-| Embedded storage, binding and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and binding qualification |
-| Rune windows in Blood and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and Rune integration |
+| Native bsqlite storage and durability | [Save](save.md) | [T including flush faults and power loss](gates.md) | Blocked B and bsqlite qualification on both targets |
+| Native Blood UI windows and callback lifetime | [GM and player surfaces](presenter.md) | [R on a Mac](gates.md) | Blocked B and native desktop integration |
 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | [Owner](owner.md) · [Session lifetime](save.md#commit-protocol) | [J1-S.1, J1-S.2](storage-checks.md#one-owner) | Blocked B/T and regular CLI |
 | Linked prep, membership-only roster, map and atomic encounter edits | [Model](model.md) · [Save](save.md) | [J1.1](journeys.md#j1-save-and-reopen) · [J1-S.3, J1-S.4](storage-checks.md#guarded-records) | Blocked B/T |
 | Durable reopen with Activity and empty stacks, media faults | [Save](save.md) · [History](history.md) | [J1.2, J1.3](journeys.md#j1-save-and-reopen) | Blocked B/T |
@@ -101,6 +101,6 @@ Record each linked ID separately. For J3, keep one procedure ID and record the r
 
 **Accepted** describes chosen behavior or delivery order. **Proposed** describes a design or test awaiting qualification. A **candidate** is an alternative under study. **Deferred** means outside the current phase. **Blocked** names a missing prerequisite such as a [stack or hardware gate](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. A changed build or contract needs fresh evidence for affected cases. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
 
-No app runtime is verified. Markdown validators, PR reports and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
+**No Campaign GM runtime gate is verified.** The released runner results cover toolchain probes only. Markdown validators, PR reports and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
 
 Next → [Acceptance journeys](journeys.md) · [Qualification gates](gates.md)

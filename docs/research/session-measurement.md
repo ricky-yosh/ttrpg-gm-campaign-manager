@@ -6,7 +6,7 @@
 
 Start with an [8 GB M1 MacBook Air](https://support.apple.com/en-us/111883) as a trial baseline. Repeat on the slowest supported Mac if different. Pin macOS, battery health, starting charge (70 ± 2%), thermal state, ambient temperature, power mode, sleep policy, brightness, display scale, adapter and extended 1080p60 projector. Power the projector separately. Verify discharge, no dock charging, fixed background load and no mirroring.
 
-Archive the [replay](session-replay.md), fixture and binary hashes, driver, Blood compiler, flags, codecs, bindings, Turso, Rune, OS and instrument versions. Vary only the [profile](codec-wire.md) in one optimized lab build. Match auth, validation, commands, chunk boundaries, queue limits, durable flushes, journal accounting, event delivery, polling, invalidations and redraw policy. Disable compression. Treat 60 moves as a repeatable stress case. Check actual play cadence in a separate synthetic session before generalizing.
+Archive the [replay](session-replay.md), fixture and binary hashes, driver, Blood compiler, flags, codecs, bsqlite and storage adapter revisions, native Blood UI package and host revisions, OS and instrument versions. Vary only the [profile](codec-wire.md) in one optimized lab build. Match auth, validation, commands, chunk boundaries, queue limits, durable flushes, journal accounting, event delivery, polling, invalidations and redraw policy. Disable compression. Treat 60 moves as a repeatable stress case. Check actual play cadence in a separate synthetic session before generalizing.
 
 ## Run separate passes
 

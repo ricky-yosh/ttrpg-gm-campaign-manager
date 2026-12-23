@@ -11,15 +11,17 @@ Follow `Needs` back to the first unresolved item. The integration baseline inclu
 at `35d0950`. Neither establishes an app gate. Individual branch work remains
 pending until integrated and checked on the named target.
 
-1. Qualify B on Linux and macOS. Exercise the owner and T, including crash, flush and power-loss cases. Test durable packages and session history with disposable peers.
+1. Qualify B on Linux and macOS. Exercise the owner and the pure Blood `pkg/bsqlite` engine under T, including crash, flush and power-loss cases. Test durable packages and session history with disposable peers.
 2. Exercise the regular CLI, then isolated Debug and its exclusion from distribution. Use the trusted GM and ordered sink for [direct J3](queue.md#reveal-a-clue). Keep Debug out of that procedure.
-3. Run [generated replay](queue.md#generated-replay) after E qualification. Direct J3, R and D can proceed independently of E. Repeat edits and Pause through the real Rune GUI after both CLIs, headless Presenter and R.
+3. Run [generated replay](queue.md#generated-replay) after E qualification. Direct J3, R and D can proceed independently of E. Repeat edits and Pause through the native Blood GUI (`pkg/ui` and `pkg/ui/app`) after both CLIs, headless Presenter and R.
 4. Keep [physical D](queue.md#physical-output-and-puzzles), H and later features separate. A privacy claim needs deterministic delivery, generated replay and real audience observations. Keep representative campaigns closed pending separate GM authorization.
 
 ## Local branches
 
-This is a work allocation snapshot from `git worktree list` on 2026-12-22.
+This is a work allocation snapshot from `git worktree list` on 2026-12-23 UTC.
 Check that command for current locations and heads. A branch name shows no passing evidence.
+The storage branch retains its original name. Its target is `pkg/storage`
+using the pure Blood `pkg/bsqlite` engine.
 
 | Area | Branches |
 | --- | --- |
@@ -28,8 +30,9 @@ Check that command for current locations and heads. A branch name shows no passi
 | Owner, IPC, storage and package lifecycle | `codex/runtime`, `codex/ipc`, `codex/turso`, `codex/package` |
 | Campaign records, history and access | `codex/model`, `codex/history`, `codex/audit` |
 | Protocol, clients and recovery | `codex/wire`, `codex/cli`, `codex/sync`, `codex/client` |
-| Live maps and proposed authoring | `codex/maps`, `codex/structure`, `codex/artwork` |
-| Presentation, diagnostics and independent tests | `codex/presenter`, `codex/diagnostics`, `codex/verification` |
+| Live maps and proposed authoring | `codex/maps`, `codex/structure`, `codex/roads`, `codex/artwork` |
+| Presentation, diagnostics and independent tests | `codex/presenter`, `codex/diagnostics`, `codex/debugdriver`, `codex/verification` |
+| Blood desktop, player and puzzles | `codex/desktop`, `codex/player`, `codex/puzzle` |
 
 ## Updating a result
 
