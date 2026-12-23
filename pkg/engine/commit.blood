@@ -107,6 +107,9 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         versions.insert(put.id.clone(), version.clone())
     }
     model.validate(next)?
+    // Every accepted post-state must fit a fresh watch, including after
+    // journal pruning or an owner restart. Refuse before any durable effect.
+    sync.admit(next, owner.streamLimits)?
     let changes: Vec<contract.Change> = []
     let media: Map<str, u64> = Map.new()
     let changedPolicy = false

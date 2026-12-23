@@ -1,0 +1,59 @@
+namespace sync;
+
+/// Stable boundaries let the owner apply exactly the same budget before a
+/// commit and after reopening a package with a different row insertion order.
+priv struct Plan {
+    ids: Vec<str> = [],
+    ends: Vec<u64> = [],
+}
+
+priv fn layout(rows: Map<str, contract.Row>, limit: u64) -> Plan fails { contract.Problem } {
+    let plan = Plan {}
+    for id in rows.keys_view() { plan.ids.push(id.clone()) }
+    plan.ids.sort()
+    let empty = r#"{"rows":[],"groups":[]}"#.len()
+    if limit < empty { fail contract.Problem { kind: "limit.exceeded" } }
+    let bytes = empty
+    for i in 0..plan.ids.len() {
+        let .Some(row) = rows.get_view(plan.ids[i]) else { fail contract.Problem { kind: "invalid.params" } }
+        // body is raw JSON. Price its envelope without re-encoding a large mask.
+        let shell = contract.Row { id: row.id.clone(), version: row.version.clone() }
+        let overhead = std.json.encode(shell).len() - shell.body.len()
+        if row.body.len() > limit - empty || overhead > limit - empty - row.body.len() {
+            fail contract.Problem { kind: "limit.exceeded" }
+        }
+        let size = overhead + row.body.len()
+        if bytes != empty && size >= limit - bytes {
+            if plan.ends.len() + 1 == MAX_PAGES { fail contract.Problem { kind: "limit.exceeded" } }
+            plan.ends.push(i)
+            bytes = empty
+        }
+        if bytes != empty { bytes += 1 }
+        bytes += size
+    }
+    plan.ends.push(plan.ids.len())
+    plan
+}
+
+pub fn admit(rows: Map<str, contract.Row>, limits: Limits) fails { contract.Problem } {
+    let _ = layout(rows, limits.assembled)?
+}
+
+priv fn snapshot(rows: Map<str, contract.Row>, limit: u64) -> Vec<str> fails { contract.Problem } {
+    let plan = layout(rows, limit)?
+    let pages: Vec<str> = []
+    let first: u64 = 0
+    for end in plan.ends {
+        let data = r#"{"rows":["#
+        for i in first..end {
+            let .Some(row) = rows.get_view(plan.ids[i]) else { fail contract.Problem { kind: "invalid.params" } }
+            if i != first { data.push(",") }
+            data.push(std.json.encode(row))
+        }
+        data.push(r#"],"groups":[]}"#)
+        if data.len() > limit { fail contract.Problem { kind: "limit.exceeded" } }
+        pages.push(move data)
+        first = end
+    }
+    pages
+}

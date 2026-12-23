@@ -15,7 +15,7 @@ priv struct Pending {
 }
 
 pub fn ready(state: State) -> bool {
-    state.connected && !state.cache.stale && !state.cache.blocked && state.pending.is_none() &&
+    state.connected && !state.cache.stale && !state.cache.blocked && !sync.receiving(state.cache) && state.pending.is_none() &&
         state.cache.cursor >= state.cache.latest
 }
 
