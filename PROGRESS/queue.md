@@ -27,13 +27,13 @@ See the [integration log](log.md) for runs and limits by target.
 | dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | active | [Release isolation](../tests/lab/test_debug.py) · Mac bundle in progress |
 | sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | gui | Integrate the Mac GM editor and separate player process | accepted | R cli debug J3 | implemented | [GM shell and worker](log.md#beta-integration) |
-| gui-pause | Repeat Pause, CLI and Blood GUI edits and Resume against the ordered sink | accepted | gui sink | active | [GM shell and worker](log.md#beta-integration) |
+| gui-pause | Repeat Pause, CLI and Blood GUI edits and Resume against the ordered sink | accepted | gui sink | manual | [Hidden GM](log.md#beta-integration) and [ordered receiver](../tests/reveal/sink.py) exercised separately. Combined Pause and Resume trial open |
 | lab | Pair the instrumented Mac build with a distribution build on a projector | accepted | gui J2-S.6 | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | privacy | Assess the complete player privacy claim | accepted | J3 J3-T.2 gui-pause D | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | reader | Qualify each selected legacy reader against a synthetic inventory | proposed | store formats | blocked | No admitted legacy dialect |
 | permission | Confirm a supported format, agree on the representative inventory and verify a backup | deferred | - | blocked | Separate GM authorization required before any representative campaign access |
 | authoring | Implement disposable Mill Lane fixtures and trusted Apply | proposed | cli gm | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | active | [Cold-start failure](log.md#beta-integration) |
+| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../scripts/check-puzzle.py). Full H open |
 
 ## Stack gates
 
@@ -43,10 +43,10 @@ power interruption independently of process termination.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | pending | Linux IPC workspace corrected. [Guest results](log.md#cli-and-owner-integration) |
+| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | implemented | [ARM64 launch and IPC](log.md#linux-arm64-beta) · [Mac owner](log.md#cli-and-owner-integration). Full gate open |
 | B-mac | Repeat the complete ownership and IPC probe on macOS | accepted | - | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
-| B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | pending | Linux IPC workspace corrected. [Guest results](log.md#cli-and-owner-integration) |
-| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | pending | [ARM64 reopen](log.md#cli-and-owner-integration). Full target coverage pending |
+| B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | implemented | [ARM64 launch and IPC](log.md#linux-arm64-beta) · [Mac owner](log.md#cli-and-owner-integration). Full gate open |
+| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | implemented | [ARM64 crash and reopen](log.md#cli-and-owner-integration). Additional fault and durability checks open |
 | T-mac | Repeat parameter binding, commit and crash cases on macOS | accepted | B | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
 | T-flush | Inject flush faults on both targets | accepted | B | manual | Cross-target fault sweeps remain open · [Deferred checks](log.md#deferred-and-manual-checks) |
 | T-power | Observe interruption of power on both targets | accepted | B | manual | Controlled interruption on dedicated storage · [Deferred checks](log.md#deferred-and-manual-checks) |
@@ -54,7 +54,7 @@ power interruption independently of process termination.
 | R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | implemented | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | E | Reproduce the planted leak and pass a clean control on both targets | accepted | B T J3-T.1 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | D | Observe physical output and Follow routing, including loss and timing | accepted | B T R J3-D.1 J3-D.2 J3-D.3 J3-D.4 J3-D.5 J3-D.6 J2-L.7 timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | active | [Cold-start failure](log.md#beta-integration) |
+| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | manual | [Helper launch and limits](log.md#beta-integration). Full confinement and cleanup QA open |
 
 ## Open choices
 
@@ -87,15 +87,15 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q01 | Blood launch, IPC and cancellation | accepted | B | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q01 | Blood launch, IPC and cancellation | accepted | B | implemented | [IPC on Linux ARM64](log.md#linux-arm64-beta) · [Mac owner and CLI](log.md#cli-and-owner-integration) |
 | Q02 | Native bsqlite storage and durability | accepted | T | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
 | Q03 | Native Blood UI windows and callback lifetime | accepted | R | implemented | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | Q04 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | accepted | J1-S.1 J1-S.2 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
-| Q05 | Linked prep, membership-only roster, map and atomic encounter edits | accepted | J1.1 J1-S.3 J1-S.4 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q05 | Linked prep, membership-only roster, map and atomic encounter edits | accepted | J1.1 J1-S.3 J1-S.4 | implemented | [Data model](log.md#native-package-and-owner) · [GM forms and Map](log.md#beta-integration) |
 | Q06 | Durable reopen with Activity and empty stacks, media faults | accepted | J1.2 J1.3 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
 | Q07 | Copy upgrade and rollback by admitted format | proposed | J1.4 | blocked | [No admitted legacy reader](../docs/architecture/migration.md#format-and-compatibility) |
 | Q08 | Representative campaign review | deferred | J1.5 | blocked | [Representative data requires separate approval](../docs/architecture/migration.md#representative-campaign-review) |
-| Q09 | Exclusive creation, safe admission, quarantine, restore and asset lifetime | accepted | J1-S.5 J1-S.6 J1-S.7 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q09 | Exclusive creation, safe admission, quarantine, restore and asset lifetime | accepted | J1-S.5 J1-S.6 J1-S.7 | implemented | [Package lifecycle](log.md#native-package-and-owner) · [GM collection and retention](log.md#integration-review) |
 | Q10 | Session-only guarded Undo and Redo | accepted | J1-H.1 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
 | Q11 | Settings only → Clear Activity and Clear Undo/Redo | accepted | J1-H.2 J1-H.3 J2-S.1 | implemented | [GM shell and worker](log.md#beta-integration) |
 | Q12 | Activity, reversal and journal limits, asset release and receipt retries | accepted | J1-H.4 J1-H.5 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
@@ -109,15 +109,15 @@ the linked case descriptions below for execution details.
 | Q20 | Timing, cue controls, bursts, reduced motion and pending edits | accepted | J2-L.3 J2-L.4 J2-L.5 | implemented | [GM shell and worker](log.md#beta-integration) |
 | Q21 | Top command search, keyboard access and pinned live rows | accepted | J2-L.9 | implemented | [GM shell and worker](log.md#beta-integration) |
 | Q22 | Canonical Map replay and geometry fallback | accepted | J2-L.8 | implemented | [GM shell and worker](log.md#beta-integration) |
-| Q23 | Private comparisons and optional pop-out routing | accepted | J2-L.7 J2-L.10 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q23 | Private comparisons and optional pop-out routing | accepted | J2-L.7 J2-L.10 | implemented | [Inline inspector](../pkg/gmactivity/view.blood). Optional detached window unsupported |
 | Q24 | Authorized transaction expansion and hidden metadata | accepted | J2-A.1 J2-A.2 | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | Q25 | Historical access after reopen, bounded pages and token failures | accepted | J2-A.3 J2-A.4 J2-A.5 | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | Q26 | GM-only approval and frozen Pause. Keep Live on data disconnect. After output loss stay blank until fresh Start and Publish | accepted | J3 | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | Q27 | Blood process driver qualification and leak replay (E) | accepted | J3-T.1 E | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q28 | Generated Presenter privacy runs | accepted | J3-T.2 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q29 | Physical audience output and routing (D) | accepted | J3-D.1 J3-D.2 J3-D.3 D | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | active | [Cold-start failure](log.md#beta-integration) |
-| Q31 | GM-operated TypeScript puzzle, still lifetime and separate result edit | accepted | J3-P.2 | active | [Cold-start failure](log.md#beta-integration) |
+| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../scripts/check-puzzle.py). Full H open |
+| Q31 | GM-operated TypeScript puzzle, still lifetime and separate result edit | accepted | J3-P.2 | implemented | [Headless still and separate save](log.md#beta-integration). H and physical D open |
 
 ### Live maps
 
@@ -144,7 +144,7 @@ the linked case descriptions below for execution details.
 | Q41 | Recheck users at Apply and reverse one complete group | proposed | J1-M.8 J1-M.9 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | Q42 | Scoped site, local search, adaptation and GM handoff | proposed | J2-M.4 J2-M.6 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | Q43 | In-place review and private catch-up while typing | proposed | J2-M.5 | implemented | [GM shell and worker](log.md#beta-integration) |
-| Q44 | Hidden routes cannot shape public artwork or previews | proposed | J3-M.2 J3-T.3 J3-D.7 | active | [Structural rendering](../tests/render/run.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q44 | Hidden routes cannot shape public artwork or previews | proposed | J3-M.2 J3-T.3 J3-D.7 | implemented | [Structural render and stale promotion](../tests/render/run.py). Full Mill Lane and physical coverage open |
 
 ### Debug and diagnostics
 
@@ -155,8 +155,8 @@ the linked case descriptions below for execution details.
 | Q45 | Dev-only Debug CLI before GUI, isolated setup through normal APIs | accepted | J1-S.8 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | Q46 | Distribution excludes Debug, verification tools and test fixtures and rejects direct requests. Test arms expire on restart | accepted | J2-S.6 | active | [Release isolation](../tests/lab/test_debug.py) · Mac bundle in progress |
 | Q47 | Confirmed save failure, private output and restart evidence | accepted | J1-S.9 fault-replay | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| Q48 | Regular CLI preview before GUI, bounded private logs and safe errors | accepted | J2-S.7 J2-S.8 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
-| Q49 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | deferred | J2-S.9 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q48 | Regular CLI preview before GUI, bounded private logs and safe errors | accepted | J2-S.7 J2-S.8 | implemented | [CLI and offline report trial](log.md#integration-review). Partial Mac evidence |
+| Q49 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | deferred | J2-S.9 | implemented | [Private reports](../pkg/gmactivity/reports.blood) · [Explicit Copy](../pkg/desktop/window.blood). Clipboard and display QA open |
 
 ### Verification progress
 
@@ -164,8 +164,8 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q50 | Released runner and library | accepted | runner-mac runner-linux | pending | [Mac runner](../docs/research/blood-verification.md). Linux runner pending |
-| Q51 | Input properties and differential checks | proposed | wire-properties fog-properties | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
+| Q50 | Released runner and library | accepted | runner-mac runner-linux | manual | [Mac runner](../docs/research/blood-verification.md). Full Linux runner qualification deferred |
+| Q51 | Input properties and differential checks | proposed | wire-properties fog-properties | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
 | Q52 | Presenter state space and implementation conformance | proposed | model conform walks | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q53 | Schedule exploration and recorded histories | proposed | schedules histories | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 
@@ -187,7 +187,7 @@ the linked case descriptions below for execution details.
 | J1-S.5 | [Refuse unsafe packages and race exclusive creation](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/recovery/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J1-S.6 | [Quarantine damage and restore into a fresh epoch](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/recovery/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | media-holds | Test reader and backup references before a Presenter is available | accepted | store | implemented | [Media trials](../tests/media/trial.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| J1-S.7 | [Release assets only after all holds, including staged frames](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | media-holds sink | implemented | [Media trials](../tests/media/trial.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.7 | [Release assets only after all holds, including staged frames](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | media-holds sink | implemented | [Package lifecycle](log.md#native-package-and-owner) · [GM collection and retention](log.md#integration-review) |
 | J1-H.1 | [Reverse across unrelated commits and refuse conflicts](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | clear-activity | Exercise cutoff, reconnect and reopen through the trusted test channel | accepted | store gm | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | clear-stacks | Exercise stack clear, retained Activity and receipt retry headlessly | accepted | store gm | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
@@ -222,9 +222,9 @@ the linked case descriptions below for execution details.
 | J1-S.8 | [Seed and verify disposable fixtures and cancellation cleanup](../docs/architecture/diagnostic-checks.md#disposable-setup) | accepted | debug | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J2-S.6 | [Exercise one-shot arms, direct denial and distribution exclusions](../docs/architecture/diagnostic-checks.md#release-boundary) | accepted | debug dist | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J1-S.9 | [Capture large-fixture rollback, held output, restart and retry](../docs/architecture/diagnostic-checks.md#save-and-restart) | accepted | debug sink | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| J2-S.7 | [Compare offline CLI reports and stable media errors](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [Offline diagnostics](../tests/diagnostics/test_offline.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| J2-S.8 | [Bound private logs and reject damaged or unavailable records](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [Offline diagnostics](../tests/diagnostics/test_offline.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| J2-S.9 | [Verify preview, cancellation, explicit Copy and routing privacy](../docs/architecture/diagnostic-checks.md#copy-in-the-gm-window) | deferred | D J2-S.7 | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-S.7 | [Compare offline CLI reports and stable media errors](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [CLI and offline report trial](log.md#integration-review). Partial Mac evidence |
+| J2-S.8 | [Bound private logs and reject damaged or unavailable records](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [Bounded log checks](../tests/diagnostics/test_offline.py). [Cross-interface gaps](log.md#integration-review) |
+| J2-S.9 | [Verify preview, cancellation, explicit Copy and routing privacy](../docs/architecture/diagnostic-checks.md#copy-in-the-gm-window) | deferred | D J2-S.7 | implemented | [Private reports](../pkg/gmactivity/reports.blood) · [Explicit Copy](../pkg/desktop/window.blood). Clipboard and display QA open |
 
 ## Live map checks
 
@@ -252,12 +252,12 @@ the linked case descriptions below for execution details.
 | J1-M.6 | [Keep flat artwork, site cleanup and media aligned](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | J1-M.7 | [Refit roads around protected details and verify passage](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | J1-M.8 | [Reject stale plans and review shared path repairs](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| apply-rollback | Inject precommit failure during a structural change | proposed | authoring debug | pending | Check one failed Apply with the [development owner](../cmd/labowner/main.blood) |
-| J1-M.9 | [Reverse complete repairs and reject stale retries](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring apply-rollback | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| apply-rollback | Inject precommit failure during a structural change | proposed | authoring debug | implemented | [Failed Apply and exact retry](log.md#beta-integration) · [Undo and Redo](../pkg/engine/commit.blood). Full Mill Lane trial open |
+| J1-M.9 | [Reverse complete repairs and reject stale retries](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring apply-rollback | implemented | [Failed Apply and exact retry](log.md#beta-integration) · [Undo and Redo](../pkg/engine/commit.blood). Full Mill Lane trial open |
 | J2-M.4 | [Search locally, adapt a proposal and deny bypasses](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | J2-M.5 | [Review plans in Map and recover privately while typing](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-M.6 | [Hand off a scoped plan and reconcile lost Apply replies](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | active | [Structural rendering](../tests/render/run.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | implemented | [Structural render and stale promotion](../tests/render/run.py). Full Mill Lane and physical coverage open |
 
 ## Observe an agent
 
@@ -276,11 +276,11 @@ the linked case descriptions below for execution details.
 | J2-L.4 | [Coalesce bursts while retaining separate Activity replays](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-L.5 | [Exercise reduced motion, Follow off and rejected commands](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-L.6 | [Keep catch-up quiet until the first new edit](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
-| follow-lab | Capture Follow and any inspector messages in the lab | accepted | gui | active | [GM shell and worker](log.md#beta-integration) |
+| follow-lab | Capture Follow and any inspector messages in the lab | accepted | gui | manual | [Hidden Follow cue](log.md#beta-integration). Full message capture and video remain manual |
 | J2-L.7 | [Film distribution routing while paused and running](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | follow-lab lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J2-L.8 | [Replay a historical move once on Map or fall back to text](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-L.9 | [Search, filter and pin live Activity without editor reflow](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
-| J2-L.10 | [Keep the selected revision in an inspector or verify no detached window opens](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.10 | [Keep the selected revision in an inspector or verify no detached window opens](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [Inline inspector](../pkg/gmactivity/view.blood). Optional detached window unsupported |
 
 ## Reveal a clue
 
@@ -306,7 +306,7 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | pending | [Fixed process oracle](../tests/reveal/sink.py) exists. Generated replay deferred |
+| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | manual | [Fixed process oracle](../tests/reveal/sink.py) exists. Generated replay deferred |
 | leak-linux | Detect a planted Stage leak, shrink and replay twice on Linux, then pass clean | accepted | driver runner-linux | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | leak-mac | Repeat the planted leak and clean control on macOS | accepted | driver runner-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-T.1 | [Reject drift, compare manifests and qualify both targets](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | leak-linux leak-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
@@ -328,8 +328,8 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 | J3-D.5 | [Reject flashes on reconnect and check blanking while paused](../docs/architecture/display.md#live-map-checks) | accepted | lab timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-D.6 | [Observe static views for 30 minutes and correlate lab counters](../docs/architecture/display.md#live-map-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-D.7 | [Film private Mill Lane edits, display loss and blank recovery](../docs/architecture/display.md#live-map-checks) | proposed | D authoring | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | active | [Cold-start failure](log.md#beta-integration) |
-| J3-P.2 | [Show only a reviewed still and persist a result by separate GM edit](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | active | [Cold-start failure](log.md#beta-integration) |
+| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../scripts/check-puzzle.py). Full H open |
+| J3-P.2 | [Show only a reviewed still and persist a result by separate GM edit](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | implemented | [Headless still and separate save](log.md#beta-integration). H and physical D open |
 
 ## Blood verification
 
@@ -342,11 +342,11 @@ Keep exhaustive, sampled and incomplete observations separate.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | runner-mac | Qualify the released runner, library and child probe on macOS arm64 | accepted | - | verified | [Runner and replay](../docs/research/blood-verification.md#reproduce-the-release-checks) and [child process](../docs/research/blood-process.md#reproduce-the-positive-control) only |
-| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | pending | Linux release suite and replay evidence pending |
+| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | manual | [Headless application](log.md#linux-arm64-beta) ran on ARM64. Full verification runner and replay deferred |
 | model | Explore finite Presenter states, including denial replies, silence and progress | proposed | - | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | conform | Compare observed replies and complete output intervals after reset | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | walks | Exercise alternate model histories and mandatory generated paths | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
-| wire-properties | Compare frame and cursor properties to explicit protocol rules | proposed | - | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
-| fog-properties | Compare generated strokes against an independent cell grid | proposed | - | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
+| wire-properties | Compare frame and cursor properties to explicit protocol rules | proposed | - | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
+| fog-properties | Compare generated strokes against an independent cell grid | proposed | - | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
 | schedules | Explore edit and loss races exhaustively before any schedule reduction | proposed | model | implemented | [Bounded schedules](../tests/verification/schedules_tests.blood) · [Separate evidence](log.md#separate-evidence-streams) |
 | histories | Test recorded owner races for a legal serial order and reconcile uncertain calls | proposed | cli | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |

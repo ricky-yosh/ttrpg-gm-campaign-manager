@@ -84,7 +84,8 @@ supplies the inherited test channel. Neither Debug nor test fixtures ship.
 - `41b6067` passed the Linux ARM64 bsqlite crash/reopen and WAL-only future
   schema cases and the vault checks in a Debian 13.8 guest on ext4. The IPC
   probe stopped before execution because it inherited missing UI workspace
-  paths. `2d1698d` gives that probe its own package list. A new Linux run is pending.
+  paths. `2d1698d` gives that probe its own package list. The
+  [next ARM64 run](#linux-arm64-beta) passed.
 - `0c02275` includes [the audit cases](../tests/audit/run.py) and corrections
   for a replaced record identity and a delayed acknowledgement. On the Mac,
   14 scoped history observations and 28 headless reveal cases passed using
@@ -179,10 +180,100 @@ independent backup. Development uses only disposable fixtures.
   closes the helper. Loss of the control connection revokes the GM grant.
 - A Mac development run with the integrated lab owner at `332b57b` hit the
   750 ms cold-start limit in `puzzle.start`. The owner returned
-  `puzzle.unavailable`. No new puzzle frame was published. Startup needs to
-  proceed without blocking the owner queue.
+  `puzzle.unavailable` and published nothing. `5a0c7ee` starts the helper
+  asynchronously with a five-second handshake, cancellation and no play
+  or staging before readiness. Thirteen focused native tests passed.
+- **Q30–31, J3-P.2.** With the development binaries at `5a0c7ee`, the
+  [headless puzzle case](../tests/reveal/steps.py) at `2611a51` passed.
+  The owner refused ordinary control. The independent sink captured two
+  deliveries, two acknowledgements and one blank. It observed the reviewed
+  24 × 24 still after further private play. Finish invalidated the pending
+  still before Resume and preserved Live after Resume. Only an explicit
+  result edit wrote a note. See the local manifest under
+  `build/evidence/reveal/J3-v819833r/`. Full confinement H and physical
+  presentation D remain open. See [helper limits](../docs/architecture/puzzles.md).
+- **Q16–23, Q33–36.** `1c88417` connects [Map notes](../pkg/gmforms/side.blood)
+  to the same drafts as Records. [The hidden GM](../tests/gm/window.blood)
+  exercised two-line native input, moved a pin with the CLI during typing
+  and saw a quiet cue. The caret and focus survived. Both changes persisted.
+  `e1d1c70` adds the Follow fade and reduced-motion behavior. `76ed904`
+  joins blank maps, pins and tokens to Records. `dc88999` wraps the private
+  notes preview and keeps name emphasis in place. The combined native run
+  passed 34 tests. The inline inspector is available. Detached inspectors
+  are unsupported. Keyboard, mouse, IME and monitor routing need human QA.
+- **Q41, J1-M.9.** [The rollback test](../tests/lab/test_debug.py) at
+  `5ecd191` passed with the development CLI and lab owner. A single
+  `save.before_commit` failure left the original snapshot, history,
+  receipt query, Activity and images unchanged. The comparison stayed
+  available. The ordinary client could not Apply. Two identical trusted
+  requests after failure produced the reviewed rows at revision two once.
+- **Fast checks.** The Mac suite on `2611a51` executed 340 tests with no
+  failures, including six sampled properties with eight cases each. The
+  command exited 2 because it also selected 23 upstream `ui.app` tests
+  without their internal FFI permissions. `260f95a` keeps type checks and
+  lint on the application packages and selects the project's test files.
+  The new list contained 346 project cases, zero refused. The focused
+  command below passed six. Listing alone gives no runtime credit.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1
+scripts/test.sh cmd/gm pkg/puzzle
+scripts/blood test --engine native pkg/engine/puzzles_tests.blood pkg/gmpuzzle pkg/puzzlerun
+scripts/blood test --engine native pkg/desktop pkg/gmforms pkg/gmactivity pkg/gmmap/draw_tests.blood pkg/client/follow_tests.blood
+python3 -B tests/reveal/run.py --release build/dev --dev build/dev --case J3-P.2 --specification docs/architecture/puzzles.md
+python3 -I tests/gm/run.py build/dev build/dev
+PYTHONPATH=tests python3 -B -m unittest lab.test_debug.Debug.test_j1_m9_apply_rollback_and_retry
+```
+
+The last command uses the release CLI by default. The first development
+trial used `Trial(release="build/dev")` with the same test.
+
+## Linux ARM64 beta
+
+On 2026-12-23 UTC an offline Debian 13 ARM64 guest on ext4 built a clean
+archive of `260f95a` with Blood v0.0.19 build `834b4810`, store `c0ae8ad1`,
+Clang and LLD 19.1.7, glibc 2.41 and Python 3.13.5. The guest had no network
+device or shared host folder. The [pinned bootstrap](../scripts/bootstrap-blood.sh)
+and [package preparation](../scripts/prepare.sh) used local archives.
+
+The release owner and CLI passed discovery, media transfer, browsing, guarded
+edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/ipc/run.py)
+exited successfully. Both ordinary access denial and the targeted one-shot
+write failure passed after the dev build. The guest reported exit 0.
+These are Linux ARM64 observations. Linux x86-64 and hosted CI are untested.
+
+```sh
+scripts/build.sh release
+python3 -B tests/cli/run.py build/release/campaign
+python3 -B tests/ipc/run.py
+scripts/build.sh dev
+PYTHONPATH=tests python3 -B -m unittest lab.test_debug.Debug.test_j2_s6_ordinary_denial lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
+```
+
+## Integration review
+
+Independent reviews split Q01–Q53 across storage, interfaces, table privacy
+and verification at `b3ad31d`. Follow-up review covered the integrated Map
+and Records changes through `76ed904`. The following findings changed the beta.
+
+- **Q09.** The engine had a collector but no production caller. `1dccf6c`
+  adds **Remove unused artwork** under GM Settings. Confirmation warns about
+  unattached imports. Control, route and pending writes are checked before
+  dispatch. Collection protects current, historical, proposed, staged,
+  published and in-transfer media. There is no automatic retry.
+- **Q18, Q36.** A pin label rebase could have restored an old position.
+  The correction in `76ed904` preserves intervening movement and privacy
+  changes. A malformed numeric paste now prevents saving until corrected.
+- **Q48, J2-S.7–8.** A standalone log test did not establish owner behavior.
+  `3b8134d` adds [the macOS process trial](../tests/diagnostics/trial.py).
+  Development binaries returned `media.write_failed` from the ordinary
+  RPC and CLI. Head, rows and receipt state stayed unchanged. With the owner
+  down, text and JSON exported matching local reports. The [offline cases](../tests/diagnostics/test_offline.py)
+  cover bounded logs separately. Full-volume failure, locale, upgrade and
+  damaged-log cases across all interfaces remain unqualified.
 
 ## Open work
 
-Finish asynchronous helper startup, build both configurations and run the
-focused CLI, native GM and privacy smoke checks. Keep the branch local.
+Finish the paired Mac builds and the focused cross-module checks. Keep the
+branch local. Use [the queue](queue.md) for remaining manual checks and
+proposals. All implementation worktrees are idle and integrated.
