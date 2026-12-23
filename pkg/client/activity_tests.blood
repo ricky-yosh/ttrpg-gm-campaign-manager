@@ -1,0 +1,134 @@
+namespace client;
+
+test "Agent Activity command, pin and actor filters preserve editor layout and selection" {
+    let state = fixture()?
+    assert !command(mut state, "Unknown") && !state.panel.open
+    assert command(mut state, "Agent Activity")
+    pin(mut state, true)
+    assert command(mut state, "Agent Activity") && state.panel.open && state.panel.pinned
+    move_mill(mut state, 5, 5, 100)?
+    commit(mut state, "npc:n7", r#"{"name":"Willow"}"#, "unknown", 200)?
+    commit(mut state, "pin:mill", mill(6, 6), "human", 300)?
+    let rows = entries(state)
+    assert rows.len() == 3 && rows[0].actor == "human" && rows[1].actor == "unknown" && rows[2].actor == "agent"
+    filter(mut state, "human")?
+    assert entries(state).len() == 1 && entries(state)[0].revision == 23
+    filter(mut state, "agent")?
+    assert entries(state).len() == 1 && entries(state)[0].revision == 21
+    assert (try inspect(mut state, 23, "pin:mill", full_view())).is_err()
+    let _ = inspect(mut state, 21, "pin:mill", full_view())?
+    state.editor = typing()
+    state.panel.scroll = 40
+    edit(mut state, "session:s", "unsaved")?
+    commit(mut state, "npc:n7", r#"{"name":"Elm"}"#, "human", 400)?
+    move_mill(mut state, 7, 7, 500)?
+    let view = full_view()
+    assert frame(mut state, view, 500).inlineRows.is_empty()
+    view.reserved = [24, 25]
+    let pinned = frame(mut state, view, 500)
+    assert pinned.quiet && pinned.inlineRows == [25] && pinned.highlights.is_empty()
+    assert entries(state).len() == 2 && state.panel.selected == 21
+    assert state.panel.scroll == 40 && state.editor == typing()
+    dismiss(mut state)
+    assert state.panel.open && state.panel.pinned && state.panel.selected == 0
+}
+
+test "explicit Show on Map reuses one tab and returns to the composing draft, leaving later pin selectable" {
+    let state = fixture()?
+    move_mill(mut state, 5, 5, 100)?
+    move_mill(mut state, 6, 6, 200)?
+    state.editor = typing()
+    edit(mut state, "session:s", "unsaved")?
+    let before = state.cache.rows.clone()
+    for i in 0..2 {
+        let shown = show_on_map(mut state, 21, "pin:mill", full_view())?
+        let .Some(path) = shown.movement else { assert false; return }
+        assert shown.overlay && path.before.x == 2 && path.after.x == 5
+        assert state.editor.route == "Map" && state.mapOpen
+    }
+    assert state.cache.rows == before && state.cache.cursor == 22
+    assert committed(state, "pin:mill").body == mill(6, 6)
+    back(mut state)
+    assert state.editor == typing() && state.drafts.get("session:s")?.local == "unsaved"
+    let clipped = full_view()
+    clipped.left = 2
+    assert !show_on_map(mut state, 21, "pin:mill", clipped)?.overlay
+    back(mut state)
+    commit(mut state, "map:m", std.json.encode(maps.MapRecord { name: "M", width: 64, height: 64, gridSize: 2 }), "human", 300)?
+    let detail = inspect(mut state, 21, "pin:mill", full_view())?
+    assert !detail.overlay && detail.movement.is_some()
+    assert frame(mut state, full_view(), 300).highlights.is_empty()
+}
+
+test "missing geometry allows text only, missing historical access withholds movement" {
+    let state = fixture()?
+    let first = change(committed(state, "pin:mill"), mill(5, 5), 21, "agent")?
+    first.changes[0].geometry = ""
+    pull(mut state, [first], 100)?
+    let detail = inspect(mut state, 21, "pin:mill", full_view())?
+    assert detail.movement.is_some() && !detail.overlay
+    let second = change(committed(state, "pin:mill"), mill(6, 6), 22, "agent")?
+    second.changes[0].oldAccess = contract.Access {}
+    pull(mut state, [second], 200)?
+    assert (try inspect(mut state, 22, "pin:mill", full_view())).is_err()
+    assert entries(state).len() == 1 && frame(mut state, full_view(), 200).highlights.is_empty()
+}
+
+test "an access refresh suppresses only withdrawn comparisons even while a sibling remains visible" {
+    let state = fixture()?
+    let group = change(committed(state, "npc:n7"), r#"{"name":"Willow","text":"visible"}"#, 21, "agent")?
+    group.changes[0].oldAccess.fields.insert("text", "private")
+    group.changes[0].oldAccess.links.insert("text", [])
+    pull(mut state, [group.clone()], 100)?
+    let view = View {}
+    view.fields.insert("npc:n7", ["name", "text"])
+    assert frame(mut state, view, 100).highlights.len() == 2
+    let _ = group.changes[0].oldAccess.fields.remove("name")
+    refresh(mut state, connection(1), [group], "0")?
+    let after = frame(mut state, view, 110)
+    assert !after.quiet && after.highlights.len() == 1 && after.highlights[0].field == "text"
+    let detail = inspect(mut state, 21, "npc:n7", view)?
+    assert detail.fields.len() == 1 && detail.fields[0].name == "text"
+    disconnect(mut state, connection(1), false)?
+    assert state.panel.selected == 0 && frame(mut state, view, 120).highlights.is_empty()
+    assert entries(state).is_empty() && (try inspect(mut state, 21, "npc:n7", view)).is_err()
+}
+
+test "retention expiry and Clear Activity suppress comparisons without interrupting cache updates or pin" {
+    let state = fixture()?
+    state.activity.limits.activityCount = 1
+    let a = change(committed(state, "pin:mill"), mill(5, 5), 21, "agent")?
+    let b = change(a.changes[0].after, mill(6, 6), 22, "agent")?
+    let _ = command(mut state, "Agent Activity")
+    filter(mut state, "agent")?
+    pin(mut state, true)
+    pull(mut state, [a.clone()], 200)?
+    let _ = inspect(mut state, 21, "pin:mill", full_view())?
+    pull(mut state, [b.clone()], 300)?
+    assert state.panel.selected == 0 && entries(state).len() == 1
+    assert (try inspect(mut state, 21, "pin:mill", full_view())).is_err()
+    let _ = inspect(mut state, 22, "pin:mill", full_view())?
+    observe(mut state, connection(1), sync.head(request(1), 22, 22)?)?
+    observe(mut state, connection(1), sync.head(request(1), 22, 0)?)?
+    refresh(mut state, connection(1), [a, b], "0")?
+    assert state.panel.selected == 0 && state.panel.open && state.panel.pinned && state.panel.actor == "agent"
+    assert (try inspect(mut state, 22, "pin:mill", full_view())).is_err()
+    assert entries(state).is_empty() && frame(mut state, full_view(), 301).highlights.is_empty()
+    assert committed(state, "pin:mill").body == mill(6, 6)
+    move_mill(mut state, 7, 7, 400)?
+    assert state.cache.cursor == 23 && entries(state).len() == 1
+}
+
+test "cleared reconnect revisions still install, then a partial clear narrows only the recovery range" {
+    let state = fixture()?
+    let a = change(committed(state, "pin:mill"), mill(5, 5), 21, "agent")?
+    let b = change(a.changes[0].after, mill(6, 6), 22, "agent")?
+    configure(mut state, Feedback { follow: false, reduced: false })
+    watch(mut state, 2, 22, Map.new(), [a, b])?
+    assert summary(state) == "Recovered 21–22"
+    observe(mut state, connection(2), sync.head(request(2), 22, 21)?)?
+    assert summary(state) == "Recovered 22–22" && entries(state).len() == 1
+    observe(mut state, connection(2), sync.head(request(2), 22, 22)?)?
+    assert summary(state) == "Up to date" && entries(state).is_empty()
+    assert state.cache.cursor == 22 && ready(state)
+}

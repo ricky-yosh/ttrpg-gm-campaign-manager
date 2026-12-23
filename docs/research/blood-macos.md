@@ -3,8 +3,8 @@
 [Stack probes](../architecture/gates.md) · [Linux setup](blood-linux.md)
 
 **The generated starter passed on macOS arm64.** Gate B still needs real
-owner and client trials on both platforms. Campaign GM, Turso integration, Rune
-bindings and GUI behavior remain unverified.
+owner and client trials on both platforms. This probe covers the starter only.
+Campaign GM still needs [bsqlite and native UI qualification](../architecture/gates.md).
 
 ## Set up the toolchain
 

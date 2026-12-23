@@ -1,0 +1,120 @@
+namespace client;
+
+priv fn full_view() -> View {
+    View { map: "map:m", geometry: "6", left: 0, top: 0, right: 10, bottom: 10, radius: 1 }
+}
+
+priv fn move_mill(mut state: State, x: u64, y: u64, nowMs: u64) fails { contract.Problem } {
+    commit(mut state, "pin:mill", mill(x, y), "agent", nowMs)?
+}
+
+test "fully visible movement coalesces without changing the canonical marker or retained moves" {
+    let state = fixture()?
+    move_mill(mut state, 4, 4, 200)?
+    let first = frame(mut state, full_view(), 200)
+    assert !first.quiet && first.highlights.len() == 1
+    move_mill(mut state, 5, 5, 400)?
+    let burst = frame(mut state, full_view(), 400)
+    assert !burst.quiet && burst.highlights.len() == 1
+    let .Some(path) = burst.highlights[0].movement else { assert false; return }
+    assert path.before == maps.Point { x: 2, y: 3 } && path.after == maps.Point { x: 5, y: 5 }
+    assert committed(state, "pin:mill").body == mill(5, 5) && state.cache.rows.len() == 4
+    assert entries(state).len() == 2 && state.cache.cursor == 22
+    assert !frame(mut state, full_view(), 2399).highlights[0].fading
+    assert frame(mut state, full_view(), 2400).highlights[0].fading
+    assert frame(mut state, full_view(), 2550).highlights.is_empty()
+    let .Some(a) = inspect(mut state, 21, "pin:mill", full_view())?.movement else { assert false; return }
+    let .Some(b) = inspect(mut state, 22, "pin:mill", full_view())?.movement else { assert false; return }
+    assert a.before == path.before && a.after == b.before && b.after == path.after
+}
+
+test "offscreen, clipped and composing cases stay quiet without changing the editor" {
+    for trial in 0..5 {
+        let state = fixture()?
+        let view = full_view()
+        if trial == 0 { view.right = 6 }
+        if trial == 1 { view.top = 4 }
+        if trial == 2 { view.typing = true }
+        if trial == 3 { state.editor = typing() }
+        if trial == 4 { view.geometry = "old" }
+        let initial = state.editor.clone()
+        move_mill(mut state, 5, 5, 150)?
+        let first = frame(mut state, view, 150)
+        assert first.quiet && first.highlights.is_empty() && first.inlineRows.is_empty()
+        assert state.editor == initial && !state.panel.open && !state.mapOpen
+        state.editor.composition = ""
+        move_mill(mut state, 6, 6, 200)?
+        let next = frame(mut state, full_view(), 200)
+        assert next.quiet && next.highlights.is_empty()
+    }
+}
+
+test "hover and focus hold the command cue and release restarts the interval" {
+    let state = fixture()?
+    move_mill(mut state, 5, 5, 100)?
+    assert frame(mut state, View {}, 2099).quiet && !frame(mut state, View {}, 2099).fading
+    assert frame(mut state, View {}, 2100).fading
+    hold(mut state, true, 2150)
+    assert !frame(mut state, View {}, 9999).fading
+    hold(mut state, true, 10000)
+    assert frame(mut state, View {}, 19999).quiet
+    hold(mut state, false, 20000)
+    assert !frame(mut state, View {}, 21999).fading && frame(mut state, View {}, 22000).fading
+    assert !frame(mut state, View {}, 22150).quiet
+}
+
+test "reduced motion has static labels and no fade, Follow off preserves manual inspection" {
+    let state = fixture()?
+    configure(mut state, Feedback { follow: true, reduced: true })
+    move_mill(mut state, 5, 5, 100)?
+    let live = frame(mut state, full_view(), 100)
+    assert !live.animated && !live.highlights[0].fading
+    assert live.highlights[0].movement.is_some() && frame(mut state, full_view(), 2100).highlights.is_empty()
+    move_mill(mut state, 6, 6, 2200)?
+    let offscreen = frame(mut state, View {}, 4199)
+    assert offscreen.quiet && !offscreen.fading && !offscreen.animated
+    assert !frame(mut state, View {}, 4200).quiet
+    configure(mut state, Feedback { follow: false, reduced: true })
+    move_mill(mut state, 7, 7, 5000)?
+    assert !frame(mut state, View {}, 5000).quiet && frame(mut state, full_view(), 5000).highlights.is_empty()
+    assert entries(state).len() == 3 && inspect(mut state, 23, "pin:mill", full_view())?.overlay
+    configure(mut state, Feedback { follow: true, reduced: true })
+    assert frame(mut state, full_view(), 5100).highlights.is_empty()
+}
+
+test "a visible name changes alone, then a dirty field suppresses inline emphasis" {
+    let state = fixture()?
+    let view = View {}
+    view.fields.insert("npc:n7", ["name", "text"])
+    commit(mut state, "npc:n7", r#"{"name":"Willow"}"#, "unknown", 200)?
+    let visible = frame(mut state, view, 200)
+    assert !visible.quiet && visible.highlights.len() == 1 && visible.highlights[0].field == "name"
+    edit(mut state, "npc:n7", "local")?
+    commit(mut state, "npc:n7", r#"{"name":"Oak"}"#, "unknown", 300)?
+    let quiet = frame(mut state, view, 300)
+    assert quiet.quiet && quiet.highlights.is_empty()
+    assert state.drafts.get("npc:n7")?.local == "local"
+}
+
+test "deletion retires movement ghosts and labels the retained target removed" {
+    let state = fixture()?
+    move_mill(mut state, 5, 5, 200)?
+    commit(mut state, "pin:mill", "null", "agent", 300)?
+    let frame = frame(mut state, full_view(), 301)
+    assert frame.highlights.is_empty()
+    assert entries(state)[0].removed == ["pin:mill"]
+    assert inspect(mut state, 22, "pin:mill", full_view())?.removed
+    assert committed(state, "pin:mill").body == "null"
+}
+
+test "an unreadable new move cannot leave a ghost at a superseded destination" {
+    let state = fixture()?
+    move_mill(mut state, 4, 4, 100)?
+    assert frame(mut state, full_view(), 100).highlights.len() == 1
+    let next = change(committed(state, "pin:mill"), mill(5, 5), 22, "agent")?
+    next.changes[0].newAccess = contract.Access {}
+    pull(mut state, [next], 120)?
+    let result = frame(mut state, full_view(), 120)
+    assert !result.quiet && result.highlights.is_empty()
+    assert committed(state, "pin:mill").body == mill(5, 5)
+}

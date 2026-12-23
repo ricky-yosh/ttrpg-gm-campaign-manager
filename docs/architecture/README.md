@@ -1,8 +1,8 @@
 # Campaign GM architecture
 
-[Product brief](../../README.md) · **Accepted direction, runtime pending.** One local Blood owner and embedded Turso serve the GM on macOS. The GM alone publishes to a separate read-only projector. Linux covers development and headless checks.
+[Product brief](../../README.md) · **Implementation in progress.** One local Blood owner uses pure Blood `pkg/bsqlite` for campaign storage. The GM alone publishes to a separate read-only projector. Linux covers development and headless checks.
 
-Follow the [milestones](milestones.md) from backend and both CLIs to the Rune GUI in Blood. The [implementation matrix](matrix.md) separates [decisions from evidence](matrix.md#evidence-rules).
+Follow the [milestones](milestones.md) from backend and both CLIs to the native Blood GUI (`pkg/ui` and `pkg/ui/app`). See the [matrix](matrix.md) for acceptance criteria and [progress](../../PROGRESS/README.md) for current evidence.
 
 | Workflow | Contract | What would prove it? |
 | --- | --- | --- |

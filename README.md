@@ -4,25 +4,34 @@ Campaign GM is a local, offline Mac app operated by the GM at the table.
 Players need no devices and see only what the GM
 explicitly publishes to a separate, read-only projector.
 
-## Start here: clean-sheet architecture research
+## Implementation in progress
 
-Start with the [architecture and workflows](docs/architecture/README.md).
-The [delivery order](docs/architecture/milestones.md) is a **Blood backend
-with local Turso**, the [regular CLI](docs/architecture/rpc.md) and a separate
-[development-only Debug CLI](docs/architecture/debug.md), then the **Rune
-frontend written in Blood**. Linux is for cloud development and headless checks.
+Start with [progress and blockers](PROGRESS/README.md), the
+[architecture](docs/architecture/README.md) and the
+[delivery order](docs/architecture/milestones.md). Use **Blood v0.0.19**
+for the local campaign owner and its clients.
 
-This repository is documentation only. The Blood starter passed on
+1. Use the pure Blood `pkg/bsqlite` engine. One owner must serialize edits,
+   write receipts and serve the CLI and GM window.
+2. Build the [regular JSON-RPC CLI](docs/architecture/rpc.md) and the
+   [development-only Debug CLI](docs/architecture/debug.md) before the product GUI.
+3. **Blood Rune** means Blood’s native `pkg/ui` toolkit and `pkg/ui/app` desktop
+   runner. Keep the GM editor and read-only player window in separate processes.
+   Target macOS for play and Linux for development and headless checks.
+
+The [Blood starter](scripts/check-blood.sh) passed on
 [Linux x86-64](docs/research/blood-linux.md) and [Apple Silicon](docs/research/blood-macos.md).
-The [verification plan](docs/architecture/verification.md) uses Blood tests and real process checks.
-Campaign GM’s [stack probes](docs/architecture/gates.md) and app behavior
-remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
+Run the [pinned compiler](scripts/blood) with `BLOOD_NO_VERDICT_CACHE=1` for qualification.
+The [verification plan](docs/architecture/verification.md) separates unit tests,
+real process checks and physical trials. See the [stack gates](docs/architecture/gates.md)
+for the pinned package sources and outstanding qualification work.
+Follow the [implementation matrix](docs/architecture/matrix.md)
 to the [acceptance journeys](docs/architecture/journeys.md) and
 [open choices](docs/architecture/matrix.md#open-choices).
 [Projections](docs/architecture/projections.md) compares only a subset of the contracts.
 Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
-## Product requirements to carry forward
+## Product requirements
 
 - [Prepare and save](docs/architecture/model.md) linked NPCs, factions, locations,
   items, threads, sessions and notes. Derive membership from NPC affiliations.
@@ -64,7 +73,7 @@ The [native Mac port](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pu
 was a Rust/Rune test build. [The reset](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/4)
 removed both apps. The [old picker](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/9f78cf259400538c87b39a82ce38450f37e91920/apps/campaign-native/src/main.rs#L494)
 expected the entire `.campaign` folder. Use only disposable synthetic fixtures
-in this phase. [Physical projector](docs/architecture/display.md) and
+for development. [Physical projector](docs/architecture/display.md) and
 [representative campaign](docs/architecture/migration.md#representative-campaign-review)
 acceptance require separate evidence.
 

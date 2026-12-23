@@ -18,7 +18,7 @@ The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campa
 
 ## Proposed editable map records
 
-The [same owner](owner.md) stores the following in local Turso alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
+The [same owner](owner.md) stores the following in the bsqlite database alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
 
 | Record | Authority |
 | --- | --- |

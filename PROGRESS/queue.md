@@ -16,7 +16,7 @@ Record evidence for each target separately. Use synthetic disposable fixtures.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | owner | Exercise both launch orders, lock replacement and shutdown with test peers | accepted | B | blocked | - |
-| store | Open, commit and recover disposable Turso packages | accepted | owner T | blocked | - |
+| store | Open, commit and recover disposable bsqlite packages | accepted | owner T | blocked | - |
 | gm | Prove trusted inherited control and deny ordinary clients | accepted | owner | blocked | - |
 | cli | Run the regular CLI against the real owner via JSON-RPC | accepted | store | blocked | - |
 | caller | Demonstrate caller continuity, revocation and scoped history access | proposed | cli | blocked | [Binding remains open](../docs/architecture/audit.md#filter-before-paging) |
@@ -24,7 +24,7 @@ Record evidence for each target separately. Use synthetic disposable fixtures.
 | dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | blocked | - |
 | sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | blocked | - |
 | gui | Integrate the Mac GM editor and separate player process | accepted | R cli debug J3 | blocked | - |
-| gui-pause | Repeat Pause, CLI and Rune edits and Resume against the ordered sink | accepted | gui sink | blocked | - |
+| gui-pause | Repeat Pause, CLI and Blood GUI edits and Resume against the ordered sink | accepted | gui sink | blocked | - |
 | lab | Pair the instrumented Mac build with a distribution build on a projector | accepted | gui J2-S.6 | blocked | Physical projector, observer and synchronized captures required |
 | privacy | Assess the complete player privacy claim | accepted | J3 J3-T.2 gui-pause D | blocked | Keep all evidence streams separate |
 | reader | Qualify each selected legacy reader against a synthetic inventory | proposed | store formats | blocked | No admitted legacy dialect |
@@ -43,12 +43,12 @@ power interruption independently of process termination.
 | B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | blocked | [Starter only](../docs/research/blood-linux.md) |
 | B-mac | Repeat the complete ownership and IPC probe on macOS | accepted | - | blocked | [Starter only](../docs/research/blood-macos.md) |
 | B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | blocked | - |
-| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | blocked | ABI, ownership and teardown unqualified |
-| T-mac | Repeat binding, commit and crash cases on macOS | accepted | B | blocked | ABI, ownership and teardown unqualified |
+| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | blocked | Typed parameters, handle lifetime and teardown unqualified |
+| T-mac | Repeat parameter binding, commit and crash cases on macOS | accepted | B | blocked | Typed parameters, handle lifetime and teardown unqualified |
 | T-flush | Inject flush faults on both targets | accepted | B | blocked | - |
 | T-power | Observe interruption of power on both targets | accepted | B | blocked | Requires a controlled power-loss fixture |
-| T | Embedded local Turso and durable acknowledgement | accepted | B T-linux T-mac T-flush T-power | blocked | - |
-| R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | blocked | Rune binding, inherited GM channel and independent blanking unqualified |
+| T | Pure Blood `pkg/bsqlite` and durable acknowledgement | accepted | B T-linux T-mac T-flush T-power | blocked | - |
+| R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | blocked | Native `pkg/ui` and `pkg/ui/app` host, inherited GM channel and independent blanking unqualified |
 | E | Reproduce the planted leak and pass a clean control on both targets | accepted | B T J3-T.1 | blocked | - |
 | D | Observe physical output and Follow routing, including loss and timing | accepted | B T R J3-D.1 J3-D.2 J3-D.3 J3-D.4 J3-D.5 J3-D.6 J2-L.7 timing | blocked | - |
 | H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | blocked | - |
@@ -85,8 +85,8 @@ the linked case descriptions below for execution details.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | Q01 | Blood launch, IPC and cancellation | accepted | B | blocked | - |
-| Q02 | Embedded storage, binding and durability | accepted | T | blocked | - |
-| Q03 | Rune windows in Blood and callback lifetime | accepted | R | blocked | - |
+| Q02 | Native bsqlite storage and durability | accepted | T | blocked | - |
+| Q03 | Native Blood UI windows and callback lifetime | accepted | R | blocked | - |
 | Q04 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | accepted | J1-S.1 J1-S.2 | blocked | - |
 | Q05 | Linked prep, membership-only roster, map and atomic encounter edits | accepted | J1.1 J1-S.3 J1-S.4 | blocked | - |
 | Q06 | Durable reopen with Activity and empty stacks, media faults | accepted | J1.2 J1.3 | blocked | - |

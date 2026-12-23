@@ -1,0 +1,135 @@
+namespace client;
+
+priv fn connection(generation: u64) -> sync.Binding {
+    sync.Binding {
+        identity: "synthetic", campaign: "c", epoch: "e", connection: generation, nonce: "owner$generation",
+    }
+}
+
+priv fn mill(x: u64, y: u64) -> str {
+    std.json.encode(maps.Pin { map: "map:m", label: "Mill", x, y })
+}
+
+priv fn rows() -> Map<str, contract.Row> {
+    let rows: Map<str, contract.Row> = Map.new()
+    for row in [
+        contract.Row { id: "npc:n7", version: "4", body: r#"{"name":"Ash"}"# },
+        contract.Row { id: "session:s", version: "5", body: r#"{"text":"Start"}"# },
+        contract.Row { id: "map:m", version: "6", body: std.json.encode(maps.MapRecord { name: "M", width: 64, height: 64 }) },
+        contract.Row { id: "pin:mill", version: "7", body: mill(2, 3) },
+    ] {
+        rows.insert(row.id.clone(), row.clone())
+    }
+    rows
+}
+
+priv fn request(generation: u64) -> sync.Request {
+    sync.Request { binding: connection(generation), allowed: true, nowMs: 100 }
+}
+
+priv fn watch(mut state: State, generation: u64, revision: u64,
+              snapshot: Map<str, contract.Row>, groups: Vec<contract.Group>) fails { contract.Problem } {
+    let stream = sync.stream()
+    let cursor = attach(mut state, connection(generation), 100)?
+    let part = sync.start(mut stream, request(generation), true, cursor, revision, 0, snapshot, groups, sync.Limits {})?
+    let applied = accept(mut state, connection(generation), part, 100, sync.Limits {})?
+    assert applied.done && applied.quiet
+}
+
+priv fn fixture() -> State fails { contract.Problem } {
+    let state = open()
+    watch(mut state, 1, 20, rows(), [])?
+    configure(mut state, Feedback { follow: true, reduced: false })
+    state
+}
+
+priv fn change(before: contract.Row, body: str, revision: u64, actor: str) -> contract.Group fails { contract.Problem } {
+    let after = contract.Row { id: before.id.clone(), version: "$revision", body: body.clone() }
+    let oldAccess = audit.classify(before, maps.links(before)?, rows())?
+    let newAccess = audit.classify(after, maps.links(after)?, rows())?
+    contract.Group {
+        campaign: "c", epoch: "e", revision: "$revision", key: "k$revision", actor: actor.clone(),
+        origin: "cli", method: "campaign.edit",
+        changes: [contract.Change { before: before.clone(), after, oldAccess, newAccess, geometry: "6" }],
+    }
+}
+
+priv fn pull(mut state: State, groups: Vec<contract.Group>, nowMs: u64) fails { contract.Problem } {
+    let stream = sync.stream()
+    let r = request(state.binding.connection)
+    let revision = state.cache.cursor + groups.len()
+    let part = sync.start(mut stream, r, false, sync.cursor(state.cache), revision, state.cache.cutoff,
+        Map.new(), groups, sync.Limits {})?
+    let result = accept(mut state, r.binding, part, nowMs, sync.Limits {})?
+    assert result.done && !result.quiet && result.groups == groups
+}
+
+priv fn commit(mut state: State, id: str, body: str, actor: str, nowMs: u64) fails { contract.Problem } {
+    let group = change(committed(state, id), body, state.cache.cursor + 1, actor)?
+    pull(mut state, [group], nowMs)?
+}
+
+priv fn typing() -> Editor {
+    Editor { route: "Session", focus: "Notes", composition: "春", search: "N", caret: 9, anchor: 6, scroll: 83 }
+}
+
+test "J2 live edits and rewatch preserve a composing draft and recover lost final hints" {
+    let state = fixture()?
+    state.editor = typing()
+    edit(mut state, "session:s", r#"{"text":"本番"}"#)?
+    let draft = state.drafts.clone()
+    commit(mut state, "npc:n7", r#"{"name":"Willow"}"#, "agent", 101)?
+    assert state.cache.cursor == 21 && committed(state, "npc:n7").body == r#"{"name":"Willow"}"#
+    assert state.drafts == draft && state.editor == typing()
+    assert summary(state).is_empty() && frame(mut state, View {}, 101).quiet
+    disconnect(mut state, connection(1), false)?
+    assert !ready(state) && !head_due(mut state, 9999, true) && !frame(mut state, View {}, 110).quiet
+    let a = change(committed(state, "pin:mill"), mill(4, 4), 22, "agent")?
+    let b = change(a.changes[0].after, mill(5, 5), 23, "agent")?
+    watch(mut state, 2, 23, Map.new(), [a, b])?
+    assert summary(state) == "Recovered 22–23"
+    assert committed(state, "pin:mill").body == mill(5, 5)
+    assert !frame(mut state, View {}, 110).quiet && state.cache.cursor == 23
+    assert !head_due(mut state, 5099, false) && head_due(mut state, 5100, false)
+    assert head_due(mut state, 5101, true)
+    let hint = sync.head(request(2), 24, 0)?
+    observe(mut state, connection(2), hint)?
+    observe(mut state, connection(2), hint)?
+    assert (try observe(mut state, connection(1), sync.head(request(1), 99, 99)?)).is_err()
+    assert sync.pending(state.cache) && !ready(state)
+    commit(mut state, "npc:n7", r#"{"name":"Oak"}"#, "unknown", 5101)?
+    assert ready(state) && state.cache.cursor == 24 && frame(mut state, View {}, 5101).quiet
+    assert entries(state).len() == 4 && state.drafts == draft && state.editor == typing()
+    dismiss_summary(mut state)
+    assert summary(state).is_empty()
+}
+
+test "snapshot gap stays quiet and does not invent history, hidden ranges reveal no head" {
+    let state = fixture()?
+    state.editor = typing()
+    edit(mut state, "session:s", "bytes")?
+    let draft = state.drafts.clone()
+    let snapshot = rows()
+    snapshot.insert("pin:mill", contract.Row { id: "pin:mill", version: "23", body: mill(5, 5) })
+    watch(mut state, 2, 23, snapshot, [])?
+    assert summary(state) == "History gap. Resynced from snapshot at 23"
+    assert entries(state).is_empty() && !frame(mut state, View {}, 122).quiet
+    assert state.cache.rows == snapshot && state.drafts == draft && state.editor == typing()
+    observe(mut state, connection(2), sync.head(request(2), 23, 23)?)?
+    assert summary(state) == "Resynced from snapshot"
+}
+
+test "changed identity isolates drafts, old channels and blocked transfers cannot write" {
+    let state = fixture()?
+    edit(mut state, "session:s", "unsent")?
+    assert !can_close(state)
+    assert (try attach(mut state, connection(1), 200)).is_err() && ready(state)
+    disconnect(mut state, connection(1), true)?
+    assert !ready(state) && state.cache.blocked && !head_due(mut state, 9999, true)
+    let replacement = connection(2)
+    replacement.epoch = "restored"
+    assert (try attach(mut state, replacement, 300)).is_err() && state.isolated
+    assert (try attach(mut state, connection(3), 400)).is_err()
+    assert state.drafts.get("session:s")?.local == "unsent"
+    assert (try edit(mut state, "session:s", "old")).is_err() && !ready(state)
+}
