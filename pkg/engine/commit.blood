@@ -1,0 +1,182 @@
+namespace engine
+
+@derive(std.Json)
+priv struct Intent {
+    campaign: str,
+    epoch: str,
+    key: str,
+    actor: str = "unknown",
+}
+
+priv struct Mutation {
+    edit: contract.Edit,
+    target: str = "",
+    structural: bool = false,
+}
+
+priv fn intent(owner: Owner, raw: str) -> Intent fails { contract.Problem } {
+    let i = decode<Intent>(raw)?
+    if i.campaign != owner.state.campaign || i.epoch != owner.state.epoch {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    if i.key.is_empty() || i.key.len() > 128 || !(i.actor == "human" || i.actor == "agent" || i.actor == "unknown") {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    for c in i.key.chars() {
+        if c < 32 || c == 127 { fail contract.Problem { kind: "invalid.params" } }
+    }
+    i
+}
+
+priv fn prepare(owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> Mutation
+    needs { vault.Native } fails { contract.Problem } {
+    let rows = owner.state.rows
+    let ctx = context(owner, session)
+    if method == "history.undo" || method == "history.redo" {
+        let request = decode<history.Request>(raw)?
+        let edit = history.reverse(owner.stack, rows, request, method, ctx.trusted)?
+        return Mutation { edit, target: request.target.clone(), structural: history.structural(owner.stack, request.target) }
+    }
+    if method == "map.apply" {
+        return Mutation { edit: structure.apply(owner.plans, ctx, raw, rows, nowMs)?, structural: true }
+    }
+    let edit = match method {
+        "campaign.edit" => model.edit(raw, rows)?,
+        "npc.update" => model.rename(raw, rows)?,
+        "pin.move" | "token.move" | "fog.edit" => maps.edit(method, raw, rows)?,
+        "map.replaceImage" => replace_image(owner, raw)?,
+        _ => fail contract.Problem { kind: "method.not_found" },
+    }
+    Mutation { edit }
+}
+
+priv fn classify(row: contract.Row, rows: Map<str, contract.Row>) -> contract.Access fails { contract.Problem } {
+    if row.body == "null" || row.id.starts_with("links") || row.id.starts_with("members:") {
+        return contract.Access {}
+    }
+    audit.classify(row, model.links(row)?, rows)?
+}
+
+priv fn geometry(row: contract.Row, rows: Map<str, contract.Row>) -> str fails { contract.Problem } {
+    if row.body == "null" || !(row.id.starts_with("pin:") || row.id.starts_with("token:") || row.id.starts_with("fog:")) {
+        return ""
+    }
+    let key = decode<MapLink>(row.body)?.map
+    if rows.get_view(key) is .Some(map) { return map.version.clone() }
+    fail contract.Problem { kind: "invalid.params" }
+}
+
+@derive(std.Json)
+priv struct MapLink { map: str }
+
+priv fn check_guards(edit: contract.Edit, rows: Map<str, contract.Row>) fails { contract.Problem } {
+    let conflict = contract.Problem { kind: "conflict.version" }
+    for id in edit.expected.keys_view() {
+        let current = if rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if edit.expected.get_view(id) is .Some(expected) {
+            if expected != current { conflict.current.insert(id.clone(), current) }
+        }
+    }
+    if !conflict.current.is_empty() { fail conflict }
+    for row in edit.rows {
+        if !edit.expected.contains(row.id) { fail contract.Problem { kind: "invalid.params" } }
+    }
+}
+
+priv struct Commit {
+    group: contract.Group,
+    receipt: contract.Receipt,
+    pending: history.Pending,
+    changedPolicy: bool,
+}
+
+priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutation) -> Commit
+    needs { vault.Native } fails { contract.Problem } {
+    if owner.state.head == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+    let edit = mutation.edit
+    check_guards(edit, owner.state.rows)?
+    if mutation.structural { structure.guard(owner.state.rows, edit)? }
+    let writes = edit.rows.clone()
+    for extra in model.collections(owner.state.rows, edit)? { writes.push(extra.clone()) }
+    let version = "${owner.state.head + 1}"
+    let next = owner.state.rows.clone()
+    let versions: Map<str, str> = Map.new()
+    for put in writes {
+        if versions.contains(put.id) { fail contract.Problem { kind: "invalid.params" } }
+        next.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: version.clone(), body: put.body.clone() })
+        versions.insert(put.id.clone(), version.clone())
+    }
+    model.validate(next)?
+    let changes: Vec<contract.Change> = []
+    let media: Map<str, u64> = Map.new()
+    let changedPolicy = false
+    for put in writes {
+        let before = owner.state.rows.lookup(put.id) ?? contract.Row { id: put.id.clone() }
+        let .Some(after) = next.get_view(put.id) else { fail contract.Problem { kind: "internal.error" } }
+        let oldAccess = classify(before, owner.state.rows)?
+        let newAccess = classify(after, next)?
+        // A revived identity can have a different policy from the last
+        // visible version, even after its old access record was pruned.
+        if after.body != "null" && before.version != "0" &&
+            (before.body == "null" || oldAccess.object != newAccess.object || oldAccess.fields != newAccess.fields) {
+            changedPolicy = true
+        }
+        lifecycle.media(owner.path, before, mut media)?
+        lifecycle.media(owner.path, after, mut media)?
+        let geo = if after.body == "null" { geometry(before, owner.state.rows)? } else { geometry(after, next)? }
+        changes.push(contract.Change { before, after: after.to_owned(), oldAccess, newAccess, geometry: geo })
+    }
+    let group = contract.Group {
+        campaign: campaign(owner), epoch: epoch(owner), revision: version.clone(), key: edit.key.clone(),
+        origin: if session.role == "data" { "cli" } else { "gm" },
+        actor: edit.actor.clone(), method: method.clone(), changes,
+    }
+    let pending = history.prepare(owner.stack, group, edit.expected, media, mutation.target, mutation.structural)?
+    let receipt = contract.Receipt { key: edit.key.clone(), revision: version, versions, undoable: pending.undoable }
+    if std.json.encode(receipt).len() > 1048000 { fail contract.Problem { kind: "limit.exceeded" } }
+    Commit { group, receipt, pending, changedPolicy }
+}
+
+/// Never install a prepared group in the cache or the reversal stack until the
+/// database has acknowledged the entire tuple. A failed finish fences the owner.
+priv fn persist(mut db: storage.Db, commit: Commit, digest: str, beforeCommit: str -> Option<contract.Problem>)
+    needs { std.sys.Fs } fails { contract.Problem } {
+    storage.begin(mut db)?
+    storage.write(mut db, commit.group, digest, commit.receipt, commit.pending.pruneThrough) catch {
+        contract.Problem { .. } => {
+            storage.finish(mut db, false)?
+            fail contract.Problem { kind: "storage.write_failed" }
+        }
+    }
+    if beforeCommit(commit.receipt.key) is .Some(problem) {
+        storage.finish(mut db, false)?
+        fail problem
+    }
+    storage.finish(mut db, true)?
+}
+
+priv fn write(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    let i = intent(owner, raw)?
+    let trusted = session.role == "gm"
+    // Binding and method authority precede durable receipt lookup. Include
+    // authority class so an ordinary caller cannot retry a privileged inverse.
+    let digest = vault.digest("$trusted/$method/$raw")
+    if storage.lookup(mut owner.db, i.key)? is .Some(saved) {
+        if saved.digest != digest { fail contract.Problem { kind: "conflict.key" } }
+        return std.json.encode(saved.receipt)
+    }
+    let mutation = prepare(owner, session, method, raw, nowMs)?
+    let commit = plan(owner, session, method, mutation)?
+    persist(mut owner.db, commit, digest, beforeCommit)?
+    for change in commit.group.changes {
+        owner.state.rows.insert(change.after.id.clone(), change.after.clone())
+    }
+    owner.state.head += 1
+    if commit.changedPolicy { audit.invalidate(mut owner.registry) }
+    if method == "map.apply" { structure.retire(mut owner.plans, raw) }
+    let result = std.json.encode(commit.receipt)
+    history.accept(mut owner.stack, mut owner.state.journal, move commit.group, move commit.pending)
+    result
+}

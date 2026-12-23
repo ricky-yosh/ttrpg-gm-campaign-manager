@@ -1,0 +1,161 @@
+namespace engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Lookup { id: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ReceiptKey { key: str }
+
+@derive(std.Json)
+priv struct LookupResult { receipt: Option<contract.Receipt> }
+
+@derive(std.Json)
+priv struct Roster { members: Vec<str> }
+
+@derive(std.Json)
+priv struct Stacks { undo: Vec<str>, redo: Vec<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Interval { before: str = "" }
+
+@derive(std.Json)
+priv struct Activity {
+    groups: Vec<contract.Group>,
+    cutoff: str,
+    more: bool,
+}
+
+priv fn activity(owner: Owner, raw: str) -> str fails { contract.Problem } {
+    let interval = decode<Interval>(raw)?
+    if interval.before.is_empty() && raw != "{}" { fail contract.Problem { kind: "invalid.params" } }
+    let before = if interval.before.is_empty() { 0 } else { contract.version(interval.before)? }
+    let rows = history.activity(owner.stack, owner.state.journal, owner.state.cutoff)
+    let bytes: u64 = 0
+    let start = rows.len()
+    let end = rows.len()
+    while start > 0 {
+        let group = rows[start - 1]
+        if !interval.before.is_empty() && contract.version(group.revision)? >= before {
+            start -= 1
+            end = start
+            continue
+        }
+        bytes += std.json.encode(group).len() + 1
+        if bytes > 786432 {
+            if start == end { fail contract.Problem { kind: "limit.exceeded" } }
+            break
+        }
+        start -= 1
+    }
+    std.json.encode(Activity { groups: rows.slice(start, end), cutoff: "${owner.state.cutoff}", more: start > 0 })
+}
+
+priv fn access(state: storage.State) -> Map<str, contract.Access> fails { contract.Problem } {
+    let current: Map<str, contract.Access> = Map.new()
+    for id in state.rows.keys_view() {
+        if state.rows.get_view(id) is .Some(row) {
+            if row.body != "null" { current.insert(id.clone(), classify(row, state.rows)?) }
+        }
+    }
+    // Last visible policy before deletion is retained only as long as the
+    // corresponding journal entry. A later recreation has its own live policy.
+    for group in state.journal {
+        for change in group.changes {
+            if change.after.body == "null" {
+                if state.rows.get_view(change.after.id) is .Some(row) {
+                    if row.version == change.after.version {
+                        current.insert(row.id.clone(), change.oldAccess.clone())
+                    }
+                }
+            }
+        }
+    }
+    current
+}
+
+priv fn query(mut owner: Owner, session: wire.Session, raw: str) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    let floor = history.floor(owner.stack, owner.state.cutoff, owner.state.head)
+    let current = access(owner.state)?
+    let page = audit.query(mut owner.registry, raw, query_scope(session), owner.state.journal,
+        current, floor, owner.state.head, vault.nonce())?
+    std.json.encode(page)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Checkpoint {
+    epoch: str,
+    after: str,
+}
+
+priv fn cursor(raw: str) -> sync.Cursor fails { contract.Problem } {
+    if raw == "{}" { return sync.Cursor {} }
+    let pair = decode<Checkpoint>(raw)?
+    if pair.epoch.is_empty() != pair.after.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    sync.Cursor { epoch: pair.epoch, after: pair.after }
+}
+
+priv fn watch(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
+    fails { contract.Problem } {
+    let binding = sync.Binding {
+        identity: session.packageId.clone(), nonce: session.nonce.clone(), connection: session.id,
+        campaign: session.campaign.clone(), epoch: session.epoch.clone(),
+    }
+    let request = sync.Request { binding, allowed: session.editor, nowMs }
+    let head = owner.state.head
+    let cutoff = owner.state.cutoff
+    if method == "state.head" {
+        empty(raw)?
+        let status = sync.head(request, head, cutoff)?
+        audit.disclose(mut owner.registry, query_scope(session), head)
+        return std.json.encode(status)
+    }
+    let stream = owner.streams.remove(session.id) ?? sync.stream()
+    // Preserve the connection's serial even after a refused continuation.
+    // Reusing it could make an older token valid for a later transfer.
+    defer owner.streams.insert(session.id, move stream)
+    errdefer sync.cancel(mut stream)
+    let part = if method == "state.continue" {
+        sync.next(mut stream, request, decode<sync.Continue>(raw)?)?
+    } else {
+        sync.start(mut stream, request, method == "state.watch", cursor(raw)?,
+            head, cutoff, owner.state.rows, owner.state.journal, owner.streamLimits)?
+    }
+    audit.disclose(mut owner.registry, query_scope(session), contract.version(part.revision)?)
+    std.json.encode(part)
+}
+
+priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    if method == "history.query" { return query(mut owner, session, raw)? }
+    if !session.editor || !session.capabilities.contains("state.read") {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    match method {
+        "state.watch" | "state.changesSince" | "state.continue" | "state.head" =>
+            watch(mut owner, session, method, raw, nowMs)?,
+        "record.get" | "npc.get" => {
+            let id = decode<Lookup>(raw)?.id
+            if method == "npc.get" && !id.starts_with("npc:") { fail contract.Problem { kind: "invalid.params" } }
+            let .Some(row) = owner.state.rows.get_view(id) else { fail contract.Problem { kind: "record.missing" } }
+            std.json.encode(row)
+        },
+        "roster.get" => std.json.encode(Roster { members: model.roster(owner.state.rows, decode<Lookup>(raw)?.id)? }),
+        "receipt.get" => {
+            let found = storage.lookup(mut owner.db, decode<ReceiptKey>(raw)?.key)?
+            let receipt: Option<contract.Receipt> = if found is .Some(item) { .Some(item.receipt) } else { .None }
+            std.json.encode(LookupResult { receipt })
+        },
+        "history.status" => {
+            empty(raw)?
+            std.json.encode(Stacks { undo: history.keys(owner.stack, false), redo: history.keys(owner.stack, true) })
+        },
+        "activity.list" => activity(owner, raw)?,
+        "media.get" => media_get(owner, raw)?,
+        _ => fail contract.Problem { kind: "method.not_found" },
+    }
+}

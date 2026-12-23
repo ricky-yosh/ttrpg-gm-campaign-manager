@@ -1,0 +1,81 @@
+namespace engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Upload {
+    digest: str,
+    hex: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Asset {
+    digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ImageEdit {
+    campaign: str,
+    epoch: str,
+    key: str,
+    expected: Map<str, str>,
+    actor: str = "unknown",
+    id: str,
+    oldDigest: str,
+    digest: str,
+    hex: str,
+}
+
+priv fn content(digest: str, hex: str) -> Vec<u8> needs { vault.Native } fails { contract.Problem } {
+    let data = std.enc.hex_decode_vec(hex) catch { _ => fail contract.Problem { kind: "invalid.params" } }
+    if data.is_empty() || vault.digest(data) != digest { fail contract.Problem { kind: "invalid.params" } }
+    data
+}
+
+priv fn media_get(owner: Owner, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
+    let request = decode<Asset>(raw)?
+    let data = vault.fetch(owner.path, request.digest)?
+    if data.len() > 524000 { fail contract.Problem { kind: "limit.exceeded" } }
+    std.json.encode(Upload { digest: request.digest, hex: std.enc.hex_str(data) })
+}
+
+priv fn media_put(owner: Owner, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
+    let request = decode<Upload>(raw)?
+    let data = content(request.digest, request.hex)?
+    let _ = artwork.decode(data)?
+    std.json.encode(Asset { digest: vault.put(owner.path, data)? })
+}
+
+/// This narrow path cannot change a public, linked or structurally edited map.
+/// Install the new immutable bytes before the transaction can refer to them.
+priv fn replace_image(owner: Owner, raw: str) -> contract.Edit needs { vault.Native } fails { contract.Problem } {
+    let req = decode<ImageEdit>(raw)?
+    let id = req.id
+    let rows = owner.state.rows
+    if !id.starts_with("map:") || req.expected.len() != 1 || req.digest == req.oldDigest || req.oldDigest.is_empty() {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let .Some(row) = rows.get_view(id) else { fail contract.Problem { kind: "record.missing" } }
+    let map = decode<maps.MapRecord>(row.body)?
+    if req.expected.lookup(id) != .Some(row.version.clone()) || map.image != req.oldDigest {
+        let problem = contract.Problem { kind: "conflict.version" }
+        problem.current.insert(id.clone(), row.version.clone())
+        fail problem
+    }
+    if map.publicImage || map.visibility != "private" || !map.publicLabel.is_empty() ||
+        !map.publicDescription.is_empty() || structure.attached(rows, id) {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    for other in rows.values_view() {
+        if other.body == "null" || other.id.starts_with("links") || other.id.starts_with("members:") { continue }
+        if model.references(other)?.contains(id) { fail contract.Problem { kind: "access.denied" } }
+    }
+    let data = content(req.digest, req.hex)?
+    artwork.validate(data, map.width, map.height)?
+    map.image = vault.put(owner.path, data)?
+    contract.Edit {
+        campaign: req.campaign, epoch: req.epoch, key: req.key, actor: req.actor, expected: req.expected,
+        rows: [contract.Put { id: id.clone(), body: std.json.encode(map) }],
+    }
+}

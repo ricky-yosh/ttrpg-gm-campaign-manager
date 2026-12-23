@@ -1,0 +1,86 @@
+namespace engine
+
+priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
+    needs { vault.Native, artwork.Native } fails { contract.Problem } {
+    let candidate = presenter.Candidate {}
+    let generation = if method == "presenter.start" { vault.nonce() } else { "" }
+    if method == "presenter.stage" {
+        let source = presenter.stage_request(raw)?.source
+        let path = owner.path.clone()
+        let art = artwork.build(owner.state.rows, source) { hash => try vault.read(path, hash) }?
+        candidate = presenter.Candidate {
+            width: art.width, height: art.height, pixels: art.pixels, dependencies: art.dependencies,
+        }
+    }
+    presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
+        data => vault.digest(data)
+    }?
+}
+
+priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native } fails { contract.Problem } {
+    if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
+    bound(owner, session)?
+    let ctx = context(owner, session)
+    if session.role == "gm" && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if method.starts_with("presenter.") {
+        if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+        return control(mut owner, session, method, raw, nowMs)?
+    }
+    if method == "history.clearActivity" || method == "history.clearUndo" {
+        if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+        empty(raw)?
+        if method == "history.clearUndo" {
+            history.clear(mut owner.stack)
+        } else {
+            owner.state.cutoff = storage.clear_activity(mut owner.db)?
+            owner.registry = audit.Registry.new()
+        }
+        return "{}"
+    }
+    if method == "map.site" || method == "assets.find" || method == "map.propose" ||
+        method == "map.inspect" || method == "map.cancel" || method == "map.offers" || method == "map.review" {
+        let fresh = if method == "map.propose" { vault.nonce() } else { "" }
+        return structure.handle(mut owner.plans, ctx, method, raw, owner.state.rows, nowMs, fresh) {
+            bytes => vault.digest(bytes)
+        }?
+    }
+    if method == "media.put" || method == "map.replaceImage" {
+        if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
+        if method == "media.put" { return media_put(owner, raw)? }
+    }
+    if method == "map.apply" && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if method == "campaign.edit" || method == "npc.update" || method == "map.replaceImage" ||
+        method == "token.move" || method == "pin.move" || method == "fog.edit" || method == "map.apply" ||
+        method == "history.undo" || method == "history.redo" {
+        if !ctx.trusted && !(session.editor && session.capabilities.contains("state.write")) {
+            fail contract.Problem { kind: "access.denied" }
+        }
+        return write(mut owner, session, method, raw, nowMs, beforeCommit)?
+    }
+    read(mut owner, session, method, raw, nowMs)?
+}
+
+/// Only closed error kinds reach the local diagnostic sink. Fencing the
+/// database precedes logging. Unknown outcomes require recovery by receipt.
+pub fn dispatch(mut owner: Owner, session: wire.Session, method: str, params: str, nowMs: u64,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, diagnostics.Log } fails { contract.Problem } {
+    let outcome = try route(mut owner, session, method, params, nowMs, beforeCommit)
+    match outcome {
+        .Ok(raw) => raw,
+        .Err(problem) => {
+            if problem.kind == "storage.unknown" {
+                owner.uncertain = true
+                presenter.player_lost(mut owner.display)
+                diagnostics.record(.SaveUnknown)
+            } else if problem.kind == "storage.write_failed" {
+                diagnostics.record(.SaveRollback)
+            } else if problem.kind == "media.write_failed" {
+                diagnostics.record(.MediaWrite)
+            }
+            fail problem
+        },
+    }
+}

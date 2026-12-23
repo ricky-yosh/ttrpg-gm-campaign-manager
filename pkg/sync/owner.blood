@@ -24,6 +24,9 @@ priv struct Outgoing {
     priv ends: Vec<u64>,
 }
 
+/// Invalidate the outstanding payload without recycling a transfer ID.
+pub fn cancel(mut stream: Stream) { stream.outgoing = .None }
+
 pub fn expire(mut stream: Stream, nowMs: u64) {
     if stream.outgoing.take() is .Some(out) && !elapsed(out.started, nowMs, out.lifetime) {
         stream.outgoing = .Some(move out)
