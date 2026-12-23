@@ -25,6 +25,8 @@ priv fn check_driver(root: str) needs { OS, std.sys.Fs } {
     write("$root/test", "private")
     assert permissions("$root/test") == 384
     assert names(root) == ["test"]
+    symlink("$root/test","$root/alias")
+    assert stat("$root/alias").kind == .Symlink
 }
 
 priv fn cases(suite: str) -> Vec<str> {
@@ -37,6 +39,8 @@ priv fn cases(suite: str) -> Vec<str> {
         "runtime" => ["owner-roles-watch-restart"],
         "recovery" => recovery_cases(),
         "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
+        "campaign" => campaign_cases(),
+        "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -52,6 +56,8 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "runtime" => runtime_trial(root),
         "recovery" => recovery_trial(root, name),
         "debug" => debug_trial(root,name),
+        "campaign" => campaign_trial(root,name),
+        "history" => history_trial(root,name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
