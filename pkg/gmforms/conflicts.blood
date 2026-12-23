@@ -10,6 +10,7 @@ priv fn requirement(f: Form) -> str {
     if f.deleting { return "" }
     if f.fields.contains("name") && value(f, "name").trim().is_empty() { return "Name required" }
     let k = kind(f.base.id)
+    if map_kind(k) { return map_requirement(f) }
     if k == "note" && f.session.is_empty() { return "Choose a session" }
     if k == "affiliation" {
         if f.npc.is_empty() { return "Choose an NPC" }
@@ -71,6 +72,15 @@ priv fn snapshot<M>(id: str, body: str, mut v: ui.View<M>) {
         let text = value(f, key)
         if !text.is_empty() { readout("$key · $text", mut v) }
     }
+    if kind(id) == "map" {
+        v.label("Snap · ${f.snap} · Image eligible · ${f.publicImage}")
+        if !f.image.is_empty() { readout("Image · ${f.image}", mut v) }
+    }
+    if marker(f) {
+        v.label("Map · ${f.map} · Target · ${f.target}")
+        v.label("Hidden · ${f.hidden}")
+        if kind(id) == "pin" { v.label("Custom caption · ${f.caption}") }
+    }
     for link in f.links { v.label("Linked · $link") }
     if !f.session.is_empty() { v.label("Session · ${f.session}") }
     if kind(id) == "affiliation" { v.label("${f.npc} · ${f.relation} · ${f.faction}") }
@@ -95,7 +105,9 @@ priv fn comparison<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View
     for key in stale { v.label("Changed · ${label(s, c, key)} · v${row(c, key).version}") }
     if client.ready(c) {
         if !s.form.deleting { v.button("duplicate", "Save as new draft", send(.SaveAs)) }
-        if d.incoming.is_some() || !stale.is_empty() {
+        if d.incoming is .Some(current) && changed_source(s.form, current) {
+            v.label("Map source changed. Discard or save as new.")
+        } else if d.incoming.is_some() || !stale.is_empty() {
             v.button("rebase", "Keep my draft on latest version", send(.Rebase(c.cache.cursor)))
         }
     }

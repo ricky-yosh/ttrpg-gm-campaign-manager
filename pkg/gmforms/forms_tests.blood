@@ -11,6 +11,7 @@ priv struct Fixture {
     s: State,
     c: client.State,
     sent: bool = false,
+    shownMap: str = "",
 }
 
 priv fn fixture() -> Fixture fails { contract.Problem } {
@@ -146,6 +147,7 @@ priv fn scene_draw(a: Fixture, mut v: ui.View<Msg>) {
 priv fn scene_update(mut a: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     let result = try update(mut a.s, mut a.c, context(), move msg)
     if result is .Ok(.Save(_)) { a.sent = true }
+    if result is .Ok(.ShowMap(map)) { a.shownMap = map }
     if take_focus(mut a.s) is .Some(id) { cmds.focus(id) }
     cmds
 }
@@ -186,4 +188,22 @@ test "J2.3 receipt advances only the submitted base, retaining later typed text"
     assert pending.expected.get("session:s")? == "2" && pending.rows.len() == 1
     assert decode<model.Prep>(pending.rows[0].body)?.text == "After First"
     assert value(a.s.form, "text") == "After First" && a.c.editor.caret == 6
+}
+
+test "wrapped reading leaves the editable paragraph, caret and local draft intact" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let text = std.text.repeat("A messenger waits at the ferry. Look for blue lanterns. ", 4)
+    local(mut a, type_text("text", text))?
+    let editor = a.c.editor.clone()
+    let drafts = a.c.drafts.clone()
+    local(mut a, .Read("text"))?
+    let scene = ui.Scene.open<Msg>(256, 560.0, 620.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let pane = ui.key("root").child("workspace").child("forms").child("records").child("session:s").child("body")
+    let .Some(preview) = scene.rect_of(pane.child("preview/text/0")) else { fail invalid() }
+    assert preview.h > 34.0 && scene.rect_of(field_id("session:s", "text", 0)).is_some()
+    local(mut a, .Read("text"))?
+    assert a.c.editor == editor && a.c.drafts == drafts && value(a.s.form, "text") == text
 }

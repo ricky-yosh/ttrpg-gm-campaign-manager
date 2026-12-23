@@ -14,16 +14,22 @@ priv fn person(f: Form, actor: str) -> u64 fails { contract.Problem } {
     fail invalid()
 }
 
+priv fn link_kind(k: str) -> bool {
+    k != "affiliation" && !map_kind(k) && kinds().contains(k)
+}
+
 priv fn accepts(f: Form, c: client.State, target: Target, id: str) -> bool {
     let k = kind(id)
     if visible(c, id) == "null" { return false }
     match target {
-        .Link => k != "affiliation" && kinds().contains(k) && id != f.base.id && !f.links.contains(id)
+        .Link => link_kind(k) && id != f.base.id && !f.links.contains(id)
         .Session => k == "session"
         .Npc => k == "npc"
         .Faction => k == "faction"
         .Actor => k == "npc" && (try person(f, id)).is_err()
-        .Map => k == "map"
+        .Map => kind(f.base.id) == "encounter" && k == "map"
+        .MarkerMap => marker(f) && f.base.body == "null" && k == "map"
+        .MarkerTarget => marker(f) && (k == "npc" || (kind(f.base.id) == "pin" && link_kind(k)))
         .Token(actor) => {
             if k != "token" || f.map.is_empty() { return false }
             let .Ok(token) = try decode<maps.Token>(visible(c, id)) else { return false }
@@ -34,7 +40,7 @@ priv fn accepts(f: Form, c: client.State, target: Target, id: str) -> bool {
 
 priv fn choose(mut f: Form, c: client.State, target: Target, id: str) fails { contract.Problem } {
     if !id.is_empty() && !accepts(f, c, target, id) { fail conflict() }
-    if id.is_empty() && !(target is .Map || target is .Token(_)) { fail invalid() }
+    if id.is_empty() && !(target is .Map || target is .Token(_) || target is .MarkerTarget) { fail invalid() }
     match target {
         .Link => f.links.push(id.clone())
         .Session => f.session = id.clone()
@@ -44,7 +50,10 @@ priv fn choose(mut f: Form, c: client.State, target: Target, id: str) fails { co
             f.people.push(Person { actor: id.clone() })
             f.fields.insert("stats/$id", lines(""))
         }
+        .MarkerMap => f.map = id.clone()
+        .MarkerTarget => f.target = id.clone()
         .Map => {
+            if kind(f.base.id) != "encounter" { fail invalid() }
             if f.map != id {
                 f.map = id.clone()
                 for p in mut f.people { p.token = "" }

@@ -9,5 +9,9 @@ Package {
         Dep { name: "maps" },
         Dep { name: "gmview" },
     ],
-    test_deps: [Dep { name: "sync" }, Dep { name: "ui.tokens" }],
+    test_deps: [
+        Dep { name: "sync" },
+        Dep { name: "ui.tokens" },
+        Dep { name: "gmmap", allow_ffi: true },
+    ],
 }

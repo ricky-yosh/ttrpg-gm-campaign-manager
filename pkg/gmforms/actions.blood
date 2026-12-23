@@ -28,7 +28,12 @@ priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { 
     if !client.ready(c) || c.cache.cursor != cursor || !s.comparing { fail conflict() }
     let .Some(draft) = c.drafts.lookup(id) else { fail invalid() }
     if draft.incoming is .Some(incoming) {
-        client.rebase(mut c, id, incoming.version, draft.local)?
+        if changed_source(s.form, incoming) { fail conflict() }
+        if map_kind(kind(id)) && incoming.body != "null" && !s.form.deleting {
+            let next = merge_map(s.form, incoming)?
+            client.rebase(mut c, id, incoming.version, encode(next))?
+            s.form = next
+        } else { client.rebase(mut c, id, incoming.version, draft.local)? }
         s.form.base = incoming
     }
     if c.drafts.contains(id) {
@@ -67,6 +72,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.started.insert(next.clone(), c.cache.cursor)
             select(mut s, c, next)?
             if s.form.fields.contains("name") { s.focus = .Some(field_id(next, "name", 0)) }
+            else if marker(s.form) { s.focus = .Some(field_id(next, "label", 0)) }
             return .None
         }
         .Pick(target) => { browse(mut s); s.picker = .Some(target); return .None }
@@ -77,10 +83,17 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         }
         .ShowMap(map) => return .ShowMap(map)
         .Edit { key, line, change } => {
+            if locked(s.form, key) || (numeric(key) && change.text.contains("\n")) { fail invalid() }
             if !edit_line(mut s, mut c, key, line, change)? { return .None }
         }
-        .Split { key, line } => split_line(mut s, mut c, key, line)?
-        .Join { key, line } => join_line(mut s, mut c, key, line)?
+        .Split { key, line } => {
+            if numeric(key) { fail invalid() }
+            split_line(mut s, mut c, key, line)?
+        }
+        .Join { key, line } => {
+            if numeric(key) { fail invalid() }
+            join_line(mut s, mut c, key, line)?
+        }
         .Unlink(target) => {
             if !s.form.links.contains(target) { fail invalid() }
             toggle(mut s.form.links, target)
@@ -100,6 +113,27 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         .Next => {
             if s.form.people.is_empty() { fail invalid() }
             s.form.turn = (s.form.turn + 1) % s.form.people.len()
+        }
+        .Snap(checked) => {
+            if kind(id) != "map" { fail invalid() }
+            s.form.snap = checked
+        }
+        .PublicImage(checked) => {
+            if kind(id) != "map" || s.form.image.is_empty() { fail invalid() }
+            s.form.publicImage = checked
+        }
+        .Hidden(checked) => {
+            if !marker(s.form) { fail invalid() }
+            s.form.hidden = checked
+        }
+        .Caption(checked) => {
+            if kind(id) != "pin" { fail invalid() }
+            s.form.caption = checked
+        }
+        .Read(key) => {
+            if key != "text" && key != "publicDescription" { fail invalid() }
+            toggle(mut s.form.reading, key)
+            return .None
         }
         .Visibility(shared) => s.form.visibility = if shared { "shared" } else { "private" }
         .Share(key) => {

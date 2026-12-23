@@ -5,13 +5,7 @@ priv fn reference<M>(s: State, c: client.State, key: str, id: str, mut v: ui.Vie
         row_button(mut v, key, label(s, c, id), send(.Open(id.clone())))
         return
     }
-    if kind(id) != "pin" && kind(id) != "token" { v.label("Map reference · $id"); return }
-    let map = if kind(id) == "pin" {
-        if (try decode<maps.Pin>(row(c, id).body)) is .Ok(pin) { pin.map } else { "" }
-    } else {
-        if (try decode<maps.Token>(row(c, id).body)) is .Ok(token) { token.map } else { "" }
-    }
-    if !map.is_empty() { row_button(mut v, key, "Show on Map · ${label(s, c, id)}", send(.ShowMap(map))) }
+    v.label("Map reference · $id")
 }
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {

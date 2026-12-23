@@ -8,7 +8,8 @@ priv fn decode<T: std.Json>(body: str) -> T fails { contract.Problem } {
 }
 
 priv fn kinds() -> Vec<str> {
-    ["npc", "faction", "location", "item", "thread", "session", "note", "affiliation", "encounter"]
+    ["npc", "faction", "location", "item", "thread", "session", "note", "affiliation", "encounter",
+        "map", "pin", "token"]
 }
 
 priv fn kind(id: str) -> str {
@@ -37,6 +38,13 @@ priv struct Form {
     faction: str = "",
     relation: str = "unclassified",
     map: str = "",
+    image: str = "",
+    publicImage: bool = false,
+    snap: bool = false,
+    target: str = "",
+    hidden: bool = true,
+    caption: bool = false,
+    reading: Vec<str> = [],
     people: Vec<Person> = [],
     turn: u64 = 0,
     nextCondition: u64 = 0,
@@ -56,6 +64,7 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
     let f = Form { base: base.clone() }
     let k = kind(base.id)
     if !kinds().contains(k) { fail invalid() }
+    if map_kind(k) { return load_map(base, body)? }
     let fresh = body == "null"
     if k == "affiliation" {
         let tie = if fresh { model.Affiliation { npc: "", faction: "", kind: "unclassified" } }
@@ -103,6 +112,7 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
 priv fn encode(f: Form) -> str {
     if f.deleting { return "null" }
     let k = kind(f.base.id)
+    if map_kind(k) { return map_body(f) }
     if k == "affiliation" {
         return std.json.encode(model.Affiliation {
             npc: f.npc.clone(), faction: f.faction.clone(), kind: f.relation.clone(),
@@ -138,6 +148,15 @@ priv fn encode(f: Form) -> str {
 
 priv fn shareable(f: Form) -> Vec<str> {
     let k = kind(f.base.id)
+    if k == "map" {
+        return ["name", "width", "height", "image", "publicImage", "originX", "originY", "gridSize", "snap",
+            "fogWidth", "fogHeight", "publicLabel", "publicDescription"]
+    }
+    if k == "pin" || k == "token" {
+        let fields: Vec<str> = ["map", "x", "y", "target", "label", "publicLabel", "publicDescription", "hidden"]
+        if k == "pin" { fields.push("caption") }
+        return fields
+    }
     if k == "affiliation" { return ["npc", "faction", "kind", "role"] }
     if k == "note" { return ["session", "text", "links"] }
     if k == "encounter" {
