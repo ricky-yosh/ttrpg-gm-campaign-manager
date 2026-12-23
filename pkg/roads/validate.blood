@@ -1,0 +1,153 @@
+namespace roads;
+
+priv fn slug(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn door_site(key: str, doors: Map<str, Point>) -> Point fails { contract.Problem } {
+    let ids = key.split("/")
+    if ids.len() != 2 || !slug(ids[0]) || !slug(ids[1]) { fail invalid() }
+    doors.get(key) ?? fail conflict(key)
+}
+
+priv fn anchors(mut net: Network, width: u64, height: u64, doors: Map<str, Point>) -> Set<str> fails { contract.Problem } {
+    let seen: Set<str> = Set.new()
+    let moved: Set<str> = Set.new()
+    let nodes: Map<str, Node> = Map.new()
+    for id in net.nodes.keys_view() {
+        let n = net.nodes.get(id) ?? fail invalid()
+        if !slug(id) || n.level > 128 { fail invalid() }
+        if !n.door.is_empty() {
+            if n.blocked || !seen.insert(n.door.clone()) { fail invalid() }
+            let point = door_site(n.door, doors)?
+            if point != n.site {
+                n.site = point
+                let _ = moved.insert(id.clone())
+            }
+        }
+        if !inside(n.site, width, height) { fail invalid() }
+        nodes.insert(id.clone(), move n)
+    }
+    net.nodes = move nodes
+    moved
+}
+
+priv fn patch(site: Point, width: u64, height: u64, kind: str, color: str) -> Part {
+    Part { x: site.x, y: site.y, width, height, kind: kind.clone(), color: color.clone() }
+}
+
+priv fn obstacles(mut net: Network, width: u64, height: u64, doors: Map<str, Point>) -> Obstacles fails { contract.Problem } {
+    let out = Obstacles {}
+    let openings: Map<str, Opening> = Map.new()
+    for id in net.openings.keys_view() {
+        let area = net.openings.get(id) ?? fail invalid()
+        if !slug(id) || area.purpose.is_empty() || area.purpose.len() > 128 { fail invalid() }
+        if !area.door.is_empty() { area.site = door_site(area.door, doors)? }
+        let rect = patch(area.site, area.width, area.height, "opening", "")
+        bounds(rect, width, height)?
+        out.clear.push(move rect)
+        openings.insert(id.clone(), move area)
+    }
+    net.openings = move openings
+    let details: Map<str, Detail> = Map.new()
+    for id in net.details.keys_view() {
+        let mark = net.details.get(id) ?? fail invalid()
+        if !slug(id) || !color(mark.color) || !(mark.kind == "lamp" || mark.kind == "mark" || mark.kind == "sign") {
+            fail invalid()
+        }
+        if !mark.anchor.is_empty() {
+            let anchor = net.nodes.get(mark.anchor) ?? fail invalid()
+            mark.site = shifted(anchor.site, mark.dx, mark.dy)?
+        } else if mark.dx != 0 || mark.dy != 0 { fail invalid() }
+        let rect = patch(mark.site, 1, 1, mark.kind, mark.color)
+        bounds(rect, width, height)?
+        if mark.kind != "mark" {
+            if intersects(rect, out.clear) || intersects(rect, out.solids) { fail conflict(id) }
+            out.solids.push(move rect)
+        }
+        details.insert(id.clone(), move mark)
+    }
+    net.details = move details
+    let available: u64 = 256
+    for id in net.fixed.keys_view() {
+        let .Some(f) = net.fixed.get_view(id) else { fail invalid() }
+        let p = f.piece
+        if !slug(id) || net.details.contains(id) || !color(p.color) || p.id.is_empty() || p.id.len() > 352 ||
+            !out.sources.insert(p.id.clone()) || !(p.kind == "lamp" || p.kind == "paving" || p.kind == "left" || p.kind == "right") {
+            fail invalid()
+        }
+        let source = p.id.split("/")
+        if source.len() != 8 || !net.runs.contains(source[0]) || !net.nodes.contains(source[1]) ||
+            !net.nodes.contains(source[2]) || !net.brushes.contains(source[3]) || source[6] != p.kind {
+            fail invalid()
+        }
+        for rect in footprint(p, mut available)? {
+            bounds(rect, width, height)?
+            if (p.kind != "paving" && intersects(rect, out.clear)) || intersects(rect, out.solids) { fail conflict(id) }
+            out.solids.push(rect.clone())
+        }
+    }
+    out
+}
+
+priv fn check_access(pass: Pass) fails { contract.Problem } {
+    let modes: Vec<str> = ["unknown", "foot", "cart", "stairs", "blocked"]
+    if !modes.contains(pass.mode) { fail invalid() }
+}
+
+/// Recompute from immutable recipes without random choices. Only legs incident
+/// to a moved door lose one-shot omissions. Other legs keep their exceptions.
+pub fn refit(network: Network, width: u64, height: u64, doors: Map<str, Point>) -> Network fails { contract.Problem } {
+    if width == 0 || width > MAX_AXIS || height == 0 || height > MAX_AXIS { fail invalid() }
+    if network.nodes.len() > 256 || network.runs.len() > 128 || network.brushes.len() > 64 ||
+        network.openings.len() > 64 || network.details.len() > 128 || network.fixed.len() > 128 {
+        fail limit()
+    }
+    let out = network.clone()
+    let moved = anchors(mut out, width, height, doors)?
+    let blocked = obstacles(mut out, width, height, doors)?
+    for id in out.brushes.keys_view() {
+        if !slug(id) { fail invalid() }
+        let .Some(brush) = out.brushes.get_view(id) else { fail invalid() }
+        check_brush(brush)?
+    }
+    let budget = Budget {}
+    let legs: u64 = 0
+    let runs: Map<str, Run> = Map.new()
+    for id in network.runs.keys_view() {
+        let run = network.runs.get(id) ?? fail invalid()
+        if !slug(id) || run.legs.is_empty() || run.order > 1024 { fail invalid() }
+        check_access(run.access)?
+        legs += run.legs.len()
+        if legs > 256 { fail limit() }
+        let seen: Set<str> = Set.new()
+        let previous = run.legs[0].a.clone()
+        let _ = seen.insert(previous.clone())
+        for leg in mut run.legs {
+            if leg.a != previous || !seen.insert(leg.b.clone()) { fail invalid() }
+            if (!leg.entry.is_empty() && !color(leg.entry)) || (!leg.exit.is_empty() && !color(leg.exit)) { fail invalid() }
+            previous = leg.b.clone()
+            let .Some(a) = out.nodes.get_view(leg.a) else { fail invalid() }
+            let .Some(b) = out.nodes.get_view(leg.b) else { fail invalid() }
+            let .Some(brush) = out.brushes.get_view(leg.brush) else { fail invalid() }
+            if a.site == b.site && a.level == b.level { fail invalid() }
+            if moved.contains(leg.a) || moved.contains(leg.b) { leg.omitted.clear() }
+            if leg.omitted.len() > 64 { fail limit() }
+            fit_leg(id, mut leg, a.site, b.site, brush, blocked, width, height, mut budget)?
+        }
+        runs.insert(id.clone(), move run)
+    }
+    out.runs = move runs
+    out
+}
+
+pub fn validate(network: Network, width: u64, height: u64, doors: Map<str, Point>) fails { contract.Problem } {
+    if refit(network, width, height, doors)? != network { fail invalid() }
+}

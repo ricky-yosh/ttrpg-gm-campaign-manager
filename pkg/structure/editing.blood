@@ -1,0 +1,169 @@
+namespace structure;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Proposal {
+    pub map: str,
+    pub version: str,
+    pub sceneVersion: str,
+    pub operations: Vec<Map<str, std.json.Value>>,
+    pub replace: str = "",
+    pub planVersion: str = "",
+}
+
+priv fn group_for(scene: Scene, id: str) -> Group fails { contract.Problem } {
+    scene.groups.get(id) catch { NotFound { .. } => fail invalid() }
+}
+
+priv fn edit_group(mut scene: Scene, cache: Map<str, contract.Row>, action: str, raw: str) fails { contract.Problem } {
+    if action == "place" {
+        let op = decode<Place>(raw)?
+        if !slug(op.id) || scene.groups.contains(op.id) || !ref_id(op.asset, "asset:") { fail invalid() }
+        let asset = load<Asset>(cache, op.asset)?
+        let g = Group {
+            id: op.id.clone(), asset: op.asset, sourceVersion: asset.version, width: asset.width, height: asset.height,
+            x: op.x, y: op.y, parts: asset.parts, halls: op.halls,
+        }
+        scene.groups.insert(op.id, move g)
+    } else if action == "move" {
+        let op = decode<Move>(raw)?
+        let g = group_for(scene, op.group)?
+        if op.part.is_empty() {
+            if op.x < 0 || op.y < 0 { fail invalid() }
+            g.x = op.x.to_u64()
+            g.y = op.y.to_u64()
+        } else {
+            let i = index_of(g.parts, op.part)?
+            g.parts[i].x = op.x
+            g.parts[i].y = op.y
+        }
+        scene.groups.insert(op.group, move g)
+    } else if action == "add" {
+        let op = decode<Add>(raw)?
+        let g = group_for(scene, op.group)?
+        g.parts.push(op.piece)
+        scene.groups.insert(op.group, move g)
+    } else if action == "swap" {
+        let op = decode<Swap>(raw)?
+        if !ref_id(op.asset, "asset:") { fail invalid() }
+        let asset = load<Asset>(cache, op.asset)?
+        let g = group_for(scene, op.group)?
+        let i = index_of(g.parts, op.part)?
+        if asset.kind != "part" || asset.parts.len() != 1 || asset.parts[0].kind != g.parts[i].kind { fail invalid() }
+        // Replace appearance in place. Mount, identity and attached children survive.
+        g.parts[i].width = asset.parts[0].width
+        g.parts[i].height = asset.parts[0].height
+        g.parts[i].color = asset.parts[0].color.clone()
+        g.visible.retain { id => id != op.part }
+        g.sources.insert(op.part, op.asset)
+        scene.groups.insert(op.group, move g)
+    } else if action == "link" {
+        let op = decode<Link>(raw)?
+        let g = group_for(scene, op.group)?
+        let i = index_of(g.parts, op.door)?
+        if g.parts[i].kind != "door" { fail invalid() }
+        if op.hall.is_empty() {
+            if g.halls.remove(op.door).is_none() { fail invalid() }
+        } else {
+            g.halls.insert(op.door, op.hall)
+        }
+        scene.groups.insert(op.group, move g)
+    } else if action == "reveal" {
+        let op = decode<Reveal>(raw)?
+        let g = group_for(scene, op.group)?
+        let _ = index_of(g.parts, op.part)?
+        if op.visible == g.visible.contains(op.part) { fail invalid() }
+        if op.visible {
+            g.visible.push(op.part)
+        } else {
+            g.visible.retain { id => id != op.part }
+        }
+        scene.groups.insert(op.group, move g)
+    } else if action == "remove" {
+        let op = decode<Remove>(raw)?
+        let g = group_for(scene, op.group)?
+        if op.part.is_empty() {
+            if !g.halls.is_empty() { fail invalid() }
+            let _ = scene.groups.remove(op.group)
+        } else {
+            let _ = index_of(g.parts, op.part)?
+            if g.halls.contains(op.part) { fail invalid() }
+            g.parts.retain { p => p.id != op.part }
+            g.visible.retain { id => id != op.part }
+            let _ = g.sources.remove(op.part)
+            scene.groups.insert(op.group, move g)
+        }
+    } else { fail invalid() }
+}
+
+priv fn add_targets(mut into: Map<str, contract.Row>, cache: Map<str, contract.Row>, row: contract.Row) fails { contract.Problem } {
+    let refs = links(row)?
+    for targets in refs.values_view() {
+        for id in targets {
+            if !into.contains(id) {
+                if cache.get_view(id) is .Some(r) { into.insert(id.clone(), r.to_owned()) }
+            }
+        }
+    }
+}
+
+/// The private working set holds only selected definitions, never a second
+/// mutable copy of the whole campaign. The resulting scene embeds accepted fits.
+priv fn changes(request: Proposal, cache: Map<str, contract.Row>) -> Vec<contract.Put> fails { contract.Problem } {
+    let dim = dimensions(cache, request.map)?
+    let id = scene_id(request.map)
+    let _ = contract.version(request.version)?
+    let _ = contract.version(request.sceneVersion)?
+    if request.version != current(cache, request.map) || request.sceneVersion != current(cache, id) { fail stale() }
+    if request.operations.is_empty() { fail invalid() }
+    if request.operations.len() > 64 { fail excess() }
+    let scene = scene_for(cache, request.map)?
+    let original = std.json.encode(scene)
+    let working: Map<str, contract.Row> = Map.new()
+    let puts: Vec<contract.Put> = []
+    for operation in request.operations {
+        if operation.len() != 1 { fail invalid() }
+        let action = operation.keys_view()[0]
+        let raw = std.json.encode(operation.values_view()[0])
+        if action == "asset" {
+            let asset = decode<Asset>(raw)?
+            validate_asset(asset)?
+            if live(cache, asset.id) || working.contains(asset.id) { fail invalid() }
+            let row = contract.Row { id: asset.id.clone(), body: std.json.encode(asset) }
+            if row.body.len() > 262144 { fail excess() }
+            puts.push(contract.Put { id: row.id.clone(), body: row.body.clone() })
+            working.insert(asset.id, move row)
+        } else if action == "site" {
+            let site = decode<Site>(raw)?
+            scene.sites.insert(site.id.clone(), move site)
+        } else if action == "patch" {
+            let patch = decode<Patch>(raw)?
+            if scene.patches.contains(patch.id) { fail invalid() }
+            scene.patches.insert(patch.id.clone(), move patch)
+        } else if action == "road" {
+            let op = decode<roads.Op>(raw)?
+            let art = layout(scene, dim, false)?
+            scene.roads = roads.edit(scene.roads, op, dim.width, dim.height, art.doors)?
+        } else {
+            if action == "place" || action == "swap" {
+                let source = if action == "place" { decode<Place>(raw)?.asset } else { decode<Swap>(raw)?.asset }
+                if !working.contains(source) {
+                    let .Some(row) = cache.get_view(source) else { fail invalid() }
+                    working.insert(source, row.to_owned())
+                }
+            }
+            edit_group(mut scene, working, action, raw)?
+        }
+    }
+    let art = layout(scene, dim, false)?
+    scene.roads = roads.refit(scene.roads, dim.width, dim.height, art.doors)?
+    let body = std.json.encode(scene)
+    if body.len() > 262144 { fail excess() }
+    if body != original {
+        add_targets(mut working, cache, contract.Row { id: id.clone(), body: body.clone() })?
+        validate_scene(scene, dim, working)?
+        puts.push(contract.Put { id, body })
+    }
+    if puts.is_empty() { fail invalid() }
+    puts
+}

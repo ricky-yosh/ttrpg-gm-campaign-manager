@@ -1,0 +1,145 @@
+namespace structure;
+
+priv fn in_bounds(x: u64, y: u64, width: u64, height: u64, dim: Dimensions) -> bool {
+    x < dim.width && y < dim.height && width > 0 && height > 0 &&
+        width <= dim.width - x && height <= dim.height - y
+}
+
+priv fn offset(n: i64) -> bool { n >= -1048576 && n <= 1048576 }
+
+priv fn piece_kind(k: str) -> bool {
+    k == "wall" || k == "floor" || k == "roof" || k == "window" ||
+        k == "door" || k == "steps" || k == "mark" || k == "stamp"
+}
+
+priv fn index_of(parts: Vec<Piece>, id: str) -> u64 fails { contract.Problem } {
+    for i in 0..parts.len() {
+        if parts[i].id == id { return i }
+    }
+    fail invalid()
+}
+
+/// Validate every offset before summing even one chain. Paths are at most 64
+/// edges, so signed offsets and map positions fit exactly with room to spare.
+priv fn check_parts(parts: Vec<Piece>) fails { contract.Problem } {
+    if parts.is_empty() { fail invalid() }
+    if parts.len() > 64 { fail excess() }
+    let seen: Set<str> = Set.new()
+    let steps: Set<str> = Set.new()
+    for p in parts {
+        if !slug(p.id) || !seen.insert(p.id.clone()) || !piece_kind(p.kind) ||
+            !offset(p.x) || !offset(p.y) || !dimension(p.width) || !dimension(p.height) || !hex(p.color, 6) {
+            fail invalid()
+        }
+        if p.kind == "steps" {
+            if !steps.insert(p.parent.clone()) || parts[index_of(parts, p.parent)?].kind != "door" { fail invalid() }
+        }
+    }
+    for p in parts {
+        let parent = p.parent.clone()
+        let count: u64 = 0
+        while !parent.is_empty() {
+            count += 1
+            if count >= parts.len() { fail invalid() }
+            parent = parts[index_of(parts, parent)?].parent.clone()
+        }
+    }
+}
+
+priv fn check_text(name: str) -> bool {
+    if name.len() > 64 || name.contains("/") || name.contains("\\") || name.contains(":") { return false }
+    for i in 0..name.len() {
+        if name.byte(i) < 32 || name.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn validate_asset(asset: Asset) fails { contract.Problem } {
+    if !ref_id(asset.id, "asset:") || !check_text(asset.name) || asset.name.trim().is_empty() ||
+        contract.version(asset.version)? == 0 || !dimension(asset.width) || !dimension(asset.height) ||
+        asset.permission != "campaign" || (asset.origin != "manual" && asset.origin != "tracing") {
+        fail invalid()
+    }
+    check_parts(asset.parts)?
+    if asset.kind == "stamp" {
+        if asset.parts.len() != 1 || asset.parts[0].kind != "stamp" { fail invalid() }
+    } else {
+        if asset.kind != "group" && !(asset.kind == "part" && asset.parts.len() == 1) { fail invalid() }
+        for p in asset.parts {
+            if p.kind == "stamp" { fail invalid() }
+        }
+    }
+}
+
+priv fn check_site(site: Site, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
+    if !slug(site.id) || !in_bounds(site.x, site.y, site.width, site.height, dim) ||
+        site.view != "top" || site.pixelsPerMeter > 1048576 || site.level > 128 ||
+        !(site.facing == "north" || site.facing == "east" || site.facing == "south" || site.facing == "west") {
+        fail invalid()
+    }
+    if site.exclude.len() > 16 || site.need.len() > 16 || site.examples.len() > 16 || site.assets.len() > 256 {
+        fail excess()
+    }
+    for r in site.exclude {
+        if !in_bounds(r.x, r.y, r.width, r.height, dim) { fail invalid() }
+    }
+    for k in site.need {
+        if !piece_kind(k) { fail invalid() }
+    }
+    let available: Set<str> = Set.new()
+    for id in site.assets {
+        if !ref_id(id, "asset:") || !live(cache, id) || !available.insert(id.clone()) { fail invalid() }
+    }
+    for id in site.examples {
+        if !available.contains(id) { fail invalid() }
+    }
+}
+
+priv fn check_group(g: Group, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
+    if !slug(g.id) || !ref_id(g.asset, "asset:") || !in_bounds(g.x, g.y, g.width, g.height, dim) { fail invalid() }
+    let source = load<Asset>(cache, g.asset)?
+    if source.version != g.sourceVersion || source.width != g.width || source.height != g.height { fail invalid() }
+    check_parts(g.parts)?
+    if source.kind == "stamp" {
+        if g.parts.len() != 1 || g.parts[0].kind != "stamp" { fail invalid() }
+    } else {
+        for p in g.parts {
+            if p.kind == "stamp" { fail invalid() }
+        }
+    }
+    for id in g.halls.keys_view() {
+        let hall = g.halls.get(id) ?? ""
+        if g.parts[index_of(g.parts, id)?].kind != "door" || !ref_id(hall, "location:") || !live(cache, hall) {
+            fail invalid()
+        }
+    }
+    for id in g.sources.keys_view() {
+        let replacement = g.sources.get(id) ?? ""
+        if !ref_id(replacement, "asset:") { fail invalid() }
+        let asset = load<Asset>(cache, replacement)?
+        if asset.kind != "part" || asset.parts.len() != 1 ||
+            g.parts[index_of(g.parts, id)?].kind != asset.parts[0].kind { fail invalid() }
+    }
+    for id in g.visible { let _ = index_of(g.parts, id)? }
+}
+
+priv fn validate_scene(scene: Scene, dim: Dimensions, cache: Map<str, contract.Row>) fails { contract.Problem } {
+    if scene.sites.len() > 64 || scene.patches.len() > 256 || scene.groups.len() > 256 { fail excess() }
+    for id in scene.sites.keys_view() {
+        let .Some(site) = scene.sites.get_view(id) else { fail invalid() }
+        if site.id != id { fail invalid() }
+        check_site(site, dim, cache)?
+    }
+    for id in scene.patches.keys_view() {
+        let .Some(p) = scene.patches.get_view(id) else { fail invalid() }
+        if dim.publicImage || !slug(id) || p.id != id || !hex(p.image, 64) || p.image != dim.image ||
+            !in_bounds(p.x, p.y, p.width, p.height, dim) || !hex(p.color, 6) { fail invalid() }
+    }
+    for id in scene.groups.keys_view() {
+        let .Some(g) = scene.groups.get_view(id) else { fail invalid() }
+        if g.id != id { fail invalid() }
+        check_group(g, dim, cache)?
+    }
+    let art = layout(scene, dim, false)?
+    roads.validate(scene.roads, dim.width, dim.height, art.doors)?
+}

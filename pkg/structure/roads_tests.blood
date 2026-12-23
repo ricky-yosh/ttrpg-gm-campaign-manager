@@ -1,0 +1,52 @@
+namespace structure;
+
+priv fn street() -> str {
+    let ops = inn()
+    ops.push(r#",{"reveal":{"group":"first","part":"entry","visible":true}},{"road":{"kind":"brush","id":"stone","recipe":{"width":3,"paving":6,"left":0,"right":0,"end":3}}},{"road":{"kind":"node","id":"inn","node":{"door":"first/entry","visible":true}}},{"road":{"kind":"node","id":"fork","node":{"site":{"x":22,"y":26},"visible":true}}},{"road":{"kind":"node","id":"bakery","node":{"site":{"x":38,"y":26},"visible":true}}},{"road":{"kind":"draw","id":"street","line":["inn","fork","bakery"],"brush":"stone","visible":true,"access":{"mode":"foot","supported":true}}}"#)
+    ops
+}
+
+test "a private step move refits only the inn spur and leaves the public walk unchanged" {
+    let cache = town()
+    let puts = changes(request("0", street())?, cache)?
+    install(mut cache, puts, "3")?
+    let old = scene_for(cache, "map:m")?
+    let first = public_parts(cache, "map:m")?
+    assert old.roads.nodes.get("inn")?.site.y == 16
+    assert first.parts.len() > 1
+    let moved = changes(request("3", r#"{"move":{"group":"first","part":"step","x":0,"y":3}}"#)?, cache)?
+    install(mut cache, moved, "4")?
+    let next = scene_for(cache, "map:m")?
+    assert next.roads.nodes.get("inn")?.site.y == 18
+    assert next.roads.nodes.get("fork")?.site == (roads.Point { x: 22, y: 26 })
+    let previous = old.roads.runs.get("street")?
+    let current = next.roads.runs.get("street")?
+    assert current.legs[0] != previous.legs[0]
+    assert current.legs[1] == previous.legs[1]
+    assert roads.passage(next.roads, "inn", "bakery", "foot")
+    assert public_parts(cache, "map:m")?.parts == first.parts
+    let dangling = request("4", r#"{"link":{"group":"first","door":"entry","hall":""}},{"remove":{"group":"first"}}"#)?
+    assert (try changes(dangling, cache)).is_err()
+}
+
+test "a late branch on the reviewed road invalidates Apply even if both endpoints stay fixed" {
+    let cache = town()
+    let puts = changes(request("0", street())?, cache)?
+    install(mut cache, puts, "3")?
+    let plans = Plans {}
+    let proposal_move = request("3", r#"{"move":{"group":"first","x":24,"y":6}}"#)?
+    let offer = propose(mut plans, cache, proposal_move)?
+    let _ = dispatch(mut plans, gm(), "map.review", reference(offer), cache, 11)?
+    let shop = r#"{"road":{"kind":"node","id":"shop","node":{"site":{"x":32,"y":37}}}},{"road":{"kind":"draw","id":"spur","line":["fork","shop"],"brush":"stone","access":{"mode":"foot","supported":true}}}"#
+    let branch = changes(request("3", shop)?, cache)?
+    install(mut cache, branch, "4")?
+    let .Err(reason) = try apply(plans, gm(), command(offer), cache, 12) else { fail invalid() }
+    assert reason.kind == "conflict.version"
+    assert reason.current.get("scene:m")? == "4"
+    let fresh = changes(request("4", r#"{"move":{"group":"first","x":24,"y":6}}"#)?, cache)?
+    install(mut cache, fresh, "5")?
+    let scene = scene_for(cache, "map:m")?
+    assert roads.passage(scene.roads, "inn", "bakery", "foot")
+    assert roads.passage(scene.roads, "inn", "shop", "foot")
+    assert scene.groups.get("first")?.halls.get("entry")? == "location:hall"
+}

@@ -1,0 +1,25 @@
+namespace artwork;
+
+test "P6 samples are opaque binary data including whitespace, # and zero" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("P6\n2 1\n255\n")
+    bytes.push_bytes([10, 35, 0, 255, 1, 9])
+    validate(bytes, 2, 1)?
+    let image = decode(bytes)?
+    assert image.width == 2 && image.height == 1
+    assert std.text.to_hex(image.rgb) == "0a2300ff0109"
+    assert (try validate(bytes, 1, 2)).is_err()
+}
+
+test "unsafe encodings, metadata, malformed geometry and incomplete planes fail closed" {
+    for input in [
+        "", "P6\n", "P3\n1 1\n255\n000", "P6\n1 1\n256\n000", "P6\n1 1\n255\n00",
+        "P6\n1 1\n255\n0000", "P6\n#SECRET\n1 1\n255\n000", "P6\n1 1\n255\n000#SECRET",
+        "P6\n01 1\n255\n000", "P6\n1 0\n255\n", "P6\n-1 1\n255\n000",
+        "P6\n18446744073709551616 1\n255\n", "P6\n4097 1\n255\n", "P6\n4096 2049\n255\n",
+    ] {
+        assert (try decode(input)).is_err()
+        assert (try validate(input, 1, 1)).is_err()
+    }
+    assert (try validate("", std.u64.MAX, std.u64.MAX)).is_err()
+}

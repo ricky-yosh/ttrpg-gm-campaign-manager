@@ -1,0 +1,154 @@
+namespace model;
+
+priv fn current(cache: Map<str, contract.Row>, id: str) -> str {
+    if cache.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+priv fn check_request(
+    cache: Map<str, contract.Row>, request: contract.Edit,
+) fails { contract.Problem } {
+    if request.campaign.is_empty() || request.epoch.is_empty() || request.key.is_empty() || request.rows.is_empty() {
+        fail invalid()
+    }
+    if request.actor != "human" && request.actor != "agent" && request.actor != "unknown" { fail invalid() }
+    let conflict = contract.Problem { kind: "conflict.version" }
+    for id in request.expected.keys_view() {
+        let k = kind(id)?
+        if !(known(k) || collection(k)) { fail invalid() }
+        let .Some(version) = request.expected.get_view(id) else { fail invalid() }
+        let _ = contract.version(version)?
+        let actual = current(cache, id)
+        if version != actual { conflict.current.insert(id.clone(), actual) }
+    }
+    if conflict.current.len() > 0 { fail conflict }
+}
+
+priv fn before(cache: Map<str, contract.Row>, id: str) -> Record fails { contract.Problem } {
+    if cache.get_view(id) is .Some(row) { return read(row)? }
+    Record {}
+}
+
+priv fn member_guard(faction: str) -> str {
+    "members:${faction[8..faction.len()]}"
+}
+
+/// Guard each touched faction once. Role-only edits preserve the same relation.
+priv fn membership(old: Record, next: Record) -> Vec<str> {
+    let changed: Vec<str> = []
+    if old.edge is .Some(a) {
+        if next.edge is .Some(b) {
+            if a.npc == b.npc && a.faction == b.faction && a.kind == b.kind { return changed }
+        }
+        changed.push(member_guard(a.faction))
+    }
+    if next.edge is .Some(b) { changed.push(member_guard(b.faction)) }
+    changed
+}
+
+priv fn prepare(
+    mut rows: Vec<contract.Put>, cache: Map<str, contract.Row>,
+) -> Map<str, str> fails { contract.Problem } {
+    let required: Map<str, str> = Map.new()
+    let seen: Set<str> = Set.new()
+    for put in mut rows {
+        let k = kind(put.id)?
+        if collection(k) || structure.kind(k) { fail contract.Problem { kind: "access.denied" } }
+        if !ordinary(k) || !seen.insert(put.id.clone()) { fail invalid() }
+        required.insert(put.id.clone(), current(cache, put.id))
+        let old = before(cache, put.id)?
+        let next = read(contract.Row { id: put.id.clone(), body: put.body.clone() })?
+        if next.body == "null" {
+            if old.body == "null" { fail invalid() }
+            let guard = "links${put.id}"
+            required.insert(guard.clone(), current(cache, guard))
+        }
+        let old_ids = targets(old)
+        let new_ids = targets(next)
+        for id in old_ids.items_view() { required.insert(id.clone(), current(cache, id)) }
+        for id in new_ids.items_view() { required.insert(id.clone(), current(cache, id)) }
+        for guard in membership(old, next) { required.insert(guard.clone(), current(cache, guard)) }
+        put.body = next.body
+    }
+    required
+}
+
+/// Capture these versions from the original draft snapshot, never from a
+/// refreshed cache when resolving a conflict.
+pub fn guards(rows: Vec<contract.Put>, cache: Map<str, contract.Row>) -> Map<str, str> fails { contract.Problem } {
+    let puts = rows.clone()
+    prepare(mut puts, cache)?
+}
+
+/// Caller supplies duplicate-free parameters and checks campaign/epoch and the
+/// durable receipt first. Validate the prospective cache before committing.
+pub fn edit(params: str, cache: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    let request = decode<contract.Edit>(params)?
+    check_request(cache, request)?
+    let required = prepare(mut request.rows, cache)?
+    for id in required.keys_view() {
+        if !request.expected.contains(id) { fail invalid() }
+    }
+    maps.validate_edit(cache, request)?
+    request
+}
+
+/// The owner writes these protected rows at the same revision as the changed
+/// references. An incoming-link guard tracks the set of sources, not their text.
+pub fn collections(cache: Map<str, contract.Row>, edit: contract.Edit) -> Vec<contract.Put> fails { contract.Problem } {
+    let guards: Set<str> = Set.new()
+    for put in edit.rows {
+        let old = before(cache, put.id)?
+        let next = read(contract.Row { id: put.id.clone(), body: put.body.clone() })?
+        let old_ids = targets(old)
+        let new_ids = targets(next)
+        for id in old_ids.items_view() {
+            if !new_ids.contains(id) { let _ = guards.insert("links$id") }
+        }
+        for id in new_ids.items_view() {
+            if !old_ids.contains(id) { let _ = guards.insert("links$id") }
+        }
+        for guard in membership(old, next) { let _ = guards.insert(guard.clone()) }
+    }
+    let result: Vec<contract.Put> = []
+    for id in guards.items_view() { result.push(contract.Put { id: id.clone(), body: "{}" }) }
+    result
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Patch {
+    id: str,
+    name: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Rename {
+    campaign: str,
+    epoch: str,
+    key: str,
+    actor: str = "unknown",
+    expected: Map<str, str>,
+    patch: Patch,
+}
+
+/// An NPC rename reads and writes only the NPC. Keep text, links and access unchanged.
+pub fn rename(params: str, cache: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    let request = decode<Rename>(params)?
+    let id = request.patch.id
+    if kind(id)? != "npc" || request.patch.name.trim().is_empty() || !request.expected.contains(id) {
+        fail invalid()
+    }
+    let result = contract.Edit {
+        campaign: request.campaign, epoch: request.epoch, key: request.key,
+        actor: request.actor, expected: request.expected,
+        rows: [contract.Put { id: id.clone(), body: "null" }],
+    }
+    check_request(cache, result)?
+    let .Some(row) = cache.get_view(id) else { fail invalid() }
+    let npc = decode<Prep>(row.body)?
+    npc.name = request.patch.name
+    result.rows[0].body = std.json.encode(npc)
+    result
+}

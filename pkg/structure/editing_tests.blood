@@ -1,0 +1,62 @@
+namespace structure;
+
+priv fn town() -> Map<str, contract.Row> {
+    let cache: Map<str, contract.Row> = Map.new()
+    cache.insert("map:m", contract.Row {
+        id: "map:m", version: "1",
+        body: r#"{"width":160,"height":90,"image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+    })
+    cache.insert("location:hall", contract.Row { id: "location:hall", version: "2", body: r#"{"name":"Hall"}"# })
+    cache
+}
+
+priv fn request(rev: str, steps: str) -> Proposal fails { contract.Problem } {
+    decode<Proposal>("{\"map\":\"map:m\",\"version\":\"1\",\"sceneVersion\":\"$rev\",\"operations\":[$steps]}")?
+}
+
+priv fn inn() -> str {
+    r#"{"asset":{"id":"asset:inn","name":"Stone inn","version":"1","kind":"group","origin":"manual","width":12,"height":8,"parts":[{"id":"wall","kind":"wall","x":0,"y":0,"width":12,"height":8,"color":"c5c1cc"},{"id":"entry","kind":"door","x":2,"y":7,"width":2,"height":1,"color":"443311"},{"id":"step","kind":"steps","x":0,"y":1,"width":2,"height":1,"color":"445544","parent":"entry"},{"id":"roof","kind":"roof","x":-1,"y":-1,"width":14,"height":9,"color":"334455"}]}},{"place":{"id":"first","asset":"asset:inn","x":20,"y":8,"halls":{"entry":"location:hall"}}},{"patch":{"id":"lot","x":20,"y":8,"width":12,"height":8,"color":"c4cc99","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}"#
+}
+
+priv fn install(mut cache: Map<str, contract.Row>, puts: Vec<contract.Put>, rev: str) fails { contract.Problem } {
+    for p in puts {
+        cache.insert(p.id.clone(), contract.Row { id: p.id.clone(), version: rev.clone(), body: p.body.clone() })
+    }
+    validate(cache)?
+}
+
+test "typed proposal accepts one operation per object and rejects raw edits" {
+    let cache = town()
+    let request_body = r#"{"map":"map:m","version":"1","sceneVersion":"0","operations":[{"site":{"id":"plot","x":20,"y":4,"width":12,"height":8}}]}"#
+    let puts = changes(decode<Proposal>(request_body)?, cache)?
+    assert puts.len() == 1
+    assert puts[0].id == "scene:m"
+    for raw in [r#"{"site":{},"remove":{}}"#, r#"{"arbitrary":{}}"#, r#"{"site":{"id":"p","x":2,"y":4,"width":4,"height":4,"raw":true}}"#] {
+        let req = request("0", raw)?
+        assert (try changes(req, cache)).is_err()
+    }
+}
+
+test "two moves preserve the entrance, attached steps, original patch and independent copies" {
+    let cache = town()
+    let first = changes(request("0", inn())?, cache)?
+    assert first.len() == 2
+    install(mut cache, first, "3")?
+    let source = cache.get("asset:inn")?
+    let second = changes(request("3", r#"{"place":{"id":"second","asset":"asset:inn","x":60,"y":48}},{"move":{"group":"first","part":"entry","x":5,"y":7}},{"move":{"group":"first","x":34,"y":20}}"#)?, cache)?
+    install(mut cache, second, "4")?
+    let third = changes(request("4", r#"{"move":{"group":"first","x":41,"y":30}}"#)?, cache)?
+    install(mut cache, third, "5")?
+    let scene = scene_for(cache, "map:m")?
+    let art = layout(scene, dimensions(cache, "map:m")?, false)?
+    assert art.doors.get("first/entry")? == (roads.Point { x: 46, y: 38 })
+    assert art.doors.get("second/entry")? == (roads.Point { x: 62, y: 56 })
+    assert scene.groups.get("first")?.halls.get("entry")? == "location:hall"
+    assert scene.groups.get("second")?.halls.is_empty()
+    assert scene.patches.get("lot")?.x == 20
+    let drawing = gm_parts(cache, "map:m")?
+    assert drawing[0].kind == "patch" && drawing[0].x == 20
+    assert drawing[1].kind == "wall" && drawing[1].x == 41
+    assert cache.get("asset:inn")? == source
+    assert public_parts(cache, "map:m")?.parts.is_empty()
+}

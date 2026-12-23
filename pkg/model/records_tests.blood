@@ -1,0 +1,34 @@
+namespace model;
+
+test "a friendly Captain and an unclassified Captain confer no membership" {
+    let cache: Map<str, contract.Row> = Map.new()
+    cache.insert("faction:f", contract.Row { id: "faction:f", version: "1", body: r#"{"name":"F"}"# })
+    for k in ["membership", "friendly", "enemy", "unclassified"] {
+        let edge = Affiliation { npc: "npc:$k", faction: "faction:f", kind: k.clone(), role: "Captain" }
+        let id = "affiliation:$k"
+        cache.insert(id.clone(), contract.Row { id, version: "1", body: std.json.encode(edge) })
+    }
+    assert roster(cache, "faction:f")? == ["npc:membership"]
+}
+
+test "typed prep accepts defaults but rejects unknown fields and invalid kind-specific bodies" {
+    let x = decode<Prep>(r#"{"name":"Willow"}"#)?
+    assert x.visibility == "private"
+    assert x.links.is_empty()
+    assert (try decode<Prep>(r#"{"name":"X","roster":[]}"#)).is_err()
+    assert (try affiliation(r#"{"npc":"npc:a","faction":"faction:f","kind":"Captain"}"#)).is_err()
+    assert (try encounter(r#"{"name":"X","participants":[{"actor":"npc:a","hidden":true}],"turn":0}"#)).is_err()
+    assert (try encounter(r#"{"name":"X","participants":[{"actor":"npc:a"}],"turn":1}"#)).is_err()
+    assert (try encounter(r#"{"name":"X","participants":[{"actor":"npc:a"},{"actor":"npc:a"}],"turn":0}"#)).is_err()
+    assert (try encounter(r#"{"name":"X","participants":[{"actor":"npc:a","token":"token:t"}],"turn":0}"#)).is_err()
+    assert (try check_links(["npc:x", "npc:x"])).is_err()
+    assert (try check_links(["campaign:foreign:npc:x"])).is_err()
+    assert (try check_links(["npc:中"])).is_err()
+}
+
+test "participants containing private GM statistics cannot be shared as one field" {
+    let body = r#"{"name":"Ford","turn":0,"participants":[{"actor":"npc:n","stats":"GM"}],"visibility":"shared","shared":["participants"]}"#
+    assert (try encounter(body)).is_err()
+    assert (try encounter(body.replace("GM", ""))).is_ok()
+    assert (try encounter(body.replace(r#"["participants"]"#, r#"["turn"]"#))).is_ok()
+}

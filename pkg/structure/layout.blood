@@ -1,0 +1,96 @@
+namespace structure;
+
+priv struct Layout {
+    parts: Vec<Part> = [],
+    doors: Map<str, roads.Point> = Map.new(),
+}
+
+/// A public part needs a wholly public transform chain. Withhold before
+/// computing poses, anchors or road placement to avoid using private geometry.
+priv fn eligible(group: Group, p: Piece) -> bool fails { contract.Problem } {
+    let id = p.id.clone()
+    while !id.is_empty() {
+        if !group.visible.contains(id) { return false }
+        id = group.parts[index_of(group.parts, id)?].parent.clone()
+    }
+    true
+}
+
+priv fn position(group: Group, p: Piece, dim: Dimensions) -> Part fails { contract.Problem } {
+    let x = group.x.to_i64() + p.x
+    let y = group.y.to_i64() + p.y
+    let parent = p.parent.clone()
+    while !parent.is_empty() {
+        let i = index_of(group.parts, parent)?
+        x += group.parts[i].x
+        y += group.parts[i].y
+        parent = group.parts[i].parent.clone()
+    }
+    if x < 0 || y < 0 || !in_bounds(x.to_u64(), y.to_u64(), p.width, p.height, dim) { fail invalid() }
+    Part { x: x.to_u64(), y: y.to_u64(), width: p.width, height: p.height, color: p.color.clone(), kind: p.kind.clone() }
+}
+
+priv fn layout(scene: Scene, dim: Dimensions, visible: bool) -> Layout fails { contract.Problem } {
+    let art = Layout {}
+    // Preserve stacking order inside a group. Group order never depends on
+    // hash-table erasure or insertion of an unselected object.
+    let ids: Vec<str> = []
+    for id in scene.groups.keys_view() { ids.push(id.clone()) }
+    ids.sort()
+    for id in ids {
+        let .Some(g) = scene.groups.get_view(id) else { fail invalid() }
+        if g.x >= dim.width || g.y >= dim.height { fail invalid() }
+        check_parts(g.parts)?
+        for p in g.parts {
+            if visible && !eligible(g, p)? { continue }
+            let part = position(g, p, dim)?
+            let key = "$id/${p.id}"
+            if p.kind == "steps" || p.kind == "door" && !art.doors.contains(key) {
+                let anchor = if p.kind == "steps" { "$id/${p.parent}" } else { key }
+                art.doors.insert(anchor, roads.Point { x: part.x, y: part.y })
+            }
+            art.parts.push(move part)
+        }
+    }
+    art
+}
+
+priv fn draw_roads(mut parts: Vec<Part>, road: Vec<roads.Part>, dim: Dimensions) fails { contract.Problem } {
+    for p in road {
+        if !in_bounds(p.x, p.y, p.width, p.height, dim) || !hex(p.color, 6) { fail invalid() }
+        parts.push(Part { x: p.x, y: p.y, width: p.width, height: p.height, color: p.color.clone(), kind: p.kind.clone() })
+    }
+}
+
+/// GM canvas only. A patch covers the old image at its original site, below
+/// all roads and movable groups. The player builder never reads this drawing.
+pub fn gm_parts(cache: Map<str, contract.Row>, map: str) -> Vec<Part> fails { contract.Problem } {
+    let dim = dimensions(cache, map)?
+    let scene = scene_for(cache, map)?
+    let art = layout(scene, dim, false)?
+    let result: Vec<Part> = []
+    for patch in scene.patches.values_view() {
+        result.push(Part {
+            x: patch.x, y: patch.y, width: patch.width, height: patch.height,
+            color: patch.color.clone(), kind: "patch",
+        })
+    }
+    draw_roads(mut result, roads.parts(scene.roads)?, dim)?
+    for p in art.parts { result.push(p.clone()) }
+    result
+}
+
+/// The player candidate builder only sees explicitly eligible colored geometry.
+/// The entire structural collection is a dependency, including its absence.
+pub fn public_parts(cache: Map<str, contract.Row>, map: str) -> Layer fails { contract.Problem } {
+    let dim = dimensions(cache, map)?
+    let scene = scene_for(cache, map)?
+    let art = layout(scene, dim, true)?
+    let layer = Layer {}
+    let id = scene_id(map)
+    layer.dependencies.insert(map.clone(), current(cache, map))
+    layer.dependencies.insert(id.clone(), current(cache, id))
+    draw_roads(mut layer.parts, roads.public_parts(scene.roads, art.doors)?, dim)?
+    for p in art.parts { layer.parts.push(p.clone()) }
+    layer
+}

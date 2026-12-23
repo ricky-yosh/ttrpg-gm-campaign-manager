@@ -1,0 +1,21 @@
+namespace structure;
+
+test "plot exclusions and protected lamps block a new footprint, allowing edge contact" {
+    let cache = town()
+    let initial = inn()
+    initial.push(r#",{"site":{"id":"well","x":40,"y":20,"width":55,"height":45,"exclude":[{"x":60,"y":30,"width":6,"height":6}]}},{"road":{"kind":"detail","id":"memorial","detail":{"site":{"x":80,"y":30},"kind":"lamp","color":"eeff44"}}}"#)
+    let puts = changes(request("0", initial)?, cache)?
+    install(mut cache, puts, "3")?
+    let plans = Plans {}
+    for op in [
+        r#"{"move":{"group":"first","x":58,"y":30}}"#,
+        r#"{"move":{"group":"first","x":80,"y":30}}"#,
+        r#"{"road":{"kind":"detail","id":"sign","detail":{"site":{"x":24,"y":12},"kind":"sign","color":"00ff44"}}}"#,
+    ] {
+        let blocked = request("3", op)?
+        let .Err(problem) = try propose(mut plans, cache, blocked) else { fail invalid() }
+        assert problem.kind == "conflict.version"
+    }
+    let valid = request("3", r#"{"move":{"group":"first","x":48,"y":30}}"#)?
+    let _ = propose(mut plans, cache, valid)?
+}

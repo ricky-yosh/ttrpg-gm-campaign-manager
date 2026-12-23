@@ -1,0 +1,95 @@
+namespace roads;
+
+priv const MAX_AXIS: u64 = 1048576
+priv const MAX_PARTS: u64 = 16384
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn limit() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+
+priv fn conflict(id: str) -> contract.Problem {
+    contract.Problem { kind: "conflict.version", affected: [id.clone()] }
+}
+
+priv fn inside(p: Point, width: u64, height: u64) -> bool {
+    p.x < width && p.y < height
+}
+
+priv fn shifted(p: Point, dx: i64, dy: i64) -> Point fails { contract.Problem } {
+    if !inside(p, MAX_AXIS, MAX_AXIS) || dx < -1048576 || dx > 1048576 || dy < -1048576 || dy > 1048576 {
+        fail invalid()
+    }
+    let x = p.x.to_i64() + dx
+    let y = p.y.to_i64() + dy
+    if x < 0 || y < 0 || x >= 1048576 || y >= 1048576 { fail invalid() }
+    Point { x: x.to_u64(), y: y.to_u64() }
+}
+
+priv fn distance(a: u64, b: u64) -> u64 {
+    if a < b { b - a } else { a - b }
+}
+
+/// Round to the nearest map unit using integer arithmetic on both supported hosts.
+priv fn length(dx: u64, dy: u64) -> u64 {
+    let squared = dx * dx + dy * dy
+    let low = std.num.max(dx, dy)
+    let high = dx + dy + 1
+    while high - low > 1 {
+        let mid = (low + high) / 2
+        if mid * mid > squared { high = mid } else { low = mid }
+    }
+    if squared > low * low + low { low + 1 } else { low }
+}
+
+priv fn lerp(a: u64, b: u64, step: u64, total: u64) -> u64 {
+    if total == 0 { return a }
+    let delta = (distance(a, b) * step + total / 2) / total
+    if a < b { a + delta } else { a - delta }
+}
+
+priv fn strip(p: Piece, first: Point, last: Point) -> Part fails { contract.Problem } {
+    let x = std.num.min(first.x, last.x)
+    let y = std.num.min(first.y, last.y)
+    let w = if p.vertical { p.width } else { distance(first.x, last.x) + 1 }
+    let h = if p.vertical { distance(first.y, last.y) + 1 } else { p.width }
+    if x < (w - 1) / 2 && p.vertical || y < (h - 1) / 2 && !p.vertical { fail invalid() }
+    Part {
+        x: if p.vertical { x - (w - 1) / 2 } else { x },
+        y: if p.vertical { y } else { y - (h - 1) / 2 },
+        width: w, height: h, color: p.color.clone(), kind: p.kind.clone(),
+    }
+}
+
+/// Use the same occupied pixels for placement checks and rendering. Straight
+/// stretches are a single rectangle. Sloped strips advance on the dominant axis.
+priv fn footprint(piece: Piece, mut budget: u64) -> Vec<Part> fails { contract.Problem } {
+    if piece.width == 0 || piece.width > 96 || !inside(piece.start, MAX_AXIS, MAX_AXIS) || !inside(piece.last, MAX_AXIS, MAX_AXIS) {
+        fail invalid()
+    }
+    let a = piece.start
+    let b = piece.last
+    let dx = distance(a.x, b.x)
+    let dy = distance(a.y, b.y)
+    let steps = std.num.max(dx, dy)
+    if (piece.vertical && dy < dx) || (!piece.vertical && dx < dy) { fail invalid() }
+    let count = if dx == 0 || dy == 0 { 1 } else { steps + 1 }
+    if count > budget { fail limit() }
+    budget -= count
+    if count == 1 { return [strip(piece, a, b)?] }
+    let out: Vec<Part> = []
+    for i in 0..=steps {
+        let p = Point { x: lerp(a.x, b.x, i, steps), y: lerp(a.y, b.y, i, steps) }
+        out.push(strip(piece, p, p)?)
+    }
+    out
+}
+
+priv fn overlaps(a: Part, b: Part) -> bool {
+    a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+priv fn bounds(rect: Part, width: u64, height: u64) fails { contract.Problem } {
+    if rect.width == 0 || rect.height == 0 || rect.width > width || rect.height > height ||
+        rect.x > width - rect.width || rect.y > height - rect.height {
+        fail invalid()
+    }
+}

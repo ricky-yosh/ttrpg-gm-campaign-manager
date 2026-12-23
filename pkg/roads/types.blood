@@ -1,0 +1,162 @@
+namespace roads;
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(deny_unknown_fields: true)
+pub struct Point {
+    pub x: u64,
+    pub y: u64,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Part {
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub color: str,
+    pub kind: str,
+}
+
+/// A junction exists only where the same node ID is explicitly shared.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Node {
+    pub site: Point = Point { x: 0, y: 0 },
+    pub door: str = "",
+    pub level: u64 = 0,
+    pub visible: bool = false,
+    pub blocked: bool = false,
+}
+
+/// Adopted recipes are immutable. A new sample receives a new local ID.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Brush {
+    pub kit: str = "stone",
+    pub version: str = "1",
+    pub width: u64 = 3,
+    pub paving: u64 = 4,
+    pub left: u64 = 4,
+    pub right: u64 = 4,
+    pub end: u64 = 1,
+    pub spacing: u64 = 0,
+    pub stones: Vec<str> = ["907f71", "9d8d7c"],
+    pub curb: str = "614f41",
+    pub lamp: str = "ffc34c",
+    pub blend: bool = true,
+}
+
+/// The strip runs from start through last inclusive. Lamps stay upright.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Piece {
+    pub id: str,
+    pub kind: str,
+    pub start: Point,
+    pub last: Point,
+    pub vertical: bool,
+    pub width: u64,
+    pub color: str,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Leg {
+    pub a: str,
+    pub b: str,
+    pub brush: str,
+    /// Capture the approved adjoining materials on the replacement side.
+    pub entry: str = "",
+    pub exit: str = "",
+    pub pieces: Vec<Piece> = [],
+    pub omitted: Vec<str> = [],
+    pub gaps: Vec<Gap> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Pass {
+    pub mode: str = "unknown",
+    pub supported: bool = false,
+    pub locked: bool = false,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Run {
+    pub legs: Vec<Leg>,
+    pub access: Pass,
+    pub order: u64 = 0,
+    pub visible: bool,
+}
+
+/// A door opening follows the door. A site opening stays where it was drawn.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Opening {
+    pub site: Point = Point { x: 0, y: 0 },
+    pub door: str = "",
+    pub width: u64,
+    pub height: u64,
+    pub purpose: str,
+    pub visible: bool = false,
+}
+
+/// An empty anchor fixes the mark to the site. Otherwise follow the named node.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Detail {
+    pub site: Point = Point { x: 0, y: 0 },
+    pub anchor: str = "",
+    pub dx: i64 = 0,
+    pub dy: i64 = 0,
+    pub kind: str,
+    pub color: str,
+    pub visible: bool = false,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Network {
+    pub nodes: Map<str, Node> = Map.new(),
+    pub brushes: Map<str, Brush> = Map.new(),
+    pub runs: Map<str, Run> = Map.new(),
+    pub details: Map<str, Detail> = Map.new(),
+    pub openings: Map<str, Opening> = Map.new(),
+    pub fixed: Map<str, Fixed> = Map.new(),
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Op {
+    pub kind: str,
+    pub id: str,
+    pub node: Option<Node> = .None,
+    pub recipe: Option<Brush> = .None,
+    pub line: Vec<str> = [],
+    pub brush: str = "",
+    pub access: Option<Pass> = .None,
+    pub order: u64 = 0,
+    pub visible: bool = false,
+    pub opening: Option<Opening> = .None,
+    pub detail: Option<Detail> = .None,
+    pub piece: str = "",
+    pub dx: i64 = 0,
+    pub dy: i64 = 0,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Fixed {
+    pub piece: Piece,
+    pub visible: bool,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Gap {
+    pub kind: str,
+    pub distance: u64,
+    pub length: u64,
+}

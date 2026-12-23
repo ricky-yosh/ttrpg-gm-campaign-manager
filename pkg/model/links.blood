@@ -1,0 +1,144 @@
+namespace model;
+
+priv struct Record {
+    body: str = "null",
+    fields: Map<str, Vec<str>> = Map.new(),
+    edge: Option<Affiliation> = .None,
+    fight: Option<Encounter> = .None,
+}
+
+priv fn map_record(k: str) -> bool {
+    k == "map" || k == "pin" || k == "token" || k == "fog"
+}
+
+priv fn ordinary(k: str) -> bool {
+    prep(k) || k == "affiliation" || k == "note" || k == "encounter" || map_record(k)
+}
+
+priv fn known(k: str) -> bool {
+    ordinary(k) || structure.kind(k)
+}
+
+priv fn collection(k: str) -> bool {
+    k == "members" || (k.starts_with("links") && known(k[5..k.len()]))
+}
+
+/// Typed re-encoding fixes optional defaults at write time.
+priv fn read(row: contract.Row) -> Record fails { contract.Problem } {
+    let k = kind(row.id)?
+    if collection(k) {
+        if row.body != "{}" { fail invalid() }
+        return Record { body: "{}" }
+    }
+    if !known(k) { fail invalid() }
+    if row.body == "null" { return Record {} }
+    if structure.kind(k) { return Record { body: row.body.clone(), fields: structure.links(row)? } }
+    if map_record(k) { return Record { body: maps.normalize(row)?, fields: maps.links(row)? } }
+    let result = Record {}
+    if prep(k) {
+        let value = decode<Prep>(row.body)?
+        if value.name.trim().is_empty() { fail invalid() }
+        check_access(value.visibility, value.shared, ["name", "text", "links", "publicLabel", "publicDescription"])?
+        check_links(value.links)?
+        result.body = std.json.encode(value)
+        result.fields.insert("links", value.links)
+    } else if k == "note" {
+        let note = decode<Note>(row.body)?
+        if kind(note.session)? != "session" { fail invalid() }
+        check_access(note.visibility, note.shared, ["session", "text", "links"])?
+        check_links(note.links)?
+        result.body = std.json.encode(note)
+        result.fields.insert("session", [note.session])
+        result.fields.insert("links", note.links)
+    } else if k == "affiliation" {
+        let edge = affiliation(row.body)?
+        result.body = std.json.encode(edge)
+        result.fields.insert("npc", [edge.npc.clone()])
+        result.fields.insert("faction", [edge.faction.clone()])
+        result.edge = .Some(edge)
+    } else {
+        let fight = encounter(row.body)?
+        result.body = std.json.encode(fight)
+        if !fight.map.is_empty() { result.fields.insert("map", [fight.map.clone()]) }
+        let targets: Vec<str> = []
+        for p in fight.participants {
+            targets.push(p.actor.clone())
+            if !p.token.is_empty() { targets.push(p.token.clone()) }
+        }
+        result.fields.insert("participants", targets)
+        result.fight = .Some(fight)
+    }
+    result
+}
+
+/// References stay associated with their containing field for scoped history.
+pub fn links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
+    if row.body == "null" { return Map.new() }
+    read(row)?.fields
+}
+
+priv fn targets(record: Record) -> Set<str> {
+    let ids: Set<str> = Set.new()
+    for values in record.fields.values_view() {
+        for id in values { let _ = ids.insert(id.clone()) }
+    }
+    ids
+}
+
+pub fn references(row: contract.Row) -> Vec<str> fails { contract.Problem } {
+    let found = targets(read(row)?)
+    let result: Vec<str> = []
+    for id in found.items_view() { result.push(id.clone()) }
+    result.sort()
+    result
+}
+
+/// Run inside the owner on the entire prospective state, and on reopening.
+/// Checking both endpoints after applying the whole group allows guarded unlink + delete.
+pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
+    let pairs: Map<str, str> = Map.new()
+    let affected: Set<str> = Set.new()
+    for id in cache.keys_view() {
+        let .Some(row) = cache.get_view(id) else { fail invalid() }
+        if row.id != id || contract.version(row.version)? == 0 { fail invalid() }
+        let record = read(row)?
+        let ids = targets(record)
+        for target in ids.items_view() {
+            if cache.get_view(target) is .Some(other) {
+                if other.body != "null" { continue }
+            }
+            let _ = affected.insert(id.clone())
+            let _ = affected.insert(target.clone())
+        }
+        if record.edge is .Some(edge) {
+            let key = "${edge.npc}/${edge.faction}"
+            if pairs.get_view(key) is .Some(first) {
+                let _ = affected.insert(first.to_owned())
+                let _ = affected.insert(id.clone())
+            }
+            pairs.insert(key, id.clone())
+        }
+        if record.fight is .Some(fight) {
+            for participant in fight.participants {
+                if participant.token.is_empty() { continue }
+                // Missing endpoints were collected above. The actor and the token
+                // must agree even when a batch updates the token alone.
+                let .Some(linked) = cache.get_view(participant.token) else { continue }
+                if linked.body == "null" { continue }
+                let token = decode<maps.Token>(linked.body)?
+                if token.map != fight.map || token.target != participant.actor {
+                    let _ = affected.insert(id.clone())
+                    let _ = affected.insert(participant.token.clone())
+                }
+            }
+        }
+    }
+    if affected.len() > 0 {
+        let problem = invalid()
+        for id in affected.items_view() { problem.affected.push(id.clone()) }
+        problem.affected.sort()
+        fail problem
+    }
+    maps.validate(cache)?
+    structure.validate(cache)?
+}

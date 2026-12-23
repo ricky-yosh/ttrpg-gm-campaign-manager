@@ -1,0 +1,175 @@
+namespace roads;
+
+priv struct Obstacles {
+    priv clear: Vec<Part> = [],
+    priv solids: Vec<Part> = [],
+    priv sources: Set<str> = Set.new(),
+}
+
+@derive(Copy)
+priv struct Budget {
+    priv pieces: u64 = 1536,
+    priv parts: u64 = MAX_PARTS,
+}
+
+priv fn color(s: str) -> bool {
+    if s.len() != 6 { return false }
+    for i in 0..6 {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+priv fn digit(c: u8) -> u64 {
+    if c >= 'a' { (c - 'a').to_u64() + 10 } else { (c - '0').to_u64() }
+}
+
+priv fn blend(a: str, b: str) -> str {
+    let hex = "0123456789abcdef"
+    let s = ""
+    for i in 0..3 {
+        let x = digit(a.byte(2 * i)) * 16 + digit(a.byte(2 * i + 1))
+        let y = digit(b.byte(2 * i)) * 16 + digit(b.byte(2 * i + 1))
+        let hi = (x + y) / 32
+        let lo = ((x + y) / 2) % 16
+        s.push(hex[hi..hi+1])
+        s.push(hex[lo..lo+1])
+    }
+    s
+}
+
+priv fn check_brush(b: Brush) fails { contract.Problem } {
+    if !slug(b.kit) || contract.version(b.version)? == 0 || b.width == 0 || b.width > 63 ||
+        b.paving == 0 || b.paving > 4096 || b.left > 4096 || b.right > 4096 || b.end > 4096 ||
+        b.spacing > 4096 || b.stones.is_empty() || b.stones.len() > 16 || !color(b.curb) || !color(b.lamp) {
+        fail invalid()
+    }
+    for c in b.stones {
+        if !color(c) { fail invalid() }
+    }
+}
+
+@derive(Copy)
+priv struct Stroke {
+    priv a: Point,
+    priv b: Point,
+    priv steps: u64,
+    priv vertical: bool,
+    priv width: u64,
+}
+
+priv fn position(s: Stroke, step: u64, offset: i64) -> Point fails { contract.Problem } {
+    let site = Point {
+        x: lerp(s.a.x, s.b.x, step, s.steps),
+        y: lerp(s.a.y, s.b.y, step, s.steps),
+    }
+    if s.vertical {
+        shifted(site, if s.b.y > s.a.y { -offset } else { offset }, 0)?
+    } else {
+        shifted(site, 0, if s.b.x > s.a.x { offset } else { -offset })?
+    }
+}
+
+priv fn intersects(rect: Part, others: Vec<Part>) -> bool {
+    for other in others {
+        if overlaps(rect, other) { return true }
+    }
+    false
+}
+
+/// Reject a collision with a protected prop. An opening skips the entire
+/// intruding curb or lamp, even if only its far edge touches the opening.
+priv fn allowed(p: Piece, obstacles: Obstacles, width: u64, height: u64, mut budget: Budget) -> bool fails { contract.Problem } {
+    if budget.pieces == 0 { fail limit() }
+    budget.pieces -= 1
+    let rects = footprint(p, mut budget.parts)?
+    let fit = !obstacles.sources.contains(p.id)
+    for rect in rects {
+        bounds(rect, width, height)?
+        if p.kind != "paving" && intersects(rect, obstacles.clear) { fit = false }
+    }
+    if !fit { return false }
+    for rect in rects {
+        for fixed in obstacles.solids {
+            if overlaps(rect, fixed) {
+                if fixed.kind == p.kind { return false }
+                fail conflict(p.id)
+            }
+        }
+    }
+    true
+}
+
+priv fn fit_leg(id: str, mut leg: Leg, a: Point, b: Point, brush: Brush, obstacles: Obstacles,
+    width: u64, height: u64, mut budget: Budget) fails { contract.Problem } {
+    let dx = distance(a.x, b.x)
+    let dy = distance(a.y, b.y)
+    let len = length(dx, dy)
+    let steps = std.num.max(dx, dy)
+    leg.pieces.clear()
+    leg.gaps.clear()
+    if steps == 0 {
+        if !leg.omitted.is_empty() { fail invalid() }
+        return
+    }
+    let s = Stroke {
+        a, b, steps, vertical: dy > dx,
+        width: (brush.width * len + steps / 2) / steps,
+    }
+    let reverse = if s.vertical { b.y > a.y } else { b.x < a.x }
+    let narrow = ((s.width - 1) / 2).to_i64()
+    let wide = (s.width / 2).to_i64()
+    let left = if reverse { -wide - 1 } else { -narrow - 1 }
+    let right = if reverse { narrow + 1 } else { wide + 1 }
+    let omitted: u64 = 0
+    for kind in ["paving", "left", "right", "lamp"] {
+        let repeat = match kind {
+            "paving" => brush.paving
+            "left" => brush.left
+            "right" => brush.right
+            _ => brush.spacing
+        }
+        if repeat == 0 { continue }
+        let offset = match kind {
+            "paving" => 0
+            "left" => left
+            "right" => right
+            _ => left - 1
+        }
+        let lamp = kind == "lamp"
+        let at = if lamp { repeat / 2 } else { 0 }
+        let index: u64 = 0
+        while at < len {
+            let span = if lamp { 1 } else if repeat <= len - at { repeat } else { brush.end }
+            if span == 0 || span > len - at {
+                leg.gaps.push(Gap { kind: kind.clone(), distance: at, length: len - at })
+                break
+            }
+            let lo = at * steps / len
+            let hi = std.num.max(lo + 1, (at + span) * steps / len) - 1
+            let paint = if kind == "paving" {
+                let stone = brush.stones[index % brush.stones.len()].clone()
+                if brush.blend && at == 0 && !leg.entry.is_empty() { stone = blend(stone, leg.entry) }
+                if brush.blend && at + span == len {
+                    stone = blend(stone, if leg.exit.is_empty() { brush.stones[0] } else { leg.exit })
+                }
+                stone
+            } else if lamp { brush.lamp.clone() } else { brush.curb.clone() }
+            let piece = Piece {
+                id: "$id/${leg.a}/${leg.b}/${leg.brush}/${a.x}_${a.y}/${b.x}_${b.y}/$kind/$at",
+                kind: kind.clone(), start: position(s, lo, offset)?, last: position(s, hi, offset)?,
+                vertical: s.vertical, width: if kind == "paving" { s.width } else { 1 }, color: paint,
+            }
+            let keep = allowed(piece, obstacles, width, height, mut budget)?
+            if leg.omitted.contains(piece.id) {
+                omitted += 1
+            } else if keep {
+                leg.pieces.push(move piece)
+            }
+            at += if lamp { repeat } else { span }
+            index += 1
+        }
+    }
+    if omitted != leg.omitted.len() { fail invalid() }
+}
