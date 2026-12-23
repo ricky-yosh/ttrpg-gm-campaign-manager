@@ -116,9 +116,14 @@ pub fn J.column(j: J, key: str) -> J {
 priv fn equal(a: std.json.Value, b: std.json.Value) -> bool {
     if a.kind() != b.kind() || a.len() != b.len() { return false }
     if a is .Object { keys, values } {
+        let .Object { keys: right, values: items } = b else { return false }
         for i in 0..keys.len() {
-            let .Some(item) = b.get_view(keys.get(i)) else { return false }
-            if !equal(values.get(i), item) { return false }
+            if keys.get(i) == right.get(i) {
+                if !equal(values.get(i), items.get(i)) { return false }
+            } else {
+                let .Some(item) = b.get_view(keys.get(i)) else { return false }
+                if !equal(values.get(i), item) { return false }
+            }
         }
         return true
     }

@@ -1,0 +1,218 @@
+namespace trial;
+
+priv fn arm_params() -> J { obj().s("fault","save.before_commit").s("key","k9") }
+priv fn armed(key: str, hits: u64, last: str) -> J { obj().s("armed",key).n("hits",hits).s("last",last) }
+priv fn note(mut t: Trial, key: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let n = t.data.call("record.get",by_id("note:one"))
+    let s = t.data.call("record.get",by_id("session:one"))
+    let expected = obj().s(n.text("id"),n.text("version")).s(s.text("id"),s.text("version"))
+    let body = obj().s("session",s.text("id")).s("text","SECRET-FAIL-4")
+    edit(t.binding,key,expected,obj().put(n.text("id"),body))
+}
+priv fn debug_state(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = t.snapshot()
+    let state = obj().put("head",t.data.get("state.head")).put("rows",rows)
+        .put("activity",t.data.get("activity.list")).put("receipt",t.data.call("receipt.get",by_key("k9")))
+        .put("history",t.data.get("history.status"))
+    let media: Vec<J> = []
+    let maps: Vec<str> = ["map:a","map:b"]
+    for id in maps {
+        let digest = rows.get(id).get("body").text("image")
+        media.push(t.data.call("media.get",obj().s("digest",digest)))
+    }
+    state.put("media",array(media))
+}
+priv fn retry_once(mut t: Trial, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let prior = decimal(t.data.get("state.head").text("revision"))
+    let saved = t.cli("campaign.edit",params)
+    assert saved.text("revision") == "${prior+1}" && t.cli("campaign.edit",params) == saved
+    assert t.data.get("state.head").text("revision") == saved.text("revision")
+    assert t.data.call("receipt.get",params.only(["key"])).get("receipt") == saved
+}
+priv fn fault_one(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    assert t.arm("k9") == armed("k9",0,"")
+    let other = mutation(t.binding,"other",guards(["npc:one"],"1")).put("patch",by_id("npc:one").s("name","Rook"))
+    let _ = t.cli("npc.update",other)
+    assert t.lab_peer.get("debug.status").text("armed") == "k9"
+    let params = note(mut t,"k9")
+    let before = debug_state(mut t)
+    let _ = t.refuse("campaign.edit",params,"storage.write_failed")
+    assert t.lab_peer.get("debug.status") == armed("",1,"k9") && debug_state(mut t) == before
+    retry_once(mut t,params)
+    assert t.lab_peer.get("debug.status").num("hits") == 1
+    assert t.run_debug(["arm","save.before_commit","--key","k9"]).code != 0
+    assert t.lab_peer.get("debug.status").text("armed") == ""
+}
+priv fn large_plane(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let view = Plane { width: 512, height: 383, frame: 1, pixels: repeat("${repeat("000000",256)}${repeat("0000ff",256)}",383) }
+    let data = json(r#"{"map:m":{"name":"Field","width":512,"height":383,"fogWidth":2,"fogHeight":1},"fog:m":{"map":"map:m","cells":"8"}}"#)
+    let _ = t.data.call("campaign.edit",seed_edit(t.binding,"field",data))
+    let _ = t.start()
+    let token = t.token()
+    let stage = t.control.call("presenter.stage",token.s("source","map:m"))
+    let proof = stage.only(["generation","stage","digest"])
+    assert proof.text("digest") == fingerprint(view.pixels,512,383)
+    t.preview(proof,view)
+    let _ = t.control.call("presenter.review",proof)
+    let _ = t.control.call("presenter.publish",proof)
+    let events = t.expect(view,true)
+    assert events.len() == 10 && t.swaps == [obj().s("kind","swap").n("width",512).n("height",383)
+        .s("rgbHash",sha(unhex(view.pixels))).put("redraw",flag(true))]
+    t.end_view()
+}
+priv fn debug_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "release-artifacts" { release_artifacts(root); return }
+    if name == "emitting-build" { emitting_build(root); return }
+    if name == "reopened-graph" { reopened_graph(root); return }
+    if name == "ordinary-denial" { ordinary_denial(root); return }
+    if name == "unused-arms" { unused_arms(root); return }
+    if name == "disposable" { disposable(root); return }
+    let t = start_trial(root,.Lab,name != "capture")
+    match name {
+        "one-write" => fault_one(mut t),
+        "capture" => large_plane(mut t),
+        "map-rollback" => map_apply_rollback(mut t),
+        "paused-denial" => paused_denial(mut t),
+        _ => { assert false },
+    }
+    assert t.stop().is_empty()
+}
+
+priv fn map_apply_rollback(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let floor = json(r#"{"id":"floor","kind":"floor","x":0,"y":0,"width":1,"height":1,"color":"70aabb"}"#)
+    let inn = json(r#"{"id":"asset:inn","name":"Inn","version":"1","origin":"tracing","kind":"group","width":1,"height":1}"#)
+        .put("parts",array([floor]))
+    let place = json(r#"{"place":{"id":"inn","asset":"asset:inn","x":0,"y":0}}"#)
+    let offer = t.cli("map.propose",obj().s("map","map:a").s("version","1").s("sceneVersion","0")
+        .put("operations",array([obj().put("asset",inn),place])))
+    let ref = offer.only(["id","version"])
+    let review = t.control.call("map.review",ref)
+    let params = t.binding.only(["campaign","epoch"]).s("key","k9").s("digest",offer.text("digest")).merge(ref)
+    let before = debug_state(mut t)
+    let _ = t.arm("k9")
+    t.data.deny("map.apply",params,"access.denied")
+    t.control.deny("map.apply",params,"storage.write_failed")
+    assert t.lab_peer.get("debug.status") == armed("",1,"k9") && debug_state(mut t) == before
+    assert t.control.call("map.review",ref) == review
+    let receipt = t.control.call("map.apply",params)
+    assert receipt.yes("undoable") && t.control.call("map.apply",params) == receipt
+    assert t.data.get("state.head").text("revision") == "2"
+    for r in review.get("after").list() { assert t.gm_data("record.get",r.only(["id"])).get("body") == r.get("body") }
+}
+priv fn publish_and_pause(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.start()
+    let token = t.token()
+    let stage = t.control.call("presenter.stage",token.s("source","map:a"))
+    let approval = stage.only(["generation","stage","digest"])
+    t.preview(approval,plane(A,1))
+    let _ = t.control.call("presenter.review",approval)
+    let _ = t.control.call("presenter.publish",approval)
+    assert t.expect(plane(A,1),true).len() == 5
+    t.pause()
+    let _ = t.stage_plane("map:b",plane(B,2),false)
+    let held = t.status()
+    assert held.text("mode") == "paused" && held.text("live") == approval.text("digest") && held.text("digest") == frame_digest(B)
+    held
+}
+priv fn paused_denial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let held = publish_and_pause(mut t)
+    t.ensure_editor()
+    t.editor.deny("debug.arm",arm_params(),"method.not_found")
+    t.editor.deny("presenter.resume",obj(),"access.denied")
+    let change = note(mut t,"k9")
+    let _ = t.gm_data("campaign.edit",change)
+    let groups = t.data.get("activity.list").get("groups")
+    assert groups.at(groups.len()-1).text("origin") == "gm" && t.status() == held
+    t.quiet()
+    let approval = held.only(["generation","digest","stage"])
+    let _ = t.control.call("presenter.review",approval)
+    assert t.show("resume",approval,plane(B,2)).len() == 4
+    t.end_view()
+    t.begin_view()
+    assert held.text("generation") != t.generation
+    t.end_view()
+}
+priv fn unused_arms(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    for i in 0..2 {
+        let t = start_trial(nested(root,"$i"),.Lab,true)
+        let _ = t.clue()
+        let params = note(mut t,"k9")
+        assert t.arm("k9").text("armed") == "k9"
+        if i == 0 { t.lab_peer.detach() }
+        else {
+            t.restart()
+            assert t.lab_peer.get("debug.status") == armed("",0,"")
+        }
+        retry_once(mut t,params)
+        assert t.stop().is_empty()
+    }
+}
+priv fn no_debug(text: str) {
+    let markers: Vec<str> = ["debug.","save.before_commit","large-v1","--receiver"]
+    for forbidden in markers { assert !text.contains(forbidden) }
+}
+priv fn ordinary_denial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    for i in 0..2 {
+        let t = start_trial(nested(root,"$i"),if i == 0 { .Lab } else { .Auto },true)
+        let _ = t.clue()
+        let params = note(mut t,"k9")
+        let methods = t.data.get("catalog.methods")
+        no_debug(std.text.lower(command(t.root,[binary(),"--help","--json"]).run().ok()))
+        no_debug(methods.raw())
+        for method in methods.list() { no_debug(t.data.call("catalog.describe",obj().put("method",method)).raw()) }
+        assert command(t.root,[binary(),"--receiver"]).run().code != 0
+        assert command(t.root,["${release()}/campaign-owner","--receiver",t.path.clone()]).run().code != 0
+        let before = debug_state(mut t)
+        let _ = t.data.call("state.watch",t.binding.only(["epoch"]).s("after",before.get("head").text("revision")))
+        let id = t.data.send_request("debug.arm",arm_params(),"d1")
+        assert t.data.response(id,"method.not_found").get("code").raw() == "-32601"
+        t.data.deny("debug.arm",arm_params().s("role","lab"),"method.not_found")
+        t.data.deny("catalog.describe",obj().s("method","debug.arm"),"method.not_found")
+        assert debug_state(mut t) == before && t.data.events.is_empty()
+        if i == 0 {
+            assert t.status().text("mode") == "stopped" && t.lab_peer.get("debug.status") == armed("",0,"")
+        }
+        retry_once(mut t,params)
+        assert t.data.events.len() == 1
+        assert t.stop().is_empty()
+    }
+}
+
+@derive(Copy)
+priv struct Interrupted {}
+priv fn interrupted_trials(a: str, b: str, external: str) needs { OS, std.sys.Fs, std.sys.Env } fails { Interrupted } {
+    let t = start_trial(a,.Lab,true)
+    defer { assert t.stop().is_empty(); assert (try std.sys.Fs.remove_tree(a)).is_ok() }
+    let other = start_trial(b,.Lab,true)
+    defer { assert other.stop().is_empty(); assert (try std.sys.Fs.remove_tree(b)).is_ok() }
+    let help = command(a,["${dev()}/campaign-debug","--help"]).run().ok()
+    assert help.contains("seed large-v1 --seed") && help.contains("arm save.before_commit --key")
+    assert t.run_debug(["seed","large-v1","--seed","17","--package",external.clone()]).code != 0
+    assert t.data.get("state.head").text("revision") == "0"
+    let crossed = other.ordinary()
+    let rejected = t.debug_with(["arm","save.before_commit","--key","k9"],crossed.fd())
+    crossed.close()
+    assert rejected.code != 0 && rejected.err.contains("binding.mismatch")
+    assert t.lab_peer.get("debug.status").text("armed") == ""
+    t.lab_peer.deny("hello",no_capabilities(other.binding),"access.denied")
+    t.lab_peer.deny("presenter.start",obj(),"method.not_found")
+    t.lab_peer.deny("debug.arm",arm_params().s("path",external),"invalid.params")
+    assert t.stop().is_empty()
+    rename(t.path,"$a/closed.campaign")
+    symlink(external,t.path)
+    assert !t.launch_if_valid()
+    fail Interrupted {}
+}
+priv fn disposable(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let external = "$root/external"
+    dir(external)
+    write("$external/sentinel","outside")
+    let a = nested(root,"a")
+    let b = nested(root,"b")
+    let .Err(_) = try interrupted_trials(a,b,external) else { assert false; return }
+    assert !exists(a) && !exists(b)
+    assert names(external) == ["sentinel"] && read("$external/sentinel") == "outside"
+}

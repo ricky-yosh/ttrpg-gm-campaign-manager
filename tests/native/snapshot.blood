@@ -1,0 +1,73 @@
+namespace trial;
+
+pub struct Transfer {
+    pages: Vec<J> = [],
+    pieces: Vec<J> = [],
+}
+priv fn transfer(mut p: Peer, first: J, keep: bool) -> Transfer needs { OS, std.sys.Fs, std.sys.Env } {
+    let result = Transfer {}
+    let fixed: Vec<str> = ["campaign","epoch","revision","cutoff","transfer","resyncRequired"]
+    let cut = first.only(fixed)
+    let pages = first.or("pages",number(1)).int()
+    assert pages >= 1 && pages <= (if first.yes("resyncRequired") { 2 } else { 1 })
+    let piece = first.clone()
+    for page in 0..pages {
+        if page > 0 { piece = p.call("state.continue",piece.only(["continuation"])) }
+        let count = piece.num("count")
+        let size = piece.num("bytes")
+        assert count >= 1 && count <= 65536 && size >= 1 && size <= 32*1048576
+        let data = std.bytes.Bytes.with_capacity(size)
+        for i in 0..count {
+            if i > 0 { piece = p.call("state.continue",piece.only(["continuation"])) }
+            let last = i+1 == count && page+1 == pages
+            assert piece.only(fixed) == cut && piece.or("pages",number(1)).int() == pages
+            assert piece.or("page",number(0)).int() == page && piece.num("index") == i
+            assert piece.num("count") == count && piece.num("bytes") == size
+            let part = piece.text("data")
+            assert !part.is_empty() && data.len()+part.len() <= size && piece.text("continuation").is_empty() == last
+            data.push_str(part)
+            if keep { result.pieces.push(piece.clone()) }
+        }
+        assert data.len() == size
+        result.pages.push(json(utf8(data)))
+        event("page",obj().n("bytes",size).n("count",count).n("page",page).s("revision",first.text("revision")))
+    }
+    result
+}
+pub fn Trial.snapshot(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = t.data.get("state.changesSince")
+    assert first.yes("resyncRequired")
+    let records = std.json.object()
+    let seen = Set.new<str>()
+    for page in transfer(mut t.data,first,false).pages {
+        for r in page.get("rows").list() {
+            let id = r.text("id")
+            assert seen.insert(id.clone())
+            records.push(id,r.value)
+        }
+    }
+    J { value: records.finish() }
+}
+
+priv const A: str = "0000ff0000ff0000ff0000ff"
+priv const B: str = "ffffff0000ff0000ff0000ff"
+priv fn ppm_plane(width: u64, height: u64, pixels: str) -> J {
+    assert pixels.len() == width*height*6
+    let bytes = std.bytes.of_str("P6\n$width $height\n255\n")
+    bytes.push_bytes(unhex(pixels))
+    image_data(bytes)
+}
+pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let bodies = json(r#"{"session:one":{"name":"Game"},"note:one":{"session":"session:one","text":"SECRET-7"},"npc:one":{"name":"Hidden","publicLabel":"Sentry"}}"#)
+    let labels: Vec<str> = ["a","b"]
+    for label in labels {
+        let image = ppm_plane(2,2,if label == "a" { A } else { B })
+        let _ = t.data.call("media.put",image)
+        let source = "map:$label"
+        let map = obj().s("name","PRIVATE-MAP-$label").n("width",2).n("height",2)
+            .n("fogWidth",2).n("fogHeight",2).s("image",image.text("digest")).put("publicImage",flag(true))
+        bodies = bodies.put(source,map).put("fog:$label",obj().s("map",source).s("cells","e"))
+            .put("token:$label",obj().s("map",source).n("x",1).n("y",1).put("hidden",flag(true)))
+    }
+    t.data.call("campaign.edit",seed_edit(t.binding,"clue-v1",bodies))
+}

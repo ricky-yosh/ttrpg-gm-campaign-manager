@@ -1,0 +1,207 @@
+namespace trial;
+
+// Supervise real processes. Only lab owners inherit trusted sockets. Release
+// trials either let the normal CLI elect its owner, or pin a child and verify
+// that it exits before moving the package.
+@derive(Copy)
+pub enum Launch { Lab, Auto, Release }
+pub struct Trial {
+    root: str,
+    path: str,
+    key: str,
+    lab: str,
+    mode: Launch = .Lab,
+    debug: bool = true,
+    collect_fault: bool = false,
+    owner: Job = Job {},
+    bridge: Job = Job {},
+    binding: J = J {},
+    data: Peer = Peer {},
+    control: Peer = Peer {},
+    editor: Peer = Peer {},
+    lab_peer: Peer = Peer {},
+    routes: Vec<i32> = [],
+    receiver: Job = Job {},
+    sink: Stream = Stream {},
+    generation: str = "",
+    deadline: u64 = 0,
+    started: Vec<J> = [],
+    parts: str = "",
+    swaps: Vec<J> = [],
+}
+
+priv fn nested(root: str, name: str) -> str needs { std.sys.Fs } {
+    let path = "$root/cgm-lab-$name"
+    dir(path)
+    path
+}
+priv fn prepare(root: str, mode: Launch, debug: bool) -> Trial needs { OS, std.sys.Fs, std.sys.Env } {
+    assert root.starts_with("${env("TRIAL_DIR")}/cgm-lab-") && permissions(root) == 448
+    let path = "$root/fixture.campaign"
+    dir("$root/state")
+    assert command(root, [binary(),"create",path.clone(),"--json"]).run().machine("") == json(r#"{"ok":true}"#)
+    Trial { root: root.clone(), path: path.clone(), key: identity(path), lab: "${dev()}/campaign-lab-owner", mode, debug }
+}
+priv fn start_trial(root: str, mode: Launch, debug: bool) -> Trial needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root, mode, debug)
+    t.launch()
+    t
+}
+
+priv fn no_capabilities(binding: J) -> J { binding.put("capabilities", words([])).s("proof","") }
+pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let clients: Vec<i32> = []
+    let cmd = command(t.root,[t.lab.clone()])
+    if t.collect_fault { cmd.set("VAULT_FAULT","collect-sync") }
+    for _ in 0..19 {
+        let (client, child) = pair(true)
+        clients.push(client)
+        cmd.pass.push(child)
+    }
+    t.owner = cmd.start()
+    t.owner.close_in()
+    for fd in cmd.pass { close(fd) }
+    send(clients[18],"${t.key}\n")
+    t.routes = clients.slice(2,18)
+    t.control = peer(clients[0],"gm")
+    t.lab_peer = peer(clients[1],"lab")
+    let fresh = t.control.call("hello",hello())
+    close(clients[18])
+    assert fresh.get("capabilities") == words(["gm.control"]) && fresh.text("packageId") == t.key
+    if !t.binding.value.is_null() {
+        let keys: Vec<str> = ["campaign","epoch","packageId"]
+        assert fresh.only(keys) == t.binding.only(keys) && fresh.text("nonce") != t.binding.text("nonce")
+        if t.debug { t.lab_peer.deny("hello",no_capabilities(t.binding),"binding.mismatch") }
+    }
+    t.binding = fresh
+    if t.debug { let _ = t.lab_peer.call("hello",no_capabilities(t.binding)) }
+    else { t.lab_peer.close() }
+}
+
+pub fn Trial.valid(t: Trial) -> bool needs { std.sys.Fs } {
+    // Check the final component without following a substituted symlink.
+    stat(t.path).kind == .Dir && identity(t.path) == t.key
+}
+pub fn Trial.launch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.launch_if_valid()
+}
+pub fn Trial.launch_if_valid(mut t: Trial) -> bool needs { OS, std.sys.Fs, std.sys.Env } {
+    if t.data.fd() >= 0 || t.owner.pid >= 0 || !t.valid() { return false }
+    if t.mode is .Lab { t.attach_lab() }
+    if t.mode is .Release {
+        let f = fixture(t.root,t.path,"${release()}/campaign-owner")
+        event("closed-before", package_files(t.path))
+        t.owner = f.start_owner(command(t.root,[f.exe.clone(), t.path.clone()]))
+        t.owner.close_in()
+    }
+    let (client, child) = pair(true)
+    let cmd = command(t.root,[binary(),"--package", t.path.clone(), "stdio"])
+    cmd.bridge = child
+    t.bridge = cmd.start()
+    close(child)
+    t.data = peer(client,"data")
+    let head = t.data.get("state.head")
+    if !(t.mode is .Lab) { t.binding = head.clone() }
+    assert head.text("campaign") == t.binding.text("campaign") && head.text("epoch") == t.binding.text("epoch")
+    event("open",head.only(["revision","cutoff"]))
+    true
+}
+pub fn Trial.disconnect(mut t: Trial) needs { OS } {
+    t.editor.close()
+    t.data.close()
+    if t.bridge.pid > 0 { assert t.bridge.finish().code == 0 }
+}
+pub fn Trial.stop(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    t.disconnect()
+    t.lab_peer.close()
+    t.control.close()
+    for fd in t.routes { close(fd) }
+    t.routes = []
+    if t.owner.pid > 0 {
+        let pid = t.owner.pid
+        assert t.owner.finish().code == 0
+        if t.mode is .Release {
+            assert !exists("${runtime()}/${t.key}.sock")
+            event("owner-exit",obj().n("pid",pid.to_u64()).n("code",0))
+            event("closed-after",package_files(t.path))
+        }
+    }
+    if t.receiver.pid > 0 { return t.blank() }
+    []
+}
+pub fn Trial.restart(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.stop().is_empty()
+    t.launch()
+}
+pub fn Trial.kill(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    t.disconnect()
+    t.owner.signal(9)
+    assert t.owner.finish().code == -9
+    event("owner-kill",number(9))
+    t.stop()
+}
+
+pub fn Trial.ordinary(t: Trial) -> Peer needs { OS, std.sys.Fs } {
+    assert t.owner.alive() && t.valid()
+    let p = fixture(t.root,t.path,t.lab).ordinary(t.owner.pid)
+    p.immediate = false
+    p
+}
+pub fn Trial.ensure_editor(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.mode is .Lab
+    if t.editor.fd() >= 0 { return }
+    t.editor = t.ordinary()
+    t.editor.role = "gm-data"
+    let login = t.editor.call("hello", t.binding.put("capabilities",words([])))
+    let keys: Vec<str> = ["packageId","nonce","campaign","epoch","proof"]
+    assert login.only(keys) == t.binding.only(keys)
+}
+pub fn Trial.gm_data(mut t: Trial, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    t.ensure_editor()
+    t.editor.call(method,params)
+}
+pub fn Trial.cli(t: Trial, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    rpc_cli(t.root,t.path,method,params,[],"").machine("")
+}
+pub fn Trial.refuse(t: Trial, method: str, params: J, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert !error.is_empty()
+    rpc_cli(t.root,t.path,method,params,[],"").machine(error).get("error")
+}
+pub fn Trial.debug_with(t: Trial, args: Vec<str>, fd: i32) -> Output needs { OS, std.sys.Env } {
+    let argv: Vec<str> = ["${dev()}/campaign-debug"]
+    argv.append_cloned(args)
+    let cmd = command(t.root,argv)
+    cmd.pass = [t.lab_peer.fd(),fd]
+    let child = cmd.start()
+    child.finish_by(now()+600000)
+}
+pub fn Trial.run_debug(t: Trial, args: Vec<str>) -> Output needs { OS, std.sys.Fs, std.sys.Env } {
+    let client = t.ordinary()
+    let result = t.debug_with(args, client.fd())
+    client.close()
+    event("debug",obj().s("op",args[0]).s("code","${result.code}"))
+    result
+}
+pub fn Trial.arm(t: Trial, key: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    t.run_debug(["arm","save.before_commit","--key",key.clone()]).machine("")
+}
+
+priv fn files_under(path: str, prefix: str, mut b: std.json.ObjectBuilder) needs { std.sys.Fs } {
+    for entry in names(path) {
+        let file = "$path/$entry"
+        let name = "$prefix$entry"
+        let s = stat(file)
+        if s.kind == .Dir { files_under(file,"$name/",mut b) }
+        else {
+            assert s.kind == .File
+            b.push(name,obj().n("bytes",s.len).s("sha256",file_sha(file)).value)
+        }
+    }
+}
+priv fn package_files(path: str) -> J needs { std.sys.Fs } {
+    let b = std.json.object()
+    files_under(path,"",mut b)
+    let files = J { value: b.finish() }
+    assert files.has("campaign.db") && files.has("manifest.json") && files.has("owner.lock")
+    files
+}

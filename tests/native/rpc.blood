@@ -33,9 +33,9 @@ priv fn by_key(key: str) -> J { obj().s("key", key) }
 priv fn empty_history() -> J { json(r#"{"undo":[],"redo":[]}"#) }
 
 pub struct Peer {
-    reader: Stream,
+    reader: Stream = Stream {},
     input: i32 = -1,
-    role: str,
+    role: str = "",
     serial: u64 = 0,
     events: Vec<J> = [],
     immediate: bool = false,
@@ -65,8 +65,10 @@ pub fn Peer.read(mut p: Peer) -> J needs { OS } {
 pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
     p.serial += 1
     let id = if custom.is_empty() { "${p.serial}" } else { custom.clone() }
-    let line = "${frame(id, method, params).raw()}\n"
+    let request = frame(id, method, params)
+    let line = "${request.raw()}\n"
     if !env("TRIAL_LOG").is_empty() {
+        if p.role == "gm" && method.starts_with("presenter.") { event("gm-command", request) }
         event("request", obj().s("channel", p.role).s("method", method).s("id", id).n("bytes", line.len()))
     }
     send(p.fd(), line)
@@ -83,6 +85,7 @@ pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.
         assert reply.text("id") == id
         let got = if reply.has("error") { error_kind(reply) } else { "" }
         if !env("TRIAL_LOG").is_empty() { event("reply", obj().s("channel",p.role).s("id",id).s("error",got)) }
+        if p.role == "gm" && !env("TRIAL_LOG").is_empty() && reply.has("result") && reply.get("result").value.is_object() && reply.get("result").has("generation") && !reply.get("result").has("proof") { event("presenter", reply) }
         assert got == error
         return reply.get(if error == "" { "result" } else { "error" })
     }
