@@ -48,6 +48,9 @@ priv fn cases(suite: str) -> Vec<str> {
         "reveal" => reveal_cases(),
         "puzzle" => if mac() { ["J3-P.2"] } else { [] },
         "render" => ["lanes","fog","cards"],
+        "gm" => if mac() { ["focus-save"] } else { [] },
+        "player" => if mac() { ["owner","lease","route"] } else { [] },
+        "gate-r" => if mac() { ["dev","release"] } else { [] },
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -71,6 +74,9 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "audit" => audit_trial(root,name),
         "reveal" | "puzzle" => reveal_trial(root,name),
         "render" => render_trial(root,name),
+        "gm" => window_trial(root),
+        "player" => player_trial(root,name),
+        "gate-r" => ui_trial(root,name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
@@ -107,6 +113,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         .s("driverSha256", file_sha(probe("trial")))
     let sources = contents("${base()}/tests/native")
     inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
+    inputs = inputs.put("adapterSources",trial_sources(suite))
     let manifest = "${release()}/manifest.json"
     if exists(manifest) {
         inputs = inputs.s("releaseManifestSha256", file_sha(manifest)).put("release", json(read(manifest)))
@@ -114,10 +121,11 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let hashes = obj()
     let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
     if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
-       suite == "collection" || suite == "storage" {
+       suite == "collection" || suite == "storage" || suite == "gm" || suite == "player" {
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
     }
+    if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
     if suite == "puzzle" { paths.push("dev/campaign-puzzle") }
     for path in paths {
         let file = "${base()}/build/$path"
@@ -145,6 +153,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     }
     assert passed == selected
     assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
+    assert inputs.get("adapterSources") == trial_sources(suite)
     for path in hashes.keys() { assert hashes.text(path) == file_sha("${base()}/build/$path") }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
     if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }

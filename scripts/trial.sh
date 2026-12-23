@@ -10,6 +10,13 @@ export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
 esac
+case ${1:-} in
+    gm|player|gate-r|puzzle)
+        if [ "$(uname -s)" != Darwin ]; then
+            echo "This trial requires macOS." >&2
+            exit 2
+        fi ;;
+esac
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
 export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"
@@ -17,13 +24,17 @@ export TRIAL_PRESENTER_BLOB="$(git hash-object docs/architecture/presenter-check
 export TRIAL_PUZZLE_BLOB="$(git hash-object docs/architecture/puzzles.md)"
 export TRIAL_BLOOD="$(scripts/blood --version)"
 export TRIAL_PLATFORM="$(uname -smr)"
-export TRIAL_REVISION="$(git rev-parse HEAD 2>/dev/null || echo archive)"
+TRIAL_REVISION=$(git rev-parse HEAD 2>/dev/null || echo archive)
+if [ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
+    TRIAL_REVISION="$TRIAL_REVISION-dirty"
+fi
+export TRIAL_REVISION
 (
     cd tests
     ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
 )
 case ${1:-} in
-    storage|diagnostics|ipc|service|collection|vault) scripts/trial-probe.sh "$1" ;;
+    storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
 esac
 scratch="$TRIAL_BASE/build"
 # The private observation sockets must fit sockaddr_un even under a long

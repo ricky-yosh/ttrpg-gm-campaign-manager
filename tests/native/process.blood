@@ -110,7 +110,9 @@ pub struct Stream {
 }
 
 pub fn Stream.line_limit(mut s: Stream, cap: u64) -> str needs { OS } {
-    let end = now() + 30000
+    s.line_by(cap,now()+30000)
+}
+pub fn Stream.line_by(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
     let start: u64 = 0
     while true {
         let n = s.pending.len()

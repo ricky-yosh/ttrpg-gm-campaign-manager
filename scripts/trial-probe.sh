@@ -81,6 +81,40 @@ EOF
         "$blood" build subscriber.main -o "$target/service"
         exit
         ;;
+    gm)
+        cp "$root/workspace.blood" .
+        cp -R "$root/pkg/." pkg/
+        mkdir cmd/gm
+        cp "$root/cmd/gm/package.blood" "$root/tests/gm/main.blood" cmd/gm/
+        cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
+        "$blood" build --dev gm.main -o "$target/gm"
+        exit
+        ;;
+    player)
+        cp "$root/workspace.blood" .
+        packages abi ui verify contract ipc vault presenter routing
+        mkdir cmd/player
+        cp "$root/cmd/player/package.blood" "$root/cmd/player/receiver.blood" cmd/player/
+        cp "$root/tests/player/hidden.blood" cmd/player/main.blood
+        "$blood" build player.main -o "$target/player"
+        exit
+        ;;
+    gate-r)
+        packages abi ui verify contract ipc vault presenter sync wire
+        mkdir tests
+        cp -R "$root/tests/rprobe" tests/
+        sed 's|"cmd/\*"|"tests/rprobe"|' "$root/workspace.blood" >workspace.blood
+        "$blood" --format=compact check tests/rprobe
+        "$blood" --format=compact lint tests/rprobe
+        for mode in dev release; do
+            verdict=$("$blood" --format=compact test "--$mode" --engine native tests/rprobe)
+            echo "$verdict"
+            test "$verdict" = 'ok listed=0 picked=1 executed=1 passed=1 failed=0 skipped=0 refused=0'
+            if [ "$mode" = dev ]; then set -- --dev; else set --; fi
+            "$blood" --format=compact build "$@" rprobe.main -o "$target/gate-r-$mode"
+        done
+        exit
+        ;;
     collection)
         cp "$root/workspace.blood" .
         cp -R "$root/pkg/." pkg/

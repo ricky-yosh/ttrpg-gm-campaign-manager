@@ -14,6 +14,8 @@ pub struct Trial {
     debug: bool = true,
     collect_fault: bool = false,
     owner: Job = Job {},
+    window_probe: bool = false,
+    window: Job = Job {},
     bridge: Job = Job {},
     binding: J = J {},
     data: Peer = Peer {},
@@ -67,11 +69,22 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     for fd in cmd.pass { close(fd) }
     send(clients[18],"${t.key}\n")
     t.routes = clients.slice(2,18)
-    t.control = peer(clients[0],"gm")
+    if t.window_probe {
+        assert mac() && !t.debug
+        let (adapter, child) = pair(true)
+        let gm = command(t.root,[probe("gm"),t.path.clone()])
+        gm.pass = [clients[0],child]
+        t.window = gm.start()
+        t.window.close_in()
+        close(clients[0])
+        close(child)
+        t.control = peer(adapter,"window")
+    } else { t.control = peer(clients[0],"gm") }
     t.lab_peer = peer(clients[1],"lab")
     let fresh = t.control.call("hello",hello())
     close(clients[18])
     assert fresh.get("capabilities") == words(["gm.control"]) && fresh.text("packageId") == t.key
+    if t.window_probe { assert !fresh.has("proof") || fresh.text("proof") == "" }
     if !t.binding.value.is_null() {
         let keys: Vec<str> = ["campaign","epoch","packageId"]
         assert fresh.only(keys) == t.binding.only(keys) && fresh.text("nonce") != t.binding.text("nonce")
@@ -119,6 +132,7 @@ pub fn Trial.stop(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } 
     t.disconnect()
     t.lab_peer.close()
     t.control.close()
+    if t.window.pid > 0 { assert t.window.finish().code == 0 }
     for fd in t.routes { close(fd) }
     t.routes = []
     if t.owner.pid > 0 {
