@@ -141,6 +141,7 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
 }
 
 /// Only a successful ROLLBACK can produce this diagnostic outcome.
+@derive(Copy)
 priv struct ConfirmedRollback {}
 
 /// Never install a prepared group in the cache or the reversal stack until the
