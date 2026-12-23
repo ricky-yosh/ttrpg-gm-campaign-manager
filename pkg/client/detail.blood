@@ -107,12 +107,18 @@ priv fn find(state: State, revision: u64, id: str, filtered: bool) -> Option<Det
     .None
 }
 
+/// Reproject on every draw without changing the current selection.
+pub fn detail_for(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
+    let .Some(result) = find(state, revision, id, true) else { return .None }
+    if result.movement is .Some(path) { result.overlay = visible(state, view, path) }
+    .Some(result)
+}
+
 pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
     dismiss(mut state)
-    let .Some(result) = find(state, revision, id, true) else {
+    let .Some(result) = detail_for(state, revision, id, view) else {
         fail contract.Problem { kind: "history.expired" }
     }
-    if result.movement is .Some(path) { result.overlay = visible(state, view, path) }
     state.panel.selected = revision
     state.panel.target = id.clone()
     result

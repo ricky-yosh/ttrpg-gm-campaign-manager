@@ -1,0 +1,206 @@
+namespace gmdata;
+
+priv fn hello() -> wire.Hello {
+    wire.Hello {
+        packageId: "pkg", nonce: "nonce", campaign: "c", epoch: "e",
+        proof: "synthetic", capabilities: ["gm.control"],
+    }
+}
+
+priv linear struct Fixture {
+    link: Link,
+    client: client.State,
+    input: std.sync.Channel<Work>,
+    output: std.sync.Sink<Event>,
+    time: u64 = 1000,
+}
+
+priv fn fixture() -> Fixture {
+    let input = std.sync.Channel.new<Work>(2)
+    let output = std.sync.Channel.new<Event>(4)
+    let sender = output.sink()
+    let link = Link { input: input.sink(), output: move output, owner: hello(), state: initial(hello()) }
+    Fixture { link: move link, client: client.open(), input: move input, output: move sender }
+}
+
+priv fn finish(move f: Fixture) {
+    let Fixture { link, input, output, .. } = move f
+    close(move link)
+    std.sync.Channel.release(move input)
+    std.sync.Sink.release(move output)
+}
+
+priv fn take(f: Fixture, method: str) -> Work {
+    let .Ok(work) = f.input.try_recv() else { assert false; return Work { generation: 0, method: "" } }
+    assert work.method == method
+    work
+}
+
+priv fn answer(mut f: Fixture, method: str, value: str, error: str) -> Update {
+    let work = take(f, method)
+    assert f.output.try_send(Event { generation: work.generation, method: method.clone(),
+        value: value.clone(), error: error.clone(), nonce: "nonce" }).is_ok()
+    pump(mut f.link, mut f.client, f.time, false)
+}
+
+priv fn watch(mut f: Fixture, revision: u64, rows: Map<str,contract.Row>) fails { contract.Problem } {
+    let _ = answer(mut f, "hello", "", "")
+    let stream = sync.stream()
+    let request = sync.Request { binding: f.link.state.binding.clone(), allowed: true, nowMs: 990 }
+    let part = sync.start(mut stream, request, true, sync.cursor(f.client.cache), revision, 0, rows, [], sync.Limits {})?
+    let update = answer(mut f, "state.watch", std.json.encode(part), "")
+    assert update.changed && !f.client.cache.stale && update.error.is_empty()
+}
+
+priv fn connect(mut f: Fixture) fails { contract.Problem } {
+    assert !pump(mut f.link, mut f.client, 800, false).ready
+    watch(mut f, 0, Map.new())?
+    let status = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    assert status.ready
+}
+
+priv fn create(mut f: Fixture) fails { contract.Problem } {
+    let guards: Map<str, str> = Map.new()
+    guards.insert("npc:n7", "0")
+    let body = r#"{"name":"Ash"}"#
+    client.edit(mut f.client, "npc:n7", body)?
+    submit(mut f.link, mut f.client, .Save(contract.Edit {
+        campaign: "c", epoch: "e", key: "save", actor: "human", expected: guards,
+        rows: [contract.Put { id: "npc:n7", body }],
+    }))?
+}
+
+test "a dropped save reply queries the original receipt after rewatch, preserving later text" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    create(mut f)?
+    client.edit(mut f.client, "npc:n7", "new typing")?
+    let lost = answer(mut f, "campaign.edit", "", "write.uncertain")
+    assert lost.reply.is_none() && !lost.ready && f.client.cache.stale
+    let _ = take(f, "close")
+    assert f.output.try_send(Event { generation: 1, method: "campaign.edit", error: "invalid.params" }).is_ok()
+    assert !pump(mut f.link, mut f.client, 1600, false).ready
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("npc:n7", contract.Row { id: "npc:n7", body: r#"{"name":"Ash"}"#, version: "1" })
+    f.time = 1601
+    watch(mut f, 1, rows)?
+    let recovered = answer(mut f, "receipt.get",
+        r#"{"receipt":{"key":"save","revision":"1","versions":{"npc:n7":"1"},"undoable":true}}"#, "")
+    let .Some(reply) = recovered.reply else { assert false; return }
+    assert reply.method == "campaign.edit" && reply.error.is_empty()
+    let draft = f.client.drafts.get("npc:n7")?
+    assert draft.base.version == "1" && draft.local == "new typing" && draft.incoming.is_none()
+    let _ = take(f, "activity.list")
+    assert f.input.len() == 0
+}
+
+test "ordinary routing refuses privileged actions and a denied command cannot poison the stream" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    for method in ["presenter.start", "debug.step", "history.clearUndo", "gm.launch", "state.watch", "campaign.edit"] {
+        assert (try submit(mut f.link, mut f.client, .Call { method: method.clone(), params: "{}" })).is_err()
+    }
+    assert (try submit(mut f.link, mut f.client, .Call {
+        method: "pin.move", params: r#"{"campaign":"c","epoch":"e","key":"x"}"#, key: "y",
+    })).is_err()
+    assert f.input.len() == 0
+    create(mut f)?
+    let denied = answer(mut f, "campaign.edit", "", "access.denied")
+    assert denied.ready && denied.reply.is_some() && f.input.len() == 0
+    assert client.pending_key(f.client).is_empty() && f.client.drafts.contains("npc:n7")
+    assert !pump(mut f.link, mut f.client, 1200, true).ready
+    f.time = 1201
+    let head = answer(mut f, "state.head", r#"{"campaign":"c","epoch":"e","revision":"0","cutoff":"0"}"#, "")
+    assert head.ready && head.binding.connection == 1
+}
+
+test "control loss never forwards proof to a reopened data subscription or restores writes" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    client.edit(mut f.client, "npc:n7", "unsent")?
+    lost_control(mut f.link)
+    assert !pump(mut f.link, mut f.client, 1150, false).ready && f.client.cache.stale
+    let _ = take(f, "close")
+    let _ = pump(mut f.link, mut f.client, 1700, false)
+    let work = take(f, "hello")
+    let .Some(owner) = work.owner else { assert false; return }
+    assert owner.proof.is_empty() && work.generation == 2
+    assert f.output.try_send(Event { generation: 2, method: "hello", nonce: "replacement" }).is_ok()
+    let _ = pump(mut f.link, mut f.client, 1710, false)
+    let stream = sync.stream()
+    let request = sync.Request { binding: f.link.state.binding.clone(), allowed: true, nowMs: 1710 }
+    let part = sync.start(mut stream, request, true, sync.cursor(f.client.cache), 0, 0, Map.new(), [], sync.Limits {})?
+    f.time = 1711
+    let _ = answer(mut f, "state.watch", std.json.encode(part), "")
+    let fresh = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    assert !fresh.ready && !f.client.cache.stale && f.client.drafts.get("npc:n7")?.local == "unsent"
+    assert (try submit(mut f.link, mut f.client, .Call { method: "history.undo", params: "{}" })).is_err()
+}
+
+test "an oversized watch blocks retries, preserving local state" {
+    let f = fixture()
+    defer finish(move f)
+    let _ = pump(mut f.link, mut f.client, 800, false)
+    let _ = answer(mut f, "hello", "", "")
+    let blocked = answer(mut f, "state.watch", "", "limit.exceeded")
+    assert blocked.error == "limit.exceeded" && f.client.cache.blocked
+    let _ = take(f, "close")
+    assert !pump(mut f.link, mut f.client, 99999, true).ready && f.input.len() == 0
+}
+
+priv fn created(n: u64) -> contract.Group {
+    let id = "npc:n$n"
+    let access = contract.Access { policy: "1", object: "private" }
+    access.fields.insert("name", "private")
+    access.links.insert("name", [])
+    contract.Group {
+        campaign: "c", epoch: "e", key: "save$n", revision: "$n", origin: "cli", actor: "agent",
+        method: "campaign.edit",
+        changes: [contract.Change {
+            before: contract.Row { id: id.clone() },
+            after: contract.Row { id, version: "$n", body: r#"{"name":"Ash"}"# },
+            newAccess: access,
+        }],
+    }
+}
+
+test "Activity pagination installs complete ascending pages only and a hint wakes exactly one pull" {
+    let f = fixture()
+    defer finish(move f)
+    let rows: Map<str, contract.Row> = Map.new()
+    for n in 1..=2 { rows.insert("npc:n$n", created(n).changes[0].after.clone()) }
+    let _ = pump(mut f.link, mut f.client, 800, false)
+    watch(mut f, 2, rows)?
+    let latest = Page { groups: [created(2)], more: true, cutoff: "0" }
+    assert !answer(mut f, "activity.list", std.json.encode(latest), "").ready
+    assert client.entries(f.client).is_empty()
+    let first = Page { groups: [created(1)], more: false, cutoff: "0" }
+    assert answer(mut f, "activity.list", std.json.encode(first), "").ready
+    assert client.entries(f.client).len() == 2 && client.entries(f.client)[0].revision == 2
+    let value = r#"{"campaign":"c","epoch":"e","revision":"3","cutoff":"2"}"#
+    for _ in 0..2 {
+        assert f.output.try_send(Event { generation: 1, method: "state.changed", value: value.clone() }).is_ok()
+    }
+    let update = pump(mut f.link, mut f.client, 1001, false)
+    assert update.changed && !update.ready && client.entries(f.client).is_empty()
+    assert take(f, "state.changesSince").params == std.json.encode(sync.Cursor { epoch: "e", after: "2" })
+    assert f.input.len() == 0
+}
+
+test "only an explicit picker effect dispatches local image import" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    assert (try submit(mut f.link, mut f.client, .Call {
+        method: "image.import", params: r#"{"path":"/private/path"}"#,
+    })).is_err()
+    assert (try submit(mut f.link, mut f.client, .ImportImage("relative"))).is_err()
+    submit(mut f.link, mut f.client, .ImportImage("/private/synthetic/selected.png"))?
+    let answer = answer(mut f, "image.import", "", "invalid.params")
+    let .Some(result) = answer.reply else { assert false; return }
+    assert result.method == "image.import" && result.value.is_empty() && result.error == "invalid.params"
+    assert answer.ready
+}
