@@ -4,7 +4,7 @@
 
 ## Where to resume
 
-Use `codex/dev` for the local beta. [The integration log](log.md) records
+Start a local branch from `main`. [The integration log](log.md) records
 source revisions, checks and limits. [The queue](queue.md) links all 53
 requirements to the acceptance steps and dependencies. Feature work can
 proceed while specialist qualification is outstanding.
@@ -16,11 +16,9 @@ proceed while specialist qualification is outstanding.
 
 ## Local branches
 
-This is a work allocation snapshot from `git worktree list` on 2026-12-23 UTC.
-Only `codex/dev` is active. All worker tips are ancestors of the integration
-branch. Check `git branch --no-merged codex/dev` before resuming integration.
-A branch name shows no passing evidence.
-The storage branch implements `pkg/storage` using Blood’s native `pkg/bsqlite` engine.
+This table records work allocation before the [beta squash](log.md#hosted-beta-checks)
+on 2026-12-23 UTC. The original worker tips were ancestors of `codex/dev`.
+New work does not require these local branches.
 
 | Area | Branches |
 | --- | --- |

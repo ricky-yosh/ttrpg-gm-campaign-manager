@@ -2,13 +2,19 @@
 
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 
-## Resume on the local dev branch
+## Hosted beta checks
 
-Use `git status -sb`, `git rev-parse HEAD` and `git worktree list`. The integration
-branch is `codex/dev`, based on personal origin/main at `56e826a`. The original
-worker transfer was a local fast-forward to `0f605be`. Subsequent integration
-keeps the reviewed worker commits as ancestors. No remote publication is part
-of these steps.
+[PR #20](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/20)
+landed on `main` at `4e2df4c`. The PR head `0c8ac9b`, Actions merge `e0c48e4`
+and squash share tree `77d47a25fe939711bb9c0e7d249f6299dfbc8a02`.
+[Ubuntu 24.04](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51254901245/job/158322846525)
+passed 289/289 native tests and [macOS 15](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51254901245/job/158322847392)
+passed 346/346. Both jobs built dev and release binaries and passed smoke
+checks. These runs cover that tree only. Physical display safety remains open.
+
+The earlier log records local work on `codex/dev` from `56e826a`, including
+the fast-forward to `0f605be`. Its worker hashes predate the squash. See
+[where to resume](README.md#where-to-resume) for current instructions.
 
 ## Tested tools and targets
 
@@ -161,7 +167,7 @@ Extended model, schedule and replay work stays outside the routine beta loop.
 The finite Blood model is independent of OS behavior. Generated external
 process replay, real leak shrinking and the clean control on both systems have
 no passing claim. Retain a separate process driver only for behavior that
-cannot be observed inside the model. Hosted CI has not run locally.
+cannot be observed inside the model.
 
 No legacy dialect is admitted. The retired v30 format is a research candidate.
 An existing campaign needs prior permission, an agreed inventory and an
@@ -240,7 +246,7 @@ The release owner and CLI passed discovery, media transfer, browsing, guarded
 edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/ipc/run.py)
 exited successfully. Both ordinary access denial and the targeted one-shot
 write failure passed after the dev build. The guest reported exit 0.
-These are Linux ARM64 observations. Linux x86-64 and hosted CI are untested.
+These Linux ARM64 observations preceded the [hosted checks](#hosted-beta-checks).
 
 ```sh
 scripts/build.sh release
@@ -340,7 +346,7 @@ python3 -I tests/gm/run.py build/dev build/release
 
 ## Open work
 
-Use the [first session guide](../docs/beta.md) for beta testing. Work on
-`codex/dev` and keep it local. The implementation worktrees are integrated.
+Use the [first session guide](../docs/beta.md) for beta testing and follow
+the [current branch guidance](README.md#where-to-resume).
 The [queue](queue.md) separates remaining manual checks from proposals
 and trial defaults. No representative campaign or legacy import is approved.

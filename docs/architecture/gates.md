@@ -4,7 +4,7 @@
 
 The [Blood owner](../../pkg/runtime/owner.blood), [storage adapter](../../pkg/storage/write.blood), [native desktop](../../pkg/desktop/window.blood), [puzzle bridge](../../pkg/puzzlerun/session.blood) and [fixed J3 tests](../../tests/reveal/run.py) are integrated. See [the log](../../PROGRESS/log.md#beta-integration) for specific checks. Earlier Apple Silicon probes covered narrower cases.
 
-- The [Linux ARM64 guest](../../PROGRESS/log.md#linux-arm64-beta) and [Mac builds](../../PROGRESS/log.md#paired-mac-builds) passed focused CLI and owner checks. Hosted CI remains untested.
+- The [Linux ARM64 guest](../../PROGRESS/log.md#linux-arm64-beta) and [Mac builds](../../PROGRESS/log.md#paired-mac-builds) passed focused CLI and owner checks. [Hosted Ubuntu and macOS jobs](../../PROGRESS/log.md#hosted-beta-checks) passed the native suites, builds and smoke checks for the merged beta at `4e2df4c`.
 - At `7b8f691`, the [storage process trial](../../tests/storage/check.py) observed the old or new tuple across process kills before or after commit. Physical power interruption remains untested.
 - At `d32d0aa`, the [hidden-window probe](../../scripts/check-ui.py) used a synthetic owner. It preserved composition during three updates and blanked after owner loss. The [integrated GM check](../../tests/gm/run.py) also exercises a CLI move during a session draft. Visible windows and audience routing remain manual.
 
