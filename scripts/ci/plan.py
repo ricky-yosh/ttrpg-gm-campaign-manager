@@ -16,8 +16,8 @@ def plan(event, ref, selected, platform, signing, product):
         signing = "ad-hoc"
     require(signing in SIGNING, "Unexpected MACOS_SIGNING mode")
     require(selected in {"focused", "full", "package"}, "Unknown verification profile")
-    runners = {"macos": ["macos-15"], "linux": ["ubuntu-24.04"], "all": ["ubuntu-24.04", "macos-15"],
-               "macos-26": ["macos-26"]}
+    runners = {"macos": ["macos-26"], "linux": ["ubuntu-24.04"], "all": ["ubuntu-24.04", "macos-26"],
+               "macos-15": ["macos-15"]}
     require(platform in runners, "Unknown platform")
     return dict(runners=runners[platform], full=selected == "full", package=selected != "focused",
                 signing=signing, release=tag, prerelease=tag and "-" in product)

@@ -69,10 +69,11 @@ puzzle delivery are unsupported. The headless tests give no desktop evidence.
 ## Choose a run
 
 In [Campaign GM](../.github/workflows/campaign.yml) select **Run workflow**, the
-branch, a profile and `all`, `macos` or `linux`. If GitHub cannot assign
-the default Mac runner, `macos-26` selects an alternate
+branch, a profile and `all`, `macos` or `linux`. The default
 [Apple Silicon image](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)
-for a manual Mac run. Check the recorded OS before comparing results.
+is `macos-26`. Select `macos-15` for a manual run on the oldest supported OS.
+The packaged binaries' deployment targets are checked separately.
+Check the recorded OS before comparing results.
 With the GitHub CLI, for example,
 run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 
@@ -88,8 +89,11 @@ never assigned, rerun that job in Actions. Retrying only a verification job
 reuses its original one-day candidate while available. The
 [documentation workflow](../.github/workflows/docs.yml) checks diff whitespace,
 local links, matrix routes, coverage and progress on PRs and main. Blood 0.0.19
-has no formatter. The existing `test (ubuntu-24.04)`, `test (macos-15)` and
-`Documentation checks` names remain. If a ruleset required the retired
+has no formatter. The existing `test (ubuntu-24.04)` and `Documentation checks`
+names remain. Replace `test (macos-15)` with `test (macos-26)` in any
+required checks. The original image repeatedly failed to acquire a hosted
+runner during [validation](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51304794945).
+If a ruleset required the retired
 `Journey contract changes (informational)` check, remove it and require
 `Documentation checks` instead.
 

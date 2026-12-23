@@ -173,6 +173,12 @@ def output(*args):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT, timeout=30)
 
 
+def check_deployment_target(load_commands):
+    target = re.search(r"\bplatform\s+MACOS\s+minos\s+(\d+(?:\.\d+){1,2})\s", load_commands)
+    require(target and tuple(map(int, target[1].split("."))) <= (15, 0, 0),
+            "Expected a macOS executable compatible with macOS 15.0")
+
+
 def check_mac(app, signing):
     subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", app], check=True, timeout=60)
     for item in [app, *(app / "Contents/MacOS").iterdir()]:
@@ -213,6 +219,7 @@ def check_binaries(binaries, target, data):
         require(not any(marker in content for marker in forbidden), f"Test-only code in {binary}")
         if target == MAC:
             require(output("lipo", "-archs", path).strip() == "arm64", f"Wrong architecture: {binary}")
+            check_deployment_target(output("xcrun", "vtool", "-show-build", path))
             linked = output("otool", "-L", path).splitlines()[1:]
             require(linked and all(line.strip().startswith(("/usr/lib/", "/System/Library/"))
                                    for line in linked), f"Non-system Mac dependency: {binary}")

@@ -13,9 +13,9 @@ on:
         options: [focused, full, package]
         default: focused
       platform:
-        description: Supported runners (macos-26 is an alternate Apple Silicon image)
+        description: Supported runners (macos-15 checks the oldest supported macOS version)
         type: choice
-        options: [all, macos, linux, macos-26]
+        options: [all, macos, linux, macos-15]
         default: all
 
 permissions:
@@ -34,7 +34,7 @@ jobs:
       actions: read # Read deployment environment requirements on version tags.
     outputs:
       runners: ${{ steps.plan.outputs.runners }}
-      macos: ${{ contains(steps.plan.outputs.runners, 'macos-26') && 'macos-26' || 'macos-15' }}
+      macos: ${{ contains(steps.plan.outputs.runners, 'macos-15') && 'macos-15' || 'macos-26' }}
       full: ${{ steps.plan.outputs.full }}
       package: ${{ steps.plan.outputs.package }}
       release: ${{ steps.plan.outputs.release }}
@@ -230,7 +230,7 @@ jobs:
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       needs.plan.outputs.release == 'true' && needs.plan.outputs.signing != 'ad-hoc'
-    runs-on: macos-15
+    runs-on: ${{ needs.plan.outputs.macos }}
     timeout-minutes: 45
     environment: macos-signing
     env:

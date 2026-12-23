@@ -41,7 +41,9 @@ election, replacement, crash recovery and distribution exclusions.
 
 The [standalone checks](../scripts/ci/smoke.py) covered disposable create,
 save and reopen, stale edits, private reads, publication and Debug denial.
-The local Mac check also observed launcher AppKit startup. These results
+The local Mac and a [fresh hosted Mac](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51291352430/job/158486332454)
+both observed launcher AppKit startup. The ZIP and checksum file were
+byte-identical across the build and verification jobs. These results
 give no physical presentation, hardware, notarization or complete gate credit.
 
 The [first Linux scan](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51281565081/job/158410403721)

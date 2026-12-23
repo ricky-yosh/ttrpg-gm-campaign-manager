@@ -19,12 +19,12 @@ COMMIT = "abc12345" * 5
 class Policy(unittest.TestCase):
     def test_profiles(self):
         focused = plan("pull_request", "refs/pull/1/merge", "full", "linux", "notarized", "1.0.0")
-        self.assertEqual(focused, dict(runners=["ubuntu-24.04", "macos-15"], package=False,
+        self.assertEqual(focused, dict(runners=["ubuntu-24.04", "macos-26"], package=False,
                                        full=False, signing="ad-hoc", release=False, prerelease=False))
         main = plan("push", "refs/heads/main", "", "", "notarized", "1.0.0")
         self.assertTrue(main["full"] and main["package"])
         self.assertFalse(main["release"])
-        for platform, runner in [("macos", "macos-15"), ("linux", "ubuntu-24.04"), ("macos-26", "macos-26")]:
+        for platform, runner in [("macos", "macos-26"), ("linux", "ubuntu-24.04"), ("macos-15", "macos-15")]:
             package = plan("workflow_dispatch", "refs/tags/v1.0.0", "package", platform, "notarized", "1.0.0")
             self.assertEqual(package["runners"], [runner])
             self.assertTrue(package["package"])
@@ -32,6 +32,12 @@ class Policy(unittest.TestCase):
             self.assertEqual(package["signing"], "ad-hoc")
         with self.assertRaisesRegex(ValueError, "Unknown platform"):
             plan("workflow_dispatch", "refs/heads/main", "full", "self-hosted", "", "1.0.0")
+
+    def test_mac_deployment_target(self):
+        dist.check_deployment_target("  platform MACOS\n   minos 15.0\n  sdk 26.5\n")
+        for value in ("MACOS\n minos 15.1", "MACOS\n minos 26.0", "IOS\n minos 15.0", "MACOS"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                dist.check_deployment_target(f" platform {value}\n")
 
     def test_release_tag(self):
         for v in ["1.2.3", "0.2.0-beta.1"]:
