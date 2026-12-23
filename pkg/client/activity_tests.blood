@@ -144,3 +144,24 @@ test "drawing Activity details never changes the selection and rechecks Clear" {
     assert detail_for(state, 21, "pin:mill", full_view()).is_none()
     assert state.panel.selected == 22
 }
+
+test "Undo labels ignore the actor filter while enforcing access, retention, clear and stale status" {
+    let state = fixture()?
+    state.activity.limits.activityCount = 2
+    filter(mut state, "human")?
+    move_mill(mut state, 5, 5, 100)?
+    assert entries(state).is_empty() && operation(state, "missing").is_none()
+    let .Some(row) = operation(state, "k21") else { assert false; return }
+    assert row.targets == ["pin:mill"] && row.actor == "agent" && row.revision == 21
+    let hidden = change(committed(state, "pin:mill"), mill(6, 6), 22, "agent")?
+    hidden.changes[0].oldAccess = contract.Access {}
+    pull(mut state, [hidden], 200)?
+    assert operation(state, "k22").is_none()
+    move_mill(mut state, 7, 7, 300)?
+    assert operation(state, "k21").is_none() && operation(state, "k23").is_some()
+    observe(mut state, connection(1), sync.head(request(1), 23, 23)?)?
+    assert operation(state, "k23").is_none()
+    move_mill(mut state, 8, 8, 400)?
+    disconnect(mut state, connection(1), false)?
+    assert operation(state, "k24").is_none() && state.panel.actor == "human"
+}
