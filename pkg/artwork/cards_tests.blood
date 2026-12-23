@@ -1,0 +1,66 @@
+namespace artwork;
+
+priv fn public_card(rows: Map<str, contract.Row>, id: str) -> Candidate needs { Native } fails { contract.Problem } {
+    build(rows, id, { _hash => .Err(denied()) })?
+}
+
+test "cards draw only explicit public fields and guard individual references" {
+    provide { Native } {
+        let rows = clue()
+        set_row(mut rows, "npc:a", r#"{"name":"SECRET","text":"SECRET-7","publicLabel":"Ford","publicDescription":"Go east.","links":["note:n","faction:f"]}"#)
+        set_row(mut rows, "faction:f", r#"{"name":"secret"}"#)
+        set_row(mut rows, "members:f", "{}")
+        let a = public_card(rows, "npc:a")?
+        assert a.width == WIDTH && a.height == HEIGHT && a.pixels.len() == 6 * WIDTH * HEIGHT
+        for id in ["npc:a", "note:n", "faction:f", "members:f"] {
+            assert a.dependencies.get(id)? == "7"
+        }
+        assert !a.dependencies.contains("session:s")
+        set_row(mut rows, "npc:a", r#"{"name":"Public?","text":"private","publicLabel":"Ford","publicDescription":"Go east."}"#)
+        assert public_card(rows, "npc:a")?.pixels == a.pixels
+        set_row(mut rows, "npc:a", r#"{"name":"Public?","text":"private","publicLabel":"Ford","publicDescription":"Go west."}"#)
+        assert public_card(rows, "npc:a")?.pixels != a.pixels
+    }
+}
+
+test "cards refuse private-only and unknown sources, malformed links and unsafe text" {
+    provide { Native } {
+        let rows = clue()
+        for id in ["map:m", "pin:none", "token:hidden", "note:n", "session:s", "bogus"] {
+            assert (try public_card(rows, id)).is_err()
+        }
+        for body in [
+            r#"{"name":"private","visibility":"shared","shared":["name"]}"#,
+            r#"{"name":"a","publicLabel":"Clue","links":["note:missing"]}"#,
+            r#"{"name":"a","publicLabel":"Clue","extra":"publish me"}"#,
+            r#"{"name":"a","publicLabel":"\u0000hidden"}"#,
+        ] {
+            set_row(mut rows, "item:i", body)
+            assert (try public_card(rows, "item:i")).is_err()
+        }
+        assert (try card(std.text.repeat("a", 4096), "")).is_err()
+        assert (try card(std.text.repeat("a\n", 80), "")).is_err()
+    }
+}
+
+test "headless fallback has a bounded printable alphabet and refuses missing glyphs" {
+    let mask: Vec<u8> = Vec.filled(WIDTH * HEIGHT, 0)
+    ascii("A\nz", mut mask)?
+    assert mask[48 * WIDTH + 48] == 0
+    assert mask[48 * WIDTH + 52] == 255
+    assert mask[92 * WIDTH + 48] == 255
+    assert (try ascii("橋", mut mask)).is_err()
+    assert (try ascii(std.text.repeat("a", 512), mut mask)).is_err()
+}
+
+test "native cards accept installed glyphs and refuse missing ones" {
+    provide { Native } {
+        let probe: Vec<u8> = Vec.filled(WIDTH * HEIGHT, 0)
+        if Native.mask("A", WIDTH, HEIGHT, mut probe) == 1 {
+            let map = card("橋", "東へ")?
+            assert map.rgb.len() == WIDTH * HEIGHT * 3
+        }
+        let unknown = std.text.from_utf8([205, 184])?
+        assert (try card("Missing $unknown", "")).is_err()
+    }
+}

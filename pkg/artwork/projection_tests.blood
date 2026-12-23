@@ -1,0 +1,227 @@
+namespace artwork;
+
+priv const HASH: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn set_row(mut rows: Map<str, contract.Row>, id: str, body: str) {
+    rows.insert(id.clone(), contract.Row { id: id.clone(), body: body.clone(), version: "7" })
+}
+
+priv fn clue() -> Map<str, contract.Row> {
+    let rows: Map<str, contract.Row> = Map.new()
+    let m = maps.MapRecord {
+        name: "SECRET-7", width: 2, height: 2, image: HASH, publicImage: true,
+        fogWidth: 2, fogHeight: 2,
+    }
+    set_row(mut rows, "map:m", std.json.encode(m))
+    set_row(mut rows, "linksmap:m", "{}")
+    set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"e"}"#)
+    set_row(mut rows, "token:hidden", r#"{"map":"map:m","x":1,"y":1,"hidden":true}"#)
+    set_row(mut rows, "session:s", r#"{"name":"private"}"#)
+    set_row(mut rows, "note:n", r#"{"session":"session:s","text":"SECRET-7"}"#)
+    rows
+}
+
+priv fn ppm(samples: str) -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("P6\n2 2\n255\n")
+    bytes.push_bytes(std.text.from_hex(samples) ?? [])
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn project(rows: Map<str, contract.Row>, samples: str) -> Candidate needs { Native } fails { contract.Problem } {
+    build(rows, "map:m", { hash => if hash == HASH { .Ok(ppm(samples)) } else { .Err(invalid()) } })?
+}
+
+test "clue-v1 conceals both underlying samples and hidden tokens" {
+    provide { Native } {
+        let rows = clue()
+        let a = project(rows, "0000ff0000ff0000ffff0000")?
+        assert a.width == 2 && a.height == 2
+        assert a.pixels == "0000ff0000ff0000ff0000ff"
+        let b = project(rows, "ffffff0000ff0000ff13579b")?
+        assert b.pixels == "ffffff0000ff0000ff0000ff"
+        for id in ["map:m", "linksmap:m", "token:hidden", "fog:f"] {
+            assert b.dependencies.get(id)? == "7"
+        }
+        assert b.dependencies.get("scene:m")? == "0"
+        assert !b.dependencies.contains("note:n")
+        assert !b.dependencies.contains("session:s")
+    }
+}
+
+test "explicit markers use fixed z-order, no private caption or linked content" {
+    provide { Native } {
+        let rows = clue()
+        set_row(mut rows, "faction:f", r#"{"name":"SECRET","publicLabel":"Guard"}"#)
+        set_row(mut rows, "pin:p", r#"{"map":"map:m","x":1,"y":0,"hidden":false,"caption":"SECRET","target":"faction:f"}"#)
+        set_row(mut rows, "token:t", r#"{"map":"map:m","x":0,"y":1,"hidden":false}"#)
+        set_row(mut rows, "pin:q", r#"{"map":"map:m","x":0,"y":1,"hidden":false}"#)
+        set_row(mut rows, "token:u", r#"{"map":"map:m","x":1,"y":1,"hidden":false}"#)
+        let frame = project(rows, "123456123456123456123456")?
+        assert frame.pixels == "123456ffc000ff00000000ff"
+        assert frame.dependencies.get("faction:f")? == "7"
+        assert frame.dependencies.get("members:f")? == "0"
+    }
+}
+
+test "an absent mask and every partly covered pixel are opaque" {
+    provide { Native } {
+        let rows = clue()
+        let _ = rows.remove("fog:f")
+        assert project(rows, "ffffffffffffffffffffffff")?.pixels == "0000ff0000ff0000ff0000ff"
+        let m = maps.MapRecord { name: "private", width: 2, height: 2, fogWidth: 3, fogHeight: 1 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"a"}"#)
+        assert project(rows, "")?.pixels == "0000ff0000ff0000ff0000ff"
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"c"}"#)
+        assert project(rows, "")?.pixels == "0000000000ff0000000000ff"
+    }
+}
+
+test "unapproved scan, mismatched image and unknown marker fields are refused" {
+    provide { Native } {
+        let rows = clue()
+        let m = maps.MapRecord { name: "private", width: 2, height: 2, image: HASH, fogWidth: 2, fogHeight: 2 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        assert (try project(rows, "ffffffffffffffffffffffff")).is_err()
+        m.publicImage = true
+        set_row(mut rows, "map:m", std.json.encode(m))
+        assert (try project(rows, "fff")).is_err()
+        set_row(mut rows, "token:t", r#"{"map":"map:m","x":1,"y":1,"showAll":true}"#)
+        assert (try project(rows, "ffffffffffffffffffffffff")).is_err()
+    }
+}
+
+priv fn traced_map(hiddenX: i64, reveal: bool) -> Map<str, contract.Row> {
+    let rows = clue()
+    let m = maps.MapRecord { name: "GM floor plan", width: 2, height: 2, fogWidth: 2, fogHeight: 2 }
+    set_row(mut rows, "map:m", std.json.encode(m))
+    let floor = structure.Piece { id: "floor", kind: "floor", x: 0, y: 0, width: 2, height: 2, color: "70aabb" }
+    let mark = structure.Piece { id: "clue", kind: "mark", x: hiddenX, y: 0, width: 1, height: 1, color: "ffffff" }
+    let asset = structure.Asset {
+        id: "asset:inn", name: "Inn", kind: "group", version: "1", origin: "tracing",
+        width: 2, height: 2, parts: [floor.clone(), mark.clone()],
+    }
+    let scene = structure.Scene { map: "map:m" }
+    scene.groups.insert("inn", structure.Group {
+        id: "inn", asset: "asset:inn", sourceVersion: "1", width: 2, height: 2,
+        x: 0, y: 0, parts: [floor, mark],
+        visible: if reveal { ["floor", "clue"] } else { ["floor"] },
+    })
+    set_row(mut rows, "asset:inn", std.json.encode(asset))
+    set_row(mut rows, "scene:m", std.json.encode(scene))
+    rows
+}
+
+test "hidden structural artwork neither changes crop nor public geometry" {
+    provide { Native } {
+        let left = traced_map(0, false)
+        let right = traced_map(1, false)
+        let shown = traced_map(0, true)
+        model.validate(left)?
+        model.validate(right)?
+        model.validate(shown)?
+        let a = project(left, "")?
+        let b = project(right, "")?
+        assert a.width == b.width && a.height == b.height && a.width == 2 && a.height == 2
+        assert a.pixels == "70aabb70aabb70aabb0000ff"
+        assert b.pixels == a.pixels
+        assert a.dependencies.get("scene:m")? == "7"
+        assert project(shown, "")?.pixels == "ffffff70aabb70aabb0000ff"
+    }
+}
+
+test "concealed anchors and clipped edges cannot paint across fog" {
+    provide { Native } {
+        let rows = clue()
+        let m = maps.MapRecord { name: "grid", width: 256, height: 256, fogWidth: 2, fogHeight: 1 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"8"}"#)
+        set_row(mut rows, "token:t", r#"{"map":"map:m","x":128,"y":0,"hidden":false}"#)
+        let dark = project(rows, "")?
+        assert dark.pixels[756..780] == "0000000000000000ff0000ff"
+        set_row(mut rows, "token:t", r#"{"map":"map:m","x":127,"y":0,"hidden":false}"#)
+        let lit = project(rows, "")?
+        assert lit.pixels[756..780] == "ff0000ff00000000ff0000ff"
+    }
+}
+
+namespace artwork;
+
+priv fn route(x: u64) -> roads.Network fails { contract.Problem } {
+    let n = roads.Network {}
+    let doors: Map<str, roads.Point> = Map.new()
+    let kit = roads.Brush { width: 1, left: 1, right: 1, paving: 1, stones: ["ff0000"], curb: "aa1100" }
+    for op in [
+        roads.Op { kind: "brush", id: "lane", recipe: .Some(kit) },
+        roads.Op { kind: "node", id: "a", node: .Some(roads.Node { site: roads.Point { x: 1, y: 2 }, visible: true }) },
+        roads.Op { kind: "node", id: "b", node: .Some(roads.Node { site: roads.Point { x: 5, y: 2 }, visible: true }) },
+        roads.Op { kind: "draw", id: "road", brush: "lane", line: ["a", "b"], visible: true },
+        roads.Op { kind: "node", id: "c", node: .Some(roads.Node { site: roads.Point { x, y: 3 } }) },
+        roads.Op { kind: "node", id: "d", node: .Some(roads.Node { site: roads.Point { x, y: 5 } }) },
+        roads.Op { kind: "draw", id: "secret", brush: "lane", line: ["c", "d"] },
+        roads.Op { kind: "clear", id: "gap", opening: .Some(roads.Opening {
+            site: roads.Point { x, y: 3 }, width: 1, height: 1, purpose: "entry",
+        }) },
+    ] {
+        n = roads.edit(n, op, 6, 6, doors)?
+    }
+    n
+}
+
+test "private lane and opening move without changing the public curb or bounds" {
+    provide { Native } {
+        let rows = clue()
+        let m = maps.MapRecord { name: "Mill Lane", width: 6, height: 6, fogWidth: 1, fogHeight: 1 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"8"}"#)
+        let left = route(2)?
+        let right = route(4)?
+        assert roads.parts(left)? != roads.parts(right)?
+        for network in [left, right] {
+            set_row(mut rows, "scene:m", std.json.encode(structure.Scene { map: "map:m", roads: network.clone() }))
+            model.validate(rows)?
+            let frame = project(rows, "")?
+            let empty = std.text.repeat("000000", 6)
+            let curb = "000000aa1100aa1100aa1100aa1100000000"
+            let road = "000000ff0000ff0000ff0000ff0000000000"
+            assert frame.width == 6 && frame.height == 6
+            assert frame.pixels == "$empty$curb$road$curb$empty$empty"
+        }
+    }
+}
+
+test "selecting a clean tracing never reads a private scan or includes map markers" {
+    provide { Native } {
+        let rows = traced_map(0, false)
+        let m = maps.MapRecord { name: "scan", image: HASH, width: 2, height: 2, fogWidth: 2, fogHeight: 2 }
+        set_row(mut rows, "map:m", std.json.encode(m))
+        set_row(mut rows, "pin:p", r#"{"map":"map:m","x":0,"y":0,"hidden":false}"#)
+        model.validate(rows)?
+        assert (try project(rows, "ffffffffffffffffffffffff")).is_err()
+        let frame = build(rows, "scene:m", { _hash => .Err(denied()) })?
+        assert frame.pixels == "70aabb70aabb70aabb0000ff"
+        for id in ["map:m", "scene:m", "linksmap:m", "fog:f"] {
+            assert frame.dependencies.get(id)? == "7"
+        }
+        assert !frame.dependencies.contains("pin:p")
+        set_row(mut rows, "scene:m", r#"{"map":"map:m"}"#)
+        assert (try build(rows, "scene:m", { _hash => .Err(denied()) })).is_err()
+    }
+}
+
+test "a public marker cannot disclose a private target's location" {
+    provide { Native } {
+        let rows = clue()
+        set_row(mut rows, "npc:a", r#"{"name":"secret","visibility":"shared","shared":["name"]}"#)
+        set_row(mut rows, "pin:p", r#"{"map":"map:m","x":0,"y":0,"hidden":false,"target":"note:n"}"#)
+        set_row(mut rows, "token:t", r#"{"map":"map:m","x":1,"y":0,"hidden":false,"target":"npc:a"}"#)
+        let original = "123456123456123456123456"
+        let private = project(rows, original)?
+        assert private.pixels == "1234561234561234560000ff"
+        assert private.dependencies.get("npc:a")? == "7"
+        assert private.dependencies.get("note:n")? == "7"
+        set_row(mut rows, "npc:a", r#"{"name":"secret","publicDescription":"Guide"}"#)
+        assert project(rows, original)?.pixels == "123456ff00001234560000ff"
+    }
+}

@@ -1,0 +1,55 @@
+namespace artwork;
+
+/// Private, row-major sRGB samples, three bytes per pixel.
+pub struct Raster {
+    pub width: u64,
+    pub height: u64,
+    pub rgb: Vec<u8>,
+}
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn limit() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+
+priv fn dimensions(width: u64, height: u64) fails { contract.Problem } {
+    if width == 0 || height == 0 { fail invalid() }
+    if width > 4096 || height > 4096 || width * height > 8388608 { fail limit() }
+}
+
+/// Canonical binary P6 only. No comments, alpha, concatenated images, or optional fields.
+/// Replacement checks compare both dimensions before allocating any pixel storage.
+pub fn validate(bytes: [u8], width: u64, height: u64) fails { contract.Problem } {
+    dimensions(width, height)?
+    let header = "P6\n$width $height\n255\n"
+    if bytes.len() != header.len() + 3 * width * height { fail invalid() }
+    for i in 0..header.len() {
+        if bytes[i] != header.byte(i) { fail invalid() }
+    }
+}
+
+priv fn dimension(bytes: [u8], mut at: u64) -> u64 fails { contract.Problem } {
+    let n: u64 = 0
+    while at < bytes.len() && std.text.is_ascii_digit(bytes[at]) {
+        n = 10 * n + (bytes[at] - '0').to_u64()
+        if n == 0 { fail invalid() }
+        if n > 4096 { fail limit() }
+        at += 1
+    }
+    if n == 0 { fail invalid() }
+    n
+}
+
+pub fn decode(bytes: [u8]) -> Raster fails { contract.Problem } {
+    let at: u64 = 3
+    let width = dimension(bytes, mut at)?
+    at += 1
+    let height = dimension(bytes, mut at)?
+    validate(bytes, width, height)?
+    unpack(bytes, width, height)
+}
+
+priv fn unpack(bytes: [u8], width: u64, height: u64) -> Raster {
+    let count = width * height * 3
+    let rgb: Vec<u8> = Vec.filled(count, 0)
+    rgb.copy_from_slice(0, bytes, bytes.len() - count, count)
+    Raster { width, height, rgb: move rgb }
+}

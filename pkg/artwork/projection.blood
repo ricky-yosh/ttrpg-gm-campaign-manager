@@ -1,0 +1,232 @@
+namespace artwork;
+
+/// Internal result for the owner only. Dependencies never go to the player.
+pub struct Candidate {
+    pub width: u64,
+    pub height: u64,
+    pub pixels: str,
+    pub dependencies: Map<str, str>,
+}
+
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+
+priv fn parse<T: std.Json>(body: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(body) catch { std.json.Bad { .. } => fail invalid() }
+}
+
+/// A collection absent at Stage can become a dependency through its first member.
+priv fn guard(
+    rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>, optional: bool,
+) fails { contract.Problem } {
+    if rows.get_view(id) is .Some(row) {
+        if row.id != id || row.body == "null" || contract.version(row.version)? == 0 { fail invalid() }
+        deps.insert(id.clone(), row.version.clone())
+    } else if optional {
+        deps.insert(id.clone(), "0")
+    } else {
+        fail invalid()
+    }
+}
+
+/// Follow one edge for eligibility and versioning only. A public marker or
+/// card never authorizes copying a target's name, text, links or other fields.
+priv fn reference(
+    rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>,
+) fails { contract.Problem } {
+    guard(rows, id, mut deps, false)?
+    if id.starts_with("faction:") {
+        guard(rows, "members:${id[8..id.len()]}", mut deps, true)?
+    }
+}
+
+priv fn card_source(id: str) -> bool {
+    id.starts_with("npc:") || id.starts_with("faction:") || id.starts_with("location:") ||
+        id.starts_with("item:") || id.starts_with("thread:") || id.starts_with("session:")
+}
+
+/// Even a nameless dot can disclose the position of a private target.
+/// Historical sharing never grants permission to show a record to players.
+priv fn public_target(
+    rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>,
+) -> bool fails { contract.Problem } {
+    if id.is_empty() { return true }
+    reference(rows, id, mut deps)?
+    if !card_source(id) { return false }
+    let .Some(row) = rows.get_view(id) else { fail invalid() }
+    let prep = parse<model.Prep>(row.body)?
+    !prep.publicLabel.trim().is_empty() || !prep.publicDescription.trim().is_empty()
+}
+
+priv fn finish(image: Raster, move deps: Map<str, str>) -> Candidate {
+    Candidate {
+        width: image.width, height: image.height, pixels: std.text.to_hex(image.rgb),
+        dependencies: move deps,
+    }
+}
+
+priv fn base(
+    m: maps.MapRecord, tracing: bool, read: str -> Result<Vec<u8>, contract.Problem>,
+) -> Raster fails { contract.Problem } {
+    dimensions(m.width, m.height)?
+    if tracing || m.image.is_empty() {
+        return Raster { width: m.width, height: m.height, rgb: Vec.filled(m.width * m.height * 3, 0) }
+    }
+    if !m.publicImage { fail denied() }
+    let bytes = match read(m.image) {
+        .Ok(data) => data
+        .Err(problem) => fail problem
+    }
+    validate(bytes, m.width, m.height)?
+    unpack(bytes, m.width, m.height)
+}
+
+@derive(Copy)
+priv struct Marker {
+    x: u64,
+    y: u64,
+    token: bool,
+}
+
+/// A pixel may straddle fog cells. Withhold the entire sample if any
+/// overlapping cell is concealed, even on non-integer or downscaled grids.
+priv fn open_pixel(m: maps.MapRecord, fog: maps.Fog, x: u64, y: u64) -> bool {
+    let left = x * m.fogWidth / m.width
+    let right = ((x + 1) * m.fogWidth + m.width - 1) / m.width
+    let top = y * m.fogHeight / m.height
+    let bottom = ((y + 1) * m.fogHeight + m.height - 1) / m.height
+    for row in top..bottom {
+        for column in left..right {
+            if !maps.revealed(m, fog, column, row) { return false }
+        }
+    }
+    true
+}
+
+priv fn dot(mut image: Raster, mark: Marker, visible: [u8]) {
+    let radius = std.num.min(image.width, image.height) / 256
+    let x0 = std.num.max(mark.x, radius) - radius
+    let y0 = std.num.max(mark.y, radius) - radius
+    for y in y0..std.num.min(image.height, mark.y + radius + 1) {
+        for x in x0..std.num.min(image.width, mark.x + radius + 1) {
+            let dx = std.num.max(x, mark.x) - std.num.min(x, mark.x)
+            let dy = std.num.max(y, mark.y) - std.num.min(y, mark.y)
+            if visible[y * image.width + x] == 0 || dx * dx + dy * dy > radius * radius { continue }
+            let i = 3 * (y * image.width + x)
+            image.rgb[i] = 255
+            image.rgb[i + 1] = if mark.token { 0 } else { 192 }
+            image.rgb[i + 2] = 0
+        }
+    }
+}
+
+priv fn overlays(
+    rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, tracing: bool,
+    mut image: Raster, mut deps: Map<str, str>,
+) fails { contract.Problem } {
+    guard(rows, "links$id", mut deps, true)?
+    let fog = maps.Fog { map: id.clone() }
+    let marks: Vec<Marker> = []
+    for row in rows.values_view() {
+        if row.body == "null" { continue }
+        if row.id.starts_with("fog:") {
+            let f = parse<maps.Fog>(row.body)?
+            if f.map != id { continue }
+            guard(rows, row.id, mut deps, false)?
+            fog = move f
+        } else if tracing {
+            continue
+        } else if row.id.starts_with("token:") {
+            let t = parse<maps.Token>(row.body)?
+            if t.map != id { continue }
+            guard(rows, row.id, mut deps, false)?
+            if t.hidden || !public_target(rows, t.target, mut deps)? { continue }
+            marks.push(Marker { x: t.x, y: t.y, token: true })
+        } else if row.id.starts_with("pin:") {
+            let p = parse<maps.Pin>(row.body)?
+            if p.map != id { continue }
+            guard(rows, row.id, mut deps, false)?
+            if p.hidden || !public_target(rows, p.target, mut deps)? { continue }
+            marks.push(Marker { x: p.x, y: p.y, token: false })
+        }
+    }
+    let visible: Vec<u8> = Vec.filled(m.width * m.height, 0)
+    for y in 0..m.height {
+        for x in 0..m.width {
+            if open_pixel(m, fog, x, y) {
+                visible[y * m.width + x] = 1
+                continue
+            }
+            let i = 3 * (y * m.width + x)
+            image.rgb[i] = 0
+            image.rgb[i + 1] = 0
+            image.rgb[i + 2] = 255
+        }
+    }
+    // Fixed layer order, independent of insertion order. A marker under fog
+    // cannot cast a visible edge into a neighboring revealed cell.
+    for token in [false, true] {
+        for mark in marks {
+            if mark.token == token && visible[mark.y * m.width + mark.x] != 0 {
+                dot(mut image, mark, visible)
+            }
+        }
+    }
+}
+
+/// The structural renderer has already refitted public roads and removed
+/// hidden geometry. Never derive bounds, placement, or colors from a GM view.
+priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Problem } {
+    let area: u64 = 0
+    for p in parts {
+        if p.x >= image.width || p.y >= image.height || p.width == 0 || p.height == 0 ||
+            p.width > image.width - p.x || p.height > image.height - p.y || p.color.len() != 6 {
+            fail invalid()
+        }
+        area += p.width * p.height
+        if area > 33554432 { fail limit() }
+        let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
+        for y in p.y..p.y + p.height {
+            for x in p.x..p.x + p.width {
+                let i = 3 * (y * image.width + x)
+                image.rgb[i] = color[0]
+                image.rgb[i + 1] = color[1]
+                image.rgb[i + 2] = color[2]
+            }
+        }
+    }
+}
+
+priv fn map_candidate(
+    rows: Map<str, contract.Row>, row: contract.Row, read: str -> Result<Vec<u8>, contract.Problem>,
+) -> Candidate fails { contract.Problem } {
+    maps.validate(rows)?
+    // Selecting a scene is a separate, clean tracing. The original scan
+    // never enters the image reader and markers do not join this selection.
+    let tracing = row.id.starts_with("scene:")
+    let id = if tracing { "map:${row.id[6..row.id.len()]}" } else { row.id.clone() }
+    let .Some(map) = rows.get_view(id) else { fail invalid() }
+    if map.id != id || contract.version(map.version)? == 0 { fail invalid() }
+    let m = parse<maps.MapRecord>(map.body)?
+    let image = base(m, tracing, read)?
+    let layer = structure.public_parts(rows, id)?
+    if tracing && layer.parts.is_empty() { fail denied() }
+    paint(mut image, layer.parts)?
+    overlays(rows, id, m, tracing, mut image, mut layer.dependencies)?
+    finish(image, move layer.dependencies)
+}
+
+/// Called on the serialized owner queue with the authoritative validated
+/// cache and a reader that verifies each immutable digest before returning.
+pub fn build(
+    rows: Map<str, contract.Row>, source: str, read: str -> Result<Vec<u8>, contract.Problem>,
+) -> Candidate needs { Native } fails { contract.Problem } {
+    let .Some(row) = rows.get_view(source) else { fail denied() }
+    if row.id != source || row.body == "null" || contract.version(row.version)? == 0 { fail denied() }
+    if source.starts_with("map:") || source.starts_with("scene:") { return map_candidate(rows, row, read)? }
+    if !card_source(source) { fail denied() }
+    let deps: Map<str, str> = Map.new()
+    reference(rows, source, mut deps)?
+    for id in model.references(row)? { reference(rows, id, mut deps)? }
+    let prep = parse<model.Prep>(row.body)?
+    finish(card(prep.publicLabel, prep.publicDescription)?, move deps)
+}

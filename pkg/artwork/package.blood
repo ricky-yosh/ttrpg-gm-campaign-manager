@@ -1,0 +1,11 @@
+Package {
+    name: "artwork"
+    caps: []
+    deps: [Dep { name: "contract" }, Dep { name: "maps" }, Dep { name: "model" }, Dep { name: "structure" }]
+    test_deps: [Dep { name: "roads" }]
+    ffi: Ffi {
+        symbols: ["cgm_artwork_mask"]
+        common: Link { c_sources: ["text.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] }
+        macos: Link { frameworks: ["CoreText", "CoreGraphics", "CoreFoundation"] }
+    }
+}
