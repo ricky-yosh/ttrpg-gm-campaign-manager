@@ -285,4 +285,20 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     assert s.c.drafts == drafts && s.c.editor == editor && s.c.panel.selected == 0
     assert s.c.cache.cursor == 2 && s.table.current == live && s.press.is_none()
     assert s.ordinary.is_none() && s.privateCall.is_none()
+
+    // A replacement snapshot during replay can remove the original board.
+    // Back still restores the private editor and never resurrects old artwork.
+    update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
+    update(mut s, .Activity(.Replay { revision: 2, id: "pin:p" }), mut cmds)?
+    rows.insert("map:a", contract.Row { id: "map:a", version: "3", body: "null" })
+    let replacement = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 30 },
+        false, sync.Cursor {}, 3, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, replacement, 30, sync.Limits {})?
+    refresh(mut s)
+    update(mut s, .Back, mut cmds)?
+    let .Some(.Focus { key: restored }) = cmds.pop() else { assert false; return }
+    assert restored == ui.key("notes") && cmds.is_empty() && s.back.is_none()
+    assert s.ctx.map == "map:b" && s.notice == "The original map changed or is unavailable."
+    assert s.c.drafts == drafts && s.c.editor == editor && s.c.cache.cursor == 3
+    assert s.table.current == live && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
 }

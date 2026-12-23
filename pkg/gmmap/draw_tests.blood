@@ -209,10 +209,13 @@ test "return positions keep pan, zoom and marker but never restore obsolete rows
         assert restore(mut f.s, f.c, mark) && bookmark(f.s) == mark && !f.s.gesture.active
     }
     select(mut f.s, f.c, "map:b")?
-    resize(mut f.s, 420.0, 320.0)
+    // At 4x the square map is now 800px across. A 760px viewport permits
+    // only 20px of horizontal offset. The original vertical pan still fits.
+    resize(mut f.s, 760.0, 320.0)
     let _ = f.c.cache.rows.remove("token:t")
     assert restore(mut f.s, f.c, mark)
-    assert f.s.camera.w == 420.0 && f.s.camera.h == 200.0 && f.s.marker == "pin:p"
+    assert f.s.camera.w == 760.0 && f.s.camera.h == 200.0 && f.s.marker == "pin:p"
+    assert f.s.camera.dx == 20.0 && f.s.camera.dy == -50.0 && f.s.camera.zoom == 4.0
     let changed = f.c.cache.rows.get("map:m")?
     changed.version = "2"
     f.c.cache.rows.insert("map:m", changed)
