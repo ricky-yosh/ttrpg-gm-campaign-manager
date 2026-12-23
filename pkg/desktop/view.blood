@@ -110,7 +110,19 @@ priv fn workspace(s: State, mut v: ui.View<Msg>) {
             v.col("map", ui.Box.fill()) { mut view =>
                 gmmap.draw(s.board, s.c, s.ctx, mut view) { move msg => .Board(move msg) }
             }
-            if plans(s) {
+            if notes(s) {
+                v.col("forms", side.with_gap(8.0)) { mut view =>
+                    gmforms.draw_notes(s.forms, s.c, mut view) { move msg => .Form(move msg) }
+                    if stack_notes(s) {
+                        if plans(s) {
+                            gmauthor.draw(s.author, s.c, s.ctx, mut view) { move msg => .Plan(move msg) }
+                        } else {
+                            gmactivity.draw(s.activity, s.c, s.ctx, mut view) { move msg => .Activity(move msg) }
+                        }
+                    }
+                }
+            }
+            if plans(s) && !stack_notes(s) {
                 v.col("plans", side) { mut view =>
                     gmauthor.draw(s.author, s.c, s.ctx, mut view) { move msg => .Plan(move msg) }
                 }
@@ -133,7 +145,7 @@ priv fn workspace(s: State, mut v: ui.View<Msg>) {
             }
         }
     }
-    if panel(s) {
+    if panel(s) && (!stack_notes(s) || plans(s)) {
         v.col("history", side) { mut view =>
             gmactivity.draw(s.activity, s.c, s.ctx, mut view) { move msg => .Activity(move msg) }
         }
@@ -187,6 +199,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     }
     if s.back.is_some() && s.tab != .Import { v.button("back", "Back", .Back) }
     if s.tab == .Map { v.button("plans", if plans(s) { "Hide plans" } else { "Show plans" }, .Authoring) }
+    if s.tab == .Map { v.button("notes", if notes(s) { "Hide notes" } else { "Show notes" }, .Notes) }
     v.label(state_label(s))
     let text = if s.notice.is_empty() { client.summary(s.c) } else { s.notice.clone() }
     v.text_box("message", text, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none())

@@ -1,0 +1,37 @@
+namespace gmforms;
+
+/// Map shares the active record, field keys, parked drafts and save guards
+/// with Records. A change of map never chooses a different note.
+pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let root = v.open_col("records", ui.Box.fill().with_gap(6.0))
+    defer v.end(move root)
+    let id = selected(s)
+    let editing = (kind(id) == "session" || kind(id) == "note") && !s.form.deleting
+    if editing {
+        let pane = v.open_col(id, ui.Box.fill().with_gap(6.0))
+        defer v.end(move pane)
+        let name = if kind(id) == "session" { value(s.form, "name") } else { label(s, c, s.form.session) }
+        v.text_box("heading", name, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none())
+        let stale = stale_links(s, c, id)
+        controls(s, c, stale, mut v, send)
+        v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            if s.comparing { comparison(s, c, stale, mut v, send) }
+            input(s.form, "text", "Notes", mut v, send)
+            note_list(s, c, mut v, send)
+        }
+    } else {
+        v.scroll("other", ui.Box { h: .Fill, gap: 4.0 }) { mut v => note_list(s, c, mut v, send) }
+    }
+}
+
+priv fn note_list<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.label("Sessions and notes")
+    let found = false
+    for other in s.catalog.ids {
+        if kind(other) != "note" && kind(other) != "session" { continue }
+        if c.drafts.get_view(other) is .Some(draft) && draft.local == "null" { continue }
+        row_button(mut v, other, label(s, c, other), send(.Open(other.clone())))
+        found = true
+    }
+    if !found { v.label("Create a session or note in Records.") }
+}

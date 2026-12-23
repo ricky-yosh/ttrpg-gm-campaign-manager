@@ -1,4 +1,4 @@
-"""Check CLI catch-up, native focus and an unrelated GM save in one fresh Trial.
+"""Check CLI pin catch-up, native note focus and a GM save in one fresh Trial.
 
 Run on macOS after prepare and building the ordinary CLI and lab owner.
 The disposable app uses a headless Metal host. It never arms a player.
@@ -34,17 +34,19 @@ def build(work):
 
 def exercise(dev, release, binary):
     with Trial(dev, release, gm=binary, debug=False) as trial:
-        rows = [dict(id="npc:one", body=dict(name="Ash")),
-                dict(id="npc:two", body=dict(name="Fern"))]
+        rows = [dict(id="session:one", body=dict(name="The crossing")),
+                dict(id="map:ford", body=dict(name="Ford", width=300, height=200)),
+                dict(id="pin:mill", body=dict(map="map:ford", label="Mill", x=60, y=80))]
         trial.cli("campaign.edit", trial.mutation("seed", {r["id"]: "0" for r in rows}, rows=rows))
         trial.gm("window.edit")
-        trial.cli("npc.update", trial.mutation("rename", {"npc:two": "1"},
-                                              patch=dict(id="npc:two", name="Willow")))
+        trial.cli("pin.move", trial.mutation("move", {"pin:mill": "1", "map:ford": "1"},
+                                            actor="agent", id="pin:mill", map="map:ford", x=180, y=120))
         trial.gm("window.save")
         final = trial.snapshot()
-        if final["npc:one"]["body"]["text"] != "Unsent note" or final["npc:two"]["body"]["name"] != "Willow":
+        if (final["session:one"]["body"]["text"] != "Unsent\nnote" or
+                final["pin:mill"]["body"]["x"] != 180 or final["pin:mill"]["body"]["y"] != 120):
             raise AssertionError("The CLI and GM edits did not both persist.")
-    print("Passed hidden GM draft, CLI catch-up, native focus and GM save.")
+    print("Passed hidden Map, note draft, CLI pin catch-up, quiet Follow cue, native focus and GM save.")
 
 
 if __name__ == "__main__":

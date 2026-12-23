@@ -6,10 +6,12 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         defer r.restore_slot(0, move window)
         let scene = window.session.scene
         s.focus = scene.focused()
-        if s.tab == .Records && s.focus != query_id() {
-            for field in scene.slab.v.fields {
-                if field.id == s.focus { s.lastField = s.focus; break }
-            }
+        s.typing = false
+        for field in scene.slab.v.fields {
+            if field.id != s.focus { continue }
+            s.typing = true
+            if (s.tab == .Records || notes(s)) && s.focus != query_id() { s.lastField = s.focus }
+            break
         }
         let composing = !s.c.editor.composition.is_empty()
         s.c.editor.composition = std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
@@ -26,7 +28,7 @@ priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         .Map => gmmap.view(s.board, s.c)
         _ => client.View {}
     }
-    if s.focus == query_id() { s.ctx.view.typing = true }
+    if s.typing || s.focus == query_id() { s.ctx.view.typing = true }
     s.ctx.detail = gmactivity.detail(s.activity, s.c, s.ctx.view)
     s.ctx.frame = client.frame(mut s.c, s.ctx.view, now)
     s.changed = false

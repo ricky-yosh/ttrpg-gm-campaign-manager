@@ -13,6 +13,7 @@ priv enum Msg {
     Query(ui.FieldChange)
     Run
     Authoring
+    Notes
     Form(gmforms.Msg)
     Board(gmmap.Msg)
     Plan(gmauthor.Msg)
@@ -49,6 +50,8 @@ priv struct State {
     query: ui.TextField = ui.TextField {},
     tab: Pane = .Records,
     authoring: bool = false,
+    notes: bool = false,
+    typing: bool = false,
     back: Option<Pane> = .None,
     returnFocus: ui.Id = ui.Id.none(),
     lastField: ui.Id = ui.Id.none(),
@@ -90,9 +93,19 @@ priv fn panel(s: State) -> bool {
     s.c.panel.open && (!plans(s) || s.width >= 1280.0) && s.tab != .Import
 }
 
+priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
+
+/// Keep at least one map toolbar's width. On narrow windows the two
+/// auxiliary views can share one column without covering the editor.
+priv fn stack_notes(s: State) -> bool {
+    notes(s) && ((plans(s) && (s.width < 1280.0 || (panel(s) && s.width < 1612.0))) ||
+        (panel(s) && s.width < 1280.0))
+}
+
 priv fn resize(mut s: State) {
     let reserved: f32 = if plans(s) { 332.0 } else { 0.0 }
     if panel(s) { reserved += 332.0 }
+    if notes(s) && !stack_notes(s) { reserved += 332.0 }
     gmmap.resize(mut s.board, s.width - 32.0 - reserved, s.height - 172.0)
 }
 

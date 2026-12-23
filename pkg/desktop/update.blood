@@ -66,6 +66,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .Reverse(seen) => reverse(mut s, seen)?
         .Query(change) => { let _ = s.query.apply_change(change) }
         .Run => run_search(mut s)
+        .Notes => {
+            gmmap.cancel(mut s.board)
+            s.notes = !s.notes
+        }
         .Authoring => {
             s.authoring = !s.authoring
             if s.authoring { s.offersAt = 0 }
