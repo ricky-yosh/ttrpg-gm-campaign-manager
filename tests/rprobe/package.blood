@@ -1,0 +1,14 @@
+Package {
+    name: "rprobe"
+    entry: "rprobe.main"
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "vault", allow_ffi: true },
+        Dep { name: "presenter" },
+        Dep { name: "contract" },
+        Dep { name: "wire" },
+        Dep { name: "sync" },
+    ]
+}

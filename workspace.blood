@@ -1,1 +1,7 @@
-Workspace { members: ["pkg/*", "cmd/*"] }
+Workspace {
+    members: [
+        "pkg/*", "cmd/*",
+        "pkg/ui/app", "pkg/ui/authority", "pkg/ui/doc",
+        "pkg/ui/handoff", "pkg/ui/render_plan", "pkg/ui/tokens",
+    ]
+}

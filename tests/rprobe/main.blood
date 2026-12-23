@@ -1,0 +1,40 @@
+namespace rprobe;
+
+/// Isolated native UI check. No campaign, endpoint discovery, or production owner.
+priv fn run(role: str) needs { ipc.Native, ui.WindowHost, vault.Native } fails { contract.Problem } {
+    let first = ipc.channel(3)?
+    defer ipc.close(move first)
+    if role == "player" {
+        receive(mut first)?
+        return
+    }
+    let second = ipc.channel(4)?
+    defer ipc.close(move second)
+    if role == "gm" {
+        edit(mut first, mut second)?
+        return
+    }
+    let third = ipc.channel(5)?
+    defer ipc.close(move third)
+    authority(mut first, mut second, mut third)?
+}
+
+priv fn issue(kind: str) -> contract.Problem {
+    contract.Problem { kind: kind.clone() }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, std.sys.Host, ipc.Native, vault.Native } {
+        let args = std.os.args()
+        if args.len() != 1 || (args[0] != "gm" && args[0] != "owner" && args[0] != "player") { return 2 }
+        try {
+            run(args[0])?
+            0u8
+        } catch {
+            contract.Problem { kind, .. } => {
+                std.sys.Stdio.eprintln("R probe ${args[0]} failed at $kind")
+                1u8
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+namespace rprobe;
+
+priv fn paint(id: ui.ImageId, mut v: ui.View<u64>) {
+    let black = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+    v.col("surface", ui.Box { h: .Fill, style: black }) { mut v =>
+        if !id.is_none() { v.image("art", ui.Size { w: 32.0, h: 32.0 }, id) }
+    }
+}
+
+/// Blood's Metal readback is tightly packed BGRA8. Every alpha byte must be opaque.
+priv fn solid(pixels: [u8], blue: u8) -> bool {
+    if pixels.len == 0 || pixels.len % 4 != 0 { return false }
+    for i in 0..pixels.len / 4 {
+        let p = i * 4
+        if pixels[p] != blue || pixels[p + 1] != 0 || pixels[p + 2] != 0 || pixels[p + 3] != 255 {
+            return false
+        }
+    }
+    true
+}
+
+priv fn render(mut w: ui.Scene<u64>, mut sh: ui.Window, id: ui.ImageId) -> bool needs { ui.WindowHost } {
+    w.invalidate()
+    let kind = w.step_host_with(id, mut sh, paint)
+    if sh.flush_offscreen("", kind, false) == 0 { return false }
+    let size = sh.pixel_size()
+    if size.w != size.h || size.w < 32 || size.w > 128 { return false }
+    let bytes = size.w.to_u64() * size.h.to_u64() * 4
+    let pixels = std.buf.filled<u8>(bytes, 0)
+    let dst: [u8] = std.buf.slice_u8_mut(mut pixels, 0, bytes)
+    sh.read_pixels(mut dst) == bytes && solid(dst, if id.is_none() { 0 } else { 255 })
+}
+
+priv fn receive(mut c: ipc.Client)
+    needs { ipc.Native, vault.Native, ui.WindowHost } fails { contract.Problem } {
+    let sh = ui.Window.open(32.0, 32.0, "Player probe", .Dark, .OverlayHud { start_hidden: true, ignores_mouse: true })
+    defer sh.close()
+    if !sh.is_open() { fail issue("window.open") }
+    let w = ui.Scene.open<u64>(8, 32.0, 32.0)
+    let id = ui.ImageId.none()
+    if !render(mut w, mut sh, id) { fail issue("blank.initial") }
+    let r = presenter.Receiver.new()
+    let acks: u64 = 0
+    while true {
+        let line = ipc.read(mut c, presenter.LEASE_MS) catch {
+            e => {
+                if e.kind == "ipc.closed" { break }
+                fail e
+            }
+        }
+        let d = presenter.receive(mut r, line, ipc.now_ms(), { s => vault.digest(s) })?
+        if d.redraw {
+            if !id.is_none() { fail issue("duplicate.redraw") }
+            let rgb = presenter.rgb(r)
+            let img = presenter.image(r)
+            if img.width != 2 || img.height != 2 { fail issue("image.size") }
+            let rgba: Vec<u8> = []
+            for i in 0..img.width * img.height {
+                for j in 0..3u64 { rgba.push(rgb[i * 3 + j]) }
+                rgba.push(255)
+            }
+            id = sh.upload_image(rgba, img.width, img.height)
+            if id.is_none() || presenter.expired(mut r, ipc.now_ms()) || !render(mut w, mut sh, id) {
+                fail issue("image.swap")
+            }
+        }
+        if !d.ack.is_empty() {
+            if id.is_none() || presenter.expired(mut r, ipc.now_ms()) { fail issue("ack") }
+            ipc.write(mut c, d.ack, 250)?
+            acks += 1
+        }
+    }
+    presenter.blank(mut r)
+    if !render(mut w, mut sh, ui.ImageId.none()) { fail issue("blank.loss") }
+    sh.release_image(id)
+    if acks != 2 || !presenter.image(r).pixels.is_empty() { fail issue("check.final") }
+}
