@@ -49,8 +49,9 @@ priv fn run_search(mut s: State) {
 
 priv fn dirty(s: State) -> bool {
     !client.can_close(s.c) || gmauthor.dirty(s.author) || gmpuzzle.dirty(s.puzzle) ||
-        !s.c.editor.composition.is_empty() || s.ordinary.is_some() || s.privateCall.is_some() ||
-        (!s.ctrl.method.is_empty() && s.ctrl.port != .Table)
+        s.writing || (s.ordinary is .Some(item) && writing(item.effect)) || s.privateCall.is_some() ||
+        (!s.ctrl.method.is_empty() && s.ctrl.port != .Table &&
+            s.ctrl.method != "map.offers" && s.ctrl.method != "puzzle.status")
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {

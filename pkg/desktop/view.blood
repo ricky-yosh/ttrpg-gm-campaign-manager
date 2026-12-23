@@ -23,6 +23,13 @@ priv fn tab(mut v: ui.View<Msg>, label: str, pane: Pane, current: Pane) {
     v.button_styled(label, label, style, .Open(pane))
 }
 
+/// Keep the search result and cue in a single fixed-width keyboard target.
+/// A notification never replaces an already matched command.
+priv fn command_label(command: str, quiet: bool) -> str {
+    if command.is_empty() { return if quiet { "Recent changes" } else { "Commands  ⌘K" } }
+    if quiet { "Changed · $command" } else { command.clone() }
+}
+
 priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     let bar = v.open_row("toolbar", ui.Box.row(7.0).with_h(.Fixed { pt: 36.0 }))
     defer v.end(move bar)
@@ -40,14 +47,9 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     v.text_field("search", "Find command  ⌘K", s.query, ui.FieldSpec {}) { move change => .Query(move change) }
     v.on_key(.Enter, ui.Mods {}, .Run)
     let command = search(s)
-    let button = ui.Sizing.Fixed { pt: 160.0 }
-    if !command.is_empty() {
-        v.button_box("run", command, button, .Hug, ui.StyleId.none(), .Run)
-    } else if s.ctx.frame.quiet {
-        v.button_box("cue", "Recent changes", button, .Hug, ui.StyleId.none(), .Recent)
-    } else {
-        v.button_box("cue", "Commands  ⌘K", button, .Hug, ui.StyleId.none(), .Find)
-    }
+    let label = command_label(command, s.ctx.frame.quiet)
+    let action: Msg = if !command.is_empty() { .Run } else if s.ctx.frame.quiet { .Recent } else { .Find }
+    v.button_box("cue", label, .Fixed { pt: 224.0 }, .Hug, ui.StyleId.none(), move action)
 }
 
 priv fn image(picture: Picture, width: f32, height: f32, mut v: ui.View<Msg>) {

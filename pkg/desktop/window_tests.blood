@@ -130,3 +130,32 @@ test "session reversals require a confirmed current key, identity and revision" 
     let params = std.json.decode<history.Request>(call.params)?
     assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
 }
+
+test "a quiet Follow cue leaves a matched search command usable" {
+    let s = initial("/", "test")
+    s.query.set("Agent Act")
+    s.query.select(1, 4)
+    let command = search(s)
+    assert command_label(command, false) == "Agent Activity"
+    assert command_label(command, true) == "Changed · Agent Activity"
+    assert s.query.value == "Agent Act" && s.query.selection.anchor == 1 && s.query.selection.caret == 4
+    run_search(mut s)
+    assert s.c.panel.open && s.press.is_none()
+}
+
+test "closing guards pending map writes while ignoring background reads" {
+    let s = initial("/", "test")
+    s.ctrl.port = .Author
+    s.ctrl.method = "map.offers"
+    assert !dirty(s)
+    s.ctrl.port = .Puzzle
+    s.ctrl.method = "puzzle.status"
+    assert !dirty(s)
+    enqueue(mut s, .Map, "pin.move", .Call { method: "pin.move", params: "{}", key: "key" })
+    assert dirty(s)
+    let .Some(command) = s.ordinary.take() else { assert false; return }
+    s.writing = writing(command.effect)
+    assert dirty(s)
+    s.writing = false
+    assert !dirty(s)
+}

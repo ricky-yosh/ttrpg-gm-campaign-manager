@@ -156,16 +156,26 @@ priv fn controls(mut s: State, mut channel: ipc.Client, now: u64)
     }
 }
 
+priv fn writing(effect: gmview.Effect) -> bool {
+    match effect {
+        .Save(_) | .ImportImage(_) => true
+        .Call { key, .. } => !key.is_empty()
+        _ => false
+    }
+}
+
 priv fn submit(mut s: State, mut link: gmdata.Link, move outgoing: Outgoing) {
     let Outgoing { port, method, effect, generation } = move outgoing
     if generation != s.ctx.generation {
         refused(mut s, port, method, "conflict.version")
         return
     }
+    let pendingWrite = writing(effect)
     gmdata.submit(mut link, mut s.c, move effect) catch {
         e => { refused(mut s, port, method, e.kind); return }
     }
     s.destination = port
+    s.writing = pendingWrite
     s.ready = false
     s.changed = true
 }
@@ -183,6 +193,7 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64) {
         refresh(mut s)
     }
     if incoming.reply is .Some(result) {
+        s.writing = false
         reply(mut s, s.destination, result) catch { e => s.notice = explain(e.kind) }
     }
     if !incoming.error.is_empty() { s.notice = explain(incoming.error); s.changed = true }

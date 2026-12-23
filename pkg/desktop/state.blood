@@ -74,6 +74,7 @@ priv struct State {
     copy: str = "",
     ordinary: Option<Outgoing> = .None,
     destination: Port = .Records,
+    writing: bool = false,
     ready: bool = false,
 }
 
