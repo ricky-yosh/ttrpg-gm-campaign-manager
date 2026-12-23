@@ -18,10 +18,39 @@ checks platform archives. [Preparation](../scripts/prepare.sh) verifies sources
 and stages `bsqlite`, `verify`, `abi`, `image` and `ui` under ignored package paths.
 The [launcher](../scripts/blood) checks the exact compiler identity.
 
-The Mac results below use Apple Silicon, macOS 27.3.1 (26C91), APFS and
+Unless specified, local Mac results use Apple Silicon, macOS 27.3.1 (26C91), APFS and
 Blood build `54f5e63e` with `BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1`.
 They concern disposable synthetic fixtures. Recheck on Linux before claiming
 either cross-platform gate. Avoid user campaigns and connected audience screens.
+
+## Continuous build trials
+
+At [`92346ea9`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/92346ea9844795be7c31da40ce5b60d4876309b3)
+both [full profiles](../docs/builds.md#choose-a-run) used Blood v0.0.19,
+`BLOOD_NO_VERDICT_CACHE=1` and two build workers. After the starter, pinned
+sources and offline lock check, `scripts/test.sh` and `scripts/verify-models.sh`
+passed on the native engine. With matching `scripts/build.sh dev` and
+`scripts/build.sh release` outputs, `scripts/test.sh --integration` passed
+the synthetic process trials including all 28 fixed reveal cases, owner
+election, replacement, crash recovery and distribution exclusions.
+
+| Target and evidence | Native results | Downloaded archive SHA-256 |
+| --- | --- | --- |
+| [Ubuntu 24.04.5 x86-64](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51297025273), Blood `5e13f0cd`, Clang 18.1.3 | 289 app tests and 7 model tests. [Downloaded headless check](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51297025273/job/158469724262) passed. | `6f9191fdbde591cd19b74570c578f0880f5bccd549bcce7c969d7fa5255e93c7` |
+| [macOS 26.7.3 arm64](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51291352430/job/158443201543), Blood `54f5e63e`, Apple Clang 21.0.0 | 346 app tests and 7 model tests. Hidden GM, CLI catch-up during a draft, player loss, UI and puzzle probes passed. The downloaded ad hoc ZIP passed a separate local check on macOS 27.3.1 arm64. | `14e78964c6f96173a793f5608a66ad6acd3be1da02391b55cdc7c68e4fa14d5c` |
+
+The [standalone checks](../scripts/ci/smoke.py) covered disposable create,
+save and reopen, stale edits, private reads, publication and Debug denial.
+The local Mac check also observed launcher AppKit startup. These results
+give no physical presentation, hardware, notarization or complete gate credit.
+
+The [first Linux scan](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51281565081/job/158410403721)
+failed on a fixable glibc advisory. Updating the runner's linked libraries
+before the scan cleared that finding. Separately, two local cold Mac IPC
+trials failed during concurrent gate creation. An instrumented disposable
+probe observed `ENOENT` on the losing create. After the [Darwin fix](../pkg/ipc/posix.c)
+48 fresh elections gave one ready owner and one busy reply. Three full
+`python3 -B tests/ipc/run.py` trials passed, including identity replacement.
 
 ## Native package and owner
 
@@ -161,7 +190,7 @@ Extended model, schedule and replay work stays outside the routine beta loop.
 The finite Blood model is independent of OS behavior. Generated external
 process replay, real leak shrinking and the clean control on both systems have
 no passing claim. Retain a separate process driver only for behavior that
-cannot be observed inside the model. Hosted CI has not run locally.
+cannot be observed inside the model. See the later [hosted runs](#continuous-build-trials).
 
 No legacy dialect is admitted. The retired v30 format is a research candidate.
 An existing campaign needs prior permission, an agreed inventory and an
@@ -240,7 +269,8 @@ The release owner and CLI passed discovery, media transfer, browsing, guarded
 edits, diagnostics, stdio and restore. The isolated [IPC trial](../tests/ipc/run.py)
 exited successfully. Both ordinary access denial and the targeted one-shot
 write failure passed after the dev build. The guest reported exit 0.
-These are Linux ARM64 observations. Linux x86-64 and hosted CI are untested.
+These are Linux ARM64 observations. See [continuous builds](#continuous-build-trials)
+for separate Linux x86-64 results.
 
 ```sh
 scripts/build.sh release

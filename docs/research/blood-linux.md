@@ -1,6 +1,6 @@
 # How do I check Blood on Linux?
 
-[Stack probes](../architecture/gates.md) · **The generated starter passed on Linux x86-64.** Campaign GM’s owner, IPC and cancellation checks still need Linux and macOS runs.
+[Stack probes](../architecture/gates.md) · **The generated starter passed on Linux x86-64.** See the separate [Campaign GM trials](../../PROGRESS/log.md#continuous-build-trials) for owner and IPC results.
 
 ## Set up the toolchain
 
