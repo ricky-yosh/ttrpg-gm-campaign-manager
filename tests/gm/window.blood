@@ -1,0 +1,71 @@
+namespace desktop;
+
+/// Only copied inside the disposable test build. FD 4 admits a fixed sequence
+/// of checkpoints, never raw GM requests, campaign data or capability tokens.
+priv fn checkpoint(mut driver: ipc.Client, method: str) -> str needs { ipc.Native } fails { contract.Problem } {
+    let request = wire.parse_request(ipc.read(mut driver, 12000)?)?
+    if request.id.is_empty() || request.method != method { fail issue("probe.sequence") }
+    request.id
+}
+
+priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, target: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms() + 8000
+    r.wake_now()
+    while ipc.now_ms() < deadline {
+        if !r.next(mut s, shell, draw, on) || !r.is_open(1) || s.safe { fail issue("probe.window") }
+        service(mut s, mut r, mut link, mut channel)
+        if !s.ctrl.trusted || s.ctrl.serial != 0 || s.press.is_some() || s.table.current != stopped() {
+            fail issue("probe.control")
+        }
+        if s.ready && s.c.cache.cursor == target { return }
+    }
+    fail issue("probe.timeout")
+}
+
+priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+    defer r.close()
+    defer { ipc.abort(mut channel) }
+    let s = initial("/", vault.nonce())
+    let edit = checkpoint(mut driver, "window.edit")?
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    let change = ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: "Unsent note" }
+    if !r.send(mut s, 1, .Form(.Open("npc:one")), on) ||
+        !r.send(mut s, 1, .Form(.Edit { key: "text", line: 0, change }), on) ||
+        !r.send(mut s, 1, .Find, on) { fail issue("probe.edit") }
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    let .Some(draft) = s.c.drafts.lookup("npc:one") else { fail issue("probe.draft") }
+    if !draft.local.contains("Unsent note") || s.focus != query_id() { fail issue("probe.focus") }
+    ipc.write(mut driver, wire.result(edit, "{}")?, 1000)?
+
+    let save = checkpoint(mut driver, "window.save")?
+    settle(mut r, mut s, mut channel, mut link, 2)?
+    let .Some(current) = s.c.drafts.lookup("npc:one") else { fail issue("probe.overwrite") }
+    let .Some(other) = s.c.cache.rows.lookup("npc:two") else { fail issue("probe.catchup") }
+    if !other.body.contains("Willow") || current.local != draft.local || s.focus != query_id() ||
+        gmforms.selected(s.forms) != "npc:one" { fail issue("probe.catchup") }
+    if !r.send(mut s, 1, .Form(.Save), on) { fail issue("probe.save") }
+    settle(mut r, mut s, mut channel, mut link, 3)?
+    if !s.c.drafts.is_empty() || !client.can_close(s.c) { fail issue("probe.receipt") }
+    ipc.write(mut driver, wire.result(save, "{}")?, 1000)?
+}
+
+pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,
+    diagnostics.Log, std.sys.Fs, std.tasks.Tasks } fails { contract.Problem } {
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let hello = handshake(mut channel)?
+    let driver = ipc.channel(4)?
+    defer ipc.close(move driver)
+    let public = hello.clone()
+    public.proof = ""
+    let id = checkpoint(mut driver, "hello")?
+    ipc.write(mut driver, wire.result(id, std.json.encode(public))?, 1000)?
+    let owner = ipc.sibling("campaign-owner")?
+    gmdata.run(path, owner, hello) { mut link => drive(mut driver, mut channel, mut link)? }
+}
