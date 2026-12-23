@@ -1,0 +1,88 @@
+namespace vault;
+
+pub extern service Native {
+    priv fn sha256(bytes: [u8], mut out: [u8]) = "cgm_vault_digest"
+    priv fn random(mut out: [u8]) = "cgm_vault_nonce"
+    priv fn directory(path: [u8]) -> i32 = "cgm_vault_storage"
+    priv fn path(fd: i32, mut out: [u8]) -> i32 = "cgm_vault_path"
+    priv fn owned(fd: i32) -> i32 = "cgm_vault_private"
+    priv fn mkdir(fd: i32, name: [u8]) -> i32 = "cgm_vault_mkdir"
+    priv fn child(fd: i32, name: [u8]) -> i32 = "cgm_vault_child"
+    priv fn file(fd: i32, name: [u8], create: i32, allow_read: i32) -> i32 = "cgm_vault_file"
+    priv fn list(fd: i32, mut out: [u8]) -> i32 = "cgm_vault_list"
+    priv fn size(fd: i32) -> i64 = "cgm_vault_size"
+    priv fn read(fd: i32, mut out: [u8]) -> i32 = "cgm_vault_read"
+    priv fn write(fd: i32, bytes: [u8]) -> i32 = "cgm_vault_write"
+    priv fn stream(fd: i32, dst: i32, len: u64, mut out: [u8]) -> i32 = "cgm_vault_stream"
+    priv fn sync(fd: i32) -> i32 = "cgm_vault_sync"
+    priv fn rename(fd: i32, source: [u8], target: [u8]) -> i32 = "cgm_vault_rename"
+    priv fn unlink(fd: i32, name: [u8], directory: i32) -> i32 = "cgm_vault_unlink"
+    priv fn close(fd: i32) = "cgm_vault_close"
+}
+
+priv fn problem(kind: str) -> contract.Problem {
+    contract.Problem { kind: kind.clone() }
+}
+
+priv fn require(fd: i32, kind: str) -> i32 fails { contract.Problem } {
+    if fd < 0 { fail problem(kind) }
+    fd
+}
+
+priv fn check(status: i32, kind: str) fails { contract.Problem } {
+    if status != 0 { fail problem(kind) }
+}
+
+priv fn resolve(fd: i32) -> str needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let out = std.slice.new<u8>(4096, 0)
+        let len = require(Native.path(fd, mut out), "package.invalid")?
+        std.text.from_utf8_slice(out[0..len.to_u64()]) catch {
+            std.Malformed { .. } => fail problem("package.invalid")
+        }
+    }
+}
+
+priv fn names(fd: i32, limit: u64) -> Vec<str> needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let out = std.slice.new<u8>(limit * 65, 0)
+        let len = require(Native.list(fd, mut out), "package.invalid")?
+        let result: Vec<str> = []
+        let start: u64 = 0
+        for i in 0..len.to_u64() {
+            if out[i] != 0 { continue }
+            if result.len() >= limit { fail problem("limit.exceeded") }
+            let name = std.text.from_utf8_slice(out[start..i]) catch {
+                std.Malformed { .. } => fail problem("package.invalid")
+            }
+            result.push(name)
+            start = i + 1
+        }
+        result
+    }
+}
+
+priv fn size(fd: i32, limit: u64) -> u64 needs { Native } fails { contract.Problem } {
+    let value = Native.size(fd)
+    if value < 0 { fail problem("storage.corrupt") }
+    if value.to_u64() > limit { fail problem("limit.exceeded") }
+    value.to_u64()
+}
+
+priv fn load(fd: i32, limit: u64) -> Vec<u8> needs { Native } fails { contract.Problem } {
+    let len = size(fd, limit)?
+    let bytes = std.bytes.Bytes.with_capacity(len)
+    bytes.resize(len, 0)
+    let out = bytes.slice_mut(0, len)
+    check(Native.read(fd, mut out), "storage.corrupt")?
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+priv fn stream(fd: i32, dst: i32, len: u64) -> str needs { Native } fails { contract.Problem } {
+    provide { std.mem.Arena } {
+        let out = std.slice.new<u8>(32, 0)
+        check(Native.stream(fd, dst, len, mut out),
+            if dst < 0 { "storage.corrupt" } else { "storage.write_failed" })?
+        std.enc.hex_str(out)
+    }
+}

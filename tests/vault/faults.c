@@ -1,0 +1,55 @@
+// Built only in the disposable test workspace. Exercise the real Blood path
+// while failing one actual OS boundary in an otherwise independent process.
+#define cgm_vault_write real_write
+#define cgm_vault_sync real_sync
+#define cgm_vault_rename real_rename
+#include "posix.c"
+#undef cgm_vault_write
+#undef cgm_vault_sync
+#undef cgm_vault_rename
+
+static int renamed;
+
+static int fault(const char *name) {
+    const char *value = getenv("VAULT_FAULT");
+    return value && !strcmp(value, name);
+}
+
+static void barrier(void) {
+    char go;
+    if (write(STDOUT_FILENO, "R", 1) != 1 || read(STDIN_FILENO, &go, 1) != 1) _exit(83);
+}
+
+int cgm_vault_write(int fd, const uint8_t *bytes, size_t len) {
+    if (fault("write")) {
+        if (len) (void)real_write(fd, bytes, 1);
+        errno = ENOSPC;
+        return -1;
+    }
+    return real_write(fd, bytes, len);
+}
+
+int cgm_vault_sync(int fd) {
+    struct stat st;
+    if (fstat(fd, &st) < 0) return -1;
+    static int paused;
+    if (fault("mutate") && !paused && S_ISDIR(st.st_mode)) {
+        paused = 1;
+        barrier();
+    }
+    if ((fault("file") && S_ISREG(st.st_mode)) ||
+        (fault("directory") && renamed && S_ISDIR(st.st_mode))) return -1;
+    return real_sync(fd);
+}
+
+int cgm_vault_rename(int dir, const uint8_t *from, size_t flen, const uint8_t *to, size_t tlen) {
+    if (fault("race")) barrier();
+    if (fault("install")) return -1;
+    if (fault("before")) _exit(81);
+    int result = real_rename(dir, from, flen, to, tlen);
+    if (!result) {
+        renamed = 1;
+        if (fault("after")) _exit(82);
+    }
+    return result;
+}

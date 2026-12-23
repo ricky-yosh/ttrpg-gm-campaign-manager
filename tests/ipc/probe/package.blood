@@ -1,0 +1,9 @@
+Package {
+    name: "probe",
+    caps: [.Env, .Stdio],
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "vault", allow_ffi: true },
+    ],
+}

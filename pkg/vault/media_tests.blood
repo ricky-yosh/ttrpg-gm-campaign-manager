@@ -1,0 +1,46 @@
+namespace vault;
+
+test "media remains immutable while pinned and is collected after last release" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        install(fixture(path)?, path)?
+        let a = put(path, "first")?
+        let b = put(path, "second")?
+        assert put(path, "first")? == a
+        assert a == digest("first")
+        let keep: Set<str> = Set.new()
+        let _ = keep.insert(a.clone())
+        let _ = keep.insert(b.clone())
+        assert collect(path, keep)? == 0
+        assert std.text.from_utf8(read(path, a)?)? == "first"
+        let _ = keep.remove(a)
+        assert collect(path, keep)? == 1
+        assert (try read(path, a)).is_err()
+        assert std.text.from_utf8(read(path, b)?)? == "second"
+        assert inspect(path)?.campaign == "table"
+    }
+}
+
+test "malformed paths and corrupt existing assets fail without replacing bytes" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        install(fixture(path)?, path)?
+        assert (try read(path, "../campaign.db")).is_err()
+        assert (try put(path, "")).is_err()
+        let a = put(path, "first")?
+        let keep: Set<str> = Set.new()
+        let _ = keep.insert(digest("missing"))
+        assert (try collect(path, keep)).is_err()
+        assert std.text.from_utf8(read(path, a)?)? == "first"
+        std.sys.write_text("$path/assets/$a", "other")?
+        assert (try read(path, a)).is_err()
+        assert (try put(path, "first")).is_err()
+        assert (try inspect(path)).is_err()
+        assert (try copy(path, path)).is_err()
+        assert std.sys.Fs.read_text("$path/assets/$a")? == "other"
+    }
+}

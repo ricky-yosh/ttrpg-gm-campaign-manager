@@ -1,0 +1,14 @@
+namespace verification;
+
+test "Presenter replays every shortest model edge against reset owner and receiver" {
+    let spec = verify.spec<Model, Observation, Action>(Model {})
+    let graph = spec.explore(.{ name: "presenter-v1", deadlock: true })
+    let r = fresh()
+    let result = spec.try_conform(graph, mut r, .{ name: "presenter-v1" })
+    if result is .Violated { witness: .Edge { steps, .. }, .. } {
+        std.test.fail_msg("steps=$steps observed=${r.observation}")
+    }
+    result.assert_proved()
+    assert result is .Proved { stats: .Graph { states, edges, .. } } &&
+        states == graph.states_len() && edges == graph.generated_edges()
+}

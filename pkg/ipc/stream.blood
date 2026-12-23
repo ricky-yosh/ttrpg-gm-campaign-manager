@@ -1,0 +1,87 @@
+namespace ipc;
+
+/// Includes all JSON bytes, excludes the single final LF.
+pub const FRAME_LIMIT: u64 = 1_048_576
+priv const CAPACITY: u64 = 2 * (FRAME_LIMIT + 1)
+priv const CHUNK: u64 = 16_384
+
+priv fn framed(frame: str) -> bool {
+    frame.len() <= FRAME_LIMIT + 1 && frame.ends_with("\n") &&
+        (frame.find("\n") ?? 0) == frame.len() - 1
+}
+
+/// One bounded byte queue per direction. Positions are byte offsets because
+/// both reads and writes may split a UTF-8 scalar.
+priv struct Queue {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv start: u64 = 0,
+    priv scan: u64 = 0,
+}
+
+priv fn queue_pending(q: Queue) -> u64 {
+    q.bytes.len() - q.start
+}
+
+priv fn queue_append(mut q: Queue, chunk: [u8]) -> bool {
+    if queue_pending(q) + chunk.len > CAPACITY { return false }
+    if q.bytes.len() + chunk.len > CAPACITY {
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(q.bytes.view_range(q.start, q.bytes.len()))
+        q.bytes = kept
+        q.scan -= q.start
+        q.start = 0
+    }
+    q.bytes.push_bytes(chunk)
+    true
+}
+
+priv fn queue_advance(mut q: Queue, amount: u64) {
+    q.start += amount
+    if queue_pending(q) == 0 {
+        q.bytes.clear()
+        q.start = 0
+    }
+    q.scan = q.start
+}
+
+priv fn queue_ready(mut q: Queue) -> bool {
+    while q.scan < q.bytes.len() {
+        if q.bytes.view_of()[q.scan] == '\n' || q.scan - q.start >= FRAME_LIMIT {
+            return true
+        }
+        q.scan += 1
+    }
+    false
+}
+
+priv fn queue_line(mut q: Queue) -> str fails { contract.Problem } {
+    if q.bytes.view_of()[q.scan] != '\n' { fail issue("limit.exceeded") }
+    let size = q.scan + 1 - q.start
+    // Preserve a parse error for invalid UTF-8 without forwarding lossy text.
+    let frame = q.bytes.to_str_range(q.start, q.scan + 1) ?? ""
+    queue_advance(mut q, size)
+    frame
+}
+
+/// Returns 0 on EOF, -2 on transient unavailability.
+priv fn queue_receive(mut q: Queue, fd: i32) -> i32 needs { Native } {
+    provide { std.mem.Arena } {
+        let buf = std.slice.new<u8>(CHUNK, 0)
+        let n = Native.read(fd, mut buf)
+        if n > 0 && !queue_append(mut q, buf[0..n.to_u64()]) { return -1 }
+        n
+    }
+}
+
+priv fn queue_flush(mut q: Queue, fd: i32) -> bool needs { Native } {
+    if queue_pending(q) == 0 { return true }
+    let n = Native.write(fd, q.bytes.view_range(q.start, q.bytes.len()))
+    if n == -2 { return true }
+    if n <= 0 { return false }
+    queue_advance(mut q, n.to_u64())
+    true
+}
+
+priv fn wait_ms(deadline: u64) -> i32 needs { Native } {
+    std.num.min(deadline.saturating_sub(now_ms()), 100).to_i32()
+}

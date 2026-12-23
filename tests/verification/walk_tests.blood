@@ -1,0 +1,116 @@
+namespace verification;
+
+@derive(Copy, Eq, Show)
+priv struct Difference {
+    priv action: Action,
+    priv expected: Observation,
+    priv actual: Observation,
+}
+
+priv fn compare_action(mut r: Runtime, a: Action) -> Option<Difference> {
+    let expected = advance(r.observation.view, a)
+    apply_action(mut r, a)
+    if expected == r.observation { return .None }
+    .Some(Difference { action: a, expected, actual: r.observation })
+}
+
+priv fn trial(actions: Vec<Action>, plant: bool, mut hits: verify.ReachTracker) -> Option<Difference> {
+    let r = fresh()
+    let prefix: Vec<Action> = [.Start, .StageA, .Review, .Publish, .Ack]
+    for a in prefix {
+        if compare_action(mut r, a) is .Some(f) { return .Some(f) }
+    }
+    for i in 0..actions.len() {
+        let a = actions[i]
+        let before = r.observation.view
+        if plant && a is .StageB {
+            // Corrupt only this interval, using a valid, unapproved frame.
+            r.injected = "{\"generation\":\"${r.generation}\",\"frame\":${r.frame + 1},\"deadline\":2100,\"digest\":\"${digest(.B)}\",\"width\":2,\"height\":2,\"offset\":0,\"pixels\":\"${pixels(.B)}\"}\n"
+        }
+        if compare_action(mut r, a) is .Some(f) { return .Some(f) }
+        let out = r.observation
+        if out.view.pending {
+            if compare_action(mut r, .Ack) is .Some(f) { return .Some(f) }
+        }
+        if a is .Resume && i >= 4 {
+            let recent = actions.slice(i - 4, i + 1)
+            if recent == [.Pause, .StageB, .Review, .CliNote, .Resume] && out.delivery is .B {
+                hits.reachable("unrelated")
+            }
+            if recent == [.Pause, .StageB, .Review, .CliDependency, .Resume] && out.reply is .Conflict {
+                hits.reachable("dependent")
+            }
+        }
+        if a is .Pause && before.mode is .Paused && out.reply is .Ok { hits.reachable("repeat") }
+        if a is .StageA | .StageB && before.next != .Blank && out.reply is .Ok { hits.reachable("replacement") }
+        if a is .Publish && out.reply is .Ok { hits.reachable("publish") }
+        if a is .Continue && out.reply is .Ok { hits.reachable("continue") }
+        if a is .WrongLive && out.reply is .Conflict { hits.reachable("wrong live") }
+        if a is .AgentStage && out.reply is .Denied { hits.reachable("agent stage") }
+        if a is .AgentReveal && out.reply is .Denied { hits.reachable("agent reveal") }
+        if a is .GmDependency && out.view.stale { hits.reachable("GM dependency") }
+    }
+    .None
+}
+
+test "Generated Presenter histories reproduce and match the implementation" {
+    let required = ["unrelated", "dependent", "repeat", "replacement", "publish", "continue",
+        "wrong live", "agent stage", "agent reveal", "GM dependency"]
+    let hits = verify.ReachTracker.new()
+    for name in required { hits.expect(.Reachable, name) }
+    for seed in 0..1024 {
+        let t = std.tape.fresh(seed)
+        let .Some(actions) = generate(mut t) else { assert false; return }
+        let token = std.tape.replay_token(SUITE, seed, t.draws)
+        assert replay(token, seed, actions)
+        if trial(actions, false, mut hits) is .Some(f) {
+            std.test.fail_msg("$token actions=$actions difference=$f")
+        }
+    }
+    hits.assert_all()
+}
+
+priv fn premature(actions: Vec<Action>) -> bool {
+    let hits = verify.ReachTracker.new()
+    let .Some(f) = trial(actions, true, mut hits) else { return false }
+    f.action is .StageB && f.expected.view.live is .A && f.expected.reply is .Ok && f.expected.delivery is .Blank &&
+        f.actual.reply is .Ok && f.actual.delivery is .B && f.actual.violation
+}
+
+test "Strict shrinking reproduces the same premature Stage B interval on fresh instances" {
+    let seed: u64 = 4
+    let original = std.tape.fresh(seed)
+    let .Some(all) = generate(mut original) else { assert false; return }
+    let token = std.tape.replay_token(SUITE, seed, original.draws)
+    assert token == "bt1_12_presenter-v1_4_10_16_31_30_25_1_30_18_9_5_2"
+    assert all == [.Pause, .WrongGeneration, .Navigate, .WrongLive, .StageB,
+        .Navigate, .StageA, .Review, .Resume, .StageB]
+    assert replay(token, seed, all) && premature(all)
+    let cursor = verify.ShrinkCursor.new(move original, 128)
+    while cursor.next_candidate() is .Some(candidate) {
+        let t = candidate
+        if generate(mut t) is .Some(actions) && premature(actions) {
+            let _accepted = cursor.record_tape(move t)
+        } else {
+            cursor.record_reject()
+        }
+    }
+    let stats = cursor.stats()
+    assert stats.accepted > 0 && stats.steps <= 128 && !stats.exhausted
+    let reduced = std.tape.replay_token(SUITE, seed, cursor.best().draws)
+    assert reduced == "bt1_12_presenter-v1_4_1_0"
+    let one: Vec<Action> = [.StageB]
+    assert one.len() < all.len()
+    for _i in 0..2 { assert replay(reduced, seed, one) && premature(one) }
+    let clean = verify.ReachTracker.new()
+    assert trial(one, false, mut clean).is_none()
+    assert !replay(reduced, seed + 1, one)
+    assert !replay(reduced, seed, [.StageA])
+    assert !replay("${reduced}_0", seed, one)
+    assert !replay("bt1_12_presenter-v1_4_1", seed, one)
+    assert !replay("bt1_12_presenter-v1_4_1_32", seed, one)
+    assert !replay("bt1_12_presenter-v2_4_1_0", seed, one)
+    let limited = std.Tape.replaying_strict([1, 0])
+    limited.set_draw_limit(1)
+    assert generate(mut limited).is_none() && limited.draw_limit_triggered
+}
