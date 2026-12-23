@@ -38,8 +38,6 @@ and [toolchain evidence](docs/architecture/gates.md).
 [Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md)
 · [Matrix](docs/architecture/matrix.md) · [Journeys](docs/architecture/journeys.md)
 · [Progress and blockers](PROGRESS/README.md) · [Open choices](docs/architecture/matrix.md#open-choices)
-[Projections](docs/architecture/projections.md) compares only a subset of the contracts.
-Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
 ## Product requirements
 

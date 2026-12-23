@@ -46,6 +46,8 @@ needed to close a row. It does not prevent independent probes or implementation 
 Run `python3 scripts/check-coverage.py` and `python3 scripts/check-doc-links.py`
 from the repository root. The [coverage check](../scripts/check-coverage.py) compares
 all matrix tables, architecture case definitions, J3 step numbers and gates with
-the queue and checks its dependencies. It cannot assess the quality of a run,
-prove that the product brief is exhaustive or grant runtime credit. The
-[PR projection](../docs/architecture/projections.md#what-the-counts-cover) tracks a subset.
+the queue and checks its dependencies. It verifies that each case ID in a matrix
+verification cell links to the heading that defines it, including cases on
+separate pages such as [diagnostics](../docs/architecture/diagnostic-checks.md).
+It cannot assess the quality of a run, prove that the product brief is
+exhaustive or grant runtime credit.

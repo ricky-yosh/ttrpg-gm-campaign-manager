@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Native beta.** Each execution cell starts with its stable [queue ID](../../PROGRESS/queue.md#requirements). Links identify the implementation and relevant checks. See [the integration log](../../PROGRESS/log.md) for runs, exact revisions and known limits.
 
-Each row retains its [qualification prerequisites](milestones.md). Use [focused checks](verification.md) for beta work. Deferred manual QA and extended trials limit claims without blocking feature implementation. The [PR comparison](projections.md#what-the-counts-cover) covers a subset.
+Each row retains its [qualification prerequisites](milestones.md). Use [focused checks](verification.md) for beta work. Deferred manual QA and extended trials limit claims without blocking feature implementation. Link each verification ID to the heading that defines it so the [coverage check](../../scripts/check-coverage.py) can verify the route.
 
 [Live maps](#live-maps) · [Map authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification progress](#verification-progress) · [Open choices](#open-choices) · [Evidence rules](#evidence-rules)
 

@@ -21,7 +21,7 @@ Independent Luna reviewers challenged retries, visibility, player recovery and t
 
 ## Offline checks on 2026-12-22
 
-Used isolated local checkouts on Linux x86-64 with Git 2.56.1 and CPython 3.12.14. Repeated the [offline link, checksum and test commands](../../.github/workflows/docs.yml) with `GM_NATIVE_BIN` pointing to an existing Projections 0.10.0 executable matching the [binary pin](../../scripts/projection_native.py). Publisher tests simulated the GitHub API.
+Used isolated local checkouts on Linux x86-64 with Git 2.56.1 and CPython 3.12.14. Repeated the [then-current link, checksum and test commands](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/a80c17b5f26e58014c593c4942151e5cf6a99f61/.github/workflows/docs.yml) with an existing Projections 0.10.0 executable matching the [binary pin](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/a80c17b5f26e58014c593c4942151e5cf6a99f61/scripts/projection_native.py). Publisher tests simulated the GitHub API. The reporting workflow has since been retired.
 
 | Local revision | Markdown link check | Pinned files | Journey, publisher and native tests |
 | --- | --- | --- | --- |
@@ -30,7 +30,7 @@ Used isolated local checkouts on Linux x86-64 with Git 2.56.1 and CPython 3.12.1
 | `c5eb27b` contracts | 47 files passed | 6/6 | 8 + 21 + 4 passed, no skips |
 | `ec5b793` lifecycle checks | 48 files passed | 6/6 | 8 + 21 + 4 passed, no skips |
 
-At `ec5b793`, `git diff --check` passed against both baselines. Three of 49 [matrix](../architecture/matrix.md) rows point directly to stack probes. The rest route 78 unique cases, retaining all 56 from main. The [PR comparison](../architecture/projections.md#what-the-counts-cover) covered 30 IDs. Offline rendering and validation of both complete snapshots found 22 changed against main and 14 against the prior audit. No interactive report was published.
+At `ec5b793`, `git diff --check` passed against both baselines. Three of 49 [matrix](../architecture/matrix.md) rows point directly to stack probes. The rest route 78 unique cases, retaining all 56 from main. The [PR comparison](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/a80c17b5f26e58014c593c4942151e5cf6a99f61/docs/architecture/projections.md#what-the-counts-cover) covered 30 IDs. Offline rendering and validation of both complete snapshots found 22 changed against main and 14 against the prior audit. No interactive report was published.
 
 Reproduced all 24 [codec](codec-bytes.md) and 12 [fog](fog-payloads.md) byte counts on Linux. No battery, latency, audience privacy or compatibility claim follows.
 
