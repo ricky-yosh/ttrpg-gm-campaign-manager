@@ -117,15 +117,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", type=Path, default=ROOT / "build/dev")
     parser.add_argument("--release", type=Path, default=ROOT / "build/release")
-    parser.add_argument("--specification", type=Path, default=ROOT / "docs/architecture/presenter-checks.md")
+    parser.add_argument("--specification", type=Path)
     parser.add_argument("--case", action="append", help="step (J3.1) or exact case, repeatable")
     args = parser.parse_args()
     suite = dict(cases())
+    if args.case and "J3-P.2" in args.case:
+        if sys.platform != "darwin":
+            parser.error("the confined TypeScript helper requires macOS")
+        suite["J3-P.2"] = steps.lanterns
     for name in args.case or []:
         if not any(name in (c, c.split("-")[0]) for c in suite):
             parser.error(f"unknown case {name}")
     if args.case:
         suite = {k: v for k, v in suite.items() if k in args.case or k.split("-")[0] in args.case}
+    if not args.specification:
+        page = "puzzles.md" if set(suite) == {"J3-P.2"} else "presenter-checks.md"
+        args.specification = ROOT / "docs/architecture" / page
     compiler = Path(os.environ.get("BLOOD_BIN", Path.home() / ".blood/toolchains/v0.0.19/blood"))
     version = subprocess.check_output([ROOT / "scripts/blood", "--version"], text=True).strip()
     spec = subprocess.check_output(["git", "hash-object", args.specification], text=True).strip()
@@ -133,6 +140,9 @@ def main():
                  args.release / "campaign-owner", Path(sys.executable), compiler, args.specification,
                  Path(host.__file__), *Path(__file__).parent.glob("*.py")]
     release = args.release / "manifest.json"
+    if "J3-P.2" in suite:
+        artifacts.extend([args.dev / "campaign-puzzle", ROOT / "cmd/puzzle/lanterns.ts",
+                          ROOT / "docs/architecture/puzzles.md"])
     if release.exists():
         artifacts.append(release)
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}
@@ -149,7 +159,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix="J3-", dir=folder))
     print(output, flush=True)
     recipe = json.dumps(host.clue_sources(), sort_keys=True, separators=(",", ":")).encode()
-    report = dict(fixture="clue-v1", adapter="host-v1", protocol="1.0",
+    report = dict(fixture="clue-v1", adapter="host-v1", protocol="1.0", display="headless",
                   owner="campaign-lab-owner", receiver="campaign-lab-owner --receiver",
                   compiler=version, compilerSha256=hashes[compiler.name], specificationBlob=spec,
                   releaseManifest=distribution,

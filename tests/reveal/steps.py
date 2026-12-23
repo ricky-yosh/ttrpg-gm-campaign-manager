@@ -1,5 +1,6 @@
 """Fixed J3 trials. Fixture pixels and expected command outcomes are hand-authored."""
 import hashlib
+import time
 
 from lab.host import Problem, now
 from reveal.sink import A, B, CHUNK, digest, drain
@@ -73,6 +74,54 @@ def baseline(t):
     events = publish(t)
     pause(t)
     return events
+
+
+def lanterns(t):
+    """Real GM channel and confined helper, with a headless audience sink."""
+    baseline(t)
+    head = t.rpc("state.head")
+    reject("access.denied", t.rpc, "puzzle.start")
+    # The first press on the middle cell lights an amber cross.
+    dark = "121d30" + "314664" * 6 + "121d30"
+    lit = "121d30" + "ffd681" * 6 + "121d30"
+    edge = "121d30" * 24
+    side = edge + (dark + lit + dark) * 6 + edge
+    cross = side + edge + (lit * 3) * 6 + edge + side
+    for finish_first in (True, False):
+        game = t.gm("puzzle.start")
+        session = game["session"]
+        assert session and game["turn"] == 0
+        deadline = time.monotonic() + 6
+        while game.get("starting"):
+            assert time.monotonic() < deadline
+            time.sleep(0.1)
+            drain(t)
+            game = t.gm("puzzle.status")
+            assert game["session"] == session and game["turn"] == 0
+        played = t.gm("puzzle.press", dict(session=session, turn=0, cell=4))
+        assert played["turn"] == 1 and played["lights"] == 186
+        proof = stage(t, f"puzzle:{session}_1", cross, 24, 24)
+        frozen = status(t)
+        t.gm("puzzle.press", dict(session=session, turn=1, cell=0))
+        assert status(t) == frozen
+        drain(t)
+        if finish_first:
+            t.gm("puzzle.finish", dict(session=session))
+            assert not status(t)["stage"] and status(t)["live"] == digest(A)
+            reject("presenter.state", t.gm, "presenter.resume", proof)
+            drain(t)
+        else:
+            promoted = t.gm("presenter.resume", proof)
+            assert promoted["live"] == digest(cross, 24, 24)
+            drain(t, cross, 2, width=24, height=24)
+            t.gm("puzzle.finish", dict(session=session))
+            assert status(t)["live"] == promoted["live"]
+            drain(t)
+    assert t.rpc("state.head") == head
+    edit(t, "save-result", {"note:result": {"session": "session:one", "text": "Revealed the lantern clue"}},
+         {"note:result": "0", "session:one": "1"}, gm=True)
+    assert t.rpc("state.head")["revision"] == "2"
+    drain(t)
 
 
 def edit(t, key, bodies, guards, *, gm=False):

@@ -21,7 +21,7 @@ test "puzzle control requires the attached GM, closed games cannot stage or writ
             assert (match result { .Err(e) => e.kind, .Ok(_) => "" }) == "access.denied"
         }
         let status = route(mut owner, gm, "puzzle.status", "{}", 1) { _key => .None }?
-        assert status == r#"{"session":"","turn":0,"lights":0,"solved":false}"#
+        assert status == r#"{"session":"","turn":0,"lights":0,"solved":false,"starting":false}"#
         let start = route(mut owner, gm, "presenter.start", r#"{"deadline":5001}"#, 1) { _key => .None }?
         let generation = decode<presenter.Status>(start)?.generation
         assert take_output(mut owner).len() == 1
