@@ -1,0 +1,61 @@
+namespace desktop;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Keys {
+    undo: Vec<str>,
+    redo: Vec<str>,
+}
+
+@derive(Copy, std.Eq)
+priv enum Direction { Undo, Redo }
+
+@derive(std.Eq)
+priv struct Reversal {
+    direction: Direction,
+    revision: u64,
+    generation: u64,
+    target: str = "",
+}
+
+priv fn valid(s: State, r: Reversal) -> bool {
+    s.ctrl.trusted && client.ready(s.c) && s.ctx.generation == r.generation &&
+        s.c.cache.cursor == r.revision
+}
+
+priv fn review(mut s: State, direction: Direction) fails { contract.Problem } {
+    if !client.ready(s.c) || !s.ctrl.trusted { fail issue("access.denied") }
+    if s.reverse.is_some() { fail issue("owner.busy") }
+    s.reverse = .Some(Reversal { direction, revision: s.c.cache.cursor, generation: s.ctx.generation })
+    enqueue(mut s, .History, "history.status", .Call { method: "history.status", params: "{}" })
+}
+
+priv fn history_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    let .Some(action) = s.reverse.take() else { return }
+    if !result.error.is_empty() { return }
+    if result.method != "history.status" {
+        let receipt = std.json.decode<contract.Receipt>(result.value) catch { std.json.Bad { .. } => fail mismatch() }
+        s.notice = "Saved revision ${receipt.revision}"
+        return
+    }
+    if !valid(s, action) { fail issue("conflict.version") }
+    let keys = std.json.decode<Keys>(result.value) catch { std.json.Bad { .. } => fail mismatch() }
+    let list = if action.direction == .Undo { keys.undo } else { keys.redo }
+    if list.is_empty() { fail issue("history.expired") }
+    action.target = list[list.len() - 1].clone()
+    s.reverse = .Some(move action)
+}
+
+priv fn reverse(mut s: State, seen: Reversal) fails { contract.Problem } {
+    let .Some(action) = s.reverse.take() else { fail issue("history.expired") }
+    if action != seen || !valid(s, action) || action.target.is_empty() { fail issue("conflict.version") }
+    if s.privateCall.is_some() { fail issue("owner.busy") }
+    let params = std.json.encode(history.Request {
+        campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(),
+        target: action.target.clone(), key: s.ctx.key.clone(), actor: "human",
+    })
+    let method = if action.direction == .Undo { "history.undo" } else { "history.redo" }
+    s.privateCall = .Some(Request { method, params, port: .History })
+    action.target = ""
+    s.reverse = .Some(move action)
+}
