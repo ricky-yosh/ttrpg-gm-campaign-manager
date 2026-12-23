@@ -1,0 +1,47 @@
+namespace player;
+
+priv struct Output {
+    route: routing.Route,
+    window: ui.Window,
+    width: f32,
+    height: f32,
+}
+
+priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost, routing.Native } {
+    let px = output.window.pixel_size()
+    routing.pixels(output.route) == (px.w, px.h) && routing.positioned(output.route, visible)
+}
+
+priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui.WindowHost } {
+    output.window.flush_sync("", kind, false) != 0
+}
+
+priv fn reveal(mut output: Output) needs { ui.WindowHost } {
+    output.window.set_visible(true)
+}
+
+priv fn run() needs { ipc.Native, vault.Native, ui.WindowHost, routing.Native } fails { contract.Problem } {
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let receiver = arm(mut channel)?
+    defer routing.close()
+    let route = routing.target() ?? fail stopped()
+    let (x, y, width, height) = routing.bounds(route)
+    let window = ui.Window.open(width, height, "Campaign Player", .Dark,
+        .OverlayHud { start_hidden: true, ignores_mouse: true })
+    let output = Output { route, window: move window, width, height }
+    defer output.window.close()
+    if !output.window.is_open() || !output.window.set_dock_icon_visible(false) ||
+        !output.window.set_window_level(.ScreenSaver) || !output.window.set_panel_origin(x, y) {
+        fail stopped()
+    }
+    serve(mut channel, mut output, move receiver)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native, vault.Native, routing.Native, ui.WindowHost } {
+        if !std.os.args().is_empty() { return 2 }
+        run() catch { contract.Problem { .. } => return 1 }
+        0
+    }
+}
