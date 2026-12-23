@@ -1,0 +1,140 @@
+namespace engine
+
+priv const PART_BYTES: u64 = 262144
+priv const IMAGE_BYTES: u64 = 25165850
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct MediaPart {
+    digest: str,
+    offset: u64,
+    size: u64,
+    hex: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ReadPart {
+    digest: str,
+    offset: u64,
+}
+
+@derive(std.Json)
+priv struct PartReceipt {
+    digest: str,
+    next: u64,
+    complete: bool,
+}
+
+priv struct PartialImage {
+    digest: str,
+    size: u64,
+    bytes: std.bytes.Bytes,
+    updated: u64,
+}
+
+/// One upload, one last installed image and one reader per connection.
+/// Only installed images are eligible for vault pins.
+priv struct Transfers {
+    uploads: Map<u64, PartialImage> = Map.new(),
+    installed: Map<u64, str> = Map.new(),
+    readers: Map<u64, ReadPart> = Map.new(),
+}
+
+priv fn release_transfers(mut transfers: Transfers, id: u64) {
+    let _ = transfers.uploads.remove(id)
+    let _ = transfers.installed.remove(id)
+    let _ = transfers.readers.remove(id)
+}
+
+priv fn sweep_transfers(mut transfers: Transfers, nowMs: u64) {
+    transfers.uploads.retain { _, upload => nowMs >= upload.updated && nowMs - upload.updated < 30000 }
+}
+
+priv fn protect_transfers(transfers: Transfers, mut keep: Set<str>) {
+    for hash in transfers.installed.values_view() { let _ = keep.insert(hash.clone()) }
+    for reader in transfers.readers.values_view() { let _ = keep.insert(reader.digest.clone()) }
+}
+
+priv fn check_digest(hash: str) fails { contract.Problem } {
+    if hash.len() != 64 || !std.enc.is_lower_hex(hash) { fail contract.Problem { kind: "invalid.params" } }
+}
+
+priv fn put_part(mut transfers: Transfers, path: str, id: u64, part: MediaPart, nowMs: u64) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    check_digest(part.digest)?
+    if part.size > IMAGE_BYTES || part.hex.len() > 2 * PART_BYTES {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    if part.hex.is_empty() || !std.enc.is_lower_hex(part.hex) || part.offset >= part.size ||
+        part.hex.len() / 2 > part.size - part.offset {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let bytes = std.enc.hex_decode_vec(part.hex) catch { _ => fail contract.Problem { kind: "invalid.params" } }
+    sweep_transfers(mut transfers, nowMs)
+    if part.offset == 0 {
+        // Reserve at most two maximum-sized images across the owner, including restarts.
+        let reserved = part.size
+        for upload in transfers.uploads.values_view() { reserved += upload.size }
+        if transfers.uploads.get_view(id) is .Some(old) { reserved -= old.size }
+        if reserved > 2 * IMAGE_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
+        let _ = transfers.uploads.remove(id)
+        transfers.uploads.insert(id, PartialImage {
+            digest: part.digest.clone(), size: part.size, bytes: std.bytes.Bytes.with_capacity(part.size), updated: nowMs,
+        })
+    }
+    let found = transfers.uploads.modify(id) { mut upload =>
+        if upload.digest != part.digest || upload.size != part.size || upload.bytes.len() != part.offset {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        upload.bytes.push_bytes(bytes)
+        upload.updated = nowMs
+    }?
+    if !found { fail contract.Problem { kind: "invalid.params" } }
+    let next = part.offset + bytes.len()
+    if next == part.size {
+        let .Some(upload) = transfers.uploads.remove(id) else { fail contract.Problem { kind: "invalid.params" } }
+        if vault.digest(upload.bytes) != part.digest { fail contract.Problem { kind: "invalid.params" } }
+        let _ = artwork.decode(upload.bytes)?
+        transfers.installed.insert(id, vault.put(path, upload.bytes)?)
+    }
+    std.json.encode(PartReceipt { digest: part.digest.clone(), next, complete: next == part.size })
+}
+
+priv fn get_part(mut transfers: Transfers, path: str, id: u64, request: ReadPart) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    check_digest(request.digest)?
+    if request.offset != 0 {
+        let .Some(reader) = transfers.readers.get_view(id) else { fail contract.Problem { kind: "invalid.params" } }
+        if reader.digest != request.digest || reader.offset != request.offset {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+    }
+    let bytes = if request.offset == 0 { vault.fetch(path, request.digest)? } else { vault.read(path, request.digest)? }
+    if bytes.len() > IMAGE_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
+    if request.offset >= bytes.len() { fail contract.Problem { kind: "invalid.params" } }
+    let end = std.num.min(request.offset + PART_BYTES, bytes.len())
+    let hex = std.enc.hex_str(bytes.view_of()[request.offset..end])
+    transfers.readers.insert(id, ReadPart { digest: request.digest.clone(), offset: end })
+    std.json.encode(MediaPart { digest: request.digest.clone(), offset: request.offset, size: bytes.len(), hex })
+}
+
+priv fn transfer(mut transfers: Transfers, path: str, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    if method == "media.putPart" {
+        if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
+        return put_part(mut transfers, path, session.id, decode<MediaPart>(raw)?, nowMs)?
+    }
+    if !session.editor || !session.capabilities.contains("state.read") { fail contract.Problem { kind: "access.denied" } }
+    if method == "media.getPart" { return get_part(mut transfers, path, session.id, decode<ReadPart>(raw)?)? }
+    if method != "media.release" { fail contract.Problem { kind: "method.not_found" } }
+    let digest = decode<Asset>(raw)?.digest
+    check_digest(digest)?
+    if transfers.readers.get_view(session.id) is .Some(reader) && reader.digest == digest {
+        let _ = transfers.readers.remove(session.id)
+    }
+    if transfers.installed.get_view(session.id) is .Some(hash) && hash == digest {
+        let _ = transfers.installed.remove(session.id)
+    }
+    "{}"
+}
