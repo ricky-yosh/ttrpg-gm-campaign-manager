@@ -254,7 +254,10 @@ PYTHONPATH=tests python3 -B -m unittest lab.test_debug.Debug.test_j2_s6_ordinary
 
 Independent reviews split Q01–Q53 across storage, interfaces, table privacy
 and verification at `b3ad31d`. Follow-up review covered the integrated Map
-and Records changes through `76ed904`. The following findings changed the beta.
+and Records changes through `76ed904`. A final independent desk review of
+the remaining changes at `2b90e2f` found no new beta blocker. It covered
+Map forms, private comparisons, Activity, privacy and delivery scope.
+Runtime observations are recorded separately below.
 
 - **Q09.** The engine had a collector but no production caller. `1dccf6c`
   adds **Remove unused artwork** under GM Settings. Confirmation warns about
@@ -272,8 +275,62 @@ and Records changes through `76ed904`. The following findings changed the beta.
   cover bounded logs separately. Full-volume failure, locale, upgrade and
   damaged-log cases across all interfaces remain unqualified.
 
+## Paired Mac builds
+
+On 2026-12-23 UTC the release build at `260f95a` and development build at
+`5ecd191` had identical application and build sources. The release contained
+the CLI, owner, launcher, GM window, player and puzzle helper. Development
+also contained the Debug CLI and lab owner. The commands below ran on the
+Mac described under [tested tools](#tested-tools-and-targets). All packages
+and user actions were synthetic.
+
+- **Q01, Q04–06, Q13–15.** The smoke suite passed CLI discovery, media,
+  browsing, guarded edits, diagnostics, stdio, restore and missing-receipt
+  rejection. The owner process trial passed launch, scope, control loss,
+  lock replacement, crash recovery and handshake expiry. The app bundle's
+  own CLI and owner reopened a newly created 23-record campaign with two
+  sessions, a map, fog, three pins, three NPCs and one encounter.
+- **Q45–48.** The distribution scan checked the Mac plist, six executable
+  hashes, linked components, symbols and test-only exclusions. Ordinary
+  dev and distribution endpoints refused Debug. A targeted fault rolled
+  back one matching write. The separate J1-M.9 Apply retry and J2-S.7
+  offline diagnostics tests passed against the release CLI. See
+  [remaining diagnostic limits](#integration-review).
+- **Q26.** The release CLI, development lab owner, trusted test GM and
+  ordered receiver passed six selected J3 cases. The local manifest is
+  `build/evidence/reveal/J3-8wxagtdb/manifest.json`. These are fixed cases.
+  The seventh step and additional variants were outside this run.
+- **Q31, Q44.** J3-P.2 passed with the real Mac helper and the headless
+  receiver. The structural trial produced different private geometry with
+  the same five deliveries and redraw decisions for each hidden path. It
+  also checked a 256 × 256 fog edit and card previews. See
+  `build/evidence/reveal/J3-edcs0rxb/manifest.json` and
+  `build/evidence/render/J3-M-dytqdv3m/manifest.json`. The large-image
+  option, projector and full performance trial were excluded.
+- **Q05, Q17–18, Q22, Q36.** A regression at `2b90e2f` reproduced internal
+  condition keys in the encounter comparison. After the fix, 12 native
+  tests passed with zero lint findings. The [integrated hidden window](../tests/gm/run.py)
+  built from that revision passed with the paired CLI and lab owner. It
+  retained the two-line draft, focus and caret through an external pin
+  move, showed the quiet cue and saved both edits. This test never arms
+  the player. Combined GUI, CLI and ordered Pause remains a manual check.
+
+```sh
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1
+scripts/build.sh release
+scripts/build.sh dev
+scripts/test.sh --smoke
+PYTHONPATH=tests python3 -B -m unittest lab.test_debug.Debug.test_j1_m9_apply_rollback_and_retry
+python3 -B tests/diagnostics/trial.py build/release
+python3 -B tests/reveal/run.py --case J3-P.2 --specification docs/architecture/puzzles.md
+python3 -B tests/render/run.py
+scripts/test.sh pkg/gmforms pkg/gmactivity
+python3 -I tests/gm/run.py build/dev build/release
+```
+
 ## Open work
 
-Finish the paired Mac builds and the focused cross-module checks. Keep the
-branch local. Use [the queue](queue.md) for remaining manual checks and
-proposals. All implementation worktrees are idle and integrated.
+Use the [first session guide](../docs/beta.md) for beta testing. Work on
+`codex/dev` and keep it local. The implementation worktrees are integrated.
+The [queue](queue.md) separates remaining manual checks from proposals
+and trial defaults. No representative campaign or legacy import is approved.
