@@ -1,0 +1,79 @@
+namespace catalog;
+
+test "every advertised method has parseable discovery and a supported authority" {
+    let grants = capabilities()
+    for method in methods() {
+        let entry = std.json.decode<Description>(describe(method)?)?
+        assert entry.method == method
+        assert entry.source == "owner"
+        assert has(method)
+        assert entry.authority == capability(method)
+        assert grants.contains(entry.authority)
+        assert !std.json.Cursor.new(entry.params).field("additionalProperties")?.as_bool()?
+        assert std.json.Cursor.new(entry.example).kind()? == .Object
+    }
+}
+
+test "unavailable methods grant nothing and are not described" {
+    for method in ["", "debug.arm", "gm.publish", "settings.clearActivity", "map.apply", "sql"] {
+        assert !has(method)
+        assert capability(method).is_empty()
+        assert (try describe(method)).is_err()
+    }
+}
+
+test "history query advertises its input, paging limits and scope" {
+    let entry = std.json.decode<Description>(describe("history.query")?)?
+    let query = std.json.Cursor.new(entry.params)
+    assert entry.readOnly
+    assert entry.authority == "history.query"
+    assert query.field("required")?.index(0)?.as_str()? == "target"
+    assert query.field("properties")?.field("limit")?.field("maximum")?.as_u64()? == 50
+    let page = std.json.Cursor.new(entry.result).field("properties")?
+    assert page.field("incompleteHistory")?.field("type")?.as_str()? == "boolean"
+    assert page.field("groups")?.field("maxItems")?.as_u64()? == 50
+    assert page.field("count")?.field("maximum")?.as_u64()? == 50
+    let group = page.field("groups")?.field("items")?.field("properties")?
+    for name in ["key", "campaign", "epoch", "method", "head"] {
+        assert group.get_field(name)?.is_none()
+    }
+}
+
+test "discovery and dispatch require the same negotiated grants" {
+    let limited: Vec<str> = ["catalog", "history.query"]
+    assert available(limited) == ["catalog.methods", "catalog.describe", "history.query"]
+    assert !allowed("state.head", limited)
+    assert !allowed("map.replaceImage", ["media.write"])
+    assert !allowed("map.replaceImage", ["state.write"])
+    assert !allowed("map.replaceImage", ["state.write", "media.write"])
+    assert allowed("map.replaceImage", ["state.read", "state.write", "media.write"])
+    assert !allowed("campaign.edit", ["state.write"])
+    assert allowed("campaign.edit", ["state.read", "state.write"])
+    assert allowed("media.put", ["media.write"])
+    assert !allowed("invalid", [""])
+    assert available(capabilities()) == methods()
+}
+
+test "private map proposals require both grants and exclude trusted operations" {
+    assert !allowed("map.propose", ["structure.author"])
+    assert !allowed("map.propose", ["state.read"])
+    assert allowed("map.propose", ["structure.author", "state.read"])
+    let desc = describe("map.propose")?
+    assert desc.contains("road")
+    assert desc.contains("operations")
+    assert !desc.contains("map.apply")
+    assert valid_result("map.site", r#"{"map":"map:m","version":"1","sceneVersion":"1","site":{"id":"A_1","x":0,"y":0,"width":1,"height":2}}"#)
+}
+
+test "watch and suffix discovery bind both cursor fields" {
+    for method in ["state.watch", "state.changesSince"] {
+        let entry = std.json.decode<Description>(describe(method)?)?
+        let query = std.json.Cursor.new(entry.params)
+        let pair = query.field("dependentRequired")?
+        assert pair.field("epoch")?.index(0)?.as_str()? == "after"
+        assert pair.field("after")?.index(0)?.as_str()? == "epoch"
+        assert query.field("if")?.field("properties")?.field("epoch")?.field("const")?.as_str()? == ""
+        assert query.field("then")?.field("properties")?.field("after")?.field("const")?.as_str()? == ""
+        assert query.field("else")?.field("properties")?.field("after")?.field("pattern")?.as_str()? == std.json.Cursor.new(VERSION).field("pattern")?.as_str()?
+    }
+}

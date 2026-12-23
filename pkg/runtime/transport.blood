@@ -1,0 +1,117 @@
+namespace runtime;
+
+priv const HELLO_MS: u64 = 5000
+
+priv fn opened(mut clients: Sessions, mut server: ipc.Server, event: ipc.Event, now: u64)
+    needs { ipc.Native } {
+    if event.role == "gm" {
+        if clients.gm != 0 && clients.gm != event.id {
+            ipc.drop_client(mut server, event.id)
+            return
+        }
+        clients.gm = event.id
+    }
+    clients.pending.insert(event.id, now.saturating_add(HELLO_MS))
+}
+
+priv fn expire_pending(mut clients: Sessions, mut server: ipc.Server, now: u64) needs { ipc.Native } {
+    let expired: Vec<u64> = []
+    for id in clients.pending.keys_view() {
+        if now >= (clients.pending.get(id) ?? 0) { expired.push(id) }
+    }
+    for id in expired {
+        let _ = clients.pending.remove(id)
+        ipc.drop_client(mut server, id)
+    }
+}
+
+priv fn launch_gm(mut clients: Sessions, mut server: ipc.Server, params: str) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    require_empty(params)?
+    if clients.gm != 0 { return r#"{"launched":false}"# }
+    clients.gm = ipc.launch(mut server, "campaign-gm", "gm")?
+    r#"{"launched":true}"#
+}
+
+priv fn launch_player<H: Host>(mut host: H, mut server: ipc.Server) -> u64
+    needs { ipc.Native } fails { contract.Problem } {
+    let (name, fd) = host.player()
+    if name.is_empty() { return ipc.inherit(mut server, fd, "player")? }
+    ipc.launch(mut server, name, "player")?
+}
+
+priv fn close_player(mut clients: Sessions, mut server: ipc.Server) needs { ipc.Native } {
+    if clients.player != 0 { ipc.drop_client(mut server, clients.player) }
+    clients.player = 0
+    clients.output.clear()
+    clients.sent = 0
+}
+
+priv fn close_control(mut clients: Sessions, mut server: ipc.Server) needs { ipc.Native } {
+    close_player(mut clients, mut server)
+    if clients.gm != 0 { ipc.drop_client(mut server, clients.gm) }
+    clients.gm = 0
+    clients.gmProof = ""
+    for id in clients.connections.keys_view() {
+        if clients.connections.get_view(id) is .Some(session) {
+            if session.role == "gm-data" {
+                let _ = clients.watchers.remove(id)
+                ipc.drop_client(mut server, id)
+            }
+        }
+    }
+}
+
+priv fn changed(clients: Sessions, revision: u64, cutoff: u64) -> str fails { contract.Problem } {
+    let hint = sync.Head {
+        campaign: clients.owner.campaign.clone(), epoch: clients.owner.epoch.clone(),
+        revision: "$revision", cutoff: "$cutoff",
+    }
+    wire.request("", "state.changed", std.json.encode(hint))?
+}
+
+priv fn notify(clients: Sessions, mut server: ipc.Server, revision: u64, cutoff: u64)
+    needs { ipc.Native } fails { contract.Problem } {
+    if clients.watchers.len() == 0 { return }
+    let frame = changed(clients, revision, cutoff)?
+    for id in clients.watchers.items_view() {
+        // A full output queue closes the subscriber. Recovery goes via watch.
+        let _ = ipc.send(mut server, id, frame)
+    }
+}
+
+priv fn inherited<H: Host>(mut host: H, mut server: ipc.Server, event: ipc.Event, owner: wire.Hello)
+    needs { ipc.Native } {
+    let reply = host.event(event, owner) catch {
+        contract.Problem { .. } => {
+            ipc.drop_client(mut server, event.id)
+            return
+        }
+    }
+    if reply is .Some(frame) { let _ = ipc.send(mut server, event.id, frame) }
+}
+
+/// One maximum-size player delivery takes 256 chunks. Also bound retained
+/// lease renewals if a player stops reading before the next delivery.
+priv fn enqueue(mut clients: Sessions, move frames: Vec<str>) -> bool {
+    if clients.output.len() + frames.len() > 512 { return false }
+    for frame in move frames { clients.output.push(move frame) }
+    true
+}
+
+/// Preserve ordered delivery while letting a slow player yield to a safety
+/// stop. At most one frame plus the IPC queue threshold is pending in IPC.
+priv fn pump(mut clients: Sessions, mut server: ipc.Server) -> bool needs { ipc.Native } {
+    if clients.gm == 0 || !ipc.alive(server, clients.player) { return false }
+    let bytes: u64 = 0
+    while clients.sent < clients.output.len() {
+        if !ipc.alive(server, clients.gm) { return false }
+        if bytes >= ipc.FRAME_LIMIT || ipc.pending(server, clients.player) >= ipc.FRAME_LIMIT { return true }
+        if !ipc.send(mut server, clients.player, clients.output[clients.sent]) { return false }
+        bytes += clients.output[clients.sent].len()
+        clients.sent += 1
+    }
+    clients.output.clear()
+    clients.sent = 0
+    true
+}

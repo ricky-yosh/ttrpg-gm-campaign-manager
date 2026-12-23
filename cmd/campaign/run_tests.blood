@@ -1,0 +1,10 @@
+namespace campaign;
+
+test "machine descriptions preserve the catalog verbatim" {
+    let opts = options(["describe", "npc.update", "--json"])?
+    let info = catalog.reference(opts.words[1])?
+    assert std.json.Cursor.new(info).field("source")?.as_str()? == "local"
+    assert !catalog.valid_result("catalog.describe", info)
+    assert render(info, opts.json) == info
+    assert !render(info, false).is_empty()
+}

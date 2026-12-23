@@ -1,0 +1,111 @@
+namespace catalog;
+
+priv fn record(kinds: str, fields: Vec<Field>) -> str {
+    let body = fields.clone()
+    body.push(optional("visibility", r#"{"enum":["private","shared"],"default":"private"}"#))
+    body.push(optional("shared", array(TEXT)))
+    let shape = params(body)
+    params([field("id", typed_id(kinds)), field("body", "{\"anyOf\":[$shape,{\"type\":\"null\"}]}")])
+}
+
+priv fn marker(kind: str) -> str {
+    let fields: Vec<Field> = [
+        field("map", typed_id("map")), field("x", NUMBER), field("y", NUMBER), optional("target", TEXT),
+        optional("label", TEXT), optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+        optional("hidden", BOOLEAN),
+    ]
+    if kind == "pin" { fields.push(optional("caption", nullable(TEXT))) }
+    record(kind, fields)
+}
+
+priv fn edit() -> Spec {
+    let raster = r#"{"type":"integer","minimum":1,"maximum":4096}"#
+    let participant = params([
+        field("actor", typed_id("npc")), optional("token", TEXT), optional("conditions", array(TEXT)), optional("stats", TEXT),
+    ])
+    let rows: Vec<str> = [
+        record("npc|faction|location|item|thread|session", [
+            field("name", REQUIRED_TEXT), optional("text", TEXT), optional("links", array(ID)),
+            optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+        ]),
+        record("note", [field("session", typed_id("session")), field("text", TEXT), optional("links", array(ID))]),
+        record("affiliation", [
+            field("npc", typed_id("npc")), field("faction", typed_id("faction")),
+            field("kind", r#"{"enum":["membership","friendly","enemy","unclassified"]}"#), optional("role", TEXT),
+        ]),
+        record("encounter", [
+            field("name", REQUIRED_TEXT), optional("map", TEXT),
+            field("participants", array(participant)), field("turn", NUMBER),
+        ]),
+        record("map", [
+            field("name", REQUIRED_TEXT), field("width", DIMENSION), field("height", DIMENSION),
+            optional("image", TEXT), optional("publicImage", BOOLEAN), optional("originX", NUMBER), optional("originY", NUMBER),
+            optional("gridSize", DIMENSION), optional("snap", BOOLEAN), optional("fogWidth", raster),
+            optional("fogHeight", raster), optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+        ]),
+        marker("pin"), marker("token"),
+        record("fog", [field("map", typed_id("map")), optional("cells", TEXT)]),
+    ]
+    let choices = std.text.join(rows, ",")
+    let list = "{\"type\":\"array\",\"minItems\":1,\"items\":{\"oneOf\":[$choices]}}"
+    Spec {
+        params: guarded([field("rows", list)]), result: receipt(),
+        guards: "Expected versions for all writes (0 if absent), old and new references, links<id> for deletions, members:<faction slug> for affiliation changes.",
+        effects: "Replace typed records atomically. A null body deletes. Reuse a key only for the identical request in this epoch.",
+        example: r#"{"campaign":"c","epoch":"e","key":"k","expected":{"npc:n7":"0"},"rows":[{"id":"npc:n7","body":{"name":"Willow"}}]}"#,
+    }
+}
+
+priv fn gesture(method: str) -> Spec {
+    let stroke = method == "fog.edit"
+    let kind = if stroke { "fog" } else if method == "pin.move" { "pin" } else { "token" }
+    let fields: Vec<Field> = [field("id", typed_id(kind)), field("map", typed_id("map"))]
+    if stroke {
+        fields.push(field("value", r#"{"enum":[0,1]}"#))
+        fields.push(field("runs", r#"{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0}}}"#))
+    } else {
+        fields.push(field("x", NUMBER))
+        fields.push(field("y", NUMBER))
+    }
+    let example = match method {
+        "fog.edit" => r#"{"campaign":"c","epoch":"e","key":"f","expected":{"fog:f":"1","map:m":"1"},"id":"fog:f","map":"map:m","value":1,"runs":[[1,1,3]]}"#
+        "token.move" => r#"{"campaign":"c","epoch":"e","key":"m","expected":{"token:t":"2","map:m":"1"},"id":"token:t","map":"map:m","x":3,"y":7}"#
+        _ => r#"{"campaign":"c","epoch":"e","key":"m","expected":{"pin:p":"2","map:m":"1"},"id":"pin:p","map":"map:m","x":3,"y":7}"#
+    }
+    Spec {
+        params: guarded(fields), result: receipt(),
+        guards: "Exactly the target and map versions. Supply one key per gesture.",
+        effects: if stroke { "One undoable stroke. 1 reveals and 0 conceals changed cells." } else { "Commit one undoable move in map coordinates." },
+        limits: if stroke { "4096 sorted maximal runs [row,start,end) and 1048576 changed cells." } else { "Inside map bounds." },
+        example: move example,
+    }
+}
+
+priv const DIGEST: str = r#"{"type":"string","pattern":"^[0-9a-f]{64}$"}"#
+priv const HEX: str = r#"{"type":"string","pattern":"^([0-9a-f]{2})+$"}"#
+
+priv fn media(method: str) -> Spec fails { contract.Problem } {
+    let digest = field("digest", DIGEST)
+    let hex = field("hex", HEX)
+    match method {
+        "media.get" => Spec {
+            params: params([digest.clone()]), result: result([digest, hex]),
+            limits: "At most 524000 bytes encoded as lowercase hexadecimal.",
+            example: r#"{"digest":"3ff6c5463ace13c0f26a735ac1af2bb96ab8a9ba1cb4398359cf2466f63a4d1b"}"#,
+        }
+        "media.put" => Spec {
+            params: params([digest.clone(), hex]), result: result([digest]),
+            effects: "Install private immutable artwork by SHA-256 digest without referencing a campaign record.",
+            limits: "Canonical P6 PPM with RGB8 pixels, bounded by the request frame.",
+            example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,
+        }
+        "map.replaceImage" => Spec {
+            params: guarded([field("id", typed_id("map")), field("oldDigest", DIGEST), digest, hex]),
+            result: receipt(),
+            guards: "Expected map version and current digest. Only a private unlinked flat map with unchanged dimensions and calibration.",
+            effects: "Install artwork and commit the changed image reference.",
+            example: r#"{"campaign":"c","epoch":"e","key":"r","expected":{"map:m":"1"},"id":"map:m","oldDigest":"3ff6c5463ace13c0f26a735ac1af2bb96ab8a9ba1cb4398359cf2466f63a4d1b","digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,
+        }
+        _ => fail contract.Problem { kind: "method.not_found" }
+    }
+}

@@ -1,0 +1,115 @@
+namespace catalog;
+
+// Validate only the result shapes built here. Owner extensions are allowed.
+// The wire decoder already guarantees a single bounded, duplicate-free value.
+priv fn valid_object(value: std.json.Cursor, shape: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if value.kind()? != .Object { return false }
+    if shape.get_field("required")? is .Some(names) {
+        let items = names
+        while items.next_elem()? is .Some(name) {
+            if value.get_field(name.as_str()?)?.is_none() { return false }
+        }
+    }
+    let properties = shape.get_field("properties")?
+    let extra = shape.get_field("additionalProperties")?
+    let members = value
+    while members.next_field()? is .Some(member) {
+        if properties is .Some(fields) {
+            if fields.get_field(member.key_str()?)? is .Some(child) {
+                if !valid(member.value, child)? { return false }
+            }
+        } else if extra is .Some(rule) {
+            if !valid(member.value, rule)? { return false }
+        }
+    }
+    true
+}
+
+priv fn valid_text(text: str, shape: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if text.len() < shape.u64_or("minLength", 0)? || text.len() > shape.u64_or("maxLength", std.u64.MAX)? { return false }
+    let .Some(rule) = shape.get_field("pattern")? else { return true }
+    let pattern = rule.as_str()?
+    if pattern == std.json.Cursor.new(VERSION).field("pattern")?.as_str()? {
+        return (try contract.version(text)).is_ok()
+    }
+    let slug = pattern == std.json.Cursor.new(SLUG).field("pattern")?.as_str()?
+    if !slug && pattern != std.json.Cursor.new(ID).field("pattern")?.as_str()? {
+        if pattern == std.json.Cursor.new(TOKEN).field("pattern")?.as_str()? && text.len() != 32 { return false }
+        if pattern == std.json.Cursor.new(DIGEST).field("pattern")?.as_str()? && text.len() != 64 { return false }
+        if text.is_empty() || text.len() % 2 != 0 { return false }
+        for i in 0..text.len() {
+            let c = text.byte(i)
+            if !(c >= 'a' && c <= 'f') && !(c >= '0' && c <= '9') { return false }
+        }
+        return true
+    }
+    if text.len() > 129 { return false }
+    let parts = text.split(":")
+    if parts.len() != (if slug { 1 } else { 2 }) { return false }
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i].len() > 64 { return false }
+        for j in 0..parts[i].len() {
+            let c = parts[i].byte(j)
+            if c >= 'a' && c <= 'z' { continue }
+            if (!slug && i == 0) || !(c == '-' || c == '_' || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
+                return false
+            }
+        }
+    }
+    true
+}
+
+priv fn valid(value: std.json.Cursor, shape: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if shape.get_field("anyOf")? is .Some(nullable) {
+        return value.kind()? == .Null || valid(value, nullable.index(0)?)?
+    }
+    if shape.get_field("enum")? is .Some(choices) {
+        let items = choices
+        while items.next_elem()? is .Some(choice) {
+            if choice.as_str()? == value.as_str()? { return true }
+        }
+        return false
+    }
+    let .Some(t) = shape.get_field("type")? else { return true }
+    match t.as_str()? {
+        "object" => valid_object(value, shape)?
+        "array" => {
+            let list = value
+            let rule = shape.field("items")?
+            let count: u64 = 0
+            while list.next_elem()? is .Some(item) {
+                count += 1
+                if !valid(item, rule)? { return false }
+            }
+            count >= shape.u64_or("minItems", 0)? && count <= shape.u64_or("maxItems", std.u64.MAX)?
+        }
+        "integer" => {
+            let n = value.as_u64()?
+            n >= shape.u64_or("minimum", 0)? && n <= shape.u64_or("maximum", std.u64.MAX)?
+        }
+        "boolean" => value.kind()? == .Bool
+        "string" => valid_text(value.as_str()?, shape)?
+        _ => false
+    }
+}
+
+priv fn valid_page(value: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let next = value.get_field("next")?.is_some()
+    let checkpoint = value.get_field("checkpoint")?.is_some()
+    if next && checkpoint { return false }
+    let groups = value.field("groups")?
+    let count: u64 = 0
+    while groups.next_elem()? is .Some(_) { count += 1 }
+    if count != value.field("count")?.as_u64()? { return false }
+    if value.field("incompleteHistory")?.as_bool()? { return !next && !checkpoint && count == 0 }
+    !next || count > 0
+}
+
+pub fn valid_result(method: str, json: str) -> bool {
+    if method == "history.query" && json.len() > 524288 { return false }
+    let spec = specification(method) catch { contract.Problem { .. } => return false }
+    let value = std.json.Cursor.new(json)
+    try {
+        valid(value, std.json.Cursor.new(spec.result))? && (method != "history.query" || valid_page(value)?)
+    } catch { std.json.Bad { .. } => false }
+}

@@ -1,0 +1,26 @@
+namespace labtool;
+
+test "large-v1 partitions 5000 NPCs and membership edges across 50 bounded groups" {
+    let hello = wire.Hello { packageId: "p", nonce: "n", campaign: "c", epoch: "e", capabilities: [] }
+    let ids: Set<str> = Set.new()
+    for i in 0..50 {
+        let group = faction(hello, 17, i, "1", "2")
+        assert group.expected.get("members:f$i")? == "0"
+        assert group.expected.get("session:one")? == "1"
+        assert group.expected.get("map:lands")? == (if i == 0 { "0" } else { "2" })
+        let json = std.json.encode(group)
+        assert json.len() < 65536
+        let _ = wire.request("s", "campaign.edit", json)?
+        for put in group.rows {
+            assert ids.insert(put.id.clone())
+            assert group.expected.get(put.id)? == "0"
+        }
+    }
+    assert ids.len() == 11101
+    for n in 0..5000 {
+        assert ids.contains("npc:n$n")
+        assert ids.contains("affiliation:a$n")
+    }
+    assert ids.contains("pin:p17")
+    assert !ids.contains("pin:p37")
+}

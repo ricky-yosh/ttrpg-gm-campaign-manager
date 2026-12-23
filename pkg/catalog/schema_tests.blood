@@ -1,0 +1,9 @@
+namespace catalog;
+
+test "requests close named fields and results allow future fields" {
+    let value = params([field("name", TEXT), optional("actor", ACTOR)])
+    let cursor = std.json.Cursor.new(value)
+    assert !cursor.field("additionalProperties")?.as_bool()?
+    assert cursor.field("required")?.index(0)?.as_str()? == "name"
+    assert std.json.Cursor.new(schema(receipt())).field(r"$schema")?.as_str()? == "https://json-schema.org/draft/2020-12/schema"
+}

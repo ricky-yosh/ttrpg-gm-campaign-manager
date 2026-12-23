@@ -1,0 +1,52 @@
+namespace labowner;
+
+@derive(std.Json)
+priv struct Swap {
+    kind: str = "swap",
+    width: u64,
+    height: u64,
+    pixels: str,
+    redraw: bool,
+}
+
+priv fn packet(mut sink: ipc.Client, kind: str, raw: str) needs { ipc.Native } fails { contract.Problem } {
+    ipc.write(mut sink, "{\"kind\":\"$kind\",\"raw\":${std.json.encode(raw)}}\n", 500)?
+}
+
+/// One synthetic route per generation. Keep the production receiver,
+/// deadlines, image decoder and ACK bytes in the path. The capture stream
+/// is the test display. A failed handoff must never acknowledge a swap.
+priv fn capture() needs { ipc.Native, vault.Native } fails { contract.Problem } {
+    let player = ipc.channel(3)?
+    defer { ipc.close(move player) }
+    let sink = ipc.channel(4)?
+    defer { ipc.close(move sink) }
+    let receiver = presenter.Receiver.new()
+    defer {
+        presenter.blank(mut receiver)
+        let _ = try ipc.write(mut sink, "{\"kind\":\"blank\"}\n", 500)
+    }
+    while !presenter.expired(mut receiver, ipc.now_ms()) {
+        let frame = ipc.read(mut player, 25) catch {
+            e => {
+                if e.kind == "ipc.timeout" { continue }
+                if e.kind == "ipc.closed" { return }
+                fail e
+            }
+        }
+        packet(mut sink, "wire", frame)?
+        let delivery = presenter.receive(mut receiver, frame, ipc.now_ms()) { s => vault.digest(s) }?
+        if !delivery.ack.is_empty() {
+            let image = presenter.image(receiver)
+            let swap = std.json.encode(Swap {
+                width: image.width, height: image.height, pixels: image.pixels, redraw: delivery.redraw,
+            })
+            if presenter.expired(mut receiver, ipc.now_ms()) { return }
+            ipc.write(mut sink, "$swap\n", 500)?
+            if presenter.expired(mut receiver, ipc.now_ms()) { return }
+            ipc.write(mut player, delivery.ack, 500)?
+            packet(mut sink, "ack", delivery.ack)?
+        }
+        ipc.write(mut sink, "{\"kind\":\"done\"}\n", 500)?
+    }
+}

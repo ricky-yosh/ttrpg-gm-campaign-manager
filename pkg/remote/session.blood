@@ -1,0 +1,173 @@
+namespace remote;
+
+priv const TIMEOUT_MS: u64 = 30000
+
+/// One outstanding request. Hints are wakeups, never data or cursor advances.
+pub linear struct Session {
+    pub client: ipc.Client,
+    pub hello: wire.Hello,
+    priv sequence: u64 = 0,
+    priv pending: str = "",
+    priv usable: bool = true,
+}
+
+pub fn attach(path: str, ownerExe: str) -> Session needs { ipc.Native } fails { contract.Problem } {
+    attach_scoped(path, ownerExe, [], "")?
+}
+
+pub fn attach_scoped(path: str, ownerExe: str, capabilities: Vec<str>, proof: str) -> Session
+    needs { ipc.Native } fails { contract.Problem } {
+    // A final disconnect may have already started owner shutdown. Retry
+    // discovery once only before a data request has been submitted.
+    handshake(path, ownerExe, capabilities, proof) catch {
+        e => {
+            if e.kind != "ipc.closed" { fail e }
+            handshake(path, ownerExe, capabilities, proof)?
+        }
+    }
+}
+
+priv fn handshake(path: str, ownerExe: str, capabilities: Vec<str>, proof: str) -> Session
+    needs { ipc.Native } fails { contract.Problem } {
+    let client = ipc.attach(path, ownerExe)?
+    errdefer ipc.close(move client)
+    let offer = wire.Hello {
+        packageId: client.identity.clone(), nonce: client.nonce.clone(),
+        campaign: "", epoch: "", capabilities: capabilities.clone(), proof: proof.clone(),
+    }
+    let frame = wire.request("hello", "hello", std.json.encode(offer))?
+    ipc.write(mut client, frame, TIMEOUT_MS)?
+    let answer = wire.parse_response(ipc.read(mut client, TIMEOUT_MS)?, "hello")?
+    let hello = wire.check_hello(answer, offer)?
+    Session { client: move client, hello: move hello }
+}
+
+pub fn close(move session: Session) needs { ipc.Native } {
+    let Session { client, .. } = move session
+    ipc.close(move client)
+}
+
+priv fn malformed() -> contract.Problem {
+    contract.Problem { kind: "invalid.response" }
+}
+
+priv fn bound(hello: wire.Hello, json: str) -> bool {
+    let value = std.json.Cursor.new(json)
+    try {
+        value.field("campaign")?.as_str()? == hello.campaign && value.field("epoch")?.as_str()? == hello.epoch
+    } catch { std.json.Bad { .. } => false }
+}
+
+priv fn hint(frame: str, hello: wire.Hello) -> str fails { contract.Problem } {
+    let event = wire.parse_request(frame) catch { contract.Problem { .. } => fail malformed() }
+    if !event.id.is_empty() || event.method != "state.changed" ||
+        !catalog.valid_result("state.head", event.params) || !bound(hello, event.params) {
+        fail malformed()
+    }
+    event.params
+}
+
+/// Return pending state.changed params, or an empty string on timeout.
+pub fn poll(mut session: Session, timeoutMs: u64) -> str needs { ipc.Native } fails { contract.Problem } {
+    if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
+    if !session.pending.is_empty() { return std.mem.take(mut session.pending) }
+    errdefer { session.usable = false }
+    let frame = ipc.read(mut session.client, timeoutMs) catch {
+        e => {
+            if e.kind == "ipc.timeout" { return "" }
+            fail e
+        }
+    }
+    hint(frame, session.hello)?
+}
+
+// An accepted write can outlive the connection. Only an explicit owner error
+// settles it here. A missing or uncorrelated answer requires receipt lookup.
+priv fn lost(method: str, problem: contract.Problem) -> contract.Problem {
+    if catalog.capability(method) == "state.write" || method == "map.replaceImage" {
+        return contract.Problem { kind: "write.uncertain" }
+    }
+    problem.clone()
+}
+
+priv fn receive(mut session: Session) -> str needs { ipc.Native } fails { contract.Problem } {
+    let deadline = ipc.now_ms().saturating_add(TIMEOUT_MS)
+    while true {
+        let remaining = deadline.saturating_sub(ipc.now_ms())
+        if remaining == 0 { fail contract.Problem { kind: "ipc.timeout" } }
+        let frame = ipc.read(mut session.client, remaining)?
+        let hasMethod = std.json.Cursor.new(frame).get_field("method") catch {
+            std.json.Bad { .. } => fail malformed()
+        }
+        if hasMethod.is_none() { return frame }
+        session.pending = hint(frame, session.hello)?
+    }
+    fail malformed()
+}
+
+priv fn correlated(method: str, params: str, value: str, hello: wire.Hello) -> bool {
+    if !catalog.valid_result(method, value) { return false }
+    if method.starts_with("state.") { return bound(hello, value) }
+    if method == "catalog.methods" {
+        let names = std.json.decode<Vec<str>>(value) catch { std.json.Bad { .. } => return false }
+        let eligible = catalog.available(hello.capabilities)
+        if names.len() > eligible.len() { return false }
+        for name in names {
+            if !eligible.contains(name) { return false }
+        }
+        return true
+    }
+    if method == "catalog.describe" {
+        let name = try { std.json.Cursor.new(value).field("method")?.as_str()? } catch {
+            std.json.Bad { .. } => return false
+        }
+        if !catalog.allowed(name, hello.capabilities) { return false }
+    }
+    if method == "receipt.get" {
+        return try {
+            let receipt = std.json.Cursor.new(value).field("receipt")?
+            receipt.kind()? == .Null || receipt.field("key")?.as_str()? == std.json.Cursor.new(params).field("key")?.as_str()?
+        } catch { std.json.Bad { .. } => false }
+    }
+    let field = match method {
+        "catalog.describe" => "method"
+        "record.get" | "npc.get" => "id"
+        "media.get" | "media.put" => "digest"
+        _ if catalog.capability(method) == "state.write" || method == "map.replaceImage" => "key"
+        _ => return true
+    }
+    try {
+        std.json.Cursor.new(params).field(field)?.as_str()? == std.json.Cursor.new(value).field(field)?.as_str()?
+    } catch { std.json.Bad { .. } => false }
+}
+
+pub fn request(mut session: Session, method: str, params: str) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    if !session.usable { fail contract.Problem { kind: "ipc.closed" } }
+    if !catalog.has(method) { fail contract.Problem { kind: "method.not_found" } }
+    if !catalog.allowed(method, session.hello.capabilities) { fail contract.Problem { kind: "access.denied" } }
+    session.sequence += 1
+    let id = "r${session.sequence}"
+    let frame = wire.request(id, method, params)?
+    let answer = try {
+        ipc.write(mut session.client, frame, TIMEOUT_MS)?
+        receive(mut session)?
+    } catch {
+        e => {
+            session.usable = false
+            fail lost(method, e)
+        }
+    }
+    let value = wire.parse_response(answer, id) catch {
+        e => {
+            if e.kind != "invalid.response" { fail e }
+            session.usable = false
+            fail lost(method, e)
+        }
+    }
+    if !correlated(method, params, value, session.hello) {
+        session.usable = false
+        fail lost(method, malformed())
+    }
+    value
+}

@@ -1,0 +1,112 @@
+namespace runtime;
+
+priv fn bindings() -> Sessions {
+    Sessions { owner: wire.Hello {
+        packageId: "p", nonce: "n", campaign: "c", epoch: "e", capabilities: catalog.capabilities(),
+    } }
+}
+
+priv fn fresh(mut clients: Sessions, id: u64, role: str) -> ipc.Event {
+    clients.pending.insert(id, 5000)
+    ipc.Event { kind: "frame", id, role: role.clone() }
+}
+
+test "a scoped caller must present its proof and exact grants to resume" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let request = clients.owner.clone()
+        request.capabilities = ["catalog", "history.query"]
+        let one = fresh(mut clients, 1, "data")
+        let first = login(mut clients, one, std.json.encode(request))?
+        assert !first.session.editor
+        assert !first.response.proof.is_empty()
+        let two = fresh(mut clients, 2, "data")
+        let other = login(mut clients, two, std.json.encode(request))?
+        assert other.session.caller != first.session.caller
+        request.proof = first.response.proof.clone()
+        request.capabilities = ["history.query", "catalog"]
+        let again = login(mut clients, two, std.json.encode(request))?
+        assert again.session.caller == first.session.caller
+        assert again.response.proof == request.proof
+        let restarted = bindings()
+        let restartedPeer = fresh(mut restarted, 1, "data")
+        assert (try login(mut restarted, restartedPeer, std.json.encode(request))).is_err()
+        request.capabilities.push("state.read")
+        assert (try login(mut clients, two, std.json.encode(request))).is_err()
+        request.capabilities = []
+        assert (try login(mut clients, two, std.json.encode(request))).is_err()
+        request.proof = ""
+        let full = login(mut clients, two, std.json.encode(request))?
+        assert full.session.editor
+        assert full.response.proof.is_empty()
+        assert full.session.caller == "local"
+    }
+}
+
+test "only the inherited GM socket binds control and its proof grants data only" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let hello = clients.owner.clone()
+        hello.capabilities = []
+        hello.packageId = ""
+        hello.nonce = ""
+        let gm = fresh(mut clients, 11, "gm")
+        let data = fresh(mut clients, 12, "data")
+        assert (try login(mut clients, data, std.json.encode(hello))).is_err()
+        assert (try login(mut clients, gm, std.json.encode(hello))).is_err()
+        clients.gm = 11
+        let control = login(mut clients, gm, std.json.encode(hello))?
+        assert control.session.role == "gm"
+        assert control.response.capabilities == ["gm.control"]
+        register(mut clients, move control)
+        assert (try login(mut clients, gm, std.json.encode(hello))).is_err()
+        let session = clients.connections.get(11)?
+        validate_binding(clients, session, gm)?
+        assert (try validate_binding(clients, session, data)).is_err()
+        hello = clients.owner.clone()
+        hello.proof = clients.gmProof.clone()
+        hello.capabilities = ["gm.control"]
+        assert (try login(mut clients, data, std.json.encode(hello))).is_err()
+        hello.capabilities = []
+        let ordinary = login(mut clients, data, std.json.encode(hello))?
+        assert ordinary.session.role == "gm-data"
+        assert !ordinary.session.capabilities.contains("gm.control")
+        validate_binding(clients, ordinary.session, data)?
+        clients.gm = 0
+        clients.gmProof = ""
+        assert (try validate_binding(clients, ordinary.session, data)).is_err()
+        assert (try validate_binding(clients, session, gm)).is_err()
+        assert (try login(mut clients, data, std.json.encode(hello))).is_err()
+    }
+}
+
+test "wrong handshake and stale session bindings deny data" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let event = fresh(mut clients, 4, "data")
+        let req = clients.owner.clone()
+        req.epoch = "old"
+        assert (try login(mut clients, event, std.json.encode(req))).is_err()
+        req.epoch = "e"
+        let user = login(mut clients, event, std.json.encode(req))?
+        validate_binding(clients, user.session, event)?
+        clients.owner.nonce = "new"
+        assert (try validate_binding(clients, user.session, event)).is_err()
+    }
+}
+
+test "a full proof registry expires the oldest proof without reassigning the caller" {
+    provide { vault.Native } {
+        let clients = bindings()
+        let reply = clients.owner.clone()
+        reply.capabilities = ["history.query"]
+        for id in 1..=1024 {
+            clients.scopes.insert("p-$id", Scope { caller: "scope-$id", grants: reply.capabilities.clone() })
+        }
+        let newest = scoped(mut clients, 1025, "", mut reply)?
+        assert newest == "scope-1025"
+        assert clients.scopes.len() == 1024
+        assert (try scoped(mut clients, 1026, "p-1", mut reply)).is_err()
+        assert scoped(mut clients, 1027, "p-2", mut reply)? == "scope-2"
+    }
+}

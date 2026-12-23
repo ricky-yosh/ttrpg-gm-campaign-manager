@@ -1,0 +1,38 @@
+namespace labtool;
+
+/// large-v1 extends clue-v1. One faction per atomic group. Every referenced
+/// record is either created in the group or guarded by its observed version.
+priv fn add(mut edit: contract.Edit, id: str, body: str) {
+    edit.expected.insert(id.clone(), "0")
+    edit.rows.push(contract.Put { id: id.clone(), body: body.clone() })
+}
+
+priv fn faction(
+    owner: wire.Hello, seed: u64, index: u64, session: str, map: str,
+) -> contract.Edit {
+    let group = contract.Edit {
+        campaign: owner.campaign.clone(), epoch: owner.epoch.clone(),
+        key: "large-v1-$seed-$index", rows: [], expected: Map.new(),
+    }
+    group.expected.insert("session:one", session.clone())
+    group.expected.insert("members:f$index", "0")
+    if index == 0 {
+        add(mut group, "map:lands", r#"{"name":"PRIVATE-MAP-9","width":100,"height":100}"#)
+    } else {
+        group.expected.insert("map:lands", map.clone())
+    }
+    add(mut group, "faction:f$index", "{\"name\":\"Guild $index\"}")
+    add(mut group, "note:n$index",
+        "{\"session\":\"session:one\",\"text\":\"PRIVATE-NOTE-$index\",\"links\":[\"faction:f$index\"]}")
+    for i in 0..100 {
+        let n = (seed % 5000 + index * 100 + i) % 5000
+        add(mut group, "npc:n$n", "{\"name\":\"Ranger $n\"}")
+        add(mut group, "affiliation:a$n",
+            "{\"npc\":\"npc:n$n\",\"faction\":\"faction:f$index\",\"kind\":\"membership\"}")
+        if i < 20 {
+            add(mut group, "pin:p$n",
+                "{\"map\":\"map:lands\",\"target\":\"npc:n$n\",\"x\":${n % 100},\"y\":${n / 100}}")
+        }
+    }
+    group
+}

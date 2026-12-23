@@ -1,0 +1,111 @@
+namespace runtime;
+
+priv struct Scope {
+    priv caller: str,
+    priv grants: Vec<str>,
+}
+
+priv struct Sessions {
+    priv owner: wire.Hello,
+    priv scopes: Map<str, Scope> = Map.new(),
+    priv connections: Map<u64, wire.Session> = Map.new(),
+    priv pending: Map<u64, u64> = Map.new(),
+    priv watchers: Set<u64> = Set.new(),
+    priv gm: u64 = 0,
+    priv gmProof: str = "",
+    priv player: u64 = 0,
+    priv output: Vec<str> = [],
+    priv sent: u64 = 0,
+}
+
+priv struct Login {
+    priv session: wire.Session,
+    priv response: wire.Hello,
+}
+
+priv fn same_grants(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for cap in a {
+        if !b.contains(cap) { return false }
+    }
+    true
+}
+
+/// A scoped proof resumes precisely the original caller and grant set in
+/// this owner instance. It cannot request control, widen access or identify a
+/// principal after restart. A page cursor is never accepted as proof.
+priv fn scoped(mut clients: Sessions, id: u64, proof: str, mut reply: wire.Hello) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    if !proof.is_empty() {
+        let .Some(scope) = clients.scopes.get_view(proof) else { fail problem("access.denied") }
+        if !same_grants(scope.grants, reply.capabilities) { fail problem("access.denied") }
+        reply.proof = proof.clone()
+        return scope.caller.clone()
+    }
+    if same_grants(reply.capabilities, clients.owner.capabilities) { return "local" }
+    if clients.scopes.len() >= 1024 {
+        let oldest = clients.scopes.keys_view()[0].clone()
+        let _ = clients.scopes.shift_remove(oldest)
+    }
+    reply.proof = vault.nonce()
+    let caller = "scope-$id"
+    clients.scopes.insert(reply.proof.clone(), Scope { caller: caller.clone(), grants: reply.capabilities.clone() })
+    caller
+}
+
+priv fn login(mut clients: Sessions, event: ipc.Event, params: str) -> Login
+    needs { vault.Native } fails { contract.Problem } {
+    if !clients.pending.contains(event.id) { fail problem("access.denied") }
+    let requested = wire.parse_hello(params)?
+    let caller = ""
+    let role = event.role.clone()
+    let owner = clients.owner.clone()
+    let response = if role == "gm" {
+        if clients.gm != event.id || !requested.proof.is_empty() { fail problem("access.denied") }
+        owner.capabilities = ["gm.control"]
+        owner.proof = vault.nonce()
+        caller = "gm-${event.id}"
+        wire.trusted_hello(params, owner)?
+    } else {
+        if role != "data" { fail problem("access.denied") }
+        let reply = wire.hello(params, owner)?
+        if !clients.gmProof.is_empty() && clients.gmProof == requested.proof {
+            if !same_grants(reply.capabilities, owner.capabilities) { fail problem("access.denied") }
+            reply.proof = requested.proof.clone()
+            role = "gm-data"
+            caller = "gm-${clients.gm}"
+        } else {
+            caller = scoped(mut clients, event.id, requested.proof, mut reply)?
+        }
+        reply
+    }
+    let session = wire.Session {
+        id: event.id, role: role.clone(), caller, generation: response.nonce.clone(),
+        editor: role == "gm" || response.capabilities.contains("state.read"),
+        capabilities: response.capabilities.clone(), packageId: response.packageId.clone(),
+        nonce: response.nonce.clone(), campaign: response.campaign.clone(), epoch: response.epoch.clone(),
+    }
+    Login { session, response }
+}
+
+priv fn register(mut clients: Sessions, move auth: Login) {
+    let _ = clients.pending.remove(auth.session.id)
+    if auth.session.role == "gm" { clients.gmProof = auth.response.proof }
+    clients.connections.insert(auth.session.id, move auth.session)
+}
+
+priv fn validate_binding(clients: Sessions, session: wire.Session, event: ipc.Event) fails { contract.Problem } {
+    let owner = clients.owner
+    if session.id != event.id || session.packageId != owner.packageId || session.nonce != owner.nonce ||
+        session.campaign != owner.campaign || session.epoch != owner.epoch {
+        fail problem("binding.mismatch")
+    }
+    if session.role == "gm" {
+        if event.role != "gm" || clients.gm != session.id || clients.gmProof.is_empty() {
+            fail problem("access.denied")
+        }
+    } else if event.role != "data" ||
+        (session.role == "gm-data" && (clients.gm == 0 || session.caller != "gm-${clients.gm}")) {
+        fail problem("access.denied")
+    }
+}
