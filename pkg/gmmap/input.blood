@@ -104,7 +104,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Create => return apply_import(mut s, mut c, ctx, false)?
         .Replace => return apply_import(mut s, mut c, ctx, true)?
         .Discard => discard_import(mut s)
-        .AddFog => return add_fog(s, mut c, ctx)?
+        .AddFog => return add_fog(s, c, ctx)?
         .Input(e) => return pointer(mut s, c, ctx, e) catch {
             contract.Problem { kind, .. } => {
                 cancel(mut s)

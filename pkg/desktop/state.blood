@@ -249,6 +249,10 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
     match move effect {
         .None => {}
         .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))
+        .CreateFog(edit) => {
+            if port != .Map { fail issue("access.denied") }
+            enqueue(mut s, port, "campaign.edit", .CreateFog(move edit))
+        }
         .Call { method, params, key } => {
             if method == "media.collect" && (port != .Activity || params != "{}" || !key.is_empty() ||
                 s.tab != .Settings || !s.safe || !gmactivity.collection_ready(s.activity, s.c, s.ctx)) {

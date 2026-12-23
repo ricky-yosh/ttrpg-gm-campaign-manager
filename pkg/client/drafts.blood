@@ -11,6 +11,7 @@ priv struct Pending {
     key: str,
     cursor: u64,
     submitted: Map<str, str>,
+    generated: bool = false,
     revision: u64 = 0,
 }
 
@@ -65,14 +66,35 @@ pub fn save_as(mut state: State, id: str, newId: str) fails { contract.Problem }
 
 /// Register only the intended rows. The adapter supplies normalized typed
 /// bodies and all guards observed while editing. The owner validates them.
-pub fn submit(mut state: State, command: contract.Edit) fails { contract.Problem } {
+priv fn submission(state: State, command: contract.Edit) -> Pending fails { contract.Problem } {
     if !ready(state) || command.campaign != state.binding.campaign ||
         command.epoch != state.binding.epoch { fail denied() }
     if command.key.is_empty() || command.rows.is_empty() { fail invalid() }
     for id in command.expected.keys_view() {
         if command.expected.lookup(id) != .Some(committed(state, id).version) { fail conflict() }
     }
-    let pending = Pending { key: command.key.clone(), cursor: state.cache.cursor, submitted: Map.new() }
+    Pending { key: command.key.clone(), cursor: state.cache.cursor, submitted: Map.new() }
+}
+
+/// Add concealed fog has no user-entered body. Track its receipt and feed
+/// like a save without inventing a draft the Records browser cannot display.
+pub fn submit_fog(mut state: State, command: contract.Edit) fails { contract.Problem } {
+    let pending = submission(state, command)?
+    if command.actor != "human" || command.rows.len() != 1 || command.expected.len() != 2 { fail invalid() }
+    let row = command.rows[0]
+    if !row.id.starts_with("fog:") || state.drafts.contains(row.id) || state.cache.rows.contains(row.id) ||
+        command.expected.get_view(row.id) != .Some("0") { fail invalid() }
+    let fog = std.json.decode<maps.Fog>(row.body) catch { std.json.Bad { .. } => fail invalid() }
+    let .Some(board) = state.cache.rows.get_view(fog.map) else { fail invalid() }
+    if !fog.map.starts_with("map:") || board.body == "null" || !command.expected.contains(fog.map) ||
+        fog != (maps.Fog { map: fog.map.clone() }) { fail invalid() }
+    pending.generated = true
+    pending.submitted.insert(row.id.clone(), row.body.clone())
+    state.pending = .Some(pending)
+}
+
+pub fn submit(mut state: State, command: contract.Edit) fails { contract.Problem } {
+    let pending = submission(state, command)?
     for row in command.rows {
         let .Some(draft) = state.drafts.get_view(row.id) else { fail invalid() }
         if pending.submitted.contains(row.id) || draft.local != row.body { fail invalid() }
@@ -108,6 +130,10 @@ priv fn reconcile(mut state: State) fails { contract.Problem } {
             offline(mut state)
             fail conflict()
         }
+    }
+    if pending.generated {
+        conflicts(mut state)
+        return
     }
     for id in pending.submitted.keys_view() {
         let .Some(draft) = state.drafts.remove(id) else { continue }
@@ -155,6 +181,7 @@ pub fn rejected(mut state: State, binding: sync.Binding, key: str) fails { contr
     check(state, binding)?
     if state.cache.stale || key.is_empty() || key != pending_key(state) { fail invalid() }
     let .Some(p) = state.pending.take() else { fail invalid() }
+    if p.generated { return }
     for id in p.submitted.keys_view() {
         let .Some(draft) = state.drafts.get_view(id) else { continue }
         if draft.local == draft.base.body && draft.incoming.is_none() {

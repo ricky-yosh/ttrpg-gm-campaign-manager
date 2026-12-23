@@ -50,3 +50,23 @@ test "discarding an import does not release a matching reader mid-stream" {
     let .Call { method, params, .. } = media(mut f.s, f.c) else { fail invalid() }
     assert method == "media.getPart" && params.contains("\"offset\":3")
 }
+
+test "Add concealed fog retries the same available ID without creating a hidden editor draft" {
+    let f = fixture()?
+    let _ = f.c.cache.rows.remove("fog:f")
+    refresh(mut f.s, f.c, f.ctx)
+    client.edit(mut f.c, "note:n", "private text")?
+    let draft = f.c.drafts.clone()
+    let .CreateFog(first) = update(mut f.s, mut f.c, f.ctx, .AddFog)? else { fail invalid() }
+    assert f.c.drafts == draft && first.rows[0].id == "fog:sheet-1"
+    assert first.expected.get("map:m")? == "1" && first.expected.get("fog:sheet-1")? == "0"
+    assert decode<maps.Fog>(first.rows[0].body)? == (maps.Fog { map: "map:m" })
+    assert (try client.submit(mut f.c, first)).is_err()
+    client.submit_fog(mut f.c, first)?
+    let binding = sync.Binding { campaign: "c", epoch: "e", connection: 1, identity: "test", nonce: "owner" }
+    client.rejected(mut f.c, binding, first.key)?
+    reply(mut f.s, gmview.Reply { method: "campaign.edit", error: "storage.write_failed" })?
+    f.ctx.key = "retry"
+    let .CreateFog(retry) = update(mut f.s, mut f.c, f.ctx, .AddFog)? else { fail invalid() }
+    assert retry.key != first.key && retry.rows == first.rows && f.c.drafts == draft
+}

@@ -19,6 +19,7 @@ pub struct Context {
 pub enum Effect {
     None
     Save(contract.Edit)
+    CreateFog(contract.Edit)
     Call { pub method: str, pub params: str, pub key: str = "" }
     ShowMap(str)
     Select(str)
