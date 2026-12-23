@@ -1,0 +1,118 @@
+namespace engine
+
+/// One linear handle spans database admission through shutdown. The runtime
+/// holds the package and election locks throughout this lifetime.
+pub linear struct Owner {
+    priv path: str,
+    priv identity: str,
+    priv nonce: str,
+    priv db: storage.Db,
+    priv state: storage.State,
+    priv stack: history.Session,
+    priv registry: audit.Registry,
+    priv streams: Map<u64, sync.Stream> = Map.new(),
+    priv streamLimits: sync.Limits = sync.Limits {},
+    priv transfers: Transfers = Transfers {},
+    priv stagedMedia: Set<str> = Set.new(),
+    priv liveMedia: Set<str> = Set.new(),
+    priv display: presenter.Owner,
+    priv game: puzzlerun.Session = puzzlerun.Session.new(),
+    priv plans: structure.Plans,
+    priv uncertain: bool = false,
+}
+
+pub fn open(server: ipc.Server) -> Owner
+    needs { ipc.Native, std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    let path = server.path
+    let inspected = lifecycle.preflight(server)?
+    let db = storage.open("$path/campaign.db", inspected.campaign, inspected.epoch)?
+    errdefer { let _ = try storage.close(move db) }
+    let state = storage.load(mut db)?
+    if state.head != inspected.head || state.rows != inspected.rows || state.cutoff != inspected.cutoff {
+        fail contract.Problem { kind: "storage.corrupt" }
+    }
+    let stack = history.open(state.journal, history.Limits {})?
+    Owner {
+        path: path.clone(), identity: server.identity.clone(), nonce: server.nonce.clone(), db: move db, state, stack,
+        registry: audit.Registry.new(), display: presenter.Owner.new(), plans: structure.Plans {},
+    }
+}
+
+pub fn close(move owner: Owner) needs { std.sys.Fs, puzzlerun.Native } fails { contract.Problem } {
+    let Owner { db, game, .. } = move owner
+    puzzlerun.close(mut game)
+    storage.close(move db)?
+}
+
+pub fn campaign(owner: Owner) -> str { owner.state.campaign.clone() }
+pub fn epoch(owner: Owner) -> str { owner.state.epoch.clone() }
+pub fn revision(owner: Owner) -> u64 { owner.state.head }
+pub fn cutoff(owner: Owner) -> u64 { owner.state.cutoff }
+pub fn player_active(owner: Owner) -> bool { presenter.armed(owner.display) }
+
+priv fn bound(owner: Owner, session: wire.Session) fails { contract.Problem } {
+    if session.id == 0 || session.packageId != owner.identity || session.campaign != owner.state.campaign ||
+        session.epoch != owner.state.epoch || session.nonce != owner.nonce {
+        fail contract.Problem { kind: "access.denied" }
+    }
+}
+
+pub fn connected(mut owner: Owner, session: wire.Session) fails { contract.Problem } {
+    bound(owner, session)?
+    if session.role == "gm" { presenter.attach(mut owner.display, session.id)? }
+}
+
+pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Native } {
+    release_transfers(mut owner.transfers, session.id)
+    let _ = owner.streams.remove(session.id)
+    if session.role == "gm" && presenter.detach(mut owner.display, session.id) {
+        puzzlerun.close(mut owner.game)
+        structure.expire(mut owner.plans, 0, 0)
+    }
+}
+
+pub fn tick(mut owner: Owner, nowMs: u64) -> bool needs { puzzlerun.Native } {
+    sweep_transfers(mut owner.transfers, nowMs)
+    owner.streams.for_each_mut { _id, mut stream => sync.expire(mut stream, nowMs) }
+    let stopped = presenter.tick(mut owner.display, nowMs)
+    let window = presenter.control(owner.display)
+    if window == 0 { puzzlerun.close(mut owner.game) } else { sync_puzzle(mut owner) }
+    structure.expire(mut owner.plans, window, nowMs)
+    stopped && window == 0
+}
+
+pub fn take_output(mut owner: Owner) -> Vec<str> {
+    presenter.take_output(mut owner.display)
+}
+
+pub fn player_lost(mut owner: Owner) { presenter.player_lost(mut owner.display) }
+
+pub fn ack(mut owner: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
+    presenter.ack(mut owner.display, frame, nowMs)?
+}
+
+priv fn context(owner: Owner, session: wire.Session) -> structure.Context {
+    let window = presenter.control(owner.display)
+    let trusted = session.role == "gm" && session.id == window && window != 0
+    structure.Context {
+        caller: session.caller.clone(), generation: session.generation.clone(),
+        campaign: campaign(owner), epoch: epoch(owner), nonce: owner.nonce.clone(), window, trusted,
+        editor: trusted || (session.editor && session.capabilities.contains("structure.author")),
+    }
+}
+
+priv fn query_scope(session: wire.Session) -> audit.Scope {
+    audit.Scope {
+        caller: session.caller.clone(), generation: session.generation.clone(),
+        campaign: session.campaign.clone(), epoch: session.epoch.clone(), editor: session.editor,
+        allowed: session.capabilities.contains("history.query"),
+    }
+}
+
+priv fn decode<T: std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" } }
+}
+
+priv fn empty(raw: str) fails { contract.Problem } {
+    if raw != "{}" { fail contract.Problem { kind: "invalid.params" } }
+}

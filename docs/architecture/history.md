@@ -1,10 +1,10 @@
 # What history survives reopening a campaign?
 
-[Architecture](README.md) · **Session Undo and bounded Activity, runtime pending.** Recent Activity survives within limits. Undo and Redo survive a client reconnect to the [same owner session](save.md#commit-protocol) and end on package close, owner restart or epoch change. A visible change need not be reversible, and hiding it does not revoke Undo.
+[Architecture](README.md) · **Session Undo and bounded Activity.** [Retained Activity](../../pkg/history/history.blood) survives within limits. Undo and Redo survive a client reconnect to the [same owner session](save.md#commit-protocol) and end on package close, owner restart or epoch change. A visible change need not be reversible, and hiding it does not revoke Undo.
 
 ## One journal, different lifetimes
 
-Keep current records, one durable change journal, the Activity cutoff and a separate receipt table in the campaign's local Turso database. The owner keeps reversal data in memory. No second Activity log.
+Keep current records, one durable change journal, the Activity cutoff and a separate receipt table in the campaign's local bsqlite database. The owner keeps reversal data in memory. No second Activity log.
 
 ### Historical access
 
@@ -33,7 +33,9 @@ Recheck affected versions, dependencies and occupancy against the state being re
 
 ## Old map images
 
-Store digest references in edits. Budget unique old map bytes separately from metadata and note deltas. Ten distinct 20 MiB maps can retain 200 MiB even with tiny move records. Do not keep old images solely for replay. Use the [current geometry check](follow.md#agent-activity-and-map-replay) before drawing. Never collect bytes needed by current records, active reversals, presentation, in-flight readers or backup work. A replay digest alone does not pin the file.
+Store digest references in edits. Budget unique old map bytes separately from metadata and note deltas. Ten distinct 20 MiB maps can retain 200 MiB even with tiny move records. Do not keep old images solely for replay. Use the [current geometry check](follow.md#agent-activity-and-map-replay) before drawing. Never collect bytes needed by current records, active reversals, presentation, plans, in-flight readers or backup work. A replay digest alone does not pin the file.
+
+In [GM Settings](../../pkg/gmactivity/view.blood), **Remove unused artwork** requires confirmation. The [owner](../../pkg/engine/media.blood) computes the current live references in its serialized queue. Backup and restore require exclusive access. Permanent removal may include unattached uploads. There is no automatic retry or ordinary CLI collection command.
 
 For [editable maps](map-assets.md) retain the bytes required by adopted definitions, placed parts and patches. Pin existing media while a pending proposal reads it. Release that claim on discard or expiry. A catalog hit alone never imports media.
 

@@ -1,0 +1,68 @@
+namespace campaign;
+
+priv struct Change {
+    campaign: str,
+    epoch: str,
+    key: str,
+    actor: str,
+    put: contract.Put,
+    version: str,
+    prepare: bool,
+}
+
+priv fn change(words: Vec<str>) -> Change fails { contract.Problem } {
+    let remove = words[0] == "delete"
+    let start: u64 = if remove { 2 } else { 3 }
+    if words.len() < start { fail invalid() }
+    let args = flags(words, start, ["--campaign", "--epoch", "--expect", "--key", "--actor", "--prepare"])?
+    let version = required(args, "--expect")?
+    let _ = contract.version(version)?
+    let body = if remove { "null" } else { wire.canonical(words[2])? }
+    if !remove && !body.starts_with("{") { fail invalid() }
+    let actor = args.get("--actor") ?? "unknown"
+    if actor != "human" && actor != "agent" && actor != "unknown" { fail invalid() }
+    let key = required(args, "--key")?
+    if key.len() > 128 { fail invalid() }
+    for c in key.chars() {
+        if c < 32 || c == 127 { fail invalid() }
+    }
+    Change {
+        campaign: required(args, "--campaign")?, epoch: required(args, "--epoch")?,
+        key, actor, version, put: contract.Put { id: words[1].clone(), body },
+        prepare: args.contains("--prepare"),
+    }
+}
+
+/// Derive every dependency once. The user-selected target version may never
+/// be replaced by a newer one from the snapshot.
+priv fn prepared(intent: Change, cache: sync.Cache) -> contract.Edit fails { contract.Problem } {
+    let id = intent.put.id
+    let current = if cache.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+    if current != intent.version {
+        let conflict = contract.Problem { kind: "conflict.version" }
+        conflict.current.insert(id.clone(), current)
+        fail conflict
+    }
+    let rows: Vec<contract.Put> = [intent.put.clone()]
+    let expected = model.guards(rows, cache.rows)?
+    contract.Edit {
+        campaign: intent.campaign.clone(), epoch: intent.epoch.clone(), key: intent.key.clone(),
+        actor: intent.actor.clone(), expected, rows,
+    }
+}
+
+priv fn single_edit(opts: Options) -> str needs { std.sys.Stdio, ipc.Native } fails { contract.Problem } {
+    let intent = change(opts.words)?
+    let session = connect(opts)?
+    defer remote.close(move session)
+    if !catalog.allowed("campaign.edit", session.hello.capabilities) {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    if intent.campaign != session.hello.campaign || intent.epoch != session.hello.epoch {
+        fail contract.Problem { kind: "binding.mismatch" }
+    }
+    let cache = snapshot(mut session)?
+    let params = wire.canonical(std.json.encode(prepared(intent, cache)?))?
+    if intent.prepare { return render(params, opts.json) }
+    render(remote.request(mut session, "campaign.edit", params)?, opts.json)
+}

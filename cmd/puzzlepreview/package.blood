@@ -1,0 +1,5 @@
+Package {
+    name: "puzzlepreview",
+    caps: [.Stdio],
+    deps: [Dep { name: "puzzle" }, Dep { name: "contract" }],
+}

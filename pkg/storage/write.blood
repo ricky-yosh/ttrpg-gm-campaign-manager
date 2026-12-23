@@ -1,0 +1,131 @@
+namespace storage
+
+/// No acknowledgement is safe after a failed commit or rollback. The owner must
+/// stop, recover under its locks and reconcile the operation key on a fresh Db.
+pub fn begin(mut db: Db) needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
+    execute(mut db, "BEGIN IMMEDIATE", []) catch { _ => fail contract.Problem { kind: "storage.write_failed" } }
+    db.phase = .Started
+}
+
+pub fn finish(mut db: Db, commit: bool) needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase == .Uncertain || db.phase == .Idle { fail contract.Problem { kind: "storage.unknown" } }
+    let ready = db.phase == .Ready
+    db.phase = .Uncertain
+    let command = if commit && ready { "COMMIT" } else { "ROLLBACK" }
+    execute(mut db, command, []) catch { _ => fail contract.Problem { kind: "storage.unknown" } }
+    db.phase = .Idle
+    if commit && !ready { fail contract.Problem { kind: "storage.write_failed" } }
+}
+
+priv fn complete(mut db: Db, result: Result<(), contract.Problem>) needs { std.sys.Fs } fails { contract.Problem } {
+    if result.is_err() {
+        finish(mut db, false)?
+        fail contract.Problem { kind: "storage.write_failed" }
+    }
+    db.phase = .Ready
+    finish(mut db, true)?
+}
+
+priv fn initialize(mut db: Db, campaign: str, epoch: str) needs { std.sys.Fs } fails { contract.Problem } {
+    for ddl in schema() { execute(mut db, ddl, [])? }
+    execute(mut db, "PRAGMA user_version=1", [])?
+    execute(mut db, "INSERT INTO campaign VALUES (?,?,'0','0','0','0')", [campaign.clone(), epoch.clone()])?
+}
+
+/// Provision only a fresh database in the vault's private staging directory.
+/// The caller discards failed staging and installs the closed package atomically.
+pub fn create(path: str, campaign: str, epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    if campaign.is_empty() || epoch.is_empty() { fail contract.Problem { kind: "package.invalid" } }
+    reserve(path)?
+    let db = writer(path)?
+    defer close(move db)?
+    configure(mut db, true)?
+    begin(mut db)?
+    let result = try initialize(mut db, campaign, epoch)
+    complete(mut db, result)?
+    let _ = load(mut db)?
+}
+
+priv fn rebase(mut db: Db, epoch: str) needs { std.sys.Fs } fails { contract.Problem } {
+    execute(mut db, "DELETE FROM journal", [])?
+    execute(mut db, "DELETE FROM receipts", [])?
+    execute(mut db, "UPDATE campaign SET epoch=?, baseline=head, pruned=head, cutoff=head", [epoch.clone()])?
+}
+
+/// Only on an independent, uninstalled backup copy under exclusive ownership.
+pub fn restore(path: str, campaign: str, old_epoch: str, new_epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    if old_epoch.is_empty() || new_epoch.is_empty() || new_epoch == old_epoch {
+        fail contract.Problem { kind: "package.invalid" }
+    }
+    let db = open(path, campaign, old_epoch)?
+    defer close(move db)?
+    begin(mut db)?
+    let result = try rebase(mut db, new_epoch)
+    complete(mut db, result)?
+    let state = load(mut db)?
+    valid(state.epoch == new_epoch && state.baseline == state.head)?
+}
+
+pub fn clear_activity(mut db: Db) -> u64 needs { std.sys.Fs } fails { contract.Problem } {
+    let head = metadata(mut db)?.head
+    begin(mut db)?
+    let result = try execute(mut db, "UPDATE campaign SET cutoff=head", [])
+    complete(mut db, result)?
+    head
+}
+
+priv fn check_before(mut db: Db, row: contract.Row) needs { std.sys.Fs } fails { contract.Problem } {
+    let stmt = prepare(mut db, "SELECT version, body FROM records WHERE id=?", [row.id.clone()])?
+    defer release(move stmt, mut db)?
+    if next(mut stmt, mut db)? {
+        valid(text(stmt, 0)? == row.version && text(stmt, 1)? == row.body && !next(mut stmt, mut db)?)?
+    } else {
+        valid(row.version == "0" && row.body == "null")?
+    }
+}
+
+priv fn append_receipt(mut db: Db, digest: str, receipt: contract.Receipt) needs { std.sys.Fs } fails { contract.Problem } {
+    let params: Vec<bsqlite.OwnedVal> = [
+        encoded(receipt.key)?, encoded(receipt.revision)?, encoded(std.json.encode(receipt))?,
+        .Blob(std.bytes.of_str(digest)),
+    ]
+    let _ = db.sql.exec_params("INSERT INTO receipts (op,revision,result,digest) VALUES (?,?,?,?)", params) catch {
+        _ => fail contract.Problem { kind: "storage.write_failed" }
+    }
+}
+
+priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64) needs { std.sys.Fs } fails { contract.Problem } {
+    let state = metadata(mut db)?
+    valid(state.head < std.u64.MAX && contract.version(group.revision)? == state.head + 1)?
+    let pruned = contract.version(scalar(mut db, "SELECT pruned FROM campaign")?)?
+    valid(pruned <= prune_through && prune_through <= state.head + 1)?
+    validate_group(group, receipt, state)?
+    valid(valid_digest(digest))?
+    for change in group.changes {
+        check_before(mut db, change.before)?
+        let row = change.after
+        validate_body(row.body)?
+        execute(mut db, "INSERT OR REPLACE INTO records VALUES (?,?,?)", [row.id.clone(), row.version.clone(), row.body.clone()])?
+    }
+    append_receipt(mut db, digest, receipt)?
+    if prune_through > pruned {
+        // Compare decimal revisions by digit count and then lexicographically.
+        execute(mut db, "DELETE FROM journal WHERE length(revision)<length(?1) OR (length(revision)=length(?1) AND revision<=?1)", ["$prune_through"])?
+    }
+    if prune_through <= state.head {
+        execute(mut db, "INSERT INTO journal VALUES (?,?)", [group.revision.clone(), std.json.encode(group)])?
+    }
+    execute(mut db, "UPDATE campaign SET head=?, pruned=?", [group.revision.clone(), "$prune_through"])?
+}
+
+/// One validated owner edit per transaction. A failed stage can only roll back.
+pub fn write(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64) needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Started { fail contract.Problem { kind: "storage.write_failed" } }
+    if lookup(mut db, group.key)?.is_some() { fail contract.Problem { kind: "storage.write_failed" } }
+    db.phase = .Writing
+    stage(mut db, group, digest, receipt, prune_through) catch {
+        _ => fail contract.Problem { kind: "storage.write_failed" }
+    }
+    db.phase = .Ready
+}

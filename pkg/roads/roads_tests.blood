@@ -1,0 +1,327 @@
+namespace roads;
+
+priv fn point(x: u64, y: u64) -> Point { Point { x, y } }
+
+priv fn apply(mut n: Network, op: Op) fails { contract.Problem } {
+    n = edit(n, op, 64, 64, Map.new())?
+}
+
+priv fn node(mut n: Network, id: str, x: u64, y: u64) fails { contract.Problem } {
+    apply(mut n, Op { kind: "node", id: id.clone(), node: .Some(Node { site: point(x, y), visible: true }) })?
+}
+
+priv fn lane() -> Network fails { contract.Problem } {
+    let n = Network {}
+    for id in ["gate", "a", "fork", "b", "ferry"] {
+        let x: u64 = match id {
+            "gate" => 2
+            "a" => 10
+            "fork" => 26
+            "b" => 42
+            _ => 58
+        }
+        node(mut n, id, x, 20)?
+    }
+    apply(mut n, Op { kind: "brush", id: "stone", recipe: .Some(Brush { spacing: 8 }) })?
+    apply(mut n, Op {
+        kind: "draw", id: "lane", brush: "stone", line: ["gate", "a", "fork", "b", "ferry"],
+        access: .Some(Pass { mode: "cart", supported: true }), visible: true,
+    })?
+    n
+}
+
+priv fn has(rects: Vec<Part>, kind: str, site: Point) -> bool {
+    for rect in rects {
+        if rect.kind == kind && site.x >= rect.x && site.x < rect.x + rect.width &&
+            site.y >= rect.y && site.y < rect.y + rect.height { return true }
+    }
+    false
+}
+
+priv fn chosen(n: Network, kind: str, site: Point) -> str fails { contract.Problem } {
+    let run = n.runs.get("lane") ?? fail invalid()
+    for leg in run.legs {
+        for piece in leg.pieces {
+            if piece.kind == kind && piece.start == site { return piece.id.clone() }
+        }
+    }
+    fail invalid()
+}
+
+test "sample excludes one-offs, longer curbs fill a deleted piece but respect the entire bay" {
+    let n = lane()?
+    apply(mut n, Op { kind: "detail", id: "letter", detail: .Some(Detail { site: point(17, 20), kind: "mark", color: "310001" }) })?
+    apply(mut n, Op { kind: "detail", id: "sign", detail: .Some(Detail { anchor: "fork", dy: 5, kind: "sign", color: "abbaca" }) })?
+    let before = n.clone()
+    apply(mut n, Op { kind: "sample", id: "sample", brush: "lane", line: ["a", "fork"] })?
+    assert n.brushes.get("sample")? == before.brushes.get("stone")?
+    assert n.runs == before.runs && n.details == before.details
+    node(mut n, "sampleA", 10, 42)?
+    node(mut n, "sampleB", 26, 42)?
+    apply(mut n, Op { kind: "draw", id: "sampleLane", brush: "sample", line: ["sampleA", "sampleB"] })?
+    assert n.details.len() == 2 && !has(parts(n)?, "mark", point(17, 42))
+    let source = n.runs.get("sampleLane")?
+    let first = chosen(n, "left", point(10, 18))?
+    let lamp = chosen(n, "lamp", point(14, 17))?
+    apply(mut n, Op { kind: "protect", id: "memorial", piece: lamp })?
+    apply(mut n, Op { kind: "delete", id: "lane", piece: first })?
+    apply(mut n, Op { kind: "clear", id: "bay", opening: .Some(Opening {
+        site: point(18, 18), width: 4, height: 1, purpose: "loading",
+    }) })?
+    assert !has(parts(n)?, "left", point(10, 18))
+    assert !has(parts(n)?, "left", point(18, 18))
+    apply(mut n, Op { kind: "brush", id: "long", recipe: .Some(Brush { left: 8, spacing: 8 }) })?
+    apply(mut n, Op { kind: "reroute", id: "lane", brush: "long", line: ["a", "fork", "b"] })?
+    let rects = parts(n)?
+    assert has(rects, "left", point(10, 18))
+    for x in 18..26 { assert !has(rects, "left", point(x, 18)) }
+    let old = before.runs.get("lane")?
+    let fitted = n.runs.get("lane")?
+    assert old.legs[0] == fitted.legs[0] && old.legs[3] == fitted.legs[3]
+    assert fitted.legs[1].omitted.is_empty()
+    assert has(rects, "lamp", point(14, 17))
+    apply(mut n, Op { kind: "move", id: "fork", node: .Some(Node { site: point(26, 23) }) })?
+    assert n.details.get("sign")?.site == point(26, 28)
+    assert n.details.get("letter")?.site == point(17, 20)
+    assert n.fixed.get("memorial")?.piece.start == point(14, 17)
+    assert n.runs.get("sampleLane")? == source
+    let reopened = std.json.decode<Network>(std.json.encode(n))?
+    validate(reopened, 64, 64, Map.new())?
+    assert reopened == n
+    assert parts(reopened)? == parts(n)?
+    node(mut n, "bad", 14, 17)?
+    let prior = n.clone()
+    let through = Op { kind: "reroute", id: "lane", brush: "long", line: ["a", "bad", "fork"] }
+    let failure = try edit(n, through, 64, 64, Map.new())
+    assert failure.is_err()
+    assert n == prior
+    apply(mut n, Op { kind: "release", id: "memorial" })?
+    apply(mut n, Op { kind: "uncover", id: "bay" })?
+    assert n.fixed.is_empty() && n.openings.is_empty()
+}
+
+test "straight, diagonal, reverse, short ends, gaps and accepted color variations" {
+    let n = Network {}
+    node(mut n, "a", 6, 10)?
+    node(mut n, "b", 17, 10)?
+    node(mut n, "c", 20, 14)?
+    node(mut n, "d", 6, 14)?
+    apply(mut n, Op { kind: "brush", id: "flag", recipe: .Some(Brush {
+        paving: 4, width: 1, left: 0, right: 0, end: 2, stones: ["010101", "030303"],
+    }) })?
+    apply(mut n, Op { kind: "draw", id: "lane", brush: "flag", line: ["a", "b", "c", "d"] })?
+    let run = n.runs.get("lane")?
+    let first = run.legs[0]
+    assert first.pieces.len() == 3
+    assert first.pieces[0].start == point(6, 10) && first.pieces[0].last == point(9, 10)
+    assert first.pieces[1].color == "030303"
+    assert first.pieces[2].last == point(15, 10)
+    assert first.gaps == [Gap { kind: "paving", distance: 10, length: 1 }]
+    assert run.legs[1].gaps[0].distance == 4
+    assert run.legs[2].pieces[0].start.x > run.legs[2].pieces[0].last.x
+    assert run.legs[2].pieces[3].color == "020202"
+    assert !has(parts(n)?, "paving", point(16, 10))
+    let changed = run.clone()
+    changed.legs[0].pieces[0].color = "ababab"
+    n.runs.insert("lane", move changed)
+    assert (try validate(n, 64, 64, Map.new())).is_err()
+}
+
+test "crossing elevation, explicit stairs, unknown support and gates are separate from paint" {
+    let n = lane()?
+    for id in ["north", "bridge", "south"] {
+        let y: u64 = if id == "north" { 9 } else if id == "bridge" { 20 } else { 33 }
+        apply(mut n, Op { kind: "node", id: id.clone(), node: .Some(Node { level: 1, site: point(26, y) }) })?
+    }
+    let cart = Pass { mode: "cart", supported: true }
+    apply(mut n, Op { kind: "draw", id: "upper", brush: "stone", line: ["north", "bridge", "south"], access: .Some(cart), order: 4 })?
+    assert !passage(n, "gate", "north", "foot")
+    assert passage(n, "gate", "ferry", "cart")
+    assert passage(n, "north", "south", "foot")
+    let before = parts(n)?
+    apply(mut n, Op { kind: "draw", id: "steps", brush: "stone", line: ["bridge", "fork"] })?
+    assert !passage(n, "north", "gate", "foot")
+    apply(mut n, Op { kind: "access", id: "steps", access: .Some(Pass { mode: "stairs" }) })?
+    assert !passage(n, "north", "gate", "foot")
+    apply(mut n, Op { kind: "access", id: "steps", access: .Some(Pass { mode: "stairs", supported: true }) })?
+    assert passage(n, "north", "gate", "foot")
+    assert !passage(n, "north", "gate", "cart")
+    apply(mut n, Op { kind: "access", id: "lane", access: .Some(Pass { mode: "cart", supported: true, locked: true }) })?
+    assert !passage(n, "gate", "ferry", "cart")
+    assert !passage(n, "north", "gate", "foot")
+    assert parts(n)? == before
+    assert !passage(n, "missing", "missing", "foot")
+    assert !passage(n, "north", "south", "fly")
+}
+
+test "an attached shop must keep its branch, an intentional break grants nothing" {
+    let n = lane()?
+    node(mut n, "shop", 26, 32)?
+    node(mut n, "bend", 31, 27)?
+    let attach = Op { kind: "draw", id: "approach", brush: "stone", line: ["shop", "fork"], access: .Some(Pass { mode: "foot", supported: true }) }
+    let reroute = Op { kind: "reroute", id: "lane", brush: "stone", line: ["a", "bend", "b"] }
+    let preview = edit(n, reroute, 64, 64, Map.new())?
+    assert preview.runs.get("lane")?.legs[1].b == "bend"
+    apply(mut n, attach)?
+    assert passage(n, "shop", "gate", "foot")
+    assert (try edit(n, reroute, 64, 64, Map.new())).is_err()
+    let preserved = edit(n, Op { kind: "reroute", id: "lane", brush: "stone", line: ["a", "fork", "bend", "b"] }, 64, 64, Map.new())?
+    assert passage(preserved, "shop", "ferry", "foot")
+    assert preserved.runs.get("approach")? == n.runs.get("approach")?
+    apply(mut n, Op { kind: "disconnect", id: "fork" })?
+    apply(mut n, reroute)?
+    assert !passage(n, "shop", "gate", "foot")
+    assert passage(n, "gate", "ferry", "foot")
+}
+
+test "moving the inn refits its spur and opening while the other doors and fixed fork stay put" {
+    let n = lane()?
+    let doors: Map<str, Point> = Map.new()
+    for id in ["inn", "bakery", "shop"] {
+        let x: u64 = if id == "inn" { 10 } else if id == "bakery" { 26 } else { 42 }
+        doors.insert("$id/door", point(x, 38))
+        n = edit(n, Op {
+            kind: "node", id: id.clone(), node: .Some(Node { door: "$id/door", visible: true }),
+        }, 64, 64, doors)?
+        n = edit(n, Op {
+            kind: "draw", id: id.clone(), brush: "stone", line: [id.clone(), "fork"],
+            access: .Some(Pass { mode: "foot", supported: true }), visible: true,
+        }, 64, 64, doors)?
+    }
+    n = edit(n, Op { kind: "clear", id: "porch", opening: .Some(Opening {
+        door: "inn/door", width: 2, height: 2, purpose: "steps",
+    }) }, 64, 64, doors)?
+    let original = n.clone()
+    let moves: Vec<u64> = [16, 20]
+    for x in moves {
+        doors.insert("inn/door", point(x, 38))
+        n = refit(n, 64, 64, doors)?
+        assert n.nodes.get("inn")?.site == point(x, 38)
+        assert n.openings.get("porch")?.site == point(x, 38)
+        assert n.runs.get("inn")? != original.runs.get("inn")?
+        for id in ["bakery", "shop", "lane"] { assert n.runs.get(id)? == original.runs.get(id)? }
+        for id in ["inn", "bakery", "shop"] { assert passage(n, id, "gate", "foot") }
+    }
+    assert n.nodes.get("fork")? == original.nodes.get("fork")?
+    assert public_parts(n, Map.new())? == public_parts(lane()?, Map.new())?
+    assert public_parts(n, doors)? != public_parts(n, Map.new())?
+    let _ = doors.remove("shop/door")
+    assert (try refit(n, 64, 64, doors)).is_err()
+    n = edit(n, Op { kind: "disconnect", id: "shop" }, 64, 64, doors)?
+    assert !passage(n, "shop", "gate", "foot")
+    validate(n, 64, 64, doors)?
+}
+
+test "private routes and exceptions change GM geometry without changing the public refit" {
+    let n = lane()?
+    let expected = public_parts(n, Map.new())?
+    let original = parts(n)?
+    apply(mut n, Op { kind: "clear", id: "cellar", opening: .Some(Opening {
+        site: point(20, 18), width: 1, height: 1, purpose: "secret",
+    }) })?
+    assert parts(n)? != original
+    assert public_parts(n, Map.new())? == expected
+    let lamp = chosen(n, "lamp", point(14, 17))?
+    apply(mut n, Op { kind: "protect", id: "moved", piece: lamp, dy: -4 })?
+    assert has(parts(n)?, "lamp", point(14, 13))
+    assert public_parts(n, Map.new())? == expected
+    let rows: Vec<u64> = [30, 40]
+    for y in rows {
+        let variant = n.clone()
+        apply(mut variant, Op { kind: "node", id: "secret", node: .Some(Node { site: point(23, y) }) })?
+        apply(mut variant, Op { kind: "draw", id: "path", brush: "stone", line: ["fork", "secret"] })?
+        apply(mut variant, Op { kind: "detail", id: "clue", detail: .Some(Detail {
+            anchor: "secret", dx: 5, kind: "sign", visible: true, color: "aa0000",
+        }) })?
+        assert parts(variant)? != parts(n)?
+        assert public_parts(variant, Map.new())? == expected
+    }
+    apply(mut n, Op { kind: "detail", id: "clue", detail: .Some(Detail {
+        site: point(24, 12), kind: "mark", visible: true, color: "77aa00",
+    }) })?
+    let admitted = public_parts(n, Map.new())?
+    assert admitted.len() == expected.len() + 1
+    assert admitted.slice(0, expected.len()) == expected
+    assert has(admitted, "mark", point(24, 12))
+}
+
+test "reject ambiguous or malformed requests, stale anchors, impossible bounds and excessive work" {
+    let n = lane()?
+    assert (try std.json.decode<Op>(r#"{"kind":"move","id":"fork","x":12}"#)).is_err()
+    let bad: Vec<Op> = [
+        Op { kind: "draw", id: "other", brush: "stone", line: ["a", "unknown"] },
+        Op { kind: "draw", id: "cycle", brush: "stone", line: ["a", "fork", "a"] },
+        Op { kind: "reroute", id: "lane", brush: "stone", line: ["fork", "a"] },
+        Op { kind: "move", id: "fork", node: .Some(Node { site: point(64, 0) }) },
+        Op { kind: "node", id: "bad/id", node: .Some(Node {}) },
+        Op { kind: "node", id: "fork", node: .Some(Node {}) },
+        Op { kind: "node", id: "new", node: .Some(Node {}), brush: "stone" },
+        Op { kind: "detail", id: "lost", detail: .Some(Detail { kind: "sign", anchor: "lost", color: "000000" }) },
+        Op { kind: "detail", id: "huge", detail: .Some(Detail { kind: "mark", anchor: "a", dx: std.i64.MAX, color: "000000" }) },
+        Op { kind: "clear", id: "huge", opening: .Some(Opening { width: std.u64.MAX, height: 2, purpose: "bay" }) },
+        Op { kind: "brush", id: "bad", recipe: .Some(Brush { width: 0 }) },
+        Op { kind: "brush", id: "bad", recipe: .Some(Brush { version: "01" }) },
+        Op { kind: "brush", id: "bad", recipe: .Some(Brush { stones: ["FF0000"] }) },
+        Op { kind: "brush", id: "stone", recipe: .Some(Brush {}) },
+        Op { kind: "access", id: "lane", access: .Some(Pass { mode: "fly" }) },
+        Op { kind: "protect", id: "pin", piece: "not-a-piece" },
+        Op { kind: "delete", id: "lane", piece: "not-a-piece" },
+        Op { kind: "uncover", id: "missing" },
+        Op { kind: "release", id: "missing" },
+        Op { kind: "unknown", id: "op" },
+    ]
+    for op in bad { assert (try edit(n, op, 64, 64, Map.new())).is_err() }
+    let huge = edit(n, Op { kind: "node", id: "far", node: .Some(Node { site: point(1048575, 20) }) }, 1048576, 64, Map.new())?
+    let request = Op { kind: "draw", id: "huge", brush: "stone", line: ["gate", "far"] }
+    let failure = try edit(huge, request, 1048576, 64, Map.new())
+    assert failure is .Err(problem) && problem.kind == "limit.exceeded"
+}
+
+test "hidden steps cannot move or remove a public door spur, keep-clear area or sign" {
+    let n = lane()?
+    let doors: Map<str, Point> = Map.new()
+    doors.insert("inn/door", point(26, 38))
+    n = edit(n, Op { kind: "node", id: "inn", node: .Some(Node { door: "inn/door", visible: true }) }, 64, 64, doors)?
+    n = edit(n, Op { kind: "draw", id: "spur", brush: "stone", line: ["inn", "fork"], visible: true }, 64, 64, doors)?
+    n = edit(n, Op { kind: "clear", id: "bay", opening: .Some(Opening {
+        door: "inn/door", width: 3, height: 1, purpose: "loading", visible: true,
+    }) }, 64, 64, doors)?
+    n = edit(n, Op { kind: "detail", id: "sign", detail: .Some(Detail {
+        anchor: "inn", dx: 5, kind: "sign", color: "ffaa00", visible: true,
+    }) }, 64, 64, doors)?
+    let expected = public_parts(n, doors)?
+    assert has(expected, "paving", point(26, 38))
+    assert has(expected, "sign", point(31, 38))
+    let private = doors.clone()
+    private.insert("inn/door", point(33, 41))
+    let changed = refit(n, 64, 64, private)?
+    assert parts(changed)? != parts(n)?
+    assert public_parts(changed, doors)? == expected
+}
+
+test "a replacement blends with the adjoining kit only inside the chosen interval" {
+    let n = lane()?
+    let before = n.runs.get("lane")?
+    apply(mut n, Op { kind: "brush", id: "chalk", recipe: .Some(Brush { stones: ["000000"] }) })?
+    apply(mut n, Op { kind: "reroute", id: "lane", brush: "chalk", line: ["a", "fork"] })?
+    let after = n.runs.get("lane")?
+    assert after.legs[0] == before.legs[0]
+    assert after.legs[2] == before.legs[2]
+    let middle = after.legs[1]
+    assert middle.pieces[0].color == "483f38" && middle.pieces[3].color == "483f38"
+    assert middle.pieces[1].color == "000000" && middle.pieces[2].color == "000000"
+    assert public_parts(n, Map.new())? == parts(n)?
+}
+
+test "a fixed detail derived from a hidden run cannot project its private position" {
+    let n = lane()?
+    let expected = public_parts(n, Map.new())?
+    node(mut n, "start", 8, 44)?
+    node(mut n, "end", 26, 44)?
+    apply(mut n, Op { kind: "draw", id: "hidden", brush: "stone", line: ["start", "end"] })?
+    let path = n.runs.get("hidden")?
+    let piece = path.legs[0].pieces[0].id.clone()
+    apply(mut n, Op { kind: "protect", id: "private", piece, visible: true, dy: 8 })?
+    assert public_parts(n, Map.new())? == expected
+    assert has(parts(n)?, "paving", point(8, 52))
+}

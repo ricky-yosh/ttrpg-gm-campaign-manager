@@ -1,0 +1,409 @@
+namespace history;
+
+test "new owner starts with no reversal entries" {
+    let session = open([], Limits {})?
+    assert keys(session, false).is_empty()
+    assert keys(session, true).is_empty()
+    assert floor(session, 0, 50) == 50
+}
+
+priv fn change(id: str, before: str, after: str) -> contract.Change {
+    contract.Change {
+        before: contract.Row { id: id.clone(), version: "1", body: before.clone() },
+        after: contract.Row { id: id.clone(), version: "2", body: after.clone() },
+    }
+}
+
+priv fn group(n: u64, key: str, method: str, move changes: Vec<contract.Change>) -> contract.Group {
+    contract.Group {
+        campaign: "campaign", epoch: "epoch", revision: "$n", key: key.clone(),
+        origin: "cli", actor: "agent", method: method.clone(), changes,
+    }
+}
+
+priv fn note(n: u64) -> contract.Group {
+    group(n, "key$n", "campaign.edit", [contract.Change {
+        before: contract.Row { id: "note:n$n" },
+        after: contract.Row { id: "note:n$n", version: "$n", body: r#"{"text":"new"}"# },
+    }])
+}
+
+priv fn request(key: str, target: str) -> Request {
+    Request { key: key.clone(), target: target.clone(), campaign: "campaign", epoch: "epoch" }
+}
+
+priv fn commit(mut session: Session, mut journal: Vec<contract.Group>, move g: contract.Group)
+    -> bool fails { contract.Problem } {
+    let pending = prepare(session, g, Map.new(), Map.new(), "", false)?
+    let available = pending.undoable
+    accept(mut session, mut journal, move g, move pending)
+    available
+}
+
+test "targeted inverse advances guards, transfers once, preserves unrelated redo and respects the clear cutoff" {
+    let journal: Vec<contract.Group> = []
+    let session = open(journal, Limits {})?
+    let old = r#"{"map":"map:m","x":0,"y":1}"#
+    let new = r#"{"map":"map:m","x":1,"y":1}"#
+    let g = group(2, "move", "token.move", [change("token:t", old, new)])
+    let expected: Map<str, str> = Map.new()
+    expected.insert("token:t", "1")
+    expected.insert("map:m", "1")
+    let pending = prepare(session, g, expected, Map.new(), "", false)?
+    let current: Map<str, contract.Row> = Map.new()
+    current.insert("token:t", g.changes[0].after.clone())
+    current.insert("map:m", contract.Row { id: "map:m", version: "1", body: "{}" })
+    assert pending.undoable
+    assert pending.pruneThrough == 1
+    assert keys(session, false).is_empty()
+    assert journal.is_empty()
+    accept(mut session, mut journal, move g, move pending)
+    assert commit(mut session, mut journal, note(3))?
+    current.insert("note:n3", journal[1].changes[0].after.clone())
+    assert keys(session, false) == ["move", "key3"]
+    assert activity(session, journal, 3).is_empty()
+    assert journal.len() == 2
+
+    let undo = reverse(session, current, request("undo", "move"), "history.undo", false)?
+    assert undo.rows.len() == 1
+    assert undo.rows[0].body == old
+    assert undo.expected.get("token:t")? == "2"
+    assert undo.expected.get("map:m")? == "1"
+    let undone = contract.Row { id: "token:t", version: "4", body: old.clone() }
+    let u = group(4, "undo", "history.undo", [contract.Change {
+        before: current.get("token:t")?, after: undone.clone(),
+    }])
+    let staged = prepare(session, u, undo.expected, Map.new(), "move", false)?
+    assert keys(session, false) == ["move", "key3"]
+    assert keys(session, true).is_empty()
+    accept(mut session, mut journal, move u, move staged)
+    current.insert("token:t", undone)
+    assert keys(session, false) == ["key3"]
+    assert keys(session, true) == ["undo"]
+    assert (try reverse(session, current, request("again", "move"), "history.undo", false)).is_err()
+    assert (try reverse(session, current, request("again", "undo"), "history.undo", false)).is_err()
+    assert activity(session, journal, 3).len() == 1
+    assert activity(session, journal, 3)[0].key == "undo"
+    assert commit(mut session, mut journal, note(5))?
+
+    let redo = reverse(session, current, request("redo", "undo"), "history.redo", false)?
+    assert redo.rows.len() == 1
+    assert redo.rows[0].body == new
+    assert redo.expected.get("token:t")? == "4"
+    assert redo.expected.get("map:m")? == "1"
+    let restored = contract.Row { id: "token:t", version: "6", body: new.clone() }
+    let r = group(6, "redo", "history.redo", [contract.Change {
+        before: current.get("token:t")?, after: restored,
+    }])
+    let ready = prepare(session, r, redo.expected, Map.new(), "undo", false)?
+    accept(mut session, mut journal, move r, move ready)
+    assert keys(session, false) == ["key3", "key5", "redo"]
+    assert keys(session, true).is_empty()
+    assert !structural(session, "redo")
+    assert current.get("note:n3")? == journal[1].changes[0].after
+    let reopened = open(journal, Limits {})?
+    assert activity(reopened, journal, 3) == activity(session, journal, 3)
+    assert keys(reopened, false).is_empty()
+    assert keys(reopened, true).is_empty()
+}
+
+test "media pins survive independent expiry and clear with both stacks" {
+    let journal: Vec<contract.Group> = []
+    let session = open(journal, Limits { mediaBytes: 15 })?
+    for n in 1..=3 {
+        let g = note(n)
+        let media: Map<str, u64> = Map.new()
+        media.insert("shared", 5)
+        media.insert("image$n", 5)
+        let pending = prepare(session, g, Map.new(), media, "", false)?
+        assert pending.undoable
+        accept(mut session, mut journal, move g, move pending)
+    }
+    assert keys(session, false) == ["key2", "key3"]
+    assert !pins(session).contains("image1")
+    assert pins(session).len() == 3
+    let g = group(4, "undo", "history.undo", [contract.Change {
+        before: journal[2].changes[0].after.clone(), after: contract.Row { id: "note:n3", version: "4" },
+    }])
+    let staged = prepare(session, g, Map.new(), Map.new(), "key3", false)?
+    accept(mut session, mut journal, move g, move staged)
+    assert keys(session, false) == ["key2"]
+    assert keys(session, true) == ["undo"]
+    assert pins(session).len() == 3
+    clear(mut session)
+    assert keys(session, false).is_empty()
+    assert keys(session, true).is_empty()
+    assert pins(session).len() == 0
+    assert activity(session, journal, 1).len() == 3
+}
+
+test "journal and Activity stop at the newest whole-group suffix independently of reversal expiry" {
+    let size = std.json.encode(note(1)).len()
+    let inverse = prepare(open([], Limits {})?, note(1), Map.new(), Map.new(), "", false)?.entry.bytes
+    assert inverse > size
+    for limits in [
+        Limits { journalCount: 3, activityCount: 2, reversalCount: 1 },
+        Limits { journalBytes: 3 * size, activityBytes: 2 * size, reversalBytes: inverse },
+    ] {
+        let journal: Vec<contract.Group> = []
+        let session = open(journal, limits)?
+        for n in 1..=5 {
+            let pending = prepare(session, note(n), Map.new(), Map.new(), "", false)?
+            assert pending.pruneThrough == n - std.num.min(n, 3)
+            accept(mut session, mut journal, note(n), move pending)
+            assert journal.len() == std.num.min(n, 3)
+            assert activity(session, journal, 0).len() == std.num.min(n, 2)
+            assert keys(session, false) == ["key$n"]
+        }
+        assert journal == [note(3), note(4), note(5)]
+        assert activity(session, journal, 0) == [note(4), note(5)]
+        assert floor(session, 0, 5) == 3
+        assert floor(session, 4, 5) == 4
+        assert activity(session, journal, 4) == [note(5)]
+        let reopened = open(journal, limits)?
+        assert activity(reopened, journal, 0) == [note(4), note(5)]
+        assert keys(reopened, false).is_empty()
+        let expired = try reverse(session, Map.new(), request("deny", "key4"), "history.undo", false)
+        assert expired.err().unwrap_or(contract.Problem { kind: "" }).kind == "history.expired"
+    }
+}
+
+test "oversized ordinary commits independently lose Activity, reversal or sync" {
+    let g = note(1)
+    let size = std.json.encode(g).len()
+    let inverse = prepare(open([], Limits {})?, g, Map.new(), Map.new(), "", false)?.entry.bytes
+    for trial in 0..3 {
+        let limits = Limits {}
+        if trial == 0 { limits.activityBytes = size - 1 }
+        if trial == 1 { limits.reversalBytes = inverse - 1 }
+        if trial == 2 { limits.journalBytes = size - 1 }
+        let session = open([], limits)?
+        let journal: Vec<contract.Group> = []
+        let pending = prepare(session, g, Map.new(), Map.new(), "", false)?
+        assert pending.undoable == (trial != 1)
+        assert pending.pruneThrough == (if trial == 2 { 1 } else { 0 })
+        accept(mut session, mut journal, g.clone(), move pending)
+        assert journal.is_empty() == (trial == 2)
+        assert activity(session, journal, 0).is_empty() == (trial != 1)
+        assert keys(session, false).is_empty() == (trial == 1)
+        assert floor(open(journal, limits)?, 0, 1) == (if trial == 1 { 0 } else { 1 })
+    }
+}
+
+test "oversized group creates one sync gap and later groups form a new suffix" {
+    let limits = Limits { journalBytes: std.json.encode(note(1)).len() * 2 }
+    let session = open([], limits)?
+    let journal: Vec<contract.Group> = []
+    assert commit(mut session, mut journal, note(1))?
+    let large = group(2, "large", "campaign.edit", [
+        change("note:a", "{}", "{}"), change("note:b", "{}", "{}"), change("note:c", "{}", "{}"),
+    ])
+    assert std.json.encode(large).len() > limits.journalBytes
+    assert commit(mut session, mut journal, move large)?
+    assert journal.is_empty()
+    assert keys(session, false) == ["key1", "large"]
+    assert commit(mut session, mut journal, note(3))?
+    assert journal == [note(3)]
+    assert floor(session, 0, 3) == 2
+    assert floor(open(journal, limits)?, 0, 3) == 2
+}
+
+test "gesture and structural admission at exact and one-byte-short reversal limits" {
+    for method in ["token.move", "fog.edit", "map.apply"] {
+        let gated = method == "map.apply"
+        let g = group(2, "gesture", method, [
+            change("fog:f", r#"{"map":"map:m","cells":"0000"}"#, r#"{"map":"map:m","cells":"3333"}"#),
+        ])
+        let guards: Map<str, str> = Map.new()
+        guards.insert("map:m", "1")
+        let bytes = prepare(open([], Limits {})?, g, guards, Map.new(), "", gated)?.entry.bytes
+        let tight = open([], Limits { reversalBytes: bytes })?
+        let ok = prepare(tight, g, guards, Map.new(), "", gated)?
+        assert ok.undoable
+        let journal: Vec<contract.Group> = []
+        accept(mut tight, mut journal, g.clone(), move ok)
+        assert keys(tight, false) == ["gesture"]
+        for limits in [Limits { reversalBytes: bytes - 1 }, Limits { reversalCount: 0 }] {
+            let small = open([], limits)?
+            let denied = try prepare(small, g, guards, Map.new(), "", gated)
+            assert denied.err().unwrap_or(contract.Problem { kind: "" }).kind == "limit.exceeded"
+            assert keys(small, false).is_empty()
+            assert pins(small).len() == 0
+        }
+    }
+}
+
+test "both reversal directions refuse changed gestures and geometry without consuming the entry" {
+    for target in ["token:t", "fog:f"] {
+        let method = if target == "token:t" { "token.move" } else { "fog.edit" }
+        let old = if target == "token:t" { r#"{"map":"map:m","x":0,"y":0}"# } else { r#"{"map":"map:m","cells":"0000"}"# }
+        let new = if target == "token:t" { r#"{"map":"map:m","x":1,"y":0}"# } else { r#"{"map":"map:m","cells":"3333"}"# }
+        let session = open([], Limits {})?
+        let journal: Vec<contract.Group> = []
+        let g = group(2, "gesture", method, [change(target, old, new)])
+        let guards: Map<str, str> = Map.new()
+        guards.insert("map:m", "1")
+        let pending = prepare(session, g, guards, Map.new(), "", false)?
+        let current: Map<str, contract.Row> = Map.new()
+        current.insert(target.clone(), g.changes[0].after.clone())
+        current.insert("map:m", contract.Row { id: "map:m", version: "1", body: "{}" })
+        accept(mut session, mut journal, move g, move pending)
+        for redo in [false, true] {
+            let req = if redo { request("redo", "undo") } else { request("undo", "gesture") }
+            let direction = if redo { "history.redo" } else { "history.undo" }
+            for stale in [target.clone(), "map:m"] {
+                let changed = current.clone()
+                changed.insert(stale.clone(), contract.Row { id: stale.clone(), version: "9" })
+                let result = try reverse(session, changed, req, direction, false)
+                let denied = result.err().unwrap_or(contract.Problem { kind: "" })
+                assert denied.kind == "conflict.version"
+                assert denied.current.get(stale)? == "9"
+                assert denied.affected == [stale.clone()]
+                assert keys(session, redo) == [req.target.clone()]
+            }
+            let edit = reverse(session, current, req, direction, false)?
+            assert edit.rows.len() == 1
+            assert edit.rows[0].body == (if redo { new } else { old })
+            if !redo {
+                let back = contract.Row { id: target.clone(), version: "3", body: edit.rows[0].body.clone() }
+                let u = group(3, "undo", "history.undo", [contract.Change {
+                    before: current.get(target)?, after: back.clone(),
+                }])
+                let staged = prepare(session, u, edit.expected, Map.new(), "gesture", false)?
+                accept(mut session, mut journal, move u, move staged)
+                current.insert(target.clone(), back)
+            }
+        }
+    }
+}
+
+test "structural group guards absence, site and gate dependencies and requires GM for both directions" {
+    let session = open([], Limits { journalCount: 0 })?
+    let journal: Vec<contract.Group> = []
+    let g = group(2, "plan", "map.apply", [
+        contract.Change {
+            before: contract.Row { id: "part:p" },
+            after: contract.Row { id: "part:p", body: r#"{"x":1}"#, version: "2" },
+        },
+        change("road:r", r#"{"x":0}"#, "null"),
+        change("linksroad:r", "{}", "{}"),
+    ])
+    let guards: Map<str, str> = Map.new()
+    guards.insert("occupancy:site", "0")
+    guards.insert("gate:g", "1")
+    let pending = prepare(session, g, guards, Map.new(), "", true)?
+    let current: Map<str, contract.Row> = Map.new()
+    current.insert("gate:g", contract.Row { id: "gate:g", version: "1", body: "{}" })
+    for c in g.changes { current.insert(c.after.id.clone(), c.after.clone()) }
+    accept(mut session, mut journal, move g, move pending)
+    assert journal.is_empty()
+    assert structural(session, "plan")
+    let req = request("undo", "plan")
+    let forbidden = try reverse(session, current, req, "history.undo", false)
+    assert forbidden.err().unwrap_or(contract.Problem { kind: "" }).kind == "access.denied"
+    for id in ["occupancy:site", "gate:g", "linksroad:r"] {
+        let stale = current.clone()
+        stale.insert(id.clone(), contract.Row { id: id.clone(), version: "9", body: "{}" })
+        let refused = try reverse(session, stale, req, "history.undo", true)
+        assert refused.err().unwrap_or(contract.Problem { kind: "" }).kind == "conflict.version"
+    }
+    let edit = reverse(session, current, req, "history.undo", true)?
+    assert edit.rows.len() == 2
+    assert edit.rows[0] == contract.Put { id: "part:p", body: "null" }
+    assert edit.rows[1] == contract.Put { id: "road:r", body: r#"{"x":0}"# }
+    assert edit.expected.get("linksroad:r")? == "2"
+    let u = group(3, "undo", "history.undo", [
+        contract.Change {
+            before: current.get("part:p")?, after: contract.Row { id: "part:p", version: "3" },
+        },
+        contract.Change {
+            before: current.get("road:r")?, after: contract.Row { id: "road:r", version: "3", body: r#"{"x":0}"# },
+        },
+        contract.Change {
+            before: current.get("linksroad:r")?, after: contract.Row { id: "linksroad:r", version: "3", body: "{}" },
+        },
+    ])
+    let staged = prepare(session, u, edit.expected, Map.new(), "plan", false)?
+    for c in u.changes { current.insert(c.after.id.clone(), c.after.clone()) }
+    accept(mut session, mut journal, move u, move staged)
+    assert structural(session, "undo")
+    let redo = request("redo", "undo")
+    assert (try reverse(session, current, redo, "history.redo", false)).is_err()
+    let returned = reverse(session, current, redo, "history.redo", true)?
+    assert returned.rows[0] == contract.Put { id: "part:p", body: r#"{"x":1}"# }
+    assert returned.rows[1] == contract.Put { id: "road:r", body: "null" }
+}
+
+test "owner binding, closed reversal input and noncontiguous journals fail closed" {
+    assert (try open([note(1), note(3)], Limits {})).is_err()
+    assert (try open([note(0)], Limits {})).is_err()
+    let session = open([], Limits {})?
+    let journal: Vec<contract.Group> = []
+    assert commit(mut session, mut journal, note(1))?
+    let wrong = note(2)
+    wrong.epoch = "restored"
+    assert (try prepare(session, wrong, Map.new(), Map.new(), "", false)).is_err()
+    let req = request("undo", "key1")
+    req.epoch = "restored"
+    assert (try reverse(session, Map.new(), req, "history.undo", true)).is_err()
+    assert (try std.json.decode<Request>(r#"{"campaign":"c","epoch":"e","key":"x","target":"y","trusted":true}"#)).is_err()
+    assert keys(session, false) == ["key1"]
+}
+
+test "combined reversal count evicts oldest undo then redo and releases only their claims" {
+    let session = open([], Limits { reversalCount: 2 })?
+    let journal: Vec<contract.Group> = []
+    for n in 1..=2 {
+        let media: Map<str, u64> = Map.new()
+        media.insert("asset$n", n)
+        let staged = prepare(session, note(n), Map.new(), media, "", false)?
+        accept(mut session, mut journal, note(n), move staged)
+    }
+    let u = group(3, "undo", "history.undo", [contract.Change {
+        before: journal[0].changes[0].after.clone(), after: contract.Row { id: "note:n1", version: "3" },
+    }])
+    let staged = prepare(session, u, Map.new(), Map.new(), "key1", false)?
+    accept(mut session, mut journal, move u, move staged)
+    assert pins(session).len() == 2
+    assert commit(mut session, mut journal, note(4))?
+    assert keys(session, false) == ["key4"]
+    assert keys(session, true) == ["undo"]
+    assert pins(session).len() == 1
+    assert pins(session).get("asset1")? == 1
+    assert commit(mut session, mut journal, note(5))?
+    assert keys(session, false) == ["key4", "key5"]
+    assert keys(session, true).is_empty()
+    assert pins(session).len() == 0
+    assert journal.len() == 5
+}
+
+test "unequal UTF-8 changes and historical access metadata match a forward byte ledger" (seed: u64) {
+    let limits = Limits { journalBytes: 1000 + seed % 5 * 100, activityBytes: 850 + seed % 4 * 75 }
+    let session = open([], limits)?
+    let journal: Vec<contract.Group> = []
+    let retained: Vec<contract.Group> = []
+    let total: u64 = 0
+    for n in 1..=9 {
+        let g = note(n)
+        g.changes[0].newAccess.policy = "1"
+        g.changes[0].newAccess.fields.insert("text", "private")
+        let text = "猫"
+        for _i in 0..(n * 23 + seed % 7) { text.push("猫") }
+        g.changes[0].after.body = "{\"text\":\"$text\"}"
+        total += std.json.encode(g).len()
+        retained.push(g.clone())
+        while total > limits.journalBytes {
+            total -= std.json.encode(retained.remove(0)?).len()
+        }
+        let visible = retained.clone()
+        let visibleBytes = total
+        while visibleBytes > limits.activityBytes {
+            visibleBytes -= std.json.encode(visible.remove(0)?).len()
+        }
+        assert commit(mut session, mut journal, move g)?
+        assert journal == retained
+        assert activity(session, journal, 0) == visible
+        assert floor(session, 0, n) == n - visible.len()
+        assert activity(open(journal, limits)?, journal, 0) == visible
+    }
+}

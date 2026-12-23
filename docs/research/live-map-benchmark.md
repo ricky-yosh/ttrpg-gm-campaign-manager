@@ -1,6 +1,6 @@
 # What should a live map cost on battery?
 
-[Live map research](live-map-updates.md) · **Plan only.** Blood, Turso, Rune and physical projector checks are pending. These isolated trials extend the [20-minute replay](session-replay.md). Report each separately.
+[Live map research](live-map-updates.md) · **Plan only.** The bsqlite, native Blood GUI and physical projector trials are pending. These isolated trials extend the [20-minute replay](session-replay.md). Report each separately.
 
 ## Matched trials
 

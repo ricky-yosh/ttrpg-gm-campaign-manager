@@ -1,6 +1,6 @@
 # How would a GM rebuild Mill Lane during play?
 
-[Architecture](README.md) · **Planned workflow, proposed design.** Draw, ask for a change, inspect it at map scale and keep editing in the existing Map tab. The GM accepts a campaign edit and a player reveal separately. Nothing here has run.
+[Architecture](README.md) · **Proposed design with a working beta path.** In the [Map tab](../../pkg/gmauthor/panel.blood), draft changes, inspect the comparison and keep editing. The GM accepts a campaign edit and a player reveal separately. The [checks](map-authoring-checks.md) below describe the complete target workflow. See [progress](../../PROGRESS/queue.md#requirements) for the narrower evidence.
 
 ## One street from placement to publication
 

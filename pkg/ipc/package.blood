@@ -1,0 +1,12 @@
+Package {
+    name: "ipc",
+    caps: [],
+    deps: [Dep { name: "contract" }, Dep { name: "vault", allow_ffi: true }],
+    ffi: Ffi {
+        symbols: ["cgm_ipc_*", "cgm_vault_path"],
+        common: Link {
+            c_sources: ["posix.c"],
+            c_flags: ["-std=c11", "-Wall", "-Wextra"],
+        },
+    },
+}

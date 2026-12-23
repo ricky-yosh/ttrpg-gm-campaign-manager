@@ -1,0 +1,56 @@
+namespace catalog;
+
+test "results require correct types and canonical versions but permit extensions" {
+    let head = r#"{"campaign":"c","epoch":"e","revision":"7","cutoff":"4","extra":true}"#
+    assert valid_result("state.head", head)
+    assert !valid_result("state.head", head.replace(r#""7""#, "7"))
+    assert !valid_result("state.head", head.replace("7", "07"))
+    assert !valid_result("state.head", "{}")
+    assert !valid_result("state.head", "null")
+    assert valid_result("catalog.describe", describe("campaign.edit")?)
+    assert valid_result("catalog.methods", std.json.encode(methods()))
+    assert !valid_result("catalog.methods", "[1]")
+    assert !valid_result("catalog.methods", "{}")
+    assert !valid_result("unknown", "{}")
+}
+
+test "result validation checks nested receipts and history values" {
+    let receipt = r#"{"key":"k","revision":"1","versions":{"note:n":"7"},"undoable":false}"#
+    assert valid_result("campaign.edit", receipt)
+    assert !valid_result("campaign.edit", receipt.replace("7", "07"))
+    let page = r#"{"groups":[{"actor":"agent","origin":"cli","changes":[{"id":"npc:a","fields":[{"name":"name","before":null,"after":"A"}]}]}],"count":1,"incompleteHistory":false}"#
+    assert valid_result("history.query", page)
+    assert !valid_result("history.query", page.replace("agent", "other"))
+    assert !valid_result("history.query", page.replace("1", "2"))
+    assert !valid_result("history.query", page.replace("npc:a", "npc:"))
+}
+
+test "missing receipts, corrupt media and malformed records remain distinct" {
+    assert valid_result("receipt.get", r#"{"receipt":null}"#)
+    assert !valid_result("receipt.get", r#"{"receipt":{}}"#)
+    assert !valid_result("receipt.get", "{}")
+    assert !valid_result("record.get", r#"{"id":"npc:a","body":0,"version":"1"}"#)
+    let data = r#"{"digest":"6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d","hex":"00"}"#
+    assert valid_result("media.get", data)
+    assert !valid_result("media.get", data.replace(r#""00""#, r#""G0""#))
+}
+
+test "retained activity pages include a cutoff and an explicit end" {
+    assert valid_result("activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#)
+    assert !valid_result("activity.list", r#"{"groups":[],"cutoff":"0"}"#)
+}
+
+test "incomplete history cannot carry a continuation or disclose groups" {
+    let page = r#"{"groups":[],"count":0,"incompleteHistory":true,"next":"0123456789abcdef0123456789abcdef"}"#
+    assert !valid_result("history.query", page)
+    assert valid_result("history.query", r#"{"groups":[],"count":0,"incompleteHistory":true}"#)
+}
+
+test "history pages stop at fifty complete groups" {
+    let group = r#"{"actor":"agent","origin":"cli","changes":[]}"#
+    let groups: Vec<str> = []
+    for _ in 0..50 { groups.push(group.clone()) }
+    let body = std.text.join(groups, ",")
+    assert valid_result("history.query", "{\"groups\":[$body],\"count\":50,\"incompleteHistory\":false}")
+    assert !valid_result("history.query", "{\"groups\":[$body,$group],\"count\":51,\"incompleteHistory\":false}")
+}

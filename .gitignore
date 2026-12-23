@@ -40,3 +40,17 @@ dist-ssr/
 # Python verification-script cache
 __pycache__/
 *.pyc
+
+# Private campaigns created from the local CLI
+*.campaign/
+
+# Blood working store and local builds
+.blood/
+/build/
+
+# Pinned Blood packages installed by scripts/prepare.sh
+/pkg/abi/
+/pkg/bsqlite/
+/pkg/image/
+/pkg/ui/
+/pkg/verify/

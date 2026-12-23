@@ -1,0 +1,80 @@
+namespace diagnostics;
+
+/// The private account preference applies to every owner. An explicit process
+/// override takes precedence and cannot be changed by the window.
+@derive(Copy, std.Eq)
+pub struct Recording {
+    pub enabled: bool,
+    pub overridden: bool = false,
+}
+
+priv const OPT_IN: str = "diagnostics-enabled"
+
+priv fn forced() -> Option<bool> needs { std.sys.Env } {
+    if std.sys.Env.var_bytes("CGM_DIAGNOSTICS") is .None { return .None }
+    .Some(std.sys.Env.var("CGM_DIAGNOSTICS") == .Some("1"))
+}
+
+priv fn opted_in(dir: std.os.DirFd) -> bool needs { std.os.Libc } fails { std.os.Errno } {
+    let info = dir.fstatat(OPT_IN, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT { return false }
+            fail std.os.Errno { code }
+        }
+    }
+    if !account_only(info) || !(std.sys.stat_meta(info).kind is .File) ||
+        std.sys.stat_nlink(info) != 1 || std.sys.stat_size(info) != 0 {
+        fail std.os.Errno { code: std.os.EACCES }
+    }
+    true
+}
+
+priv fn read_preference(root: str, change: Option<bool>) -> bool
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno }
+{
+    let dir = state_directory(root, change == .Some(true)) catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT && change != .Some(true) { return false }
+            fail std.os.Errno { code }
+        }
+    }
+    defer std.os.DirFd.close_quiet(move dir)
+    lock(dir, change.is_some())?
+    let enabled = opted_in(dir)?
+    let .Some(next) = change else { return enabled }
+    if next == enabled { return enabled }
+    if next {
+        // The empty private marker is the complete preference. Never follow
+        // or truncate an existing file, even if it has a similar name.
+        let fd = dir.open_at_bytes(OPT_IN, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
+        std.os.close(move fd)?
+    } else {
+        dir.unlink_at(OPT_IN, 0)?
+    }
+    next
+}
+
+priv fn capture_if_enabled(failure: Option<Failure>)
+    needs { std.os.Libc, std.sys.Clock, std.os.UnameSys, ProductVersion, std.sys.Random, std.sys.Env }
+    fails { std.os.Errno }
+{
+    if forced() is .Some(enabled) {
+        if enabled { update(state_root(), failure)? }
+        return
+    }
+    let root = state_root()
+    let dir = state_directory(root, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    // Keep consent locked until the append completes. Once opt-out returns,
+    // an owner cannot append using an earlier read of the preference.
+    lock(dir, false)?
+    if opted_in(dir)? { update(root, failure)? }
+}
+
+pub fn recording() -> Recording needs { Log } fails { contract.Problem } {
+    Log.preference(.None)?
+}
+
+pub fn set_recording(enabled: bool) -> Recording needs { Log } fails { contract.Problem } {
+    Log.preference(.Some(enabled))?
+}

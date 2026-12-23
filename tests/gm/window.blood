@@ -1,0 +1,104 @@
+namespace desktop;
+
+/// Only copied inside the disposable test build. FD 4 admits a fixed sequence
+/// of checkpoints, never raw GM requests, campaign data or capability tokens.
+priv fn checkpoint(mut driver: ipc.Client, method: str) -> str needs { ipc.Native } fails { contract.Problem } {
+    let request = wire.parse_request(ipc.read(mut driver, 12000)?)?
+    if request.id.is_empty() || request.method != method { fail issue("probe.sequence") }
+    request.id
+}
+
+priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, target: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms() + 8000
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < deadline {
+        if !r.next(mut s, shell, draw, on) || !r.is_open(1) || s.safe { fail issue("probe.window") }
+        service(mut s, mut r, mut link, mut channel)
+        if !s.ctrl.trusted || s.ctrl.serial != 0 || s.press.is_some() || s.table.current != stopped() {
+            fail issue("probe.control")
+        }
+        if s.ready && s.c.cache.cursor == target { return }
+    }
+    fail issue("probe.timeout")
+}
+
+priv fn render(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
+/// Send input via the mounted native scene. Runner.send dispatches a message
+/// without the draw that lets Enter focus the newly created line.
+priv fn type_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract.Problem } {
+    let slot = r.take_slot(0)
+    let .Some(window) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(0, move window)
+    let field = ui.key("root").child("workspace").child("forms").child("records")
+        .child("session:one").child("body").child("text").child("line/0")
+    window.session.scene.input_with(mut s, .Focus { id: field }, render, handle)
+    window.session.scene.input_with(mut s, .Commit { text: "Unsent", composed: false }, render, handle)
+    window.session.scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, render, handle)
+}
+
+priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+    defer r.close()
+    defer { ipc.abort(mut channel) }
+    let s = initial("/", vault.nonce())
+    let edit = checkpoint(mut driver, "window.edit")?
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    if !r.send(mut s, 1, .Activity(.Follow(true)), on) ||
+        !r.send(mut s, 1, .Open(.Map), on) || !r.send(mut s, 1, .Notes, on) ||
+        !r.send(mut s, 1, .Form(.Open("session:one")), on) { fail issue("probe.map") }
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    type_note(mut r, mut s)?
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    let slot = r.take_slot(0)
+    if move slot is .Some(window) {
+        defer r.restore_slot(0, move window)
+        window.session.scene.input_with(mut s, .Commit { text: "note", composed: false }, render, handle)
+    }
+    settle(mut r, mut s, mut channel, mut link, 1)?
+    let .Some(draft) = s.c.drafts.lookup("session:one") else { fail issue("probe.draft") }
+    let focus = s.focus
+    let caret = s.c.editor.caret
+    if focus.is_none() || !s.typing { fail issue("probe.focus") }
+    if caret != 4 { fail issue("probe.caret") }
+    if !notes(s) || s.ctx.map != "map:ford" { fail issue("probe.layout") }
+    ipc.write(mut driver, wire.result(edit, "{}")?, 1000)?
+
+    let save = checkpoint(mut driver, "window.save")?
+    settle(mut r, mut s, mut channel, mut link, 2)?
+    let .Some(current) = s.c.drafts.lookup("session:one") else { fail issue("probe.overwrite") }
+    let .Some(other) = s.c.cache.rows.lookup("pin:mill") else { fail issue("probe.catchup") }
+    if other.version != "2" || current.local != draft.local || s.focus != focus || s.c.editor.caret != caret ||
+        !notes(s) || gmforms.selected(s.forms) != "session:one" { fail issue("probe.catchup") }
+    if !s.ctx.frame.quiet || !s.ctx.frame.highlights.is_empty() { fail issue("probe.feedback") }
+    if !r.send(mut s, 1, .Form(.Save), on) { fail issue("probe.save") }
+    settle(mut r, mut s, mut channel, mut link, 3)?
+    if !s.c.drafts.is_empty() || !client.can_close(s.c) { fail issue("probe.receipt") }
+    ipc.write(mut driver, wire.result(save, "{}")?, 1000)?
+}
+
+pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,
+    diagnostics.Log, std.sys.Fs, std.tasks.Tasks } fails { contract.Problem } {
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let hello = handshake(mut channel)?
+    let driver = ipc.channel(4)?
+    defer ipc.close(move driver)
+    let public = hello.clone()
+    public.proof = ""
+    let id = checkpoint(mut driver, "hello")?
+    ipc.write(mut driver, wire.result(id, std.json.encode(public))?, 1000)?
+    let owner = ipc.sibling("campaign-owner")?
+    gmdata.run(path, owner, hello) { mut link => drive(mut driver, mut channel, mut link)? }
+}

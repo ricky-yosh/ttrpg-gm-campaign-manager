@@ -1,0 +1,199 @@
+namespace gmauthor;
+
+priv fn context() -> gmview.Context {
+    gmview.Context { map: "map:m", campaign: "town", epoch: "e", generation: 1, nowMs: 100, key: "admit" }
+}
+
+priv fn town() -> client.State fails { contract.Problem } {
+    let c = client.open()
+    let binding = sync.Binding { identity: "fixture", nonce: "owner", campaign: "town", epoch: "e", connection: 1 }
+    let rows: Map<str, contract.Row> = Map.new()
+    for id in ["map:m","map:other"] {
+        rows.insert(id.clone(), contract.Row { id: id.clone(), body: r#"{"name":"Town","width":160,"height":90}"#, version: "1" })
+    }
+    let stream = sync.stream()
+    let cursor = client.attach(mut c, binding, 1)?
+    let request = sync.Request { binding, allowed: true, nowMs: 1 }
+    let part = sync.start(mut stream, request, true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, request.binding, part, 1, sync.Limits {})?
+    c
+}
+
+priv fn paint(s: State, c: client.State) {
+    let v = ui.View.empty<Msg>(320.0, 480.0)
+    v.begin()
+    draw(s, c, context(), mut v) { move event => move event }
+    v.finish_build()
+}
+
+priv fn building(mut s: State, mut c: client.State) fails { contract.Problem } {
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Tool("New building"))?
+    stroke(mut s, c, ctx, [maps.Point { x: 14, y: 12 }, maps.Point { x: 7, y: 5 }])?
+    fill(mut s.draft, "Group", "inn")
+    fill(mut s.draft, "Part", "wall")
+    fill(mut s.draft, "Name", "Stone")
+    fill(mut s.draft, "Asset", "stone")
+    assert text(s.draft, "Width") == "8" && text(s.draft, "Height") == "8"
+    assert update(mut s, mut c, ctx, .Queue)? is .None
+}
+
+priv fn request(mut s: State, mut c: client.State, move action: Msg, name: str) -> str fails { contract.Problem } {
+    let .Call { method, params, .. } = update(mut s, mut c, context(), move action)? else { fail invalid() }
+    assert method == name
+    params.clone()
+}
+
+priv fn role(trusted: bool) -> structure.Context {
+    structure.Context {
+        campaign: "town", epoch: "e", caller: "local", generation: "owner", nonce: "owner",
+        trusted, editor: !trusted, window: 9,
+    }
+}
+
+priv fn plan(mut plans: structure.Plans, mut s: State, mut c: client.State) -> structure.Offer fails { contract.Problem } {
+    building(mut s, mut c)?
+    let params = request(mut s, mut c, .Propose, "map.propose")?
+    let answer = structure.handle(mut plans, role(false), "map.propose", params, c.cache.rows, 100, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") { _ =>
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }?
+    reply(mut s, gmview.Reply { method: "map.propose", value: answer.clone() })?
+    let item = decode<structure.Offer>(answer)?
+    let _ = update(mut s, mut c, context(), .Page("Review"))?
+    let r = request(mut s, mut c, .Review { id: item.id.clone(), version: item.version.clone() }, "map.review")?
+    let comparison = structure.handle(mut plans, role(true), "map.review", r, c.cache.rows, 101, "") { _ => "" }?
+    reply(mut s, gmview.Reply { method: "map.review", value: comparison })?
+    item
+}
+
+priv fn confirm(o: structure.Offer) -> Msg {
+    .Apply { id: o.id.clone(), version: o.version.clone(), digest: o.digest.clone() }
+}
+
+test "a captured rectangle stays private until exact review and explicit GM Apply" {
+    let c = town()?
+    let s = open()
+    let plans = structure.Plans {}
+    let item = plan(mut plans, mut s, mut c)?
+    assert !c.cache.rows.contains("scene:m") && dirty(s)
+    let .Some(art) = preview(s) else { fail invalid() }
+    assert art.len() == 1 && art[0].x == 7 && art[0].y == 5
+    paint(s, c)
+    let _ = update(mut s, mut c, context(), .Compare)?
+    assert preview(s).is_none()
+    assert (try update(mut s, mut c, context(), confirm(item))).is_err()
+    let _ = update(mut s, mut c, context(), .Compare)?
+    let body = request(mut s, mut c, confirm(item), "map.apply")?
+    assert (try structure.apply(plans, role(false), body, c.cache.rows, 102)).is_err()
+    let edit = structure.apply(plans, role(true), body, c.cache.rows, 102)?
+    assert edit.key == "admit" && edit.rows.len() == 2 && edit.actor == "human"
+    let receipt = contract.Receipt { key: "admit", revision: "2", versions: Map.new(), undoable: true }
+    reply(mut s, gmview.Reply { method: "map.apply", value: std.json.encode(receipt) })?
+    assert !dirty(s) && preview(s).is_none()
+    let undo = request(mut s, mut c, .Undo, "history.undo")?
+    assert decode<history.Request>(undo)?.target == "admit"
+}
+
+test "withdrawal, scene conflict and reconnect withhold the overlay and keep unsent work" {
+    let c = town()?
+    let s = open()
+    let plans = structure.Plans {}
+    let o = plan(mut plans, mut s, mut c)?
+    c.editor.composition = "花"
+    c.cache.rows.insert("note:late", contract.Row { id: "note:late", version: "2", body: "{}" })
+    refresh(mut s, c, context())
+    assert preview(s).is_some()
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "3", body: r#"{"map":"map:m"}"# })
+    refresh(mut s, c, context())
+    assert preview(s).is_none() && behind(s)
+    assert (try update(mut s, mut c, context(), confirm(o))).is_err()
+    assert (try update(mut s, mut c, context(), .Propose)).is_err()
+    let new = request(mut s, mut c, .Replan, "map.propose")?
+    assert decode<structure.Proposal>(new)?.sceneVersion == "3"
+    reply(mut s, gmview.Reply { method: "map.offers", value: r#"{"offers":[]}"# })?
+    assert s.pending.is_some()
+    reply(mut s, gmview.Reply { method: "map.propose", error: "access.denied" })?
+    let next = context()
+    next.map = "map:other"
+    refresh(mut s, c, next)
+    assert s.draft.steps.is_empty() && dirty(s)
+    refresh(mut s, c, context())
+    assert text(s.draft, "Name") == "Stone" && s.draft.steps.len() == 1 && c.editor.composition == "花"
+}
+
+test "native author fields and road drawing produce typed operations in one draft" {
+    let c = town()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Page("Roads"))?
+    paint(s, c)
+    let _ = update(mut s, mut c, ctx, .Tool("New brush"))?
+    fill(mut s.draft, "Brush", "bricks")
+    paint(s, c)
+    let _ = update(mut s, mut c, ctx, .Queue)?
+    let _ = update(mut s, mut c, ctx, .Tool("Draw road"))?
+    fill(mut s.draft, "Run", "mill")
+    stroke(mut s, c, ctx, [maps.Point { x: 11, y: 8 }, maps.Point { x: 29, y: 12 }])?
+    let _ = update(mut s, mut c, ctx, .Queue)?
+    let params = request(mut s, mut c, .Propose, "map.propose")?
+    let req = decode<structure.Proposal>(params)?
+    assert req.operations.len() == 4 && req.sceneVersion == "0"
+    let ops = req.operations[3].get("road") ?? fail invalid()
+    let draw_road = decode<roads.Op>(std.json.encode(ops))?
+    assert draw_road.kind == "draw" && draw_road.line.len() == 2 && !draw_road.visible
+}
+
+test "lifting a roof drops mounted paint from the GM inspection copy only" {
+    let c = town()?
+    let s = open()
+    let scene = structure.Scene { map: "map:m" }
+    scene.groups.insert("inn", structure.Group {
+        id: "inn", asset: "asset:inn", sourceVersion: "1", x: 4, y: 7, width: 6, height: 4,
+        parts: [
+            structure.Piece { id: "floor", kind: "floor", color: "997766", x: 0, y: 0, width: 6, height: 4 },
+            structure.Piece { id: "roof", kind: "roof", color: "555555", x: 0, y: 0, width: 6, height: 4 },
+            structure.Piece { id: "finial", parent: "roof", kind: "mark", color: "dddddd", x: 2, y: 1, width: 1, height: 1 },
+        ],
+    })
+    c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "2", body: std.json.encode(scene) })
+    let before = c.cache.rows.clone()
+    assert update(mut s, mut c, context(), .Lift("inn"))? is .None
+    let .Some(parts) = preview(s) else { fail invalid() }
+    assert parts.len() == 1 && parts[0].kind == "floor"
+    paint(s, c)
+    assert update(mut s, mut c, context(), .Lower)? is .None
+    assert preview(s).is_none() && !dirty(s) && c.cache.rows == before
+}
+
+test "an agent offer never changes a field or enters a review without selection" {
+    let c = town()?
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Tool("New building"))?
+    let _ = update(mut s, mut c, context(), .Edit {
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "宿屋" },
+    })?
+    let offer = structure.Offer {
+        id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", version: "1", digest: "digest", map: "map:m", expiresMs: 150, affected: ["scene:m"],
+    }
+    let calls = structure.Offers { offers: [offer.clone()] }
+    reply(mut s, gmview.Reply { method: "map.offers", value: std.json.encode(calls) })?
+    assert text(s.draft, "Name") == "宿屋"
+    assert s.draft.page == "Parts" && preview(s).is_none() && s.draft.tool == "New building"
+    assert (try update(mut s, mut c, context(), confirm(offer))).is_err()
+    assert dirty(s)
+}
+
+test "a late scoped search cannot offer assets from the previous plot" {
+    let c = town()?
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Page("Sites"))?
+    let _ = update(mut s, mut c, context(), .Tool("Find assets"))?
+    fill(mut s.draft, "Site", "mill")
+    let query = request(mut s, mut c, .Search, "assets.find")?
+    assert decode<structure.Search>(query)?.site == "mill"
+    let _ = update(mut s, mut c, context(), .Edit {
+        id: "Site", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "new" },
+    })?
+    reply(mut s, gmview.Reply { method: "assets.find", value: r#"{"candidates":[]}"# })?
+    assert s.hits.is_none() && s.pending.is_none()
+}

@@ -1,0 +1,126 @@
+namespace gmforms;
+
+priv fn relations() -> Vec<str> { ["membership", "friendly", "enemy", "unclassified"] }
+
+priv struct Catalog {
+    cursor: u64 = 0,
+    ids: Vec<str> = [],
+    names: Map<str, str> = Map.new(),
+    incoming: Map<str, Vec<str>> = Map.new(),
+}
+
+priv fn title(id: str, body: str) -> str fails { contract.Problem } {
+    let k = kind(id)
+    if k == "map" { return decode<maps.MapRecord>(body)?.name }
+    if k == "token" { return decode<maps.Token>(body)?.label }
+    if k == "pin" { return decode<maps.Pin>(body)?.label }
+    if k == "encounter" { return decode<model.Encounter>(body)?.name }
+    if k == "affiliation" {
+        let tie = decode<model.Affiliation>(body)?
+        return "${tie.npc} · ${tie.kind} · ${tie.faction}"
+    }
+    if k == "note" {
+        let note = decode<model.Note>(body)?
+        let end = std.num.min(note.text.find("\n") ?? note.text.len(), 64)
+        return note.text[0..note.text.floor_char_boundary(end)].clone()
+    }
+    decode<model.Prep>(body)?.name
+}
+
+/// Only committed records drive incoming links and membership. Rebuild
+/// after a whole group, outside the per-frame layout and input probes.
+priv fn catalog(c: client.State) -> Catalog {
+    let result = Catalog { cursor: c.cache.cursor }
+    let supported = kinds()
+    for r in c.cache.rows.values_view() {
+        if r.body == "null" { continue }
+        let k = kind(r.id)
+        if k == "members" || k == "fog" || k.starts_with("links") { continue }
+        if supported.contains(k) {
+            result.ids.push(r.id.clone())
+            result.names.insert(r.id.clone(), title(r.id, r.body) ?? "")
+        }
+        for target in (model.references(r) ?? []) {
+            if !supported.contains(kind(target)) { continue }
+            let sources = result.incoming.remove(target) ?? []
+            sources.push(r.id.clone())
+            result.incoming.insert(target.clone(), sources)
+        }
+    }
+    result.ids.sort()
+    result
+}
+
+priv fn label(s: State, c: client.State, id: str) -> str {
+    if id.is_empty() { return "Choose…" }
+    let name = if s.catalog.names.get_view(id) is .Some(committed) { committed.to_owned() }
+        else { title(id, visible(c, id)) ?? "" }
+    if name.is_empty() { return id.clone() }
+    "$name · $id"
+}
+
+priv fn picker_label(target: Target) -> str {
+    match target {
+        .Link => "Add a link"
+        .Npc => "Choose NPC"
+        .Faction => "Choose faction"
+        .Session => "Choose session"
+        .Map => "Map resets tokens"
+        .MarkerMap => "Choose map"
+        .MarkerTarget => "Choose target"
+        .Actor => "Add participant"
+        .Token(_) => "Choose token"
+    }
+}
+
+priv fn row_button<M>(mut v: ui.View<M>, key: str, label: str, move msg: M) {
+    v.button_box(key, label, .Fill, .Hug, ui.StyleId.none(), move msg)
+}
+
+priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let root = v.open_col("browser", ui.Box { w: .Fixed { pt: 184.0 }, h: .Fill, gap: 6.0 })
+    defer v.end(move root)
+    if s.newMenu {
+        row_button(mut v, "cancel", "Cancel", send(.Browse))
+        v.scroll("kinds", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+            for k in kinds() {
+                let typeName = if k == "npc" { "NPC" } else if k == "thread" { "story thread" } else { k.clone() }
+                row_button(mut v, k, "New $typeName", send(.New(k.clone())))
+            }
+        }
+        return
+    }
+    if s.picker is .Some(target) {
+        row_button(mut v, "cancel", "Cancel", send(.Browse))
+        v.label(picker_label(target))
+        if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(mut v, "clear", "Clear selection", send(.Choose(""))) }
+    } else {
+        row_button(mut v, "new", "New record", send(.Menu))
+        if !s.group.is_empty() && client.ready(c) {
+            row_button(mut v, "save-group", "Save group (${s.group.len()})", send(.SaveGroup))
+        }
+    }
+    v.label("Find by name or ID")
+    v.text_field("filter", "Find by name or ID", s.search, ui.FieldSpec {}) { move change => send(.Filter(move change)) }
+    let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: 4.0 })
+    defer v.end(move scroll)
+    let ids = s.catalog.ids.clone()
+    for id in c.drafts.keys_view() {
+        if !s.catalog.names.contains(id) { ids.push(id.clone()) }
+    }
+    let search = std.text.lower(s.search.value.trim())
+    let supported = kinds()
+    let found = false
+    for id in ids {
+        if s.picker is .Some(target) {
+            if !accepts(s.form, c, target, id) { continue }
+        } else if !supported.contains(kind(id)) { continue }
+        let name = label(s, c, id)
+        if !search.is_empty() && !std.text.lower(name).contains(search) { continue }
+        let prefix = if s.group.contains(id) { "+ " } else if c.drafts.contains(id) { "• " } else { "" }
+        let action = if s.picker.is_some() { Msg.Choose(id.clone()) } else { Msg.Open(id.clone()) }
+        row_button(mut v, id, "$prefix$name", send(action))
+        found = true
+    }
+    if !found { v.label("No matches") }
+}

@@ -1,0 +1,35 @@
+namespace probe;
+
+priv fn run(action: str, path: str, value: str) -> str needs { vault.Native } fails { contract.Problem } {
+    match action {
+        "stage" => vault.create(path, value)?,
+        "copy" => vault.copy(path, value)?,
+        "install" => {
+            vault.install(path, value)?
+            ""
+        },
+        "inspect" => vault.inspect(path)?.campaign.clone(),
+        "put" => vault.put(path, value)?,
+        "collect" => {
+            let keep: Set<str> = Set.new()
+            let _ = keep.insert(value.clone())
+            "${vault.collect(path, keep)?}"
+        },
+        _ => fail contract.Problem { kind: "invalid.params" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { vault.Native, std.sys.SystemEnv, std.sys.SystemStdio } {
+        let args = std.os.args()
+        if args.len() != 3 { return 2 }
+        let result = run(args[0], args[1], args[2]) catch {
+            contract.Problem { kind, .. } => {
+                std.sys.Stdio.eprintln(kind)
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out(result) catch { std.sys.IoError { .. } => return 2 }
+        0
+    }
+}

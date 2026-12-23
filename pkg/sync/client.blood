@@ -1,0 +1,211 @@
+namespace sync;
+
+/// Holds only committed GM data. Keep drafts and pending receipts outside the
+/// cache and reconcile them after a successful, quiet watch installation.
+pub struct Cache {
+    pub rows: Map<str, contract.Row> = Map.new(),
+    pub cursor: u64 = 0,
+    pub cutoff: u64 = 0,
+    pub latest: u64 = 0,
+    pub stale: bool = true,
+    pub blocked: bool = false,
+    priv binding: Binding,
+    priv active: bool = false,
+    priv snapshot: bool = true,
+    priv started: u64 = 0,
+    priv installed: str = "",
+    priv incoming: Option<Part> = .None,
+}
+
+pub fn cache() -> Cache {
+    Cache { binding: Binding { identity: "", nonce: "", campaign: "", epoch: "", connection: 0 } }
+}
+
+pub struct Applied {
+    pub done: bool = false,
+    pub quiet: bool = true,
+    pub snapshot: bool = false,
+    pub groups: Vec<contract.Group> = [],
+}
+
+pub fn disconnect(mut cache: Cache) {
+    cache.active = false
+    cache.stale = true
+    cache.incoming = .None
+}
+
+pub fn block(mut cache: Cache) {
+    disconnect(mut cache)
+    cache.blocked = true
+}
+
+pub fn cursor(cache: Cache) -> Cursor {
+    if cache.snapshot { return Cursor {} }
+    Cursor { epoch: cache.binding.epoch.clone(), after: "${cache.cursor}" }
+}
+
+/// A different package or epoch requires explicit isolation of the old drafts
+/// and creation of a fresh cache. A new owner always needs a new watch.
+pub fn attach(mut cache: Cache, binding: Binding) -> Cursor fails { contract.Problem } {
+    if !valid(binding) || binding.connection <= cache.binding.connection {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    disconnect(mut cache)
+    if cache.binding.connection > 0 && (binding.identity != cache.binding.identity
+        || binding.campaign != cache.binding.campaign || binding.epoch != cache.binding.epoch) {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    cache.binding = binding.clone()
+    cache.active = true
+    cache.blocked = false
+    cache.latest = 0
+    cache.installed = ""
+    cursor(cache)
+}
+
+priv fn check(mut cache: Cache, binding: Binding, campaign: str, epoch: str) fails { contract.Problem } {
+    if !cache.active || cache.binding != binding { fail contract.Problem { kind: "access.denied" } }
+    if binding.campaign != campaign || binding.epoch != epoch {
+        disconnect(mut cache)
+        fail contract.Problem { kind: "access.denied" }
+    }
+}
+
+/// Hints and head replies are watermarks. Coalesce any number of racing hints
+/// to a single high-water mark, even while a watch is incomplete.
+pub fn observe(mut cache: Cache, binding: Binding, status: Head) fails { contract.Problem } {
+    check(mut cache, binding, status.campaign, status.epoch)?
+    let revision = contract.version(status.revision)?
+    let cutoff = contract.version(status.cutoff)?
+    if cutoff > revision { fail contract.Problem { kind: "invalid.params" } }
+    cache.latest = std.num.max(cache.latest, revision)
+    cache.cutoff = std.num.max(cache.cutoff, cutoff)
+}
+
+pub fn pending(cache: Cache) -> bool {
+    !cache.stale && cache.incoming.is_none() && cache.cursor < cache.latest
+}
+
+priv fn validate_row(row: contract.Row, revision: u64) fails { contract.Problem } {
+    let version = contract.version(row.version)?
+    if row.id.is_empty() || version == 0 || version > revision
+        || (row.body != "null" && !row.body.starts_with("{")) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+}
+
+/// Build just the touched rows. Reuse staged versions when consecutive groups
+/// edit one record. No cache writes occur until all preimages are verified.
+priv fn changes(cache: Cache, groups: Vec<contract.Group>, revision: u64) -> Map<str, contract.Row> fails { contract.Problem } {
+    if cache.snapshot || revision < cache.cursor || revision - cache.cursor != groups.len() {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    let staged: Map<str, contract.Row> = Map.new()
+    let expected = cache.cursor
+    for group in groups {
+        expected += 1
+        if group.campaign != cache.binding.campaign || group.epoch != cache.binding.epoch
+            || group.revision != "$expected" || group.changes.is_empty() {
+            fail contract.Problem { kind: "conflict.version" }
+        }
+        let ids: Set<str> = Set.new()
+        for change in group.changes {
+            let id = change.after.id
+            validate_row(change.after, expected)?
+            if !ids.insert(id.clone()) || change.before.id != id {
+                fail contract.Problem { kind: "invalid.params" }
+            }
+            let base = staged.lookup(id) ?? cache.rows.lookup(id) ?? contract.Row { id: id.clone() }
+            if change.before != base || change.after.version != group.revision {
+                fail contract.Problem { kind: "conflict.version" }
+            }
+            staged.insert(id.clone(), change.after.clone())
+        }
+    }
+    staged
+}
+
+priv fn install(mut cache: Cache, part: Part) -> Applied fails { contract.Problem } {
+    let revision = contract.version(part.revision)?
+    let cutoff = contract.version(part.cutoff)?
+    if cutoff > revision { fail contract.Problem { kind: "invalid.params" } }
+    if !cache.stale && revision < cache.cursor { return Applied { done: true } }
+    let payload = std.json.decode<Payload>(part.data) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+    }
+    if part.resyncRequired {
+        if !payload.groups.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+        let fresh: Map<str, contract.Row> = Map.new()
+        for row in payload.rows {
+            validate_row(row, revision)?
+            if fresh.contains(row.id) { fail contract.Problem { kind: "invalid.params" } }
+            fresh.insert(row.id.clone(), row.clone())
+        }
+        cache.rows = move fresh
+    } else {
+        if !payload.rows.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+        let staged = changes(cache, payload.groups, revision)?
+        staged.for_each { id, row => cache.rows.insert(id.clone(), row.clone()) }
+    }
+    let quiet = cache.stale || part.resyncRequired
+    cache.snapshot = false
+    cache.stale = false
+    cache.cursor = revision
+    cache.installed = part.transfer.clone()
+    cache.latest = std.num.max(cache.latest, revision)
+    cache.cutoff = std.num.max(cache.cutoff, cutoff)
+    Applied { done: true, quiet, snapshot: part.resyncRequired, groups: payload.groups }
+}
+
+priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
+    if limits.frame > 1_048_576 || part.bytes > limits.assembled || part.count > MAX_PARTS || part.data.len() > limits.frame
+        || std.json.encode(part).len() + ENVELOPE > limits.frame {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    if part.transfer.is_empty() || part.data.is_empty() || part.index >= part.count
+        || part.count > part.bytes || (part.index + 1 == part.count) != part.continuation.is_empty() {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let combined = if cache.incoming.take() is .Some(previous) {
+        if previous.transfer != part.transfer || previous.index + 1 != part.index
+            || previous.count != part.count || previous.bytes != part.bytes
+            || previous.revision != part.revision || previous.cutoff != part.cutoff
+            || previous.resyncRequired != part.resyncRequired || part.data.len() > previous.bytes - previous.data.len() {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        previous.index += 1
+        previous.data.push(part.data)
+        previous
+    } else {
+        if part.index != 0 { fail contract.Problem { kind: "invalid.params" } }
+        cache.started = nowMs
+        part.clone()
+    }
+    if elapsed(cache.started, nowMs, limits.lifetimeMs) || combined.data.len() > part.bytes {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    if !part.continuation.is_empty() {
+        if part.count - part.index - 1 > part.bytes - combined.data.len() {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        cache.incoming = .Some(move combined)
+        return Applied {}
+    }
+    if combined.data.len() != part.bytes { fail contract.Problem { kind: "invalid.params" } }
+    install(mut cache, combined)?
+}
+
+/// Pass only the response for the outstanding request ID. Old connections
+/// cannot interrupt the current transfer. Reattach on broken part sequences.
+pub fn accept(mut cache: Cache, binding: Binding, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
+    check(mut cache, binding, part.campaign, part.epoch)?
+    if !cache.installed.is_empty() && part.transfer == cache.installed { return Applied { done: true } }
+    assemble(mut cache, part, nowMs, limits) catch {
+        contract.Problem { kind, .. } => {
+            disconnect(mut cache)
+            if kind == "conflict.version" { cache.snapshot = true }
+            if kind == "limit.exceeded" { cache.blocked = true }
+            fail contract.Problem { kind }
+        }
+    }
+}

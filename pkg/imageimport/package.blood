@@ -1,0 +1,5 @@
+Package {
+    name: "imageimport",
+    caps: [.Fs],
+    deps: [Dep { name: "contract" }, Dep { name: "image" }],
+}

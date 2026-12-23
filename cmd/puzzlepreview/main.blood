@@ -1,0 +1,22 @@
+namespace puzzlepreview;
+
+/// Trusted test peer. Accept exactly one response to the centre press while
+/// the corresponding game is open. Never pass JavaScript to the renderer.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let game = puzzle.start()
+        defer puzzle.finish(mut game)
+        let _ = puzzle.press(mut game, 4) catch { contract.Problem { .. } => return 64 }
+        let bytes = std.bytes.Bytes.new()
+        loop {
+            let count = std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { .. } => return 64 }
+            if bytes.len() > puzzle.FRAME { return 64 }
+            if count == 0 { break }
+        }
+        let frame = bytes.to_str() catch { std.Malformed { .. } => return 64 }
+        puzzle.receive(mut game, frame) catch { contract.Problem { .. } => return 64 }
+        let still = puzzle.still(game) catch { contract.Problem { .. } => return 64 }
+        std.sys.Stdio.write_out(still.pixels) catch { std.sys.IoError { .. } => return 64 }
+        0
+    }
+}

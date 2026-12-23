@@ -1,0 +1,25 @@
+namespace puzzle;
+
+test "private game status identifies the exact move for deliberate staging" {
+    let game = start()
+    let before = status(game, "fresh")
+    assert before.turn == 0 && !before.solved && source(before).is_empty()
+    let _ = press(mut game, 4)?
+    assert status(game, "fresh").session.is_empty()
+    receive(mut game, "{\"turn\":1,\"lights\":186}\n")?
+    let first = status(game, "fresh")
+    assert first.lights == 186 && !first.solved && source(first) == "puzzle:fresh_1"
+    let _ = press(mut game, 0)?
+    receive(mut game, "{\"turn\":2,\"lights\":511}\n")?
+    let solved = status(game, "fresh")
+    assert solved.solved && source(solved) == "puzzle:fresh_2"
+    assert source(first) != source(solved)
+    assert source(solved) != source(status(game, "another"))
+    finish(mut game)
+    assert status(game, "fresh").session.is_empty()
+}
+
+test "GM controls reject additional data" {
+    assert (try std.json.decode<Move>(r#"{"session":"s","turn":1,"cell":0,"script":"x"}"#)).is_err()
+    assert (try std.json.decode<Finish>(r#"{"session":"s","save":true}"#)).is_err()
+}

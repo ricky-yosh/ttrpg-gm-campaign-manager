@@ -1,0 +1,93 @@
+namespace wire;
+
+test "negotiate supported subset on ordinary connection" {
+    let owner = Hello { packageId: "pkg", nonce: "n", campaign: "c", epoch: "e", capabilities: ["read", "write"] }
+    let client = Hello { packageId: "pkg", nonce: "n", campaign: "", epoch: "", capabilities: ["read"] }
+    let selected = hello(std.json.encode(client), owner)?
+    let reply = check_hello(std.json.encode(selected), client)?
+    assert reply.campaign == "c" && reply.epoch == "e"
+    assert reply.capabilities.len() == 1 && reply.capabilities[0] == "read"
+}
+
+priv fn binding() -> Hello {
+    Hello { packageId: "pkg", nonce: "n", campaign: "c", epoch: "e", capabilities: ["read", "write"] }
+}
+
+priv fn hello_rejection(client: Hello) -> str {
+    let outcome = try hello(std.json.encode(client), binding())
+    match outcome {
+        .Ok(_) => ""
+        .Err(problem) => problem.kind
+    }
+}
+
+test "J2-S.1 require both versions and a closed request but accept additional result fields" {
+    let owner = binding()
+    let raw = std.json.encode(owner)
+    let extra = raw.replace("{", "{\"future\":1,")
+    assert (try parse_hello(extra)).is_err()
+    assert check_hello(extra, owner)?.major == 1
+    let missing = raw.replace("\"major\":1,", "")
+    assert (try parse_hello(missing)).is_err()
+    assert (try check_hello(missing, owner)).is_err()
+    assert (try parse_hello(raw.replace("\"minor\":0,", ""))).is_err()
+    assert (try parse_hello(raw.replace("{", "{\"minor\":1,"))).is_err()
+}
+
+test "J2-S.1 reject bad bindings, major, unsupported and duplicate capabilities" {
+    let client = binding()
+    client.campaign = "other"
+    assert hello_rejection(client) == "binding.mismatch"
+    client = binding()
+    client.epoch = ""
+    assert hello_rejection(client) == "binding.mismatch"
+    client = binding()
+    client.nonce = "other"
+    assert hello_rejection(client) == "binding.mismatch"
+    client = binding()
+    client.packageId = ""
+    assert hello_rejection(client) == "binding.mismatch"
+    client = binding()
+    client.major = 2
+    assert hello_rejection(client) == "contract.incompatible"
+    client = binding()
+    client.capabilities.push("gm.control")
+    assert hello_rejection(client) == "capability.unsupported"
+    client.capabilities = ["read", "read"]
+    assert hello_rejection(client) == "invalid.params"
+    client.capabilities = [""]
+    assert hello_rejection(client) == "invalid.params"
+}
+
+test "J2-S.1 minor negotiation, returned binding, grants and continuity proof are checked" {
+    let client = binding()
+    client.minor = 3
+    client.capabilities = ["read"]
+    client.proof = "abc"
+    let owner = binding()
+    owner.minor = 1
+    owner.proof = "abc"
+    let selected = hello(std.json.encode(client), owner)?
+    assert check_hello(std.json.encode(selected), client)?.minor == 1
+    assert (try check_hello(std.json.encode(owner), client)).is_err()
+    selected.proof = "other"
+    assert (try check_hello(std.json.encode(selected), client)).is_err()
+    selected.proof = "abc"
+    selected.minor = 4
+    assert (try check_hello(std.json.encode(selected), client)).is_err()
+    selected.minor = 1
+    selected.epoch = "other"
+    assert (try check_hello(std.json.encode(selected), client)).is_err()
+}
+
+test "only inherited connections may bootstrap without an owner advertisement" {
+    let owner = binding()
+    let client = Hello { packageId: "", nonce: "", campaign: "", epoch: "", capabilities: [] }
+    assert hello_rejection(client) == "binding.mismatch"
+    let reply = trusted_hello(std.json.encode(client), owner)?
+    assert check_hello(std.json.encode(reply), client)?.capabilities.len() == 2
+    client.packageId = "pkg"
+    assert (try trusted_hello(std.json.encode(client), owner)).is_err()
+    client.nonce = "n"
+    assert hello(std.json.encode(client), owner)?.capabilities.len() == 2
+}

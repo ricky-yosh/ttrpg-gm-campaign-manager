@@ -1,0 +1,92 @@
+namespace campaign;
+
+@derive(std.Json)
+priv struct Image {
+    digest: str,
+    size: u64,
+    @std.Json(omit_empty: true) width: Option<u64> = .None,
+    @std.Json(omit_empty: true) height: Option<u64> = .None,
+}
+
+priv fn export_failed() -> contract.Problem {
+    contract.Problem { kind: "media.export_failed" }
+}
+
+/// Pin the resolved parent before opening a private staging file. Never write
+/// campaign files through this local export command.
+priv fn destination(parent: str) -> std.os.DirFd needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer { std.os.DirFd.close_quiet(move dir) }
+    for name in parent.split("/") {
+        if name.is_empty() { continue }
+        if name == "." || name == ".." || name.ends_with(".campaign") || name.starts_with(".campaign-stage-") {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let next = dir.open_dir_at_nofollow(name)?
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    dir
+}
+
+priv fn write_new(path: str, bytes: [u8])
+    needs { std.os.Libc, std.sys.Fs, vault.Native } fails { contract.Problem } {
+    let name = std.path.file_name(path) ?? ""
+    if name.is_empty() || name == "." || name == ".." || path.ends_with("/") { fail invalid() }
+    let parent = std.path.parent(path) ?? ""
+    let root = std.sys.Fs.resolve(if parent.is_empty() { "." } else { parent }) catch {
+        std.sys.IoError { .. } => fail export_failed()
+    }
+    try {
+        let dir = destination(root)?
+        defer { std.os.DirFd.close_quiet(move dir) }
+        let pending = ".campaign-export-${vault.nonce()}"
+        let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+        let fd = dir.open_at_bytes(pending, flags, 384)?
+        defer { let _ = try dir.unlink_at_bytes(pending, 0) }
+        defer { std.os.close_quiet(move fd) }
+        std.os.write_all(fd, bytes)?
+        std.os.sync(fd)?
+        // A hard link publishes the complete file or fails if any entry exists.
+        dir.link_at_bytes(pending, dir, name, 0)?
+    } catch {
+        std.os.Errno { code } => {
+            if code == std.os.EEXIST { fail contract.Problem { kind: "media.destination_exists" } }
+            fail export_failed()
+        }
+    }
+}
+
+priv fn local_media(opts: Options) -> str
+    needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, vault.Native, ipc.Native } fails { contract.Problem } {
+    let words = opts.words
+    let importing = words[1] == "import"
+    if words.len() != (if importing { 3 } else { 4 }) { fail invalid() }
+    let path = words[words.len() - 1]
+    if path.is_empty() { fail invalid() }
+    let session = connect(opts)?
+    defer remote.close(move session)
+    if importing {
+        if !catalog.allowed("media.putPart", session.hello.capabilities) {
+            fail contract.Problem { kind: "access.denied" }
+        }
+        let asset = imageimport.load(path) catch {
+            e => {
+                if e.kind == "invalid.params" { fail contract.Problem { kind: "media.import_failed" } }
+                fail e
+            }
+        }
+        remote.upload(mut session, asset.digest, asset.bytes)?
+        if opts.json {
+            return std.json.encode(Image {
+                digest: asset.digest, size: asset.bytes.len(), width: .Some(asset.width), height: .Some(asset.height),
+            })
+        }
+        return "Imported ${asset.width} × ${asset.height} pixels (${asset.bytes.len()} bytes).\nImage digest  ${asset.digest}"
+    }
+    let digest = words[2]
+    let bytes = remote.download(mut session, digest)?
+    write_new(path, bytes)?
+    if opts.json { return std.json.encode(Image { digest: digest.clone(), size: bytes.len() }) }
+    "Exported ${bytes.len()} bytes as P6 PPM.\nImage digest  $digest"
+}

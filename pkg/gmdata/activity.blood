@@ -1,0 +1,74 @@
+namespace gmdata;
+
+@derive(std.Json)
+priv struct Interval { before: str }
+
+@derive(std.Json)
+priv struct Page {
+    groups: Vec<contract.Group>,
+    cutoff: str,
+    more: bool,
+}
+
+priv struct Pages {
+    before: u64 = 0,
+    bytes: u64 = 0,
+    newestFirst: Vec<contract.Group> = [],
+}
+
+/// Validate the contiguous, bounded suffix before replacing the visible list.
+/// A new head or cutoff discards partial pages; re-pull after synchronization.
+priv fn activity(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
+    if !event.error.is_empty() {
+        if event.error == "limit.exceeded" {
+            if c.cache.latest > c.cache.cursor { return false }
+            link.state.notice = event.error.clone()
+            link.state.pages.newestFirst.reverse()
+            let cutoff = "${c.cache.cutoff}"
+            client.refresh(mut c, link.state.binding, link.state.pages.newestFirst, cutoff)?
+            link.state.refresh = false
+            link.state.pages = Pages {}
+            return true
+        }
+        fail problem(event.error)
+    }
+    let page = decode<Page>(event.value)?
+    let cutoff = contract.version(page.cutoff)?
+    let latest = if page.groups.is_empty() { 0 } else {
+        contract.version(page.groups[page.groups.len() - 1].revision)?
+    }
+    if cutoff > c.cache.cutoff || latest > c.cache.cursor {
+        let head = std.num.max(std.num.max(c.cache.cursor, cutoff), latest)
+        return observe(mut link, mut c, sync.Head {
+            campaign: link.state.binding.campaign.clone(), epoch: link.state.binding.epoch.clone(),
+            revision: "$head", cutoff: page.cutoff.clone(),
+        })?
+    }
+    if c.cache.latest > c.cache.cursor || cutoff < c.cache.cutoff {
+        link.state.pages = Pages {}
+        return false
+    }
+    let limits = history.Limits {}
+    let pages = link.state.pages.before
+    let expected = if pages == 0 { c.cache.cursor } else { pages - 1 }
+    if page.groups.is_empty() && (pages != 0 || page.more) { fail problem("invalid.response") }
+    for i in 0..page.groups.len() {
+        let group = page.groups[page.groups.len() - i - 1]
+        if expected <= cutoff || group.revision != "$expected" ||
+            group.campaign != link.state.binding.campaign || group.epoch != link.state.binding.epoch {
+            fail problem("invalid.response")
+        }
+        link.state.pages.bytes += std.json.encode(group).len()
+        if link.state.pages.bytes > limits.activityBytes ||
+            link.state.pages.newestFirst.len() >= limits.activityCount { fail problem("invalid.response") }
+        link.state.pages.newestFirst.push(group.clone())
+        link.state.pages.before = expected
+        expected -= 1
+    }
+    if page.more { return false }
+    link.state.pages.newestFirst.reverse()
+    client.refresh(mut c, link.state.binding, link.state.pages.newestFirst, page.cutoff)?
+    link.state.pages = Pages {}
+    link.state.refresh = false
+    true
+}

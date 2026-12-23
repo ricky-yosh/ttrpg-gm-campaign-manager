@@ -1,10 +1,20 @@
 # How can TypeScript puzzles stay temporary?
 
-[Architecture](README.md) · **Accepted scope, runtime blocked.** Only the GM operates a short-lived TypeScript puzzle plugin. Opening a campaign cannot run a plugin. Propose reviewed offline bundles compiled to JavaScript before play.
+[Architecture](README.md) · **Nine Lanterns is the bundled game in the Mac beta.** Only the GM can start or play it. Opening a campaign cannot run a plugin. Full helper qualification and physical projection remain open.
+
+## Beta runtime
+
+The [TypeScript source](../../cmd/puzzle/lanterns.ts) is compiled to a [checked-in script](../../cmd/puzzle/bundle.blood) before play. The [Blood helper](../../cmd/puzzle/main.blood) verifies its digest before evaluating it with JavaScriptCore. The [authoring script](../../cmd/puzzle/prepare.py) needs Node 24 only to update the bundle. Changes require reviewing the script and updating the pin. There is no campaign-provided script or arbitrary plugin loader.
+
+The [launcher](../../pkg/puzzlerun/process.c) starts a dedicated helper with a restricted macOS profile, JIT disabled and a private socket pair for bounded turns. The helper refuses an unsupported environment. The implementation relies on `/usr/bin/sandbox-exec` being available. Its inputs are game moves. The owner constructs [public stills](../../pkg/engine/puzzles.blood) independently.
+
+The [owner session](../../pkg/puzzlerun/session.blood) allows five seconds for a nonblocking startup handshake. **Cancel** is available during startup. The GM cannot play or stage before readiness. A turn has a 100 ms response budget. A game lasts up to 256 moves or 30 minutes. The process has a four-second CPU limit and checks peak resident memory against 96 MiB at startup and on each reply. A sampled limit cannot prove a hard memory ceiling.
+
+The [headless J3-P.2 path](../../tests/reveal/steps.py) uses the real helper, an inherited GM channel and an ordered test receiver. Keep its [observations](../../PROGRESS/log.md#beta-integration) separate from the physical and confinement trials below.
 
 ## Candidate runtime
 
-Test a dedicated sandboxed macOS helper with [WKWebView](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebView.h) and a nonpersistent data store. The system engine limits distribution work. A bundled [Electron offscreen renderer](https://github.com/electron/electron/blob/main/docs/tutorial/offscreen-rendering.md) offers bitmap output but adds a browser distribution, Node isolation and update burden. The [legacy feasibility study](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/puzzle-runtime-feasibility.md) distinguishes native surfaces from a web runtime. Neither route demonstrates a Blood bridge. Bundle trust, quotas and helper selection remain open.
+[WKWebView](https://github.com/WebKit/WebKit/blob/main/Source/WebKit/UIProcess/API/Cocoa/WKWebView.h) with a nonpersistent data store and an [Electron offscreen renderer](https://github.com/electron/electron/blob/main/docs/tutorial/offscreen-rendering.md) remain research alternatives for browser content. The [legacy feasibility study](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/puzzle-runtime-feasibility.md) distinguishes native surfaces from a web runtime. Neither browser is a beta dependency.
 
 ## Private play
 

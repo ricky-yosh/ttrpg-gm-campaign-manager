@@ -1,0 +1,112 @@
+namespace player;
+
+priv fn stopped() -> contract.Problem { contract.Problem { kind: "presenter.delivery" } }
+
+/// One inherited channel, one bounded lease and one fresh receiver per Start.
+priv fn arm(mut channel: ipc.Client) -> presenter.Receiver needs { ipc.Native, vault.Native } fails { contract.Problem } {
+    let receiver = presenter.Receiver.new()
+    let first = ipc.read(mut channel, presenter.LEASE_MS)?
+    let _ = presenter.receive(mut receiver, first, ipc.now_ms()) { s => vault.digest(s) }?
+    if !ipc.connected(channel) || presenter.deadline(receiver) == 0 { fail stopped() }
+    receiver
+}
+
+@derive(Copy)
+priv struct Picture {
+    id: ui.ImageId,
+    extent: ui.Size,
+}
+
+priv fn paint(picture: Picture, mut view: ui.View<u64>) {
+    let black = view.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) })
+    view.col("surface", ui.Box { h: .Fill, style: black, align: .Center, justify: .Center }) { mut v =>
+        if !picture.id.is_none() { v.image("art", picture.extent, picture.id) }
+    }
+}
+
+priv fn draw(mut scene: ui.Scene<u64>, mut window: ui.Window, picture: Picture) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    scene.invalidate()
+    scene.step_host_with(picture, mut window, paint)
+}
+
+priv fn events(window: ui.Window, wait: u64) -> bool needs { ui.WindowHost } {
+    let zero = ui.engine.HostEvent { kind: 0, mods: 0, a: 0, b: 0, t_ns: 0 }
+    let batch: [ui.engine.HostEvent; 16] = [zero; 16]
+    let count = window.poll(wait, mut batch)
+    for i in 0..count {
+        if batch[i].kind == ui.engine.EV_QUIT { return false }
+    }
+    true
+}
+
+priv fn ready(output: Output, visible: bool, channel: ipc.Client, mut receiver: presenter.Receiver)
+    -> bool needs { ui.WindowHost, routing.Native, ipc.Native } {
+    // Dispatch native callbacks queued during decoding or Metal submission.
+    events(output.window, 0) && valid(output, visible) && ipc.connected(channel) &&
+        !presenter.expired(mut receiver, ipc.now_ms())
+}
+
+priv fn deliver(mut receiver: presenter.Receiver, mut channel: ipc.Client, mut output: Output,
+        mut scene: ui.Scene<u64>, mut id: ui.ImageId, frame: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native } fails { contract.Problem } {
+    let display = presenter.receive(mut receiver, frame, ipc.now_ms()) { s => vault.digest(s) }?
+    if display.ack.is_empty() { return }
+    let limit = presenter.deadline(receiver)
+    if display.redraw {
+        let (width, height) = presenter.size(receiver)
+        let factor = std.num.min(output.width / width.to_f32(), output.height / height.to_f32())
+        let extent = ui.Size { w: width.to_f32() * factor, h: height.to_f32() * factor }
+        let image = output.window.upload_image(routing.rgba(presenter.rgb(receiver)), width, height)
+        if image.is_none() { fail stopped() }
+        let kind = draw(mut scene, mut output.window, Picture { id: image, extent })
+        if !ready(output, true, channel, mut receiver) || !submit(mut output, kind) {
+            output.window.release_image(image)
+            fail stopped()
+        }
+        output.window.release_image(id)
+        id = image
+    }
+    // Identical frames still require a fresh, timely acknowledgement.
+    if !ready(output, true, channel, mut receiver) || ipc.now_ms() >= limit { fail stopped() }
+    ipc.write(mut channel, display.ack, 0)?
+}
+
+priv fn serve(mut channel: ipc.Client, mut output: Output, move initial: presenter.Receiver)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native } fails { contract.Problem } {
+    let receiver = move initial
+    let wake = output.window.watch_fd(3) ?? fail stopped()
+    defer wake.close()
+    let scene = ui.Scene.open<u64>(8, output.width, output.height)
+    let black = Picture { id: ui.ImageId.none(), extent: ui.Size { w: 0.0, h: 0.0 } }
+    let id = ui.ImageId.none()
+    defer {
+        routing.conceal()
+        presenter.blank(mut receiver)
+        let blank = draw(mut scene, mut output.window, black)
+        let _ = submit(mut output, blank)
+        output.window.release_image(id)
+    }
+    if !ready(output, false, channel, mut receiver) { fail stopped() }
+    let first = draw(mut scene, mut output.window, black)
+    if !submit(mut output, first) || !ready(output, false, channel, mut receiver) { fail stopped() }
+    reveal(mut output)
+    while true {
+        if !ready(output, true, channel, mut receiver) {
+            if !ipc.connected(channel) { return }
+            fail stopped()
+        }
+        let frame = ipc.read(mut channel, 0) catch {
+            e => {
+                if e.kind == "ipc.closed" { return }
+                if e.kind != "ipc.timeout" { fail e }
+                // Wake for the socket, a native display event or the earliest
+                // safety deadline. A healthy idle needs no frame timer.
+                let limit = presenter.deadline(receiver)
+                let now = ipc.now_ms()
+                if now >= limit || !wake.rearm() || !events(output.window, limit - now) { fail stopped() }
+                continue
+            }
+        }
+        deliver(mut receiver, mut channel, mut output, mut scene, mut id, frame)?
+    }
+}

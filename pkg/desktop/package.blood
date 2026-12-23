@@ -1,0 +1,27 @@
+Package {
+    name: "desktop",
+    ffi: Ffi {},
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler],
+    test_deps: [Dep { name: "sync" }],
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "ui.app", allow_ffi: true },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "routing", allow_ffi: true },
+        Dep { name: "vault", allow_ffi: true },
+        Dep { name: "presenter" },
+        Dep { name: "contract" },
+        Dep { name: "wire" },
+        Dep { name: "gmview" },
+        Dep { name: "client" },
+        Dep { name: "history" },
+        Dep { name: "gmforms", allow_ffi: true },
+        Dep { name: "gmauthor", allow_ffi: true },
+        Dep { name: "gmmap", allow_ffi: true },
+        Dep { name: "gmactivity", caps: [.Clock, .Env, .Random], allow_ffi: true },
+        Dep { name: "diagnostics", caps: [.Clock, .Env, .Random], allow_ffi: true },
+        Dep { name: "gmdata", allow_ffi: true, caps: [.Fs, .Scheduler] },
+        Dep { name: "gmpuzzle", allow_ffi: true },
+        Dep { name: "launchpad", allow_ffi: true, caps: [.Fs] },
+    ]
+}

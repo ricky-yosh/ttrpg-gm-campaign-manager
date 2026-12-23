@@ -1,0 +1,231 @@
+namespace audit;
+
+pub const PAGE_BYTES: u64 = 524288;
+priv const TOKEN_LIMIT: u64 = 1024;
+
+/// Supplied only by the owner. Generation must change on each grant or revocation.
+@derive(std.Eq)
+pub struct Scope {
+    pub caller: str,
+    pub campaign: str,
+    pub epoch: str,
+    pub generation: str,
+    pub editor: bool = false,
+    pub allowed: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Request {
+    priv target: str,
+    priv related: bool = false,
+    priv limit: u64 = 20,
+    priv since: str = "",
+    priv cursor: str = "",
+    priv checkpoint: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct Group {
+    pub origin: str,
+    pub actor: str,
+    @std.Json(omit_empty: true) pub revision: str = "",
+    pub changes: Vec<Change> = [],
+}
+
+@derive(std.Json, std.Eq)
+pub struct Page {
+    pub groups: Vec<Group> = [],
+    pub count: u64 = 0,
+    pub incompleteHistory: bool = false,
+    @std.Json(omit_empty: true) pub next: str = "",
+    @std.Json(omit_empty: true) pub checkpoint: str = "",
+}
+
+priv struct Token {
+    priv scope: Scope,
+    priv target: str,
+    priv related: bool,
+    priv checkpoint: bool,
+    priv position: u64,
+    priv head: u64,
+}
+
+@derive(std.Eq)
+priv struct Anchor {
+    priv scope: Scope,
+    priv revision: u64,
+}
+
+/// One bounded in-memory registry per open owner. Tokens never carry data or grant access.
+pub struct Registry {
+    priv tokens: Map<str, Token> = Map.new(),
+    priv disclosed: Vec<Anchor> = [],
+    priv oldest: u64 = 0,
+}
+
+pub fn Registry.new() -> Registry {
+    Registry {}
+}
+
+pub fn invalidate(mut registry: Registry) {
+    registry.tokens = Map.new()
+}
+
+pub fn disclose(mut registry: Registry, scope: Scope, revision: u64) {
+    let anchor = Anchor { scope: scope.clone(), revision: revision }
+    if registry.disclosed.contains(anchor) { return }
+    if registry.disclosed.len() < TOKEN_LIMIT {
+        registry.disclosed.push(anchor)
+    } else {
+        registry.disclosed[registry.oldest] = anchor
+        registry.oldest = (registry.oldest + 1) % TOKEN_LIMIT
+    }
+}
+
+priv fn authorize(scope: Scope) fails { contract.Problem } {
+    if !scope.allowed || scope.caller.is_empty() || scope.campaign.is_empty() ||
+        scope.epoch.is_empty() || scope.generation.is_empty() {
+        fail contract.Problem { kind: "access.denied" }
+    }
+}
+
+priv fn incomplete() -> Page {
+    Page { incompleteHistory: true }
+}
+
+/// Normal dispatch selects and delivers under one owner turn. Recheck any deferred delivery.
+pub fn revalidate(page: Page, selected: Scope, now: Scope, selectedFloor: u64, currentFloor: u64) -> Page fails { contract.Problem } {
+    authorize(now)?
+    if selected != now || selectedFloor != currentFloor { return incomplete() }
+    page.clone()
+}
+
+priv fn target_ok(target: str) -> bool {
+    if target.len() > 129 { return false }
+    let parts = target.split(":")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > 64 { return false }
+    }
+    for i in 0..parts[0].len() {
+        let c = parts[0].byte(i)
+        if c < 'a' || c > 'z' { return false }
+    }
+    for i in 0..parts[1].len() {
+        let c = parts[1].byte(i)
+        if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') &&
+            (c < '0' || c > '9') && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn parse(params: str) -> Request fails { contract.Problem } {
+    let request = decode<Request>(params)?
+    let keys = decode<Map<str, std.json.Value>>(params)?
+    if !target_ok(request.target) || request.limit == 0 || request.limit > 50 ||
+        (keys.contains("since") && (request.since.is_empty() || keys.contains("cursor") || keys.contains("checkpoint"))) ||
+        (keys.contains("cursor") && (request.cursor.is_empty() || keys.contains("checkpoint"))) ||
+        (keys.contains("checkpoint") && request.checkpoint.is_empty()) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    request
+}
+
+priv fn select_group(group: contract.Group, request: Request, current: Map<str, contract.Access>, editor: bool) -> Option<Group> fails { contract.Problem } {
+    let result = Group { origin: group.origin.clone(), actor: group.actor.clone() }
+    for change in group.changes {
+        if change.after.id == request.target {
+            let .Some(target) = project(change, current, editor)? else { return .None }
+            result.changes.push(target)
+            break
+        }
+    }
+    if result.changes.is_empty() { return .None }
+    if request.related {
+        for change in group.changes {
+            if change.after.id != request.target {
+                if project(change, current, editor)? is .Some(other) { result.changes.push(other) }
+            }
+        }
+    }
+    if editor { result.revision = group.revision.clone() }
+    .Some(result)
+}
+
+priv fn issue(mut registry: Registry, nonce: str, token: Token) fails { contract.Problem } {
+    // A fresh 128-bit nonce comes from the owner's native random source.
+    if nonce.len() != 32 || registry.tokens.contains(nonce) {
+        fail contract.Problem { kind: "internal.error" }
+    }
+    if registry.tokens.len() >= TOKEN_LIMIT {
+        let oldest = registry.tokens.keys_view()[0].clone()
+        let _ = registry.tokens.shift_remove(oldest)
+    }
+    registry.tokens.insert(nonce.clone(), token.clone())
+}
+
+/// Read one fixed journal interval, using the inclusive Activity floor from the owner.
+/// Input params have passed the duplicate-free wire parser.
+pub fn query(mut registry: Registry, params: str, scope: Scope, journal: Vec<contract.Group>,
+             current: Map<str, contract.Access>, floor: u64, head: u64, nonce: str) -> Page fails { contract.Problem } {
+    authorize(scope)?
+    let request = parse(params)?
+    let position = floor
+    let until = head
+    if !request.since.is_empty() {
+        position = contract.version(request.since)?
+        if !registry.disclosed.contains(Anchor { scope: scope.clone(), revision: position }) {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+    } else if !request.cursor.is_empty() || !request.checkpoint.is_empty() {
+        let checkpoint = !request.checkpoint.is_empty()
+        let key = if checkpoint { request.checkpoint.clone() } else { request.cursor.clone() }
+        let .Some(token) = registry.tokens.get_view(key) else { return incomplete() }
+        if token.scope != scope || token.checkpoint != checkpoint || token.target != request.target ||
+            token.related != request.related || token.head > head { return incomplete() }
+        position = token.position
+        if !checkpoint { until = token.head }
+    }
+    if position < floor || position > until { return incomplete() }
+
+    let page = Page {}
+    let bytes: u64 = 0
+    let more = false
+    for group in journal {
+        if position == until { break }
+        let revision = contract.version(group.revision)?
+        if revision <= position { continue }
+        if revision != position + 1 || group.campaign != scope.campaign || group.epoch != scope.epoch {
+            return incomplete()
+        }
+        if select_group(group, request, current, scope.editor)? is .Some(visible) {
+            if page.count == request.limit {
+                more = true
+                break
+            }
+            // Reserve the longer token spelling and the final count. Never split a group.
+            let size = std.json.encode(visible).len()
+            let envelope = std.json.encode(Page { count: page.count + 1, checkpoint: nonce.clone() }).len()
+            if bytes + size + page.count + envelope > PAGE_BYTES {
+                if page.count == 0 { return incomplete() }
+                more = true
+                break
+            }
+            page.groups.push(visible)
+            page.count += 1
+            bytes += size
+        }
+        position = revision
+    }
+    if !more && position != until { return incomplete() }
+    issue(mut registry, nonce, Token {
+        scope: scope.clone(), target: request.target, related: request.related,
+        checkpoint: !more, position: position, head: until,
+    })?
+    if more { page.next = nonce.clone() } else { page.checkpoint = nonce.clone() }
+    if scope.editor {
+        for group in page.groups { disclose(mut registry, scope, contract.version(group.revision)?) }
+    }
+    page
+}

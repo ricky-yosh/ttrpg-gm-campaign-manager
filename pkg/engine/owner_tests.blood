@@ -1,0 +1,132 @@
+namespace engine
+
+priv fn test_client(owner: Owner) -> wire.Session {
+    wire.Session {
+        id: 1, role: "data", caller: "local", generation: "1", editor: true,
+        packageId: owner.identity.clone(), campaign: campaign(owner), epoch: epoch(owner), nonce: owner.nonce.clone(),
+        capabilities: ["state.read", "state.write", "history.query", "media.write"],
+    }
+}
+
+priv fn test_edit(client: wire.Session, key: str, puts: Vec<contract.Put>) -> contract.Edit {
+    let edit = contract.Edit {
+        campaign: client.campaign.clone(), epoch: client.epoch.clone(), key: key.clone(),
+        expected: Map.new(), rows: puts.clone(),
+    }
+    for put in puts { edit.expected.insert(put.id.clone(), "0") }
+    edit
+}
+
+priv fn submit(mut owner: Owner, session: wire.Session, edit: contract.Edit) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    route(mut owner, session, "campaign.edit", std.json.encode(edit), 1) { _key => .None }?
+}
+
+test "receipt precedes guards, never precedes authorization, and rollback leaves no effect" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-receipt-")?
+        defer tmp.close()?
+        let path = tmp.join("campaign.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let client = test_client(owner)
+        let edit = test_edit(client, "a", [contract.Put { id: "npc:n", body: r#"{"name":"夏"}"# }])
+        let rejected = try route(mut owner, client, "campaign.edit", std.json.encode(edit), 1) { k =>
+            if k == "a" { .Some(contract.Problem { kind: "storage.write_failed" }) } else { .None }
+        }
+        assert rejected.is_err()
+        assert revision(owner) == 0 && owner.state.rows.is_empty() && owner.state.journal.is_empty()
+        assert storage.lookup(mut owner.db, "a")?.is_none()
+        let receipt = submit(mut owner, client, edit)?
+        let scoped = client.clone()
+        scoped.editor = false
+        scoped.capabilities = ["history.query"]
+        let page = decode<audit.Page>(query(mut owner, scoped, r#"{"target":"npc:n"}"#)?)?
+        assert !page.checkpoint.is_empty()
+        assert decode<contract.Receipt>(receipt)?.revision == "1"
+        assert submit(mut owner, client, edit)? == receipt
+        let restricted = client.clone()
+        restricted.capabilities = ["state.read"]
+        assert (try submit(mut owner, restricted, edit)).is_err()
+        let other = client.clone()
+        other.packageId = "other"
+        assert (try submit(mut owner, other, edit)).is_err()
+        edit.actor = "human"
+        assert (try submit(mut owner, client, edit)).is_err()
+        edit.key = "new"
+        assert (try submit(mut owner, client, edit)).is_err()
+        assert revision(owner) == 1 && owner.state.journal.len() == 1
+        assert history.keys(owner.stack, false) == ["a"]
+        let remove = test_edit(client, "del", [contract.Put { id: "npc:n", body: "null" }])
+        remove.expected.insert("npc:n", "1")
+        remove.expected.insert("linksnpc:n", "0")
+        let _ = submit(mut owner, client, remove)?
+        edit.key = "return"
+        edit.expected.insert("npc:n", "2")
+        edit.rows[0].body = r#"{"name":"River","visibility":"shared","shared":["name"]}"#
+        let _ = submit(mut owner, client, edit)?
+        let follow = "{\"target\":\"npc:n\",\"checkpoint\":\"${page.checkpoint}\"}"
+        assert decode<audit.Page>(query(mut owner, scoped, follow)?)?.incompleteHistory
+    }
+}
+
+test "backup preserves media, tombstones and retry keys while restore starts a new history" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-restore-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        let copy = tmp.join("backup.campaign")?
+        let restored = tmp.join("restored.campaign")?
+        lifecycle.create(path)?
+        let (client, hash, first, receipt, rows) = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let client = test_client(owner)
+            let image = "P6\n1 1\n255\nabc"
+            let hash = vault.put(path, image)?
+            let map = maps.MapRecord { name: "Town", width: 1, height: 1, image: hash.clone() }
+            let first = test_edit(client, "first", [
+                contract.Put { id: "npc:n", body: r#"{"name":"River"}"# },
+                contract.Put { id: "map:m", body: std.json.encode(map) },
+            ])
+            let receipt = submit(mut owner, client, first)?
+            let deletion = test_edit(client, "second", [contract.Put { id: "npc:n", body: "null" }])
+            deletion.expected.insert("npc:n", "1")
+            deletion.expected.insert("linksnpc:n", "0")
+            let _ = submit(mut owner, client, deletion)?
+            let rows = owner.state.rows.clone()
+            assert rows.get("npc:n")?.body == "null" && rows.get("npc:n")?.version == "2"
+            (client, hash, first, receipt, rows)
+        }
+        lifecycle.backup(path, copy)?
+        lifecycle.restore(copy, restored)?
+        for destination in [copy.clone(), restored] {
+            let held = ipc.acquire(destination)?
+            defer ipc.release(move held)
+            let reopened = open(held)?
+            defer close(move reopened)?
+            let peer = test_client(reopened)
+            assert peer.campaign == client.campaign && revision(reopened) == 2
+            assert reopened.state.rows == rows
+            assert history.keys(reopened.stack, false).is_empty()
+            assert vault.digest(vault.read(destination, hash)?) == hash
+            if destination == copy {
+                assert peer.epoch == client.epoch && reopened.state.journal.len() == 2
+                assert submit(mut reopened, peer, first)? == receipt
+                assert history.keys(reopened.stack, false).is_empty()
+            } else {
+                assert peer.epoch != client.epoch && reopened.state.journal.is_empty()
+                assert reopened.state.baseline == 2 && storage.lookup(mut reopened.db, "first")?.is_none()
+                assert (try submit(mut reopened, peer, first)).is_err()
+                let fresh = test_edit(peer, "first", [contract.Put { id: "npc:n", body: r#"{"name":"Ford"}"# }])
+                fresh.expected.insert("npc:n", "2")
+                assert decode<contract.Receipt>(submit(mut reopened, peer, fresh)?)?.revision == "3"
+            }
+        }
+    }
+}

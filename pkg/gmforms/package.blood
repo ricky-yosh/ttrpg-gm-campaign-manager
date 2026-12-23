@@ -1,0 +1,17 @@
+Package {
+    name: "gmforms",
+    caps: [],
+    deps: [
+        Dep { name: "ui", allow_ffi: true },
+        Dep { name: "client" },
+        Dep { name: "contract" },
+        Dep { name: "model" },
+        Dep { name: "maps" },
+        Dep { name: "gmview" },
+    ],
+    test_deps: [
+        Dep { name: "sync" },
+        Dep { name: "ui.tokens" },
+        Dep { name: "gmmap", allow_ffi: true },
+    ],
+}

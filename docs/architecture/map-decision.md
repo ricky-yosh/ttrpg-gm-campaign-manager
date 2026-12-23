@@ -4,7 +4,7 @@
 
 ## Starting point
 
-Design against local `audit/gm-docs-current` at `f2aaf1f`. It includes [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382) plus the local RPC, gesture and safety work. Main describes map images and overlays. The audit adds the [live edit contract](map-edits.md). Preserve it, the [single Blood owner](owner.md), local Turso, JSON-RPC, bounded session history and [explicit publication](presenter.md). Both CLIs precede Rune in Blood.
+The original design used local `audit/gm-docs-current` at `f2aaf1f`. That baseline included [main at `c84afaf`](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/commit/c84afaf447efe0c9dee1018a885570f8115ab382) plus the local RPC, gesture and safety work. Main describes map images and overlays. The audit adds the [live edit contract](map-edits.md). Preserve it, the [single Blood owner](owner.md), native bsqlite storage, JSON-RPC, bounded session history and [explicit publication](presenter.md). Both CLIs precede the native Blood GUI.
 
 *Move the inn twice* asks which things travel and what stays at the site. *Draw the road once in Map Think Tank* asks which choices survive a refit. Both are paper explorations. Even a familiar pawn still needs explicit publication.
 

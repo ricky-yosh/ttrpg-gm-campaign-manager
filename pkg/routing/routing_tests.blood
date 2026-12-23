@@ -1,0 +1,67 @@
+namespace routing;
+
+priv fn fixture() -> Route {
+    Route {
+        revision: 1,
+        gm: Screen { id: 1, width: 1920, height: 1080, scale: 2, flags: 3 },
+        player: Screen { id: 2, x: 1920, width: 1280, height: 720, scale: 1, flags: 2 },
+    }
+}
+
+test "exactly one active, awake and nonmirrored screen for each role" {
+    let route = fixture()
+    assert safe(route, false)
+    assert safe(route, true)
+    for flags in 0..32i32 {
+        route = fixture()
+        route.gm.flags = flags
+        assert safe(route, true) == (flags == 3)
+        route = fixture()
+        route.player.flags = flags
+        assert safe(route, true) == (flags == 2)
+    }
+    route = fixture()
+    route.player.id = route.gm.id
+    assert !safe(route, true)
+    route.player = Screen {}
+    assert !safe(route, true)
+    assert safe(route, false)
+    route.revision = 0
+    assert !safe(route, false)
+}
+
+test "reject a one-point intersection on every side" {
+    let r = fixture()
+    r.player.x = 1919
+    assert !safe(r, true)
+    r.player.x = -1280
+    assert safe(r, true)
+    r.player.x = -1279
+    assert !safe(r, true)
+    r.player.y = 1080
+    assert safe(r, true)
+    r.player.y = 1079
+    assert !safe(r, true)
+    r.player.y = -720
+    assert safe(r, true)
+    r.player.y = -719
+    assert !safe(r, true)
+}
+
+test "native configuration revision invalidates identical replacement geometry" {
+    let r = fixture()
+    let changed = r
+    changed.revision += 1
+    assert r != changed
+    changed = r
+    changed.player.scale = 2
+    assert r != changed
+    changed = r
+    changed.player.id += 1
+    assert r != changed
+}
+
+test "opaque RGBA retains channel order without accepting partial triplets" {
+    assert rgba([1, 2, 3, 0, 0, 255]) == [1, 2, 3, 255, 0, 0, 255, 255]
+    assert rgba([1, 2]).is_empty()
+}

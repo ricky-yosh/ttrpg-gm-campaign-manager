@@ -1,0 +1,222 @@
+namespace gmpuzzle
+
+pub struct State {
+    priv game: puzzle.Status = puzzle.Status {},
+    priv pending: str = "",
+    priv checked: u64 = 0,
+    priv campaign: str = "",
+    priv epoch: str = "",
+    priv online: bool = false,
+    priv revoked: bool = false,
+    priv notice: str = "",
+    priv result: bool = false,
+    priv text: ui.TextField = ui.TextField {},
+    priv note: str = "",
+    priv submitted: str = "",
+    priv saveKey: str = "",
+}
+
+pub enum Msg {
+    Start
+    Press(puzzle.Move)
+    Finish { pub session: str, pub turn: u64 }
+    Edit(ui.FieldChange)
+    Save { pub session: str, pub version: str }
+    Discard
+}
+
+pub fn open() -> State { State {} }
+
+pub fn dirty(s: State) -> bool { s.result }
+
+/// Only the GM strip may use this ID, on an explicit Stage action. The owner
+/// rechecks the exact session and turn before constructing the public still.
+pub fn selected(s: State) -> str {
+    if !s.online || s.revoked || !s.pending.is_empty() { return "" }
+    puzzle.source(s.game)
+}
+
+pub fn lost(mut s: State) {
+    s.revoked = true
+    s.text.read_only = true
+    s.game = puzzle.Status {}
+    if s.pending.starts_with("puzzle.") { s.pending = "" }
+    s.notice = "GM controls disconnected. Reopen the GM window to play."
+}
+
+pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    if c.isolated || (!s.campaign.is_empty() && (ctx.campaign != s.campaign || ctx.epoch != s.epoch)) {
+        lost(mut s)
+    }
+    s.online = !c.cache.stale && !c.cache.blocked && !ctx.campaign.is_empty() && !ctx.epoch.is_empty()
+}
+
+priv fn call(mut s: State, method: str, move params: str, nowMs: u64) -> gmview.Effect {
+    s.pending = method.clone()
+    s.checked = nowMs
+    gmview.Effect.Call { method: method.clone(), params }
+}
+
+/// The GM display became unsafe. Drop the board before requesting cleanup
+/// so a late move or Finish cannot restore it or create a result. If Start
+/// is in flight, desktop calls suspend again when the session ID arrives.
+pub fn suspend(mut s: State) -> gmview.Effect {
+    if s.game.session.is_empty() { return .None }
+    let finish = puzzle.Finish { session: s.game.session.clone() }
+    s.game = puzzle.Status {}
+    s.notice = "The display changed. Start a new game to play again."
+    if s.pending == "puzzle.finish" { return .None }
+    call(mut s, "puzzle.finish", std.json.encode(finish), s.checked)
+}
+
+/// Expiry and helper loss can happen while the GM is on another tab.
+pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
+    let interval: u64 = if s.game.starting { 200 } else { 2000 }
+    if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < interval {
+        return .None
+    }
+    call(mut s, "puzzle.status", "{}", nowMs)
+}
+
+priv fn owns_draft(s: State, c: client.State) -> bool {
+    let .Some(draft) = c.drafts.get_view(s.note) else { return false }
+    draft.base.version == "0" && draft.local == s.submitted && draft.incoming.is_none()
+}
+
+priv fn save(mut s: State, mut c: client.State, ctx: gmview.Context, session: str, version: str)
+    -> gmview.Effect fails { contract.Problem } {
+    if !s.result || !s.text.marked_line.is_empty() || s.text.value.trim().is_empty() || !session.starts_with("session:") ||
+        ctx.key.is_empty() || !client.ready(c) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let id = if s.note.is_empty() { "note:${ctx.key}" } else { s.note.clone() }
+    let .Some(target) = c.cache.rows.get_view(session) else { fail contract.Problem { kind: "conflict.version" } }
+    if target.body == "null" || target.version != version || c.cache.rows.contains(id) ||
+        (c.drafts.contains(id) && !owns_draft(s, c)) {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    let body = std.json.encode(model.Note { session: session.clone(), text: s.text.value.clone() })
+    let rows: Vec<contract.Put> = [contract.Put { id: id.clone(), body: body.clone() }]
+    let expected = model.guards(rows, c.cache.rows)?
+    client.edit(mut c, id, body)?
+    s.note = id
+    s.submitted = body
+    s.saveKey = ctx.key.clone()
+    s.pending = "campaign.edit"
+    s.text.read_only = true
+    gmview.Effect.Save(contract.Edit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), actor: "human",
+        key: ctx.key.clone(), rows, expected,
+    })
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg)
+    -> gmview.Effect fails { contract.Problem } {
+    refresh(mut s, c, ctx)
+    // Cancel can supersede an in-flight status check. Desktop serializes the
+    // calls, and the obsolete status reply cannot make the board playable.
+    let cancel = s.game.starting && s.pending == "puzzle.status" && msg is .Finish { .. }
+    if !s.pending.is_empty() && !cancel { return .None }
+    if msg is .Discard && s.result {
+        if !c.isolated && ctx.campaign == s.campaign && ctx.epoch == s.epoch && owns_draft(s, c) {
+            client.discard(mut c, s.note)?
+        }
+        s = State { online: s.online, revoked: s.revoked }
+        return .None
+    }
+    if s.revoked || (!s.online && !(msg is .Edit(_))) { fail contract.Problem { kind: "access.denied" } }
+    match msg {
+        .Start if s.game.session.is_empty() && !s.result => {
+            s.campaign = ctx.campaign.clone()
+            s.epoch = ctx.epoch.clone()
+            s.notice = ""
+            call(mut s, "puzzle.start", "{}", ctx.nowMs)
+        }
+        .Press(action) if !s.game.starting && !s.game.session.is_empty() && action.session == s.game.session &&
+            action.turn == s.game.turn && action.cell < 9 && s.game.turn < puzzle.TURNS && !s.game.solved =>
+            call(mut s, "puzzle.press", std.json.encode(action), ctx.nowMs)
+        .Finish { session, turn } if !session.is_empty() && session == s.game.session && turn == s.game.turn =>
+            call(mut s, "puzzle.finish", std.json.encode(puzzle.Finish { session }), ctx.nowMs)
+        .Edit(change) if s.result => {
+            let _ = s.text.apply_change(change)
+            .None
+        }
+        .Save { session, version } => save(mut s, mut c, ctx, session, version)?
+        _ => fail contract.Problem { kind: "puzzle.state" }
+    }
+}
+
+priv fn ended(mut s: State, reason: str) {
+    s.notice = match reason {
+        "puzzle.unavailable" => "Nine Lanterns couldn’t start on this Mac. Check the installation and try again."
+        "puzzle.timeout" if s.game.starting => "Nine Lanterns took too long to start. Try again."
+        "puzzle.timeout" => "The puzzle timed out. Start a new game to play again."
+        _ if s.game.starting => "Nine Lanterns couldn’t start. Try again."
+        _ => "The puzzle closed. Start a new game to play again."
+    }
+    s.game = puzzle.Status {}
+}
+
+pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if s.pending.is_empty() || result.method != s.pending { return }
+    s.pending = ""
+    if result.method == "campaign.edit" {
+        s.text.read_only = s.revoked
+        if !result.error.is_empty() {
+            s.notice = "The result is still a draft. Check the session before saving again."
+            return
+        }
+        let receipt = std.json.decode<contract.Receipt>(result.value) catch {
+            std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+        }
+        if receipt.key != s.saveKey || contract.version(receipt.revision)? == 0 ||
+            receipt.versions.lookup(s.note) != .Some(receipt.revision.clone()) {
+            fail contract.Problem { kind: "conflict.version" }
+        }
+        s = State { online: s.online, revoked: s.revoked, notice: "Saved a private session note." }
+        return
+    }
+    if !result.error.is_empty() {
+        if result.error == "access.denied" || result.error == "write.uncertain" { lost(mut s) }
+        else if result.error == "display.unsafe" {
+            // An unsent action was refused. Keep only the ID for suspend.
+            s.game = puzzle.Status { session: s.game.session.clone() }
+        }
+        else if result.error != "owner.busy" { ended(mut s, result.error) }
+        return
+    }
+    let next = std.json.decode<puzzle.Status>(result.value) catch {
+        std.json.Bad { .. } => {
+            ended(mut s, "puzzle.failed")
+            fail contract.Problem { kind: "invalid.params" }
+        }
+    }
+    if next.session.is_empty() {
+        if next.turn != 0 || next.lights != 0 || next.solved || next.starting {
+            ended(mut s, "puzzle.failed")
+            fail contract.Problem { kind: "puzzle.state" }
+        }
+        if result.method == "puzzle.finish" && s.game.turn > 0 {
+            let status = if s.game.solved { "Solved" } else { "Unsolved" }
+            let unit = if s.game.turn == 1 { "move" } else { "moves" }
+            s.text.set("Nine Lanterns — $status after ${s.game.turn} $unit.")
+            s.result = true
+        } else if result.method != "puzzle.finish" {
+            ended(mut s, "puzzle.failed")
+        }
+        s.game = puzzle.Status {}
+        return
+    }
+    let valid = match result.method {
+        "puzzle.start" => next.turn == 0 && next.lights == 0
+        "puzzle.press" => !next.starting && next.session == s.game.session && next.turn == s.game.turn + 1
+        "puzzle.status" => (!next.starting || s.game.starting) && next.session == s.game.session &&
+            next.turn == s.game.turn && next.lights == s.game.lights
+        _ => false
+    }
+    if !valid || next.turn > puzzle.TURNS || next.lights > 511 || next.solved != (next.lights == 511) {
+        ended(mut s, "puzzle.failed")
+        fail contract.Problem { kind: "puzzle.state" }
+    }
+    s.game = next
+}

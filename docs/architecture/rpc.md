@@ -1,6 +1,6 @@
 # How does an agent discover and commit an edit?
 
-[Architecture](README.md) · **JSON-RPC is the accepted default.** Use it for ordinary CLI and Rune data requests, including reconnects. Propose one typed catalog for Blood handlers, CLI help, machine schemas and Rune clients. Catalog and framing await qualification. [Binary alternatives](../research/codec-wire.md) are research only.
+[Architecture](README.md) · **JSON-RPC is the accepted default.** Ordinary CLI and Blood GUI data requests share the same owner, including reconnects. A [typed catalog](../../pkg/catalog) supplies discovery and machine schemas. See [CLI examples](../../cmd/campaign/README.md) and [framing checks](service-checks.md). [Binary alternatives](../research/codec-wire.md) remain research.
 
 ## Wire contract
 

@@ -1,0 +1,229 @@
+namespace diagnostics;
+
+priv const LIMIT: u64 = 32
+priv const PERIOD: u64 = 7 * 24
+priv const PENDING: str = ".pending"
+
+priv fn state_root() -> str needs { std.sys.Env } {
+    if std.sys.Env.var_bytes("CGM_STATE_DIR") is .Some(root) {
+        return root.to_str() ?? ""
+    }
+    let .Some(home) = std.sys.Env.var("HOME") else { return "" }
+    if home.is_empty() { return "" }
+    "$home/.campaign-gm"
+}
+
+priv fn account_only(stat: std.sys.CStat) -> bool {
+    std.os.current_euid() == .Some(std.sys.stat_uid(stat)) && (std.sys.stat_mode(stat) & 63) == 0
+}
+
+priv fn child(parent: std.os.DirFd, name: str, create_dir: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    if create_dir {
+        parent.mkdir_at_bytes(name, 448) catch {
+            std.os.Errno { code } => if code != std.os.EEXIST { fail std.os.Errno { code } }
+        }
+    }
+    parent.open_dir_at_nofollow(name)?
+}
+
+/// Follow no symlinks, even in an override's parent. Only the final state root and
+/// its diagnostics directory may be created on opt-in or capture.
+priv fn state_directory(root: str, writing: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    if !root.starts_with("/") || root.len() > 4096 || root.ends_with("/") {
+        fail std.os.Errno { code: std.os.EINVAL }
+    }
+    let parts = root.split("/")
+    let dir = std.os.DirFd.open_dir_nofollow("/")?
+    errdefer { std.os.DirFd.close_quiet(move dir) }
+    for i in 1..parts.len() {
+        let name = parts[i]
+        if name == "." || name == ".." || name.is_empty() || name.ends_with(".campaign") {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+        let next = child(dir, name, writing && i + 1 == parts.len())?
+        std.os.DirFd.close_quiet(move dir)
+        dir = next
+    }
+    if !account_only(dir.borrow().fstat()?) { fail std.os.Errno { code: std.os.EACCES } }
+    dir
+}
+
+priv fn directory(root: str, writing: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let dir = state_directory(root, writing)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let log = child(dir, "diagnostics", writing)?
+    errdefer { std.os.DirFd.close_quiet(move log) }
+    if !account_only(log.borrow().fstat()?) { fail std.os.Errno { code: std.os.EACCES } }
+    log
+}
+
+/// A wedged writer must not block an owner indefinitely. All users pin the same
+/// directory for the duration of a read, prune or append. Closing it drops the lock.
+priv fn lock(dir: std.os.DirFd, writing: bool) needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let flags = std.os.LOCK_NB | (if writing { std.os.LOCK_EX } else { std.os.LOCK_SH })
+    let start = std.sys.Clock.now()
+    for _ in 0..100 {
+        let error = try {
+            let _ = std.os.Libc.flock(dir.raw_fd(), flags)?
+            return
+        } catch { std.os.Errno { code } => code }
+        if error != std.os.EAGAIN && error != std.os.EINTR { fail std.os.Errno { code: error } }
+        if std.sys.Clock.now().saturating_sub(start) >= 100_000_000 { break }
+        std.time.sleep(std.time.millis(1))
+    }
+    fail std.os.Errno { code: std.os.EAGAIN }
+}
+
+priv fn read_one(dir: std.os.DirFd, name: str) -> Incident
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+    defer { std.os.close_quiet(move fd) }
+    let info = fd.fstat()?
+    let meta = std.sys.stat_meta(info)
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    if !(meta.kind is .File) || !account_only(info) || std.sys.stat_nlink(info) != 1 ||
+        meta.len > 1024 || meta.len == 0 { fail bad }
+    let bytes: [u8; 1025] = [0; 1025]
+    let count = std.os.read(fd, mut bytes)?
+    if count != meta.len { fail bad }
+    let json = std.text.from_utf8_slice(bytes[0..count]) catch { std.Malformed { .. } => fail bad }
+    let value = std.json.decode<Incident>(json) catch { std.json.Bad { .. } => fail bad }
+    if !valid(value) { fail bad }
+    value
+}
+
+priv fn scan(dir: std.os.DirFd, hour: u64, prune_expired: bool) -> Listing needs { std.os.Libc } {
+    let listing = Listing {}
+    let missing = false
+    let duplicates: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    for index in 0..LIMIT {
+        let name = "$index.json"
+        let value = read_one(dir, name) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { missing = true } else { listing.gap = true }
+                continue
+            }
+        }
+        if missing || value.hour > hour {
+            listing.gap = true
+            if value.hour > hour { continue }
+        }
+        if hour - value.hour >= PERIOD {
+            if prune_expired {
+                dir.unlink_at(name, 0) catch { std.os.Errno { .. } => listing.gap = true }
+            }
+            continue
+        }
+        if !seen.insert(value.reference.clone()) {
+            let _ = duplicates.insert(value.reference.clone())
+            listing.gap = true
+            continue
+        }
+        listing.incidents.push(value)
+    }
+    if duplicates.len() != 0 {
+        listing.incidents = listing.incidents.filter { value => !duplicates.contains(value.reference) }
+    }
+    if (try dir.fstatat(PENDING, std.os.AT_SYMLINK_NOFOLLOW)).is_ok() { listing.gap = true }
+    listing
+}
+
+priv fn load(root: str) -> Listing needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let dir = directory(root, false)?
+    defer { std.os.DirFd.close_quiet(move dir) }
+    lock(dir, false)?
+    scan(dir, current_hour(), false)
+}
+
+priv fn discard_pending(dir: std.os.DirFd) needs { std.os.Libc } fails { std.os.Errno } {
+    dir.unlink_at(PENDING, 0) catch {
+        std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } }
+    }
+}
+
+priv fn write_pending(dir: std.os.DirFd, json: str) needs { std.os.Libc } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(PENDING, flags, 384)?
+    defer std.os.close(move fd)?
+    std.os.write_all(fd, json)?
+}
+
+priv fn update(root: str, failure: Option<Failure>)
+    needs { std.os.Libc, std.sys.Clock, std.os.UnameSys, ProductVersion, std.sys.Random }
+    fails { std.os.Errno }
+{
+    let hour = current_hour()
+    if hour == 0 { return }
+    let json = if failure is .Some(event) {
+        let entry = create(event, hour)?
+        if !valid(entry) { return }
+        std.json.encode(entry)
+    } else { "" }
+    if json.len() > 1024 { return }
+    let dir = directory(root, failure.is_some())?
+    defer { std.os.DirFd.close_quiet(move dir) }
+    lock(dir, true)?
+    let _ = scan(dir, hour, true)
+    if json.is_empty() { return }
+    discard_pending(dir)?
+    defer discard_pending(dir)?
+    write_pending(dir, json)?
+    // Slot zero is always newest, even for a burst within one coarse hour.
+    // A crash during the descending renames can leave a gap, never a partial record.
+    for offset in 1..LIMIT {
+        let index = LIMIT - offset
+        dir.rename_at_bytes("${index - 1}.json", dir, "$index.json") catch {
+            std.os.Errno { code } => if code != std.os.ENOENT { fail std.os.Errno { code } }
+        }
+    }
+    dir.rename_at_bytes(PENDING, dir, "0.json")?
+}
+
+pub service Log {
+    fn capture(failure: Option<Failure>)
+    fn read() -> Listing fails { contract.Problem }
+    fn preference(change: Option<bool>) -> Recording fails { contract.Problem }
+}
+
+priv layer Live: Log needs { std.os.Libc, std.sys.Clock, std.os.UnameSys, ProductVersion, std.sys.Random, std.sys.Env } {
+    fn capture(failure: Option<Failure>) {
+        // No raw fallback and no change to the original save result.
+        capture_if_enabled(failure) catch { std.os.Errno { .. } => return }
+    }
+
+    fn preference(change: Option<bool>) -> Recording fails { contract.Problem } {
+        if forced() is .Some(enabled) {
+            if change.is_some() { fail unavailable() }
+            return Recording { enabled, overridden: true }
+        }
+        let enabled = read_preference(state_root(), change) catch {
+            std.os.Errno { .. } => fail unavailable()
+        }
+        Recording { enabled }
+    }
+
+    fn read() -> Listing fails { contract.Problem } {
+        load(state_root()) catch {
+            std.os.Errno { code } => {
+                if code == std.os.ENOENT { return Listing {} }
+                fail unavailable()
+            }
+        }
+    }
+}
+
+pub bundle Native = { std.os.Libc, std.os.UnameSys, ProductVersion, Live }
+
+pub fn list() -> Listing needs { Log } fails { contract.Problem } { Log.read()? }
+
+pub fn prune() needs { Log } { Log.capture(.None) }
+
+pub fn record(failure: Failure) needs { Log } { Log.capture(.Some(failure)) }

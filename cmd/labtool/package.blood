@@ -1,0 +1,9 @@
+Package {
+    name: "labtool",
+    entry: "labtool.main",
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "wire" },
+    ],
+}

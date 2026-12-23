@@ -1,0 +1,5 @@
+Package {
+    name: "launchpad"
+    caps: [.Fs]
+    deps: [Dep { name: "ui", allow_ffi: true }]
+}

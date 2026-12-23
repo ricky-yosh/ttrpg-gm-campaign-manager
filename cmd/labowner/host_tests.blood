@@ -1,0 +1,43 @@
+namespace labowner;
+
+priv fn owner(nonce: str) -> wire.Hello {
+    wire.Hello { packageId: "p", nonce: nonce.clone(), campaign: "c", epoch: "e", capabilities: [] }
+}
+
+priv fn call(mut host: Harness, method: str, params: str) -> str fails { contract.Problem } {
+    let req = wire.parse_request(wire.request("d1", method, params)?)?
+    command(mut host, req, owner("now"))?
+}
+
+test "bind the inherited stream to this owner and consume only on the targeted write" {
+    let h = Harness { peer: 2 }
+    let arm = r#"{"fault":"save.before_commit","key":"k9"}"#
+    assert (try call(mut h, "debug.arm", arm)).is_err()
+    assert (try call(mut h, "hello", std.json.encode(owner("old")))).is_err()
+    let _ = call(mut h, "hello", std.json.encode(owner("now")))?
+    assert (try call(mut h, "presenter.start", "{}")).is_err()
+    assert (try call(mut h, "debug.arm", r#"{"fault":"sql","key":"k9"}"#)).is_err()
+    assert (try call(mut h, "debug.arm", r#"{"fault":"save.before_commit","key":"k9","path":"a"}"#)).is_err()
+    let _ = call(mut h, "debug.arm", arm)?
+    assert (try call(mut h, "debug.arm", arm)).is_err()
+    assert h.before_commit("other").is_none()
+    assert h.before_commit("k9").is_some()
+    assert h.before_commit("k9").is_none()
+    assert h.trace.hits == 1 && h.trace.last == "k9"
+    let _ = call(mut h, "debug.arm", arm)?
+    let _ = h.event(ipc.Event { kind: "close", role: "lab", id: 2 }, owner("now"))?
+    assert h.before_commit("k9").is_none()
+    assert h.trace.armed.is_empty()
+    assert (try call(mut h, "debug.arm", arm)).is_err()
+}
+
+test "every player route is one-shot and bounded" {
+    let h = Harness { peer: 1 }
+    for i in 0..16 {
+        let (name, fd) = h.player()
+        assert name.is_empty()
+        assert fd == i.to_i32() + 5
+    }
+    let (_, fd) = h.player()
+    assert fd == -1
+}

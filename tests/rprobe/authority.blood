@@ -1,0 +1,45 @@
+namespace rprobe;
+
+/// Test launcher assigns the private player, control, and notice sockets to
+/// descriptors 3, 4, and 5 respectively. The control socket alone grants GM.
+priv fn authority(mut player: ipc.Client, mut ctrl: ipc.Client, mut data: ipc.Client)
+    needs { ipc.Native, vault.Native } fails { contract.Problem } {
+    let p = presenter.Owner.new()
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:one", contract.Row { id: "map:one", version: "1", body: "{}" })
+    let owner = wire.Hello {
+        packageId: "rprobe", nonce: vault.nonce(), campaign: "rprobe", epoch: "1",
+        capabilities: ["gm.control"], proof: vault.nonce(),
+    }
+    let call = wire.parse_request(ipc.read(mut ctrl, 5000)?)?
+    if call.method != "hello" || (try wire.hello(call.params, owner)).is_ok() { fail issue("ordinary.hello") }
+    let auth = wire.trusted_hello(call.params, owner)?
+    presenter.attach(mut p, 7)?
+    ipc.write(mut ctrl, wire.result(call.id, std.json.encode(auth))?, 1000)?
+
+    let generation = vault.nonce()
+    let sequence: u64 = 0
+    let candidate = presenter.Candidate { width: 2, height: 2, pixels: "0000ff0000ff0000ff0000ff" }
+    candidate.dependencies.insert("map:one", "1")
+    while true {
+        let q = wire.parse_request(ipc.read(mut ctrl, 5000)?)?
+        let denied = try presenter.handle(mut p, 8, ipc.now_ms(), q.method, q.params,
+            generation, candidate, rows, { s => vault.digest(s) })
+        if !(denied is .Err(contract.Problem { kind: "access.denied", .. })) { fail issue("ordinary.control") }
+        let raw = presenter.handle(mut p, 7, ipc.now_ms(), q.method, q.params,
+            generation, candidate, rows, { s => vault.digest(s) })?
+        ipc.write(mut ctrl, wire.result(q.id, raw)?, 1000)?
+        for line in presenter.take_output(mut p) { ipc.write(mut player, line, 1000)? }
+        if q.method == "presenter.publish" {
+            let ack = ipc.read(mut player, presenter.ACK_MS)?
+            presenter.ack(mut p, ack, ipc.now_ms())?
+        }
+        if q.method == "presenter.publish" || q.method == "presenter.pause" {
+            sequence += 1
+            let hint = sync.Head { campaign: "rprobe", epoch: "1", revision: "$sequence", cutoff: "0" }
+            ipc.write(mut data, wire.request("", "state.changed", std.json.encode(hint))?, 1000)?
+        }
+        // Close the player channel while paused, without sending a blank.
+        if q.method == "presenter.pause" { return }
+    }
+}

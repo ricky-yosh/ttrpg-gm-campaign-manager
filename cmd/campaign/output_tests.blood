@@ -1,0 +1,29 @@
+namespace campaign;
+
+test "help shows ordinary discovery and local diagnostics without inherited commands" {
+    let text = help(Options {}, catalog.methods())
+    assert text.contains("Static command reference")
+    assert text.contains("diagnostics export REF")
+    assert text.contains("npc update")
+    assert text.contains("history --target")
+    for name in ["debug", "clearActivity", "clearUndo", "presenter.", "map.apply", "--role"] {
+        assert !text.contains(name)
+    }
+    let limited = help(Options { path: "example.campaign", json: true }, ["history.query"])
+    let machine = std.json.decode<Help>(limited)?
+    assert machine.source == "owner"
+    assert machine.methods == ["history.query"]
+    assert !limited.contains("npc.update")
+}
+
+test "machine errors preserve wire identity, current versions and guidance" {
+    let problem = contract.Problem { kind: "conflict.version" }
+    problem.current.insert("npc:n7", "5")
+    let json = failure(problem)
+    let error = std.json.Cursor.new(json).field("error")?
+    assert error.field("data")?.field("kind")?.as_str()? == "conflict.version"
+    assert error.field("data")?.field("retry")?.as_str()? == "reconcile"
+    assert error.field("data")?.field("current")?.field("npc:n7")?.as_str()? == "5"
+    assert !json.contains("jsonrpc")
+    assert failure(contract.Problem { kind: "write.uncertain" }).contains("query_receipt")
+}

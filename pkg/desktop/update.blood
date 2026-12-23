@@ -1,0 +1,151 @@
+namespace desktop;
+
+priv fn cancel(mut s: State) {
+    if s.closeAsked { s.closeAsked = false; return }
+    if s.reverse is .Some(r) && !r.target.is_empty() { s.reverse = .None; return }
+    if s.tab == .Import {
+        navigate(mut s, .Map)
+        refused(mut s, .Map, "image.import", "cancelled")
+        return
+    }
+    gmmap.cancel(mut s.board)
+    s.query.set("")
+    s.notice = ""
+    if s.c.panel.open && !s.c.panel.pinned { s.c.panel.open = false }
+    client.dismiss(mut s.c)
+}
+
+priv fn search(s: State) -> str {
+    let q = std.text.lower(s.query.value)
+    if q.is_empty() { return "" }
+    for name in ["Agent Activity", "Records", "Map", "Review map proposals", "Puzzles", "Presenter", "Settings"] {
+        if std.text.lower(name).contains(q) { return name.clone() }
+    }
+    ""
+}
+
+priv fn run_search(mut s: State) {
+    let name = search(s)
+    if name.is_empty() { s.notice = "No matching command"; return }
+    if client.command(mut s.c, name) {
+        if plans(s) && s.width < 1280.0 { s.authoring = false }
+    } else if name == "Review map proposals" {
+        s.authoring = true
+        s.offersAt = 0
+        navigate(mut s, .Map)
+        s.notice = "Open Plans to inspect a proposal."
+    } else {
+        let page: Pane = match name {
+            "Records" => .Records
+            "Map" => .Map
+            "Puzzles" => .Puzzle
+            "Settings" => .Settings
+            _ => .Table
+        }
+        navigate(mut s, page)
+    }
+    s.query.set("")
+}
+
+priv fn dirty(s: State) -> bool {
+    !client.can_close(s.c) || gmauthor.dirty(s.author) || gmpuzzle.dirty(s.puzzle) ||
+        s.writing || (s.ordinary is .Some(item) && writing(item.effect)) || s.privateCall.is_some() ||
+        (!s.ctrl.method.is_empty() && s.ctrl.port != .Table &&
+            s.ctrl.method != "map.offers" && s.ctrl.method != "puzzle.status")
+}
+
+priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    s.serial += 1
+    s.ctx.key = "${s.session}-${s.serial}"
+    defer { s.ctx.key = "" }
+    match move msg {
+        .Open(pane) => navigate(mut s, pane)
+        .Find => cmds.focus(query_id())
+        .Recent => { s.query.set("Agent Activity"); cmds.focus(query_id()) }
+        .Review(direction) => review(mut s, direction)?
+        .Reverse(seen) => reverse(mut s, seen)?
+        .Query(change) => { let _ = s.query.apply_change(change) }
+        .Run => run_search(mut s)
+        .Notes => {
+            gmmap.cancel(mut s.board)
+            s.notes = !s.notes
+        }
+        .Authoring => {
+            s.authoring = !s.authoring
+            if s.authoring { s.offersAt = 0 }
+            display_plan(mut s)
+        }
+        .Changed(info) => {
+            if info.focused && !s.focused { s.checking = true }
+            if !info.focused { gmmap.cancel(mut s.board) }
+            s.focused = info.focused
+            s.width = info.w
+            s.height = info.h
+        }
+        .Form(m) => {
+            let effect = gmforms.update(mut s.forms, mut s.c, s.ctx, move m)?
+            if gmforms.take_focus(mut s.forms) is .Some(id) { cmds.focus(id) }
+            act(mut s, .Records, move effect, mut cmds)?
+        }
+        .Board(m) => {
+            if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
+            let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
+            if gmmap.selected(s.board) != s.ctx.map { refresh(mut s) }
+            let path = gmmap.drawn(mut s.board)
+            if !path.is_empty() {
+                s.authoring = true
+                gmauthor.stroke(mut s.author, s.c, s.ctx, path)?
+                display_plan(mut s)
+            }
+            act(mut s, .Map, move effect, mut cmds)?
+        }
+        .Plan(m) => {
+            let effect = gmauthor.update(mut s.author, mut s.c, s.ctx, move m)?
+            display_plan(mut s)
+            act(mut s, .Author, move effect, mut cmds)?
+        }
+        .Activity(m) => {
+            if (m is .Ask(.Artwork) || m is .Confirm(.Artwork)) &&
+                (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
+            if m is .CancelPreview || m is .CloseReports { s.copy = "" }
+            let effect = gmactivity.update(mut s.activity, mut s.c, s.ctx, move m)?
+            act(mut s, .Activity, move effect, mut cmds)?
+        }
+        .Puzzle(m) => {
+            let effect = gmpuzzle.update(mut s.puzzle, mut s.c, s.ctx, move m)?
+            act(mut s, .Puzzle, move effect, mut cmds)?
+        }
+        .File(m) => {
+            if s.tab != .Import { fail issue("access.denied") }
+            if launchpad.update(mut s.files, move m) is .Some(path) {
+                enqueue(mut s, .Map, "image.import", .ImportImage(path))
+                navigate(mut s, .Map)
+            }
+        }
+        .Show(press) => {
+            if !s.ctrl.trusted || !s.safe || s.press.is_some() { fail blocked() }
+            if press.action is .Stage(id) {
+                if !allowed_source(s, id) { fail issue("conflict.version") }
+                navigate(mut s, .Table)
+            }
+            s.press = .Some(move press)
+        }
+        .Stop => {
+            s.press = .None
+            if s.table.route.is_some() { s.table.stop = true }
+        }
+        .Cancel => cancel(mut s)
+        .Back => back(mut s, mut cmds)
+        .Dismiss => { s.notice = ""; client.dismiss_summary(mut s.c) }
+        .Close => {
+            if dirty(s) { s.closeAsked = true } else { cmds.quit() }
+        }
+        .Discard => if s.closeAsked { cmds.quit() }
+    }
+}
+
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
+    resize(mut s)
+    s.changed = true
+}

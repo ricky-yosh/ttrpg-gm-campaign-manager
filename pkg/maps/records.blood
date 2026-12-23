@@ -1,0 +1,184 @@
+namespace maps;
+
+/// The map row version guards positions, raster dimensions and the map-to-raster transform.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct MapRecord {
+    pub name: str,
+    pub width: u64,
+    pub height: u64,
+    pub image: str = "",
+    pub publicImage: bool = false,
+    pub originX: u64 = 0,
+    pub originY: u64 = 0,
+    pub gridSize: u64 = 1,
+    pub snap: bool = false,
+    pub fogWidth: u64 = 256,
+    pub fogHeight: u64 = 256,
+    pub publicLabel: str = "",
+    pub publicDescription: str = "",
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Pin {
+    pub map: str,
+    pub x: u64,
+    pub y: u64,
+    pub target: str = "",
+    pub label: str = "",
+    pub caption: Option<str> = .None,
+    pub publicLabel: str = "",
+    pub publicDescription: str = "",
+    pub hidden: bool = true,
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Token {
+    pub map: str,
+    pub x: u64,
+    pub y: u64,
+    pub target: str = "",
+    pub label: str = "",
+    pub publicLabel: str = "",
+    pub publicDescription: str = "",
+    pub hidden: bool = true,
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Fog {
+    pub map: str,
+    /// Row-major reveal bits, high bit first in lowercase hex. Empty means fully concealed.
+    pub cells: str = "",
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn limit() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+
+priv fn decode<T: std.Json>(s: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(s) catch { std.json.Bad { .. } => fail invalid() }
+}
+
+pub fn normalize(row: contract.Row) -> str fails { contract.Problem } {
+    if row.body == "null" { return "null" }
+    if row.id.starts_with("map:") { return std.json.encode(decode<MapRecord>(row.body)?) }
+    if row.id.starts_with("pin:") { return std.json.encode(decode<Pin>(row.body)?) }
+    if row.id.starts_with("token:") { return std.json.encode(decode<Token>(row.body)?) }
+    if row.id.starts_with("fog:") { return std.json.encode(decode<Fog>(row.body)?) }
+    fail invalid()
+}
+
+pub fn links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
+    let out: Map<str, Vec<str>> = Map.new()
+    if row.body == "null" { return out }
+    if row.id.starts_with("pin:") {
+        let pin = decode<Pin>(row.body)?
+        out.insert("map", [pin.map])
+        if !pin.target.is_empty() { out.insert("target", [pin.target]) }
+    } else if row.id.starts_with("token:") {
+        let token = decode<Token>(row.body)?
+        out.insert("map", [token.map])
+        if !token.target.is_empty() { out.insert("target", [token.target]) }
+    } else if row.id.starts_with("fog:") {
+        out.insert("map", [decode<Fog>(row.body)?.map])
+    }
+    out
+}
+
+pub fn references(row: contract.Row) -> Vec<str> fails { contract.Problem } {
+    let refs: Vec<str> = []
+    let by_field = links(row)?
+    for targets in by_field.values_view() { refs.push(targets[0].clone()) }
+    refs
+}
+
+priv fn hex_digit(b: u8) -> bool {
+    (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f')
+}
+
+priv fn check_geometry(m: MapRecord) fails { contract.Problem } {
+    if m.name.trim().is_empty() || m.gridSize == 0 || m.originX >= m.width || m.originY >= m.height ||
+        m.fogWidth == 0 || m.fogHeight == 0 {
+        fail invalid()
+    }
+    if m.width > 1048576 || m.height > 1048576 || m.gridSize > 1048576 ||
+        m.fogWidth > 4096 || m.fogHeight > 4096 {
+        fail limit()
+    }
+    if !m.image.is_empty() {
+        if m.image.len() != 64 { fail invalid() }
+        for i in 0..64 {
+            if !hex_digit(m.image.byte(i)) { fail invalid() }
+        }
+    }
+}
+
+priv fn geometry(cache: Map<str, contract.Row>, id: str) -> MapRecord fails { contract.Problem } {
+    if !id.starts_with("map:") { fail invalid() }
+    let .Some(row) = cache.get_view(id) else { fail invalid() }
+    let m = decode<MapRecord>(row.body)?
+    check_geometry(m)?
+    m
+}
+
+priv fn pin_target(id: str) -> bool {
+    id.is_empty() || id.starts_with("npc:") || id.starts_with("faction:") ||
+        id.starts_with("location:") || id.starts_with("thread:") || id.starts_with("note:") ||
+        id.starts_with("item:") || id.starts_with("session:") || id.starts_with("encounter:")
+}
+
+priv fn access<T: std.Json>(body: T, visibility: str, shared: Vec<str>) fails { contract.Problem } {
+    if visibility != "private" && visibility != "shared" { fail invalid() }
+    if shared.is_empty() { return }
+    // Check names against the typed schema, including optional fields with defaults.
+    let encoded = std.json.encode(body)
+    let fields = std.json.Cursor.new(encoded)
+    let seen: Set<str> = Set.new()
+    for field in shared {
+        if field == "visibility" || field == "shared" || !seen.insert(field.clone()) { fail invalid() }
+        let _ = fields.field(field) catch { std.json.Bad { .. } => fail invalid() }
+    }
+}
+
+/// The model checks ID syntax and dangling references before this pass.
+pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
+    let layers: Set<str> = Set.new()
+    for row in cache.values_view() {
+        let id = row.id
+        if row.body == "null" { continue }
+        if id.starts_with("map:") {
+            let m = decode<MapRecord>(row.body)?
+            access(m, m.visibility, m.shared)?
+            check_geometry(m)?
+        } else if id.starts_with("pin:") {
+            let pin = decode<Pin>(row.body)?
+            access(pin, pin.visibility, pin.shared)?
+            let m = geometry(cache, pin.map)?
+            if !pin_target(pin.target) || pin.x >= m.width || pin.y >= m.height { fail invalid() }
+        } else if id.starts_with("token:") {
+            let token = decode<Token>(row.body)?
+            access(token, token.visibility, token.shared)?
+            let m = geometry(cache, token.map)?
+            if (!token.target.is_empty() && !token.target.starts_with("npc:")) ||
+                token.x >= m.width || token.y >= m.height {
+                fail invalid()
+            }
+        } else if id.starts_with("fog:") {
+            let fog = decode<Fog>(row.body)?
+            access(fog, fog.visibility, fog.shared)?
+            let m = geometry(cache, fog.map)?
+            if !layers.insert(fog.map.clone()) { fail invalid() }
+            check_cells(m, fog.cells)?
+        }
+    }
+}

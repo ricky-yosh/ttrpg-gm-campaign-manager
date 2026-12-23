@@ -1,0 +1,212 @@
+namespace ipc;
+
+pub linear struct Client {
+    pub identity: str,
+    pub nonce: str,
+    priv fd: i32,
+    priv input: Queue = Queue {},
+    priv child: i32 = 0,
+}
+
+pub fn close(move client: Client) needs { Native } {
+    let Client { fd, child, .. } = move client
+    Native.close(fd)
+    let _ = Native.reap(child)
+}
+
+/// Revoke a live channel immediately. Its owner must still consume it with close.
+pub fn abort(mut client: Client) needs { Native } {
+    Native.close(client.fd)
+    client.fd = -1
+    client.input = Queue {}
+}
+
+pub fn channel(fd: i32) -> Client needs { Native } fails { contract.Problem } {
+    if Native.stream(fd) == 0 { fail issue("ipc.unavailable") }
+    Client { fd, identity: "", nonce: "" }
+}
+
+/// Check the socket even when a complete frame remains in the input queue.
+pub fn connected(client: Client) -> bool needs { Native } {
+    Native.alive(client.fd) != 0
+}
+
+priv fn valid_nonce(s: str) -> bool {
+    if s.len() != 32 { return false }
+    for i in 0..32 {
+        let c = s.byte(i)
+        if !(c >= 'a' && c <= 'f') && !(c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+/// The endpoint and the lock advertisement must identify the same current
+/// owner. No campaign bytes are sent until the UID, PID and paths agree.
+pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } {
+    let anchor = opened(path, 0)?
+    defer { unlock(anchor) }
+    let socket = endpoint(anchor.key, anchor.gate)?
+    if socket.is_empty() { fail issue("ipc.unavailable") }
+    let fd = Native.connect(anchor.key)
+    if fd < 0 { fail issue("ipc.unavailable") }
+    errdefer { Native.close(fd) }
+    recheck(path, anchor)?
+    let peer = Native.peer(fd)
+    let info = advertised(anchor)?
+    let parts = info.split(" ")
+    if peer <= 0 || Native.lock(anchor.gate) != 0 || Native.lock(anchor.lock) != 0 ||
+        parts.len() != 4 || !valid_nonce(parts[0]) ||
+        info != advertisement(anchor, parts[0], socket, peer)? ||
+        socket != endpoint(anchor.key)? {
+        // The old peer can die before unlink, or its successor may already
+        // be listening. Validate the paths, discard this fd and rediscover
+        // from scratch. Never submit a request on an unverified connection.
+        if Native.alive(fd) == 0 {
+            recheck(path, anchor)?
+            let _ = endpoint(anchor.key, anchor.gate)?
+            fail issue("ipc.unavailable")
+        }
+        fail issue("ipc.identity")
+    }
+    Client { fd, identity: anchor.key.clone(), nonce: parts[0].clone() }
+}
+
+/// Before the owner listens it can return only this closed set of errors.
+/// Never forward stderr or file names from the child to another client.
+pub fn owner_exit(kind: str) -> u8 {
+    match kind {
+        "package.invalid" => 65
+        "storage.corrupt" => 66
+        "storage.write_failed" => 74
+        "storage.unknown" => 75
+        "ipc.identity" => 76
+        _ => 1
+    }
+}
+
+priv fn check_exit(status: i32) fails { contract.Problem } {
+    if status == 127 { fail issue("ipc.launch") }
+    for kind in ["package.invalid", "storage.corrupt", "storage.write_failed", "storage.unknown", "ipc.identity"] {
+        if status == owner_exit(kind).to_i32() { fail issue(kind) }
+    }
+}
+
+/// Retry a lost election during shutdown. A concurrent losing process can exit
+/// before the winner finishes recovery, so retry discovery independently.
+pub fn attach(path: str, ownerExe: str) -> Client needs { Native } fails { contract.Problem } {
+    let deadline = now_ms().saturating_add(5000)
+    let child: i32 = 0
+    let attempts: u64 = 0
+    let retry: u64 = 0
+    errdefer { let _ = Native.reap(child) }
+    while true {
+        let client = connect(path) catch {
+            e => {
+                if e.kind != "ipc.unavailable" || now_ms() >= deadline { fail e }
+                if child != 0 {
+                    let status = Native.child_exit(child)
+                    if status >= 0 {
+                        child = 0
+                        check_exit(status)?
+                    }
+                }
+                if child == 0 && attempts < 3 && now_ms() >= retry {
+                    if Native.spawn(ownerExe, path, 0, mut child) < 0 { fail issue("ipc.launch") }
+                    attempts += 1
+                    retry = now_ms().saturating_add(250)
+                }
+                let empty: Vec<i32> = []
+                let events: Vec<u8> = []
+                let _ = Native.poll(empty, mut events.items.slice_mut(0, 0), 15)
+                continue
+            }
+        }
+        client.child = child
+        return client
+    }
+    fail issue("ipc.unavailable")
+}
+
+priv fn wait_for(fd: i32, interest: u8, deadline: u64) needs { Native } fails { contract.Problem } {
+    if fd < 0 { fail issue("ipc.closed") }
+    let fds = [fd]
+    let flags: Vec<u8> = [interest]
+    let rc = Native.poll(fds, mut flags.items.slice_mut(0, 1), wait_ms(deadline))
+    if rc < 0 { fail issue("ipc.unavailable") }
+    if rc == 0 && now_ms() >= deadline { fail issue("ipc.timeout") }
+}
+
+/// A partial write makes the connection unusable. Callers reconcile writes
+/// using their original operation key on a fresh authenticated session.
+pub fn write(mut client: Client, frame: str, timeoutMs: u64) needs { Native } fails { contract.Problem } {
+    if !framed(frame) { fail issue("invalid.request") }
+    let deadline = now_ms().saturating_add(timeoutMs)
+    let pending = Queue {}
+    let _ = queue_append(mut pending, frame)
+    errdefer { abort(mut client) }
+    while queue_pending(pending) > 0 {
+        wait_for(client.fd, 2, deadline)?
+        if !queue_flush(mut pending, client.fd) { fail issue("ipc.closed") }
+        if queue_pending(pending) > 0 && now_ms() >= deadline { fail issue("ipc.timeout") }
+    }
+}
+
+pub fn read(mut client: Client, timeoutMs: u64) -> str needs { Native } fails { contract.Problem } {
+    let deadline = now_ms().saturating_add(timeoutMs)
+    while !queue_ready(mut client.input) {
+        wait_for(client.fd, 1, deadline)?
+        let n = queue_receive(mut client.input, client.fd)
+        if n == 0 || n == -1 { fail issue("ipc.closed") }
+        if now_ms() >= deadline && !queue_ready(mut client.input) { fail issue("ipc.timeout") }
+    }
+    let frame = queue_line(mut client.input)?
+    if frame.is_empty() { fail issue("parse.error") }
+    frame
+}
+
+/// Pump both directions independently, including any bytes read ahead by
+/// hello. Bound memory and close only the request half at stdin EOF.
+pub fn bridge(mut client: Client) needs { Native } fails { contract.Problem } {
+    if client.fd < 0 { fail issue("ipc.closed") }
+    let requests = Queue {}
+    let eof = false
+    let finished = false
+    let closed = false
+    let deadline = std.u64.MAX
+    while true {
+        if closed && queue_pending(client.input) == 0 { return }
+        if now_ms() >= deadline { fail issue("ipc.timeout") }
+        if eof && !finished && queue_pending(requests) == 0 {
+            if Native.finish(client.fd) != 0 { fail issue("ipc.closed") }
+            finished = true
+        }
+        let canRead = queue_pending(client.input) <= CAPACITY - CHUNK
+        let canSend = queue_pending(requests) > 0
+        let fds: Vec<i32> = [
+            if !eof && queue_pending(requests) <= CAPACITY - CHUNK { 0 } else { -1 },
+            if queue_pending(client.input) > 0 { 1 } else { -1 },
+            if !closed && (canRead || canSend) { client.fd } else { -1 },
+        ]
+        let flags: Vec<u8> = [1, 2, (if canRead { 1 } else { 0 }) | (if canSend { 2 } else { 0 })]
+        if Native.poll(fds, mut flags.items.slice_mut(0, 3), wait_ms(deadline)) < 0 {
+            fail issue("ipc.unavailable")
+        }
+        if flags[0] != 0 {
+            let n = queue_receive(mut requests, 0)
+            if n == -1 { fail issue("ipc.closed") }
+            if n == 0 {
+                eof = true
+                deadline = now_ms().saturating_add(5000)
+            }
+        }
+        if flags[1] != 0 && !queue_flush(mut client.input, 1) { fail issue("ipc.closed") }
+        if flags[2] & 6 != 0 && !queue_flush(mut requests, client.fd) { fail issue("ipc.closed") }
+        if flags[2] & 5 != 0 && canRead {
+            let n = queue_receive(mut client.input, client.fd)
+            if n == -1 || (n == 0 && (!finished || queue_pending(requests) > 0)) {
+                fail issue("ipc.closed")
+            }
+            if n == 0 { closed = true }
+        }
+    }
+}

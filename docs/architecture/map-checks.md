@@ -1,6 +1,6 @@
 # Can one gesture leave half an edit?
 
-[Map edits](map-edits.md) · **Proposed, blocked.** Compare the full state with an independent cell and position oracle. No preview, retry, rejection, Undo or Redo may publish. Record requests, receipts, revisions, versions, journal, Activity, stack entries and cursor on fresh disposable fixtures.
+[Map edits](map-edits.md) · **Live map acceptance.** See the [native implementation](../../pkg/gmmap/gesture.blood) and [recorded checks](../../PROGRESS/log.md#beta-integration). Compare the full state with an independent cell and position oracle. No preview, retry, rejection, Undo or Redo may publish. Record requests, receipts, revisions, versions, journal, Activity, stack entries and cursor on fresh disposable fixtures.
 
 Use [differential tests](verification.md#properties-and-models) for generated strokes against the cell oracle. Repeat the real gestures and persistence trials below.
 

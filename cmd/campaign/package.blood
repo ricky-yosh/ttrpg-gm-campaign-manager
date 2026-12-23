@@ -1,0 +1,18 @@
+Package {
+    name: "campaign",
+    entry: "campaign.main",
+    ffi: Ffi {},
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "catalog" },
+        Dep { name: "model" },
+        Dep { name: "sync" },
+        Dep { name: "imageimport", caps: [.Fs] },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "wire" },
+        Dep { name: "remote", allow_ffi: true },
+        Dep { name: "diagnostics", allow_ffi: true, caps: [.Clock, .Env, .Random] },
+        Dep { name: "lifecycle", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Random, .Stdio] },
+        Dep { name: "vault", allow_ffi: true },
+    ],
+}

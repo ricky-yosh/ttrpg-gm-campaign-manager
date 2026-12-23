@@ -1,0 +1,56 @@
+namespace diagnostics;
+
+test "reports identify the emitting build and distinguish unknown from rolled back" {
+    let value = provide { std.sys.Host, Native } { create(.SaveUnknown, 1000)? }
+    assert valid(value)
+    assert value.build == BUILD
+    value.build = 104
+    value.os = "macOS"
+    value.major = 15
+    value.arch = "arm64"
+    let text = report(value)
+    assert text.contains("Campaign GM build 104 on macOS 15 (arm64)")
+    assert text.contains("storage.unknown")
+    assert text.contains("outcome is unknown")
+    assert !text.contains("rolled back")
+    assert !text.contains(value.reference)
+    assert !text.contains("1000")
+    value.outcome = "rolled_back"
+    assert !valid(value)
+}
+
+test "every supported failure tuple round trips, tagged and bounded" {
+    provide { std.sys.Host, Native } {
+        for failure in [Failure.Open, .Recovery, .MediaWrite, .SaveRollback, .SaveUnknown] {
+            let value = create(failure, current_hour())?
+            let encoded = std.json.encode(value)
+            assert encoded.len() <= 1024
+            let decoded = std.json.decode<Incident>(encoded)?
+            assert valid(decoded)
+            let text = report(decoded)
+            assert text.contains(decoded.operation)
+            assert text.contains(decoded.phase)
+            assert text.contains(decoded.kind)
+            assert !text.contains(decoded.reference)
+        }
+    }
+}
+
+test "route loss permanently hides and invalidates a frozen preview" {
+    let value = Preview { text: "previously reviewed" }
+    assert visible(mut value, true) == "previously reviewed"
+    assert visible(mut value, false).is_empty()
+    assert visible(mut value, true).is_empty()
+    assert (try copy_text(move value, true)).is_err()
+    assert (try copy_text(Preview { text: "reviewed" }, false)).is_err()
+}
+
+test "report schema rejects duplicates and unknown fields" {
+    let value = provide { std.sys.Host, Native } { create(.SaveRollback, 101)? }
+    let json = std.json.encode(value)
+    for name in ["kind", "private"] {
+        let data = json.replace("{", "{\"$name\":\"secret\",")
+        assert (try std.json.decode<Incident>(data)).is_err()
+    }
+    assert report(value).contains("The edit rolled back.")
+}

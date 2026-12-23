@@ -1,0 +1,112 @@
+namespace routing;
+
+@repr(C, nopad)
+@derive(Copy, std.Eq)
+priv struct Screen {
+    id: u32 = 0,
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+    scale: i32 = 0,
+    flags: i32 = 0,
+}
+
+pub extern service Native {
+    priv fn screens(mut out: [Screen]) -> u64 = "cgm_route_screens"
+    priv fn window(revision: u64, display: u32, kind: i32, visible: i32) -> i32 = "cgm_route_window"
+    priv fn hide() = "cgm_route_hide"
+    priv fn close() = "cgm_route_close"
+}
+
+@derive(Copy, std.Eq)
+pub struct Route {
+    priv revision: u64,
+    priv gm: Screen,
+    priv player: Screen,
+}
+
+priv fn usable(s: Screen, flags: i32) -> bool {
+    s.id > 0 && s.flags == flags && s.width >= 32 && s.height >= 32 &&
+        s.width <= 16384 && s.height <= 16384 && (s.scale == 1 || s.scale == 2)
+}
+
+priv fn safe(r: Route, extended: bool) -> bool {
+    let g = r.gm
+    let p = r.player
+    // 1 main, 2 online and active, 4 mirrored, 8 sleeping, 16 internal secondary.
+    if r.revision == 0 || g.x != 0 || g.y != 0 || !usable(g, 3) { return false }
+    if (p == Screen {}) { return !extended }
+    usable(p, 2) && p.id != g.id &&
+        (p.x <= -p.width || p.y <= -p.height || p.x >= g.width || p.y >= g.height)
+}
+
+priv fn snapshot() -> Route needs { Native } {
+    provide { std.mem.Arena } {
+        let pair = std.slice.new<Screen>(2, Screen {})
+        let revision = Native.screens(mut pair)
+        Route { revision, gm: pair[0], player: pair[1] }
+    }
+}
+
+/// Guard the one private GM window before revealing it and on each UI turn.
+/// It may resize freely on one screen. Pin it to the primary on two screens.
+pub fn guard() -> bool needs { Native } {
+    let r = snapshot()
+    let kind: i32 = if r.player.id == 0 { 0 } else { 2 }
+    if safe(r, false) && Native.window(r.revision, r.gm.id, kind, 0) == 1 { return true }
+    Native.hide()
+    false
+}
+
+/// A fresh Start requires exactly one independent, external player screen.
+pub fn preflight() -> Option<Route> needs { Native } {
+    let r = snapshot()
+    if safe(r, true) && Native.window(r.revision, r.gm.id, 2, 1) == 1 { .Some(r) } else { .None }
+}
+
+pub fn unchanged(r: Route) -> bool needs { Native } {
+    snapshot() == r && Native.window(r.revision, r.gm.id, 2, 1) == 1
+}
+
+/// The receiver obtains an independent observation. Its local revision is
+/// invalid forever after any reconfiguration, even if the same cable returns.
+pub fn target() -> Option<Route> needs { Native } {
+    let r = snapshot()
+    if safe(r, true) { .Some(r) } else { .None }
+}
+
+pub fn bounds(r: Route) -> (f32, f32, f32, f32) {
+    let p = r.player
+    (p.x.to_f32(), p.y.to_f32(), p.width.to_f32(), p.height.to_f32())
+}
+
+pub fn pixels(r: Route) -> (u32, u32) {
+    let p = r.player
+    ((p.width * p.scale).to_u32(), (p.height * p.scale).to_u32())
+}
+
+pub fn positioned(r: Route, visible: bool) -> bool needs { Native } {
+    snapshot() == r &&
+        Native.window(r.revision, r.player.id, 1, if visible { 1 } else { 0 }) == 1
+}
+
+/// Immediately conceal a lost surface before clearing retained GPU resources.
+pub fn conceal() needs { Native } { Native.hide() }
+
+pub fn close() needs { Native } {
+    Native.close()
+}
+
+pub fn rgba(rgb: [u8]) -> Vec<u8> {
+    if rgb.len % 3 != 0 { return [] }
+    let bytes = Vec.with_capacity<u8>(rgb.len / 3 * 4)
+    for i in 0..rgb.len / 3 {
+        let at = i * 3
+        bytes.push(rgb[at])
+        bytes.push(rgb[at + 1])
+        bytes.push(rgb[at + 2])
+        bytes.push(255)
+    }
+    bytes
+}

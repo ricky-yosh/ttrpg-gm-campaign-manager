@@ -1,0 +1,47 @@
+namespace presenter;
+
+priv const GAME: str = "ffab1234567890ab1234567890ab1234"
+
+priv fn review_puzzle(mut h: Trial) -> str fails { contract.Problem } {
+    let clue = Candidate { width: 2, height: 2, pixels: B, puzzleSession: GAME }
+    let request = std.json.encode(Stage { generation: G1, source: "puzzle:${GAME}_1" })
+    let _ = handle(mut h.owner, 7, 100, "presenter.stage", request, "", clue, h.rows, sha)?
+    let s = status(h.owner, h.rows)
+    let proof = std.json.encode(Approval { generation: G1, stage: s.stage, digest: s.digest })
+    assert rejection(mut h, "review", proof) == "presenter.state"
+    assert inspect(mut h, 0)?.pixels == B
+    let _ = call(mut h, "review", proof)?
+    proof
+}
+
+test "puzzle Next expires with its game while paused, unrelated stages survive" {
+    let h = published()?
+    pause(mut h)?
+    for active in ["", G2] {
+        let proof = review_puzzle(mut h)?
+        sync_puzzle(mut h.owner, active)
+        let s = status(h.owner, h.rows)
+        assert s.mode == "paused" && s.live == sha("RGB8/2/2/$A") && s.stage.is_empty()
+        assert rejection(mut h, "resume", proof) == "presenter.state"
+        assert take_output(mut h.owner).is_empty() && image(h.receiver).pixels == A
+    }
+    let _ = review(mut h, B)?
+    let before = status(h.owner, h.rows)
+    sync_puzzle(mut h.owner, "")
+    assert status(h.owner, h.rows) == before
+}
+
+test "puzzle play preserves reviewed pixels, exit preserves promotion, control loss clears Live" {
+    let h = published()?
+    pause(mut h)?
+    let proof = review_puzzle(mut h)?
+    sync_puzzle(mut h.owner, GAME)
+    assert inspect(mut h, 0)?.pixels == B
+    assert take_output(mut h.owner).is_empty() && image(h.receiver).pixels == A
+    let _ = call(mut h, "resume", proof)?
+    sync_puzzle(mut h.owner, "")
+    assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+    sync_puzzle(mut h.owner, G2)
+    assert status(h.owner, h.rows).live == sha("RGB8/2/2/$B")
+    assert detach(mut h.owner, 7) && status(h.owner, h.rows).live.is_empty()
+}

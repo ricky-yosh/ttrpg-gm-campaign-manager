@@ -1,0 +1,146 @@
+namespace structure;
+
+priv fn author() -> Context {
+    Context {
+        caller: "creator", generation: "policy1", campaign: "c", epoch: "e", nonce: "owner",
+        window: 7, trusted: false, editor: true,
+    }
+}
+
+priv fn gm() -> Context {
+    let ctx = author()
+    ctx.trusted = true
+    ctx.editor = false
+    ctx.caller = "window"
+    ctx
+}
+
+priv fn dispatch(
+    mut plans: Plans, ctx: Context, method: str, params: str, cache: Map<str, contract.Row>, now: u64,
+) -> str fails { contract.Problem } {
+    handle(mut plans, ctx, method, params, cache, now, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") { s =>
+        if s.is_empty() { "" } else { "1122334455667788112233445566778811223344556677881122334455667788" }
+    }?
+}
+
+priv fn reference(offer: Offer) -> str {
+    std.json.encode(Ref { id: offer.id.clone(), version: offer.version.clone() })
+}
+
+priv fn command(offer: Offer) -> str {
+    std.json.encode(Apply {
+        campaign: "c", epoch: "e", key: "admit", id: offer.id.clone(), version: offer.version.clone(), digest: offer.digest.clone(),
+    })
+}
+
+priv fn propose(mut plans: Plans, cache: Map<str, contract.Row>, r: Proposal) -> Offer fails { contract.Problem } {
+    decode<Offer>(dispatch(mut plans, author(), "map.propose", std.json.encode(r), cache, 10)?)?
+}
+
+test "only the attached GM may apply the reviewed comparison exactly once" {
+    let plans = Plans {}
+    let cache = town()
+    let offer = propose(mut plans, cache, request("0", inn())?)?
+    let r = reference(offer)
+    let apply_body = command(offer)
+    assert !attached(cache, "map:m")
+    assert (try apply(plans, gm(), apply_body, cache, 11)).is_err()
+    assert (try dispatch(mut plans, author(), "map.review", r, cache, 11)).is_err()
+    let offered = decode<Offers>(dispatch(mut plans, gm(), "map.offers", "{}", cache, 11)?)?
+    assert offered.offers.len() == 1 && offered.offers[0].digest == offer.digest
+    let seen = decode<Comparison>(dispatch(mut plans, gm(), "map.review", r, cache, 12)?)?
+    assert seen.expected.get("map:m")? == "1"
+    assert seen.expected.get("scene:m")? == "0"
+    assert seen.expected.get("location:hall")? == "2"
+    assert seen.expected.get("asset:inn")? == "0"
+    assert seen.before.len() == 2 && seen.before[0].body == "null"
+    assert (try apply(plans, author(), apply_body, cache, 12)).is_err()
+    let forged = apply_body.replace(offer.digest, "other")
+    assert (try apply(plans, gm(), forged, cache, 12)).is_err()
+    cache.insert("note:x", contract.Row { id: "note:x", body: "{}", version: "4" })
+    let edit = apply(plans, gm(), apply_body, cache, 13)?
+    assert edit.rows == seen.after
+    // A rolled-back write leaves the same review available for another attempt.
+    assert apply(plans, gm(), apply_body, cache, 14)?.rows == seen.after
+    retire(mut plans, apply_body)
+    assert (try apply(plans, gm(), apply_body, cache, 14)).is_err()
+    install(mut cache, edit.rows, "5")?
+    assert attached(cache, "map:m") && cache.contains("note:x")
+}
+
+test "foreign identities, stale grants, expired plans and lost control fail closed" {
+    let cache = town()
+    let plans = Plans {}
+    let request_inn = request("0", inn())?
+    let offer = propose(mut plans, cache, request_inn)?
+    let r = reference(offer)
+    let inspect = "map.inspect"
+    let foreign = author()
+    foreign.caller = "guest"
+    assert (try dispatch(mut plans, foreign, inspect, r, cache, 11)).is_err()
+    foreign = author()
+    foreign.generation = "policy2"
+    assert (try dispatch(mut plans, foreign, inspect, r, cache, 11)).is_err()
+    foreign = author()
+    foreign.editor = false
+    assert (try dispatch(mut plans, foreign, inspect, r, cache, 11)).is_err()
+    assert dispatch(mut plans, author(), inspect, r, cache, 12)? == std.json.encode(offer)
+    let _ = dispatch(mut plans, gm(), "map.review", r, cache, 13)?
+    let other = gm()
+    other.nonce = "new-owner"
+    assert (try apply(plans, other, command(offer), cache, 13)).is_err()
+    other = gm()
+    other.window = 8
+    assert (try apply(plans, other, command(offer), cache, 13)).is_err()
+    assert (try apply(plans, gm(), command(offer), cache, offer.expiresMs)).is_err()
+    revoke(mut plans, "creator")
+    assert (try apply(plans, gm(), command(offer), cache, 14)).is_err()
+    let _ = propose(mut plans, cache, request_inn)?
+    expire(mut plans, 0, 14)
+    assert (try dispatch(mut plans, author(), inspect, r, cache, 15)).is_err()
+}
+
+test "replacement and cancellation retire the previous GM approval" {
+    let plans = Plans {}
+    let cache = town()
+    let change = request("0", inn())?
+    let first = propose(mut plans, cache, change)?
+    let _ = dispatch(mut plans, gm(), "map.review", reference(first), cache, 10)?
+    change.replace = first.id.clone()
+    change.planVersion = first.version.clone()
+    let next = propose(mut plans, cache, change)?
+    assert next.version == "2"
+    retire(mut plans, command(first))
+    assert (try apply(plans, gm(), command(first), cache, 15)).is_err()
+    assert (try apply(plans, gm(), command(next), cache, 15)).is_err()
+    let _ = dispatch(mut plans, gm(), "map.review", reference(next), cache, 16)?
+    let _ = dispatch(mut plans, author(), "map.cancel", reference(next), cache, 17)?
+    assert (try apply(plans, gm(), command(next), cache, 18)).is_err()
+}
+
+test "Apply and reverse both recheck occupancy and scene membership" {
+    let plans = Plans {}
+    let cache = town()
+    let offer = propose(mut plans, cache, request("0", inn())?)?
+    let _ = dispatch(mut plans, gm(), "map.review", reference(offer), cache, 10)?
+    let edit = apply(plans, gm(), command(offer), cache, 11)?
+    cache.insert("token:t", contract.Row { id: "token:t", version: "5", body: r#"{"map":"map:m","x":22,"y":10}"# })
+    assert (try apply(plans, gm(), command(offer), cache, 12)).is_err()
+    assert (try guard(cache, edit)).is_err()
+    cache.insert("token:t", contract.Row { id: "token:t", version: "6", body: r#"{"map":"map:m","x":70,"y":10}"# })
+    guard(cache, edit)?
+    cache.insert("scene:m", contract.Row { id: "scene:m", version: "7", body: r#"{"map":"map:m"}"# })
+    assert (try apply(plans, gm(), command(offer), cache, 13)).is_err()
+}
+
+test "an otherwise empty courtyard blocks an occupied return while overhangs stay decorative" {
+    let cache = town()
+    let sparse = inn().replace(r#""width":12,"height":8,"color":"c5c1cc""#, r#""width":1,"height":1,"color":"c5c1cc""#)
+    let plans = Plans {}
+    let offer = propose(mut plans, cache, request("0", sparse)?)?
+    let _ = dispatch(mut plans, gm(), "map.review", reference(offer), cache, 11)?
+    cache.insert("token:t", contract.Row { id: "token:t", version: "4", body: r#"{"map":"map:m","x":23,"y":10}"# })
+    assert (try apply(plans, gm(), command(offer), cache, 12)).is_err()
+    cache.insert("token:t", contract.Row { id: "token:t", version: "5", body: r#"{"map":"map:m","x":19,"y":10}"# })
+    let _ = apply(plans, gm(), command(offer), cache, 13)?
+}

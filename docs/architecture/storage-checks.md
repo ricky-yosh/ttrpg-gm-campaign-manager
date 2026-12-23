@@ -1,6 +1,6 @@
 # What can break save and reopen?
 
-[Architecture](README.md) · **Proposed J1 checks, blocked on B and T.** Use disposable packages on Linux and macOS. Keep process and lock traces, exact requests and receipts, committed revisions and before/after inventories. Compare against an independent reader or known fixture values.
+[Architecture](README.md) · **J1 procedures.** Use [recorded results](../../PROGRESS/log.md#native-package-and-owner) for evidence. Full B and T remain open. Use disposable packages on Linux and macOS. Keep process and lock traces, exact requests and receipts, committed revisions and before/after inventories. Compare against an independent reader or known fixture values.
 
 For concurrent trials also capture [call histories](verification.md#concurrency) across retries and lost replies. Keep lock, receipt and reopen observations independent.
 

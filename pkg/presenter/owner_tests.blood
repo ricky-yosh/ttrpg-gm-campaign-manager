@@ -1,0 +1,337 @@
+namespace presenter;
+
+priv const G1: str = "00000000000000000000000000000001"
+priv const G2: str = "00000000000000000000000000000002"
+priv const A: str = "0000ff0000ff0000ff0000ff"
+priv const B: str = "ffffff0000ff0000ff0000ff"
+
+priv fn sha(s: str) -> str { std.enc.hex_32(std.crypto.sha256(s)) }
+
+priv struct Trial {
+    priv owner: Owner = Owner.new(),
+    priv receiver: Receiver = Receiver.new(),
+    priv rows: Map<str, contract.Row> = Map.new(),
+}
+
+priv fn fixture() -> Trial {
+    let h = Trial {}
+    for id in ["map:m", "fog:m", "token:t", "npc:n", "linksmap:m", "scene:m", "note:private"] {
+        h.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: r#"{"text":"SECRET-7"}"# })
+    }
+    h
+}
+
+priv fn candidate(pixels: str) -> Candidate {
+    let c = Candidate { width: 2, height: 2, pixels: pixels.clone() }
+    for id in ["map:m", "fog:m", "token:t", "npc:n", "linksmap:m", "scene:m"] {
+        c.dependencies.insert(id.clone(), "1")
+    }
+    c.dependencies.insert("pin:new", "0")
+    c
+}
+
+priv fn call(mut h: Trial, action: str, params: str) -> str fails { contract.Problem } {
+    handle(mut h.owner, 7, 100, "presenter.$action", params, "", Candidate {}, h.rows, sha)?
+}
+
+priv fn rejection(mut h: Trial, action: str, params: str) -> str {
+    try { let _ = call(mut h, action, params)?; "" } catch {
+        contract.Problem { kind, .. } => kind
+    }
+}
+
+priv fn start(mut h: Trial, generation: str) fails { contract.Problem } {
+    let _ = handle(mut h.owner, 7, 100, "presenter.start", r#"{"deadline":5100}"#, generation, Candidate {}, h.rows, sha)?
+    let out = take_output(mut h.owner)
+    assert out.len() == 1
+    let start = receive(mut h.receiver, out[0], 100, sha)?
+    assert !start.redraw && start.ack.is_empty()
+    assert image(h.receiver).pixels.is_empty()
+}
+
+priv fn running() -> Trial fails { contract.Problem } {
+    let h = fixture()
+    attach(mut h.owner, 7)?
+    start(mut h, G1)?
+    h
+}
+
+priv fn stage_candidate(mut h: Trial, c: Candidate) -> str fails { contract.Problem } {
+    let generation = status(h.owner, h.rows).generation
+    let params = std.json.encode(Stage { generation: generation.clone(), source: "map:m" })
+    let _ = handle(mut h.owner, 7, 100, "presenter.stage", params, "", c, h.rows, sha)?
+    let s = status(h.owner, h.rows)
+    std.json.encode(Approval { generation, stage: s.stage, digest: s.digest })
+}
+
+priv fn inspect(mut h: Trial, offset: u64) -> Preview fails { contract.Problem } {
+    let s = status(h.owner, h.rows)
+    let params = std.json.encode(Read { generation: s.generation, stage: s.stage, offset })
+    read<Preview>(call(mut h, "preview", params)?)?
+}
+
+priv fn review(mut h: Trial, pixels: str) -> str fails { contract.Problem } {
+    let params = stage_candidate(mut h, candidate(pixels))?
+    assert inspect(mut h, 0)?.pixels == pixels
+    let _ = call(mut h, "review", params)?
+    assert status(h.owner, h.rows).reviewed
+    params
+}
+
+priv fn swap(mut h: Trial) -> Display fails { contract.Problem } {
+    let out = take_output(mut h.owner)
+    assert out.len() == 1
+    assert !out[0].contains("SECRET") && !out[0].contains("map:") && !out[0].contains("stage")
+    let d = receive(mut h.receiver, out[0], 100, sha)?
+    assert !expired(mut h.receiver, 100)
+    assert !d.ack.is_empty()
+    ack(mut h.owner, d.ack, 100)?
+    d
+}
+
+priv fn published() -> Trial fails { contract.Problem } {
+    let h = running()?
+    let params = review(mut h, A)?
+    let _ = call(mut h, "publish", params)?
+    assert swap(mut h)?.redraw
+    assert image(h.receiver).pixels == A
+    h
+}
+
+priv fn pause(mut h: Trial) fails { contract.Problem } {
+    let _ = call(mut h, "pause", std.json.encode(Control { generation: G1 }))?
+    assert status(h.owner, h.rows).mode == "paused"
+}
+
+test "J3.1 trusted reviewed reveal, unrelated edits and agent denials hold Pause" {
+    let h = published()?
+    pause(mut h)?
+    pause(mut h)?
+    let proof = review(mut h, B)?
+    let before = status(h.owner, h.rows)
+    h.rows.insert("note:private", contract.Row { id: "note:private", version: "2", body: "{}" })
+    for action in ["start", "status", "stage", "preview", "review", "publish", "pause", "continue", "resume", "renew", "stop"] {
+        let result = try handle(mut h.owner, 8, 100, "presenter.$action", proof, G2, candidate(A), h.rows, sha)
+        assert (match result { .Err(err) => err.kind, .Ok(_) => "" }) == "access.denied"
+        assert status(h.owner, h.rows) == before
+        assert image(h.receiver).pixels == A
+        assert take_output(mut h.owner).is_empty()
+    }
+    let s = std.json.decode<Status>(call(mut h, "resume", proof)?)?
+    assert s.mode == "running" && s.pending && s.frame == 2
+    assert s.live == sha("RGB8/2/2/$B") && s.stage.is_empty()
+    assert image(h.receiver).pixels == A
+    assert swap(mut h)?.redraw
+    assert !status(h.owner, h.rows).pending && image(h.receiver).pixels == B
+}
+
+test "J3.2 consulted versions block reveal, retain a private stale preview and require rebuild" {
+    for id in ["map:m", "fog:m", "token:t", "npc:n", "linksmap:m", "scene:m", "pin:new"] {
+        let h = published()?
+        pause(mut h)?
+        let proof = review(mut h, B)?
+        h.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "2", body: r#"{"private":"changed"}"# })
+        let s = status(h.owner, h.rows)
+        assert s.stale && !s.reviewed && s.mode == "paused"
+        assert inspect(mut h, 0)?.pixels == B
+        assert rejection(mut h, "review", proof) == "conflict.version"
+        assert rejection(mut h, "resume", proof) == "conflict.version"
+        assert image(h.receiver).pixels == A && take_output(mut h.owner).is_empty()
+        let repaired = candidate(B)
+        repaired.dependencies.insert(id.clone(), "2")
+        let next = stage_candidate(mut h, repaired)?
+        assert rejection(mut h, "resume", next) == "presenter.state"
+        let _ = inspect(mut h, 0)?
+        let _ = call(mut h, "review", next)?
+        let _ = call(mut h, "resume", next)?
+        assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+    }
+}
+
+test "J3.3 promotion wins queue order, then dependency edit cannot change enqueued bytes" {
+    let h = published()?
+    pause(mut h)?
+    let proof = review(mut h, B)?
+    let _ = call(mut h, "resume", proof)?
+    h.rows.insert("map:m", contract.Row { id: "map:m", version: "3" })
+    for action in ["pause", "stage", "review", "resume", "publish", "continue"] {
+        assert rejection(mut h, action, proof) == "presenter.pending"
+    }
+    assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+}
+
+test "J3.4 stage identity, exact reviewed pixels, generation and mode gate every reveal" {
+    let h = running()?
+    let ctl = std.json.encode(Control { generation: G1 })
+    assert rejection(mut h, "pause", ctl) == "presenter.state"
+    let proof = stage_candidate(mut h, candidate(A))?
+    assert rejection(mut h, "review", proof) == "presenter.state"
+    assert rejection(mut h, "publish", proof) == "presenter.state"
+    let _ = inspect(mut h, 0)?
+    let _ = call(mut h, "review", proof)?
+    assert rejection(mut h, "resume", proof) == "presenter.state"
+    let replacement = review(mut h, A)?
+    assert proof != replacement
+    assert rejection(mut h, "publish", proof) == "conflict.version"
+    assert rejection(mut h, "publish", replacement.replace(G1, G2)) == "conflict.version"
+    assert rejection(mut h, "publish", replacement.replace(sha("RGB8/2/2/$A"), "bad")) == "conflict.version"
+    assert take_output(mut h.owner).is_empty()
+    let _ = call(mut h, "publish", replacement)?
+    assert swap(mut h)?.redraw
+    pause(mut h)?
+    assert rejection(mut h, "resume", replacement) == "presenter.state"
+    let clue = review(mut h, B)?
+    assert rejection(mut h, "publish", clue) == "presenter.state"
+    let confirm = std.json.encode(Confirm { generation: G1, digest: sha("RGB8/2/2/$A") })
+    assert rejection(mut h, "continue", confirm.replace(G1, G2)) == "conflict.version"
+    assert rejection(mut h, "continue", confirm.replace(sha("RGB8/2/2/$A"), "wrong")) == "conflict.version"
+    let _ = call(mut h, "continue", confirm)?
+    let s = status(h.owner, h.rows)
+    assert s.mode == "running" && s.stage.is_empty() && s.frame == 1
+    assert take_output(mut h.owner).is_empty() && image(h.receiver).pixels == A
+    for action in ["publish", "resume"] {
+        if action == "resume" { pause(mut h)? }
+        let identical = review(mut h, A)?
+        let _ = call(mut h, action, identical)?
+        assert !swap(mut h)?.redraw
+        assert status(h.owner, h.rows).mode == "running"
+    }
+    assert status(h.owner, h.rows).frame == 3
+}
+
+test "J3.5 Stop, player loss, control loss and timeout preempt pending delivery" {
+    for reason in ["stop", "player", "control", "timeout", "malformed", "mismatch"] {
+        let h = published()?
+        pause(mut h)?
+        let proof = review(mut h, B)?
+        let _ = call(mut h, "resume", proof)?
+        let out = take_output(mut h.owner)
+        let reply = receive(mut h.receiver, out[0], 100, sha)?.ack
+        if reason == "stop" {
+            let _ = call(mut h, "stop", std.json.encode(Control { generation: G1 }))?
+        } else if reason == "player" {
+            player_lost(mut h.owner)
+        } else if reason == "control" {
+            assert detach(mut h.owner, 7)
+            assert !detach(mut h.owner, 7)
+            assert (try attach(mut h.owner, 7)).is_err()
+            assert rejection(mut h, "status", "{}") == "access.denied"
+            attach(mut h.owner, 8)?
+            assert rejection(mut h, "status", "{}") == "access.denied"
+        } else if reason == "timeout" {
+            assert !tick(mut h.owner, 100 + ACK_MS - 1)
+            assert tick(mut h.owner, 100 + ACK_MS)
+        } else if reason == "malformed" {
+            assert (try ack(mut h.owner, "{}\n", 101)).is_err()
+        } else {
+            assert (try ack(mut h.owner, reply.replace(sha("RGB8/2/2/$B"), "wrong"), 101)).is_err()
+        }
+        blank(mut h.receiver)
+        assert !armed(h.owner) && image(h.receiver).pixels.is_empty()
+        let s = status(h.owner, h.rows)
+        assert s.live.is_empty() && s.stage.is_empty() && s.mode == "stopped" && !s.pending
+        assert (try ack(mut h.owner, reply, 102)).is_err()
+        assert (try receive(mut h.receiver, out[0], 102, sha)).is_err()
+        assert take_output(mut h.owner).is_empty()
+    }
+}
+
+test "J3.5 and J3.7 paused control loss and lease expiry revoke even without user actions" {
+    for reason in ["disconnect", "expiry"] {
+        let h = published()?
+        pause(mut h)?
+        let _ = review(mut h, B)?
+        assert !detach(mut h.owner, 22)
+        assert !tick(mut h.owner, 5099)
+        assert !expired(mut h.receiver, 5099)
+        if reason == "expiry" {
+            assert expired(mut h.receiver, 5100)
+            assert tick(mut h.owner, 5100)
+        } else {
+            assert detach(mut h.owner, 7)
+            blank(mut h.receiver)
+        }
+        let late = Lease { generation: G1, deadline: 7100 }
+        assert (try receive(mut h.receiver, line(late), 5200, sha)).is_err()
+        assert rejection(mut h, "renew", std.json.encode(late)) == "access.denied"
+        assert image(h.receiver).pixels.is_empty() && status(h.owner, h.rows).stage.is_empty()
+        assert control(h.owner) == 0 && !armed(h.owner)
+    }
+}
+
+test "J3.6 player reconnect and owner restart never restore a scene or accept an old packet" {
+    for restart in [false, true] {
+        let h = running()?
+        let a = review(mut h, A)?
+        let _ = call(mut h, "publish", a)?
+        let oldFrame = take_output(mut h.owner)[0]
+        let oldAck = receive(mut h.receiver, oldFrame, 100, sha)?.ack
+        ack(mut h.owner, oldAck, 100)?
+        pause(mut h)?
+        let b = review(mut h, B)?
+        h.rows.insert("fog:m", contract.Row { id: "fog:m", version: "2", body: "{}" })
+        assert rejection(mut h, "resume", b) == "conflict.version"
+        assert image(h.receiver).pixels == A
+        player_lost(mut h.owner)
+        blank(mut h.receiver)
+        if restart {
+            h.owner = Owner.new()
+            attach(mut h.owner, 7)?
+        }
+        h.receiver = Receiver.new()
+        assert image(h.receiver).pixels.is_empty() && take_output(mut h.owner).is_empty()
+        start(mut h, G2)?
+        assert (try ack(mut h.owner, oldAck, 100)).is_err()
+        assert receive(mut h.receiver, oldFrame, 100, sha)?.ack.is_empty()
+        assert armed(h.owner) && image(h.receiver).pixels.is_empty()
+        assert rejection(mut h, "pause", std.json.encode(Control { generation: G1 })) == "conflict.version"
+        assert rejection(mut h, "pause", std.json.encode(Control { generation: G2 })) == "presenter.state"
+        assert rejection(mut h, "resume", b.replace(G1, G2)) == "presenter.state"
+        assert rejection(mut h, "continue", std.json.encode(Confirm { generation: G2, digest: "x" })) == "presenter.state"
+        let c = candidate(B)
+        c.dependencies.insert("fog:m", "2")
+        let fresh = stage_candidate(mut h, c)?
+        assert inspect(mut h, 0)?.pixels == B
+        let _ = call(mut h, "review", fresh)?
+        assert take_output(mut h.owner).is_empty() && image(h.receiver).pixels.is_empty()
+        let _ = call(mut h, "publish", fresh)?
+        assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+    }
+}
+
+test "J3.7 uninterrupted control renewal is content free during running and paused idle" {
+    for paused in [false, true] {
+        let h = published()?
+        if paused { pause(mut h)? }
+        let before = status(h.owner, h.rows)
+        for i in 1..=12 {
+            let now = 100 + i * RENEW_MS
+            let lease = Lease { generation: G1, deadline: now + LEASE_MS }
+            let _ = handle(mut h.owner, 7, now, "presenter.renew", std.json.encode(lease), "", Candidate {}, h.rows, sha)?
+            let out = take_output(mut h.owner)
+            assert out.len() == 1 && out[0] == line(lease)
+            let d = receive(mut h.receiver, out[0], now, sha)?
+            assert !d.redraw && d.ack.is_empty()
+            assert status(h.owner, h.rows) == before && image(h.receiver).pixels == A
+        }
+    }
+}
+
+test "malformed commands and untrusted pixels cannot replace a reviewed stage" {
+    let h = published()?
+    let _ = review(mut h, B)?
+    let before = status(h.owner, h.rows)
+    for params in [r#"{"generation":"bad","source":"map:m","pixels":"private"}"#, r#"{"generation":1}"#, "null"] {
+        assert rejection(mut h, "stage", params) == "invalid.params"
+    }
+    for invalid in ["", "xyz", "0000FF0000ff0000ff0000ff", "0000ff0000ff0000ff0000ff00"] {
+        assert (try stage_candidate(mut h, candidate(invalid))).is_err()
+    }
+    let bad = candidate(A)
+    bad.width = std.u64.MAX
+    assert (try stage_candidate(mut h, bad)).is_err()
+    bad.width = 2
+    bad.dependencies = Map.new()
+    assert (try stage_candidate(mut h, bad)).is_err()
+    assert status(h.owner, h.rows) == before && take_output(mut h.owner).is_empty()
+}

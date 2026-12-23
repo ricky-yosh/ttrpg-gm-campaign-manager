@@ -1,0 +1,204 @@
+namespace gmauthor;
+
+priv struct Step {
+    label: str,
+    actions: Vec<Map<str, std.json.Value>> = [],
+}
+
+priv struct Draft {
+    fields: Map<str, ui.TextField> = Map.new(),
+    changed: bool = false,
+    tool: str = "",
+    page: str = "Parts",
+    points: Vec<maps.Point> = [],
+    steps: Vec<Step> = [],
+    serial: u64 = 0,
+    baseMap: str = "",
+    baseScene: str = "",
+    own: Option<structure.Offer> = .None,
+    offered: u64 = 0,
+    undo: str = "",
+    redo: str = "",
+}
+
+priv struct Pending {
+    method: str,
+    map: str,
+    generation: u64,
+    serial: u64,
+    key: str = "",
+    searchNumber: u64,
+    selected: Option<structure.Offer> = .None,
+}
+
+priv struct Review {
+    offer: structure.Offer,
+    expected: Map<str, str>,
+    lines: Vec<str>,
+    parts: Option<Vec<structure.Part>> = .None,
+    before: bool = false,
+    page: u64 = 0,
+}
+
+pub struct State {
+    priv map: str = "",
+    priv campaign: str = "",
+    priv epoch: str = "",
+    priv generation: u64 = 0,
+    priv current: Option<contract.Row> = .None,
+    priv sceneVersion: str = "0",
+    priv scene: Option<structure.Scene> = .None,
+    priv draft: Draft = Draft {},
+    priv parked: Map<str, Draft> = Map.new(),
+    priv offers: Vec<structure.Offer> = [],
+    priv review: Option<Review> = .None,
+    priv pending: Option<Pending> = .None,
+    priv searchNumber: u64 = 0,
+    priv hits: Option<structure.Candidates> = .None,
+    priv brief: Option<structure.Brief> = .None,
+    priv lifted: Option<Vec<structure.Part>> = .None,
+    priv pieceStart: u64 = 0,
+    priv notice: str = "",
+}
+
+pub enum Msg {
+    Page(str)
+    Tool(str)
+    Edit { pub id: str, pub change: ui.FieldChange }
+    Choose { pub id: str, pub value: str }
+    Lift(str)
+    Lower
+    Pieces(bool)
+    Pick { pub group: str, pub part: str }
+    Queue
+    Drop
+    Discard
+    Propose
+    Replan
+    Offers
+    Review { pub id: str, pub version: str }
+    Compare
+    More(bool)
+    Apply { pub id: str, pub version: str, pub digest: str }
+    Cancel { pub id: str, pub version: str }
+    Undo
+    Redo
+    Site
+    Search
+}
+
+pub fn open() -> State { State {} }
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn stale() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+priv fn limit() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+
+priv fn decode<T: std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail invalid() }
+}
+
+priv fn unsent(d: Draft) -> bool { d.changed || !d.points.is_empty() || !d.steps.is_empty() }
+
+pub fn dirty(s: State) -> bool {
+    if unsent(s.draft) { return true }
+    for d in s.parked.values_view() {
+        if unsent(d) { return true }
+    }
+    false
+}
+
+priv fn scene_id(map: str) -> str {
+    if !map.starts_with("map:") { return "" }
+    "scene:${map[4..map.len()]}"
+}
+
+priv fn version(c: client.State, id: str) -> str {
+    if c.cache.rows.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+priv fn map_version(s: State) -> str {
+    if s.current is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+priv fn behind(s: State) -> bool {
+    !s.draft.steps.is_empty() && (s.draft.baseMap != map_version(s) || s.draft.baseScene != s.sceneVersion)
+}
+
+priv fn matches(a: structure.Offer, b: structure.Offer) -> bool {
+    a.id == b.id && a.version == b.version && a.map == b.map && a.digest == b.digest
+}
+
+priv fn available(s: State, offer: structure.Offer) -> bool {
+    for o in s.offers {
+        if matches(o, offer) { return true }
+    }
+    false
+}
+
+priv fn valid(review: Review, c: client.State, ctx: gmview.Context) -> bool {
+    if review.offer.map != ctx.map || ctx.nowMs >= review.offer.expiresMs { return false }
+    for id in review.expected.keys_view() {
+        if version(c, id) != (review.expected.get(id) ?? "") { return false }
+    }
+    true
+}
+
+priv fn clear_search(mut s: State) {
+    s.searchNumber += 1
+    s.hits = .None
+    s.brief = .None
+}
+
+priv fn dismiss(mut s: State) {
+    s.review = .None
+    s.notice = "Plan changed. Review again."
+}
+
+/// A generation change invalidates the comparison. An unrelated commit leaves
+/// the comparison, local text, cursor, pending edits and selected tool alone.
+pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    let switched = s.map != ctx.map
+    let rebound = s.generation != ctx.generation || s.campaign != ctx.campaign || s.epoch != ctx.epoch
+    if switched {
+        if !s.map.is_empty() { s.parked.insert(s.map.clone(), std.mem.replace(mut s.draft, Draft {})) }
+        s.draft = s.parked.remove(ctx.map) ?? Draft {}
+        s.map = ctx.map.clone()
+        s.notice = ""
+    }
+    if rebound || switched || c.cache.stale || c.isolated {
+        s.review = .None
+        s.lifted = .None
+        if rebound { s.pending = .None }
+        clear_search(mut s)
+        if rebound || c.cache.stale || c.isolated { s.offers.clear() }
+    }
+    s.campaign = ctx.campaign.clone()
+    s.epoch = ctx.epoch.clone()
+    s.generation = ctx.generation
+    let key = scene_id(s.map)
+    let next = version(c, key)
+    if switched || rebound || next != s.sceneVersion || version(c, s.map) != map_version(s) {
+        s.current = c.cache.rows.lookup(s.map)
+        if s.current is .Some(row) && row.body == "null" { s.current = .None }
+        s.lifted = .None
+        s.pieceStart = 0
+        s.sceneVersion = next
+        s.scene = .None
+        if c.cache.rows.get_view(key) is .Some(row) && row.body != "null" {
+            s.scene = (try decode<structure.Scene>(row.body)).ok()
+        }
+        clear_search(mut s)
+    }
+    if s.review is .Some(r) && !valid(r, c, ctx) { dismiss(mut s) }
+}
+
+/// None means draw the committed canvas. Some([]) is an intentionally empty
+/// reviewed scene and must replace any previously drawn structural parts.
+pub fn preview(s: State) -> Option<Vec<structure.Part>> {
+    if s.draft.page == "Parts" && s.lifted.is_some() { return s.lifted.clone() }
+    if s.draft.page == "Review" && s.review is .Some(r) && !r.before { return r.parts.clone() }
+    .None
+}

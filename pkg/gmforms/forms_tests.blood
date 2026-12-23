@@ -1,0 +1,217 @@
+namespace gmforms;
+
+priv fn binding() -> sync.Binding {
+    sync.Binding { identity: "synthetic", nonce: "owner", connection: 1, campaign: "c", epoch: "e" }
+}
+
+priv fn request() -> sync.Request { sync.Request { binding: binding(), allowed: true, nowMs: 1 } }
+priv fn context() -> gmview.Context { gmview.Context { campaign: "c", epoch: "e", key: "key", generation: 1 } }
+
+priv struct Fixture {
+    s: State,
+    c: client.State,
+    sent: bool = false,
+    shownMap: str = "",
+}
+
+priv fn fixture() -> Fixture fails { contract.Problem } {
+    let c = client.open()
+    let rows: Map<str, contract.Row> = Map.new()
+    for id in ["npc:ash", "npc:fern", "faction:oak", "session:s"] {
+        let name = if id == "npc:ash" { "Ash" } else { id.clone() }
+        let prep = model.Prep { name, links: if id == "session:s" { ["npc:ash"] } else { [] } }
+        rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: std.json.encode(prep) })
+    }
+    let stream = sync.stream()
+    let cursor = client.attach(mut c, binding(), 1)?
+    let part = sync.start(mut stream, request(), true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, 1, sync.Limits {})?
+    let s = open()
+    refresh(mut s, c, context())
+    Fixture { s, c }
+}
+
+priv fn feed(mut a: Fixture, id: str, body: str) fails { contract.Problem } {
+    let rev = a.c.cache.cursor + 1
+    let group = contract.Group {
+        campaign: "c", epoch: "e", revision: "$rev", key: "k$rev", origin: "cli", actor: "agent",
+        method: "campaign.edit", changes: [contract.Change {
+            before: row(a.c, id), after: contract.Row { id: id.clone(), version: "$rev", body: body.clone() },
+        }],
+    }
+    let stream = sync.stream()
+    let part = sync.start(mut stream, request(), false, sync.cursor(a.c.cache), rev, 0, Map.new(), [group], sync.Limits {})?
+    let _ = client.accept(mut a.c, binding(), part, rev, sync.Limits {})?
+    refresh(mut a.s, a.c, context())
+}
+
+priv fn local(mut a: Fixture, move msg: Msg) fails { contract.Problem } {
+    assert update(mut a.s, mut a.c, context(), move msg)? is .None
+}
+
+priv fn type_text(key: str, text: str) -> Msg {
+    .Edit { key: key.clone(), change: ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: text.clone() } }
+}
+
+priv fn command(mut a: Fixture, move msg: Msg) -> contract.Edit fails { contract.Problem } {
+    let .Save(edit) = update(mut a.s, mut a.c, context(), move msg)? else { fail invalid() }
+    model.edit(std.json.encode(edit), a.c.cache.rows)?
+}
+
+test "J1 typed group saves selected links and affiliation, never an unrelated note" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    local(mut a, .Pick(.Session))?
+    local(mut a, .Choose("session:s"))?
+    local(mut a, type_text("text", "Winter\r\n\n雪\t\n"))?
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Pick(.Link))?
+    local(mut a, .Choose("faction:oak"))?
+    local(mut a, .Include)?
+    local(mut a, .New("affiliation"))?
+    local(mut a, .Pick(.Npc))?
+    local(mut a, .Choose("npc:ash"))?
+    local(mut a, .Pick(.Faction))?
+    local(mut a, .Choose("faction:oak"))?
+    local(mut a, .Relation("membership"))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.actor == "human" && !edit.expected.contains("note:gm1")
+    assert edit.expected.get("members:oak")? == "0" && edit.expected.get("npc:ash")? == "1"
+    assert a.c.drafts.len() == 3 && client.ready(a.c)
+    let prospective = a.c.cache.rows.clone()
+    for r in edit.rows { prospective.insert(r.id.clone(), contract.Row { id: r.id.clone(), version: "2", body: r.body.clone() }) }
+    model.validate(prospective)?
+    assert model.roster(prospective, "faction:oak")? == ["npc:ash"]
+    local(mut a, .Open("note:gm1"))?
+    let note = decode<model.Note>(command(mut a, .Save)?.rows[0].body)?
+    assert note.text == "Winter\r\n\n雪\t\n" && note.session == "session:s"
+    assert note.visibility == "private" && note.shared.is_empty()
+}
+
+test "J2 refresh keeps the draft and caret and requires review of changed guards and deletions" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "雪"))?
+    let editor = a.c.editor.clone()
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+    assert a.c.editor == editor && value(a.s.form, "text") == "雪"
+    assert label(a.s, a.c, "npc:ash").contains("Willow")
+    assert (try command(mut a, .Save)).is_err()
+    local(mut a, .Compare)?
+    assert (try local(mut a, .Rebase(1))).is_err()
+    local(mut a, .Rebase(2))?
+    assert command(mut a, .Save)?.expected.get("npc:ash")? == "2"
+    feed(mut a, "session:s", "null")?
+    assert (try command(mut a, .Save)).is_err()
+    local(mut a, .SaveAs)?
+    let copy = command(mut a, .Save)?
+    assert copy.rows[0].id != "session:s" && copy.expected.get(copy.rows[0].id)? == "0"
+    assert decode<model.Prep>(copy.rows[0].body)?.text == "雪"
+    assert row(a.c, "session:s").body == "null"
+}
+
+test "encounter preserves the active actor during reorder, then submits turn and condition together" {
+    let a = fixture()?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Ambush"))?
+    for actor in ["npc:ash", "npc:fern"] {
+        local(mut a, .Pick(.Actor))?
+        local(mut a, .Choose(actor.clone()))?
+    }
+    local(mut a, .Move { actor: "npc:ash", up: false })?
+    assert a.s.form.turn == 1
+    local(mut a, .Next)?
+    local(mut a, .AddCondition("npc:fern"))?
+    local(mut a, type_text("condition/1", "Slowed"))?
+    local(mut a, .Share("participants"))?
+    local(mut a, type_text("stats/npc:ash", "GM only"))?
+    assert (try local(mut a, .Share("participants"))).is_err()
+    local(mut a, .Compare)?
+    let scene = ui.Scene.open<Msg>(256, 560.0, 620.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let comparison = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert !comparison.contains("condition/1")
+    assert comparison.contains("npc:fern\nCondition · Slowed")
+    assert comparison.contains("npc:ash\nGM stats · GM only")
+    let result = command(mut a, .Save)?
+    let fight = decode<model.Encounter>(result.rows[0].body)?
+    assert result.rows.len() == 1 && fight.turn == 0 && fight.participants[0].actor == "npc:fern"
+    assert fight.participants[0].conditions == ["Slowed"] && fight.participants[1].stats == "GM only"
+    assert !fight.shared.contains("participants") && result.expected.get("npc:fern")? == "1"
+}
+
+priv fn scene_draw(a: Fixture, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box.fill()) { mut v =>
+        v.col("workspace", ui.Box.fill()) { mut v =>
+            v.col("forms", ui.Box.fill()) { mut v =>
+                draw(a.s, a.c, context(), mut v) { move msg => move msg }
+            }
+        }
+    }
+}
+
+priv fn scene_update(mut a: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let result = try update(mut a.s, mut a.c, context(), move msg)
+    if result is .Ok(.Save(_)) { a.sent = true }
+    if result is .Ok(.ShowMap(map)) { a.shownMap = map }
+    if take_focus(mut a.s) is .Some(id) { cmds.focus(id) }
+    cmds
+}
+
+test "native scene routes IME, Enter, typing and explicit Save without writing the cache" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let scene = ui.Scene.open<Msg>(256, 560.0, 380.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut a, .Focus { id: field_id("session:s", "text", 0) }, scene_draw, scene_update)
+    scene.input_with(mut a, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scene_draw, scene_update)
+    assert a.c.drafts.is_empty()
+    scene.input_with(mut a, .Commit { text: "雪", composed: true }, scene_draw, scene_update)
+    assert value(a.s.form, "text") == "雪"
+    scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == field_id("session:s", "text", 1)
+    scene.input_with(mut a, .Commit { text: "林", composed: false }, scene_draw, scene_update)
+    assert value(a.s.form, "text") == "雪\n林" && !a.sent
+    scene.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, scene_draw, scene_update)
+    assert a.sent && a.c.cache.cursor == 1 && client.ready(a.c)
+}
+
+test "J2.3 receipt advances only the submitted base, retaining later typed text" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "First"))?
+    let saved = command(mut a, .Save)?
+    client.submit(mut a.c, saved)?
+    local(mut a, type_text("text", "After "))?
+    assert (try command(mut a, .Save)).is_err()
+    let versions: Map<str, str> = Map.new()
+    versions.insert("session:s", "2")
+    client.received(mut a.c, binding(), contract.Receipt { key: saved.key, revision: "2", versions, undoable: true })?
+    feed(mut a, "session:s", saved.rows[0].body)?
+    let pending = command(mut a, .Save)?
+    assert pending.expected.get("session:s")? == "2" && pending.rows.len() == 1
+    assert decode<model.Prep>(pending.rows[0].body)?.text == "After First"
+    assert value(a.s.form, "text") == "After First" && a.c.editor.caret == 6
+}
+
+test "wrapped reading leaves the editable paragraph, caret and local draft intact" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let text = std.text.repeat("A messenger waits at the ferry. Look for blue lanterns. ", 4)
+    local(mut a, type_text("text", text))?
+    let editor = a.c.editor.clone()
+    let drafts = a.c.drafts.clone()
+    local(mut a, .Read("text"))?
+    let scene = ui.Scene.open<Msg>(256, 560.0, 620.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let pane = ui.key("root").child("workspace").child("forms").child("records").child("session:s").child("body")
+    let .Some(preview) = scene.rect_of(pane.child("preview/text/0")) else { fail invalid() }
+    assert preview.h > 34.0 && scene.rect_of(field_id("session:s", "text", 0)).is_some()
+    local(mut a, .Read("text"))?
+    assert a.c.editor == editor && a.c.drafts == drafts && value(a.s.form, "text") == text
+}

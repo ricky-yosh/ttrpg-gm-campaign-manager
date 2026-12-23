@@ -1,0 +1,227 @@
+namespace desktop;
+
+/// If a command is outstanding we cannot know whether it committed. Forget
+/// the grant, notify its originating panel and never replay that operation.
+priv fn lose(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client) needs { ipc.Native } {
+    if !s.ctrl.trusted { return }
+    ipc.abort(mut channel)
+    gmdata.lost_control(mut link)
+    s.ctrl.trusted = false
+    s.reverse = .None
+    if !s.ctrl.method.is_empty() && s.ctrl.port != .Table {
+        let method = s.ctrl.method.clone()
+        refused(mut s, s.ctrl.port, method, "write.uncertain")
+    }
+    if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "access.denied") }
+    if s.ordinary.take() is .Some(req) { refused(mut s, req.port, req.method, "access.denied") }
+    gmpuzzle.lost(mut s.puzzle)
+    gmmap.cancel(mut s.board)
+    s.press = .None
+    s.ctrl.method = ""
+    blank(mut s.table)
+    s.changed = true
+}
+
+priv fn suspend(mut s: State) {
+    if gmpuzzle.suspend(mut s.puzzle) is .Call { method, params, .. } && method == "puzzle.finish" {
+        s.endPuzzle = .Some(Request { port: .Puzzle, method, params })
+    }
+}
+
+priv fn routed(t: Table) -> bool needs { routing.Native } {
+    let .Some(route) = t.route else { return false }
+    routing.unchanged(route)
+}
+
+/// Stop is the only operation allowed to follow an outstanding request.
+/// Consume both responses in order, ignoring any obsolete presentation.
+priv fn disarm(mut s: State, mut channel: ipc.Client) needs { ipc.Native } fails { contract.Problem } {
+    s.press = .None
+    if s.ctrl.method == "presenter.start" { s.ctrl.cancelStart = true }
+    let generation = s.table.current.generation.clone()
+    blank(mut s.table)
+    s.changed = true
+    if generation.is_empty() { return }
+    let params = std.json.encode(presenter.Control { generation })
+    if s.ctrl.method.is_empty() {
+        send(mut s.ctrl, mut channel, Request { method: "presenter.stop", params })?
+    } else {
+        let line = wire.request("gm${s.ctrl.serial + 1}", "presenter.stop", params)?
+        ipc.write(mut channel, line, 75)?
+        s.ctrl.stopQueued = true
+    }
+}
+
+priv fn transmit(mut s: State, mut channel: ipc.Client, move request: Request, now: u64)
+    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    let method = request.method
+    if method == "presenter.start" {
+        s.table.route = routing.preflight()
+        if s.table.route.is_none() {
+            s.notice = explain("display.unsafe")
+            s.changed = true
+            return
+        }
+    }
+    if method.starts_with("presenter.") && method != "presenter.stop" &&
+        method != "presenter.status" && !routed(s.table) {
+        s.notice = explain("display.unsafe")
+        disarm(mut s, mut channel)?
+        return
+    }
+    if method == "presenter.start" || method == "presenter.renew" {
+        s.table.renewAt = now + presenter.RENEW_MS
+    }
+    send(mut s.ctrl, mut channel, move request)?
+}
+
+priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.Problem } {
+    if s.ctrl.port != .Table {
+        reply(mut s, s.ctrl.port, result) catch { e => s.notice = explain(e.kind) }
+        if s.ctrl.port == .Puzzle && s.suspended {
+            s.suspended = false
+            suspend(mut s)
+        }
+        return
+    }
+    if !result.error.is_empty() {
+        if result.method == "presenter.status" { fail issue(result.error) }
+        if result.method == "presenter.start" || result.method == "presenter.stop" ||
+            result.method == "presenter.renew" || result.error == "presenter.delivery" {
+            blank(mut s.table)
+        }
+        s.notice = explain(result.error)
+        s.changed = true
+        return
+    }
+    let previous = s.table.current.clone()
+    apply_status(mut s.table, result, now)?
+    if previous != s.table.current || result.method == "presenter.preview" { s.changed = true }
+}
+
+priv fn idle_call(mut s: State, now: u64) -> Option<Request> {
+    if gmpuzzle.poll(mut s.puzzle, now) is .Call { method, params, .. } {
+        if method == "puzzle.status" { return .Some(Request { port: .Puzzle, method, params }) }
+    }
+    if plans(s) && now >= s.offersAt && client.ready(s.c) {
+        s.offersAt = now + 3000
+        return .Some(Request { port: .Author, method: "map.offers", params: "{}" })
+    }
+    .None
+}
+
+priv fn controls(mut s: State, mut channel: ipc.Client, now: u64)
+    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    if !s.ctrl.trusted { return }
+    if s.table.stop || (s.table.route.is_some() && (!s.safe || !routed(s.table))) {
+        disarm(mut s, mut channel)?
+    }
+    if poll(mut s.ctrl, mut channel, now)? is .Some(result) {
+        if !s.ctrl.stopQueued || s.ctrl.port != .Table { response(mut s, result, now)? }
+        if s.ctrl.stopQueued {
+            s.ctrl.stopQueued = false
+            s.ctrl.serial += 1
+            s.ctrl.method = "presenter.stop"
+            s.ctrl.port = .Table
+            s.ctrl.expires = now + 3000
+        }
+        if s.ctrl.cancelStart {
+            s.ctrl.cancelStart = false
+            disarm(mut s, mut channel)?
+        }
+    }
+    if !s.ctrl.method.is_empty() { return }
+    if s.endPuzzle.take() is .Some(finish) { transmit(mut s, mut channel, move finish, now)?; return }
+    if !s.safe { return }
+    if s.table.route.is_some() && now >= s.table.renewAt {
+        if upkeep(s.table, now) is .Some(req) { transmit(mut s, mut channel, move req, now)?; return }
+    }
+    if s.press.take() is .Some(intent) {
+        let next = command(s.table, intent, now) catch {
+            e => { s.notice = explain(e.kind); s.changed = true; return }
+        }
+        s.notice = ""
+        transmit(mut s, mut channel, move next, now)?
+        return
+    }
+    if s.privateCall.take() is .Some(req) {
+        if !privileged(req.port, req.method) { fail issue("access.denied") }
+        if req.method == "media.collect" {
+            if s.tab != .Settings || !gmactivity.collection_ready(s.activity, s.c, s.ctx) {
+                refused(mut s, req.port, req.method, "conflict.version")
+                return
+            }
+            if s.writing || (s.ordinary is .Some(queued) && writing(queued.effect)) {
+                refused(mut s, req.port, req.method, "owner.busy")
+                return
+            }
+            if !routing.guard() {
+                refused(mut s, req.port, req.method, "display.unsafe")
+                return
+            }
+        }
+        transmit(mut s, mut channel, move req, now)?
+        return
+    }
+    if upkeep(s.table, now) is .Some(req) {
+        transmit(mut s, mut channel, move req, now)?
+    } else if idle_call(mut s, now) is .Some(req) {
+        transmit(mut s, mut channel, move req, now)?
+    }
+}
+
+priv fn writing(effect: gmview.Effect) -> bool {
+    match effect {
+        .Save(_) | .ImportImage(_) => true
+        .Call { key, .. } => !key.is_empty()
+        _ => false
+    }
+}
+
+priv fn submit(mut s: State, mut link: gmdata.Link, move outgoing: Outgoing) {
+    let Outgoing { port, method, effect, generation } = move outgoing
+    if generation != s.ctx.generation {
+        refused(mut s, port, method, "conflict.version")
+        return
+    }
+    let pendingWrite = writing(effect)
+    gmdata.submit(mut link, mut s.c, move effect) catch {
+        e => { refused(mut s, port, method, e.kind); return }
+    }
+    s.destination = port
+    s.writing = pendingWrite
+    s.ready = false
+    s.changed = true
+}
+
+priv fn data(mut s: State, mut link: gmdata.Link, now: u64) {
+    let incoming = gmdata.pump(mut link, mut s.c, now, s.checking)
+    s.checking = false
+    s.ready = incoming.ready
+    let binding = incoming.binding
+    s.ctx.campaign = binding.campaign.clone()
+    s.ctx.epoch = binding.epoch.clone()
+    s.ctx.generation = if s.ctrl.trusted { binding.connection } else { 0 }
+    if incoming.changed {
+        if s.c.cache.stale { gmmap.cancel(mut s.board) }
+        refresh(mut s)
+    }
+    if incoming.reply is .Some(result) {
+        s.writing = false
+        reply(mut s, s.destination, result) catch { e => s.notice = explain(e.kind) }
+    }
+    if !incoming.error.is_empty() { s.notice = explain(incoming.error); s.changed = true }
+    if !s.ctrl.trusted { return }
+    if s.ordinary.is_some() {
+        if s.ready || s.c.cache.stale || s.c.isolated {
+            if s.ordinary.take() is .Some(item) { submit(mut s, mut link, move item) }
+        }
+        return
+    }
+    if s.ready && s.tab == .Map {
+        let effect = gmmap.media(mut s.board, s.c)
+        if effect is .Call { method, .. } {
+            submit(mut s, mut link, Outgoing { port: .Map, method: method.clone(), effect: move effect, generation: s.ctx.generation })
+        }
+    }
+}

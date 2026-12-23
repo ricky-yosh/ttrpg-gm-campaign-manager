@@ -1,6 +1,6 @@
 # How can the GM see an agent edit without leaving their work?
 
-[Architecture](README.md) · **Private, uninterrupted editing is required.** Follow controls feedback. [Committed edits](sync.md#protect-the-draft) still apply with Follow off. An edit never opens a panel, window or tab by itself. [PR #6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) proposed command search and live Agent Activity. All runtime checks are pending.
+[Architecture](README.md) · **Private, uninterrupted editing is required.** [Follow](../../pkg/client/follow.blood) controls feedback. [Committed edits](sync.md#protect-the-draft) still apply with Follow off. An edit never opens a panel, window or tab by itself. [PR #6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) proposed command search and live Agent Activity. The beta uses an [inline panel](../../pkg/gmactivity/view.blood). Detached pop-out is unsupported.
 
 ## Open and pin Activity
 
@@ -32,7 +32,7 @@ If offered, **Pop out** requires an explicit GM request. Inspect one selected ch
 
 ## Follow controls
 
-- Automatic versus opt-in Follow and exact timing remain open. Trial a fade about two seconds after the latest update. Hover or keyboard focus holds the cue, then release restarts the interval. With Follow off, keep the filtered list current without automatic command-bar cues, highlights or inline comparisons. Manual inspection remains available. Neither setting opens windows.
+- Follow starts off in the beta. Its long-term default and timing remain open. With Follow on, try the two-second hold and 150 ms fade. Hover or keyboard focus holds the cue, then release restarts the interval. With Follow off, keep the filtered list current without automatic command-bar cues, highlights or inline comparisons. Manual inspection remains available. Neither setting opens windows.
 - Coalesce rapid changes to the same field or object from first origin to latest destination. Apply each revision in order and keep individual retained changes in Activity.
 - With reduced motion use static emphasis, explicit Before/After labels and a static command-bar cue. No animated movement or fade. Keep all actions keyboard accessible.
 

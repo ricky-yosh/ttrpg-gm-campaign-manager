@@ -1,0 +1,206 @@
+namespace gmpuzzle
+
+priv fn binding() -> sync.Binding {
+    sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+}
+
+priv fn connected() -> client.State fails { contract.Problem } {
+    let c = client.open()
+    let stream = sync.stream()
+    let cursor = client.attach(mut c, binding(), 10)?
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("session:s", contract.Row { id: "session:s", version: "1", body: r#"{"name":"Inn"}"# })
+    let part = sync.start(mut stream, sync.Request { binding: binding(), allowed: true, nowMs: 10 },
+        true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, 10, sync.Limits {})?
+    c
+}
+
+priv fn context() -> gmview.Context {
+    gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "k1", nowMs: 100 }
+}
+
+priv fn response(method: str, status: puzzle.Status) -> gmview.Reply {
+    gmview.Reply { method: method.clone(), value: std.json.encode(status) }
+}
+
+priv fn playing() -> State {
+    State {
+        game: puzzle.Status { session: "private", turn: 1, lights: 11 },
+        campaign: "c", epoch: "e", online: true, checked: 100,
+    }
+}
+
+test "private game starts on request, draws nine accessible buttons and yields only an explicit Stage source" {
+    let c = connected()?
+    let s = open()
+    refresh(mut s, c, context())
+    assert selected(s).is_empty() && poll(mut s, 9000) is .None
+    let start = update(mut s, mut c, context(), .Start)?
+    assert start is .Call { method: "puzzle.start", params: "{}", key: "" }
+    let boot = puzzle.Status { session: "private", starting: true }
+    reply(mut s, response("puzzle.start", boot))?
+    let early = puzzle.Move { session: "private", turn: 0, cell: 0 }
+    assert (try update(mut s, mut c, context(), .Press(early))).is_err()
+    assert selected(s).is_empty() && poll(mut s, 299) is .None
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    reply(mut s, response("puzzle.status", boot))?
+    assert poll(mut s, 500) is .Call { method: "puzzle.status", .. }
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "private" }))?
+    assert selected(s).is_empty()
+    let v = ui.View.empty<Msg>(640.0, 520.0)
+    draw(s, c, context(), mut v) { move message => message }
+    assert v.msgs.len() == 10
+    for i in 0..9 {
+        let .Press(action) = v.msgs[i] else { assert false; return }
+        assert action.cell == i && action.session == "private" && action.turn == 0
+    }
+    let first = update(mut s, mut c, context(), v.msgs[0].clone())?
+    let .Call { method, params, key } = first else { assert false; return }
+    assert method == "puzzle.press" && key.is_empty()
+    let request = std.json.decode<puzzle.Move>(params)?
+    assert request.session == "private" && request.turn == 0 && request.cell == 0
+    assert update(mut s, mut c, context(), v.msgs[1].clone())? is .None
+    reply(mut s, response("puzzle.press", playing().game))?
+    assert selected(s) == "puzzle:private_1"
+    assert (try update(mut s, mut c, context(), v.msgs[0].clone())).is_err()
+    assert poll(mut s, 2099) is .None
+    assert poll(mut s, 2100) is .Call { method: "puzzle.status", params: "{}", key: "" }
+    reply(mut s, response("puzzle.status", playing().game))?
+    assert selected(s) == "puzzle:private_1" && c.drafts.is_empty() && !dirty(s)
+}
+
+test "finish discards the game and only an explicit Save makes a new private note with session guards" {
+    let c = connected()?
+    client.edit(mut c, "note:other", "{}")?
+    let s = playing()
+    let finish = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
+    let .Call { method, params, .. } = finish else { assert false; return }
+    assert method == "puzzle.finish" && std.json.decode<puzzle.Finish>(params)?.session == "private"
+    assert selected(s).is_empty() && !dirty(s)
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert dirty(s) && s.game.session.is_empty() && selected(s).is_empty()
+    assert c.drafts.len() == 1 && poll(mut s, 4000) is .None
+    let v = ui.View.empty<Msg>(620.0, 440.0)
+    draw(s, c, context(), mut v) { move message => message }
+    assert v.fields.len() == 1 && v.msgs.len() == 2
+    let change = ui.FieldChange { operation: .Type, selection: s.text.selection, text: " Ask Rowan." }
+    assert update(mut s, mut c, context(), .Edit(change))? is .None
+    assert (try update(mut s, mut c, context(), .Save { session: "session:s", version: "0" })).is_err()
+    assert c.drafts.len() == 1
+    let .Save(edit) = update(mut s, mut c, context(), v.msgs[1].clone())? else { assert false; return }
+    assert edit.rows.len() == 1 && edit.rows[0].id == "note:k1" && edit.actor == "human"
+    assert edit.expected.get("note:k1")? == "0" && edit.expected.get("session:s")? == "1"
+    let note = std.json.decode<model.Note>(edit.rows[0].body)?
+    assert note.session == "session:s" && note.visibility == "private" && note.shared.is_empty()
+    assert note.text == "Nine Lanterns — Unsolved after 1 move. Ask Rowan."
+    client.submit(mut c, edit)?
+    let receipt = contract.Receipt { key: edit.key.clone(), revision: "2", versions: Map.new(), undoable: true }
+    receipt.versions.insert("note:k1", "2")
+    reply(mut s, gmview.Reply { method: "campaign.edit", value: std.json.encode(receipt) })?
+    assert !dirty(s) && c.drafts.get("note:other")?.local == "{}"
+}
+
+test "expiry, stale replies and GM control loss cannot restore a board or save a result" {
+    let c = connected()?
+    let s = playing()
+    let _ = poll(mut s, 2100)
+    reply(mut s, gmview.Reply { method: "puzzle.status", error: "puzzle.timeout" })?
+    assert selected(s).is_empty() && !dirty(s)
+    let active = playing()
+    let _ = poll(mut active, 2100)
+    let stale = puzzle.Status { session: "different", turn: 1, lights: 11 }
+    assert (try reply(mut active, response("puzzle.status", stale))).is_err()
+    assert selected(active).is_empty()
+    let game = playing()
+    let _ = update(mut game, mut c, context(), .Finish { session: "private", turn: 1 })?
+    lost(mut game)
+    reply(mut game, response("puzzle.finish", puzzle.Status {}))?
+    assert selected(game).is_empty() && !dirty(game) && c.drafts.is_empty()
+    assert (try update(mut game, mut c, context(), .Start)).is_err()
+    assert poll(mut game, 4000) is .None
+    let invalid = playing()
+    let _ = update(mut invalid, mut c, context(), .Finish { session: "private", turn: 1 })?
+    assert (try reply(mut invalid, response("puzzle.finish", puzzle.Status { turn: 1 }))).is_err()
+    assert !dirty(invalid) && selected(invalid).is_empty()
+}
+
+test "a refused Save leaves an editable result and Discard preserves other edits" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    let _ = update(mut s, mut c, context(), .Save { session: "session:s", version: "1" })?
+    assert s.text.read_only
+    reply(mut s, gmview.Reply { method: "campaign.edit", error: "conflict.version" })?
+    assert dirty(s) && !s.text.read_only && c.drafts.contains("note:k1")
+    client.edit(mut c, "note:k1", "edited elsewhere")?
+    let _ = update(mut s, mut c, context(), .Discard)?
+    assert !dirty(s) && c.drafts.get("note:k1")?.local == "edited elsewhere"
+}
+
+test "unsafe routing drops a game, ignores late moves and closes a late Start before fresh play" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Press(puzzle.Move { session: "private", turn: 1, cell: 0 }))?
+    let .Call { method, params, .. } = suspend(mut s) else { assert false; return }
+    assert method == "puzzle.finish" && std.json.decode<puzzle.Finish>(params)?.session == "private"
+    reply(mut s, response("puzzle.press", puzzle.Status { session: "private", turn: 2 }))?
+    assert selected(s).is_empty() && s.game.session.is_empty() && suspend(mut s) is .None
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && c.drafts.is_empty()
+    assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+    assert suspend(mut s) is .None
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "late", starting: true }))?
+    let .Call { params: late, .. } = suspend(mut s) else { assert false; return }
+    assert std.json.decode<puzzle.Finish>(late)?.session == "late"
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && selected(s).is_empty() && poll(mut s, 5000) is .None
+    assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+}
+
+test "unsafe routing distinguishes an in-flight Finish from one refused before transmission" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
+    assert suspend(mut s) is .None
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && s.game.session.is_empty()
+    let other = playing()
+    let _ = update(mut other, mut c, context(), .Finish { session: "private", turn: 1 })?
+    reply(mut other, gmview.Reply { method: "puzzle.finish", error: "display.unsafe" })?
+    assert selected(other).is_empty()
+    assert suspend(mut other) is .Call { method: "puzzle.finish", .. }
+    reply(mut other, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(other) && c.drafts.is_empty()
+}
+
+test "Cancel during startup overrides a late ready reply and creates no result" {
+    let c = connected()?
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Start)?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "boot", starting: true }))?
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    let v = ui.View.empty<Msg>(640.0, 520.0)
+    draw(s, c, context(), mut v) { move message => message }
+    assert v.msgs.len() == 1 && v.msgs[0] is .Finish { session: "boot", turn: 0 }
+    let cancel = update(mut s, mut c, context(), v.msgs[0].clone())?
+    assert cancel is .Call { method: "puzzle.finish", .. }
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "boot" }))?
+    assert s.game.starting && selected(s).is_empty()
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert s.game.session.is_empty() && !dirty(s) && c.drafts.is_empty()
+}
+
+test "startup timeout and unavailable helper leave an explicit retry with no Stage source" {
+    let c = connected()?
+    let s = open()
+    for reason in ["puzzle.timeout", "puzzle.unavailable"] {
+        assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+        reply(mut s, response("puzzle.start", puzzle.Status { session: "boot", starting: true }))?
+        let _ = poll(mut s, 300)
+        reply(mut s, gmview.Reply { method: "puzzle.status", error: reason.clone() })?
+        assert s.notice.contains("start") && s.game.session.is_empty()
+        assert selected(s).is_empty() && !dirty(s) && poll(mut s, 5000) is .None
+    }
+}

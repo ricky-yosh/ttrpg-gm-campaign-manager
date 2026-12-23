@@ -1,0 +1,43 @@
+namespace launcher;
+
+test "Finder and create accept one absolute package path without traversal" {
+    let new = destination("/GM", " Night Ω ")?
+    assert new.create && new.path == "/GM/Night Ω.campaign"
+    assert destination("/GM", "Night Ω.campaign")?.path == new.path
+    assert !existing(new.path)?.create
+    for name in ["", "  ", ".campaign", ".private", "../Other", "a/b", "two\nlines"] {
+        assert (try destination("/GM", name)).is_err()
+    }
+    for bad in ["Game.campaign", "/GM/Note", "/GM/../Game.campaign", "/.campaign", "/GM/a\tb.campaign"] {
+        assert (try existing(bad)).is_err()
+    }
+}
+
+test "headless chooser routes only deliberate open and create requests" {
+    provide { std.sys.MemFs, ui.WindowHost } {
+        std.sys.Fs.make_dir_all("/GM/Game.campaign")?
+        let s = State { browser: launchpad.open("/GM", false) }
+        let r = ui.app.Runner.open_headless<u64, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, shell, draw, update)
+        assert r.is_open(1) && !s.visible && s.pending.is_none()
+        launchpad.load(mut s.browser)
+        s.visible = true
+        r.invalidate(1)
+        assert r.next(mut s, shell, draw, update)
+        assert r.send(mut s, 1, .Browse(.Choose { folder: "/GM", name: "Game.campaign" }), update)
+        let opened = std.mem.take(mut s.pending) ?? Request { path: "" }
+        assert !opened.create && opened.path == "/GM/Game.campaign"
+        s.name.set("Next")
+        assert r.send(mut s, 1, .Create, update)
+        let created = std.mem.take(mut s.pending) ?? Request { path: "" }
+        assert created.create && created.path == "/GM/Next.campaign"
+        s.browser = launchpad.open("/missing", false)
+        launchpad.load(mut s.browser)
+        assert r.send(mut s, 1, .Create, update)
+        assert s.pending.is_none()
+        assert r.send(mut s, 1, .Quit, update)
+        assert r.should_exit()
+    }
+}

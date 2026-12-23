@@ -1,0 +1,214 @@
+namespace gmforms;
+
+pub enum Target {
+    Link
+    Session
+    Npc
+    Faction
+    Actor
+    Map
+    MarkerMap
+    MarkerTarget
+    Token(str)
+}
+
+pub enum Msg {
+    Open(str)
+    Menu
+    New(str)
+    Browse
+    Filter(ui.FieldChange)
+    Pick(Target)
+    Choose(str)
+    ShowMap(str)
+    Edit { pub key: str, pub line: u64 = 0, pub change: ui.FieldChange }
+    Split { pub key: str, pub line: u64 }
+    Join { pub key: str, pub line: u64 }
+    Unlink(str)
+    Relation(str)
+    AddCondition(str)
+    RemoveCondition { pub actor: str, pub key: str }
+    RemoveActor(str)
+    Move { pub actor: str, pub up: bool }
+    Turn(str)
+    Next
+    Snap(bool)
+    PublicImage(bool)
+    Hidden(bool)
+    Caption(bool)
+    Read(str)
+    Visibility(bool)
+    Share(str)
+    Delete
+    Include
+    Save
+    SaveGroup
+    Discard
+    SaveAs
+    Compare
+    Rebase(u64)
+}
+
+pub struct State {
+    priv form: Form = Form {},
+    priv catalog: Catalog = Catalog {},
+    priv members: Vec<str> = [],
+    priv parked: Map<str, Form> = Map.new(),
+    priv started: Map<str, u64> = Map.new(),
+    priv group: Vec<str> = [],
+    priv search: ui.TextField = ui.TextField {},
+    priv newMenu: bool = false,
+    priv picker: Option<Target> = .None,
+    priv comparing: bool = false,
+    priv typing: bool = false,
+    priv focus: Option<ui.Id> = .None,
+}
+
+pub fn open() -> State { State {} }
+pub fn selected(s: State) -> str { s.form.base.id.clone() }
+pub fn take_focus(mut s: State) -> Option<ui.Id> { s.focus.take() }
+
+priv fn browse(mut s: State) {
+    s.newMenu = false
+    s.picker = .None
+    s.search = ui.TextField {}
+}
+
+priv fn fresh(c: client.State, k: str) -> str fails { contract.Problem } {
+    if !kinds().contains(k) { fail invalid() }
+    let n: u64 = 1
+    while c.cache.rows.contains("$k:gm$n") || c.drafts.contains("$k:gm$n") { n += 1 }
+    "$k:gm$n"
+}
+
+priv fn visible(c: client.State, id: str) -> str {
+    if c.drafts.get_view(id) is .Some(d) { return d.local.clone() }
+    row(c, id).body
+}
+
+pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
+    let body = visible(c, id)
+    if !kinds().contains(kind(id)) || (body == "null" && !c.drafts.contains(id)) { fail invalid() }
+    if id != s.form.base.id {
+        let parked = s.parked.remove(id)
+        let base = if c.drafts.get_view(id) is .Some(d) { d.base.clone() } else { row(c, id) }
+        let next = if parked is .Some(previous) && (c.drafts.contains(id) || previous.base.version == base.version) {
+            previous
+        } else {
+            load(base, if body == "null" { base.body } else { body })?
+        }
+        next.base = base
+        next.deleting = body == "null"
+        let old = std.mem.replace(mut s.form, next)
+        if !old.base.id.is_empty() { s.parked.insert(old.base.id.clone(), old) }
+    }
+    s.members = if kind(id) == "faction" { model.roster(c.cache.rows, id) ?? [] } else { [] }
+    s.comparing = false
+    s.typing = false
+    browse(mut s)
+}
+
+priv fn forget(mut s: State, id: str) {
+    let _ = s.started.remove(id)
+    s.group.retain { other => other != id }
+}
+
+/// A completed save can advance the base while newer typing stays dirty.
+/// Preserve the actual widgets, selection and undo history in both cases.
+pub fn refresh(mut s: State, c: client.State, _ctx: gmview.Context) {
+    if s.catalog.cursor != c.cache.cursor {
+        s.catalog = catalog(c)
+        if kind(s.form.base.id) == "faction" { s.members = model.roster(c.cache.rows, s.form.base.id) ?? [] }
+    }
+    for id in s.started.keys_view().to_vec() {
+        if !c.drafts.contains(id) { forget(mut s, id) }
+    }
+    let id = selected(s)
+    if id.is_empty() { return }
+    if c.drafts.get_view(id) is .Some(draft) {
+        s.form.base = draft.base.clone()
+        return
+    }
+    let current = row(c, id)
+    if current.version == s.form.base.version || !c.editor.composition.is_empty() { return }
+    if current.body == "null" {
+        s.form = Form {}
+        browse(mut s)
+    } else if current.body == encode(s.form) {
+        s.form.base = current
+    } else {
+        if (try load(current, current.body)) is .Ok(updated) { s.form = updated }
+    }
+    s.comparing = false
+}
+
+pub fn view(s: State, c: client.State) -> client.View {
+    let result = client.View { typing: s.typing || !c.editor.composition.is_empty() }
+    let id = selected(s)
+    if !c.drafts.contains(id) && !s.form.deleting && !c.isolated {
+        // The title stays above the scroll view. Fall back to the quiet cue
+        // if the name might not fit in the smallest supported workspace.
+        let name = value(s.form, "name")
+        if !name.is_empty() && name.len() <= 20 && !name.contains("\n") { result.fields.insert(id, ["name"]) }
+    }
+    result
+}
+
+/// The desktop owns receipts, reconciliation and errors. Never infer success
+/// from a send, or replace the active editor on the reply path.
+pub fn reply(mut _s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method != "campaign.edit" { fail invalid() }
+}
+
+priv fn remember(mut s: State, mut c: client.State) fails { contract.Problem } {
+    let id = selected(s)
+    if s.form.shared.contains("participants") && !shareable(s.form).contains("participants") {
+        toggle(mut s.form.shared, "participants")
+    }
+    let local = encode(s.form)
+    let committed = row(c, id)
+    let stale = !c.drafts.contains(id) && committed.version != s.form.base.version
+    client.edit(mut c, id, local)?
+    // A composition may start before the first keystroke creates a draft.
+    if stale {
+        c.drafts.insert(id.clone(), client.Draft { base: s.form.base.clone(), local, incoming: .Some(committed) })
+    }
+    if !c.drafts.contains(id) { forget(mut s, id) }
+    else if !s.started.contains(id) { s.started.insert(id, c.cache.cursor) }
+}
+
+/// Row versions are commit revisions. A required guard newer than the
+/// draft's snapshot demands explicit review, even if the row was reverted.
+priv fn guards(s: State, c: client.State, id: str) -> Map<str, str> fails { contract.Problem } {
+    let .Some(d) = c.drafts.get_view(id) else { fail invalid() }
+    if d.incoming.is_some() || row(c, id).version != d.base.version { fail conflict() }
+    let .Some(start) = s.started.lookup(id) else { fail conflict() }
+    let versions = model.guards([contract.Put { id: id.clone(), body: d.local.clone() }], c.cache.rows)?
+    let changed = conflict()
+    for key in versions.keys_view() {
+        let .Some(version) = versions.get_view(key) else { fail invalid() }
+        if key != id && contract.version(version)? > start { changed.current.insert(key.clone(), version.to_owned()) }
+    }
+    if !changed.current.is_empty() { fail changed }
+    versions
+}
+
+priv fn save(s: State, c: client.State, ctx: gmview.Context, ids: Vec<str>) -> gmview.Effect fails { contract.Problem } {
+    if !client.ready(c) || !c.editor.composition.is_empty() { fail conflict() }
+    if ids.is_empty() || ctx.key.is_empty() { fail invalid() }
+    let command = contract.Edit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(),
+        actor: "human", expected: Map.new(), rows: [],
+    }
+    for id in ids {
+        let versions = guards(s, c, id)?
+        for key in versions.keys_view() {
+            let .Some(version) = versions.lookup(key) else { fail invalid() }
+            command.expected.insert(key.clone(), version)
+        }
+        let .Some(d) = c.drafts.get_view(id) else { fail invalid() }
+        command.rows.push(contract.Put { id: id.clone(), body: d.local.clone() })
+    }
+    validate_maps(c, command)?
+    .Save(command)
+}

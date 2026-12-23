@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Gate E blocked.** Use the [Blood model](verification.md)
 and a native integration test on Linux and macOS. The [process probe](../research/blood-process.md)
-exercised only a short argument list with `/bin/echo`. The app, model, adapter and fixture remain unbuilt.
+exercised only a short argument list with `/bin/echo`. The integrated app, model, adapter and fixture still need [qualification](gates.md).
 Apply [distribution exclusions](debug.md#one-named-fault) and
 [test the actual release artifact](diagnostic-checks.md#release-boundary).
 
@@ -15,7 +15,7 @@ specification revision. These names describe contracts. Pin [Blood v0.0.19 and i
 Refuse execution until an immutable manifest identifies fixture bytes and
 hash, generator and action schema, model and adapter commits and hashes,
 app commit, CLI and owner binary hashes, compiler and test runner hashes,
-engine, build flags, seed, bounds, Turso and binding versions, driver binary hash,
+engine, build flags, seed, bounds, bsqlite source and storage adapter revisions, driver binary hash,
 host runtime, dependency lock, OS and architecture. Pin every tool version.
 Never resolve “latest” on replay.
 
@@ -23,7 +23,7 @@ For each trial, shrink attempt and replay, create an isolated temporary package 
 
 ## Test channels
 
-Use the same process controls for fixed and generated actions. Keep fixed trials runnable without the model or generator. The test launcher starts the real owner. Give only the test GM client the [trusted inherited control channel](owner.md#lifetime-and-authority) used by Rune. This headless adapter leaves actual GUI edits for the [paired Rune and CLI trials](display.md#physical-checks). Use the [trusted JSON-RPC methods](rpc.md#trusted-gm-calls) for GM controls and the ordinary data socket for edits and watch. Launch the real CLI independently for agent edits. Check that neither an unprovisioned test client nor a CLI declaring itself GM can control output. No test role flag or authority may cross into a shipped build.
+Use the same process controls for fixed and generated actions. Keep fixed trials runnable without the model or generator. The test launcher starts the real owner. Give only the test GM client the [trusted inherited control channel](owner.md#lifetime-and-authority) used by the Blood GM window. This headless adapter leaves actual GUI edits for the [paired GUI and CLI trials](display.md#physical-checks). Use the [trusted JSON-RPC methods](rpc.md#trusted-gm-calls) for GM controls and the ordinary data socket for edits and watch. Launch the real CLI independently for agent edits. Check that neither an unprovisioned test client nor a CLI declaring itself GM can control output. No test role flag or authority may cross into a shipped build.
 
 Keep production frame validation, generation checks, decode and acknowledgement logic in the test path. Substitute the route and final display only. The ordered test sink supplies synthetic routing confirmation and captures every serialized message, decoded pixel plane, local blank and acknowledgement, including intermediate frames. Exercise real candidate construction, authorization and promotion. Validate [safety signals](presenter.md#independent-blanking) separately from frame deliveries. Keep control live during generated trials. Test missed deadlines separately in J3 on the real clock. Use independent expected pixels. The sink cannot qualify Mac process isolation, OS routing or real blanking delay. Require a way to drain all earlier messages even when no output is expected. Without this ordering guarantee the pilot is blocked.
 

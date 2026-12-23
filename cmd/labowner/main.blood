@@ -1,0 +1,41 @@
+namespace labowner;
+
+/// The harness creates a disposable root. No path can be selected through
+/// arguments or the Debug protocol. Check its pinned directory identity
+/// before opening any database, including on an intentional restart.
+priv fn launch() needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+    fails { contract.Problem } {
+    let startup = ipc.channel(21)?
+    defer { ipc.close(move startup) }
+    let identity = ipc.read(mut startup, 5000)?
+    let root = std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => fail denied() }
+    let parts = root.split("/")
+    if !parts[parts.len() - 1].starts_with("cgm-lab-") || identity.len() > 48 { fail denied() }
+    let server = ipc.acquire("$root/fixture.campaign")?
+    defer { ipc.release(move server) }
+    if identity != "${server.identity}\n" { fail denied() }
+    let _ = ipc.inherit(mut server, 3, "gm")?
+    let host = Harness { peer: ipc.inherit(mut server, 4, "lab")? }
+    runtime.run(mut server, mut host)?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native, vault.Native, artwork.Native, diagnostics.Native } {
+        let args = std.os.args()
+        try {
+            if args.is_empty() {
+                provide { puzzlerun.Native } { launch()? }
+            } else if args.len() == 1 && args[0] == "--receiver" {
+                capture()?
+            } else {
+                return 2
+            }
+        } catch {
+            e => {
+                std.sys.Stdio.eprintln(e.kind)
+                return 1
+            }
+        }
+        0
+    }
+}

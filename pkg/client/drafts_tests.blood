@@ -1,0 +1,118 @@
+namespace client;
+
+priv fn save() -> contract.Edit {
+    let guards: Map<str, str> = Map.new()
+    guards.insert("session:s", "5")
+    contract.Edit {
+        campaign: "c", epoch: "e", actor: "human", key: "k21", expected: guards,
+        rows: [contract.Put { id: "session:s", body: r#"{"text":"Saved"}"# }],
+    }
+}
+
+priv fn receipt() -> contract.Receipt {
+    let versions: Map<str, str> = Map.new()
+    versions.insert("session:s", "21")
+    contract.Receipt { key: "k21", revision: "21", versions, undoable: true }
+}
+
+test "J2 late receipt advances only the submitted base and preserves later keystrokes" {
+    let state = fixture()?
+    let save = save()
+    edit(mut state, "session:s", save.rows[0].body)?
+    edit(mut state, "npc:n7", "unrelated")?
+    submit(mut state, save)?
+    assert !ready(state) && pending_key(state) == "k21"
+    disconnect(mut state, connection(1), false)?
+    edit(mut state, "session:s", "typing 春")?
+    assert (try submit(mut state, save)).is_err()
+    let landed = change(committed(state, "session:s"), save.rows[0].body, 21, "human")?
+    watch(mut state, 2, 21, Map.new(), [landed])?
+    assert (try received(mut state, connection(1), receipt())).is_err()
+    assert !ready(state) && pending_key(state) == "k21"
+    received(mut state, connection(2), receipt())?
+    let draft = state.drafts.get("session:s")?
+    assert draft.base.version == "21" && draft.base.body == save.rows[0].body
+    assert draft.local == "typing 春" && draft.incoming.is_none()
+    assert state.drafts.get("npc:n7")?.local == "unrelated"
+    assert ready(state) && pending_key(state).is_empty()
+    assert (try received(mut state, connection(2), receipt())).is_err()
+    assert state.cache.cursor == 21 && state.drafts.get("session:s")? == draft
+}
+
+test "receipt before the feed wakes a pull and a remote overwrite is compared against saved bytes" {
+    let state = fixture()?
+    let save = save()
+    edit(mut state, "session:s", save.rows[0].body)?
+    submit(mut state, save)?
+    let invalid = receipt()
+    invalid.versions.insert("session:s", "22")
+    assert (try received(mut state, connection(1), invalid)).is_err()
+    received(mut state, connection(1), receipt())?
+    assert sync.pending(state.cache) && !ready(state) && !can_close(state)
+    edit(mut state, "session:s", r#"{"text":"Later"}"#)?
+    let saved = change(committed(state, "session:s"), save.rows[0].body, 21, "human")?
+    let newer = change(saved.changes[0].after, r#"{"text":"External"}"#, 22, "agent")?
+    pull(mut state, [saved, newer], 300)?
+    let draft = state.drafts.get("session:s")?
+    assert draft.base.version == "21" && draft.base.body == save.rows[0].body
+    assert draft.local == r#"{"text":"Later"}"# && draft.incoming == .Some(committed(state, "session:s"))
+    assert (try rebase(mut state, "session:s", "21", "old")).is_err()
+    rebase(mut state, "session:s", "22", "merged")?
+    let merged = state.drafts.get("session:s")?
+    assert merged.base.version == "22" && merged.incoming.is_none() && merged.local == "merged"
+    assert state.cache.cursor == 22 && !can_close(state)
+    discard(mut state, "session:s")?
+    assert can_close(state)
+}
+
+test "rejection and confirmed absence keep drafts without inventing revisions or cues" {
+    let state = fixture()?
+    let save = save()
+    edit(mut state, "session:s", save.rows[0].body)?
+    let stale = save.clone()
+    stale.expected.insert("session:s", "0")
+    assert (try submit(mut state, stale)).is_err()
+    submit(mut state, save)?
+    assert (try discard(mut state, "session:s")).is_err()
+    assert (try rejected(mut state, connection(1), "foreign")).is_err()
+    assert !frame(mut state, View {}, 110).quiet && entries(state).is_empty()
+    rejected(mut state, connection(1), save.key)?
+    assert state.cache.cursor == 20 && !frame(mut state, View {}, 120).quiet
+    assert ready(state) && !can_close(state)
+    submit(mut state, save)?
+    commit(mut state, "session:s", save.rows[0].body, "human", 130)?
+    received(mut state, connection(1), receipt())?
+    assert ready(state) && can_close(state)
+}
+
+test "deletion and overlapping edits keep all three values until save as, discard or rebase" {
+    let state = fixture()?
+    state.editor = typing()
+    edit(mut state, "session:s", "not sent")?
+    edit(mut state, "npc:n7", "local")?
+    let initial = committed(state, "npc:n7")
+    for body in [r#"{"name":"Willow"}"#, "null"] {
+        commit(mut state, "npc:n7", body, "agent", 101)?
+        let conflict = state.drafts.get("npc:n7")?
+        assert conflict.base == initial && conflict.local == "local"
+        assert conflict.incoming == .Some(committed(state, "npc:n7"))
+    }
+    assert (try save_as(mut state, "npc:n7", "session:s")).is_err()
+    save_as(mut state, "npc:n7", "npc:new")?
+    assert state.drafts.get("npc:new")?.base.version == "0"
+    assert state.drafts.get("npc:new")?.local == "local" && !state.drafts.contains("npc:n7")
+    assert committed(state, "npc:n7").body == "null" && state.editor == typing()
+    assert state.drafts.get("session:s")?.local == "not sent" && state.cache.cursor == 22
+}
+
+test "a receipt predating submission cannot erase a dirty draft" {
+    let state = fixture()?
+    let save = save()
+    edit(mut state, "session:s", save.rows[0].body)?
+    submit(mut state, save)?
+    let old = receipt()
+    old.revision = "19"
+    old.versions.insert("session:s", "19")
+    assert (try received(mut state, connection(1), old)).is_err()
+    assert pending_key(state) == save.key && state.drafts.get("session:s")?.local == save.rows[0].body
+}

@@ -1,0 +1,48 @@
+namespace probe;
+
+priv fn run(args: Vec<str>) -> str needs { diagnostics.Log } fails { contract.Problem } {
+    match args[0] {
+        "list" => std.json.encode(diagnostics.list()?),
+        "summaries" => diagnostics.summaries(diagnostics.list()?),
+        "export" => diagnostics.export_text(args[1])?,
+        "recording" => {
+            let state = diagnostics.recording()?
+            "${state.enabled} ${state.overridden}"
+        },
+        "enable" => { let _ = diagnostics.set_recording(true)?; "" },
+        "disable" => { let _ = diagnostics.set_recording(false)?; "" },
+        "prune" => { diagnostics.prune(); "" },
+        "open" => { diagnostics.record(.Open); "" },
+        "recovery" => { diagnostics.record(.Recovery); "" },
+        "media" => { diagnostics.record(.MediaWrite); "" },
+        "unknown" => { diagnostics.record(.SaveUnknown); "" },
+        "rollback" => { diagnostics.record(.SaveRollback); "" },
+        "rotate" => {
+            let value = diagnostics.preview(args[1], true)?
+            let frozen = diagnostics.visible(mut value, true)
+            for _ in 0..32 { diagnostics.record(.Open) }
+            assert (try diagnostics.export_text(args[1])).is_err()
+            let copied = diagnostics.copy_text(move value, true)?
+            assert copied == frozen
+            copied
+        },
+        "burst" => {
+            for _ in 0..40 { diagnostics.record(.MediaWrite) }
+            ""
+        },
+        _ => fail contract.Problem { kind: "invalid.params" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, diagnostics.Native } {
+        let text = run(std.os.args()) catch {
+            contract.Problem { kind, .. } => {
+                let _ = try std.sys.Stdio.write_out(kind)
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out(text) catch { std.sys.IoError { .. } => return 2 }
+        0
+    }
+}

@@ -1,0 +1,120 @@
+namespace vault;
+
+priv fn fixture(path: str) -> str needs { Native } fails { contract.Problem } {
+    let stage = create(path, "table")?
+    let root = package_dir(stage)?
+    defer Native.close(root)
+    for name in ["campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal"] {
+        let file = require(open_file(root, name, 1), "storage.write_failed")?
+        defer Native.close(file)
+        check(Native.write(file, "fixture $name"), "storage.write_failed")?
+    }
+    stage
+}
+
+test "explicit staging and verified quiescent copies retain WAL and immutable assets" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        let stage = fixture(path)?
+        assert !(std.sys.Fs.exists(path)?)
+        assert (try inspect(stage)).is_err()
+        let hash = put(stage, "first")?
+        install(stage, path)?
+        let manifest = inspect(path)?
+        assert manifest.campaign == "table"
+        assert manifest.database == "campaign.db"
+        assert manifest.format == 1
+        let clone = copy(path, path)?
+        for name in ["campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal"] {
+            assert std.sys.Fs.read_text("$clone/$name")? == "fixture $name"
+        }
+        assert std.text.from_utf8(read(clone, hash)?)? == "first"
+        discard(clone)?
+        assert !std.sys.Fs.exists(clone)?
+        let target = "${tmp.path()}/backup.campaign"
+        let backup = copy(path, target)?
+        install(backup, target)?
+        assert inspect(target)? == manifest
+        assert (try discard(target)).is_err()
+        assert collect(path, Set.new())? == 1
+        let .Err(missing) = try fetch(path, hash) else { fail problem("expected.failure") }
+        assert missing.kind == "record.missing"
+        let .Err(required) = try read(path, hash) else { fail problem("expected.failure") }
+        assert required.kind == "storage.corrupt"
+        assert std.text.from_utf8(read(target, hash)?)? == "first"
+        std.sys.write_text("$target/assets/$hash", "tampered")?
+        let .Err(damaged) = try fetch(target, hash) else { fail problem("expected.failure") }
+        assert damaged.kind == "storage.corrupt"
+    }
+}
+
+test "installation never replaces an occupied destination, including an empty directory" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        let a = fixture(path)?
+        let b = fixture(path)?
+        install(a, path)?
+        assert (try install(b, path)).is_err()
+        let occupied = "${tmp.path()}/empty.campaign"
+        std.sys.Fs.make_dir_all(occupied)?
+        assert (try install(b, occupied)).is_err()
+        assert std.sys.Fs.list(occupied)?.is_empty()
+        assert inspect(path)?.campaign == "table"
+        assert (try copy(path, "$path/nested.campaign")).is_err()
+        assert (try create("${tmp.path()}/../unsafe.campaign", "a")).is_err()
+        discard(b)?
+    }
+}
+
+test "missing lock and unsupported manifests never initialize or alter the source" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        install(fixture(path)?, path)?
+        let file = "$path/manifest.json"
+        let valid = std.sys.Fs.read_text(file)?
+        for invalid in [
+            valid.replace("1", "99"),
+            valid.replace("campaign.db", "../campaign.db"),
+            valid.replace("campaign.db", "/campaign.db"),
+            valid.replace("table", ""),
+            valid.replace("{", r#"{"campaign":"other","#),
+            valid.replace("{", r#"{"unknown":2,"#),
+        ] {
+            std.sys.write_text(file, invalid)?
+            assert (try inspect(path)).is_err()
+            assert std.sys.Fs.read_text(file)? == invalid
+            assert std.sys.Fs.read_text("$path/campaign.db-wal")? == "fixture campaign.db-wal"
+        }
+        std.sys.Fs.remove("$path/owner.lock")?
+        for raw in [valid, valid.replace("1", "2")] {
+            std.sys.write_text(file, raw)?
+            assert (try inspect(path)).is_err()
+            assert !std.sys.Fs.exists("$path/owner.lock")?
+        }
+    }
+}
+
+test "unknown sidecars are refused intact even in place of the WAL" {
+    provide { Native, std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("vault")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = "${tmp.path()}/table.campaign"
+        install(fixture(path)?, path)?
+        let wal = "$path/campaign.db-wal"
+        for name in ["campaign.db-tshm", "campaign.db-log", "campaign.db-mj123", "campaign.db-temp"] {
+            let other = "$path/$name"
+            std.sys.Fs.rename(wal, other)?
+            assert (try inspect(path)).is_err()
+            assert !std.sys.Fs.exists(wal)?
+            assert std.sys.Fs.read_text(other)? == "fixture campaign.db-wal"
+            std.sys.Fs.rename(other, wal)?
+        }
+        assert inspect(path)?.campaign == "table"
+    }
+}

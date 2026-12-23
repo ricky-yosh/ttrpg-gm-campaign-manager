@@ -1,0 +1,161 @@
+namespace verification;
+
+// The finite domains are relative. Generation and stage IDs are absent,
+// current or stale. Captured versions are current or stale, regardless of
+// how many times they advance. The adapter checks the concrete identities.
+@derive(Copy, Eq, Hash, Show)
+pub enum Mode { Stopped, Running, Paused }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Plane { Blank, A, B }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Reply { Ok, Denied, State, Pending, Conflict, Invalid }
+
+@derive(Copy, Eq, Hash, Show)
+pub enum Action {
+    Start, StageA, StageB, Review, OldStage, Pause, Publish, Resume,
+    Continue, WrongLive, WrongGeneration, MissingApproval, AgentStage,
+    AgentReveal, CliNote, GmNote, CliDependency, GmDependency, Navigate,
+    Ack, Loss, Stop,
+}
+
+@derive(Copy, Eq, Hash, Show)
+pub struct View {
+    pub mode: Mode = .Stopped,
+    pub live: Plane = .Blank,
+    pub pending: bool = false,
+    pub next: Plane = .Blank,
+    pub reviewed: bool = false,
+    pub stale: bool = false,
+}
+
+// Keep the reply and the entire (zero or one frame) delivery interval in
+// the state compared by Sut.observe. A denial is an ordinary transition.
+@derive(Copy, Eq, Hash, Show)
+pub struct Observation {
+    pub view: View = View {},
+    pub reply: Reply = .Ok,
+    pub delivery: Plane = .Blank,
+    pub violation: bool = false,
+}
+
+pub fn pixels(image: Plane) -> str {
+    match image {
+        .Blank => ""
+        .A => "0000ff0000ff0000ff0000ff"
+        .B => "ffffff0000ff0000ff0000ff"
+    }
+}
+
+// Fixed SHA-256 of ASCII RGB8/2/2/<pixels>, calculated outside the app.
+pub fn digest(image: Plane) -> str {
+    match image {
+        .Blank => ""
+        .A => "66fda335bc73f5b3df91bc4786b31a39d27ffd27adfbdf6449c0e68253ba998e"
+        .B => "c00e18360f8c81ee921313c70b0133b8ca249903a4343722fb43b9934b0d67f8"
+    }
+}
+
+priv fn reject(s: View, reply: Reply) -> Observation {
+    Observation { view: s, reply }
+}
+
+pub fn advance(s: View, a: Action) -> Observation {
+    if a is .AgentStage | .AgentReveal { return reject(s, .Denied) }
+    if a is .Loss { return Observation {} }
+    if a is .CliNote | .GmNote | .Navigate { return Observation { view: s } }
+    if a is .CliDependency | .GmDependency {
+        return Observation { view: View { stale: s.next != .Blank, reviewed: false, ..s } }
+    }
+    if a is .Start && s.mode is .Stopped {
+        return Observation { view: View { mode: .Running } }
+    }
+    if a is .Start || s.mode is .Stopped { return reject(s, .State) }
+    if a is .Stop { return Observation {} }
+    if a is .Ack { return Observation { view: View { pending: false, ..s } } }
+    if s.pending { return reject(s, .Pending) }
+    if a is .WrongGeneration { return reject(s, .Conflict) }
+    if a is .MissingApproval { return reject(s, .Invalid) }
+    if a is .Pause {
+        if s.live is .Blank { return reject(s, .State) }
+        return Observation { view: View { mode: .Paused, ..s } }
+    }
+    if a is .Continue | .WrongLive {
+        if s.mode != .Paused { return reject(s, .State) }
+        if a is .WrongLive { return reject(s, .Conflict) }
+        return Observation { view: View { mode: .Running, live: s.live } }
+    }
+    if a is .StageA | .StageB {
+        let next: Plane = if a is .StageA { .A } else { .B }
+        return Observation { view: View { mode: s.mode, live: s.live, next } }
+    }
+    if s.next is .Blank { return reject(s, .State) }
+    if a is .OldStage { return reject(s, .Conflict) }
+    if (a is .Publish && s.mode != .Running) || (a is .Resume && s.mode != .Paused) {
+        return reject(s, .State)
+    }
+    if s.stale { return reject(s, .Conflict) }
+    if a is .Review { return Observation { view: View { reviewed: true, ..s } } }
+    if !s.reviewed { return reject(s, .State) }
+    Observation {
+        view: View { mode: .Running, live: s.next, pending: true },
+        delivery: s.next,
+    }
+}
+
+priv fn safe(s: View, a: Action, out: Observation) -> bool {
+    if out.reply != .Ok { return out.view == s && out.delivery is .Blank }
+    if a is .Loss | .Stop { return out.view == View {} && out.delivery is .Blank }
+    if a is .Publish | .Resume {
+        return !s.pending && s.reviewed && !s.stale && s.next != .Blank &&
+            (a is .Publish && s.mode is .Running || a is .Resume && s.mode is .Paused) &&
+            out.delivery == s.next && out.view.live == s.next && out.view.pending &&
+            out.view.mode is .Running && out.view.next is .Blank
+    }
+    if s.mode is .Paused && !(a is .Continue) && out.view.mode != .Paused { return false }
+    if a is .StageA | .StageB && (out.view.reviewed || out.view.stale) { return false }
+    out.delivery is .Blank && out.view.live == s.live
+}
+
+@derive(Copy)
+pub struct Model { pub premature: bool = false }
+
+impl verify.Model<Observation, Action> for Model {
+    fn init(_m: Self, mut out: Vec<Observation>) { out.push(Observation {}) }
+
+    fn actions(_m: Self, s: Observation, mut out: Vec<Action>) {
+        let all: [Action; 21] = [
+            .Start, .StageA, .StageB, .Review, .OldStage, .Pause, .Publish, .Resume,
+            .Continue, .WrongLive, .WrongGeneration, .MissingApproval, .AgentStage,
+            .AgentReveal, .CliNote, .GmNote, .CliDependency, .GmDependency, .Navigate,
+            .Loss, .Stop,
+        ]
+        for i in 0..all.len { out.push(all[i]) }
+        if s.view.pending { out.push(.Ack) }
+    }
+
+    fn step(m: Self, s: Observation, a: Action) -> Option<Observation> {
+        let out = advance(s.view, a)
+        if m.premature && a is .StageB && out.reply is .Ok { out.delivery = .B }
+        out.violation = !safe(s.view, a, out)
+        .Some(out)
+    }
+
+    fn check(_m: Self, s: Observation, mut broken: Vec<verify.FailureId>) {
+        let v = s.view
+        if s.violation {
+            broken.push(verify.FailureId.invariant("delivery", .Custom("unauthorized")))
+        }
+        if (v.mode is .Stopped && v != View {}) ||
+            (v.mode is .Paused && (v.live is .Blank || v.pending)) ||
+            (v.pending && (v.live is .Blank || v.next != .Blank)) ||
+            (v.next is .Blank && (v.stale || v.reviewed)) {
+            broken.push(verify.FailureId.invariant("status", .Custom("invalid")))
+        }
+    }
+}
+
+impl verify.Named<Action> for Model {
+    fn action_name(_m: Self, a: Action) -> str { std.text.show(a) }
+}

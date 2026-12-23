@@ -1,0 +1,118 @@
+namespace audit;
+
+priv fn decode<T: std.Json>(body: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(body) catch { std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" } }
+}
+
+@derive(std.Json)
+priv struct Policy {
+    priv visibility: str = "private",
+    priv shared: Vec<str> = [],
+}
+
+priv fn valid(classification: str) -> bool {
+    classification == "shared" || classification == "private"
+}
+
+/// Call with the validated, normalized row and links from the same side of the transaction.
+/// An empty list positively identifies a field with no references. Missing lists fail closed.
+pub fn classify(row: contract.Row, links: Map<str, Vec<str>>, rows: Map<str, contract.Row>) -> contract.Access fails { contract.Problem } {
+    if row.body == "null" { return contract.Access {} }
+    let policy = decode<Policy>(row.body)?
+    let body = decode<Map<str, std.json.Value>>(row.body)?
+    if !valid(policy.visibility) { fail contract.Problem { kind: "invalid.params" } }
+    let access = contract.Access { policy: "1", object: policy.visibility }
+    for name in body.keys_view() {
+        access.fields.insert(name.clone(), "private")
+        access.links.insert(name.clone(), [])
+    }
+    for name in policy.shared {
+        if name == "visibility" || name == "shared" || access.fields.lookup(name) != .Some("private") {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        access.fields.insert(name.clone(), "shared")
+    }
+    for name in links.keys_view() {
+        let .Some(ids) = links.get_view(name) else { continue }
+        if ids.is_empty() { continue }
+        if !body.contains(name) { fail contract.Problem { kind: "invalid.params" } }
+        access.links.insert(name.clone(), ids.to_owned())
+        for id in ids.view_of() {
+            if access.references.contains(id) { continue }
+            let .Some(target) = rows.get_view(id) else { continue }
+            if target.body != "null" {
+                let grant = decode<Policy>(target.body)?
+                access.references.insert(id.clone(), grant.visibility)
+            }
+        }
+    }
+    access
+}
+
+@derive(std.Json, std.Eq)
+pub struct Field {
+    pub name: str,
+    @std.Json(omit_empty: true) pub before: Option<std.json.Value> = .None,
+    @std.Json(omit_empty: true) pub after: Option<std.json.Value> = .None,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Change {
+    pub id: str,
+    pub fields: Vec<Field> = [],
+}
+
+priv fn permits(classification: str, editor: bool) -> bool {
+    classification == "shared" || (classification == "private" && editor)
+}
+
+priv fn permitted(access: contract.Access, name: str, editor: bool) -> bool {
+    access.policy == "1" && permits(access.object, editor) &&
+        permits(access.fields.lookup(name) ?? "", editor)
+}
+
+/// Check the historical containing field and every recorded reference against current authority.
+pub fn readable(access: contract.Access, id: str, name: str, current: Map<str, contract.Access>, editor: bool) -> bool {
+    let .Some(latest) = current.get_view(id) else { return false }
+    if !permitted(access, name, editor) || !permitted(latest, name, editor) { return false }
+    let .Some(ids) = access.links.get_view(name) else { return false }
+    for targetId in ids.view_of() {
+        if !permits(access.references.lookup(targetId) ?? "", editor) { return false }
+        let .Some(target) = current.get_view(targetId) else { return false }
+        if target.policy != "1" || !permits(target.object, editor) { return false }
+    }
+    true
+}
+
+priv fn visible(value: Option<std.json.Value>, access: contract.Access, id: str, name: str,
+                current: Map<str, contract.Access>, editor: bool) -> Option<std.json.Value> {
+    if value.is_none() || value == .Some(.Null) || !readable(access, id, name, current, editor) { return .None }
+    value.clone()
+}
+
+priv fn fields(row: contract.Row) -> Map<str, std.json.Value> fails { contract.Problem } {
+    if row.body == "null" { return Map.new() }
+    decode<Map<str, std.json.Value>>(row.body)?
+}
+
+priv fn project(change: contract.Change, current: Map<str, contract.Access>, editor: bool) -> Option<Change> fails { contract.Problem } {
+    if !current.contains(change.after.id) { return .None }
+    let before = fields(change.before)?
+    let after = fields(change.after)?
+    let names = Set.new<str>()
+    for name in before.keys_view() { let _ = names.insert(name.clone()) }
+    for name in after.keys_view() { let _ = names.insert(name.clone()) }
+    let result = Change { id: change.after.id.clone() }
+    for name in names.items_view() {
+        let old = before.lookup(name)
+        let new = after.lookup(name)
+        let left = visible(old, change.oldAccess, change.before.id, name, current, editor)
+        let right = visible(new, change.newAccess, change.after.id, name, current, editor)
+        // Comparing raw values would expose whether a private predecessor matched.
+        if left != right {
+            result.fields.push(Field { name: name.clone(), before: left, after: right })
+        }
+    }
+    if result.fields.is_empty() { return .None }
+    .Some(result)
+}

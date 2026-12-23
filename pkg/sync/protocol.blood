@@ -1,0 +1,74 @@
+namespace sync;
+
+/// The authenticated transport supplies these values on both sides. A connection
+/// number is unique within the owner and increases locally across client attaches.
+@derive(std.Eq, std.Json)
+pub struct Binding {
+    pub identity: str,
+    pub nonce: str,
+    pub connection: u64,
+    pub campaign: str,
+    pub epoch: str,
+}
+
+priv fn valid(binding: Binding) -> bool {
+    binding.connection > 0 && !binding.nonce.is_empty() && !binding.identity.is_empty()
+        && !binding.campaign.is_empty() && !binding.epoch.is_empty()
+}
+
+@derive(Copy)
+pub struct Limits {
+    pub frame: u64 = 1_048_576,
+    pub assembled: u64 = 33_554_432,
+    pub lifetimeMs: u64 = 30_000,
+}
+
+/// Allow the RPC envelope and a maximally escaped 128-byte request ID.
+priv const ENVELOPE: u64 = 300;
+priv const MAX_PARTS: u64 = 65_536;
+
+priv fn elapsed(started: u64, now: u64, lifetime: u64) -> bool {
+    now < started || now - started >= lifetime
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Cursor {
+    pub epoch: str = "",
+    pub after: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Continue {
+    pub continuation: str,
+}
+
+@derive(std.Json)
+pub struct Head {
+    pub campaign: str,
+    pub epoch: str,
+    pub revision: str,
+    pub cutoff: str,
+}
+
+@derive(std.Json)
+pub struct Part {
+    pub campaign: str,
+    pub epoch: str,
+    pub revision: str,
+    pub cutoff: str,
+    pub resyncRequired: bool,
+    pub transfer: str,
+    pub index: u64,
+    pub count: u64,
+    pub bytes: u64,
+    pub continuation: str,
+    pub data: str,
+}
+
+@derive(std.Json)
+priv struct Payload {
+    pub rows: Vec<contract.Row>,
+    pub groups: Vec<contract.Group>,
+}

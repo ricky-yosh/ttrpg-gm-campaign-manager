@@ -1,0 +1,15 @@
+Package {
+    name: "lifecycle"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "contract" }
+        Dep { name: "vault", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "storage", caps: [.Clock, .Fs, .Random, .Stdio] }
+        Dep { name: "model" }
+        Dep { name: "maps" }
+        Dep { name: "artwork", allow_ffi: true }
+    ]
+    caps: [.Clock, .Fs, .Random, .Stdio]
+    test_caps: [.Env]
+}

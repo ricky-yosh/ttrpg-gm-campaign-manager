@@ -1,0 +1,211 @@
+namespace gmdata;
+
+pub struct Update {
+    pub changed: bool = false,
+    pub binding: sync.Binding,
+    pub ready: bool = false,
+    pub reply: Option<gmview.Reply> = .None,
+    pub error: str = "",
+}
+
+priv struct Data {
+    binding: sync.Binding,
+    attached: bool = false,
+    active: bool = false,
+    reset: bool = false,
+    stopped: bool = false,
+    retryAt: u64 = 0,
+    waiting: str = "",
+    continuation: str = "",
+    needHead: bool = false,
+    refresh: bool = false,
+    notice: str = "",
+    panel: bool = false,
+    selected: u64 = 0,
+    pages: Pages = Pages {},
+    pending: Pending = Pending {},
+    reply: Option<gmview.Reply> = .None,
+}
+
+priv fn initial(trusted: wire.Hello) -> Data {
+    Data {
+        binding: sync.Binding {
+            identity: trusted.packageId.clone(), campaign: trusted.campaign.clone(),
+            epoch: trusted.epoch.clone(), connection: 0, nonce: trusted.nonce.clone(),
+        },
+        stopped: trusted.capabilities != ["gm.control"] || trusted.proof.is_empty(),
+    }
+}
+
+priv fn problem(kind: str) -> contract.Problem { contract.Problem { kind: kind.clone() } }
+
+priv fn decode<T: std.Json>(value: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(value) catch { std.json.Bad { .. } => fail problem("invalid.response") }
+}
+
+priv fn enqueue(mut link: Link, method: str, params: str) fails { contract.Problem } {
+    if !link.state.waiting.is_empty() { fail problem("owner.busy") }
+    let work = Work { generation: link.state.binding.connection, method: method.clone(), params: params.clone() }
+    if link.input.try_send(move work).is_err() { fail problem("ipc.closed") }
+    link.state.waiting = method.clone()
+}
+
+priv fn start(mut link: Link) {
+    let generation = link.state.binding.connection + 1
+    let work = Work { generation, method: "hello", owner: .Some(link.owner.clone()) }
+    if link.input.try_send(move work).is_err() { return }
+    link.state.binding.connection = generation
+    link.state.active = true
+    link.state.waiting = "hello"
+}
+
+/// Loss of the separate control connection is irreversible for this window.
+pub fn lost_control(mut link: Link) {
+    if link.owner.proof.is_empty() { return }
+    link.owner.proof = ""
+    link.state.reset = true
+}
+
+priv fn detach(mut link: Link, mut c: client.State, nowMs: u64, reason: str) {
+    let binding = link.state.binding.clone()
+    if link.state.active {
+        let _ = link.input.try_send(Work { generation: binding.connection, method: "close" })
+    }
+    if link.state.attached {
+        // A bad transfer can already have taken this client offline.
+        let detached = try client.disconnect(mut c, binding, reason == "limit.exceeded")
+        if detached.is_err() && !c.cache.stale { link.state.stopped = true }
+    }
+    if reason == "binding.mismatch" || reason == "ipc.identity" { c.isolated = true }
+    if reason == "access.denied" { link.owner.proof = "" }
+    let pending = link.state.pending.clone()
+    let reply = link.state.reply.take()
+    if !pending.method.is_empty() && pending.key.is_empty() {
+        reply = .Some(gmview.Reply { method: pending.method.clone(), error: reason.clone() })
+        pending = Pending {}
+    }
+    link.state = Data {
+        binding, pending, reply, retryAt: nowMs.saturating_add(500),
+        stopped: link.state.stopped || c.isolated || c.cache.blocked || reason == "contract.incompatible",
+    }
+}
+
+priv fn ready(link: Link, c: client.State) -> bool {
+    link.state.attached && !link.owner.proof.is_empty() && !link.state.reset &&
+        link.state.waiting.is_empty() && link.state.pending.method.is_empty() &&
+        link.state.reply.is_none() && client.ready(c)
+}
+
+/// The foreground owns all cache and editor transitions. Only use the nonce
+/// returned by the worker after it has checked the expected package binding.
+priv fn receive(mut link: Link, mut c: client.State, event: Event, nowMs: u64) -> bool fails { contract.Problem } {
+    if !link.state.active || event.generation != link.state.binding.connection { return false }
+    if event.method == "state.changed" {
+        if !event.error.is_empty() { fail problem(event.error) }
+        return observe(mut link, mut c, decode<sync.Head>(event.value)?)?
+    }
+    if event.method != link.state.waiting { fail problem("invalid.response") }
+    link.state.waiting = ""
+    if transport(event.error) { fail problem(event.error) }
+    if event.method == link.state.pending.method || event.method == "receipt.get" {
+        return resolve(mut link, mut c, event)?
+    }
+    if event.method == "activity.list" { return activity(mut link, mut c, event)? }
+    if !event.error.is_empty() { fail problem(event.error) }
+    if event.method == "hello" {
+        link.state.binding.nonce = event.nonce.clone()
+        let cursor = client.attach(mut c, link.state.binding, nowMs)?
+        link.state.attached = true
+        link.state.refresh = true
+        enqueue(mut link, "state.watch", std.json.encode(cursor))?
+        return true
+    }
+    if event.method == "state.head" {
+        return observe(mut link, mut c, decode<sync.Head>(event.value)?)?
+    }
+    let part = decode<sync.Part>(event.value)?
+    let installed = client.accept(mut c, link.state.binding, part, nowMs, sync.Limits {})?
+    if !installed.done {
+        link.state.continuation = part.continuation
+        return false
+    }
+    if installed.snapshot { link.state.refresh = true }
+    true
+}
+
+priv fn observe(mut link: Link, mut c: client.State, status: sync.Head) -> bool fails { contract.Problem } {
+    let cutoff = c.cache.cutoff
+    client.observe(mut c, link.state.binding, status)?
+    if c.cache.cutoff != cutoff || c.cache.latest > c.cache.cursor {
+        link.state.pages = Pages {}
+    }
+    c.cache.cutoff != cutoff
+}
+
+priv fn schedule(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) fails { contract.Problem } {
+    if link.state.stopped { return }
+    if !link.state.active {
+        if nowMs >= link.state.retryAt { start(mut link) }
+        return
+    }
+    if !link.state.attached { return }
+    if client.head_due(mut c, nowMs, focus) { link.state.needHead = true }
+    if c.panel.open && (!link.state.panel || link.state.selected != c.panel.selected) {
+        link.state.refresh = true
+    }
+    link.state.panel = c.panel.open
+    link.state.selected = c.panel.selected
+    if !link.state.waiting.is_empty() { return }
+    if !link.state.continuation.is_empty() {
+        let token = sync.Continue { continuation: std.mem.take(mut link.state.continuation) }
+        enqueue(mut link, "state.continue", std.json.encode(token))?
+    } else if link.state.reply.is_none() && !link.state.pending.key.is_empty() && link.state.pending.revision == 0 {
+        let lookup = Lookup { key: link.state.pending.key.clone() }
+        enqueue(mut link, "receipt.get", std.json.encode(lookup))?
+    } else if link.state.needHead {
+        link.state.needHead = false
+        enqueue(mut link, "state.head", "{}")?
+    } else if sync.pending(c.cache) {
+        enqueue(mut link, "state.changesSince", std.json.encode(sync.cursor(c.cache)))?
+    } else if link.state.refresh {
+        let before = link.state.pages.before
+        let params = if before == 0 { "{}" } else { std.json.encode(Interval { before: "$before" }) }
+        enqueue(mut link, "activity.list", params)?
+    }
+}
+
+/// Never wait on the foreground thread. Drain at most one bounded mailbox,
+/// then issue one command. A delayed prior generation cannot update the UI.
+pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Update {
+    if link.output.is_closed() {
+        link.state.stopped = true
+        return Update { binding: link.state.binding.clone(), error: "ipc.unavailable" }
+    }
+    let changed = link.state.reset
+    if link.state.reset { detach(mut link, mut c, nowMs, "access.denied") }
+    let error = ""
+    for _ in 0..4 {
+        let .Ok(event) = link.output.try_recv() else { break }
+        if receive(mut link, mut c, event, nowMs) catch {
+            e => {
+                error = e.kind
+                changed = true
+                detach(mut link, mut c, nowMs, error)
+                break
+            }
+        } { changed = true }
+    }
+    schedule(mut link, mut c, nowMs, focus) catch {
+        e => {
+            error = e.kind
+            changed = true
+            detach(mut link, mut c, nowMs, error)
+        }
+    }
+    let reply = deliver(mut link.state, c)
+    if error.is_empty() { error = std.mem.take(mut link.state.notice) }
+    Update {
+        changed, binding: link.state.binding.clone(), ready: ready(link, c),
+        reply, error,
+    }
+}

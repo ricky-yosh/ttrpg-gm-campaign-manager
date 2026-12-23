@@ -1,6 +1,6 @@
 # What is campaign truth?
 
-[Architecture](README.md) · **Private by default, runtime pending.** Keep one authoritative model. The proposed records use stable opaque IDs. Treat inverse lists, search results and screen state as projections.
+[Architecture](README.md) · **Private by default.** The [model](../../pkg/model/edits.blood) uses stable record IDs. The [Records editor](../../pkg/gmforms/view.blood) and [ordinary CLI](../../cmd/campaign/README.md) submit guarded changes to one authority. Inverse lists, search results and screen state are projections.
 
 | Stored input | Rule or derived view |
 | --- | --- |
@@ -18,7 +18,7 @@ The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campa
 
 ## Proposed editable map records
 
-The [same owner](owner.md) stores the following in local Turso alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
+The [same owner](owner.md) stores the following in the bsqlite database alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
 
 | Record | Authority |
 | --- | --- |

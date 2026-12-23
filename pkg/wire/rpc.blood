@@ -1,0 +1,108 @@
+namespace wire;
+
+pub struct Request {
+    /// Empty only for a notification. Never dispatch a write or reply to it.
+    pub id: str,
+    pub method: str,
+    pub params: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Call {
+    priv jsonrpc: str,
+    @std.Json(raw: true, omit_empty: true) priv id: str,
+    priv method: str,
+    @std.Json(raw: true) priv params: str = "{}",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Reply {
+    priv jsonrpc: str,
+    @std.Json(raw: true) priv id: str,
+    @std.Json(raw: true, omit_empty: true) priv result: str,
+    @std.Json(raw: true, omit_empty: true) priv error: str,
+}
+
+priv fn identifier(s: str) -> bool {
+    if s.is_empty() || s.len() > 128 { return false }
+    for i in 0..s.len() {
+        if s.byte(i) < 32 || s.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn read_frame(frame: [u8]) -> str fails { contract.Problem } {
+    if frame.len() > MAX_FRAME + 1 { fail contract.Problem { kind: "limit.exceeded" } }
+    if frame.len() == 0 || frame[frame.len() - 1] != '\n' { fail contract.Problem { kind: "parse.error" } }
+    let payload = frame[0..frame.len() - 1]
+    for c in payload {
+        if c == '\n' || c == '\r' { fail contract.Problem { kind: "parse.error" } }
+    }
+    canonical_bytes(payload)?
+}
+
+pub fn parse_request(frame: [u8]) -> Request fails { contract.Problem } {
+    let raw = read_frame(frame)?
+    let call = std.json.decode<Call>(raw) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.request" }
+    }
+    if call.jsonrpc != "2.0" || !identifier(call.method) { fail contract.Problem { kind: "invalid.request" } }
+    let id = ""
+    if !call.id.is_empty() {
+        id = std.json.decode<str>(call.id) catch {
+            std.json.Bad { .. } => fail contract.Problem { kind: "invalid.request" }
+        }
+        if !identifier(id) { fail contract.Problem { kind: "invalid.request" } }
+    }
+    if !call.params.starts_with("{") { fail contract.Problem { kind: "invalid.params" } }
+    Request { id, method: call.method, params: call.params }
+}
+
+/// Preserve correlation when a valid request used unsupported parameters.
+/// Never attempt to recover an ID from ambiguous or malformed JSON.
+/// Return an empty string for rejected notifications. Send no reply.
+pub fn rejection(frame: [u8], problem: contract.Problem) -> str {
+    if problem.kind != "invalid.params" { return error("", problem) }
+    let raw = read_frame(frame) ?? ""
+    let id = std.json.Cursor.new(raw).str_or("id", "") ?? ""
+    if id.is_empty() { return "" }
+    error(id, problem)
+}
+
+// Include the envelope in all outbound limits, including depth and value count.
+priv fn framed(raw: str) -> str fails { contract.Problem } {
+    let out = canonical(raw)?
+    out.push("\n")
+    out
+}
+
+/// An empty ID creates a notification.
+pub fn request(id: str, method: str, params: str) -> str fails { contract.Problem } {
+    if (!id.is_empty() && !identifier(id)) || !identifier(method) { fail contract.Problem { kind: "invalid.request" } }
+    let body = canonical(params)?
+    if !body.starts_with("{") { fail contract.Problem { kind: "invalid.params" } }
+    framed(std.json.encode(Call {
+        jsonrpc: "2.0", id: if id.is_empty() { "" } else { std.json.encode(id) }, method: method.clone(), params: body,
+    }))?
+}
+
+pub fn result(id: str, value: str) -> str fails { contract.Problem } {
+    if !identifier(id) { fail contract.Problem { kind: "invalid.request" } }
+    framed(std.json.encode(Reply {
+        jsonrpc: "2.0", id: std.json.encode(id), result: canonical(value)?, error: "",
+    }))?
+}
+
+pub fn parse_response(frame: [u8], id: str) -> str fails { contract.Problem } {
+    let invalid = contract.Problem { kind: "invalid.response" }
+    let raw = read_frame(frame) catch { contract.Problem { .. } => fail invalid }
+    let reply = std.json.decode<Reply>(raw) catch { std.json.Bad { .. } => fail invalid }
+    if reply.jsonrpc != "2.0" || reply.result.is_empty() == reply.error.is_empty() { fail invalid }
+    if id.is_empty() {
+        if reply.id != "null" || reply.error.is_empty() { fail invalid }
+    } else if !identifier(id) || reply.id != std.json.encode(id) { fail invalid }
+    if !reply.error.is_empty() { fail decode_error(reply.error)? }
+    reply.result
+}

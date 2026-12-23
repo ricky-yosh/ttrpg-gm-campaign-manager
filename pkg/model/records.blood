@@ -1,0 +1,152 @@
+namespace model;
+
+/// The stable ID distinguishes NPC, faction, location, item, thread and session.
+/// Neither an NPC nor a faction stores a second copy of the roster.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Prep {
+    pub name: str,
+    pub text: str = "",
+    pub links: Vec<str> = [],
+    pub publicLabel: str = "",
+    pub publicDescription: str = "",
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Note {
+    pub session: str,
+    pub text: str,
+    pub links: Vec<str> = [],
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Affiliation {
+    pub npc: str,
+    pub faction: str,
+    pub kind: str,
+    pub role: str = "",
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Participant {
+    pub actor: str,
+    pub token: str = "",
+    pub conditions: Vec<str> = [],
+    pub stats: str = "",
+}
+
+/// Participant order is turn order. The zero-based turn and conditions share a row.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Encounter {
+    pub name: str,
+    pub map: str = "",
+    pub participants: Vec<Participant>,
+    pub turn: u64,
+    pub visibility: str = "private",
+    pub shared: Vec<str> = [],
+}
+
+priv fn invalid() -> contract.Problem {
+    contract.Problem { kind: "invalid.params" }
+}
+
+priv fn decode<T: std.Json>(s: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(s) catch { std.json.Bad { .. } => fail invalid() }
+}
+
+priv fn kind(id: str) -> str fails { contract.Problem } {
+    if id.len() > 129 { fail invalid() }
+    let parts = id.split(":")
+    if parts.len() != 2 { fail invalid() }
+    for part in parts {
+        if part.is_empty() || part.len() > 64 { fail invalid() }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') &&
+                (c < '0' || c > '9') && c != '-' && c != '_' {
+                fail invalid()
+            }
+        }
+    }
+    parts[0].clone()
+}
+
+priv fn prep(k: str) -> bool {
+    k == "npc" || k == "faction" || k == "location" || k == "item" || k == "thread" || k == "session"
+}
+
+priv fn check_links(ids: Vec<str>) fails { contract.Problem } {
+    let seen: Set<str> = Set.new()
+    for id in ids {
+        let k = kind(id)?
+        if !(prep(k) || k == "note" || k == "encounter") || !seen.insert(id.clone()) {
+            fail invalid()
+        }
+    }
+}
+
+priv fn check_access(visibility: str, shared: Vec<str>, allowed: Vec<str>) fails { contract.Problem } {
+    if visibility != "private" && visibility != "shared" { fail invalid() }
+    let seen: Set<str> = Set.new()
+    for field in shared {
+        if !allowed.contains(field) || !seen.insert(field.clone()) { fail invalid() }
+    }
+}
+
+priv fn affiliation(body: str) -> Affiliation fails { contract.Problem } {
+    let edge = decode<Affiliation>(body)?
+    if kind(edge.npc)? != "npc" || kind(edge.faction)? != "faction" { fail invalid() }
+    if edge.kind != "membership" && edge.kind != "friendly" && edge.kind != "enemy" && edge.kind != "unclassified" {
+        fail invalid()
+    }
+    check_access(edge.visibility, edge.shared, ["npc", "faction", "kind", "role"])?
+    edge
+}
+
+priv fn encounter(body: str) -> Encounter fails { contract.Problem } {
+    let fight = decode<Encounter>(body)?
+    if fight.name.trim().is_empty() || fight.turn >= fight.participants.len() { fail invalid() }
+    if !fight.map.is_empty() && kind(fight.map)? != "map" { fail invalid() }
+    check_access(fight.visibility, fight.shared, ["name", "map", "participants", "turn"])?
+    let shared = fight.shared.contains("participants")
+    let actors: Set<str> = Set.new()
+    for p in fight.participants {
+        if kind(p.actor)? != "npc" || !actors.insert(p.actor.clone()) { fail invalid() }
+        if !p.token.is_empty() && (fight.map.is_empty() || kind(p.token)? != "token") { fail invalid() }
+        // History shares a whole field. A participant array containing GM
+        // statistics cannot be granted to a narrower reader.
+        if shared && !p.stats.is_empty() { fail invalid() }
+        let seen: Set<str> = Set.new()
+        for condition in p.conditions {
+            if condition.trim().is_empty() || !seen.insert(condition.clone()) { fail invalid() }
+        }
+    }
+    fight
+}
+
+/// A projection of an already validated cache. Labels never confer membership.
+pub fn roster(cache: Map<str, contract.Row>, faction: str) -> Vec<str> fails { contract.Problem } {
+    if kind(faction)? != "faction" { fail invalid() }
+    let .Some(row) = cache.get_view(faction) else { fail invalid() }
+    if row.body == "null" { fail invalid() }
+    let members: Vec<str> = []
+    for id in cache.keys_view() {
+        if !id.starts_with("affiliation:") { continue }
+        let .Some(tie) = cache.get_view(id) else { fail invalid() }
+        if tie.body == "null" { continue }
+        let edge = affiliation(tie.body)?
+        if edge.faction == faction && edge.kind == "membership" { members.push(edge.npc) }
+    }
+    members.sort()
+    members
+}

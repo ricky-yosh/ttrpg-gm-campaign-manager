@@ -1,0 +1,49 @@
+namespace structure;
+
+priv fn catalog_steps() -> str {
+    let s = inn()
+    s.push(r#",{"asset":{"id":"asset:stamp","name":"Stone inn","version":"3","kind":"stamp","origin":"tracing","uncertain":true,"width":12,"height":8,"parts":[{"id":"paint","kind":"stamp","x":0,"y":0,"width":12,"height":8,"color":"556655"}]}},{"asset":{"id":"asset:hidden","name":"Slate","version":"1","kind":"part","origin":"manual","width":12,"height":8,"parts":[{"id":"tile","kind":"roof","x":0,"y":0,"width":12,"height":8,"color":"112233"}]}},{"site":{"id":"plot","x":18,"y":3,"width":12,"height":8,"need":["door"],"assets":["asset:stamp","asset:inn"],"examples":["asset:stamp"]}},{"site":{"id":"empty","x":87,"y":5,"width":33,"height":22}}"#)
+    s
+}
+
+test "brief and ranked catalog are restricted to the approved plot" {
+    let cache = town()
+    let plans = Plans {}
+    let puts = changes(request("0", catalog_steps())?, cache)?
+    install(mut cache, puts, "3")?
+    let selected = r#"{"map":"map:m","site":"plot"}"#
+    let raw = dispatch(mut plans, author(), "map.site", selected, cache, 1)?
+    assert !raw.contains("location:hall") && !raw.contains("asset:hidden")
+    let brief = decode<Brief>(raw)?
+    assert brief.sceneVersion == "3" && brief.version == "1"
+    assert brief.site.examples == ["asset:stamp"]
+    let result = dispatch(mut plans, author(), "assets.find", selected, cache, 2)?
+    assert !result.contains("asset:hidden")
+    let hits = decode<Candidates>(result)?
+    assert hits.candidates.len() == 2
+    assert hits.candidates[0].id == "asset:inn" && hits.candidates[0].entrance
+    assert !hits.candidates[1].editable && !hits.candidates[1].r#match
+    assert result.contains(r#""match":true"#)
+    for query in [r#"{"map":"map:m","site":"empty"}"#, r#"{"map":"map:m","site":"plot","need":"roof","query":"Slate"}"#] {
+        let none = dispatch(mut plans, author(), "assets.find", query, cache, 3)?
+        assert decode<Candidates>(none)?.candidates.is_empty()
+    }
+    let raw_path = r#"{"map":"map:m","site":"plot","query":"../photos"}"#
+    assert (try dispatch(mut plans, author(), "assets.find", raw_path, cache, 4)).is_err()
+}
+
+test "a replacement roof changes only the selected copy and never becomes public automatically" {
+    let cache = town()
+    let puts = changes(request("0", catalog_steps())?, cache)?
+    install(mut cache, puts, "3")?
+    let raw = r#"{"reveal":{"group":"first","part":"roof","visible":true}},{"place":{"id":"second","asset":"asset:inn","x":72,"y":25}},{"swap":{"group":"first","part":"roof","asset":"asset:hidden"}}"#
+    let swapped = changes(request("3", raw)?, cache)?
+    install(mut cache, swapped, "4")?
+    let scene = scene_for(cache, "map:m")?
+    assert scene.groups.get("first")?.parts[3].color == "112233"
+    assert scene.groups.get("second")?.parts[3].color == "334455"
+    assert load<Asset>(cache, "asset:inn")?.parts[3].color == "334455"
+    assert public_parts(cache, "map:m")?.parts.is_empty()
+    let stamp = r#"{"place":{"id":"flat","asset":"asset:stamp","x":80,"y":25}},{"link":{"group":"flat","door":"paint","hall":"location:hall"}}"#
+    assert (try changes(request("4", stamp)?, cache)).is_err()
+}

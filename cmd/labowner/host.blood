@@ -1,0 +1,94 @@
+namespace labowner;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Arm {
+    fault: str,
+    key: str,
+}
+
+@derive(std.Json)
+priv struct Trace {
+    armed: str = "",
+    hits: u64 = 0,
+    last: str = "",
+}
+
+priv struct Harness {
+    peer: u64,
+    playerFd: i32 = 5,
+    binding: str = "",
+    trace: Trace = Trace {},
+}
+
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+
+priv fn command(mut host: Harness, req: wire.Request, owner: wire.Hello) -> str
+    fails { contract.Problem } {
+    let binding = wire.Hello {
+        packageId: owner.packageId.clone(), nonce: owner.nonce.clone(),
+        campaign: owner.campaign.clone(), epoch: owner.epoch.clone(), capabilities: [],
+    }
+    let exact = std.json.encode(binding)
+    if req.method == "hello" {
+        if !host.binding.is_empty() { fail denied() }
+        let supplied = wire.parse_hello(req.params)?
+        if std.json.encode(supplied) != exact { fail contract.Problem { kind: "binding.mismatch" } }
+        host.binding = exact.clone()
+        return exact
+    }
+    if host.binding != exact { fail denied() }
+    let invalid = contract.Problem { kind: "invalid.params" }
+    match req.method {
+        "debug.binding" | "debug.status" => {
+            if req.params != "{}" { fail invalid }
+            if req.method == "debug.binding" { return exact }
+        }
+        "debug.arm" => {
+            let arm = std.json.decode<Arm>(req.params) catch { std.json.Bad { .. } => fail invalid }
+            if arm.fault != "save.before_commit" || arm.key.is_empty() || arm.key.len() > 128 {
+                fail invalid
+            }
+            if !host.trace.armed.is_empty() { fail contract.Problem { kind: "conflict.version" } }
+            host.trace.armed = arm.key
+        }
+        _ => fail contract.Problem { kind: "method.not_found" }
+    }
+    std.json.encode(host.trace)
+}
+
+impl runtime.Host for Harness {
+    fn player(mut host: Harness) -> (str, i32) {
+        // 16 distinct pre-opened stream pairs per owner. Never reuse a
+        // former generation or fall back to a production player.
+        if host.playerFd > 20 { return ("", -1) }
+        let fd = host.playerFd
+        host.playerFd += 1
+        ("", fd)
+    }
+
+    fn event(mut host: Harness, event: ipc.Event, owner: wire.Hello) -> Option<str>
+        fails { contract.Problem } {
+        if event.role != "lab" || event.id != host.peer { fail denied() }
+        if event.kind == "close" {
+            host.binding = ""
+            host.trace.armed = ""
+            return .None
+        }
+        if event.kind == "open" { return .None }
+        let req = wire.parse_request(event.frame)?
+        if req.id.is_empty() { return .None }
+        let result = command(mut host, req, owner) catch {
+            e => return .Some(wire.error(req.id, e))
+        }
+        .Some(wire.result(req.id, result)?)
+    }
+
+    fn before_commit(mut host: Harness, key: str) -> Option<contract.Problem> {
+        if key.is_empty() || host.binding.is_empty() || host.trace.armed != key { return .None }
+        host.trace.armed = ""
+        host.trace.hits += 1
+        host.trace.last = key.clone()
+        .Some(contract.Problem { kind: "storage.write_failed" })
+    }
+}

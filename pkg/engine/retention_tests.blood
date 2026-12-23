@@ -1,0 +1,173 @@
+namespace engine
+
+priv fn note_edit(client: wire.Session, n: u64) -> contract.Edit {
+    let edit = test_edit(client, "n$n", [
+        contract.Put { id: "note:n", body: "{\"session\":\"session:s\",\"text\":\"Turn $n\"}" },
+    ])
+    edit.expected.insert("note:n", "${n - 1}")
+    edit.expected.insert("session:s", "1")
+    edit
+}
+
+@derive(std.Json)
+priv struct HistoryPayload {
+    rows: Vec<contract.Row>,
+    groups: Vec<contract.Group>,
+}
+
+/// Independently price the full encoded change, post-state guards and envelope.
+/// The note has no media and its version always has one decimal digit.
+priv fn reversal_cost(group: contract.Group, edit: contract.Edit) -> u64 {
+    let guards = edit.expected.clone()
+    guards.insert("note:n", group.revision.clone())
+    std.json.encode(group).len() + std.json.encode(guards).len() +
+        r#"{"group":,"expected":,"media":{},"structural":false}"#.len()
+}
+
+priv fn verify_history(mut owner: Owner, client: wire.Session, expected: Vec<contract.Group>, gap: bool)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let cursor = sync.Cursor { after: "2", epoch: client.epoch.clone() }
+    let raw = route(mut owner, client, "state.changesSince", std.json.encode(cursor), 1) { _key => .None }?
+    let part = decode<sync.Part>(raw)?
+    let payload = decode<HistoryPayload>(part.data)?
+    assert part.count == 1 && part.revision == "${revision(owner)}" && part.resyncRequired == gap
+    if gap {
+        assert payload.groups.is_empty() && payload.rows.len() == owner.state.rows.len()
+        let rows: Map<str, contract.Row> = Map.new()
+        for row in payload.rows { rows.insert(row.id.clone(), row.clone()) }
+        assert rows == owner.state.rows
+    } else {
+        assert payload.rows.is_empty() && payload.groups == expected
+    }
+}
+
+test "J1-H.4 and J1-H.5 single-budget boundaries, note admission, exact retries, reopen and restore" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        for trial in ["boundary", "oversize", "restore"] {
+            for budget in ["journal", "activity", "reversal"] {
+                let tmp = std.r#test.TempDir.with_prefix("cgm-history-")?
+                defer tmp.close()?
+                let path = tmp.join("source.campaign")?
+                lifecycle.create(path)?
+                let gap = budget == "journal"
+                let boundary = trial == "boundary"
+                let end: u64 = if boundary { 5 } else { 3 }
+                let (command, receipt, rows, groups, visible, expected, limits, report) = {
+                    let lock = ipc.acquire(path)?
+                    defer ipc.release(move lock)
+                    let owner = open(lock)?
+                    defer close(move owner)?
+                    let client = test_client(owner)
+                    let seed = test_edit(client, "seed", [
+                        contract.Put { id: "session:s", body: r#"{"name":"Game"}"# },
+                        contract.Put { id: "note:n", body: r#"{"session":"session:s","text":"Turn 1"}"# },
+                    ])
+                    let _ = submit(mut owner, client, seed)?
+                    let sample = note_edit(client, 2)
+                    let _ = submit(mut owner, client, sample)?
+                    let sample_group = owner.state.journal[1].clone()
+                    let bytes = std.json.encode(sample_group).len()
+                    let inverse = reversal_cost(sample_group, sample)
+                    let cost = if budget == "reversal" { inverse } else { bytes }
+                    let cap = if boundary { 2 * cost } else { cost - 1 }
+                    let limits = history.Limits {}
+                    if budget == "journal" { limits.journalBytes = cap }
+                    if budget == "activity" { limits.activityBytes = cap }
+                    if budget == "reversal" { limits.reversalBytes = cap }
+                    // Test-only limits. Recreate an empty session stack after calibration.
+                    owner.stack = history.open(owner.state.journal, limits)?
+                    let command = note_edit(client, 3)
+                    let receipt = submit(mut owner, client, command)?
+                    let saved = decode<contract.Receipt>(receipt)?
+                    assert saved.revision == "3" && saved.undoable == (boundary || budget != "reversal")
+                    let committed = owner.state.rows.get("note:n")?
+                    assert committed.version == "3" && committed.body.contains("Turn 3")
+                    let expected: Vec<contract.Group> = []
+                    if boundary || !gap {
+                        expected.push(owner.state.journal[owner.state.journal.len() - 1].clone())
+                    }
+                    if boundary {
+                        for n in 4..=5 {
+                            let edit = note_edit(client, n)
+                            let _ = submit(mut owner, client, edit)?
+                            let group = owner.state.journal[owner.state.journal.len() - 1]
+                            assert std.json.encode(group).len() == bytes && reversal_cost(group, edit) == inverse
+                            expected.push(group.clone())
+                            let start = if n == 4 { 0 } else { 1 }
+                            if gap { assert owner.state.journal == expected.slice(start, expected.len()) }
+                            if budget == "activity" {
+                                assert history.activity(owner.stack, owner.state.journal, 0) == expected.slice(start, expected.len())
+                            }
+                            if budget == "reversal" {
+                                let keys: Vec<str> = if n == 4 { ["n3", "n4"] } else { ["n4", "n5"] }
+                                assert history.keys(owner.stack, false) == keys
+                            }
+                        }
+                    }
+                    let groups = owner.state.journal.clone()
+                    let visible = history.activity(owner.stack, groups, 0)
+                    let undo = history.keys(owner.stack, false)
+                    if !boundary {
+                        assert groups.is_empty() == gap
+                        assert visible.is_empty() == (gap || budget == "activity")
+                        assert undo.is_empty() == (budget == "reversal")
+                    }
+                    if !boundary && budget != "reversal" {
+                        let request = history.Request {
+                            campaign: campaign(owner), epoch: epoch(owner), key: "undo", target: "n3",
+                        }
+                        let inverse = history.reverse(owner.stack, owner.state.rows, request, "history.undo", false)?
+                        assert inverse.rows.len() == 1 && inverse.expected.get("note:n")? == "3"
+                        assert inverse.rows[0].body == sample_group.changes[0].after.body
+                    }
+                    if budget == "reversal" {
+                        let request = history.Request {
+                            campaign: campaign(owner), epoch: epoch(owner), key: "refused", target: "n3",
+                        }
+                        let refused = try route(mut owner, client, "history.undo", std.json.encode(request), 1) { _k => .None }
+                        assert refused.err().unwrap_or(contract.Problem { kind: "" }).kind == "history.expired"
+                        assert storage.lookup(mut owner.db, "refused")?.is_none()
+                    }
+                    verify_history(mut owner, client, expected, gap)?
+                    assert submit(mut owner, client, command)? == receipt
+                    let changed = command.clone()
+                    changed.actor = "human"
+                    let conflict = try submit(mut owner, client, changed)
+                    assert conflict.err().unwrap_or(contract.Problem { kind: "" }).kind == "conflict.key"
+                    assert revision(owner) == end && owner.state.journal == groups && history.keys(owner.stack, false) == undo
+                    let rows = owner.state.rows.clone()
+                    let report = "{\"trial\":\"$trial\",\"budget\":\"$budget\",\"groupBytes\":$bytes,\"reversalBytes\":$inverse,\"cap\":$cap,\"undoable\":${saved.undoable}}\n"
+                    (command, receipt, rows, groups, visible, expected, limits, report)
+                }
+
+                let destination = if trial == "restore" {
+                    let restored = tmp.join("restored.campaign")?
+                    lifecycle.restore(path, restored)?
+                    restored
+                } else { path }
+                let held = ipc.acquire(destination)?
+                defer ipc.release(move held)
+                let restarted = open(held)?
+                defer close(move restarted)?
+                let peer = test_client(restarted)
+                assert history.keys(restarted.stack, false).is_empty() && history.keys(restarted.stack, true).is_empty()
+                restarted.stack = history.open(restarted.state.journal, limits)?
+                assert peer.campaign == command.campaign && restarted.state.rows == rows
+                if trial == "restore" {
+                    assert peer.epoch != command.epoch && restarted.state.journal.is_empty()
+                    let denied = try submit(mut restarted, peer, command)
+                    assert denied.err().unwrap_or(contract.Problem { kind: "" }).kind == "access.denied"
+                    assert storage.lookup(mut restarted.db, "n3")?.is_none()
+                } else {
+                    assert peer.epoch == command.epoch && restarted.state.journal == groups
+                    assert history.activity(restarted.stack, restarted.state.journal, 0) == visible
+                    assert submit(mut restarted, peer, command)? == receipt
+                    verify_history(mut restarted, peer, expected, gap)?
+                }
+                assert revision(restarted) == end
+                assert history.keys(restarted.stack, false).is_empty() && history.keys(restarted.stack, true).is_empty()
+                std.sys.Stdio.write_out(report)?
+            }
+        }
+    }
+}

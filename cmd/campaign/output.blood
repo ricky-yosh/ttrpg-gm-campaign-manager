@@ -1,0 +1,90 @@
+namespace campaign;
+
+@derive(std.Json)
+priv struct Help {
+    source: str,
+    usage: Vec<str>,
+    methods: Vec<str>,
+    notes: Vec<str>,
+}
+
+priv fn help(opts: Options, methods: Vec<str>) -> str {
+    let local = opts.path.is_empty()
+    let source = if local { "local" } else { "owner" }
+    let usage: Vec<str> = [
+        "campaign create PATH.campaign",
+        "campaign backup SOURCE.campaign DEST.campaign",
+        "campaign restore SOURCE.campaign DEST.campaign",
+        "campaign diagnostics list | diagnostics export REF  (local, read only)",
+        "campaign describe METHOD --json  (static schema reference)",
+        "campaign --package PATH [--capability NAME]... [--proof-stdin] COMMAND [--json]",
+        "  hello | rpc METHOD PARAMS_JSON | stdio",
+    ]
+    if methods.contains("catalog.methods") { usage.push("  methods | describe METHOD") }
+    if methods.contains("state.changesSince") && methods.contains("state.continue") {
+        usage.push("  types | list [--type TYPE] | search TEXT [--type TYPE]")
+    }
+    if methods.contains("campaign.edit") {
+        usage.push("  put ID BODY_JSON | delete ID  --expect VERSION --campaign C --epoch E --key KEY [--actor ACTOR] [--prepare]")
+    }
+    if methods.contains("record.get") {
+        usage.push("  head | get ID | npc get ID | roster ID | receipt KEY | activity [--before REV] | history status")
+    }
+    if methods.contains("npc.update") {
+        usage.push("  npc update ID --name NAME --expect VERSION --campaign C --epoch E --key KEY [--actor ACTOR]")
+        usage.push("  edit JSON | token move JSON | pin move JSON | fog edit JSON")
+        usage.push("  undo TARGET_KEY | redo TARGET_KEY  --campaign C --epoch E --key KEY [--actor ACTOR]")
+    }
+    if methods.contains("history.query") {
+        usage.push("  history --target ID [--related] [--limit 1..50] [--since REV | --cursor TOKEN | --checkpoint TOKEN]")
+    }
+    if methods.contains("media.putPart") { usage.push("  media import FILE  (PNG, JPEG or binary P6 PPM)") }
+    if methods.contains("media.getPart") { usage.push("  media export DIGEST NEW.ppm  (never overwrites)") }
+    if methods.contains("media.get") { usage.push("  media get JSON") }
+    if methods.contains("media.getPart") { usage.push("  media get-part JSON") }
+    if methods.contains("media.release") { usage.push("  media release JSON") }
+    if methods.contains("media.put") { usage.push("  media put JSON") }
+    if methods.contains("media.putPart") { usage.push("  media put-part JSON") }
+    if methods.contains("map.replaceImage") { usage.push("  map replace-image JSON") }
+    if methods.contains("map.site") {
+        usage.push("  map site JSON | assets find JSON | map propose JSON | map inspect JSON | map cancel JSON")
+    }
+    if methods.contains("gm.launch") { usage.push("  open  (request a GM window)") }
+    let notes: Vec<str> = [
+        "Use hello to discover campaign and epoch. IDs use kind:slug. Versions are decimal strings.",
+        "Use --json for a result or structured error. rpc emits JSON by default.",
+        "stdio negotiates hello first, then forwards one JSON-RPC 2.0 object per LF-terminated line.",
+        "For scoped paging, pipe the hello proof to --proof-stdin with the same capabilities and live owner.",
+        "After an uncertain write, check its receipt in the original campaign and epoch before retrying.",
+    ]
+    if methods.contains("campaign.edit") {
+        notes.push("Put replaces the whole record. Expect 0 only for a never-used ID. Use the version from get for edits or deletion.")
+        notes.push("Use --prepare --json with put or delete to print the exact guarded edit for submission with edit JSON.")
+    }
+    if methods.contains("media.getPart") || methods.contains("media.putPart") {
+        notes.push("Media import and export keep file paths local. For raw RPC parts use one stdio connection and byte offsets.")
+    }
+    if local { notes.push("Local reference only. Use campaign --package PATH --help for authorized discovery.") }
+    if opts.json { return std.json.encode(Help { source, usage, methods: methods.clone(), notes }) }
+    let title = if local { "Static command reference" } else { "Methods available from this owner" }
+    let lines = std.text.join(usage, "\n")
+    let names = std.text.join(methods, ", ")
+    let hints = std.text.join(notes, "\n")
+    "$lines\n\n$title\n  $names\n\n$hints"
+}
+
+@derive(std.Json)
+priv struct Failure {
+    @std.Json(raw: true) error: str,
+}
+
+priv fn failure(problem: contract.Problem) -> str {
+    let frame = wire.error("", problem)
+    let data = std.json.decode<Failure>(frame) catch { std.json.Bad { .. } => return frame.trim() }
+    std.json.encode(data)
+}
+
+priv fn render(value: str, machine: bool) -> str {
+    if machine { return value.clone() }
+    std.json.format_pretty(value) ?? value.clone()
+}

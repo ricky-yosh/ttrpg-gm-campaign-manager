@@ -1,0 +1,23 @@
+Package {
+    name: "launcher"
+    entry: "launcher.main"
+    ffi: Ffi {
+        symbols: ["cgm_finder_*"]
+        macos: Link {
+            c_sources: ["finder.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"]
+            frameworks: ["AppKit", "Carbon"]
+        }
+    }
+    deps: [
+        Dep { name: "contract" }
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui.app", allow_ffi: true }
+        Dep { name: "launchpad", allow_ffi: true, caps: [.Fs] }
+        Dep { name: "routing", allow_ffi: true }
+        Dep { name: "ipc", allow_ffi: true }
+        Dep { name: "remote", allow_ffi: true }
+        Dep { name: "vault", allow_ffi: true }
+        Dep { name: "lifecycle", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Random, .Stdio] }
+    ]
+}

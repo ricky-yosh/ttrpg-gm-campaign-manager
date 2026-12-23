@@ -1,0 +1,209 @@
+namespace ipc;
+
+priv const MAX_PEERS: u64 = 64
+
+pub struct Event {
+    pub kind: str,
+    pub id: u64 = 0,
+    pub role: str = "",
+    pub frame: str = "",
+}
+
+priv struct Peer {
+    priv fd: i32,
+    priv id: u64,
+    priv role: str,
+    priv opening: bool = true,
+    priv eof: bool = false,
+    priv input: Queue = Queue {},
+    priv output: Queue = Queue {},
+}
+
+priv fn Peer.disconnect(mut peer: Peer) needs { Native } {
+    Native.close(peer.fd)
+    peer.fd = -1
+}
+
+priv fn add(mut server: Server, fd: i32, role: str) -> u64 {
+    server.serial += 1
+    server.peers.push(Peer { fd, role: role.clone(), id: server.serial })
+    server.serial
+}
+
+pub fn inherit(mut server: Server, fd: i32, role: str) -> u64 needs { Native } fails { contract.Problem } {
+    if role.is_empty() || role == "data" { fail issue("access.denied") }
+    for peer in server.peers {
+        if peer.fd == fd { fail issue("invalid.params") }
+    }
+    if server.peers.len() >= MAX_PEERS || Native.stream(fd) == 0 {
+        fail issue("ipc.unavailable")
+    }
+    add(mut server, fd, role)
+}
+
+pub fn launch(mut server: Server, name: str, role: str) -> u64 needs { Native } fails { contract.Problem } {
+    if role.is_empty() || role == "data" { fail issue("access.denied") }
+    verify(server)?
+    if server.peers.len() >= MAX_PEERS || server.children.len() >= MAX_PEERS {
+        fail issue("owner.busy")
+    }
+    let child: i32 = 0
+    let argument = if role == "player" { "" } else { server.path.clone() }
+    let fd = Native.spawn(sibling(name)?, argument, 1, mut child)
+    if fd < 0 { fail issue("ipc.launch") }
+    server.children.push(child)
+    add(mut server, fd, role)
+}
+
+pub fn count(server: Server) -> u64 {
+    let total: u64 = 0
+    for peer in server.peers {
+        if peer.fd >= 0 { total += 1 }
+    }
+    total
+}
+
+/// A positive result is a point-in-time observation, never a lease.
+pub fn alive(server: Server, id: u64) -> bool needs { Native } {
+    for peer in server.peers {
+        if peer.id == id { return Native.alive(peer.fd) != 0 }
+    }
+    false
+}
+
+/// Queued bytes still in the owner, excluding the kernel send buffer.
+pub fn pending(server: Server, id: u64) -> u64 {
+    for peer in server.peers {
+        if peer.id == id { return queue_pending(peer.output) }
+    }
+    0
+}
+
+pub fn drop_client(mut server: Server, id: u64) needs { Native } {
+    for peer in mut server.peers {
+        if peer.id == id { peer.disconnect() }
+    }
+}
+
+pub fn send(mut server: Server, id: u64, frame: str) -> bool needs { Native } {
+    for peer in mut server.peers {
+        if peer.id == id && peer.fd >= 0 {
+            if !framed(frame) || !queue_append(mut peer.output, frame) || !queue_flush(mut peer.output, peer.fd) {
+                peer.disconnect()
+                return false
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn reap(mut server: Server) needs { Native } {
+    let i: u64 = 0
+    while i < server.children.len() {
+        if Native.reap(server.children[i]) == 1 {
+            let _ = server.children.try_remove(i)
+        } else {
+            i += 1
+        }
+    }
+}
+
+priv fn Peer.immediate(mut peer: Peer) -> bool {
+    peer.opening || peer.fd < 0 || queue_ready(mut peer.input) || (peer.eof && queue_pending(peer.output) == 0)
+}
+
+/// A trusted channel stops immediately on loss. A data client may half-close
+/// its request stream and continue reading the queued replies.
+priv fn Peer.service(mut peer: Peer, flags: u8) -> Option<Event> needs { Native } {
+    let trusted = peer.role != "data"
+    if trusted && flags & 4 != 0 { peer.disconnect() }
+    if peer.fd >= 0 && peer.opening {
+        peer.opening = false
+        return .Some(Event { kind: "open", id: peer.id, role: peer.role.clone() })
+    }
+    if peer.fd >= 0 && flags & 6 != 0 && !queue_flush(mut peer.output, peer.fd) {
+        peer.disconnect()
+    }
+    if peer.fd >= 0 && flags & 5 != 0 && !peer.eof && !queue_ready(mut peer.input) {
+        let n = queue_receive(mut peer.input, peer.fd)
+        if n == -1 || (trusted && n == 0) { peer.disconnect() }
+        if n == 0 { peer.eof = true }
+    }
+    if peer.fd >= 0 && queue_ready(mut peer.input) {
+        let frame = queue_line(mut peer.input) catch {
+            contract.Problem { .. } => {
+                peer.disconnect()
+                return .None
+            }
+        }
+        return .Some(Event { kind: "frame", id: peer.id, role: peer.role.clone(), frame })
+    }
+    if peer.fd >= 0 && peer.eof && queue_pending(peer.output) == 0 { peer.disconnect() }
+    .None
+}
+
+priv fn service(mut server: Server, index: u64, flags: u8) -> Option<Event> needs { Native } {
+    let event = server.peers[index].service(flags)
+    if server.peers[index].fd < 0 {
+        let .Some(peer) = server.peers.try_remove(index) else { return .None }
+        return .Some(Event { kind: "close", id: peer.id, role: peer.role })
+    }
+    event
+}
+
+/// Return one event at a time. Buffered input never blocks another client or
+/// delays a safety disconnect behind ordinary work.
+pub fn next(mut server: Server, timeoutMs: u64) -> Event needs { Native } fails { contract.Problem } {
+    let deadline = now_ms().saturating_add(timeoutMs)
+    while true {
+        if Native.stopping() != 0 { return Event { kind: "stop" } }
+        reap(mut server)
+        let fds: Vec<i32> = []
+        let flags: Vec<u8> = []
+        let delay = wait_ms(deadline)
+        for peer in mut server.peers {
+            if peer.immediate() { delay = 0 }
+            fds.push(peer.fd)
+            let interest: u8 = if peer.eof { 0 } else { 1 }
+            flags.push(if queue_pending(peer.output) > 0 { interest | 2 } else { interest })
+        }
+        let n = fds.len()
+        // Reserve four slots for trusted children even under ordinary load.
+        fds.push(if n < MAX_PEERS - 4 { server.listener } else { -1 })
+        flags.push(1)
+        if Native.poll(fds, mut flags.items.slice_mut(0, n + 1), delay) < 0 {
+            fail issue("ipc.unavailable")
+        }
+        if Native.stopping() != 0 { return Event { kind: "stop" } }
+        verify(server)?
+        for i in 0..n {
+            if server.peers[i].role != "data" && Native.alive(server.peers[i].fd) == 0 {
+                if service(mut server, i, 4) is .Some(event) { return event }
+            }
+        }
+        for first in [true, false] {
+            for i in 0..n {
+                if server.peers[i].role != "data" && (server.peers[i].role == "player") == first {
+                    if service(mut server, i, flags[i]) is .Some(event) { return event }
+                }
+            }
+        }
+        for offset in 0..n {
+            let i = (server.cursor + offset) % n
+            if server.peers[i].role == "data" {
+                if service(mut server, i, flags[i]) is .Some(event) {
+                    server.cursor = i + 1
+                    return event
+                }
+            }
+        }
+        if flags[n] & 4 != 0 { fail issue("ipc.unavailable") }
+        if flags[n] & 1 != 0 {
+            let fd = Native.accept(server.listener)
+            if fd >= 0 { let _ = add(mut server, fd, "data") }
+        }
+        if now_ms() >= deadline { return Event { kind: "timeout" } }
+    }
+    Event { kind: "timeout" }
+}

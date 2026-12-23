@@ -1,0 +1,50 @@
+namespace gmactivity;
+
+priv enum Request { None, Read, Set(bool), Preview(str) }
+
+priv struct Reports {
+    safe: bool = false,
+    open: bool = false,
+    request: Request = .None,
+    recording: Option<diagnostics.Recording> = .None,
+    listing: diagnostics.Listing = diagnostics.Listing {},
+    selected: str = "",
+    preview: Option<diagnostics.Preview> = .None,
+    error: bool = false,
+}
+
+priv fn perform(mut reports: Reports, move request: Request)
+    needs { diagnostics.Log } fails { contract.Problem }
+{
+    match move request {
+        .None => return,
+        .Read => {
+            reports.recording = .Some(diagnostics.recording()?)
+            reports.listing = diagnostics.list()?
+        },
+        .Set(enabled) => { reports.recording = .Some(diagnostics.set_recording(enabled)?) },
+        .Preview(reference) => {
+            reports.preview = .Some(diagnostics.preview(reference, reports.safe)?)
+            reports.selected = reference
+        },
+    }
+}
+
+/// Only explicit window actions do local I/O. A routing failure invalidates
+/// the entire inspector, including any queued action and any prior error.
+pub fn service(mut s: State, confirmed: bool) -> bool needs { diagnostics.Log } {
+    if !confirmed {
+        let changed = s.reports.open || s.confirm.is_some()
+        leave_settings(mut s)
+        s.reports.safe = false
+        return changed
+    }
+    s.reports.safe = true
+    if !s.reports.open || s.reports.request is .None { return false }
+    let request = std.mem.replace(mut s.reports.request, Request.None)
+    s.reports.error = false
+    perform(mut s.reports, move request) catch {
+        contract.Problem { .. } => s.reports.error = true
+    }
+    true
+}

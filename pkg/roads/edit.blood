@@ -1,0 +1,214 @@
+namespace roads;
+
+priv fn touches(net: Network, id: str, node: str) -> bool {
+    if net.nodes.get_view(node) is .Some(n) && !n.door.is_empty() { return true }
+    for key in net.details.keys_view() {
+        if net.details.get_view(key) is .Some(d) && d.anchor == node { return true }
+    }
+    for key in net.runs.keys_view() {
+        if key == id { continue }
+        if net.runs.get_view(key) is .Some(run) {
+            for leg in run.legs {
+                if leg.a == node || leg.b == node { return true }
+            }
+        }
+    }
+    false
+}
+
+/// Keep outside legs byte-for-byte. Replacing the middle of an approach
+/// cannot strand an existing branch, door or sign without a reviewed break.
+priv fn reroute(net: Network, op: Op, replacement: Vec<Leg>) -> Run fails { contract.Problem } {
+    let run = net.runs.get(op.id) ?? fail invalid()
+    let first = op.line[0]
+    let last = op.line[op.line.len() - 1]
+    let begin = run.legs.len()
+    let end: u64 = 0
+    for i in 0..run.legs.len() {
+        if run.legs[i].a == first { begin = i }
+        if run.legs[i].b == last { end = i + 1 }
+    }
+    if begin >= end { fail invalid() }
+    for i in begin+1..end {
+        let node = run.legs[i].a
+        let .Some(n) = net.nodes.get_view(node) else { fail invalid() }
+        if !op.line.contains(node) && !n.blocked && touches(net, op.id, node) { fail conflict(node) }
+    }
+    let legs = run.legs.slice(0, begin)
+    for leg in replacement { legs.push(leg.clone()) }
+    // Blend the new end pieces into neighboring palettes. Keep both outer
+    // stretches untouched, including any previously agreed seam colors.
+    if begin > 0 {
+        let .Some(left) = net.brushes.get_view(run.legs[begin - 1].brush) else { fail invalid() }
+        if left.blend { legs[begin].entry = left.stones.get(0) ?? fail invalid() }
+    }
+    if end < run.legs.len() {
+        let .Some(right) = net.brushes.get_view(run.legs[end].brush) else { fail invalid() }
+        if right.blend { legs[begin + replacement.len() - 1].exit = right.stones.get(0) ?? fail invalid() }
+    }
+    for i in end..run.legs.len() { legs.push(run.legs[i].clone()) }
+    run.legs = move legs
+    run
+}
+
+priv fn existing_piece(net: Network, id: str) -> Piece fails { contract.Problem } {
+    for key in net.runs.keys_view() {
+        let .Some(run) = net.runs.get_view(key) else { fail invalid() }
+        for leg in run.legs {
+            for p in leg.pieces {
+                if p.id == id { return p.clone() }
+            }
+        }
+    }
+    fail invalid()
+}
+
+priv fn omit(mut net: Network, op: Op) fails { contract.Problem } {
+    let run = net.runs.get(op.id) ?? fail invalid()
+    let found = false
+    for leg in mut run.legs {
+        for i in 0..leg.pieces.len() {
+            if leg.pieces[i].id == op.piece {
+                leg.omitted.push(op.piece.clone())
+                found = true
+                break
+            }
+        }
+    }
+    if !found { fail invalid() }
+    net.runs.insert(op.id.clone(), move run)
+}
+
+priv fn sample(net: Network, op: Op) -> Brush fails { contract.Problem } {
+    if op.line.len() != 2 { fail invalid() }
+    let .Some(run) = net.runs.get_view(op.brush) else { fail invalid() }
+    for leg in run.legs {
+        if leg.a == op.line[0] && leg.b == op.line[1] && !leg.pieces.is_empty() {
+            return net.brushes.get(leg.brush) ?? fail invalid()
+        }
+    }
+    fail invalid()
+}
+
+priv fn change_node(mut net: Network, op: Op) fails { contract.Problem } {
+    if op.kind == "node" {
+        let .Some(n) = op.node else { fail invalid() }
+        if net.nodes.contains(op.id) || n.blocked || (!n.door.is_empty() && (n.site.x != 0 || n.site.y != 0)) {
+            fail invalid()
+        }
+        net.nodes.insert(op.id.clone(), n.clone())
+        return
+    }
+    let n = net.nodes.get(op.id) ?? fail invalid()
+    if op.kind == "move" {
+        let .Some(input) = op.node else { fail invalid() }
+        if !n.door.is_empty() || input != (Node { site: input.site }) { fail invalid() }
+        n.site = input.site
+        let runs: Map<str, Run> = Map.new()
+        for key in net.runs.keys_view() {
+            let run = net.runs.get(key) ?? fail invalid()
+            for leg in mut run.legs {
+                if leg.a == op.id || leg.b == op.id { leg.omitted.clear() }
+            }
+            runs.insert(key.clone(), move run)
+        }
+        net.runs = move runs
+    } else {
+        n.blocked = true
+        // The former door's private step location is now an independent site.
+        if !n.door.is_empty() { n.visible = false }
+        n.door = ""
+    }
+    net.nodes.insert(op.id.clone(), move n)
+}
+
+/// Each operation changes authored inputs only. Validate the complete result
+/// before returning it to the structural proposal.
+pub fn edit(network: Network, op: Op, width: u64, height: u64, doors: Map<str, Point>) -> Network fails { contract.Problem } {
+    if !slug(op.id) { fail invalid() }
+    let net = network.clone()
+    let allowed = Op { kind: op.kind.clone(), id: op.id.clone() }
+    match op.kind {
+        "node" | "move" | "disconnect" => {
+            if op.kind != "disconnect" { allowed.node = op.node.clone() }
+            change_node(mut net, op)?
+        }
+        "brush" | "sample" => {
+            if net.brushes.contains(op.id) { fail invalid() }
+            let brush = if op.kind == "sample" {
+                allowed.brush = op.brush.clone()
+                allowed.line = op.line.clone()
+                sample(net, op)?
+            } else {
+                allowed.recipe = op.recipe.clone()
+                let .Some(b) = op.recipe else { fail invalid() }
+                b.clone()
+            }
+            net.brushes.insert(op.id.clone(), move brush)
+        }
+        "draw" | "reroute" => {
+            if op.line.len() < 2 || !net.brushes.contains(op.brush) { fail invalid() }
+            if op.line.len() > 256 { fail limit() }
+            allowed.line = op.line.clone()
+            allowed.brush = op.brush.clone()
+            let legs: Vec<Leg> = []
+            for i in 1..op.line.len() {
+                legs.push(Leg { a: op.line[i - 1].clone(), b: op.line[i].clone(), brush: op.brush.clone() })
+            }
+            let run = if op.kind == "draw" {
+                if net.runs.contains(op.id) { fail invalid() }
+                allowed.access = op.access.clone()
+                allowed.visible = op.visible
+                allowed.order = op.order
+                Run { legs, access: op.access.clone() ?? Pass {}, visible: op.visible, order: op.order }
+            } else {
+                reroute(net, op, legs)?
+            }
+            net.runs.insert(op.id.clone(), move run)
+        }
+        "access" => {
+            let .Some(pass) = op.access else { fail invalid() }
+            allowed.access = op.access.clone()
+            let run = net.runs.get(op.id) ?? fail invalid()
+            run.access = pass.clone()
+            net.runs.insert(op.id.clone(), move run)
+        }
+        "clear" => {
+            let .Some(area) = op.opening else { fail invalid() }
+            if net.openings.contains(op.id) || (!area.door.is_empty() && (area.site.x != 0 || area.site.y != 0)) { fail invalid() }
+            allowed.opening = op.opening.clone()
+            net.openings.insert(op.id.clone(), area.clone())
+        }
+        "uncover" => {
+            if net.openings.shift_remove(op.id).is_none() { fail invalid() }
+        }
+        "release" => {
+            if net.details.shift_remove(op.id).is_none() && net.fixed.shift_remove(op.id).is_none() { fail invalid() }
+        }
+        "detail" => {
+            let .Some(mark) = op.detail else { fail invalid() }
+            if net.details.contains(op.id) || net.fixed.contains(op.id) ||
+                (!mark.anchor.is_empty() && (mark.site.x != 0 || mark.site.y != 0)) { fail invalid() }
+            allowed.detail = op.detail.clone()
+            net.details.insert(op.id.clone(), mark.clone())
+        }
+        "delete" => {
+            allowed.piece = op.piece.clone()
+            omit(mut net, op)?
+        }
+        "protect" => {
+            if net.details.contains(op.id) || net.fixed.contains(op.id) { fail invalid() }
+            allowed.piece = op.piece.clone()
+            allowed.dx = op.dx
+            allowed.dy = op.dy
+            allowed.visible = op.visible
+            let piece = existing_piece(net, op.piece)?
+            piece.start = shifted(piece.start, op.dx, op.dy)?
+            piece.last = shifted(piece.last, op.dx, op.dy)?
+            net.fixed.insert(op.id.clone(), Fixed { piece, visible: op.visible })
+        }
+        _ => fail invalid()
+    }
+    if op != allowed { fail invalid() }
+    refit(net, width, height, doors)?
+}

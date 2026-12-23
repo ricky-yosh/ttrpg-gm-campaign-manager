@@ -1,0 +1,124 @@
+namespace structure;
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn excess() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+priv fn stale() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+
+priv fn decode<T: std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch {
+        std.json.Bad { .. } => fail invalid()
+    }
+}
+
+priv fn slug(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '_') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn ref_id(id: str, prefix: str) -> bool {
+    id.starts_with(prefix) && slug(id[prefix.len()..id.len()])
+}
+
+priv fn hex(value: str, length: u64) -> bool {
+    if value.len() != length { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(b >= 'a' && b <= 'f' || b >= '0' && b <= '9') { return false }
+    }
+    true
+}
+
+priv fn current(cache: Map<str, contract.Row>, id: str) -> str {
+    if cache.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+priv fn live(cache: Map<str, contract.Row>, id: str) -> bool {
+    if cache.get_view(id) is .Some(row) { return row.body != "null" }
+    false
+}
+
+priv fn load<T: std.Json>(cache: Map<str, contract.Row>, id: str) -> T fails { contract.Problem } {
+    let .Some(row) = cache.get_view(id) else { fail invalid() }
+    decode<T>(row.body)?
+}
+
+priv fn dimension(n: u64) -> bool { n > 0 && n <= 1048576 }
+
+priv fn dimensions(cache: Map<str, contract.Row>, map: str) -> Dimensions fails { contract.Problem } {
+    if !ref_id(map, "map:") { fail invalid() }
+    let dim = load<Dimensions>(cache, map)?
+    if !dimension(dim.width) || !dimension(dim.height) { fail invalid() }
+    dim
+}
+
+priv fn scene_id(map: str) -> str { "scene:${map[4..map.len()]}" }
+
+pub fn attached(cache: Map<str, contract.Row>, map: str) -> bool {
+    ref_id(map, "map:") && live(cache, scene_id(map))
+}
+
+priv fn scene_for(cache: Map<str, contract.Row>, map: str) -> Scene fails { contract.Problem } {
+    if !ref_id(map, "map:") { fail invalid() }
+    if !attached(cache, map) { return Scene { map: map.clone() } }
+    let scene = load<Scene>(cache, scene_id(map))?
+    if scene.map != map { fail invalid() }
+    scene
+}
+
+pub fn kind(k: str) -> bool { k == "scene" || k == "asset" }
+
+/// Local IDs never leave the scene. Only references to other rows belong in the
+/// campaign's incoming-link collections and historical access classifications.
+pub fn links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
+    let refs: Map<str, Vec<str>> = Map.new()
+    if row.body == "null" || row.id.starts_with("asset:") { return refs }
+    if !row.id.starts_with("scene:") { fail invalid() }
+    let scene = decode<Scene>(row.body)?
+    refs.insert("map", [scene.map.clone()])
+    let groups: Vec<str> = []
+    for id in scene.groups.keys_view() {
+        let .Some(group) = scene.groups.get_view(id) else { fail invalid() }
+        groups.push(group.asset.clone())
+        for part in group.sources.keys_view() {
+            groups.push(group.sources.get(part) ?? "")
+        }
+        for part in group.halls.keys_view() {
+            groups.push(group.halls.get(part) ?? "")
+        }
+    }
+    let sites: Vec<str> = []
+    for id in scene.sites.keys_view() {
+        let .Some(site) = scene.sites.get_view(id) else { fail invalid() }
+        for asset in site.assets { sites.push(asset.clone()) }
+    }
+    if !groups.is_empty() { refs.insert("groups", move groups) }
+    if !sites.is_empty() { refs.insert("sites", move sites) }
+    refs
+}
+
+pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
+    for id in cache.keys_view() {
+        if !id.starts_with("asset:") && !id.starts_with("scene:") { continue }
+        let .Some(row) = cache.get_view(id) else { fail invalid() }
+        if row.body == "null" { continue }
+        if row.body.len() > 262144 { fail excess() }
+        if id.starts_with("asset:") {
+            let asset = decode<Asset>(row.body)?
+            if id != asset.id { fail invalid() }
+            validate_asset(asset)?
+        } else {
+            let scene = decode<Scene>(row.body)?
+            let dim = dimensions(cache, scene.map)?
+            if id != scene_id(scene.map) { fail invalid() }
+            validate_scene(scene, dim, cache)?
+        }
+    }
+}

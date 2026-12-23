@@ -1,0 +1,57 @@
+namespace player;
+
+// Temporary build only. Use the production receiver, changing just the
+// route and final submission to a hidden Metal target with pixel checks.
+priv struct Output {
+    window: ui.Window,
+    width: f32 = 32.0,
+    height: f32 = 32.0,
+    shown: bool = false,
+    loseAfterSwap: bool,
+    trace: str = "",
+}
+
+priv fn valid(output: Output, visible: bool) -> bool needs { ui.WindowHost, routing.Native } {
+    output.window.is_open() && visible == output.shown && !(output.loseAfterSwap && output.trace == "KAB")
+}
+
+priv fn reveal(mut output: Output) needs { ui.WindowHost } { output.shown = true }
+
+priv fn submit(mut output: Output, kind: ui.engine.FrameKind) -> bool needs { ui.WindowHost } {
+    if output.window.flush_offscreen("", kind, false) == 0 { return false }
+    let size = output.window.pixel_size()
+    if size.h != size.w || size.h < 32 || size.h > 64 { return false }
+    let n = size.w.to_u64() * size.h.to_u64()
+    let bytes = Vec.filled<u8>(n * 4, 0)
+    if output.window.read_pixels(mut bytes.items.slice_mut(0, n * 4)) != n * 4 { return false }
+    let blue: u8 = if output.trace == "K" { 255 } else { 0 }
+    let green: u8 = if output.trace == "KA" { 255 } else { 0 }
+    for i in 0..n {
+        let at = i * 4
+        if bytes[at] != blue || bytes[at + 1] != green || bytes[at + 2] != 0 || bytes[at + 3] != 255 {
+            return false
+        }
+    }
+    output.trace.push(if blue > 0 { "A" } else if green > 0 { "B" } else { "K" })
+    true
+}
+
+priv fn trial(lose: bool) -> bool needs { ipc.Native, vault.Native, routing.Native, ui.WindowHost } fails { contract.Problem } {
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let receiver = arm(mut channel)?
+    let window = ui.Window.open(32.0, 32.0, "Campaign Player", .Dark,
+        .OverlayHud { start_hidden: true, ignores_mouse: true })
+    let out = Output { window: move window, loseAfterSwap: lose }
+    defer out.window.close()
+    if !out.window.is_open() { return false }
+    let _ = try serve(mut channel, mut out, move receiver)
+    out.trace == "KABK"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native, vault.Native, routing.Native, ui.WindowHost } {
+        let lose = std.os.args()[0] == "route"
+        if (trial(lose) ?? false) { 0 } else { 1 }
+    }
+}

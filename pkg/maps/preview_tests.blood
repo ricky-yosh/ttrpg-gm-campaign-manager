@@ -1,0 +1,125 @@
+namespace maps;
+
+priv fn context() -> Context { Context { campaign: "c", epoch: "e", generation: 5 } }
+
+priv fn cell(row: u64, col: u64) -> Sample {
+    Sample { x: (2 * col + 1).to_f64(), y: (2 * row + 1).to_f64() }
+}
+
+test "J2-M.1 brush path excludes cells already at the fixed value" {
+    for value in 0..=1 {
+        let before = if value == 1 { "0800" } else { "f7ff" }
+        let after = if value == 1 { "0e20" } else { "f1df" }
+        let rows = fixture(small(), Fog { map: "map:m", cells: before })
+        let initial = rows.clone()
+        let b = begin_brush(context(), rows, "fog:f", value, 0)?
+        for p in [cell(1, 0), cell(1, 1), cell(1, 2), cell(2, 2), cell(1, 2)] {
+            b.sample(p)?
+        }
+        assert !b.changed(0, 1)
+        assert b.changed(1, 1)
+        assert b.changed(2, 2)
+        assert rows == initial
+        let .Some(cmd) = b.release(context(), rows, "brush", cell(1, 2))? else { fail invalid() }
+        assert cmd.runs == [[1, 1, 3], [2, 2, 3]]
+        assert cmd.value == value
+        assert cmd.actor == "human"
+        assert cmd.expected == guards("fog:f")
+        assert !b.changed(2, 2)
+        assert b.release(context(), rows, "duplicate", cell(1, 3))?.is_none()
+        let patch = edit("fog.edit", std.json.encode(cmd), rows)?
+        assert decode<Fog>(patch.rows[0].body)?.cells == after
+        assert rows == initial
+    }
+}
+
+test "J2-M.1 token ghost stays local and releases once" {
+    let rows = fixture(small(), Fog { map: "map:m" })
+    let initial = rows.clone()
+    let d = begin_drag(context(), rows, "token:t")?
+    for i in 0..120 {
+        d.sample(cell(i % 4, i % 4))
+        assert rows == initial
+    }
+    assert d.ghost() == .Some(Point { x: 7, y: 7 })
+    let .Some(cmd) = d.release(context(), rows, "move", cell(3, 3)) else { fail invalid() }
+    assert d.ghost().is_none()
+    assert d.release(context(), rows, "second", cell(1, 2)).is_none()
+    assert cmd.x == 7
+    assert cmd.y == 7
+    assert cmd.key == "move"
+    assert cmd.expected == guards("token:t")
+    let patch = edit("token.move", std.json.encode(cmd), rows)?
+    assert patch.rows.len() == 1
+    assert rows == initial
+}
+
+test "J2-M.1 cancel, disconnection, off-map, no change or stale guard submit nothing" {
+    let rows = fixture(small(), Fog { map: "map:m", cells: "8000" })
+    for reason in ["Escape", "lost capture", "reconnect", "outside", "unchanged", "map:m", "target"] {
+        let current = rows.clone()
+        let ctx = context()
+        let d = begin_drag(ctx, rows, "token:t")?
+        let b = begin_brush(ctx, rows, "fog:f", 1, 0)?
+        let p = cell(2, 1)
+        d.sample(p)
+        b.sample(cell(0, 0))?
+        if reason == "Escape" || reason == "lost capture" {
+            d.cancel()
+            b.cancel()
+        } else if reason == "reconnect" {
+            ctx.generation += 1
+        } else if reason == "outside" {
+            p.x = -0.25
+        } else if reason == "unchanged" {
+            p = cell(0, 0)
+        } else {
+            let ids: Vec<str> = if reason == "target" { ["token:t", "fog:f"] } else { ["map:m"] }
+            for id in ids {
+                let row = current.get(id)?
+                row.version = "5"
+                current.insert(id.clone(), row)
+            }
+        }
+        assert d.release(ctx, current, "m", p).is_none()
+        assert b.release(ctx, current, "b", p)?.is_none()
+        assert d.release(context(), rows, "again", cell(2, 1)).is_none()
+        assert b.release(context(), rows, "again", cell(2, 1))?.is_none()
+    }
+}
+
+// Invert a screen pan of (11, 7) and the display zoom before sampling.
+priv fn screen(x: f64, y: f64, zoom: f64) -> Sample {
+    Sample { x: (x - 11.0) / zoom, y: (y - 7.0) / zoom }
+}
+
+test "J2-M.3 clipped brush and grid midpoint ties agree at both zooms" {
+    let m = MapRecord {
+        name: "Bridge", width: 16, height: 16, originX: 1, originY: 1, gridSize: 4, snap: true,
+        fogWidth: 4, fogHeight: 4,
+    }
+    let rows = fixture(m, Fog { map: "map:m" })
+    let zooms: Vec<f64> = [1.0, 2.0]
+    for zoom in zooms {
+        let d = begin_drag(context(), rows, "token:t")?
+        let left = screen(11.0 + 4.75 * zoom, 7.0 + 3.0 * zoom, zoom)
+        let tie = screen(11.0 + 5.0 * zoom, 7.0 + 3.0 * zoom, zoom)
+        d.sample(left)
+        assert d.ghost() == .Some(Point { x: 3, y: 3 })
+        d.sample(tie)
+        assert d.ghost() == .Some(Point { x: 7, y: 3 })
+        let .Some(cmd) = d.release(context(), rows, "drop", tie) else { fail invalid() }
+        let moved = edit("token.move", std.json.encode(cmd), rows)?
+        let token = decode<Token>(moved.rows[0].body)?
+        assert token.x == 7 && token.y == 3
+        let b = begin_brush(context(), rows, "fog:f", 1, 1)?
+        let a = screen(11.0 + 2.0 * zoom, 7.0 + 2.0 * zoom, zoom)
+        let z = screen(11.0 + 10.0 * zoom, 7.0 + 2.0 * zoom, zoom)
+        b.sample(a)?
+        if zoom == 1.0 { b.sample(screen(17.0, 9.0, zoom))? }
+        let .Some(stroke) = b.release(context(), rows, "reveal", z)? else { fail invalid() }
+        assert stroke.runs == [[0, 0, 4], [1, 0, 4]]
+        let result = edit("fog.edit", std.json.encode(stroke), rows)?
+        assert decode<Fog>(result.rows[0].body)?.cells == "ff00"
+    }
+}

@@ -1,0 +1,81 @@
+namespace desktop;
+
+priv fn issue(kind: str) -> contract.Problem {
+    contract.Problem { kind: kind.clone() }
+}
+
+@derive(Copy, std.Eq)
+priv enum Port { Records, Map, Author, Activity, Puzzle, History, Table }
+
+priv struct Request {
+    method: str,
+    params: str,
+    port: Port = .Table,
+}
+
+priv struct Control {
+    trusted: bool = true,
+    serial: u64 = 0,
+    method: str = "",
+    port: Port = .Table,
+    expires: u64 = 0,
+    stopQueued: bool = false,
+    cancelStart: bool = false,
+}
+
+/// No control grant, client token or endpoint is read from arguments or files.
+priv fn handshake(mut channel: ipc.Client) -> wire.Hello needs { ipc.Native } fails { contract.Problem } {
+    let offer = wire.Hello { packageId: "", nonce: "", campaign: "", epoch: "", capabilities: [] }
+    ipc.write(mut channel, wire.request("hello", "hello", std.json.encode(offer))?, 1000)?
+    let hello = wire.check_hello(wire.parse_response(ipc.read(mut channel, 3000)?, "hello")?, offer)?
+    if hello.capabilities != ["gm.control"] || hello.proof.is_empty() { fail issue("access.denied") }
+    hello
+}
+
+/// Child views can never request a presenter method or supply a role.
+priv fn privileged(port: Port, method: str) -> bool {
+    match port {
+        .History => method == "history.undo" || method == "history.redo"
+        .Puzzle => method == "puzzle.start" || method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish"
+        .Activity => method == "history.clearActivity" || method == "history.clearUndo" || method == "media.collect"
+        .Author => method == "map.offers" || method == "map.review" || method == "map.apply" ||
+            method == "map.cancel" || method == "history.undo" || method == "history.redo"
+        _ => false
+    }
+}
+
+priv fn send(mut ctrl: Control, mut channel: ipc.Client, move request: Request)
+    needs { ipc.Native } fails { contract.Problem } {
+    if !ctrl.trusted { fail issue("access.denied") }
+    if !ctrl.method.is_empty() { fail issue("busy") }
+    ctrl.serial += 1
+    let packet = wire.request("gm${ctrl.serial}", request.method, request.params)?
+    ctrl.method = request.method
+    ctrl.port = request.port
+    ipc.write(mut channel, packet, 75)?
+    ctrl.expires = ipc.now_ms() + 3000
+}
+
+/// A single correlated control reply per turn. Never wait on the owner while
+/// processing a focus, IME or pointer callback. A lost reply is never retried.
+priv fn poll(mut ctrl: Control, mut channel: ipc.Client, now: u64) -> Option<gmview.Reply>
+    needs { ipc.Native } fails { contract.Problem } {
+    if !ipc.connected(channel) { fail issue("ipc.closed") }
+    if ctrl.method.is_empty() { return .None }
+    let line = ipc.read(mut channel, 1) catch {
+        e => {
+            if e.kind == "ipc.timeout" && now < ctrl.expires { return .None }
+            fail e
+        }
+    }
+    let reply = gmview.Reply { method: ctrl.method.clone() }
+    reply.value = wire.parse_response(line, "gm${ctrl.serial}") catch {
+        e => {
+            if e.kind == "invalid.response" { fail e }
+            reply.error = e.kind
+            ""
+        }
+    }
+    ctrl.method = ""
+    .Some(reply)
+}

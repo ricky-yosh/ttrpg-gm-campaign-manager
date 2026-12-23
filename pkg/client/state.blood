@@ -1,0 +1,145 @@
+namespace client;
+
+/// UI-owned values. Data replies never navigate, change focus or restore overlays.
+@derive(std.Eq)
+pub struct Editor {
+    pub route: str = "",
+    pub focus: str = "",
+    pub composition: str = "",
+    pub search: str = "",
+    pub caret: u64 = 0,
+    pub anchor: u64 = 0,
+    pub scroll: u64 = 0,
+}
+
+@derive(Copy)
+priv struct Recovery {
+    first: u64,
+    last: u64,
+    snapshot: bool,
+}
+
+/// One private GM instance per campaign. No player serialization or control token.
+pub struct State {
+    pub cache: sync.Cache,
+    pub editor: Editor = Editor {},
+    pub panel: Panel = Panel {},
+    pub mapOpen: bool = false,
+    priv returnTo: Option<Editor> = .None,
+    pub drafts: Map<str, Draft> = Map.new(),
+    pub follow: bool = false,
+    pub reduced: bool = false,
+    pub isolated: bool = false,
+    priv binding: sync.Binding,
+    priv connected: bool = false,
+    priv installed: bool = false,
+    priv checked: u64 = 0,
+    priv recovery: Option<Recovery> = .None,
+    priv pending: Option<Pending> = .None,
+    priv activity: Activity = Activity {},
+    priv cues: Map<str, Cue> = Map.new(),
+    priv held: bool = false,
+}
+
+pub fn open() -> State {
+    State {
+        cache: sync.cache(),
+        binding: sync.Binding { identity: "", nonce: "", campaign: "", epoch: "", connection: 0 },
+    }
+}
+
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn conflict() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+
+priv fn check(state: State, binding: sync.Binding) fails { contract.Problem } {
+    if !state.connected || state.binding != binding { fail denied() }
+}
+
+priv fn offline(mut state: State) {
+    sync.disconnect(mut state.cache)
+    state.connected = false
+    state.cues.clear()
+    state.held = false
+    dismiss(mut state)
+}
+
+pub fn disconnect(mut state: State, binding: sync.Binding, blocked: bool) fails { contract.Problem } {
+    check(state, binding)?
+    offline(mut state)
+    if blocked { sync.block(mut state.cache) }
+}
+
+/// A changed package or restored epoch needs confirmation and a fresh State.
+/// The isolated instance preserves unsaved text only for manual recovery.
+pub fn attach(mut state: State, binding: sync.Binding, nowMs: u64) -> sync.Cursor fails { contract.Problem } {
+    if state.isolated || binding.connection <= state.binding.connection { fail denied() }
+    offline(mut state)
+    if state.binding.connection > 0 && (state.binding.identity != binding.identity ||
+        state.binding.campaign != binding.campaign || state.binding.epoch != binding.epoch) {
+        state.isolated = true
+        state.activity = Activity {}
+        state.recovery = .None
+        fail denied()
+    }
+    let cursor = sync.attach(mut state.cache, binding)?
+    state.binding = binding.clone()
+    state.connected = true
+    state.checked = nowMs
+    cursor
+}
+
+/// onFocus is a focus event, not the window's current focus state.
+pub fn head_due(mut state: State, nowMs: u64, onFocus: bool) -> bool {
+    if !state.connected { return false }
+    if !onFocus && nowMs >= state.checked && nowMs - state.checked < 5000 { return false }
+    state.checked = nowMs
+    true
+}
+
+pub fn observe(mut state: State, binding: sync.Binding, status: sync.Head) fails { contract.Problem } {
+    sync.observe(mut state.cache, binding, status)?
+    prune(mut state)
+}
+
+pub fn summary(state: State) -> str {
+    let .Some(range) = state.recovery else { return "" }
+    if state.cache.stale { return "" }
+    if range.snapshot {
+        if range.last <= state.cache.cutoff { return "Resynced from snapshot" }
+        return "History gap. Resynced from snapshot at ${range.last}"
+    }
+    if range.last <= state.cache.cutoff { return "Up to date" }
+    let first = std.num.max(range.first, state.cache.cutoff + 1)
+    "Recovered $first–${range.last}"
+}
+
+pub fn dismiss_summary(mut state: State) { state.recovery = .None }
+
+/// Call only for the correlated watch, continuation or changesSince response.
+pub fn accept(mut state: State, binding: sync.Binding, part: sync.Part, nowMs: u64,
+              limits: sync.Limits) -> sync.Applied fails { contract.Problem } {
+    check(state, binding)?
+    let previous = state.cache.cursor
+    let result = sync.accept(mut state.cache, binding, part, nowMs, limits) catch {
+        contract.Problem { kind, .. } => {
+            offline(mut state)
+            fail contract.Problem { kind }
+        }
+    }
+    if !result.done { return result }
+    if result.quiet && state.installed && state.cache.cursor > previous {
+        state.recovery = .Some(Recovery {
+            first: previous + 1, last: state.cache.cursor, snapshot: result.snapshot,
+        })
+    }
+    state.installed = true
+    if result.snapshot {
+        state.activity = Activity {}
+        state.cues.clear()
+        dismiss(mut state)
+    }
+    reconcile(mut state)?
+    remember(mut state, result.groups, result.quiet, nowMs)?
+    result
+}

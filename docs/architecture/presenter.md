@@ -1,6 +1,6 @@
 # What may reach the projector?
 
-[Architecture](README.md) · **Accepted boundary, unverified.** Only the GM can publish. The proposed read-only Rune player surface receives flattened frames matching the GM’s reviewed preview. No player devices, database access, campaign feed or GM window capture.
+[Architecture](README.md) · **The GM alone publishes.** The [Blood player](../../cmd/player/main.blood) receives flattened frames matching the reviewed preview. It runs in a separate process with no database access, campaign feed or GM window capture. Check the [headless results](../../PROGRESS/log.md#beta-integration) separately from [physical display QA](display.md).
 
 ## Private construction
 
@@ -37,7 +37,7 @@ Unlike a saved show checkpoint, volatile Live and Next cost restaging after rest
 
 ## Independent blanking
 
-**Proposed.** Keep the retained surface in a separate read-only Rune process with a dedicated channel for frames, acknowledgements and safety signals only. The owner controls publication. On loss, the receiver must clear its surface without waiting for another owner message. An in-process window costs less coordination but cannot independently handle owner exit. Only the two endpoints may hold the channel. A stray inherited handle could mask loss.
+**Proposed.** Keep the retained surface in a separate read-only Blood UI process with a dedicated channel for frames, acknowledgements and safety signals only. The owner controls publication. On loss, the receiver must clear its surface without waiting for another owner message. An in-process window costs less coordination but cannot independently handle owner exit. Only the two endpoints may hold the channel. A stray inherited handle could mask loss.
 
 Watch for [channel closure](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/kqueue.2.html) and [display reconfiguration](https://developer.apple.com/documentation/coregraphics/cgdisplayreconfigurationcallback). On loss or routing uncertainty, revoke the generation locally, discard buffered work and blank before accepting more pixels. Close the channel so the owner also stops. On control loss the owner closes the player channel immediately, even during delivery. A pending delivery has a bounded acknowledgement deadline.
 

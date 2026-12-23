@@ -1,0 +1,301 @@
+namespace desktop;
+
+@derive(Copy, std.Eq)
+priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
+
+priv enum Msg {
+    Open(Pane)
+    Changed(ui.WindowInfo)
+    Find
+    Recent
+    Review(Direction)
+    Reverse(Reversal)
+    Query(ui.FieldChange)
+    Run
+    Authoring
+    Notes
+    Form(gmforms.Msg)
+    Board(gmmap.Msg)
+    Plan(gmauthor.Msg)
+    Activity(gmactivity.Msg)
+    Puzzle(gmpuzzle.Msg)
+    File(launchpad.Msg)
+    Cancel
+    Show(Press)
+    Stop
+    Back
+    Dismiss
+    Close
+    Discard
+}
+
+priv struct Outgoing {
+    port: Port,
+    method: str,
+    effect: gmview.Effect,
+    generation: u64,
+}
+
+priv struct State {
+    c: client.State = client.open(),
+    ctx: gmview.Context = gmview.Context {},
+    forms: gmforms.State = gmforms.open(),
+    board: gmmap.State = gmmap.open(),
+    author: gmauthor.State = gmauthor.open(),
+    activity: gmactivity.State = gmactivity.open(),
+    puzzle: gmpuzzle.State = gmpuzzle.open(),
+    files: launchpad.Browser,
+    clearing: u64 = 0,
+    reverse: Option<Reversal> = .None,
+    query: ui.TextField = ui.TextField {},
+    tab: Pane = .Records,
+    authoring: bool = false,
+    notes: bool = false,
+    typing: bool = false,
+    back: Option<Pane> = .None,
+    returnFocus: ui.Id = ui.Id.none(),
+    lastField: ui.Id = ui.Id.none(),
+    focus: ui.Id = ui.Id.none(),
+    width: f32 = 1180.0,
+    height: f32 = 760.0,
+    safe: bool = false,
+    focused: bool = false,
+    checking: bool = true,
+    closeAsked: bool = false,
+    changed: bool = false,
+    notice: str = "",
+    home: str,
+    session: str,
+    serial: u64 = 0,
+    offersAt: u64 = 0,
+    ctrl: Control = Control {},
+    table: Table = Table { current: stopped() },
+    press: Option<Press> = .None,
+    privateCall: Option<Request> = .None,
+    endPuzzle: Option<Request> = .None,
+    suspended: bool = false,
+    copy: str = "",
+    ordinary: Option<Outgoing> = .None,
+    destination: Port = .Records,
+    writing: bool = false,
+    ready: bool = false,
+}
+
+priv fn initial(home: str, session: str) -> State {
+    State { files: launchpad.open(home, true), home: home.clone(), session: session.clone() }
+}
+
+priv fn plans(s: State) -> bool {
+    s.tab == .Map && s.authoring
+}
+
+priv fn panel(s: State) -> bool {
+    s.c.panel.open && (!plans(s) || s.width >= 1280.0) && s.tab != .Import
+}
+
+priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
+
+/// Keep at least one map toolbar's width. On narrow windows the two
+/// auxiliary views can share one column without covering the editor.
+priv fn stack_notes(s: State) -> bool {
+    notes(s) && ((plans(s) && (s.width < 1280.0 || (panel(s) && s.width < 1612.0))) ||
+        (panel(s) && s.width < 1280.0))
+}
+
+priv fn resize(mut s: State) {
+    let reserved: f32 = if plans(s) { 332.0 } else { 0.0 }
+    if panel(s) { reserved += 332.0 }
+    if notes(s) && !stack_notes(s) { reserved += 332.0 }
+    gmmap.resize(mut s.board, s.width - 32.0 - reserved, s.height - 172.0)
+}
+
+priv fn display_plan(mut s: State) {
+    if plans(s) { gmmap.overlay(mut s.board, gmauthor.preview(s.author)) }
+    else { gmmap.overlay(mut s.board, .None) }
+}
+
+priv fn refresh(mut s: State) {
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    s.ctx.map = gmmap.selected(s.board)
+    gmauthor.refresh(mut s.author, s.c, s.ctx)
+    display_plan(mut s)
+    gmactivity.refresh(mut s.activity, s.c, s.ctx)
+    gmpuzzle.refresh(mut s.puzzle, s.c, s.ctx)
+    s.changed = true
+}
+
+priv fn navigate(mut s: State, pane: Pane) {
+    if s.tab == .Settings && pane != .Settings { s.copy = ""; gmactivity.leave_settings(mut s.activity) }
+    if s.tab == .Map && pane != .Map { gmmap.cancel(mut s.board) }
+    if s.tab == .Import && pane != .Import {
+        s.files = launchpad.open(s.home, true)
+    }
+    s.tab = pane
+    display_plan(mut s)
+    s.c.mapOpen = pane == .Map
+    s.c.editor.route = match pane {
+        .Records => "Records"
+        .Map => "Map"
+        .Puzzle => "Puzzles"
+        .Settings => "Settings"
+        .Import => "Import"
+        .Table => "Presenter"
+    }
+    resize(mut s)
+}
+
+priv fn selected(s: State) -> str {
+    match s.tab {
+        .Records => gmforms.selected(s.forms)
+        .Map => gmmap.selected(s.board)
+        .Puzzle => gmpuzzle.selected(s.puzzle)
+        _ => ""
+    }
+}
+
+priv fn allowed_source(s: State, source: str) -> bool {
+    if !client.ready(s.c) || source.is_empty() { return false }
+    let id = selected(s)
+    if s.tab == .Puzzle { return id == source && id.starts_with("puzzle:") }
+    if source != id {
+        if !id.starts_with("map:") || source != "scene:${id[4..id.len()]}" { return false }
+    }
+    let .Some(row) = s.c.cache.rows.get_view(source) else { return false }
+    if row.body == "null" { return false }
+    for prefix in ["map:", "scene:", "npc:", "faction:", "location:", "item:", "thread:", "session:"] {
+        if source.starts_with(prefix) { return true }
+    }
+    false
+}
+
+priv fn query_id() -> ui.Id { ui.key("root").child("toolbar").child("search") }
+
+priv fn cue_id() -> ui.Id { ui.key("root").child("toolbar").child("cue") }
+
+priv fn explain(kind: str) -> str {
+    match kind {
+        "history.expired" => "No retained campaign change is available for this action."
+        "binding.mismatch" => "The campaign has changed. Reopen it to start a new session."
+        "ipc.closed" | "ipc.timeout" | "ipc.unavailable" => "Connection interrupted. Unsaved work stays here."
+        "invalid.response" => "Unexpected response. Reopen the campaign before trying again."
+        "presenter.delivery" => "Player disconnected. Check the projector, then start again."
+        "cancelled" => "Import cancelled."
+        "owner.busy" => "Another request is finishing. Try again."
+        "access.denied" => "Unavailable. Check sharing and GM access."
+        "display.unsafe" => "Use a private main display and one extended external projector."
+        "conflict.version" => "This changed since you last saw it. Compare the latest version."
+        "presenter.state" => "The player state changed. Check Live and Next before trying again."
+        "write.uncertain" => "The save may have completed. Check the current campaign before retrying."
+        "invalid.params" => "Check the fields and required links."
+        "limit.exceeded" => "This change exceeds the supported size."
+        _ => kind.clone()
+    }
+}
+
+priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.Problem } {
+    s.changed = true
+    if result.method == "media.collect" {
+        if port != .Activity { fail issue("access.denied") }
+        // Only show the bounded count or safe failure message in Settings.
+        gmactivity.reply(mut s.activity, result)?
+        return
+    }
+    if result.method == "history.clearActivity" && result.error.is_empty() {
+        s.clearing = s.c.cache.cursor
+        client.dismiss(mut s.c)
+        client.dismiss_summary(mut s.c)
+        let feedback = client.Feedback { follow: s.c.follow, reduced: s.c.reduced }
+        client.configure(mut s.c, client.Feedback {})
+        client.configure(mut s.c, feedback)
+    }
+    if result.method == "history.clearUndo" && result.error.is_empty() { s.reverse = .None }
+    if !result.error.is_empty() {
+        s.notice = explain(result.error)
+    } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
+        result.method == "history.undo" || result.method == "history.redo" {
+        s.checking = true
+    } else if result.method == "campaign.edit" { s.notice = "Saved" }
+    match port {
+        .History => history_reply(mut s, result)?
+        .Records => gmforms.reply(mut s.forms, result)?
+        .Map => gmmap.reply(mut s.board, result)?
+        .Author => {
+            gmauthor.reply(mut s.author, result)?
+            display_plan(mut s)
+        }
+        .Activity => gmactivity.reply(mut s.activity, result)?
+        .Puzzle => gmpuzzle.reply(mut s.puzzle, result)?
+        .Table => fail issue("access.denied")
+    }
+}
+
+priv fn refused(mut s: State, port: Port, method: str, kind: str) {
+    reply(mut s, port, gmview.Reply { method: method.clone(), error: kind.clone() }) catch {
+        e => s.notice = explain(e.kind)
+    }
+}
+
+priv fn enqueue(mut s: State, port: Port, method: str, move effect: gmview.Effect) {
+    if s.ordinary.is_some() || !s.ctrl.trusted {
+        refused(mut s, port, method, if s.ctrl.trusted { "owner.busy" } else { "access.denied" })
+        return
+    }
+    s.ordinary = .Some(Outgoing { port, method: method.clone(), effect: move effect, generation: s.ctx.generation })
+}
+
+priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.Cmds<Msg>)
+    fails { contract.Problem } {
+    match move effect {
+        .None => {}
+        .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))
+        .Call { method, params, key } => {
+            if method == "media.collect" && (port != .Activity || params != "{}" || !key.is_empty() ||
+                s.tab != .Settings || !s.safe || !gmactivity.collection_ready(s.activity, s.c, s.ctx)) {
+                fail issue("access.denied")
+            }
+            if privileged(port, method) {
+                if s.privateCall.is_some() || !s.ctrl.trusted {
+                    refused(mut s, port, method, if s.ctrl.trusted { "owner.busy" } else { "access.denied" })
+                } else { s.privateCall = .Some(Request { port, method, params }) }
+            } else if method.starts_with("presenter.") || method.starts_with("puzzle.") ||
+                method.starts_with("debug.") || method.starts_with("history.clear") {
+                refused(mut s, port, method, "access.denied")
+            } else {
+                let name = method.clone()
+                enqueue(mut s, port, name, .Call { method, params, key })
+            }
+        }
+        .Select(id) => {
+            gmforms.select(mut s.forms, s.c, id)?
+            navigate(mut s, .Records)
+        }
+        .ShowMap(id) => {
+            gmmap.select(mut s.board, s.c, id)?
+            if s.back.is_none() {
+                s.back = .Some(s.tab)
+                s.returnFocus = if s.lastField.is_none() { s.focus } else { s.lastField }
+            }
+            navigate(mut s, .Map)
+            refresh(mut s)
+        }
+        .Back => back(mut s, mut cmds)
+        .Copy(text) => {
+            if port != .Activity || s.tab != .Settings { fail issue("access.denied") }
+            s.copy = text
+        }
+        .PickImage => {
+            if port != .Map || s.tab != .Map { fail issue("access.denied") }
+            navigate(mut s, .Import)
+        }
+        .ImportImage(_) => fail issue("access.denied")
+    }
+}
+
+priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    client.back(mut s.c)
+    if s.back.take() is .Some(pane) {
+        navigate(mut s, pane)
+        if !s.returnFocus.is_none() { cmds.focus(s.returnFocus) }
+    }
+}

@@ -1,0 +1,97 @@
+namespace roads;
+
+/// Only public authoring inputs may reach the second fit. Never trim an
+/// already fitted private street: private exceptions could leave visible holes.
+pub fn public_parts(network: Network, publicDoors: Map<str, Point>) -> Vec<Part> fails { contract.Problem } {
+    let visible = Network {}
+    for id in network.nodes.keys_view() {
+        let .Some(n) = network.nodes.get_view(id) else { fail invalid() }
+        if !n.visible { continue }
+        let copy = n.to_owned()
+        if !n.door.is_empty() { copy.site = publicDoors.get(n.door) ?? continue }
+        visible.nodes.insert(id.clone(), move copy)
+    }
+    for id in network.runs.keys_view() {
+        let .Some(run) = network.runs.get_view(id) else { fail invalid() }
+        if !run.visible { continue }
+        let admit = true
+        for leg in run.legs {
+            if !visible.nodes.contains(leg.a) || !visible.nodes.contains(leg.b) { admit = false }
+        }
+        if !admit { continue }
+        let copy = Run { legs: [], visible: true, order: run.order, access: Pass {} }
+        for leg in run.legs {
+            let .Some(brush) = network.brushes.get_view(leg.brush) else { fail invalid() }
+            visible.brushes.insert(leg.brush.clone(), brush.to_owned())
+            copy.legs.push(Leg {
+                a: leg.a.clone(), b: leg.b.clone(), brush: leg.brush.clone(),
+                entry: leg.entry.clone(), exit: leg.exit.clone(),
+            })
+        }
+        visible.runs.insert(id.clone(), move copy)
+    }
+    for id in network.openings.keys_view() {
+        let .Some(o) = network.openings.get_view(id) else { fail invalid() }
+        if !o.visible { continue }
+        let copy = o.to_owned()
+        if !o.door.is_empty() { copy.site = publicDoors.get(o.door) ?? continue }
+        visible.openings.insert(id.clone(), move copy)
+    }
+    for id in network.details.keys_view() {
+        let .Some(d) = network.details.get_view(id) else { fail invalid() }
+        if d.visible && (d.anchor.is_empty() || visible.nodes.contains(d.anchor)) {
+            visible.details.insert(id.clone(), d.to_owned())
+        }
+    }
+    for id in network.fixed.keys_view() {
+        let .Some(f) = network.fixed.get_view(id) else { fail invalid() }
+        if !f.visible { continue }
+        let source = f.piece.id.split("/")
+        if source.len() != 8 { fail invalid() }
+        if !visible.runs.contains(source[0]) || !visible.nodes.contains(source[1]) || !visible.nodes.contains(source[2]) {
+            continue
+        }
+        let .Some(brush) = network.brushes.get_view(source[3]) else { fail invalid() }
+        visible.brushes.insert(source[3].clone(), brush.to_owned())
+        visible.fixed.insert(id.clone(), f.to_owned())
+    }
+    parts(refit(visible, MAX_AXIS, MAX_AXIS, publicDoors)?)?
+}
+
+/// Render a validated GM network in explicit drawing order independent of
+/// passage and elevation. Equal order uses stable IDs across JSON reordering.
+pub fn parts(network: Network) -> Vec<Part> fails { contract.Problem } {
+    let ordered: Vec<str> = []
+    for id in network.runs.keys_view() { ordered.push(id.clone()) }
+    ordered.sort_by { a, b =>
+        let .Some(x) = network.runs.get_view(a) else { fail invalid() }
+        let .Some(y) = network.runs.get_view(b) else { fail invalid() }
+        if x.order < y.order { .Less } else if x.order > y.order { .Greater }
+        else if a < b { .Less } else if a > b { .Greater } else { .Equal }
+    }?
+    let out: Vec<Part> = []
+    let remaining = MAX_PARTS + 256
+    for id in ordered {
+        let .Some(run) = network.runs.get_view(id) else { fail invalid() }
+        for leg in run.legs {
+            for p in leg.pieces {
+                for rect in footprint(p, mut remaining)? { out.push(rect.clone()) }
+            }
+        }
+    }
+    let fixed: Vec<str> = []
+    for id in network.fixed.keys_view() { fixed.push(id.clone()) }
+    fixed.sort()
+    for id in fixed {
+        let .Some(f) = network.fixed.get_view(id) else { fail invalid() }
+        for rect in footprint(f.piece, mut remaining)? { out.push(rect.clone()) }
+    }
+    let details: Vec<str> = []
+    for id in network.details.keys_view() { details.push(id.clone()) }
+    details.sort()
+    for id in details {
+        let .Some(d) = network.details.get_view(id) else { fail invalid() }
+        out.push(patch(d.site, 1, 1, d.kind, d.color))
+    }
+    out
+}

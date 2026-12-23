@@ -1,0 +1,164 @@
+namespace gmmap;
+
+priv fn box(t: Transform, x: f64, y: f64, w: f64, h: f64) -> ui.Rect {
+    ui.Rect.new((t.x + x * t.scale).to_f32(), (t.y + y * t.scale).to_f32(),
+        (w * t.scale).to_f32(), (h * t.scale).to_f32())
+}
+
+priv fn fill<M>(mut v: ui.View<M>, at: ui.Rect, color: ui.Color) {
+    let _ = v.paint_rect(ui.PaintRect { at, fill: color })
+}
+
+/// End alignment keeps negative offsets under zoom without modifying the
+/// source texture. The outer canvas clips both image and geometric layers.
+priv fn image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId) {
+    if texture.is_none() { return }
+    let parent = v.open_col(id, ui.Box {
+        w: .Fixed { pt: at.right() }, h: .Fixed { pt: at.bottom() },
+        align: .End, justify: .End,
+    })
+    v.image("raster", ui.Size { w: at.w, h: at.h }, texture)
+    v.end(move parent)
+}
+
+priv fn parts<M>(mut v: ui.View<M>, t: Transform, pieces: Vec<structure.Part>) {
+    for item in pieces {
+        let rgb = std.text.from_hex(item.color) ?? []
+        if rgb.len() == 3 {
+            let at = box(t, item.x.to_f64(), item.y.to_f64(), item.width.to_f64(), item.height.to_f64())
+            fill(mut v, at, ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0))
+        }
+    }
+}
+
+priv fn grid<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
+    if !s.grid { return }
+    let pitch = s.board.map.gridSize.to_f64() * t.scale
+    // Decimate only the drawing. Snap and fog sampling always use exact geometry.
+    while pitch < 8.0 { pitch *= 2.0 }
+    let left = std.f32.max(0.0, at.x)
+    let top = std.f32.max(0.0, at.y)
+    let right = std.f32.min(s.camera.w, at.right())
+    let bottom = std.f32.min(s.camera.h, at.bottom())
+    let ink = ui.Color.srgb(36, 46, 52, 0.38)
+    let x = t.x + s.board.map.originX.to_f64() * t.scale
+    let y = t.y + s.board.map.originY.to_f64() * t.scale
+    x += ((left.to_f64() - x) / pitch).ceil() * pitch
+    y += ((top.to_f64() - y) / pitch).ceil() * pitch
+    while x < right.to_f64() {
+        fill(mut v, ui.Rect.new(x.to_f32(), top, 1.0, bottom - top), ink)
+        x += pitch
+    }
+    while y < bottom.to_f64() {
+        fill(mut v, ui.Rect.new(left, y.to_f32(), right - left, 1.0), ink)
+        y += pitch
+    }
+}
+
+priv fn runs<M>(mut v: ui.View<M>, m: maps.MapRecord, t: Transform, spans: Vec<Vec<u64>>, ink: ui.Color) {
+    let w = m.width.to_f64() / m.fogWidth.to_f64()
+    let h = m.height.to_f64() / m.fogHeight.to_f64()
+    for span in spans {
+        fill(mut v, box(t, span[1].to_f64() * w, span[0].to_f64() * h,
+            (span[2] - span[1]).to_f64() * w, h), ink)
+    }
+}
+
+priv fn badge<M>(mut v: ui.View<M>, t: Transform, p: maps.Sample, token: bool, ink: ui.Color, edge: ui.Color, size: f32) {
+    let at = box(t, p.x, p.y, 0.0, 0.0)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(at.x - size, at.y - size, size * 2.0, size * 2.0),
+        radius: if token { size } else { 3.0 }, border_w: 2.0, border_color: edge, fill: ink,
+    })
+}
+
+priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    let selection = ui.Color.srgb(252, 239, 128, 1.0)
+    for a in s.board.markers {
+        let token = a.id.starts_with("token:")
+        let p = center(s.board.map, token, a.point)
+        let color = if token { ui.Color.srgb(30, 102, 187, 1.0) } else { ui.Color.srgb(174, 73, 18, 1.0) }
+        if a.id == s.marker { badge(mut v, t, p, token, ui.Color.clear(), selection, 12.0) }
+        let ink = if a.hidden { ui.Color.srgb(34, 40, 55, 1.0) } else { color }
+        let edge = if a.hidden { color } else { ui.Color.srgb(255, 255, 255, 1.0) }
+        badge(mut v, t, p, token, ink, edge, 9.0)
+    }
+    if !s.gesture.active { return }
+    let ink = ui.Color.srgb(26, 183, 148, 0.75)
+    if s.tool == .Move {
+        if s.gesture.drag is .Some(d) {
+            if d.ghost() is .Some(p) { badge(mut v, t, center(s.board.map, true, p), true, ink, selection, 11.0) }
+        } else if inside(s.board.map, s.gesture.cursor) {
+            badge(mut v, t, s.gesture.cursor, false, ink, selection, 11.0)
+        }
+    } else if s.tool == .Author {
+        for p in s.gesture.points { badge(mut v, t, center(s.board.map, false, p), true, ink, selection, 5.0) }
+    } else if s.tool == .Reveal || s.tool == .Conceal {
+        badge(mut v, t, s.gesture.cursor, true, ui.Color.clear(), selection, 6.0)
+    }
+}
+
+priv fn caption<M>(mut v: ui.View<M>, c: Camera, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
+    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return }
+    let w = std.f32.min(104.0, std.f32.max(42.0, 8.0 + text.len().to_f32() * 7.0))
+    let x = if at.x + w + 12.0 <= c.w { at.x + 12.0 } else { std.f32.max(0.0, at.x - 12.0 - w) }
+    let y = std.f32.max(0.0, std.f32.min(c.h - 18.0, at.y - 9.0))
+    let label = v.open_stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } })
+    // Text nodes paint only the glyphs. Draw the backing on their parent.
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(x, y, w, 18.0), fill: ui.Color.srgb(21, 31, 45, 0.92), radius: 4.0,
+    })
+    v.text_box("label", text, .Fixed { pt: w }, .Fixed { pt: 18.0 }, style)
+    v.end(move label)
+}
+
+priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
+    if path.map != s.board.id || path.geometry != s.board.version || find(s.board, id).is_none() { return }
+    let token = id.starts_with("token:")
+    let a = center(s.board.map, token, path.before)
+    let b = center(s.board.map, token, path.after)
+    let border = ui.Color.srgb(64, 232, 219, 1.0)
+    let layer = v.style(ui.Style { opacity })
+    let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
+    badge(mut v, t, a, token, border.with_alpha(0.24), border, 10.0)
+    badge(mut v, t, b, token, ui.Color.clear(), border, 13.0)
+    caption(mut v, s.camera, box(t, a.x, a.y, 0.0, 0.0), "before", "Before", style)
+    caption(mut v, s.camera, box(t, b.x, b.y, 0.0, 0.0), "after", "After", style)
+    v.end(move ghost)
+}
+
+priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
+    let m = s.board.map
+    let t = transform(s.camera, m)
+    let at = box(t, 0.0, 0.0, m.width.to_f64(), m.height.to_f64())
+    fill(mut v, at, ui.Color.srgb(224, 217, 188, 1.0))
+    if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
+    let terrain = v.open_stack("terrain", ui.Box.fill())
+    if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
+    let shade = ui.Color.srgb(24, 36, 65, 0.56)
+    if !s.board.fog.is_empty() && s.board.cells.cells.is_empty() { fill(mut v, at, shade) }
+    if !s.fog.dirty { runs(mut v, m, t, s.fog.runs, shade) }
+    v.end(move terrain)
+    if !s.fog.dirty { image(mut v, "fog", at, s.fog.texture) }
+    let figures = v.open_stack("figures", ui.Box.fill())
+    grid(mut v, s, t, at)
+    let tint = if s.tool == .Reveal { ui.Color.srgb(37, 220, 159, 0.54) } else { ui.Color.srgb(33, 37, 85, 0.7) }
+    runs(mut v, m, t, s.gesture.preview, tint)
+    mark(mut v, s, t)
+    let style = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(255, 255, 255, 1.0)),
+        font: ui.Font.sized(11.0, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 0.0),
+    })
+    for a in s.board.markers {
+        let p = center(m, a.id.starts_with("token:"), a.point)
+        caption(mut v, s.camera, box(t, p.x, p.y, 0.0, 0.0), a.id, short(a.name, 14), style)
+    }
+    v.end(move figures)
+    if ctx.detail is .Some(detail) {
+        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, t, path, detail.id, 1.0, style) }
+    } else {
+        for h in ctx.frame.highlights {
+            if h.movement is .Some(path) { history(mut v, s, t, path, h.id, h.opacity, style) }
+        }
+    }
+}

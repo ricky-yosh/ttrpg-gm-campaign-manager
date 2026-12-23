@@ -1,0 +1,85 @@
+namespace probe
+
+priv fn expect(ok: bool) fails { contract.Problem } {
+    if !ok { fail contract.Problem { kind: "unexpected.fixture" } }
+}
+
+priv fn change(revision: u64) -> contract.Group {
+    let before = if revision == 1 {
+        contract.Row { id: "npc:hero" }
+    } else {
+        contract.Row { id: "npc:hero", version: "1", body: r#"{"name":"Old"}"# }
+    }
+    let body = if revision == 1 { r#"{"name":"Old"}"# } else { r#"{"name":"新しい 🐉"}"# }
+    let after = contract.Row { id: "npc:hero", version: "$revision", body }
+    contract.Group {
+        campaign: "test", epoch: "epoch", key: "op-$revision", revision: "$revision",
+        actor: "agent", origin: "cli", method: "npc.update",
+        changes: [contract.Change { before, after }],
+    }
+}
+
+priv fn digest(revision: u64) -> str {
+    if revision == 1 {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    } else {
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+}
+
+priv fn receipt(revision: u64) -> contract.Receipt {
+    let versions: Map<str, str> = Map.new()
+    versions.insert("npc:hero", "$revision")
+    contract.Receipt { key: "op-$revision", revision: "$revision", versions, undoable: true }
+}
+
+priv fn verify(state: storage.State, rev: u64) fails { contract.Problem } {
+    expect(state.head == rev && state.cutoff == 0 && state.baseline == 0)?
+    expect(state.rows.len() == 1 && state.journal.len() == rev)?
+    let .Some(row) = state.rows.get_view("npc:hero") else { fail contract.Problem { kind: "missing.row" } }
+    expect(row == change(rev).changes[0].after)?
+    for i in 1..=rev { expect(state.journal[i - 1] == change(i))? }
+}
+
+pub fn main() -> u8 fails { contract.Problem, std.sys.IoError } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 2 { return 2 }
+        let path = args[0]
+        let mode = args[1]
+        if mode == "reject" {
+            expect((try storage.inspect(path, "test", "epoch")).is_err())?
+            return 0
+        }
+        if mode == "old" || mode == "new" {
+            verify(storage.inspect(path, "test", "epoch")?, if mode == "new" { 2 } else { 1 })?
+            return 0
+        }
+        if mode == "seed" { storage.create(path, "test", "epoch")? }
+        let db = storage.open(path, "test", "epoch")?
+        defer storage.close(move db)?
+        if mode == "recover-old" || mode == "recover-new" {
+            let rev: u64 = if mode == "recover-new" { 2 } else { 1 }
+            verify(storage.load(mut db)?, rev)?
+            for i in 1..=rev {
+                let .Some(saved) = storage.lookup(mut db, "op-$i")? else { fail contract.Problem { kind: "missing.receipt" } }
+                expect(saved.digest == digest(i) && std.json.encode(saved.receipt) == std.json.encode(receipt(i)))?
+            }
+            expect(storage.lookup(mut db, "op-3")?.is_none())?
+            if rev == 1 { expect(storage.lookup(mut db, "op-2")?.is_none())? }
+            return 0
+        }
+        if mode != "seed" && mode != "before" && mode != "after" { return 2 }
+        let revision: u64 = if mode == "seed" { 1 } else { 2 }
+        storage.begin(mut db)?
+        storage.write(mut db, change(revision), digest(revision), receipt(revision), 0)?
+        if mode != "before" { storage.finish(mut db, true)? }
+        if mode == "seed" { return 0 }
+        // The test host owns the pipe. It kills us while blocked here, on a
+        // specified side of the same COMMIT used by the production owner.
+        std.sys.Stdio.write_out("$mode\n")?
+        let input = std.bytes.Bytes.new()
+        let _ = std.sys.Stdio.read_in(mut input)?
+        return 3
+    }
+}

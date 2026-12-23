@@ -1,0 +1,153 @@
+namespace gmforms;
+
+priv fn replace_text(mut a: Fixture, key: str, text: str) fails { contract.Problem } {
+    let end = value(a.s.form, key).len()
+    local(mut a, .Edit { key: key.clone(), change: ui.FieldChange {
+        operation: .Paste, selection: ui.FieldSelection { caret: end }, text: text.clone(),
+    } })?
+}
+
+priv fn pick(mut a: Fixture, target: Target, id: str) fails { contract.Problem } {
+    local(mut a, .Pick(target.clone()))?
+    local(mut a, .Choose(id.clone()))?
+}
+
+test "J1 blank map, linked encounter, pin and NPC token save as one private group" {
+    let a = fixture()?
+    local(mut a, .New("map"))?
+    let map = selected(a.s)
+    local(mut a, type_text("name", "The bridge"))?
+    replace_text(mut a, "width", "512")?
+    replace_text(mut a, "height", "256")?
+    replace_text(mut a, "gridSize", "16")?
+    replace_text(mut a, "originX", "3")?
+    replace_text(mut a, "fogHeight", "32")?
+    local(mut a, .Snap(true))?
+    assert (try local(mut a, .PublicImage(true))).is_err()
+    local(mut a, .Include)?
+    local(mut a, .New("token"))?
+    let token = selected(a.s)
+    pick(mut a, .MarkerMap, map)?
+    assert (try pick(mut a, .MarkerTarget, "faction:oak")).is_err()
+    pick(mut a, .MarkerTarget, "npc:ash")?
+    replace_text(mut a, "x", "11")?
+    replace_text(mut a, "y", "8")?
+    local(mut a, type_text("label", "Ash"))?
+    local(mut a, .Include)?
+    local(mut a, .New("encounter"))?
+    let fight = selected(a.s)
+    local(mut a, type_text("name", "Pursuit"))?
+    pick(mut a, .Actor, "npc:ash")?
+    pick(mut a, .Map, map)?
+    pick(mut a, .Token("npc:ash"), token)?
+    local(mut a, .Include)?
+    local(mut a, .New("pin"))?
+    pick(mut a, .MarkerMap, map)?
+    pick(mut a, .MarkerTarget, fight)?
+    local(mut a, .Caption(true))?
+    local(mut a, .Include)?
+    assert (try replace_text(mut a, "x", "4\n8")).is_err()
+    replace_text(mut a, "x", "bad")?
+    assert (try command(mut a, .SaveGroup)).is_err()
+    assert value(load(a.s.form.base, encode(a.s.form))?, "x") == "bad"
+    replace_text(mut a, "x", "512")?
+    assert (try command(mut a, .SaveGroup)).is_err()
+    replace_text(mut a, "x", "511")?
+    local(mut a, .Open("session:s"))?
+    assert (try pick(mut a, .Link, map)).is_err() && (try pick(mut a, .Link, token)).is_err()
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 4 && edit.expected.get("npc:ash")? == "1"
+    assert edit.expected.get(map)? == "0" && edit.expected.get(token)? == "0" && edit.expected.get(fight)? == "0"
+    let m = decode<maps.MapRecord>(edit.rows[0].body)?
+    let t = decode<maps.Token>(edit.rows[1].body)?
+    let p = decode<maps.Pin>(edit.rows[3].body)?
+    assert m.width == 512 && m.height == 256 && m.fogHeight == 32 && m.gridSize == 16 && m.originX == 3
+    assert m.snap && !m.publicImage && m.image.is_empty() && m.visibility == "private"
+    assert t.hidden && t.target == "npc:ash" && t.x == 11 && t.y == 8 && t.label == "Ash"
+    assert p.hidden && p.target == fight && p.caption == .Some("") && p.x == 511 && p.y == 0
+    client.submit(mut a.c, edit)?
+}
+
+priv fn from_map(mut a: Fixture, mut board: gmmap.State, move msg: gmmap.Msg) fails { contract.Problem } {
+    let .Select(id) = gmmap.update(mut board, mut a.c, context(), move msg)? else { fail invalid() }
+    select(mut a.s, a.c, id)?
+    assert encode(a.s.form) == row(a.c, id).body
+    a.shownMap = ""
+    let scene = ui.Scene.open<Msg>(256, 560.0, 480.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let panel = ui.key("root").child("workspace").child("forms").child("records").child(id).child("body")
+    scene.input_with(mut a, .Activate { id: panel.child("open-map") }, scene_draw, scene_update)
+    assert a.shownMap == gmmap.selected(board)
+}
+
+test "Map Details and Edit open committed map, pin and token forms without losing unrelated values" {
+    let a = fixture()?
+    let m = maps.MapRecord { name: "River", width: 80, height: 40, image: std.text.repeat("a", 64),
+        gridSize: 8, originX: 2, originY: 3, snap: true, fogWidth: 9, fogHeight: 7, publicLabel: "Ford",
+        publicDescription: "Public\ntext", visibility: "shared", shared: ["name"] }
+    let p = maps.Pin { map: "map:river", x: 12, y: 14, label: "Mill", target: "faction:oak",
+        publicDescription: "Marker", shared: ["label"], visibility: "shared" }
+    let t = maps.Token { map: "map:river", x: 6, y: 7, target: "npc:ash", publicLabel: "Player" }
+    feed(mut a, "map:river", std.json.encode(m))?
+    feed(mut a, "pin:p", std.json.encode(p))?
+    feed(mut a, "token:t", std.json.encode(t))?
+    let board = gmmap.open()
+    gmmap.refresh(mut board, a.c, context())
+    from_map(mut a, mut board, .EditMap)?
+    assert selected(a.s) == "map:river"
+    assert (try replace_text(mut a, "width", "1")).is_err()
+    local(mut a, .PublicImage(true))?
+    let map = decode<maps.MapRecord>(command(mut a, .Save)?.rows[0].body)?
+    let eligible = m.clone()
+    eligible.publicImage = true
+    assert map == eligible
+    from_map(mut a, mut board, .EditMarker)?
+    assert selected(a.s) == "pin:p" && !a.s.form.caption
+    assert (try pick(mut a, .MarkerMap, "map:river")).is_err()
+    replace_text(mut a, "x", "15")?
+    local(mut a, .Hidden(false))?
+    let edit = command(mut a, .Save)?
+    assert edit.expected.get("map:river")? == "2" && edit.expected.get("faction:oak")? == "1"
+    assert decode<maps.Pin>(edit.rows[0].body)? == maps.Pin { x: 15, hidden: false, ..p }
+    assert gmmap.update(mut board, mut a.c, context(), .Marker(true))? is .None
+    from_map(mut a, mut board, .EditMarker)?
+    assert selected(a.s) == "token:t"
+    assert (try replace_text(mut a, "x", "10")).is_err()
+    local(mut a, type_text("label", "New label"))?
+    t.x = 22
+    feed(mut a, "token:t", std.json.encode(t))?
+    assert (try command(mut a, .Save)).is_err()
+    local(mut a, .Compare)?
+    local(mut a, .Rebase(5))?
+    assert decode<maps.Token>(command(mut a, .Save)?.rows[0].body)? == maps.Token { label: "New label", x: 22, ..t }
+    local(mut a, .Open("map:river"))?
+    feed(mut a, "map:river", std.json.encode(maps.MapRecord { image: std.text.repeat("b", 64), ..m }))?
+    local(mut a, .Compare)?
+    assert (try local(mut a, .Rebase(6))).is_err() && (try command(mut a, .Save)).is_err()
+}
+
+test "J2 pin rebase preserves concurrent moves and concealment while keeping edited coordinates" {
+    let a = fixture()?
+    feed(mut a, "map:r", std.json.encode(maps.MapRecord { name: "River", width: 64, height: 64 }))?
+    let pin = maps.Pin { map: "map:r", x: 12, y: 15, hidden: false }
+    feed(mut a, "pin:p", std.json.encode(pin))?
+    select(mut a.s, a.c, "pin:p")?
+    local(mut a, type_text("label", "Ferry"))?
+    pin.x = 33
+    pin.y = 29
+    pin.hidden = true
+    feed(mut a, "pin:p", std.json.encode(pin))?
+    local(mut a, .Compare)?
+    local(mut a, .Rebase(4))?
+    let merged = decode<maps.Pin>(command(mut a, .Save)?.rows[0].body)?
+    assert merged.x == 33 && merged.y == 29 && merged.hidden && merged.label == "Ferry"
+    replace_text(mut a, "x", "7")?
+    pin.x = 34
+    pin.y = 31
+    feed(mut a, "pin:p", std.json.encode(pin))?
+    local(mut a, .Compare)?
+    local(mut a, .Rebase(5))?
+    let moved = decode<maps.Pin>(command(mut a, .Save)?.rows[0].body)?
+    assert moved.x == 7 && moved.y == 31 && moved.hidden && moved.label == "Ferry"
+}

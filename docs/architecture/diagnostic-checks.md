@@ -1,6 +1,6 @@
 # How do we catch a leaked control or private report?
 
-[Architecture](README.md) · **Blocked, unverified.** Use disposable fixtures on Linux and macOS. Record exact artifact hashes, setup manifest, commands, replies, expected and observed state. Keep test transcripts separate from support reports. Use isolated account state, record the [capture setting](diagnostics.md#bound-the-local-log) and enable capture for log checks. No step here has run.
+[Architecture](README.md) · **Acceptance procedures.** [The log](../../PROGRESS/log.md#beta-integration) separates targeted runs from outstanding cases. Use disposable fixtures on Linux and macOS. Record exact artifact hashes, setup manifest, commands, replies, expected and observed state. Keep test transcripts separate from support reports. Use isolated account state, record the [capture setting](diagnostics.md#bound-the-local-log) and enable capture for log checks.
 
 ## Disposable setup
 

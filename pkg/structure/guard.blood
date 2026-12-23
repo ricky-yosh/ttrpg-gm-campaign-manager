@@ -1,0 +1,71 @@
+namespace structure;
+
+priv fn overlap(a: u64, length: u64, b: u64, span: u64) -> bool {
+    if a <= b { b - a < length } else { a - b < span }
+}
+
+priv fn intersects(a: Rect, b: Rect) -> bool {
+    overlap(a.x, a.width, b.x, b.width) && overlap(a.y, a.height, b.y, b.height)
+}
+
+priv fn blocking(cache: Map<str, contract.Row>, scene: Scene) -> Vec<Rect> fails { contract.Problem } {
+    let art = layout(scene, dimensions(cache, scene.map)?, false)?
+    let rects: Vec<Rect> = []
+    // A courtyard remains part of the selected ground footprint, independent
+    // of wall coverage and decorative eaves.
+    for group in scene.groups.values_view() {
+        rects.push(Rect { x: group.x, y: group.y, width: group.width, height: group.height })
+    }
+    for p in art.parts {
+        if p.kind == "wall" || p.kind == "floor" || p.kind == "stamp" || p.kind == "door" || p.kind == "steps" {
+            rects.push(Rect { x: p.x, y: p.y, width: p.width, height: p.height })
+        }
+    }
+    let ground = rects.len()
+    let road = roads.parts(scene.roads)?
+    for p in road {
+        if p.kind == "lamp" || p.kind == "sign" {
+            let prop = Rect { x: p.x, y: p.y, width: p.width, height: p.height }
+            for i in 0..ground {
+                if intersects(prop, rects[i]) { fail stale() }
+            }
+            rects.push(prop)
+        }
+    }
+    rects
+}
+
+/// Recheck the returning footprint, including tokens added after review. Tokens
+/// are free to move across unchanged scenery without invalidating other edits.
+pub fn guard(cache: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
+    for put in edit.rows {
+        if !put.id.starts_with("scene:") || put.body == "null" { continue }
+        let next = decode<Scene>(put.body)?
+        let before = blocking(cache, scene_for(cache, next.map)?)?
+        let after = blocking(cache, next)?
+        let changed = after.filter { rect => !before.contains(rect) }
+        if changed.is_empty() { continue }
+        // A plot may already contain the well the GM wants to protect. Block
+        // new intrusions without requiring existing fixtures to move.
+        for site in next.sites.values_view() {
+            if site.exclude.is_empty() { continue }
+            let plot = Rect { x: site.x, y: site.y, width: site.width, height: site.height }
+            for r in changed {
+                if !intersects(r, plot) { continue }
+                for area in site.exclude {
+                    if intersects(r, area) { fail stale() }
+                }
+            }
+        }
+        for id in cache.keys_view() {
+            if !id.starts_with("token:") || !live(cache, id) { continue }
+            let token = load<Occupant>(cache, id)?
+            if token.map != next.map { continue }
+            for r in changed {
+                if token.x >= r.x && token.x - r.x < r.width && token.y >= r.y && token.y - r.y < r.height {
+                    fail contract.Problem { kind: "conflict.version", affected: [id.clone(), put.id.clone()] }
+                }
+            }
+        }
+    }
+}

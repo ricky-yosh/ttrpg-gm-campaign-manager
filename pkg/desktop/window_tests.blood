@@ -1,0 +1,212 @@
+namespace desktop;
+
+test "GM view ports never grant presentation or puzzle actions to other panels" {
+    for port in [Port.Records, Port.Map, Port.Activity, Port.Author, Port.Puzzle] {
+        assert !privileged(port, "presenter.start")
+        assert !privileged(port, "presenter.publish")
+        assert !privileged(port, "debug.call")
+        assert privileged(port, "puzzle.start") == (port == .Puzzle)
+        assert privileged(port, "map.apply") == (port == .Author)
+        assert privileged(port, "history.clearActivity") == (port == .Activity)
+    }
+}
+
+test "private Next needs this preview and explicit action, pause never publishes" {
+    let t = Table { current: stopped() }
+    t.current.generation = "generation"
+    t.current.mode = "paused"
+    t.current.frame = 2
+    t.current.live = "live"
+    t.current.stage = "1"
+    t.current.digest = "next"
+    t.current.width = 2
+    t.current.height = 2
+    let check = Press { action: .Review, seen: t.current.clone() }
+    assert (try command(t, check, 10)).is_err()
+    t.next.id = ui.ImageId { raw: 1 }
+    assert (try command(t, check, 10)).is_ok()
+    let resume = Press { action: .Resume, seen: t.current.clone() }
+    assert (try command(t, resume, 10)).is_err()
+    t.current.reviewed = true
+    assert (try command(t, resume, 10)).is_err()
+    resume.seen = t.current.clone()
+    let .Ok(accepted) = try command(t, resume, 10) else { assert false; return }
+    assert accepted.method == "presenter.resume"
+    assert (try command(t, Press { action: .Publish, seen: t.current.clone() }, 10)).is_err()
+    t.current.stage = "2"
+    assert (try command(t, resume, 10)).is_err()
+    t.current.stale = true
+    assert (try command(t, Press { action: .Resume, seen: t.current.clone() }, 10)).is_err()
+    t.current.pending = true
+    t.stop = true
+    let .Some(stop) = upkeep(t, 1100) else { assert false; return }
+    assert stop.method == "presenter.stop"
+    blank(mut t)
+    assert t.next.id.is_none() && t.current == stopped() && upkeep(t, 1300).is_none()
+}
+
+test "native GM panes retain the editor and never schedule player actions on navigation" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = initial("/", "test")
+        r.set_idle_wait_ms(0)
+        r.wake_now()
+        assert r.next(mut s, shell, draw, on)
+        assert r.is_open(1) && !s.safe
+        s.query.set("Agent Activity")
+        assert r.send(mut s, 1, .Run, on)
+        assert r.send(mut s, 1, .Activity(.Pin(true)), on)
+        assert s.c.panel.open && s.c.panel.pinned
+        s.query.set("日本語")
+        for pane in [Pane.Map, Pane.Puzzle, Pane.Settings, Pane.Table, Pane.Records] {
+            assert r.send(mut s, 1, .Open(pane), on)
+            assert r.next(mut s, shell, draw, on)
+            assert s.query.value == "日本語" && s.tab == pane
+            assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+            assert s.c.panel.open && s.table.current == stopped()
+        }
+        s.c.editor.composition = "よみ"
+        assert r.send(mut s, 1, .Close, on)
+        assert s.closeAsked && !r.should_exit()
+        assert r.send(mut s, 1, .Cancel, on)
+        assert !s.closeAsked && s.c.editor.composition == "よみ"
+    }
+}
+
+priv fn connected() -> State fails { contract.Problem } {
+    let s = initial("/", "test")
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let stream = sync.stream()
+    let cursor = client.attach(mut s.c, b, 10)?
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("session:s", contract.Row { id: "session:s", version: "1", body: r#"{"name":"Inn"}"# })
+    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 10 },
+        true, cursor, 1, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, part, 10, sync.Limits {})?
+    s.ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "k1" }
+    s
+}
+
+priv fn settings_text(s: State) -> str {
+    let v = ui.View.empty<Msg>(560.0, 380.0)
+    gmactivity.settings(s.activity, s.c, s.ctx, mut v) { move msg => .Activity(move msg) }
+    std.text.from_utf8_slice(v.decl.bytes) ?? ""
+}
+
+test "unused artwork requires a confirmed private Settings action" {
+    let s = connected()?
+    let cmds = ui.Cmds.new<Msg>()
+    s.c.cache.cutoff = s.c.cache.cursor
+    s.checking = false
+    for port in [Port.Records, Port.Map, Port.Puzzle, Port.Author, Port.History, Port.Table] {
+        assert !privileged(port, "media.collect")
+        assert (try act(mut s, port, .Call { method: "media.collect", params: "{}" }, mut cmds)).is_err()
+    }
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    navigate(mut s, .Settings)
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    s.safe = true
+    s.ctrl.trusted = false
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    s.ctrl.trusted = true
+    assert settings_text(s).contains("Remove unused artwork")
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    assert settings_text(s).contains("including unattached uploads")
+    update(mut s, .Activity(.Cancel), mut cmds)?
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    s.ctx.generation = 2
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    assert s.ordinary.is_none() && s.privateCall.is_none()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)?
+    let .Some(req) = s.privateCall.take() else { assert false; return }
+    assert req.port == .Activity && privileged(req.port, req.method) && req.method == "media.collect" && req.params == "{}"
+    assert gmactivity.collection_ready(s.activity, s.c, s.ctx)
+    assert (try update(mut s, .Activity(.Ask(.Artwork)), mut cmds)).is_err()
+    reply(mut s, req.port, gmview.Reply { method: req.method.clone(), error: "private/path" })?
+    assert settings_text(s).contains("could not be confirmed") && !settings_text(s).contains("private/path")
+    assert (try update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)).is_err()
+    assert s.privateCall.is_none()
+    update(mut s, .Activity(.Ask(.Artwork)), mut cmds)?
+    update(mut s, .Activity(.Confirm(.Artwork)), mut cmds)?
+    let .Some(retry) = s.privateCall.take() else { assert false; return }
+    reply(mut s, retry.port, gmview.Reply { method: retry.method, value: r#"{"removed":2}"# })?
+    assert settings_text(s).contains("Removed 2 unused artwork files.")
+    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && s.clearing == 0
+    assert !s.checking && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "a late puzzle start is closed without blocking a new private game" {
+    let s = connected()?
+    s.ctrl.port = .Puzzle
+    let _ = gmpuzzle.update(mut s.puzzle, mut s.c, s.ctx, .Start)?
+    s.suspended = true
+    suspend(mut s)
+    assert s.endPuzzle.is_none()
+    let started = gmview.Reply {
+        method: "puzzle.start", value: r#"{"session":"private","turn":0,"lights":0,"solved":false}"#,
+    }
+    response(mut s, started, 20)?
+    let .Some(cleanup) = s.endPuzzle.take() else { assert false; return }
+    assert cleanup.method == "puzzle.finish" && !s.suspended && s.ctrl.trusted
+    response(mut s, gmview.Reply {
+        method: "puzzle.finish", value: r#"{"session":"","turn":0,"lights":0,"solved":false}"#,
+    }, 30)?
+    let _ = gmpuzzle.update(mut s.puzzle, mut s.c, s.ctx, .Start)?
+    response(mut s, started, 40)?
+    assert s.endPuzzle.is_none() && !s.suspended && s.press.is_none()
+}
+
+test "session reversals require a confirmed current key, identity and revision" {
+    let s = connected()?
+    let status = gmview.Reply { method: "history.status", value: r#"{"undo":["a","b"],"redo":["c"]}"# }
+    review(mut s, .Undo)?
+    let .Some(read) = s.ordinary.take() else { assert false; return }
+    assert read.method == "history.status" && s.privateCall.is_none()
+    history_reply(mut s, status)?
+    let .Some(seen) = s.reverse.clone() else { assert false; return }
+    assert seen.target == "b" && s.privateCall.is_none()
+    s.ctx.generation = 2
+    assert (try reverse(mut s, seen)).is_err() && s.privateCall.is_none()
+    review(mut s, .Redo)?
+    let _ = s.ordinary.take()
+    history_reply(mut s, status)?
+    let .Some(again) = s.reverse.clone() else { assert false; return }
+    reverse(mut s, again)?
+    let .Some(call) = s.privateCall.take() else { assert false; return }
+    assert call.method == "history.redo" && call.port == .History
+    let params = std.json.decode<history.Request>(call.params)?
+    assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
+}
+
+test "a quiet Follow cue leaves a matched search command usable" {
+    let s = initial("/", "test")
+    s.query.set("Agent Act")
+    s.query.select(1, 4)
+    let command = search(s)
+    assert command_label(command, false) == "Agent Activity"
+    assert command_label(command, true) == "Changed · Agent Activity"
+    assert s.query.value == "Agent Act" && s.query.selection.anchor == 1 && s.query.selection.caret == 4
+    run_search(mut s)
+    assert s.c.panel.open && s.press.is_none()
+}
+
+test "closing guards pending map writes while ignoring background reads" {
+    let s = initial("/", "test")
+    s.ctrl.port = .Author
+    s.ctrl.method = "map.offers"
+    assert !dirty(s)
+    s.ctrl.port = .Puzzle
+    s.ctrl.method = "puzzle.status"
+    assert !dirty(s)
+    enqueue(mut s, .Map, "pin.move", .Call { method: "pin.move", params: "{}", key: "key" })
+    assert dirty(s)
+    let .Some(command) = s.ordinary.take() else { assert false; return }
+    s.writing = writing(command.effect)
+    assert dirty(s)
+    s.writing = false
+    assert !dirty(s)
+}

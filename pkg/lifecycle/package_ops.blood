@@ -1,0 +1,78 @@
+namespace lifecycle
+
+/// Check bytes independently of the row and media inventories. Historical
+/// comparisons alone do not require a replaced image to survive reopening.
+pub fn media(path: str, row: contract.Row, mut sizes: Map<str, u64>) needs { vault.Native } fails { contract.Problem } {
+    if !row.id.starts_with("map:") || row.body == "null" { return }
+    let map = std.json.decode<maps.MapRecord>(row.body) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "storage.corrupt" }
+    }
+    if map.image.is_empty() { return }
+    let bytes = vault.read(path, map.image)?
+    artwork.validate(bytes, map.width, map.height)?
+    sizes.insert(map.image.clone(), bytes.len())
+}
+
+pub fn validate(path: str, state: storage.State) needs { vault.Native } fails { contract.Problem } {
+    model.validate(state.rows) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    let sizes: Map<str, u64> = Map.new()
+    for id in state.rows.keys_view() {
+        if state.rows.get_view(id) is .Some(row) {
+            media(path, row, mut sizes) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+        }
+    }
+}
+
+priv fn check_copy(stage: str, campaign: str, epoch: str) -> storage.State needs { std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    let state = storage.inspect("$stage/campaign.db", campaign, epoch)?
+    validate(stage, state)?
+    state
+}
+
+pub fn create(path: str) needs { std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    let campaign = vault.nonce()
+    let epoch = vault.nonce()
+    let stage = vault.create(path, campaign)?
+    errdefer { let _ = try vault.discard(stage) }
+    storage.create("$stage/campaign.db", campaign, epoch)?
+    let _ = check_copy(stage, campaign, epoch)?
+    vault.install(stage, path)?
+}
+
+/// The caller holds both exclusive locks. Even a read-only engine open may
+/// inspect sidecars, so establish the effective schema on a disposable copy.
+pub fn preflight(lock: ipc.Server) -> storage.State
+    needs { ipc.Native, std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    ipc.verify(lock)?
+    let manifest = vault.inspect(lock.path)?
+    let state = check_copy(lock.path, manifest.campaign, "")?
+    ipc.verify(lock)?
+    state
+}
+
+priv fn duplicate(path: str, destination: str, newEpoch: bool) needs { ipc.Native, vault.Native, std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    let lock = ipc.acquire(path)?
+    defer ipc.release(move lock)
+    let manifest = vault.inspect(lock.path)?
+    let stage = vault.copy(lock.path, destination)?
+    errdefer { let _ = try vault.discard(stage) }
+    let original = check_copy(stage, manifest.campaign, "")?
+    if newEpoch {
+        let epoch = vault.nonce()
+        storage.restore("$stage/campaign.db", manifest.campaign, original.epoch, epoch)?
+        let restored = check_copy(stage, manifest.campaign, epoch)?
+        if restored.baseline != original.head || restored.head != original.head || restored.rows != original.rows {
+            fail contract.Problem { kind: "storage.corrupt" }
+        }
+    }
+    ipc.verify(lock)?
+    vault.install(stage, destination)?
+}
+
+pub fn backup(path: str, destination: str) needs { ipc.Native, vault.Native, std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    duplicate(path, destination, false)?
+}
+
+pub fn restore(path: str, destination: str) needs { ipc.Native, vault.Native, std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    duplicate(path, destination, true)?
+}

@@ -14,9 +14,9 @@ In the [Linux size probe](codec-bytes.md), C saved 50 of 179 bytes on an illustr
 
 In [Lenders et al., §III.C and Fig. 6](https://arxiv.org/pdf/2512.12067v3#page=6), Python CBOR had lower mean encode time and higher mean decode time than JSON on GitHub data, with wide dispersion. That experiment used a Cortex-A53 and different libraries.
 
-Ten quiet minutes allow about 120 scheduled [head checks](../architecture/sync.md#subscribe-without-a-gap). A hypothetical continuous 60 Hz loop schedules 36,000 frames per window. Counts alone cannot rank their cost. [Apple documents timer wakeups](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/Timers.html) and [invalidation-driven drawing](https://developer.apple.com/documentation/metalkit/mtkview). Check what Rune actually does, including when the projected pixels never change.
+Ten quiet minutes allow about 120 scheduled [head checks](../architecture/sync.md#subscribe-without-a-gap). A hypothetical continuous 60 Hz loop schedules 36,000 frames per window. Counts alone cannot rank their cost. [Apple documents timer wakeups](https://developer.apple.com/library/archive/documentation/Performance/Conceptual/power_efficiency_guidelines_osx/Timers.html) and [invalidation-driven drawing](https://developer.apple.com/documentation/metalkit/mtkview). Measure the native Blood GUI, including when the projected pixels never change.
 
-**Blocked.** The inspected [Blood source tree](https://github.com/anomalyco/blood/tree/5a34411bb54248d821159028fedd37de91f726ec) still announces the compiler. This Linux workspace lacks a qualified Blood codec pair and the Mac display setup. No app timing, privacy, energy or battery-life result exists here.
+**Historical baseline.** The inspected [Blood source tree](https://github.com/anomalyco/blood/tree/5a34411bb54248d821159028fedd37de91f726ec) predates the [pinned toolchain](../architecture/gates.md). That Linux study had no qualified Blood codec pair or Mac display setup. It established no app timing, privacy, energy or battery-life result.
 
 ## What would change the recommendation?
 

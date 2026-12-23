@@ -1,6 +1,6 @@
 # How does an open GM window stay current?
 
-[Architecture](README.md) · **Accepted behavior, unverified.** Apply remote commits privately without stealing focus or replacing unsent edits. The proposed watch protocol separates the editor buffer from the committed cache. It cannot restore or control [player output](presenter.md#idle-and-reconnect).
+[Architecture](README.md) · **Private catch-up in the beta.** The [GM worker](../../pkg/gmdata/worker.blood) applies remote commits without taking focus or replacing unsent edits. The [draft cache](../../pkg/client/drafts.blood) keeps local edits separate from the latest committed version. A data reconnect cannot restore or control [player output](presenter.md#idle-and-reconnect).
 
 ## Subscribe without a gap
 

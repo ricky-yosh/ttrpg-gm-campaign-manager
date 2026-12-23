@@ -1,0 +1,162 @@
+namespace gmforms;
+
+priv fn map_kind(k: str) -> bool { k == "map" || k == "pin" || k == "token" }
+
+priv fn marker(f: Form) -> bool { f.base.id.starts_with("pin:") || f.base.id.starts_with("token:") }
+
+priv fn numeric(key: str) -> bool {
+    key == "x" || key == "y" || key == "width" || key == "height" || key == "gridSize" ||
+        key == "originX" || key == "originY" || key == "fogWidth" || key == "fogHeight"
+}
+
+priv fn locked(f: Form, key: str) -> bool {
+    if key == "width" || key == "height" { return !f.image.is_empty() }
+    (key == "x" || key == "y") && f.base.id.starts_with("token:") && f.base.body != "null"
+}
+
+/// Invalid intermediate numeric text remains a local draft. Its wrapper
+/// cannot decode as a map or marker in model.guards, even for a group save.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Incomplete {
+    invalidNumbers: Map<str, str>,
+    typed: str,
+}
+
+priv fn load_map(base: contract.Row, body: str) -> Form fails { contract.Problem } {
+    let f = Form { base: base.clone() }
+    let draft = if body.starts_with("{\"invalidNumbers\":") { decode<Incomplete>(body)? }
+        else { Incomplete { invalidNumbers: Map.new(), typed: body.clone() } }
+    let fresh = draft.typed == "null"
+    if base.id.starts_with("map:") {
+        let m = if fresh { maps.MapRecord { name: "", width: 1024, height: 768, gridSize: 64 } }
+            else { decode<maps.MapRecord>(draft.typed)? }
+        f.fields.insert("name", lines(m.name))
+        f.fields.insert("width", lines("${m.width}"))
+        f.fields.insert("height", lines("${m.height}"))
+        f.fields.insert("gridSize", lines("${m.gridSize}"))
+        f.fields.insert("originX", lines("${m.originX}"))
+        f.fields.insert("originY", lines("${m.originY}"))
+        f.fields.insert("fogWidth", lines("${m.fogWidth}"))
+        f.fields.insert("fogHeight", lines("${m.fogHeight}"))
+        f.fields.insert("publicLabel", lines(m.publicLabel))
+        f.fields.insert("publicDescription", lines(m.publicDescription))
+        f.image = m.image
+        f.publicImage = m.publicImage
+        f.snap = m.snap
+        f.visibility = m.visibility
+        f.shared = m.shared
+    } else {
+        // Pin has the token schema plus an optional caption.
+        let p = if fresh { maps.Pin { map: "", x: 0, y: 0 } } else { decode<maps.Pin>(draft.typed)? }
+        f.map = p.map
+        f.target = p.target
+        f.hidden = p.hidden
+        f.fields.insert("label", lines(p.label))
+        f.fields.insert("x", lines("${p.x}"))
+        f.fields.insert("y", lines("${p.y}"))
+        if base.id.starts_with("pin:") {
+            f.caption = p.caption.is_some()
+            f.fields.insert("caption", lines(p.caption ?? ""))
+        }
+        f.fields.insert("publicLabel", lines(p.publicLabel))
+        f.fields.insert("publicDescription", lines(p.publicDescription))
+        f.visibility = p.visibility
+        f.shared = p.shared
+    }
+    for key in draft.invalidNumbers.keys_view() {
+        let .Some(raw) = draft.invalidNumbers.get_view(key) else { fail invalid() }
+        f.fields.insert(key.clone(), lines(raw))
+    }
+    f
+}
+
+priv fn number(f: Form, key: str, mut bad: Map<str, str>) -> u64 {
+    let text = value(f, key)
+    if (try contract.version(text)) is .Ok(n) { return n }
+    bad.insert(key.clone(), text)
+    0
+}
+
+priv fn map_body(f: Form) -> str {
+    let bad: Map<str, str> = Map.new()
+    let encoded = if marker(f) {
+        let x = number(f, "x", mut bad)
+        let y = number(f, "y", mut bad)
+        if f.base.id.starts_with("pin:") {
+            std.json.encode(maps.Pin {
+                map: f.map.clone(), x, y, target: f.target.clone(), label: value(f, "label"),
+                caption: if f.caption { .Some(value(f, "caption")) } else { .None },
+                publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+                hidden: f.hidden, visibility: f.visibility.clone(), shared: f.shared.clone(),
+            })
+        } else {
+            std.json.encode(maps.Token {
+                map: f.map.clone(), x, y, target: f.target.clone(), label: value(f, "label"),
+                publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+                hidden: f.hidden, visibility: f.visibility.clone(), shared: f.shared.clone(),
+            })
+        }
+    } else {
+        std.json.encode(maps.MapRecord {
+            name: value(f, "name"), width: number(f, "width", mut bad), height: number(f, "height", mut bad),
+            image: f.image.clone(), publicImage: f.publicImage, snap: f.snap,
+            originX: number(f, "originX", mut bad), originY: number(f, "originY", mut bad),
+            gridSize: number(f, "gridSize", mut bad), fogWidth: number(f, "fogWidth", mut bad),
+            fogHeight: number(f, "fogHeight", mut bad), publicLabel: value(f, "publicLabel"),
+            publicDescription: value(f, "publicDescription"), visibility: f.visibility.clone(), shared: f.shared.clone(),
+        })
+    }
+    if bad.is_empty() { return encoded }
+    std.json.encode(Incomplete { invalidNumbers: bad, typed: encoded })
+}
+
+/// Use precisely the selected rows for bounds, gesture restrictions and
+/// encounter links. Other drafts are never part of the prospective map.
+priv fn validate_maps(c: client.State, edit: contract.Edit) fails { contract.Problem } {
+    let affected = for r in edit.rows {
+        if map_kind(kind(r.id)) { break true }
+    } else { false }
+    if !affected { return }
+    maps.validate_edit(c.cache.rows, edit)?
+    if c.cache.cursor == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+    let prospective = c.cache.rows.clone()
+    for put in edit.rows {
+        prospective.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: "${c.cache.cursor + 1}", body: put.body.clone() })
+    }
+    model.validate(prospective)?
+}
+
+/// A replaced image must never inherit the former image's eligibility.
+/// A marker on a different map likewise needs a fresh placement decision.
+priv fn changed_source(f: Form, incoming: contract.Row) -> bool {
+    if incoming.body == "null" || !map_kind(kind(f.base.id)) { return false }
+    if f.base.body == "null" { return true }
+    let .Ok(next) = try load_map(incoming, incoming.body) else { return true }
+    f.image != next.image || f.map != next.map
+}
+
+/// Reapply only the GM's edits. A concurrent marker move, concealment or
+/// withdrawal of image eligibility must survive an unrelated label change.
+priv fn merge_map(f: Form, incoming: contract.Row) -> Form fails { contract.Problem } {
+    let original = load_map(f.base, f.base.body)?
+    let latest = load_map(incoming, incoming.body)?
+    let result = f.clone()
+    for key in f.fields.keys_view() {
+        if key == "caption" && f.caption != original.caption { continue }
+        let local = value(f, key)
+        if local == value(original, key) && local != value(latest, key) {
+            result.fields.insert(key.clone(), lines(value(latest, key)))
+        }
+    }
+    if f.caption == original.caption && value(f, "caption") == value(original, "caption") {
+        result.caption = latest.caption
+    }
+    if f.snap == original.snap { result.snap = latest.snap }
+    if f.publicImage == original.publicImage { result.publicImage = latest.publicImage }
+    if f.hidden == original.hidden { result.hidden = latest.hidden }
+    if f.target == original.target { result.target = latest.target }
+    if f.visibility == original.visibility { result.visibility = latest.visibility }
+    if f.shared == original.shared { result.shared = latest.shared }
+    result
+}

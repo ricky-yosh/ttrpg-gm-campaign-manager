@@ -1,0 +1,17 @@
+namespace labtool;
+
+test "debug has two closed invocations and no path or authority arguments" {
+    arguments(["arm", "save.before_commit", "--key", "k9"])?
+    arguments(["seed", "large-v1", "--seed", "17"])?
+    let cases: Vec<Vec<str>> = [
+        ["seed", "large-v1", "--seed", "01"],
+        ["seed", "large-v1", "--seed", "17", "--package", "other.campaign"],
+        ["arm", "save.before_commit", "--key", ""],
+        ["arm", "save.after_commit", "--key", "k9"],
+        ["arm", "save.before_commit", "--path", "other.campaign"],
+        ["sql", "arbitrary"], ["--gm"], [],
+    ]
+    for args in cases {
+        assert (try arguments(args)).is_err()
+    }
+}

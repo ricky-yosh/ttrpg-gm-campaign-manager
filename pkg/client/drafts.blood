@@ -1,0 +1,164 @@
+namespace client;
+
+@derive(std.Eq)
+pub struct Draft {
+    pub base: contract.Row,
+    pub local: str,
+    pub incoming: Option<contract.Row> = .None,
+}
+
+priv struct Pending {
+    key: str,
+    cursor: u64,
+    submitted: Map<str, str>,
+    revision: u64 = 0,
+}
+
+pub fn ready(state: State) -> bool {
+    state.connected && !state.cache.stale && !state.cache.blocked && state.pending.is_none() &&
+        state.cache.cursor >= state.cache.latest
+}
+
+pub fn can_close(state: State) -> bool {
+    state.pending.is_none() && state.drafts.is_empty() && state.editor.composition.is_empty()
+}
+
+priv fn committed(state: State, id: str) -> contract.Row {
+    state.cache.rows.lookup(id) ?? contract.Row { id: id.clone() }
+}
+
+priv fn submitted(state: State, id: str) -> bool {
+    if state.pending is .Some(p) { return p.submitted.contains(id) }
+    false
+}
+
+/// A draft stores the exact unsent body, including intermediate typing.
+pub fn edit(mut state: State, id: str, local: str) fails { contract.Problem } {
+    if state.isolated || !state.installed || id.is_empty() { fail denied() }
+    let draft = state.drafts.remove(id) ?? Draft { base: committed(state, id), local: "" }
+    draft.local = local.clone()
+    if draft.local != draft.base.body || draft.incoming.is_some() || submitted(state, id) {
+        state.drafts.insert(id.clone(), draft)
+    }
+}
+
+pub fn discard(mut state: State, id: str) fails { contract.Problem } {
+    if submitted(state, id) { fail conflict() }
+    let _ = state.drafts.remove(id)
+}
+
+pub fn rebase(mut state: State, id: str, incomingVersion: str, merged: str) fails { contract.Problem } {
+    if !ready(state) { fail denied() }
+    let .Some(draft) = state.drafts.get_view(id) else { fail invalid() }
+    let .Some(incoming) = draft.incoming else { fail conflict() }
+    if incoming.version != incomingVersion { fail conflict() }
+    discard(mut state, id)?
+    edit(mut state, id, merged)?
+}
+
+pub fn save_as(mut state: State, id: str, newId: str) fails { contract.Problem } {
+    if !ready(state) { fail denied() }
+    if newId.is_empty() || state.drafts.contains(newId) || state.cache.rows.contains(newId) { fail conflict() }
+    let .Some(draft) = state.drafts.remove(id) else { fail invalid() }
+    edit(mut state, newId, draft.local)?
+}
+
+/// Register only the intended rows. The adapter supplies normalized typed
+/// bodies and all guards observed while editing. The owner validates them.
+pub fn submit(mut state: State, command: contract.Edit) fails { contract.Problem } {
+    if !ready(state) || command.campaign != state.binding.campaign ||
+        command.epoch != state.binding.epoch { fail denied() }
+    if command.key.is_empty() || command.rows.is_empty() { fail invalid() }
+    for id in command.expected.keys_view() {
+        if command.expected.lookup(id) != .Some(committed(state, id).version) { fail conflict() }
+    }
+    let pending = Pending { key: command.key.clone(), cursor: state.cache.cursor, submitted: Map.new() }
+    for row in command.rows {
+        let .Some(draft) = state.drafts.get_view(row.id) else { fail invalid() }
+        if pending.submitted.contains(row.id) || draft.local != row.body { fail invalid() }
+        if draft.incoming.is_some() || command.expected.get_view(row.id) != .Some(draft.base.version) {
+            fail conflict()
+        }
+        pending.submitted.insert(row.id.clone(), row.body.clone())
+    }
+    state.pending = .Some(pending)
+}
+
+pub fn pending_key(state: State) -> str {
+    if state.pending is .Some(p) {
+        if p.revision == 0 { return p.key.clone() }
+    }
+    ""
+}
+
+priv fn reconcile(mut state: State) fails { contract.Problem } {
+    let .Some(pending) = state.pending.take() else {
+        conflicts(mut state)
+        return
+    }
+    if pending.revision == 0 || state.cache.cursor < pending.revision {
+        state.cache.latest = std.num.max(state.cache.latest, pending.revision)
+        state.pending = .Some(pending)
+        conflicts(mut state)
+        return
+    }
+    for id in pending.submitted.keys_view() {
+        if (contract.version(committed(state, id).version) ?? 0) < pending.revision {
+            state.pending = .Some(pending)
+            offline(mut state)
+            fail conflict()
+        }
+    }
+    for id in pending.submitted.keys_view() {
+        let .Some(draft) = state.drafts.remove(id) else { continue }
+        let .Some(body) = pending.submitted.get_view(id) else { continue }
+        if draft.local == body { continue }
+        let row = committed(state, id)
+        draft.base = if row.version == "${pending.revision}" {
+            row
+        } else {
+            contract.Row { id: id.clone(), version: "${pending.revision}", body: body.to_owned() }
+        }
+        if draft.local != draft.base.body { state.drafts.insert(id.clone(), draft) }
+    }
+    conflicts(mut state)
+}
+
+priv fn conflicts(mut state: State) {
+    for id in state.drafts.keys_view().to_vec() {
+        let .Some(draft) = state.drafts.remove(id) else { continue }
+        let row = committed(state, id)
+        draft.incoming = if row.version == draft.base.version { .None } else { .Some(row) }
+        state.drafts.insert(id.clone(), draft)
+    }
+}
+
+/// A matching receipt settles the submitted text only after its commit is
+/// installed. A later remote overwrite stays distinct from the saved base.
+pub fn received(mut state: State, binding: sync.Binding, receipt: contract.Receipt) fails { contract.Problem } {
+    check(state, binding)?
+    let version = contract.version(receipt.revision)?
+    let .Some(p) = state.pending else { fail invalid() }
+    if state.cache.stale || version <= p.cursor || receipt.key != p.key || p.revision != 0 { fail invalid() }
+    for id in p.submitted.keys_view() {
+        if receipt.versions.get_view(id) != .Some(receipt.revision) { fail conflict() }
+    }
+    let .Some(p) = state.pending.take() else { fail invalid() }
+    p.revision = version
+    state.pending = .Some(p)
+    reconcile(mut state)?
+}
+
+/// Only after definitive rejection or confirmed absence. Never call this on
+/// ambiguous I/O or an unauthorized receipt lookup.
+pub fn rejected(mut state: State, binding: sync.Binding, key: str) fails { contract.Problem } {
+    check(state, binding)?
+    if state.cache.stale || key.is_empty() || key != pending_key(state) { fail invalid() }
+    let .Some(p) = state.pending.take() else { fail invalid() }
+    for id in p.submitted.keys_view() {
+        let .Some(draft) = state.drafts.get_view(id) else { continue }
+        if draft.local == draft.base.body && draft.incoming.is_none() {
+            let _ = state.drafts.remove(id)
+        }
+    }
+}

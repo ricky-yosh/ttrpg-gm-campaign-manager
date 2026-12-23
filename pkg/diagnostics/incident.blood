@@ -1,0 +1,123 @@
+namespace diagnostics;
+
+/// The only capture input. No operation accepts a message, RPC data or raw error.
+@derive(Copy)
+pub enum Failure {
+    Open,
+    Recovery,
+    MediaWrite,
+    SaveRollback,
+    SaveUnknown,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Incident {
+    pub version: u64,
+    pub reference: str,
+    pub hour: u64,
+    pub build: u64,
+    pub os: str,
+    pub major: u64,
+    pub arch: str,
+    pub operation: str,
+    pub phase: str,
+    pub kind: str,
+    pub outcome: str,
+}
+
+@derive(std.Json)
+pub struct Listing {
+    pub incidents: Vec<Incident> = [],
+    pub gap: bool = false,
+}
+
+/// Campaign GM application build. Keep this independent of the diagnostic record version.
+pub const BUILD: u64 = 1
+priv const HOUR_NS: i64 = 3_600_000_000_000
+
+priv fn codes(failure: Failure) -> (str, str, str, str) {
+    match failure {
+        .Open => ("open", "admission", "package.invalid", "refused"),
+        .Recovery => ("recovery", "validation", "storage.corrupt", "quarantined"),
+        .MediaWrite => ("save", "media", "media.write_failed", "failed"),
+        .SaveRollback => ("save", "before_commit", "storage.write_failed", "rolled_back"),
+        .SaveUnknown => ("save", "commit", "storage.unknown", "unknown"),
+    }
+}
+
+priv fn valid(value: Incident) -> bool {
+    if value.hour == 0 || value.hour > (std.i64.MAX / HOUR_NS).to_u64() ||
+        value.version != 1 || value.build == 0 || value.build > 999_999_999 ||
+        value.major == 0 || value.major > 999 ||
+        (value.os != "macOS" && value.os != "Linux") ||
+        (value.arch != "arm64" && value.arch != "x86_64") { return false }
+    let id = std.Uuid.parse(value.reference) catch { std.Malformed { .. } => return false }
+    if id.version() != 4 || id.text() != value.reference ||
+        !"89ab".contains(value.reference[19..20]) { return false }
+    for failure in [Failure.Open, .Recovery, .MediaWrite, .SaveRollback, .SaveUnknown] {
+        let (operation, phase, kind, outcome) = codes(failure)
+        if operation == value.operation && phase == value.phase &&
+            kind == value.kind && outcome == value.outcome { return true }
+    }
+    false
+}
+
+priv fn unavailable() -> contract.Problem {
+    contract.Problem { kind: "diagnostics.unavailable" }
+}
+
+pub fn summaries(listing: Listing) -> str {
+    let lines: Vec<str> = []
+    for value in listing.incidents {
+        if !valid(value) { continue }
+        let when = std.time.format_rfc3339(std.time.Timestamp { ns: value.hour.to_i64() * HOUR_NS })
+        lines.push("${value.reference} $when ${value.operation} ${value.phase} ${value.kind} ${value.outcome}")
+    }
+    if lines.is_empty() { lines.push("No recent incidents.") }
+    if listing.gap { lines.push("Some records were unavailable.") }
+    std.text.join(lines, "\n")
+}
+
+priv fn report(value: Incident) -> str {
+    let result = match value.outcome {
+        "rolled_back" => "The edit rolled back.",
+        "unknown" => "The commit outcome is unknown. Check the receipt before retrying.",
+        "failed" => "The media write failed.",
+        "quarantined" => "The campaign was quarantined.",
+        _ => "Opening the campaign was refused.",
+    }
+    let header = "Campaign GM build ${value.build} on ${value.os} ${value.major} (${value.arch})"
+    let detail = "Operation `${value.operation}`, phase `${value.phase}`, error `${value.kind}`. $result"
+    "$header\n\n$detail\n\n- Steps to reproduce (omit private details)\n- Expected result\n- Observed result"
+}
+
+/// Reopen the current log on every selection. Never pick a fallback incident.
+pub fn export_text(reference: str) -> str needs { Log } fails { contract.Problem } {
+    let listing = list()?
+    for value in listing.incidents {
+        if value.reference == reference && valid(value) { return report(value) }
+    }
+    fail unavailable()
+}
+
+/// The window drops this value on cancel. Loss of a confirmed GM route invalidates it.
+pub struct Preview {
+    priv text: str,
+}
+
+pub fn preview(reference: str, confirmed: bool) -> Preview needs { Log } fails { contract.Problem } {
+    if !confirmed { fail unavailable() }
+    Preview { text: export_text(reference)? }
+}
+
+pub fn visible(mut value: Preview, confirmed: bool) -> str {
+    if !confirmed { value.text = "" }
+    value.text.clone()
+}
+
+/// Called only on explicit Copy. The GM platform adapter owns the clipboard write.
+pub fn copy_text(move value: Preview, confirmed: bool) -> str fails { contract.Problem } {
+    if !confirmed || value.text.is_empty() { fail unavailable() }
+    value.text
+}

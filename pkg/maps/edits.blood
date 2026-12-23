@@ -1,0 +1,160 @@
+namespace maps;
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Move {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub expected: Map<str, str>,
+    pub id: str,
+    pub map: str,
+    pub x: u64,
+    pub y: u64,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Stroke {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub expected: Map<str, str>,
+    pub id: str,
+    pub map: str,
+    pub value: u64,
+    pub runs: Vec<Vec<u64>>,
+}
+
+priv fn envelope(campaign: str, epoch: str, key: str, actor: str) fails { contract.Problem } {
+    if campaign.is_empty() || epoch.is_empty() || key.is_empty() ||
+        (actor != "human" && actor != "agent" && actor != "unknown") {
+        fail invalid()
+    }
+}
+
+priv fn guard(cache: Map<str, contract.Row>, expected: Map<str, str>, id: str) fails { contract.Problem } {
+    let .Some(base) = expected.get_view(id) else { fail invalid() }
+    let _ = contract.version(base)?
+    let .Some(row) = cache.get_view(id) else { fail invalid() }
+    if base != row.version {
+        let current: Map<str, str> = Map.new()
+        current.insert(id.clone(), row.version.clone())
+        fail contract.Problem { kind: "conflict.version", current: current }
+    }
+    if row.body == "null" { fail invalid() }
+}
+
+/// Extra constraints for ordinary campaign.edit. The model guards all writes and
+/// references, then validates the resulting complete state including new records.
+pub fn validate_edit(cache: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
+    let resized: Set<str> = Set.new()
+    let deleted: Set<str> = Set.new()
+    for put in edit.rows {
+        if put.body == "null" {
+            let _ = deleted.insert(put.id.clone())
+            continue
+        }
+        let .Some(prev) = cache.get_view(put.id) else { continue }
+        if prev.body == "null" { continue }
+        if put.id.starts_with("fog:") {
+            let old = decode<Fog>(prev.body)?
+            let next = decode<Fog>(put.body)?
+            if next.map != old.map || next.cells != old.cells { fail invalid() }
+        } else if put.id.starts_with("token:") {
+            let old = decode<Token>(prev.body)?
+            let next = decode<Token>(put.body)?
+            if next.map != old.map || next.x != old.x || next.y != old.y { fail invalid() }
+        } else if put.id.starts_with("pin:") {
+            let old = decode<Pin>(prev.body)?
+            let next = decode<Pin>(put.body)?
+            if next.map != old.map { fail invalid() }
+            if next.x != old.x || next.y != old.y {
+                guard(cache, edit.expected, put.id)?
+                guard(cache, edit.expected, old.map)?
+            }
+        } else if put.id.starts_with("map:") {
+            let old = decode<MapRecord>(prev.body)?
+            let next = decode<MapRecord>(put.body)?
+            if next.image != old.image { fail invalid() }
+            if next.fogWidth != old.fogWidth || next.fogHeight != old.fogHeight {
+                let _ = resized.insert(put.id.clone())
+            }
+        }
+    }
+    // Even equal-area raster changes reinterpret every stored row boundary.
+    if resized.len() != 0 {
+        for row in cache.values_view() {
+            if !row.id.starts_with("fog:") || row.body == "null" || deleted.contains(row.id) { continue }
+            let fog = decode<Fog>(row.body)?
+            if resized.contains(fog.map) && !fog.cells.is_empty() { fail invalid() }
+        }
+    }
+}
+
+priv fn guarded(cache: Map<str, contract.Row>, expected: Map<str, str>, id: str, map: str) -> MapRecord fails { contract.Problem } {
+    if expected.len() != 2 { fail invalid() }
+    guard(cache, expected, id)?
+    guard(cache, expected, map)?
+    geometry(cache, map)?
+}
+
+priv fn move_body(cache: Map<str, contract.Row>, method: str, cmd: Move) -> str fails { contract.Problem } {
+    let m = guarded(cache, cmd.expected, cmd.id, cmd.map)?
+    let .Some(row) = cache.get_view(cmd.id) else { fail invalid() }
+    if cmd.x >= m.width || cmd.y >= m.height { fail invalid() }
+    if method == "pin.move" && cmd.id.starts_with("pin:") {
+        let pin = decode<Pin>(row.body)?
+        if pin.map != cmd.map || (pin.x == cmd.x && pin.y == cmd.y) { fail invalid() }
+        pin.x = cmd.x
+        pin.y = cmd.y
+        return std.json.encode(pin)
+    }
+    if method != "token.move" || !cmd.id.starts_with("token:") { fail invalid() }
+    let token = decode<Token>(row.body)?
+    if token.map != cmd.map || (token.x == cmd.x && token.y == cmd.y) { fail invalid() }
+    if m.snap && (!centered(cmd.x, m.originX, m.gridSize) || !centered(cmd.y, m.originY, m.gridSize)) {
+        fail invalid()
+    }
+    token.x = cmd.x
+    token.y = cmd.y
+    std.json.encode(token)
+}
+
+priv fn centered(p: u64, origin: u64, step: u64) -> bool {
+    p % step == (origin + step / 2) % step
+}
+
+priv fn stroke_body(cache: Map<str, contract.Row>, cmd: Stroke) -> str fails { contract.Problem } {
+    if !cmd.id.starts_with("fog:") { fail invalid() }
+    let m = guarded(cache, cmd.expected, cmd.id, cmd.map)?
+    let .Some(row) = cache.get_view(cmd.id) else { fail invalid() }
+    let fog = decode<Fog>(row.body)?
+    if fog.map != cmd.map { fail invalid() }
+    fog.cells = painted(m, fog, cmd.value, cmd.runs)?
+    std.json.encode(fog)
+}
+
+/// Called by the serialized owner after authority, binding and retry lookup.
+/// Return just the changed row plus the original guards for commit and reversal.
+pub fn edit(method: str, params: str, rows: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    if method == "fog.edit" {
+        let cmd = decode<Stroke>(params)?
+        envelope(cmd.campaign, cmd.epoch, cmd.key, cmd.actor)?
+        let body = stroke_body(rows, cmd)?
+        return contract.Edit {
+            campaign: cmd.campaign, epoch: cmd.epoch, key: cmd.key, actor: cmd.actor,
+            expected: cmd.expected, rows: [contract.Put { id: cmd.id, body: body }],
+        }
+    }
+    if method != "pin.move" && method != "token.move" { fail invalid() }
+    let cmd = decode<Move>(params)?
+    envelope(cmd.campaign, cmd.epoch, cmd.key, cmd.actor)?
+    let body = move_body(rows, method, cmd)?
+    contract.Edit {
+        campaign: cmd.campaign, epoch: cmd.epoch, key: cmd.key, actor: cmd.actor,
+        expected: cmd.expected, rows: [contract.Put { id: cmd.id, body: body }],
+    }
+}

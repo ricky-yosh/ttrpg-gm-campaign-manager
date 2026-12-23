@@ -1,0 +1,172 @@
+namespace client;
+
+pub struct Panel {
+    pub open: bool = false,
+    pub pinned: bool = false,
+    pub actor: str = "",
+    pub scroll: u64 = 0,
+    pub selected: u64 = 0,
+    pub target: str = "",
+}
+
+pub struct Entry {
+    pub revision: u64,
+    pub actor: str,
+    pub origin: str,
+    pub targets: Vec<str> = [],
+    pub removed: Vec<str> = [],
+}
+
+priv struct Item {
+    revision: u64,
+    bytes: u64,
+    group: contract.Group,
+}
+
+/// A bounded private view of the owner's journal. Historical details are
+/// projected at display time and never reconstructed from current coordinates.
+priv struct Activity {
+    items: Vec<Item> = [],
+    bytes: u64 = 0,
+    floor: u64 = 0,
+    limits: history.Limits = history.Limits {},
+}
+
+pub fn command(mut state: State, name: str) -> bool {
+    if name != "Agent Activity" { return false }
+    state.panel.open = true
+    state.editor.focus = "Agent Activity"
+    true
+}
+
+pub fn pin(mut state: State, pinned: bool) {
+    if state.panel.open { state.panel.pinned = pinned }
+}
+
+pub fn filter(mut state: State, actor: str) fails { contract.Problem } {
+    if actor != "" && actor != "agent" && actor != "human" { fail invalid() }
+    if state.panel.actor != actor { dismiss(mut state) }
+    state.panel.actor = actor.clone()
+}
+
+pub fn dismiss(mut state: State) {
+    state.panel.selected = 0
+    state.panel.target = ""
+}
+
+priv fn matches(panel: Panel, group: contract.Group) -> bool {
+    panel.actor.is_empty() || panel.actor == group.actor
+}
+
+priv fn trim(mut activity: Activity, cutoff: u64) {
+    activity.floor = std.num.max(activity.floor, cutoff)
+    let remaining = activity.items.len()
+    for item in activity.items {
+        if item.revision > activity.floor && remaining <= activity.limits.activityCount &&
+            activity.bytes <= activity.limits.activityBytes { break }
+        remaining -= 1
+        activity.bytes -= item.bytes
+        activity.floor = std.num.max(activity.floor, item.revision)
+    }
+    let floor = activity.floor
+    if remaining < activity.items.len() {
+        activity.items.retain { item => item.revision > floor }
+    }
+}
+
+priv fn prune(mut state: State) {
+    trim(mut state.activity, state.cache.cutoff)
+    if state.panel.selected != 0 && find(state, state.panel.selected, state.panel.target, true).is_none() {
+        dismiss(mut state)
+    }
+    let stale: Vec<str> = []
+    state.cues.for_each { key, cue =>
+        if cue.first <= state.activity.floor { stale.push(key.clone()) }
+    }
+    for key in stale { let _ = state.cues.remove(key) }
+}
+
+priv fn append(mut activity: Activity, group: contract.Group, revision: u64) {
+    if revision <= activity.floor { return }
+    let bytes = std.json.encode(group).len()
+    activity.items.push(Item { revision, bytes, group: group.clone() })
+    activity.bytes += bytes
+}
+
+priv fn remember(mut state: State, groups: Vec<contract.Group>, quiet: bool, nowMs: u64) fails { contract.Problem } {
+    for group in groups {
+        append(mut state.activity, group, contract.version(group.revision)?)
+    }
+    prune(mut state)
+    if quiet || !state.follow { return }
+    for group in groups {
+        let revision = contract.version(group.revision)?
+        if revision <= state.activity.floor { continue }
+        for change in group.changes {
+            update_cues(mut state, change, revision, nowMs)
+        }
+    }
+}
+
+/// Refresh from a correlated full-access activity.list, oldest page first.
+/// Never splice stale results into a newer view or re-expose a cleared entry.
+pub fn refresh(mut state: State, binding: sync.Binding, groups: Vec<contract.Group>,
+               cutoff: str) fails { contract.Problem } {
+    check(state, binding)?
+    if state.cache.stale { fail denied() }
+    let hidden = contract.version(cutoff)?
+    state.cache.cutoff = std.num.max(state.cache.cutoff, hidden)
+    state.cache.latest = std.num.max(state.cache.latest, hidden)
+    prune(mut state)
+    let head = state.cache.cursor
+    if groups.len() > head || state.cache.latest > head { fail conflict() }
+    let expected = head - groups.len()
+    let fresh = Activity {
+        limits: state.activity.limits,
+        floor: std.num.max(expected, state.activity.floor),
+    }
+    for group in groups {
+        expected += 1
+        if group.campaign != binding.campaign || group.epoch != binding.epoch ||
+            group.revision != "$expected" { fail conflict() }
+        append(mut fresh, group, expected)
+    }
+    state.activity = move fresh
+    prune(mut state)
+}
+
+priv fn entry(state: State, item: Item) -> Option<Entry> {
+    let row = Entry {
+        revision: item.revision, actor: item.group.actor.clone(), origin: item.group.origin.clone(),
+    }
+    for change in item.group.changes {
+        if detail(state, change, item.revision) is .Some(d) {
+            row.targets.push(d.id.clone())
+            if d.removed { row.removed.push(d.id.clone()) }
+        }
+    }
+    if row.targets.is_empty() { return .None }
+    .Some(row)
+}
+
+/// Undo/Redo confirmation is independent of the Activity panel's actor filter.
+/// A reversal key alone never grants access to a hidden or expired change.
+pub fn operation(state: State, key: str) -> Option<Entry> {
+    if key.is_empty() || state.cache.stale { return .None }
+    for item in state.activity.items {
+        if item.group.key == key { return entry(state, item) }
+    }
+    .None
+}
+
+pub fn entries(state: State) -> Vec<Entry> {
+    let result: Vec<Entry> = []
+    if state.cache.stale { return result }
+    let items = state.activity.items
+    for offset in 0..items.len() {
+        let item = items[items.len() - offset - 1]
+        if !matches(state.panel, item.group) { continue }
+        if entry(state, item) is .Some(row) { result.push(row) }
+    }
+    result
+}

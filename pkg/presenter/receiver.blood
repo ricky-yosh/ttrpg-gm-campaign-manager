@@ -1,0 +1,139 @@
+namespace presenter;
+
+/// One verified route and one dedicated inherited channel per Receiver.
+/// After any safety stop, discard the instance and close that channel.
+pub struct Receiver {
+    priv revoked: bool = false,
+    priv generation: str = "",
+    priv lease: u64 = 0,
+    priv number: u64 = 0,
+    priv width: u64 = 0,
+    priv height: u64 = 0,
+    priv plane: Vec<u8> = [],
+    priv incoming: Image = Image {},
+    priv hash: str = "",
+    priv deadline: u64 = 0,
+}
+
+pub struct Image {
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    pub pixels: str = "",
+}
+
+pub struct Display {
+    pub ack: str = "",
+    pub redraw: bool = false,
+}
+
+pub fn Receiver.new() -> Receiver { Receiver {} }
+
+pub fn image(r: Receiver) -> Image {
+    Image { width: r.width, height: r.height, pixels: std.enc.hex_str(r.plane) }
+}
+
+/// Dimensions of the last complete plane without re-encoding its pixels.
+pub fn size(r: Receiver) -> (u64, u64) {
+    (r.width, r.height)
+}
+
+/// Earliest safety deadline, or zero before a lease or after revocation.
+/// Save it before expired() consumes a complete delivery's deadline so the
+/// same limit can be checked after the swap and before sending the ACK.
+pub fn deadline(r: Receiver) -> u64 {
+    if r.deadline == 0 { r.lease } else { std.num.min(r.lease, r.deadline) }
+}
+
+/// Borrow the decoded opaque sRGB plane for a single complete swap.
+pub fn rgb(r: Receiver) -> [u8] from { r } {
+    r.plane.view_of()
+}
+
+pub fn blank(mut r: Receiver) {
+    r = Receiver { revoked: true }
+}
+
+/// Call before a swap with a fresh clock reading (including decode time),
+/// when the watchdog wakes, and before handling any incoming message.
+pub fn expired(mut r: Receiver, nowMs: u64) -> bool {
+    if r.revoked { return true }
+    if (r.lease != 0 && nowMs >= r.lease) || (r.deadline != 0 && nowMs >= r.deadline) {
+        blank(mut r)
+        return true
+    }
+    if r.incoming.pixels.is_empty() { r.deadline = 0 }
+    false
+}
+
+priv fn receive_lease(mut r: Receiver, lease: Lease, now: u64) fails { contract.Problem } {
+    // A dedicated channel can never switch routes or generations in place.
+    if !hex(lease.generation, 32) || (r.lease != 0 && r.generation != lease.generation) ||
+        !valid_deadline(now, lease.deadline) || lease.deadline <= r.lease {
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    r.generation = lease.generation.clone()
+    r.lease = lease.deadline
+}
+
+priv fn receive_chunk(
+    mut r: Receiver,
+    c: Chunk,
+    now: u64,
+    digest: str -> str,
+) -> Display fails { contract.Problem } {
+    if r.lease == 0 || !hex(c.generation, 32) { fail contract.Problem { kind: "presenter.delivery" } }
+    if c.generation != r.generation { return Display {} }
+    let size = length(c.width, c.height)?
+    if r.number == std.u64.MAX || c.frame != r.number + 1 ||
+        c.deadline <= now || c.deadline - now > ACK_MS ||
+        c.offset != r.incoming.pixels.len() || c.offset >= size ||
+        !hex(c.pixels, std.num.min(CHUNK, size - c.offset)) || !hex(c.digest, 64) {
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    if c.offset == 0 {
+        r.deadline = c.deadline
+        r.hash = c.digest.clone()
+        r.incoming = Image { width: c.width, height: c.height }
+    } else if c.width != r.incoming.width || c.height != r.incoming.height ||
+              c.digest != r.hash || c.deadline != r.deadline {
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    r.incoming.pixels.push(c.pixels)
+    if r.incoming.pixels.len() < size { return Display {} }
+    if fingerprint(c.width, c.height, r.incoming.pixels, digest) != r.hash {
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    let plane = std.text.from_hex(r.incoming.pixels) catch {
+        std.Malformed { .. } => fail contract.Problem { kind: "presenter.delivery" }
+    }
+    r.incoming = Image {}
+    let redraw = c.width != r.width || c.height != r.height || plane != r.plane
+    if redraw {
+        r.width = c.width
+        r.height = c.height
+        r.plane = plane
+    }
+    r.number = c.frame
+    Display {
+        ack: line(Ack { generation: r.generation.clone(), frame: r.number, digest: r.hash.clone() }),
+        redraw,
+    }
+}
+
+/// Process exactly one LF message. On failure, blank the physical surface
+/// and close the pipe. Check expiry again before swap. Only then send the ACK.
+pub fn receive(
+    mut r: Receiver,
+    frame: str,
+    nowMs: u64,
+    digest: str -> str,
+) -> Display fails { contract.Problem } {
+    if expired(mut r, nowMs) { fail contract.Problem { kind: "presenter.delivery" } }
+    errdefer { blank(mut r) }
+    if (try packet<Lease>(frame)) is .Ok(lease) {
+        receive_lease(mut r, lease, nowMs)?
+        return Display {}
+    }
+    let chunk = packet<Chunk>(frame)?
+    receive_chunk(mut r, chunk, nowMs, digest)?
+}

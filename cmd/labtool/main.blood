@@ -1,0 +1,87 @@
+namespace labtool;
+
+priv const USAGE: str = "campaign-debug seed large-v1 --seed 17\ncampaign-debug arm save.before_commit --key k9\n"
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn arguments(args: Vec<str>) fails { contract.Problem } {
+    if args.len() != 4 { fail invalid() }
+    if args[0] == "seed" && args[1] == "large-v1" && args[2] == "--seed" {
+        let _ = contract.version(args[3])?
+        return
+    }
+    if args[0] != "arm" || args[1] != "save.before_commit" || args[2] != "--key" ||
+        args[3].is_empty() || args[3].len() > 128 { fail invalid() }
+}
+
+priv fn rpc(mut peer: ipc.Client, id: str, method: str, params: str) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    ipc.write(mut peer, wire.request(id, method, params)?, 5000)?
+    wire.parse_response(ipc.read(mut peer, 30000)?, id)?
+}
+
+priv fn decode<T: std.Json>(raw: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(raw) catch { std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" } }
+}
+
+@derive(std.Json)
+priv struct Head {
+    revision: str,
+}
+
+priv fn seed(mut data: ipc.Client, owner: wire.Hello, number: u64) -> str
+    needs { ipc.Native } fails { contract.Problem } {
+    let session = decode<contract.Row>(rpc(mut data, "s", "record.get", r#"{"id":"session:one"}"#)?)?
+    let map = ""
+    for i in 0..50 {
+        let group = faction(owner, number, i, session.version, map)
+        let receipt = decode<contract.Receipt>(rpc(mut data, "s$i", "campaign.edit", std.json.encode(group))?)?
+        if receipt.key != group.key { fail contract.Problem { kind: "invalid.response" } }
+        if i == 0 {
+            map = receipt.versions.get("map:lands") catch {
+                NotFound { .. } => fail contract.Problem { kind: "invalid.response" }
+            }
+        }
+    }
+    "{\"recipe\":\"large-v1\",\"seed\":$number,\"groups\":50,\"npcs\":5000,\"factions\":50,\"affiliations\":5000,\"notes\":50,\"pins\":1000}"
+}
+
+/// FD 3 remains owned by the harness across invocations. Bind a fresh ordinary
+/// socket on FD 4 to the same owner before any calls, even state.head.
+priv fn execute(args: Vec<str>) -> str needs { ipc.Native } fails { contract.Problem } {
+    arguments(args)?
+    let control = ipc.channel(3)?
+    defer { ipc.close(move control) }
+    let bound = wire.parse_hello(rpc(mut control, "b", "debug.binding", "{}")?)?
+    let data = ipc.channel(4)?
+    defer { ipc.close(move data) }
+    let _ = wire.check_hello(rpc(mut data, "h", "hello", std.json.encode(bound))?, bound)?
+    if args[0] == "seed" {
+        let head = decode<Head>(rpc(mut data, "v", "state.head", "{}")?)?
+        if head.revision != "1" { fail contract.Problem { kind: "conflict.version" } }
+        return seed(mut data, bound, contract.version(args[3])?)?
+    }
+    let key = std.json.encode(args[3])
+    if rpc(mut data, "r", "receipt.get", "{\"key\":$key}")? != r#"{"receipt":null}"# {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    rpc(mut control, "d1", "debug.arm", "{\"fault\":\"save.before_commit\",\"key\":$key}")?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native } {
+        let args = std.os.args()
+        if args == ["--help"] {
+            std.sys.Stdio.write_out(USAGE) catch { std.sys.IoError { .. } => return 1 }
+            return 0
+        }
+        let result = execute(args) catch {
+            e => {
+                std.sys.Stdio.eprintln(e.kind)
+                return 1
+            }
+        }
+        std.sys.Stdio.write_out("$result\n") catch { std.sys.IoError { .. } => return 1 }
+        0
+    }
+}

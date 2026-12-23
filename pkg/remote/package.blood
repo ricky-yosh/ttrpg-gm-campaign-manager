@@ -1,0 +1,10 @@
+Package {
+    name: "remote",
+    caps: [],
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "catalog" },
+        Dep { name: "wire" },
+        Dep { name: "ipc", allow_ffi: true },
+    ],
+}

@@ -4,25 +4,44 @@ Campaign GM is a local, offline Mac app operated by the GM at the table.
 Players need no devices and see only what the GM
 explicitly publishes to a separate, read-only projector.
 
-## Start here: clean-sheet architecture research
+## Try the beta
 
-Start with the [architecture and workflows](docs/architecture/README.md).
-The [delivery order](docs/architecture/milestones.md) is a **Blood backend
-with local Turso**, the [regular CLI](docs/architecture/rpc.md) and a separate
-[development-only Debug CLI](docs/architecture/debug.md), then the **Rune
-frontend written in Blood**. Linux is for cloud development and headless checks.
+Build on an Apple Silicon Mac with Xcode command line tools and Python 3.
+Use a new campaign on local storage. Leave earlier campaigns and backups
+closed. The beta does not import legacy packages.
 
-This repository is documentation only. The Blood starter passed on
-[Linux x86-64](docs/research/blood-linux.md) and [Apple Silicon](docs/research/blood-macos.md).
-The [verification plan](docs/architecture/verification.md) uses Blood tests and real process checks.
-Campaign GM’s [stack probes](docs/architecture/gates.md) and app behavior
-remain unverified. Follow the [implementation matrix](docs/architecture/matrix.md)
-to the [acceptance journeys](docs/architecture/journeys.md) and
-[open choices](docs/architecture/matrix.md#open-choices).
+```sh
+scripts/bootstrap-blood.sh
+export BLOOD_BIN="$PWD/build/blood/blood"
+scripts/prepare.sh
+BLOOD_JOBS=1 scripts/build.sh release
+open "build/Campaign GM.app"
+```
+
+Choose a folder, enter a name and select **Create and open**. The
+[beta guide](docs/beta.md) walks through prep, maps, a concurrent CLI edit
+and private review. Keep the projector disconnected for the first session.
+Physical audience output still needs manual QA.
+
+The [regular CLI](cmd/campaign/README.md) in `build/release` and the
+[native Blood Rune app](pkg/desktop/window.blood) use the same
+[local owner](pkg/runtime/owner.blood). The owner writes the campaign through
+pure Blood `pkg/bsqlite`. The GUI uses `pkg/ui` and `pkg/ui/app`. Only the
+GM can publish to the separate player process. Linux builds provide the
+headless owner and CLI. The [Debug CLI](docs/architecture/debug.md) requires a development build.
+
+The scripts pin Blood v0.0.19 and check the compiler and package sources.
+If that release is installed under `~/.blood/toolchains/v0.0.19`, omit
+the first two commands. See [the build and test notes](docs/beta.md#building-and-checking-changes)
+and [toolchain evidence](docs/architecture/gates.md).
+
+[Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md)
+· [Matrix](docs/architecture/matrix.md) · [Journeys](docs/architecture/journeys.md)
+· [Progress and blockers](PROGRESS/README.md) · [Open choices](docs/architecture/matrix.md#open-choices)
 [Projections](docs/architecture/projections.md) compares only a subset of the contracts.
 Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
-## Product requirements to carry forward
+## Product requirements
 
 - [Prepare and save](docs/architecture/model.md) linked NPCs, factions, locations,
   items, threads, sessions and notes. Derive membership from NPC affiliations.
@@ -44,8 +63,9 @@ Interactive reports in the PR’s **Artifacts** tab require [separate approval](
   An unchanged player frame requires no app redraws. Safety stops override Pause.
   After display loss or restart, stay blank until the GM re-arms and publishes.
   Only the GM operates [temporary TypeScript puzzle plugins](docs/architecture/puzzles.md).
-- [Preview safe diagnostics](docs/architecture/diagnostics.md) offline from
-  the regular CLI first. Add explicit Copy in the GM window later. Never upload automatically.
+- [Preview safe diagnostics](docs/architecture/diagnostics.md) offline through
+  the regular CLI or **Settings → Copy Diagnostics**. Copy requires a separate
+  action. Reports stay local.
 
 ## Documentation style
 
@@ -64,7 +84,7 @@ The [native Mac port](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pu
 was a Rust/Rune test build. [The reset](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/4)
 removed both apps. The [old picker](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/9f78cf259400538c87b39a82ce38450f37e91920/apps/campaign-native/src/main.rs#L494)
 expected the entire `.campaign` folder. Use only disposable synthetic fixtures
-in this phase. [Physical projector](docs/architecture/display.md) and
+for development. [Physical projector](docs/architecture/display.md) and
 [representative campaign](docs/architecture/migration.md#representative-campaign-review)
 acceptance require separate evidence.
 

@@ -1,0 +1,15 @@
+Package {
+    name: "gmauthor"
+    caps: []
+    deps: [
+        Dep { name: "client" },
+        Dep { name: "contract" },
+        Dep { name: "gmview" },
+        Dep { name: "history" },
+        Dep { name: "maps" },
+        Dep { name: "roads" },
+        Dep { name: "structure" },
+        Dep { name: "ui", allow_ffi: true },
+    ]
+    test_deps: [Dep { name: "sync" }]
+}

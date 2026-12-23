@@ -1,0 +1,11 @@
+Package {
+    name: "routing",
+    ffi: Ffi {
+        symbols: ["cgm_route_*"],
+        macos: Link {
+            c_sources: ["route.m"],
+            c_flags: ["-std=c23", "-fobjc-arc", "-Wall", "-Wextra"],
+            frameworks: ["AppKit", "CoreGraphics"],
+        },
+    },
+}

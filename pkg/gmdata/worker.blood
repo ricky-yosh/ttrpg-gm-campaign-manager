@@ -1,0 +1,126 @@
+namespace gmdata;
+
+/// One RPC at a time. A second slot lets the foreground retire the session
+/// even while the worker is taking a request. Neither queue is unbounded.
+priv struct Work {
+    generation: u64,
+    method: str,
+    params: str = "",
+    owner: Option<wire.Hello> = .None,
+}
+
+priv struct Event {
+    generation: u64,
+    method: str,
+    value: str = "",
+    error: str = "",
+    nonce: str = "",
+}
+
+pub linear struct Link {
+    priv input: std.sync.Sink<Work>,
+    priv output: std.sync.Channel<Event>,
+    priv owner: wire.Hello,
+    priv state: Data,
+}
+
+priv fn transport(kind: str) -> bool {
+    kind.starts_with("ipc.") || kind == "invalid.response" || kind == "write.uncertain" ||
+        kind == "storage.unknown"
+}
+
+priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Channel<Work>,
+              output: std.sync.Sink<Event>) needs { ipc.Native, std.sys.Fs } {
+    while !input.is_closed() {
+        let event = Event { generation, method: "state.changed" }
+        if input.try_recv() is .Ok(work) {
+            if work.generation != generation { continue }
+            if work.method == "close" { return }
+            event.method = work.method.clone()
+            event.value = try {
+                if work.method == "image.import" {
+                    // The selected path never crosses the owner socket.
+                    gmmedia.upload(mut session, work.params)?
+                } else {
+                    remote.request(mut session, work.method, work.params)?
+                }
+            } catch { e => { event.error = e.kind; "" } }
+            if !transport(event.error) {
+                // Deliver a hint buffered by request before its potentially older result.
+                let hint = remote.poll(mut session, 0) catch {
+                    e => {
+                        let _ = output.send(move event)
+                        let _ = output.send(Event { generation, method: "state.changed", error: e.kind })
+                        return
+                    }
+                }
+                if !hint.is_empty() && output.send(Event { generation, method: "state.changed", value: hint }).is_err() {
+                    return
+                }
+            }
+        } else {
+            event.value = remote.poll(mut session, 16) catch {
+                e => { event.error = e.kind; "" }
+            }
+            if event.value.is_empty() && event.error.is_empty() { continue }
+        }
+        let failed = transport(event.error) || (event.method == "state.changed" && !event.error.is_empty())
+        if output.send(move event).is_err() || failed { return }
+    }
+}
+
+priv fn worker(path: str, ownerExe: str, input: std.sync.Channel<Work>, output: std.sync.Sink<Event>)
+    needs { ipc.Native, std.sys.Fs } {
+    while !input.is_closed() {
+        let work = input.recv() catch { std.sync.ChannelClosed { .. } => return }
+        let .Some(owner) = work.owner else { continue }
+        let event = Event { generation: work.generation, method: "hello" }
+        let session = remote.attach_bound(path, ownerExe, owner) catch {
+            e => {
+                event.error = e.kind
+                if output.send(move event).is_err() { return }
+                continue
+            }
+        }
+        defer remote.close(move session)
+        event.nonce = session.hello.nonce.clone()
+        if output.send(move event).is_err() { return }
+        serve(mut session, work.generation, input, output)
+    }
+}
+
+priv fn close(move link: Link) {
+    let Link { input, output, .. } = move link
+    input.close()
+    output.close()
+    std.sync.Sink.release(move input)
+    std.sync.Channel.release(move output)
+}
+
+/// Run on the native foreground thread under PoolTasks. The sole child owns
+/// the ordinary transport. Close both queues before joining on every exit.
+@inline
+pub fn run<R: ?Discard>(path: str, ownerExe: str, trusted: wire.Hello,
+    body: |mut Link| -> R from { body } fails E) -> R needs { std.tasks.Tasks, ipc.Native, std.sys.Fs } fails E {
+    let input = std.sync.Channel.new<Work>(2)
+    let output = std.sync.Channel.new<Event>(4)
+    let sender = output.sink()
+    let link = Link {
+        input: input.sink(), output: move output, owner: trusted.clone(), state: initial(trusted),
+    }
+    defer std.sync.Channel.release(move input)
+    defer std.sync.Sink.release(move sender)
+    let foreground = std.perf.thread_id()
+    scope {
+        let task = fork {
+            // Pool exhaustion can run a fork inline. Never park the UI in recv.
+            if std.perf.thread_id() == foreground { sender.close() }
+            else { worker(path, ownerExe, input, sender) }
+        }
+        defer {
+            close(move link)
+            let _ = std.tasks.Task.join(move task)
+        }
+        body(mut link)?
+    }
+}

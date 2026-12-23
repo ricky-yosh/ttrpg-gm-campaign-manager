@@ -1,0 +1,194 @@
+namespace campaign;
+
+priv struct Options {
+    path: str = "",
+    json: bool = false,
+    capabilities: Vec<str> = [],
+    proofStdin: bool = false,
+    words: Vec<str> = [],
+}
+
+priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+
+priv fn options(args: Vec<str>) -> Options fails { contract.Problem } {
+    let opts = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let word = args[i].clone()
+        if word == "--json" {
+            if opts.json { fail invalid() }
+            opts.json = true
+        } else if word == "--proof-stdin" {
+            if opts.proofStdin { fail invalid() }
+            opts.proofStdin = true
+        } else if word == "--package" || word == "--capability" {
+            i += 1
+            if i >= args.len() || args[i].is_empty() || args[i].starts_with("--") { fail invalid() }
+            if word == "--package" {
+                if !opts.path.is_empty() { fail invalid() }
+                opts.path = args[i].clone()
+            } else {
+                if opts.capabilities.contains(args[i]) { fail invalid() }
+                opts.capabilities.push(args[i].clone())
+            }
+        } else {
+            opts.words = args.slice(i, args.len())
+            if opts.words[opts.words.len() - 1] == "--json" {
+                if opts.json { fail invalid() }
+                opts.json = true
+                let _ = opts.words.pop() ?? ""
+            }
+            break
+        }
+        i += 1
+    }
+    if opts.proofStdin && (opts.capabilities.is_empty() || opts.capabilities.len() >= catalog.capabilities().len()) {
+        fail invalid()
+    }
+    opts
+}
+
+priv struct Request {
+    method: str,
+    params: str = "{}",
+}
+
+priv fn flags(words: Vec<str>, start: u64, allowed: Vec<str>) -> Map<str, str> fails { contract.Problem } {
+    let values: Map<str, str> = Map.new()
+    let i = start
+    while i < words.len() {
+        let flag = words[i].clone()
+        if !allowed.contains(flag) || values.contains(flag) { fail invalid() }
+        if flag == "--related" || flag == "--prepare" {
+            values.insert(flag.clone(), "true")
+        } else {
+            i += 1
+            if i >= words.len() || words[i].is_empty() || words[i].starts_with("--") { fail invalid() }
+            values.insert(flag.clone(), words[i].clone())
+        }
+        i += 1
+    }
+    values
+}
+
+priv fn required(values: Map<str, str>, flag: str) -> str fails { contract.Problem } {
+    values.get(flag) catch { NotFound { .. } => fail invalid() }
+}
+
+priv fn history(words: Vec<str>) -> Request fails { contract.Problem } {
+    let args = flags(words, 1, ["--target", "--related", "--limit", "--since", "--cursor", "--checkpoint"])?
+    let target = std.json.encode(required(args, "--target")?)
+    let params = "{\"target\":$target"
+    if args.contains("--related") { params.push(",\"related\":true") }
+    if args.contains("--limit") {
+        let limit = contract.version(required(args, "--limit")?)?
+        if limit < 1 || limit > 50 { fail invalid() }
+        params.push(",\"limit\":$limit")
+    }
+    let anchored = false
+    for key in ["since", "cursor", "checkpoint"] {
+        if args.lookup("--$key") is .Some(value) {
+            if anchored { fail invalid() }
+            anchored = true
+            if key == "since" { let _ = contract.version(value)? }
+            params.push(",\"$key\":${std.json.encode(value)}")
+        }
+    }
+    params.push("}")
+    Request { method: "history.query", params: move params }
+}
+
+priv fn reversal(words: Vec<str>) -> Request fails { contract.Problem } {
+    if words.len() < 2 { fail invalid() }
+    let args = flags(words, 2, ["--campaign", "--epoch", "--key", "--actor"])?
+    let params: Map<str, str> = Map.new()
+    params.insert("target", words[1].clone())
+    for key in ["campaign", "epoch", "key"] {
+        params.insert(key.clone(), required(args, "--$key")?)
+    }
+    if args.lookup("--actor") is .Some(actor) { params.insert("actor", actor.clone()) }
+    Request { method: "history.${words[0]}", params: std.json.encode(params) }
+}
+
+priv fn by_id(method: str, id: str) -> Request {
+    Request { method: method.clone(), params: "{\"id\":${std.json.encode(id)}}" }
+}
+
+@derive(std.Json)
+priv struct Rename {
+    campaign: str,
+    epoch: str,
+    key: str,
+    @std.Json(omit_empty: true) actor: str,
+    expected: Map<str, str>,
+    patch: Map<str, str>,
+}
+
+priv fn npc(words: Vec<str>) -> Request fails { contract.Problem } {
+    if words.len() < 3 || words[2].is_empty() { fail invalid() }
+    let id = if words[2].starts_with("npc:") { words[2].clone() } else { "npc:${words[2]}" }
+    if words[1] == "get" && words.len() == 3 { return by_id("npc.get", id) }
+    if words[1] != "update" { fail invalid() }
+    let args = flags(words, 3, ["--campaign", "--epoch", "--key", "--actor", "--expect", "--name"])?
+    let version = required(args, "--expect")?
+    let _ = contract.version(version)?
+    let rename = Rename {
+        campaign: required(args, "--campaign")?, epoch: required(args, "--epoch")?,
+        key: required(args, "--key")?, actor: args.get("--actor") ?? "",
+        expected: Map.new(), patch: Map.new(),
+    }
+    rename.expected.insert(id.clone(), move version)
+    rename.patch.insert("id", move id)
+    rename.patch.insert("name", required(args, "--name")?)
+    Request { method: "npc.update", params: std.json.encode(rename) }
+}
+
+priv fn request(words: Vec<str>) -> Request fails { contract.Problem } {
+    if words.is_empty() { fail invalid() }
+    let count = words.len()
+    match words[0] {
+        "rpc" if count == 3 => Request { method: words[1].clone(), params: words[2].clone() }
+        "hello" if count == 1 => Request { method: "hello" }
+        "methods" if count == 1 => Request { method: "catalog.methods" }
+        "describe" if count == 2 => Request {
+            method: "catalog.describe", params: "{\"method\":${std.json.encode(words[1])}}",
+        }
+        "open" if count == 1 => Request { method: "gm.launch" }
+        "head" if count == 1 => Request { method: "state.head" }
+        "get" if count == 2 => by_id("record.get", words[1])
+        "npc" => npc(words)?
+        "roster" if count == 2 => by_id("roster.get", words[1])
+        "receipt" if count == 2 => Request {
+            method: "receipt.get", params: "{\"key\":${std.json.encode(words[1])}}",
+        }
+        "activity" if count == 1 => Request { method: "activity.list" }
+        "activity" if count == 3 && words[1] == "--before" => {
+            let _ = contract.version(words[2])?
+            Request { method: "activity.list", params: "{\"before\":\"${words[2]}\"}" }
+        }
+        "history" if count == 2 && words[1] == "status" => Request { method: "history.status" }
+        "history" => history(words)?
+        "undo" | "redo" => reversal(words)?
+        "edit" if count == 2 => Request { method: "campaign.edit", params: words[1].clone() }
+        "map" | "assets" | "media" if count == 3 => {
+            let method = if words[0] == "map" && words[1] == "replace-image" {
+                "map.replaceImage"
+            } else if words[0] == "media" && words[1] == "put-part" {
+                "media.putPart"
+            } else if words[0] == "media" && words[1] == "get-part" {
+                "media.getPart"
+            } else {
+                "${words[0]}.${words[1]}"
+            }
+            if !catalog.has(method) { fail invalid() }
+            Request { method: move method, params: words[2].clone() }
+        }
+        "pin" | "token" if count == 3 && words[1] == "move" => Request {
+            method: "${words[0]}.move", params: words[2].clone(),
+        }
+        "fog" if count == 3 && words[1] == "edit" => Request {
+            method: "fog.edit", params: words[2].clone(),
+        }
+        _ => fail invalid()
+    }
+}

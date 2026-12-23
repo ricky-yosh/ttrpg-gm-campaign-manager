@@ -1,0 +1,81 @@
+namespace puzzlerun;
+
+test "closed sessions cannot submit a scene, promote, or restart implicitly" {
+    provide { Native } {
+        let s = Session.new()
+        defer close(mut s)
+        let idle = std.json.encode(puzzle.Status {})
+        assert handle(mut s, "puzzle.status", "{}", "")? == idle
+        assert (try handle(mut s, "puzzle.start", r#"{"path":"elsewhere"}"#, "")).is_err()
+        assert (try handle(mut s, "puzzle.start", "{}", "")).is_err()
+        let stale = r#"{"session":"old","turn":1,"cell":2}"#
+        assert (try handle(mut s, "puzzle.press", stale, "")).is_err()
+        assert (try handle(mut s, "puzzle.finish", r#"{"session":"old"}"#, "")).is_err()
+        assert (try handle(mut s, "presenter.publish", "{}", "")).is_err()
+        assert (try still(mut s, "puzzle:old_1")).is_err()
+        assert handle(mut s, "puzzle.status", "{}", "")? == idle
+    }
+}
+
+test "an idle tick retires an expired game and preserves its timeout for the GM" {
+    provide { Native } {
+        let s = Session.new()
+        defer close(mut s)
+        s.token = "old"
+        s.deadline = 30
+        expire(mut s, 29)
+        assert s.token == "old"
+        expire(mut s, 30)
+        assert current(mut s).is_empty()
+        assert current(mut s).is_empty()
+        let reason = try {
+            let _ = handle(mut s, "puzzle.status", "{}", "")?
+            "unexpected"
+        } catch {
+            contract.Problem { kind, .. } => kind
+        }
+        assert reason == "puzzle.timeout"
+        assert handle(mut s, "puzzle.status", "{}", "")? == std.json.encode(puzzle.Status {})
+    }
+}
+
+test "a partial greeting permits cancellation but no play or stage" {
+    provide { Native } {
+        let s = Session { game: puzzle.start(), token: "one", bootUntil: 5000 }
+        greet(mut s, "rea", 1000)
+        assert status(s).starting && status(s).session == "one"
+        assert puzzle.source(status(s)).is_empty()
+        assert (try play(mut s, puzzle.Move { session: "one", turn: 0, cell: 4 })).is_err()
+        greet(mut s, "", 2000)
+        assert status(s).starting
+        greet(mut s, "dy\n", 4999)
+        assert !status(s).starting && status(s).session == "one"
+        close(mut s)
+
+        let cancelled = Session { game: puzzle.start(), token: "two", bootUntil: 5000 }
+        greet(mut cancelled, "re", 1)
+        close(mut cancelled)
+        greet(mut cancelled, "ady\n", 2)
+        assert status(cancelled).session.is_empty() && !status(cancelled).starting
+    }
+}
+
+test "bad and late greetings close play and surface the failure once" {
+    provide { Native } {
+        for tail in ["x", "dy\n!", "dy\n"] {
+            let s = Session { game: puzzle.start(), token: "one", bootUntil: 5000 }
+            greet(mut s, "rea", 4999)
+            let late = tail == "dy\n"
+            greet(mut s, tail, if late { 5000 } else { 4999 })
+            assert current(mut s).is_empty()
+            let reason = try {
+                let _ = handle(mut s, "puzzle.status", "{}", "")?
+                "unexpected"
+            } catch {
+                contract.Problem { kind, .. } => kind
+            }
+            if late { assert reason == "puzzle.timeout" } else { assert reason == "puzzle.unavailable" }
+            assert handle(mut s, "puzzle.status", "{}", "")? == std.json.encode(puzzle.Status {})
+        }
+    }
+}

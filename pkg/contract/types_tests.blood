@@ -1,0 +1,34 @@
+namespace contract;
+
+test "client supplies guards but cannot assign a stored version" {
+    let edit = std.json.decode<Edit>(r#"{"campaign":"a","epoch":"e","key":"k","expected":{"npc:a":"0"},"rows":[{"id":"npc:a","body":{"name":"a"}}]}"#)?
+    assert edit.rows[0].body == r#"{"name":"a"}"#
+    assert edit.expected.get("npc:a")? == "0"
+    assert (try std.json.decode<Put>(r#"{"id":"npc:a","body":null,"version":"2"}"#)).is_err()
+}
+
+test "versions are canonical unsigned decimal strings" {
+    assert version("0")? == 0
+    assert version("18446744073709551615")? == std.u64.MAX
+    for s in ["", "00", "01", "-1", "+1", "1.0", " 1", "18446744073709551616"] {
+        assert (try version(s)).is_err()
+    }
+}
+
+test "journal retains separate historical visibility on both sides" {
+    let old = Access { policy: "1", object: "shared" }
+    old.fields.insert("caption", "private")
+    old.references.insert("location:x", "private")
+    let change = Change {
+        before: Row { id: "pin:p", version: "3", body: r#"{"caption":"secret"}"# },
+        after: Row { id: "pin:p", version: "4", body: r#"{"caption":"Ford"}"# },
+        oldAccess: old,
+        newAccess: Access { policy: "2", object: "shared" },
+    }
+    change.newAccess.fields.insert("caption", "shared")
+    let saved = std.json.decode<Change>(std.json.encode(change))?
+    assert saved.oldAccess.fields.get("caption")? == "private"
+    assert saved.newAccess.fields.get("caption")? == "shared"
+    assert saved.oldAccess.references.get("location:x")? == "private"
+    assert !saved.newAccess.references.contains("location:x")
+}

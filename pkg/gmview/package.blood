@@ -1,0 +1,5 @@
+Package {
+    name: "gmview",
+    caps: [],
+    deps: [Dep { name: "client" }, Dep { name: "contract" }],
+}

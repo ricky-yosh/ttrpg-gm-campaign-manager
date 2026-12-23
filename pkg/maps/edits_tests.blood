@@ -1,0 +1,166 @@
+namespace maps;
+
+priv fn fixture(m: MapRecord, fog: Fog) -> Map<str, contract.Row> {
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row { id: "map:m", version: "3", body: std.json.encode(m) })
+    rows.insert("fog:f", contract.Row { id: "fog:f", version: "4", body: std.json.encode(fog) })
+    rows.insert("token:t", contract.Row {
+        id: "token:t", version: "4", body: std.json.encode(Token { map: "map:m", x: 1, y: 1, target: "npc:n" }),
+    })
+    rows.insert("pin:p", contract.Row {
+        id: "pin:p", version: "4", body: std.json.encode(Pin { map: "map:m", x: 1, y: 1, caption: .Some("Ford") }),
+    })
+    rows
+}
+
+priv fn small() -> MapRecord {
+    MapRecord { name: "Bridge", width: 8, height: 8, fogWidth: 4, fogHeight: 4, gridSize: 2, snap: true }
+}
+
+priv fn guards(id: str) -> Map<str, str> {
+    let expected: Map<str, str> = Map.new()
+    expected.insert(id.clone(), "4")
+    expected.insert("map:m", "3")
+    expected
+}
+
+priv fn motion(id: str, x: u64, y: u64) -> Move {
+    Move { campaign: "c", epoch: "e", key: "m", id: id.clone(), map: "map:m", expected: guards(id), x: x, y: y }
+}
+
+priv fn brush(value: u64, runs: Vec<Vec<u64>>) -> Stroke {
+    Stroke {
+        campaign: "c", epoch: "e", key: "s", id: "fog:f", map: "map:m", expected: guards("fog:f"),
+        value: value, runs: runs.clone(),
+    }
+}
+
+test "gestures each return one guarded change without touching the input" {
+    let rows = fixture(small(), Fog { map: "map:m", cells: "0800" })
+    let original = rows.clone()
+    let step = edit("token.move", std.json.encode(motion("token:t", 3, 7)), rows)?
+    assert step.expected == guards("token:t")
+    assert step.rows.len() == 1
+    assert step.rows[0].id == "token:t"
+    assert decode<Token>(step.rows[0].body)? == Token { map: "map:m", x: 3, y: 7, target: "npc:n" }
+    let pin = edit("pin.move", std.json.encode(motion("pin:p", 2, 6)), rows)?
+    assert decode<Pin>(pin.rows[0].body)? == Pin { map: "map:m", x: 2, y: 6, caption: .Some("Ford") }
+    validate_edit(rows, pin)?
+    let stroke = edit("fog.edit", std.json.encode(brush(1, [[1, 1, 3], [2, 2, 3]])), rows)?
+    assert stroke.expected == guards("fog:f")
+    assert stroke.rows.len() == 1
+    assert stroke.rows[0].id == "fog:f"
+    assert decode<Fog>(stroke.rows[0].body)?.cells == "0e20"
+    assert rows == original
+}
+
+priv fn refusal(method: str, params: str, rows: Map<str, contract.Row>) -> str {
+    let _ = edit(method, params, rows) catch { contract.Problem { kind, .. } => return kind }
+    "accepted"
+}
+
+test "J1-M.3 reject stale, missing or wrong guards and invalid destinations" {
+    let rows = fixture(small(), Fog { map: "map:m" })
+    rows.insert("map:other", contract.Row { id: "map:other", version: "3", body: std.json.encode(small()) })
+    let initial = rows.clone()
+    let cmd = motion("token:t", 3, 5)
+    for id in ["token:t", "map:m"] {
+        cmd.expected = guards("token:t")
+        cmd.expected.insert(id.clone(), "1")
+        assert refusal("token.move", std.json.encode(cmd), rows) == "conflict.version"
+        cmd.expected.insert(id.clone(), "03")
+        assert refusal("token.move", std.json.encode(cmd), rows) == "invalid.params"
+        let _ = cmd.expected.remove(id)
+        assert refusal("token.move", std.json.encode(cmd), rows) == "invalid.params"
+    }
+    cmd.expected = guards("token:t")
+    cmd.expected.insert("map:other", "3")
+    assert refusal("token.move", std.json.encode(cmd), rows) == "invalid.params"
+    cmd.map = "map:other"
+    let _ = cmd.expected.remove("map:m")
+    assert refusal("token.move", std.json.encode(cmd), rows) == "invalid.params"
+    for bad in [motion("token:t", 1, 1), motion("token:t", 2, 1), motion("token:t", 3, 8),
+        motion("token:t", 8, 3), motion("token:t", std.u64.MAX, 1), motion("pin:p", 3, 5)] {
+        assert refusal("token.move", std.json.encode(bad), rows) == "invalid.params"
+    }
+    let stroke = brush(1, [[1, 0, 3]])
+    stroke.expected.insert("fog:f", "2")
+    assert refusal("fog.edit", std.json.encode(stroke), rows) == "conflict.version"
+    stroke.expected = guards("fog:f")
+    stroke.expected.insert("map:m", "1")
+    assert refusal("fog.edit", std.json.encode(stroke), rows) == "conflict.version"
+    stroke.map = "map:other"
+    let _ = stroke.expected.remove("map:m")
+    stroke.expected.insert("map:other", "3")
+    assert refusal("fog.edit", std.json.encode(stroke), rows) == "invalid.params"
+    assert rows == initial
+}
+
+test "J1-M.3 all malformed or partly unchanged spans reject the entire stroke" {
+    let rows = fixture(small(), Fog { map: "map:m", cells: "0800" })
+    let initial = rows.clone()
+    let malformed: Vec<Vec<Vec<u64>>> = [
+        [], [[]], [[0, 1]], [[0, 1, 2, 3]], [[0, 1, 1]], [[0, 3, 2]],
+        [[0, 0, 4], [0, 2, 3]], [[0, 0, 1], [0, 0, 1]], [[0, 1, 2], [0, 2, 3]],
+        [[2, 1, 2], [1, 1, 2]], [[0, 3, 4], [0, 0, 1]], [[0, 0, 5]], [[4, 0, 1]],
+        [[std.u64.MAX, 0, 1]], [[1, 0, std.u64.MAX]], [[0, 1, 3], [1, 0, 1]], [[1, 0, 3]],
+    ]
+    for bad in malformed {
+        assert refusal("fog.edit", std.json.encode(brush(1, bad)), rows) == "invalid.params"
+        assert rows == initial
+    }
+    assert refusal("fog.edit", std.json.encode(brush(2, [[0, 1, 2]])), rows) == "invalid.params"
+    assert refusal("fog.edit", std.json.encode(brush(0, [[1, 0, 2]])), rows) == "invalid.params"
+    let valid = std.json.encode(brush(1, [[0, 1, 2]]))
+    for bad in ["[[-1,1,2]]", "[[0,1.5,2]]", "[[0,1,true]]", "[[0,1,2]],\"paint\":true"] {
+        assert refusal("fog.edit", valid.replace("[[0,1,2]]", bad), rows) == "invalid.params"
+    }
+}
+
+test "ordinary grouped edits guard pin moves and cannot bypass gesture or artwork checks" {
+    let rows = fixture(small(), Fog { map: "map:m", cells: "0800" })
+    let move_pin = edit("pin.move", std.json.encode(motion("pin:p", 2, 6)), rows)?
+    validate_edit(rows, move_pin)?
+    move_pin.expected.insert("map:m", "1")
+    assert (try validate_edit(rows, move_pin)).is_err()
+    let token = edit("token.move", std.json.encode(motion("token:t", 3, 7)), rows)?
+    let fog = edit("fog.edit", std.json.encode(brush(1, [[1, 1, 3]])), rows)?
+    assert (try validate_edit(rows, token)).is_err()
+    assert (try validate_edit(rows, fog)).is_err()
+    let m = small()
+    m.image = std.text.repeat("a", 64)
+    token.rows = [contract.Put { id: "map:m", body: std.json.encode(m) }]
+    assert (try validate_edit(rows, token)).is_err()
+    m.image = ""
+    m.fogWidth = 8
+    m.fogHeight = 2
+    token.rows[0].body = std.json.encode(m)
+    assert (try validate_edit(rows, token)).is_err()
+    m = small()
+    m.originX = 1
+    token.rows[0].body = std.json.encode(m)
+    validate_edit(rows, token)?
+}
+
+test "all live edits reject empty bindings and unrecognized actors" {
+    let rows = fixture(small(), Fog { map: "map:m" })
+    for method in ["token.move", "pin.move", "fog.edit"] {
+        let id = if method == "pin.move" { "pin:p" } else { "token:t" }
+        let params = if method == "fog.edit" {
+            std.json.encode(brush(1, [[0, 1, 3]]))
+        } else {
+            std.json.encode(motion(id, 3, 5))
+        }
+        for bad in [
+            params.replace("\"campaign\":\"c\"", "\"campaign\":\"\""),
+            params.replace("\"epoch\":\"e\"", "\"epoch\":\"\""),
+            params.replace("\"key\":\"m\"", "\"key\":\"\"").replace("\"key\":\"s\"", "\"key\":\"\""),
+            params.replace("unknown", "owner"),
+        ] {
+            assert refusal(method, bad, rows) == "invalid.params"
+        }
+        for actor in ["human", "agent", "unknown"] {
+            assert edit(method, params.replace("unknown", actor), rows)?.actor == actor
+        }
+    }
+}

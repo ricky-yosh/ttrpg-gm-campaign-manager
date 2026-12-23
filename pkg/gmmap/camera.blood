@@ -1,0 +1,108 @@
+namespace gmmap;
+
+priv const CONTROLS: f32 = 120.0
+priv const RADIUS: f64 = 11.0
+
+@derive(Copy, std.Eq)
+priv struct Camera {
+    w: f32 = 560.0,
+    h: f32 = 260.0,
+    zoom: f64 = 1.0,
+    dx: f64 = 0.0,
+    dy: f64 = 0.0,
+}
+
+@derive(Copy)
+priv struct Transform {
+    x: f64,
+    y: f64,
+    scale: f64,
+}
+
+pub fn resize(mut s: State, w: f32, h: f32) {
+    let width = std.f32.max(1.0, w)
+    let height = std.f32.max(1.0, h - CONTROLS)
+    if s.camera.w == width && s.camera.h == height { return }
+    cancel(mut s)
+    s.camera.w = width
+    s.camera.h = height
+}
+
+priv fn fit(mut c: Camera) {
+    c.zoom = 1.0
+    c.dx = 0.0
+    c.dy = 0.0
+}
+
+priv fn transform(c: Camera, m: maps.MapRecord) -> Transform {
+    let w = c.w.to_f64()
+    let h = c.h.to_f64()
+    let scale = c.zoom * std.f64.min(w / m.width.to_f64(), h / m.height.to_f64())
+    let x = (w - m.width.to_f64() * scale) / 2.0
+    let y = (h - m.height.to_f64() * scale) / 2.0
+    Transform {
+        scale, x: if x >= 0.0 { x } else { std.f64.clamp(x + c.dx, 2.0 * x, 0.0) },
+        y: if y >= 0.0 { y } else { std.f64.clamp(y + c.dy, 2.0 * y, 0.0) },
+    }
+}
+
+priv fn pan(mut c: Camera, m: maps.MapRecord, dx: f64, dy: f64) {
+    let t = transform(c, m)
+    let x = std.f64.max(0.0, (t.scale * m.width.to_f64() - c.w.to_f64()) / 2.0)
+    let y = std.f64.max(0.0, (t.scale * m.height.to_f64() - c.h.to_f64()) / 2.0)
+    c.dx = std.f64.clamp(t.x + x + dx, -x, x)
+    c.dy = std.f64.clamp(t.y + y + dy, -y, y)
+}
+
+priv fn zoom(mut s: State, more: bool) {
+    cancel(mut s)
+    let old = s.camera.zoom
+    s.camera.zoom = std.f64.clamp(if more { old * 2.0 } else { old / 2.0 }, 1.0, 128.0)
+    s.camera.dx *= s.camera.zoom / old
+    s.camera.dy *= s.camera.zoom / old
+    pan(mut s.camera, s.board.map, 0.0, 0.0)
+}
+
+priv fn sample(t: Transform, x: f32, y: f32) -> maps.Sample {
+    maps.Sample { x: (x.to_f64() - t.x) / t.scale, y: (y.to_f64() - t.y) / t.scale }
+}
+
+priv fn inside(m: maps.MapRecord, p: maps.Sample) -> bool {
+    p.x >= 0.0 && p.y >= 0.0 && p.x < m.width.to_f64() && p.y < m.height.to_f64()
+}
+
+priv fn center(m: maps.MapRecord, token: bool, p: maps.Point) -> maps.Sample {
+    let extra: f64 = if token && m.snap && m.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+    maps.Sample { x: p.x.to_f64() + extra, y: p.y.to_f64() + extra }
+}
+
+priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
+    let best: Option<u64> = .None
+    let dist = RADIUS * RADIUS
+    for i in 0..b.markers.len() {
+        let a = b.markers[i]
+        let at = center(b.map, a.id.starts_with("token:"), a.point)
+        let dx = (at.x - p.x) * t.scale
+        let dy = (at.y - p.y) * t.scale
+        let d = dx * dx + dy * dy
+        if d <= dist {
+            best = .Some(i)
+            dist = d
+        }
+    }
+    best
+}
+
+pub fn view(s: State, c: client.State) -> client.View {
+    if s.board.id.is_empty() || c.cache.stale { return client.View {} }
+    let m = s.board.map
+    let t = transform(s.camera, m)
+    let lo = sample(t, 0.0, 0.0)
+    let hi = sample(t, s.camera.w, s.camera.h)
+    client.View {
+        map: s.board.id.clone(), geometry: s.board.version.clone(),
+        left: std.f64.max(0.0, lo.x.ceil()).to_u64(), top: std.f64.max(0.0, lo.y.ceil()).to_u64(),
+        right: std.num.min(m.width, hi.x.to_u64()), bottom: std.num.min(m.height, hi.y.to_u64()),
+        radius: (RADIUS / t.scale).ceil().to_u64(), typing: !c.editor.composition.is_empty(),
+    }
+}

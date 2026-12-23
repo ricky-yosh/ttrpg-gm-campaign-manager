@@ -1,0 +1,53 @@
+namespace remote;
+
+@derive(std.Json)
+priv struct Part {
+    digest: str,
+    offset: u64,
+    size: u64,
+    hex: str,
+}
+
+@derive(std.Json)
+priv struct Read {
+    digest: str,
+    offset: u64,
+}
+
+priv fn check_digest(digest: str) fails { contract.Problem } {
+    if digest.len() != 64 || !std.enc.is_lower_hex(digest) { fail contract.Problem { kind: "invalid.params" } }
+}
+
+/// Keep the completed upload pinned on this session for a subsequent edit.
+pub fn upload(mut session: Session, digest: str, bytes: [u8]) needs { ipc.Native } fails { contract.Problem } {
+    check_digest(digest)?
+    if bytes.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    if bytes.len() > catalog.MEDIA_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let end = std.num.min(offset + catalog.PART_BYTES, bytes.len())
+        let part = Part { digest: digest.clone(), offset, size: bytes.len(), hex: std.enc.hex_str(bytes[offset..end]) }
+        // request checks the digest, next byte offset and completion flag.
+        let _ = request(mut session, "media.putPart", std.json.encode(part))?
+        offset = end
+    }
+}
+
+/// Verify the fully assembled bytes before exposing them to a local file or view.
+/// The reader stays pinned until the next read starts, release or disconnect.
+pub fn download(mut session: Session, digest: str) -> Vec<u8> needs { ipc.Native } fails { contract.Problem } {
+    check_digest(digest)?
+    let bytes = std.bytes.Bytes.new()
+    let size: u64 = 0
+    while size == 0 || bytes.len() < size {
+        let query = Read { digest: digest.clone(), offset: bytes.len() }
+        let raw = request(mut session, "media.getPart", std.json.encode(query))?
+        let part = std.json.decode<Part>(raw) catch { std.json.Bad { .. } => fail malformed() }
+        if size != 0 && part.size != size { fail malformed() }
+        size = part.size
+        let block = std.enc.hex_decode_vec(part.hex) catch { _ => fail malformed() }
+        bytes.push_bytes(block)
+    }
+    if std.enc.hex_32(std.crypto.sha256(bytes.view_of())) != digest { fail malformed() }
+    std.bytes.Bytes.into_vec(move bytes)
+}

@@ -1,0 +1,16 @@
+Package {
+    name: "labowner",
+    entry: "labowner.main",
+    ffi: Ffi {},
+    deps: [
+        Dep { name: "artwork", allow_ffi: true },
+        Dep { name: "puzzlerun", allow_ffi: true },
+        Dep { name: "contract" },
+        Dep { name: "diagnostics", allow_ffi: true, caps: [.Clock, .Env, .Random] },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "presenter" },
+        Dep { name: "runtime", allow_ffi: true, caps: [.Clock, .Env, .Fs, .Random, .Stdio] },
+        Dep { name: "vault", allow_ffi: true },
+        Dep { name: "wire" },
+    ],
+}

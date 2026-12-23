@@ -1,0 +1,264 @@
+namespace sync;
+
+priv fn attached(revision: u64) -> Cache fails { contract.Problem } {
+    let c = cache()
+    let s = stream()
+    let cursor = attach(mut c, connection(1))?
+    let p = start(mut s, request(), true, cursor, revision, 0, rows(revision), [], Limits {})?
+    let result = accept(mut c, connection(1), p, 100, Limits {})?
+    assert result.done && result.quiet && result.snapshot
+    c
+}
+
+test "a racing hint waits behind a fixed watch, then replays once without gaps" {
+    let s = stream()
+    let c = cache()
+    let cursor = attach(mut c, connection(1))?
+    let p = start(mut s, request(), true, cursor, 1, 0, rows(1), [], small())?
+    assert p.count > 1
+    let h = head(request(), 2, 0)?
+    observe(mut c, connection(1), h)?
+    let count = p.count
+    for i in 0..count {
+        let wire = std.json.encode(p)
+        assert wire.len() + 300 <= small().frame
+        let r = accept(mut c, connection(1), std.json.decode<Part>(wire)?, 100, small())?
+        assert p.index == i && p.revision == "1"
+        assert r.done == (i + 1 == count)
+        if !r.done {
+            assert c.stale && c.cursor == 0 && c.rows.is_empty() && !pending(c)
+            p = next(mut s, request(), follow(p))?
+        }
+    }
+    assert c.rows == rows(1) && c.cursor == 1 && pending(c)
+    let q = start(mut s, request(), false, sync.cursor(c), 2, 0, rows(2), [group(2)], small())?
+    assert q.count > 1
+    loop {
+        let result = accept(mut c, connection(1), q, 110, small())?
+        if result.done {
+            assert !result.quiet && !result.snapshot && result.groups == [group(2)]
+            break
+        }
+        assert c.rows == rows(1) && c.cursor == 1 && !pending(c)
+        q = next(mut s, request(), follow(q))?
+    }
+    observe(mut c, connection(1), h)?
+    assert c.rows == rows(2) && c.cursor == 2 && !pending(c)
+}
+
+test "reconnect recovers quietly and a later head check catches a missed final hint" {
+    let c = attached(21)?
+    disconnect(mut c)
+    assert c.stale && !pending(c) && c.rows == rows(21)
+    let b = connection(2)
+    let cursor = attach(mut c, b)?
+    let r = Request { binding: b.clone(), nowMs: 500, allowed: true }
+    let s = stream()
+    let p = start(mut s, r, true, cursor, 23, 0, rows(23), [group(22), group(23)], Limits {})?
+    assert (try accept(mut c, connection(1), p, 500, Limits {})).is_err()
+    assert (try observe(mut c, connection(1), head(r, 99, 99)?)).is_err()
+    assert c.cursor == 21 && c.cutoff == 0 && c.stale
+    let result = accept(mut c, b, p, 500, Limits {})?
+    assert result.quiet && result.done && !result.snapshot && result.groups == [group(22), group(23)]
+    assert c.cursor == 23 && c.rows == rows(23) && !pending(c)
+    observe(mut c, b, head(r, 24, 0)?)?
+    assert pending(c)
+    let q = start(mut s, r, false, sync.cursor(c), 24, 0, rows(24), [group(24)], Limits {})?
+    let live = accept(mut c, b, q, 501, Limits {})?
+    assert !live.quiet && c.cursor == 24 && c.rows == rows(24) && !pending(c)
+}
+
+test "head checks recover a clear and late messages cannot lower cutoff" {
+    let c = attached(1)?
+    let s = stream()
+    let p = start(mut s, request(), false, cursor(c), 2, 0, rows(2), [group(2)], Limits {})?
+    observe(mut c, connection(1), head(request(), 2, 2)?)?
+    observe(mut c, connection(1), head(request(), 1, 0)?)?
+    let r = accept(mut c, connection(1), p, 100, Limits {})?
+    assert r.done && c.cutoff == 2 && c.rows == rows(2) && !pending(c)
+    observe(mut c, connection(1), head(request(), 2, 0)?)?
+    assert c.cutoff == 2
+}
+
+test "bad base in a late group preserves all rows and forces explicit snapshot recovery" {
+    let c = attached(1)?
+    let s = stream()
+    let bad = group(3)
+    bad.changes[0].before.body = "{}"
+    let p = start(mut s, request(), false, cursor(c), 3, 0, rows(3), [group(2), bad], Limits {})?
+    assert (try accept(mut c, connection(1), p, 100, Limits {})).is_err()
+    assert c.stale && !c.blocked && c.cursor == 1 && c.rows == rows(1)
+    let cursor = attach(mut c, connection(2))?
+    assert cursor.after.is_empty()
+    let q = start(mut s, request(), true, cursor, 3, 0, rows(3), [], Limits {})?
+    let recovered = accept(mut c, connection(2), q, 101, Limits {})?
+    assert recovered.quiet && recovered.snapshot && c.rows == rows(3) && c.cursor == 3
+}
+
+test "delete installs a retained tombstone and rejects missing preimages" {
+    let c = attached(1)?
+    let s = stream()
+    let deletion = group(2)
+    deletion.changes[0].after.body = "null"
+    let tombstone = deletion.changes[0].after.clone()
+    let owner = rows(2)
+    owner.insert("pin:mill", tombstone.clone())
+    let p = start(mut s, request(), false, cursor(c), 2, 0, owner, [deletion], Limits {})?
+    let r = accept(mut c, connection(1), p, 100, Limits {})?
+    assert r.done && c.rows.get("pin:mill")? == tombstone && c.cursor == 2
+    let fresh = attached(0)?
+    let missing = group(2)
+    missing.revision = "1"
+    let q = start(mut s, request(), false, cursor(fresh), 1, 0, rows(1), [missing], Limits {})?
+    assert (try accept(mut fresh, connection(1), q, 100, Limits {})).is_err()
+    assert fresh.rows.is_empty() && fresh.cursor == 0 && fresh.stale
+}
+
+test "row versions use commit revisions and can jump over unrelated edits" {
+    let c = attached(1)?
+    let s = stream()
+    let unrelated = group(2)
+    let first = contract.Row { id: "npc:n" }
+    let second = contract.Row { id: "npc:n", version: "2", body: r#"{"name":"Willow"}"# }
+    unrelated.changes = [contract.Change { before: first, after: second.clone() }]
+    let final = group(3)
+    final.changes[0].before = row(1)
+    let expected = rows(3)
+    expected.insert("npc:n", second)
+    let p = start(mut s, request(), false, cursor(c), 3, 0, expected, [unrelated, final], Limits {})?
+    let live = accept(mut c, connection(1), p, 100, Limits {})?
+    assert live.done && live.groups.len() == 2 && c.rows == expected
+    let duplicate = accept(mut c, connection(1), p, 101, Limits {})?
+    assert duplicate.done && duplicate.groups.is_empty() && !c.stale && c.rows == expected
+}
+
+test "drop, reorder, cross, expiry and size faults discard incomplete units" {
+    for fault in ["reorder", "transfer", "head", "count", "size", "timeout", "epoch", "early", "over"] {
+        let c = attached(1)?
+        let s = stream()
+        let p = start(mut s, request(), false, cursor(c), 2, 0, rows(2), [group(2)], small())?
+        let first = accept(mut c, connection(1), p, 100, small())?
+        assert !first.done && c.rows == rows(1) && c.cursor == 1
+        let q = next(mut s, request(), follow(p))?
+        if fault == "reorder" { q = next(mut s, request(), follow(q))? }
+        if fault == "transfer" { q.transfer = "crossed" }
+        if fault == "head" { q.revision = "3" }
+        if fault == "count" { q.count += 1 }
+        if fault == "size" { q.bytes += 1 }
+        if fault == "epoch" { q.epoch = "other" }
+        if fault == "early" { q.continuation = "" }
+        if fault == "over" { q.bytes = small().assembled + 1 }
+        let at: u64 = if fault == "timeout" { 120 } else { 101 }
+        assert (try accept(mut c, connection(1), q, at, small())).is_err()
+        assert c.rows == rows(1) && c.cursor == 1 && c.stale && !pending(c)
+        assert c.blocked == (fault == "over")
+    }
+}
+
+test "interrupted replacement retains paired cache and cursor across reconnect" {
+    let c = attached(1)?
+    let s = stream()
+    let p = start(mut s, request(), true, cursor(c), 8, 2, rows(8), [], small())?
+    assert p.resyncRequired
+    let r = accept(mut c, connection(1), p, 100, small())?
+    assert !r.done
+    disconnect(mut c)
+    assert c.rows == rows(1) && c.cursor == 1 && c.stale
+    let old = next(mut s, request(), follow(p))?
+    let b = connection(2)
+    b.nonce = "newOwner"
+    let cursor = attach(mut c, b)?
+    assert (try accept(mut c, connection(1), old, 101, small())).is_err()
+    assert cursor.after == "1" && c.rows == rows(1)
+    let owner = Request { binding: b.clone(), nowMs: 102, allowed: true }
+    let replacement = start(mut s, owner, true, cursor, 8, 2, rows(8), [], Limits {})?
+    let done = accept(mut c, b, replacement, 102, Limits {})?
+    assert done.done && done.quiet && done.snapshot && done.groups.is_empty()
+    assert c.rows == rows(8) && c.cursor == 8 && c.cutoff == 2
+}
+
+test "snapshots cannot smuggle duplicates or out-of-range row versions" {
+    let s = stream()
+    for invalid in 0..3 {
+        let c = attached(1)?
+        let p = start(mut s, request(), true, Cursor {}, 2, 0, rows(2), [], Limits {})?
+        let payload = Payload { rows: [row(2), row(2)], groups: [] }
+        if invalid == 1 { payload.rows = [row(3)] }
+        if invalid == 2 { payload.rows = [row(0)] }
+        p.data = std.json.encode(payload)
+        p.bytes = p.data.len()
+        assert (try accept(mut c, connection(1), p, 100, Limits {})).is_err()
+        assert c.rows == rows(1) && c.cursor == 1 && c.stale
+    }
+}
+
+test "different packages and epochs cannot inherit a cache and blocked writes stay stale" {
+    for mismatch in ["identity", "campaign", "epoch"] {
+        let c = attached(1)?
+        let b = connection(2)
+        if mismatch == "identity" { b.identity = "other" }
+        if mismatch == "campaign" { b.campaign = "other" }
+        if mismatch == "epoch" { b.epoch = "other" }
+        assert (try attach(mut c, b)).is_err()
+        assert c.stale && c.rows == rows(1)
+        assert (try attach(mut c, connection(1))).is_err()
+    }
+    let c = attached(1)?
+    observe(mut c, connection(1), head(request(), 2, 0)?)?
+    block(mut c)
+    assert c.stale && c.blocked && !pending(c) && c.rows == rows(1) && c.cursor == 1
+}
+
+test "default frames carry a large fixed snapshot with multibyte and escaped text" {
+    let name = std.text.repeat("Mill", 262_144)
+    let original = row(1)
+    original.body = "{\"name\":\"$name 🌲\\n\"}"
+    let owner = rows(1)
+    owner.insert("pin:mill", original.clone())
+    let s = stream()
+    let c = cache()
+    let cursor = attach(mut c, connection(1))?
+    let p = start(mut s, request(), true, cursor, 1, 0, owner, [], Limits {})?
+    assert p.count >= 3 && p.bytes > 1_048_576
+    owner.insert("pin:mill", row(2))
+    loop {
+        let wire = std.json.encode(p)
+        assert wire.len() + 300 <= 1_048_576 && !wire.contains("\n")
+        let r = accept(mut c, connection(1), std.json.decode<Part>(wire)?, 100, Limits {})?
+        if r.done { break }
+        assert c.rows.is_empty() && c.cursor == 0
+        p = next(mut s, request(), follow(p))?
+    }
+    assert c.rows.get("pin:mill")? == original && c.cursor == 1
+    assert c.rows != owner
+}
+
+test "a row changed at commit 3 must carry version 3 even if last edited at 1" {
+    let c = attached(1)?
+    let s = stream()
+    let unrelated = group(2)
+    unrelated.changes = [contract.Change {
+        before: contract.Row { id: "npc:n" },
+        after: contract.Row { id: "npc:n", version: "2", body: r#"{"name":"Willow"}"# },
+    }]
+    let stale = group(3)
+    stale.changes[0].before = row(1)
+    stale.changes[0].after.version = "2"
+    let p = start(mut s, request(), false, cursor(c), 3, 0, rows(3), [unrelated, stale], Limits {})?
+    assert (try accept(mut c, connection(1), p, 100, Limits {})).is_err()
+    assert c.rows == rows(1) && c.cursor == 1 && c.stale
+}
+
+test "within a major optional result fields are forward compatible" {
+    let h = std.json.decode<Head>(r#"{"campaign":"c","epoch":"e","revision":"1","cutoff":"0","extra":true}"#)?
+    let c = cache()
+    let s = stream()
+    let cursor = attach(mut c, connection(1))?
+    observe(mut c, connection(1), h)?
+    let p = start(mut s, request(), true, cursor, 1, 0, rows(1), [], Limits {})?
+    p.data = p.data.replace("{\"rows\":", "{\"extra\":true,\"rows\":")
+    p.bytes = p.data.len()
+    let encoded = std.json.encode(p).replace("{\"campaign\":", "{\"extra\":true,\"campaign\":")
+    let r = accept(mut c, connection(1), std.json.decode<Part>(encoded)?, 100, Limits {})?
+    assert r.done && c.cursor == 1 && c.rows == rows(1)
+}

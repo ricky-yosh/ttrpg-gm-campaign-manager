@@ -1,0 +1,169 @@
+namespace sync;
+
+/// Re-evaluate full current and historical read access at each delivery.
+pub struct Request {
+    pub binding: Binding,
+    pub allowed: bool,
+    pub nowMs: u64,
+}
+
+pub struct Stream {
+    pub watching: bool = false,
+    priv serial: u64 = 0,
+    priv outgoing: Option<Outgoing> = .None,
+}
+
+pub fn stream() -> Stream { Stream {} }
+
+priv struct Outgoing {
+    priv binding: Binding,
+    priv started: u64,
+    priv lifetime: u64,
+    priv part: Part,
+    priv data: str,
+    priv ends: Vec<u64>,
+}
+
+/// Invalidate the outstanding payload without recycling a transfer ID.
+pub fn cancel(mut stream: Stream) { stream.outgoing = .None }
+
+pub fn expire(mut stream: Stream, nowMs: u64) {
+    if stream.outgoing.take() is .Some(out) && !elapsed(out.started, nowMs, out.lifetime) {
+        stream.outgoing = .Some(move out)
+    }
+}
+
+pub fn head(request: Request, revision: u64, cutoff: u64) -> Head fails { contract.Problem } {
+    if !request.allowed || !valid(request.binding) { fail contract.Problem { kind: "access.denied" } }
+    if cutoff > revision { fail contract.Problem { kind: "invalid.params" } }
+    Head {
+        campaign: request.binding.campaign.clone(), epoch: request.binding.epoch.clone(),
+        revision: "$revision", cutoff: "$cutoff",
+    }
+}
+
+/// A suffix is eligible only when every required revision is still present.
+priv fn suffix(binding: Binding, cursor: Cursor, revision: u64, journal: Vec<contract.Group>) -> Option<u64> fails { contract.Problem } {
+    if cursor.after.is_empty() { return .None }
+    let after = contract.version(cursor.after)?
+    if cursor.epoch != binding.epoch || after > revision || revision - after > journal.len() {
+        return .None
+    }
+    let first = journal.len() - (revision - after)
+    for i in first..journal.len() {
+        let .Some(group) = journal.get_view(i) else { return .None }
+        if group.campaign != binding.campaign || group.epoch != binding.epoch
+            || group.revision != "${after + (i - first) + 1}" {
+            return .None
+        }
+    }
+    .Some(first)
+}
+
+/// Encode one record at a time to stop an over-budget snapshot before copying
+/// the whole campaign. A large replay can still recover with a smaller snapshot.
+priv fn payload(rows: Map<str, contract.Row>, journal: Vec<contract.Group>, first: Option<u64>, limit: u64) -> str fails { contract.Problem } {
+    let data = r#"{"rows":["#
+    if first.is_none() {
+        let ids = rows.keys_view()
+        for i in 0..rows.len() {
+            let .Some(row) = rows.get_view(ids[i]) else { fail contract.Problem { kind: "invalid.params" } }
+            if i != 0 { data.push(",") }
+            if data.len() > limit || row.body.len() > limit - data.len() {
+                fail contract.Problem { kind: "limit.exceeded" }
+            }
+            data.push(std.json.encode(row))
+        }
+    }
+    data.push(r#"],"groups":["#)
+    if first is .Some(start) {
+        for i in start..journal.len() {
+            if i != start { data.push(",") }
+            data.push(std.json.encode(journal[i]))
+            if data.len() > limit { fail contract.Problem { kind: "limit.exceeded" } }
+        }
+    }
+    data.push("]}")
+    if data.len() > limit { fail contract.Problem { kind: "limit.exceeded" } }
+    data
+}
+
+/// Opaque correlation IDs. Authorization always uses the live socket binding.
+priv fn token(value: str) -> str {
+    std.enc.hex_32(std.hash.blake3(std.bytes.of_str(value)))
+}
+
+priv fn boundaries(data: str, part: Part, frame: u64) -> Vec<u64> fails { contract.Problem } {
+    let overhead = ENVELOPE + std.json.encode(part).len()
+    if frame > 1_048_576 || frame < overhead + 8 { fail contract.Problem { kind: "limit.exceeded" } }
+    // Compact JSON contains no literal controls. Quotes and backslashes can double
+    // in the outer string. Keep every UTF-8 code point in one part.
+    let width = (frame - overhead) / 2
+    let ends: Vec<u64> = []
+    let offset: u64 = 0
+    while offset < data.len() {
+        if ends.len() == MAX_PARTS { fail contract.Problem { kind: "limit.exceeded" } }
+        offset = data.floor_char_boundary(std.num.min(offset + width, data.len()))
+        ends.push(offset)
+    }
+    ends
+}
+
+priv fn deliver(mut stream: Stream, move out: Outgoing) -> Part {
+    let i = out.part.index
+    let start = if i == 0 { 0 } else { out.ends[i - 1] }
+    let part = out.part.clone()
+    part.data = out.data[start..out.ends[i]].clone()
+    if i + 1 == part.count {
+        part.continuation = ""
+    } else {
+        part.continuation = token("${part.transfer}:${i + 1}")
+        out.part.index += 1
+        out.part.continuation = part.continuation.clone()
+        stream.outgoing = .Some(move out)
+    }
+    part
+}
+
+/// Call at the owner's serialized watch barrier. Freeze bytes through this
+/// head before returning and keep subsequent edits on the hint path.
+pub fn start(mut stream: Stream, request: Request, watch: bool, cursor: Cursor, revision: u64, cutoff: u64,
+    rows: Map<str, contract.Row>, journal: Vec<contract.Group>, limits: Limits) -> Part fails { contract.Problem } {
+    stream.outgoing = .None
+    let status = head(request, revision, cutoff)?
+    if limits.lifetimeMs == 0 || stream.serial == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+    let first = suffix(request.binding, cursor, revision, journal)?
+    let data = payload(rows, journal, first, limits.assembled) catch {
+        contract.Problem { kind, .. } => {
+            if first.is_none() || kind != "limit.exceeded" { fail contract.Problem { kind } }
+            first = .None
+            payload(rows, journal, first, limits.assembled)?
+        }
+    }
+    stream.serial += 1
+    let transfer = token("${std.json.encode(request.binding)}:${stream.serial}:$revision:$cutoff")
+    let part = Part {
+        campaign: status.campaign, epoch: status.epoch, revision: status.revision, cutoff: status.cutoff,
+        resyncRequired: first.is_none(), transfer: transfer.clone(), index: MAX_PARTS, count: MAX_PARTS,
+        bytes: data.len(), continuation: transfer, data: "",
+    }
+    let ends = boundaries(data, part, limits.frame)?
+    part.index = 0
+    part.count = ends.len()
+    stream.watching = stream.watching || watch
+    deliver(mut stream, Outgoing {
+        binding: request.binding.clone(), started: request.nowMs, lifetime: limits.lifetimeMs,
+        part, data, ends,
+    })
+}
+
+pub fn next(mut stream: Stream, request: Request, params: Continue) -> Part fails { contract.Problem } {
+    let .Some(out) = stream.outgoing.take() else {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    if !request.allowed || request.binding != out.binding { fail contract.Problem { kind: "access.denied" } }
+    if elapsed(out.started, request.nowMs, out.lifetime) || params.continuation != out.part.continuation {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    deliver(mut stream, move out)
+}

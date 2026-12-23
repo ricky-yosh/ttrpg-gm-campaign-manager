@@ -33,7 +33,7 @@ The documented [database scheduling adapter](https://github.com/anomalyco/tear/b
 targets MySQL.
 
 For this local owner, a second host still needs the actual private socket,
-inherited GM authority, disposable Turso files, ordered player sink and
+inherited GM authority, disposable bsqlite files, ordered player sink and
 real clocks. No distinct coverage was demonstrated for those boundaries.
 Reconsider Tear only for a named missing case with a reproducible trial
 showing extra evidence beyond Blood and direct integration. Keep E blocked
