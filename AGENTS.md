@@ -86,6 +86,7 @@ and put `ld.lld` on PATH for the [Linux linker issue](docs/research/blood-linux.
   [pinned sources](scripts/blood-sources.sh) in `build/blood-src` and populates ignored `pkg/abi`,
   `pkg/bsqlite`, `pkg/image`, `pkg/ui` (Rune) and `pkg/verify`. Never edit these copies.
   Missing `pkg/ui/app` blocks even focused checks through [workspace.blood](workspace.blood).
+  For intended dependency changes run `scripts/blood pkg lock --offline` and review [package.lock](package.lock).
 
 | Operation | Command from the repository root |
 | --- | --- |
@@ -119,12 +120,13 @@ test files get static checks only. Run `scripts/test.sh` with no arguments for b
   This skips app test setup. Bare `blood test` also bypasses pin checks.
 - Add unit regressions for changed rules and property tests for input ranges. Use one independent
   [model per contract](tests/verification/README.md) for transitions, conformance and deterministic races.
-  Opt in with `BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh`. Keep `pkg/verify` test-only.
+  Run `BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused` as on PRs. Omit the flag for all seven. Keep `pkg/verify` test-only.
   Reuse existing harnesses. Keep original and reduced failures with replay tokens or schedules. No parallel Tear suite.
 - Exercise changed process boundaries. With release binaries use `python3 -B tests/campaign/run.py build/release`
   for create/edit/save/reopen or `python3 -B tests/recovery/run.py --case J1-S.6-missing-receipt` for recovery.
 - With **matching dev and release builds already present**, run `scripts/test.sh --smoke` periodically for
-  CLI, owner, permissions, rollback, distribution and reveal checks. Focus on a reviewed reveal with
+  CLI, owner, permissions, rollback, distribution and reveal checks. `scripts/test.sh --integration`
+  includes those cases in the [full process suite](docs/builds.md#reproduce-the-checks). Focus on a reviewed reveal with
   `python3 -B tests/reveal/run.py --case J3.1` or a hidden Mac GM draft during a CLI edit with
   `python3 -I tests/gm/run.py build/dev build/release`.
 - Scale [verification](docs/architecture/verification.md) to risk. Prioritize integrity, caller identity and privacy.
@@ -142,9 +144,9 @@ test files get static checks only. Run `scripts/test.sh` with no arguments for b
   Only mark `verified` with passing prerequisites and [evidence](docs/architecture/verification.md#what-counts)
   for the exact build and target. Link `failed` runs. Explain `manual` (deferred QA) and `unsupported` without passing credit.
 - Run `python3 scripts/check-coverage.py` and `python3 scripts/check-doc-links.py`. Neither grants runtime credit.
-  [App CI](.github/workflows/campaign.yml) runs toolchain, test, build and smoke checks on Ubuntu and macOS
-  for PRs and manual dispatch. [Docs CI](.github/workflows/docs.yml) checks whitespace, links and legacy tooling on PRs and main pushes.
-  No workflow publishes the app. Projections is discontinued despite remaining workflows. Do not reintroduce it.
+  [Docs CI](.github/workflows/docs.yml) checks whitespace, links and journey coverage. Do not restore Projections.
+  [App CI](docs/builds.md#choose-a-run) runs focused PR checks. Main runs full checks and tests downloaded
+  Mac and headless Linux archives. Only [approved version tags](docs/releases.md) can publish a release.
 - **Before handoff** confirm the requested behavior, privacy, campaign safety and distribution boundaries.
   Build changed targets, run relevant checks, update docs and evidence, then review `git diff --check`, `git diff` and `git status -sb`.
   Report changes, actual checks and reviews, risks and unverified work. Confirm no real data was used.

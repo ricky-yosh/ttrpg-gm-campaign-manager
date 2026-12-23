@@ -103,6 +103,6 @@ Record each linked ID separately. For J3, keep one procedure ID and record the r
 
 **Accepted** describes chosen behavior or delivery order. **Proposed** describes a design or test awaiting qualification. A **candidate** is an alternative under study. **Deferred** means outside the current phase. **Blocked** names a missing prerequisite such as a [stack or hardware gate](gates.md). **Implemented** requires a linked code revision and runnable build. **Verified** requires a passing record for the exact build and target with fixture, commands, tool versions, expected and observed results and retained artifacts. A changed build or contract needs fresh evidence for affected cases. Link failures and reopen affected decisions. Do not promote a row from an upstream claim, a legacy run, a plan or a documentation check.
 
-**No Campaign GM runtime gate is verified.** The released runner results cover toolchain probes only. Markdown validators, PR reports and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
+**No Campaign GM runtime gate is verified.** [Package checks](../builds.md#reproduce-the-checks) cover the recorded download and target. Markdown validators, hosted smoke tests and [Linux byte proxies](../research/fog-payloads.md) give no evidence of battery savings, physical routing or audience pixels.
 
 Next → [Acceptance journeys](journeys.md) · [Qualification gates](gates.md)

@@ -6,6 +6,8 @@
 - Periodically smoke-test real binaries with disposable synthetic data. Use the [save trial](../../tests/campaign/run.py) or select a [service](../../tests/service/main.py) or [fixed Presenter](../../tests/reveal/run.py) case with `--case`. Keep CLI edits, GM controls and ordered player observations separate.
 - Reserve independent Luna review for significant architecture or high-risk changes, including authority, storage, concurrency and private output. Routine work needs no review.
 
+[CI profiles](../builds.md#choose-a-run) select existing checks. The full profile includes the [bounded Presenter suite](../../tests/verification/README.md), automated process trials and verification of downloaded packages. It does not settle the [stack gates](gates.md).
+
 Defer exhaustive models, extra permutations, power-loss simulations, projector and hardware qualification, extended benchmarks and repeat qualification. Avoid redundant harnesses. Record manual QA gaps without passing credit. Continue beta features while these checks remain open.
 
 The following criteria apply to **full qualification**. The [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
@@ -16,7 +18,7 @@ Start with [Presenter](presenter-checks.md#actions-and-oracle). Share the
 test model, action vocabulary and expected results across these checks.
 Keep them independent of app transitions, serializers and sanitizers.
 
-- Use `blood test` for examples and generated inputs. Compare [framing and cursors](service-checks.md) against explicit protocol rules and [fog strokes](map-checks.md) against an independent cell grid. Use
+- Use `scripts/test.sh` for application examples and generated inputs. Compare [framing and cursors](service-checks.md) against explicit protocol rules and [fog strokes](map-checks.md) against an independent cell grid. Use
   `verify.compare` when two pure implementations share an input. Retain
   hand-picked boundaries, malformed inputs and actual CLI trials.
 - Enumerate the tiny fixture’s states with `Spec.explore`. Declare finite
