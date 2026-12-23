@@ -100,6 +100,32 @@ class Debug(unittest.TestCase):
             self.assertEqual(list(Path(external).iterdir()), [sentinel])
             self.assertEqual(sentinel.read_bytes(), b"outside")
 
+    def test_j1_m9_apply_rollback_and_retry(self):
+        with self.trial() as t:
+            t.clue()
+            floor = dict(id="floor", kind="floor", x=0, y=0, width=1, height=1, color="70aabb")
+            inn = dict(id="asset:inn", name="Inn", version="1", origin="tracing", kind="group",
+                       width=1, height=1, parts=[floor])
+            edits = [dict(asset=inn), dict(place=dict(id="inn", asset="asset:inn", x=0, y=0))]
+            offer = t.cli("map.propose", dict(map="map:a", version="1", sceneVersion="0", operations=edits))
+            ref = dict(id=offer["id"], version=offer["version"])
+            review = t.gm("map.review", ref)
+            params = dict(campaign=t.binding["campaign"], epoch=t.binding["epoch"],
+                          key="k9", digest=offer["digest"], **ref)
+            before = state(t)
+            t.arm("k9")
+            self.check_error("access.denied", t.rpc, "map.apply", params)
+            self.check_error("storage.write_failed", t.gm, "map.apply", params)
+            self.assertEqual(t.fault(), dict(armed="", hits=1, last="k9"))
+            self.assertEqual(state(t), before)
+            self.assertEqual(t.gm("map.review", ref), review)
+            receipt = t.gm("map.apply", params)
+            self.assertTrue(receipt["undoable"])
+            self.assertEqual(t.gm("map.apply", params), receipt)
+            self.assertEqual(t.rpc("state.head")["revision"], "2")
+            for row in review["after"]:
+                self.assertEqual(t.gm_data("record.get", dict(id=row["id"]))["body"], row["body"])
+
     def test_j2_s6_fault_targets_one_write(self):
         with self.trial() as t:
             t.clue()
