@@ -1,0 +1,54 @@
+namespace gmactivity;
+
+priv const REF: str = "10000000-0000-4000-8000-000000000001"
+
+priv layer Synthetic: diagnostics.Log {
+    fn capture(failure: Option<diagnostics.Failure>) { let _ = failure }
+    fn read() -> diagnostics.Listing {
+        diagnostics.Listing { incidents: [diagnostics.Incident {
+            reference: REF, version: 1, hour: 500_000, build: 1,
+            os: "macOS", major: 15, arch: "arm64", operation: "save",
+            phase: "commit", kind: "storage.unknown", outcome: "unknown",
+        }] }
+    }
+    fn preference(change: Option<bool>) -> diagnostics.Recording {
+        diagnostics.Recording { enabled: change ?? false }
+    }
+}
+
+test "diagnostic preview, cancellation, route loss and explicit frozen Copy" {
+    provide { Synthetic } {
+        let s = open()
+        let c = client.open()
+        let ctx = gmview.Context {}
+        let _ = service(mut s, true)
+        assert update(mut s, mut c, ctx, .Reports)? is .None
+        assert service(mut s, true)
+        let menu = ui.View.empty<Msg>(560.0, 380.0)
+        settings(s, c, ctx, mut menu) { move msg => msg }
+        assert menu.open.is_empty() && menu.msgs.len() == 4
+        assert update(mut s, mut c, ctx, .Recording(true))? is .None
+        assert service(mut s, true)
+        assert s.reports.recording == .Some(diagnostics.Recording { enabled: true })
+        let _ = update(mut s, mut c, ctx, .Preview(REF))?
+        assert service(mut s, true)
+        let window = ui.View.empty<Msg>(560.0, 380.0)
+        settings(s, c, ctx, mut window) { move msg => msg }
+        assert window.msgs.len() == 2
+        assert update(mut s, mut c, ctx, .CancelPreview)? is .None
+        assert (try update(mut s, mut c, ctx, .Copy(REF))).is_err()
+        let _ = update(mut s, mut c, ctx, .Preview(REF))?
+        assert service(mut s, true)
+        assert service(mut s, false)
+        let _ = service(mut s, true)
+        assert !s.reports.open && (try update(mut s, mut c, ctx, .Copy(REF))).is_err()
+        let _ = update(mut s, mut c, ctx, .Reports)?
+        let _ = service(mut s, true)
+        let _ = update(mut s, mut c, ctx, .Preview(REF))?
+        let _ = service(mut s, true)
+        s.reports.listing = diagnostics.Listing {}
+        let .Copy(text) = update(mut s, mut c, ctx, .Copy(REF))? else { assert false; return }
+        assert text == diagnostics.export_text(REF)? && !text.contains(REF)
+        assert (try update(mut s, mut c, ctx, .Copy(REF))).is_err()
+    }
+}

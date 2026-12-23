@@ -5,6 +5,12 @@ priv fn run(args: Vec<str>) -> str needs { diagnostics.Log } fails { contract.Pr
         "list" => std.json.encode(diagnostics.list()?),
         "summaries" => diagnostics.summaries(diagnostics.list()?),
         "export" => diagnostics.export_text(args[1])?,
+        "recording" => {
+            let state = diagnostics.recording()?
+            "${state.enabled} ${state.overridden}"
+        },
+        "enable" => { let _ = diagnostics.set_recording(true)?; "" },
+        "disable" => { let _ = diagnostics.set_recording(false)?; "" },
         "prune" => { diagnostics.prune(); "" },
         "open" => { diagnostics.record(.Open); "" },
         "recovery" => { diagnostics.record(.Recovery); "" },
