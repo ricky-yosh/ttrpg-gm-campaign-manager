@@ -52,8 +52,8 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
     for field in selected.fields {
         if selected.movement.is_some() && (field.name == "x" || field.name == "y") { continue }
         v.label(field.name)
-        v.label("Before · ${field_value(field.before)}")
-        v.label("After · ${field_value(field.after)}")
+        v.text_box("before/${field.name}", "Before · ${field_value(field.before)}", .Fill, .Hug, ui.StyleId.none())
+        v.text_box("after/${field.name}", "After · ${field_value(field.after)}", .Fill, .Hug, ui.StyleId.none())
     }
 }
 

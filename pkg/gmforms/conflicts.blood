@@ -53,54 +53,56 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }
 }
 
-priv fn readout<M>(text: str, mut v: ui.View<M>) {
-    let start: u64 = 0
-    let end: u64 = 0
-    while end < text.len() {
-        end = text.next_grapheme(end)
-        if text.byte(end - 1) == '\n' || end - start >= 32 || end == text.len() {
-            v.label(text[start..end])
-            start = end
-        }
-    }
+priv fn readout<M>(key: str, text: str, mut v: ui.View<M>) {
+    v.text_box(key, text, .Fill, .Hug, ui.StyleId.none())
 }
 
-priv fn snapshot<M>(id: str, body: str, mut v: ui.View<M>) {
+priv fn snapshot<M>(side: str, id: str, body: str, mut v: ui.View<M>) {
     if body == "null" { v.label("Absent"); return }
     let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { v.label("Unavailable"); return }
+    let group = v.open_col(side, ui.Box { gap: 4.0 })
+    defer v.end(move group)
     for key in f.fields.keys_view() {
+        if key.starts_with("stats/") || key.starts_with("condition/") { continue }
         let text = value(f, key)
-        if !text.is_empty() { readout("$key · $text", mut v) }
+        if !text.is_empty() { readout("field/$key", "$key · $text", mut v) }
     }
     if kind(id) == "map" {
-        v.label("Snap · ${f.snap} · Image eligible · ${f.publicImage}")
-        if !f.image.is_empty() { readout("Image · ${f.image}", mut v) }
+        readout("options", "Snap · ${f.snap} · Image eligible · ${f.publicImage}", mut v)
+        if !f.image.is_empty() { readout("image", "Image · ${f.image}", mut v) }
     }
     if marker(f) {
-        v.label("Map · ${f.map} · Target · ${f.target}")
+        readout("marker", "Map · ${f.map} · Target · ${f.target}", mut v)
         v.label("Hidden · ${f.hidden}")
         if kind(id) == "pin" { v.label("Custom caption · ${f.caption}") }
     }
-    for link in f.links { v.label("Linked · $link") }
-    if !f.session.is_empty() { v.label("Session · ${f.session}") }
-    if kind(id) == "affiliation" { v.label("${f.npc} · ${f.relation} · ${f.faction}") }
+    for link in f.links { readout("link/$link", "Linked · $link", mut v) }
+    if !f.session.is_empty() { readout("session", "Session · ${f.session}", mut v) }
+    if kind(id) == "affiliation" { readout("tie", "${f.npc} · ${f.relation} · ${f.faction}", mut v) }
     if kind(id) == "encounter" {
-        v.label("${f.map} · turn ${f.turn+1}")
-        for p in f.people { v.label("${p.actor} · ${p.token} · ${std.text.join(p.conditions, ", ")}") }
+        readout("turn", "Turn ${f.turn + 1} · ${f.map}", mut v)
+        for p in f.people {
+            let text = p.actor.clone()
+            if !p.token.is_empty() { text.push("\nToken · ${p.token}") }
+            let stats = value(f, "stats/${p.actor}")
+            if !stats.is_empty() { text.push("\nGM stats · $stats") }
+            for key in p.conditions { text.push("\nCondition · ${value(f, key)}") }
+            readout("actor/${p.actor}", text, mut v)
+        }
     }
-    v.label("History · ${f.visibility} · ${std.text.join(f.shared, ", ")}")
+    readout("history", "History · ${f.visibility} · ${std.text.join(f.shared, ", ")}", mut v)
 }
 
 priv fn comparison<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M>, send: |move Msg| -> M) {
     let id = selected(s)
     let .Some(d) = c.drafts.get_view(id) else { return }
     v.label("Original version ${d.base.version}")
-    snapshot(id, d.base.body, mut v)
+    snapshot("original", id, d.base.body, mut v)
     v.label("My draft")
-    snapshot(id, d.local, mut v)
+    snapshot("draft", id, d.local, mut v)
     if d.incoming is .Some(current) {
         v.label("Incoming version ${current.version}")
-        snapshot(id, current.body, mut v)
+        snapshot("incoming", id, current.body, mut v)
     }
     for key in stale { v.label("Changed · ${label(s, c, key)} · v${row(c, key).version}") }
     if client.ready(c) {

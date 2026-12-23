@@ -127,6 +127,14 @@ test "encounter preserves the active actor during reorder, then submits turn and
     local(mut a, .Share("participants"))?
     local(mut a, type_text("stats/npc:ash", "GM only"))?
     assert (try local(mut a, .Share("participants"))).is_err()
+    local(mut a, .Compare)?
+    let scene = ui.Scene.open<Msg>(256, 560.0, 620.0)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let comparison = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert !comparison.contains("condition/1")
+    assert comparison.contains("npc:fern\nCondition · Slowed")
+    assert comparison.contains("npc:ash\nGM stats · GM only")
     let result = command(mut a, .Save)?
     let fight = decode<model.Encounter>(result.rows[0].body)?
     assert result.rows.len() == 1 && fight.turn == 0 && fight.participants[0].actor == "npc:fern"
