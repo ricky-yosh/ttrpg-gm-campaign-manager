@@ -5,7 +5,8 @@
 The commands and artifact paths below describe the revisions tested then.
 Process-test links point to their current equivalents. See the
 [Blood trial index](../tests/native/README.md) for current commands.
-Earlier Mac results do not qualify the replacement drivers.
+See the [Linux comparison](native-tests.md) for the port. Earlier Mac
+results do not qualify the replacement drivers.
 
 ## Hosted beta checks
 

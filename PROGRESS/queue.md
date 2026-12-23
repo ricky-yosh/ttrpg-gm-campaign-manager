@@ -8,7 +8,7 @@ no evidence yet. The linked specifications contain every required trial,
 including negative paths. Headless acceptance uses Linux and macOS, GUI
 checks use macOS, and audience checks require the physical setup.
 Record evidence for each target separately. Use synthetic disposable fixtures.
-The [current process drivers](../tests/native/README.md) still need Mac comparisons.
+See the [Linux process results](native-tests.md) and [pending Mac comparisons](../tests/native/mac-comparison.md).
 An implemented row identifies code for the workflow or an executable acceptance
 case. It carries no claim that all its checks passed. Manual rows remain open.
 See the [integration log](log.md) for runs and limits by target.

@@ -4,8 +4,9 @@
 
 ## Where to resume
 
-Start a local branch from `main`. See the [beta audit regressions](beta-audit.md)
-and [integration log](log.md) for revisions, checks and limits.
+Start a local branch from `main`. See [native test comparisons](native-tests.md),
+[beta audit regressions](beta-audit.md) and the [integration log](log.md) for
+revisions, checks and limits.
 [The queue](queue.md) links all 53 requirements to the acceptance steps
 and dependencies. Feature work can
 proceed while specialist qualification is outstanding.
