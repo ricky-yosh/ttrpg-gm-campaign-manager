@@ -1,5 +1,11 @@
 namespace trial;
 
+priv fn observed_fields(value: J, fields: Vec<str>) -> J {
+    let result = obj()
+    if !value.value.is_object() { return result }
+    for k in fields { if value.has(k) { result = result.put(k,value.get(k)) } }
+    result
+}
 priv fn hello() -> J {
     json(r#"{"major":1,"minor":0,"packageId":"","nonce":"","campaign":"","epoch":"","capabilities":[],"proof":""}"#)
 }
@@ -39,6 +45,8 @@ pub struct Peer {
     serial: u64 = 0,
     events: Vec<J> = [],
     immediate: bool = false,
+    media_id: str = "",
+    presenter_id: str = "",
 }
 priv fn peer(fd: i32, role: str) -> Peer {
     Peer { reader: Stream { fd }, role: role.clone() }
@@ -68,7 +76,17 @@ pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> st
     let request = frame(id, method, params)
     let line = "${request.raw()}\n"
     if !env("TRIAL_LOG").is_empty() {
-        if p.role == "gm" && method.starts_with("presenter.") { event("gm-command", request) }
+        if method.starts_with("media.") || method == "map.replaceImage" {
+            p.media_id = id.clone()
+            event("media-request",observed_fields(params,["key","id","digest","oldDigest","size","offset","expected"]).s("rpcId",id))
+        }
+        if p.role == "gm" && method.starts_with("presenter.") {
+            // Keep approval identity and scheduling. Never retain the source
+            // record, private preview plane or arbitrary rejected parameters.
+            p.presenter_id = id.clone()
+            let safe = observed_fields(params,["generation","stage","digest","deadline","offset"])
+            event("gm-command",safe.s("method",method).s("id",id))
+        }
         event("request", obj().s("channel", p.role).s("method", method).s("id", id).n("bytes", line.len()))
     }
     send(p.fd(), line)
@@ -85,7 +103,19 @@ pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.
         assert reply.text("id") == id
         let got = if reply.has("error") { error_kind(reply) } else { "" }
         if !env("TRIAL_LOG").is_empty() { event("reply", obj().s("channel",p.role).s("id",id).s("error",got)) }
-        if p.role == "gm" && !env("TRIAL_LOG").is_empty() && reply.has("result") && reply.get("result").value.is_object() && reply.get("result").has("generation") && !reply.get("result").has("proof") { event("presenter", reply) }
+        if id == p.media_id {
+            p.media_id = ""
+            let result = reply.or("result",obj())
+            if result.value.is_object() {
+                let fields: Vec<str> = ["revision","key","versions","offset","next","size","complete","removed"]
+                event("media-reply",observed_fields(result,fields).s("rpcId",id).s("error",got))
+            }
+        }
+        if id == p.presenter_id {
+            p.presenter_id = ""
+            let fields: Vec<str> = ["generation","mode","frame","live","pending","stage","digest","width","height","reviewed","stale","offset"]
+            event("presenter",observed_fields(reply.or("result",obj()),fields).s("id",id).s("error",got))
+        }
         assert got == error
         return reply.get(if error == "" { "result" } else { "error" })
     }

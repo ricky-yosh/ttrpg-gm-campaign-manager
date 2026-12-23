@@ -34,6 +34,19 @@ void cgm_test_sleep(uint64_t ms) {
 int cgm_test_uid(void) { return (int)geteuid(); }
 int cgm_test_pid(void) { return getpid(); }
 int cgm_test_xfsz(void) { return SIGXFSZ; }
+int cgm_test_suspend(int pid) {
+    if (pid <= 0 || kill(pid, SIGSTOP)) return -1;
+    uint64_t end = cgm_test_ns() + 10000000000ULL;
+    while (cgm_test_ns() < end) {
+        int status;
+        pid_t ret = waitpid(pid, &status, WUNTRACED | WNOHANG);
+        if (ret > 0) return WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP ? 0 : -1;
+        if (ret < 0 && errno != EINTR) return -1;
+        cgm_test_sleep(1);
+    }
+    return -1;
+}
+int cgm_test_resume(int pid) { return pid > 0 ? kill(pid, SIGCONT) : -1; }
 int cgm_test_prepare(void) {
     umask(077);
     return signal(SIGPIPE, SIG_IGN) != SIG_ERR;

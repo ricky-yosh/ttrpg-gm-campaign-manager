@@ -41,6 +41,8 @@ priv fn cases(suite: str) -> Vec<str> {
         "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
         "campaign" => campaign_cases(),
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
+        "media" => ["transfer","readers","staged","backup"],
+        "collection" => ["cleanup-and-rollback"],
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -58,6 +60,8 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "debug" => debug_trial(root,name),
         "campaign" => campaign_trial(root,name),
         "history" => history_trial(root,name),
+        "media" => media_trial(root,name),
+        "collection" => collection_trial(root),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }

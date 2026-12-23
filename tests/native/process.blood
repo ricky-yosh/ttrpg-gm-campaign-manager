@@ -5,6 +5,8 @@ pub shareable extern service OS {
     fn sleep(ms: u64) = "cgm_test_sleep"
     fn uid() -> i32 = "cgm_test_uid"
     fn pid() -> i32 = "cgm_test_pid"
+    fn suspend(pid: i32) -> i32 = "cgm_test_suspend"
+    fn resume(pid: i32) -> i32 = "cgm_test_resume"
     fn xfsz() -> i32 = "cgm_test_xfsz"
     fn prepare() -> i32 = "cgm_test_prepare"
     fn sql_init(mut out: [u8]) -> i32 = "cgm_test_sql_init"
@@ -197,6 +199,8 @@ pub fn Job.close_in(mut child: Job) needs { OS } {
     child.input = -1
 }
 pub fn Job.alive(child: Job) -> bool needs { OS } { OS.alive(child.pid) == 1 }
+pub fn Job.suspend(child: Job) needs { OS } { assert OS.suspend(child.pid) == 0 }
+pub fn Job.resume(child: Job) needs { OS } { assert OS.resume(child.pid) == 0 }
 pub fn Job.signal(child: Job, sig: i32) needs { OS } { assert OS.signal(child.pid, sig) == 0 }
 pub fn Job.finish_by(mut child: Job, end: u64) -> Output needs { OS } {
     child.close_in()
