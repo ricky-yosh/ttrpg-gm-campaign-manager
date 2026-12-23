@@ -1,0 +1,67 @@
+namespace gmauthor;
+
+/// This private inspection copy is never part of a proposal, Save or Stage.
+/// Lift all children of a roof with it so a mounted part cannot float.
+priv fn lift(s: State, id: str) -> Vec<structure.Part> fails { contract.Problem } {
+    let .Some(row) = s.current else { fail invalid() }
+    let .Some(scene) = s.scene.clone() else { fail invalid() }
+    let .Some(g) = scene.groups.remove(id) else { fail stale() }
+    let lifted: Set<str> = Set.new()
+    for p in g.parts {
+        if p.kind == "roof" { let _ = lifted.insert(p.id.clone()) }
+    }
+    if lifted.len() == 0 { fail invalid() }
+    for _ in 0..g.parts.len() {
+        let count = lifted.len()
+        for p in g.parts {
+            if lifted.contains(p.parent) { let _ = lifted.insert(p.id.clone()) }
+        }
+        if count == lifted.len() { break }
+    }
+    g.parts.retain { p => !lifted.contains(p.id) }
+    if !g.parts.is_empty() { scene.groups.insert(id.clone(), move g) }
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert(s.map.clone(), row.clone())
+    let key = scene_id(s.map)
+    rows.insert(key.clone(), contract.Row { id: key, body: std.json.encode(scene) })
+    structure.gm_parts(rows, s.map)?
+}
+
+priv fn pieces<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(scene) = s.scene else { return }
+    let id = text(s.draft, "Run")
+    let .Some(run) = scene.roads.runs.get_view(id) else {
+        v.label("Enter a road ID to pick a piece.")
+        return
+    }
+    let index: u64 = 0
+    for leg in run.legs {
+        for p in leg.pieces {
+            if index >= s.pieceStart && index < s.pieceStart + 6 {
+                let title = "${p.kind}  ${p.start.x},${p.start.y} → ${p.last.x},${p.last.y}"
+                button(mut v, "piece-$index", title, send(.Choose { id: "Piece", value: p.id.clone() }))
+            }
+            index += 1
+        }
+    }
+    if index == 0 { v.label("No pieces on this road.") }
+    v.row("pieces", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+        if s.pieceStart > 0 { button(mut v, "prev", "Earlier pieces", send(.Pieces(false))) }
+        if index > s.pieceStart + 6 { button(mut v, "more", "More pieces", send(.Pieces(true))) }
+    }
+}
+
+priv fn route<M>(s: State, mut v: ui.View<M>) {
+    let .Some(scene) = s.scene else { return }
+    let a = text(s.draft, "Start node")
+    let b = text(s.draft, "End node")
+    if !scene.roads.nodes.contains(a) || !scene.roads.nodes.contains(b) {
+        v.label("Enter two existing junction IDs.")
+        return
+    }
+    for mode in ["foot","cart"] {
+        let allowed = roads.passage(scene.roads, a, b, mode)
+        v.label(if allowed { "$mode · passage open" } else { "$mode · no confirmed passage" })
+    }
+    v.label("Vehicle clearance is unmeasured.")
+}

@@ -1,0 +1,137 @@
+namespace gmauthor;
+
+priv fn changed<T: std.Json>(old: Map<str, T>, next: Map<str, T>, kind: str, mut lines: Vec<str>) {
+    for id in old.keys_view() {
+        if !next.contains(id) { lines.push("Remove $kind $id") }
+    }
+    for id in next.keys_view() {
+        let .Some(value) = next.get_view(id) else { continue }
+        if old.get_view(id) is .Some(before) {
+            if std.json.encode<T>(before) != std.json.encode<T>(value) { lines.push("Change $kind $id") }
+        } else { lines.push("Add $kind $id") }
+    }
+}
+
+priv fn compare_groups(old: structure.Scene, next: structure.Scene, mut lines: Vec<str>) {
+    for id in old.groups.keys_view() {
+        if !next.groups.contains(id) { lines.push("Remove group $id") }
+    }
+    for g in next.groups.values_view() {
+        if old.groups.get_view(g.id) is .Some(before) {
+            if std.json.encode<structure.Group>(before) == std.json.encode<structure.Group>(g) { continue }
+            lines.push("${g.id}  ${before.x},${before.y} → ${g.x},${g.y}")
+            for p in before.parts {
+                if !g.parts.contains(p) { lines.push("Was ${p.id}  ${p.x},${p.y}  ${p.width}×${p.height}") }
+            }
+            for door in before.halls.keys_view() {
+                if !g.halls.contains(door) { lines.push("Unlink $door") }
+            }
+        } else { lines.push("Place ${g.id} at ${g.x},${g.y}") }
+        lines.push("${g.asset}  v${g.sourceVersion}")
+        for p in g.parts {
+            let tag = if g.visible.contains(p.id) { "eligible" } else { "private" }
+            lines.push("${p.kind} ${p.id} · $tag")
+            lines.push("${p.x},${p.y}  ${p.width}×${p.height}  #${p.color}")
+            if g.sources.get_view(p.id) is .Some(asset) { lines.push("From $asset") }
+            if !p.parent.is_empty() { lines.push("Attached to ${p.parent}") }
+            if g.halls.get_view(p.id) is .Some(hall) { lines.push("Leads to $hall") }
+        }
+    }
+}
+
+priv fn compare_scene(old: structure.Scene, next: structure.Scene, mut lines: Vec<str>) {
+    compare_groups(old, next, mut lines)
+    changed(old.sites, next.sites, "plot", mut lines)
+    for site in next.sites.values_view() {
+        if old.sites.get_view(site.id) is .Some(was) && std.json.encode<structure.Site>(was) == std.json.encode<structure.Site>(site) { continue }
+        lines.push("Plot ${site.id}  ${site.x},${site.y} · ${site.width}×${site.height}")
+        lines.push("${site.facing} · level ${site.level} · scale ${site.pixelsPerMeter}")
+        for asset in site.assets { lines.push("Make available ${asset}") }
+        for example in site.examples { lines.push("Style example ${example}") }
+        for need in site.need { lines.push("Need $need") }
+        for area in site.exclude { lines.push("Avoid ${area.x},${area.y} · ${area.width}×${area.height}") }
+    }
+    for patch in next.patches.values_view() {
+        if old.patches.contains(patch.id) { continue }
+        lines.push("Patch ${patch.id} at ${patch.x},${patch.y}")
+        lines.push("${patch.width}×${patch.height} · #${patch.color}")
+    }
+    let a = old.roads
+    let b = next.roads
+    changed(a.nodes, b.nodes, "junction", mut lines)
+    changed(a.brushes, b.brushes, "brush", mut lines)
+    changed(a.openings, b.openings, "opening", mut lines)
+    changed(a.details, b.details, "detail", mut lines)
+    changed(a.fixed, b.fixed, "protected piece", mut lines)
+    for id in b.openings.keys_view() {
+        let .Some(o) = b.openings.get_view(id) else { continue }
+        if a.openings.get_view(id) is .Some(was) && was == o { continue }
+        lines.push("$id · ${o.purpose} · ${o.width}×${o.height}")
+        lines.push("${o.site.x},${o.site.y} ${o.door}")
+        if o.visible { lines.push("Eligible opening") }
+    }
+    for id in b.details.keys_view() {
+        let .Some(d) = b.details.get_view(id) else { continue }
+        if a.details.get_view(id) is .Some(was) && was == d { continue }
+        lines.push("$id · ${d.kind} at ${d.site.x},${d.site.y}")
+        if !d.anchor.is_empty() { lines.push("Follows ${d.anchor}") }
+        if d.visible { lines.push("Eligible detail") }
+    }
+    for id in b.fixed.keys_view() {
+        let .Some(f) = b.fixed.get_view(id) else { continue }
+        if a.fixed.get_view(id) is .Some(was) && was == f { continue }
+        lines.push("$id · ${f.piece.kind} at ${f.piece.start.x},${f.piece.start.y}")
+        if f.visible { lines.push("Eligible protected piece") }
+    }
+    for id in b.nodes.keys_view() {
+        let .Some(n) = b.nodes.get_view(id) else { continue }
+        if a.nodes.get_view(id) is .Some(was) && was == n { continue }
+        lines.push("$id  ${n.site.x},${n.site.y}  level ${n.level}")
+        if n.visible { lines.push("Eligible junction") }
+        if n.blocked { lines.push("Blocked end") }
+        if !n.door.is_empty() { lines.push("Door ${n.door}") }
+    }
+    for id in b.runs.keys_view() {
+        let .Some(run) = b.runs.get_view(id) else { continue }
+        if a.runs.get_view(id) is .Some(was) && was == run { continue }
+        let access = run.access
+        let mode = if access.locked { "locked" } else if !access.supported { "unsupported" } else { access.mode.clone() }
+        lines.push("Road $id · $mode")
+        if run.visible { lines.push("Eligible road") }
+        for leg in run.legs {
+            lines.push("${leg.a} → ${leg.b} · ${leg.brush}")
+            lines.push("${leg.pieces.len()} pieces · ${leg.gaps.len()} gaps")
+        }
+    }
+}
+
+priv fn comparison(s: State, item: structure.Comparison, offer: structure.Offer) -> Review fails { contract.Problem } {
+    if !matches(item.offer, offer) || !available(s, offer) || s.map != offer.map { fail stale() }
+    let key = scene_id(s.map)
+    if (item.expected.get(s.map) ?? "") != map_version(s) || (item.expected.get(key) ?? "") != s.sceneVersion { fail stale() }
+    let .Some(row) = s.current else { fail stale() }
+    let r = Review { offer: offer.clone(), expected: item.expected.clone(), lines: [] }
+    for p in item.after {
+        if p.id == key {
+            let rows: Map<str, contract.Row> = Map.new()
+            rows.insert(s.map.clone(), row.clone())
+            rows.insert(key.clone(), contract.Row { id: key.clone(), body: p.body.clone() })
+            let next = decode<structure.Scene>(p.body)?
+            if s.scene is .Some(old) { compare_scene(old, next, mut r.lines) }
+            else { compare_scene(structure.Scene { map: s.map.clone() }, next, mut r.lines) }
+            r.parts = .Some(structure.gm_parts(rows, s.map)?)
+        } else if p.id.starts_with("asset:") {
+            let asset = decode<structure.Asset>(p.body)?
+            r.lines.push("Adopt ${asset.name}")
+            r.lines.push("${asset.id} · v${asset.version}")
+            r.lines.push("${asset.kind} · ${asset.width}×${asset.height}")
+            r.lines.push("${asset.origin} · ${asset.parts.len()} parts")
+            for piece in asset.parts {
+                r.lines.push("${piece.id} · ${piece.kind} · #${piece.color}")
+            }
+            if asset.uncertain { r.lines.push("Uncertain provenance") }
+        } else { fail invalid() }
+    }
+    if r.lines.is_empty() { fail invalid() }
+    r
+}

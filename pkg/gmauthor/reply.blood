@@ -1,0 +1,96 @@
+namespace gmauthor;
+
+priv fn completed(mut d: Draft, p: Pending, receipt: contract.Receipt) {
+    d.undo = ""
+    d.redo = ""
+    if receipt.undoable {
+        if p.method == "history.undo" { d.redo = receipt.key.clone() }
+        else { d.undo = receipt.key.clone() }
+    }
+    if p.selected is .Some(o) && d.own is .Some(own) && matches(o, own) {
+        if d.offered == d.serial {
+            d.steps.clear()
+            d.baseMap = ""
+        }
+        d.own = .None
+    }
+}
+
+priv fn forget(mut s: State, o: structure.Offer) {
+    s.offers.retain { item => !matches(item, o) }
+    if s.review is .Some(r) && matches(r.offer, o) { s.review = .None }
+    if s.draft.own is .Some(own) && matches(own, o) { s.draft.own = .None }
+}
+
+/// The window may poll for incoming plans while a separate action is in
+/// flight. A poll updates the inbox only. It must never take the user's focus.
+pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method == "map.offers" {
+        if !result.error.is_empty() {
+            s.offers.clear()
+            s.review = .None
+            return
+        }
+        s.offers = decode<structure.Offers>(result.value)?.offers
+        if s.review is .Some(r) && !available(s, r.offer) { dismiss(mut s) }
+        return
+    }
+    let .Some(active) = s.pending else { return }
+    if active.method != result.method { return }
+    let .Some(p) = s.pending.take() else { return }
+    if p.generation != s.generation { return }
+    if !result.error.is_empty() {
+        if result.method == "map.apply" || result.method == "map.review" { s.review = .None }
+        s.notice = match result.error {
+            "conflict.version" => "Conflict. Compare a fresh plan."
+            "access.denied" => "Plan or control unavailable."
+            "limit.exceeded" => "Try a smaller change."
+            _ => "Request failed. Check the draft."
+        }
+        return
+    }
+    if !p.key.is_empty() {
+        let receipt = decode<contract.Receipt>(result.value)?
+        if receipt.key != p.key { fail stale() }
+        if s.map == p.map {
+            completed(mut s.draft, p, receipt)
+            if p.selected is .Some(o) { forget(mut s, o) }
+            s.review = .None
+            s.notice = "Saved revision ${receipt.revision}"
+        } else if s.parked.remove(p.map) is .Some(d) {
+            completed(mut d, p, receipt)
+            s.parked.insert(p.map, move d)
+        }
+        return
+    }
+    if s.map != p.map { return }
+    if (p.method == "assets.find" || p.method == "map.site") && p.searchNumber != s.searchNumber { return }
+    match result.method {
+        "map.site" => {
+            let brief = decode<structure.Brief>(result.value)?
+            if brief.map != s.map || brief.sceneVersion != s.sceneVersion || brief.version != map_version(s) { fail stale() }
+            s.brief = .Some(move brief)
+        }
+        "assets.find" => s.hits = .Some(decode<structure.Candidates>(result.value)?)
+        "map.propose" => {
+            let offer = decode<structure.Offer>(result.value)?
+            if s.map != offer.map { fail stale() }
+            s.offers.retain { old => old.id != offer.id }
+            s.offers.push(offer.clone())
+            s.draft.own = .Some(move offer)
+            s.draft.offered = p.serial
+            s.notice = "Ready for GM review"
+        }
+        "map.review" => {
+            let .Some(o) = p.selected else { fail invalid() }
+            let item = decode<structure.Comparison>(result.value)?
+            s.review = .Some(comparison(s, item, o)?)
+        }
+        "map.cancel" => {
+            let .Some(o) = p.selected else { fail invalid() }
+            forget(mut s, o)
+            s.notice = "Proposal cancelled"
+        }
+        _ => fail invalid()
+    }
+}

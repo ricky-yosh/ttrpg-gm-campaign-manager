@@ -1,0 +1,173 @@
+namespace gmauthor;
+
+priv fn call<T: std.Json>(
+    mut s: State, method: str, params: T, key: str, offer: Option<structure.Offer>,
+) -> gmview.Effect fails { contract.Problem } {
+    if s.pending.is_some() { fail contract.Problem { kind: "owner.busy" } }
+    let value = std.json.encode(params)
+    if value.len() > 1000000 { fail limit() }
+    s.pending = .Some(Pending {
+        method: method.clone(), map: s.map.clone(), generation: s.generation, serial: s.draft.serial,
+        key: key.clone(), selected: offer.clone(), searchNumber: s.searchNumber,
+    })
+    gmview.Effect.Call { method: method.clone(), params: value, key: key.clone() }
+}
+
+priv fn propose(mut s: State, replan: bool) -> gmview.Effect fails { contract.Problem } {
+    if s.draft.steps.is_empty() { fail invalid() }
+    if behind(s) && !replan { fail stale() }
+    let r = structure.Proposal {
+        map: s.map.clone(), version: map_version(s), sceneVersion: s.sceneVersion.clone(), operations: [],
+    }
+    if s.draft.own is .Some(own) && available(s, own) {
+        r.replace = own.id.clone()
+        r.planVersion = own.version.clone()
+    }
+    for step in s.draft.steps {
+        for op in step.actions { r.operations.push(op.clone()) }
+    }
+    let effect = call(mut s, "map.propose", r, "", .None)?
+    s.draft.baseMap = r.version
+    s.draft.baseScene = r.sceneVersion
+    s.review = .None
+    s.draft.page = "Review"
+    s.draft.tool = ""
+    s.lifted = .None
+    effect
+}
+
+priv fn selected(s: State, id: str, version: str) -> structure.Offer fails { contract.Problem } {
+    for offer in s.offers {
+        if offer.id == id && offer.version == version && offer.map == s.map { return offer.clone() }
+    }
+    fail stale()
+}
+
+priv fn rpc(mut s: State, c: client.State, ctx: gmview.Context, msg: Msg) -> gmview.Effect fails { contract.Problem } {
+    if !client.ready(c) || c.isolated || s.map != ctx.map || s.generation != ctx.generation ||
+        s.campaign != ctx.campaign || s.epoch != ctx.epoch || s.current.is_none() { fail denied() }
+    match msg {
+        .Site => {
+            let req = structure.Selection { map: s.map.clone(), site: required(s.draft, "Site")? }
+            call(mut s, "map.site", req, "", .None)?
+        }
+        .Search => {
+            let req = structure.Search {
+                map: s.map.clone(), site: required(s.draft, "Site")?,
+                need: text(s.draft, "Need"), query: text(s.draft, "Search"),
+            }
+            call(mut s, "assets.find", req, "", .None)?
+        }
+        .Propose => propose(mut s, false)?
+        .Replan => propose(mut s, true)?
+        .Offers => gmview.Effect.Call { method: "map.offers", params: "{}" }
+        .Review { id, version } | .Cancel { id, version } => {
+            let o = selected(s, id, version)?
+            if ctx.nowMs >= o.expiresMs { fail stale() }
+            let method = if msg is .Review { .. } { "map.review" } else { "map.cancel" }
+            let r = structure.Ref { id: id.clone(), version: version.clone() }
+            call(mut s, method, r, "", .Some(o))?
+        }
+        .Apply { id, version, digest } => {
+            if s.draft.page != "Review" || ctx.key.is_empty() { fail denied() }
+            let .Some(r) = s.review else { fail denied() }
+            if r.before || r.offer.id != id || r.offer.version != version || r.offer.digest != digest ||
+                !available(s, r.offer) || !valid(r, c, ctx) { fail stale() }
+            let offer = r.offer.clone()
+            let req = structure.Apply {
+                campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), actor: "human",
+                id: id.clone(), version: version.clone(), digest: digest.clone(),
+            }
+            call(mut s, "map.apply", req, ctx.key, .Some(offer))?
+        }
+        .Undo | .Redo => {
+            if ctx.key.is_empty() { fail denied() }
+            let undo = msg is .Undo
+            let target = if undo { s.draft.undo.clone() } else { s.draft.redo.clone() }
+            if target.is_empty() { fail denied() }
+            let req = history.Request {
+                campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), actor: "human", target,
+            }
+            call(mut s, if undo { "history.undo" } else { "history.redo" }, req, ctx.key, .None)?
+        }
+        _ => fail invalid()
+    }
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
+    refresh(mut s, c, ctx)
+    s.notice = ""
+    match msg {
+        .Page(name) => {
+            if name != "Review" { s.review = .None }
+            s.draft.page = name.clone()
+            s.lifted = .None
+            s.draft.tool = ""
+        }
+        .Tool(name) => {
+            s.draft.tool = name.clone()
+            s.pieceStart = 0
+            if name != "Visibility" { fill(mut s.draft, "Public", "no") }
+            s.draft.points.clear()
+        }
+        .Edit { id, change } => {
+            let was = text(s.draft, id)
+            edit_field(mut s.draft, id, change)?
+            if (id == "Site" || id == "Search" || id == "Need") && text(s.draft, id) != was { clear_search(mut s) }
+            if id == "Run" { s.pieceStart = 0 }
+            if id == "Nodes" { s.draft.points.clear() }
+            if s.draft.changed { record_base(mut s) }
+        }
+        .Choose { id, value } => {
+            fill(mut s.draft, id, value)
+            if id == "Swap" {
+                fill(mut s.draft, "Asset", value)
+                s.draft.tool = "Swap part"
+                s.draft.page = "Parts"
+            }
+            if id == "Asset" {
+                s.draft.tool = "Place"
+                s.draft.page = "Parts"
+            }
+            if id == "Nodes" { s.draft.points.clear() }
+            record_base(mut s)
+            s.draft.changed = true
+        }
+        .Lift(id) => s.lifted = .Some(lift(s, id)?)
+        .Lower => s.lifted = .None
+        .Pieces(forward) => {
+            if forward { s.pieceStart += 6 }
+            else if s.pieceStart >= 6 { s.pieceStart -= 6 }
+        }
+        .Pick { group, part } => pick(mut s, group, part)?
+        .Queue => queue(mut s)?
+        .Drop => {
+            let _ = s.draft.steps.pop() ?? fail invalid()
+            s.draft.serial += 1
+            if s.draft.steps.is_empty() { s.draft.baseMap = "" }
+        }
+        .Discard => {
+            s.draft.steps.clear()
+            s.draft.points.clear()
+            s.draft.fields.clear()
+            clear_search(mut s)
+            s.draft.serial += 1
+            s.draft.changed = false
+            s.draft.baseMap = ""
+            s.notice = "Local draft discarded"
+        }
+        .Compare => {
+            let .Some(r) = s.review.take() else { fail stale() }
+            r.before = !r.before
+            s.review = .Some(move r)
+        }
+        .More(forward) => {
+            let .Some(r) = s.review.take() else { fail stale() }
+            if forward && r.page + 8 < r.lines.len() { r.page += 8 }
+            if !forward && r.page >= 8 { r.page -= 8 }
+            s.review = .Some(move r)
+        }
+        _ => return rpc(mut s, c, ctx, msg)?
+    }
+    .None
+}
