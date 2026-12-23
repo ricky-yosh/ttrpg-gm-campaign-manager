@@ -1,0 +1,193 @@
+namespace gmactivity;
+
+priv fn heading<M>(mut v: ui.View<M>, text: str) {
+    v.label_styled(text, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }))
+}
+
+priv fn feedback<M>(c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.row("feedback", ui.Box.row(6.0)) { mut row =>
+        row.button("follow", if c.follow { "Follow on" } else { "Follow off" }, send(.Follow(!c.follow)))
+        row.describe_switch(c.follow)
+        row.button("motion", if c.reduced { "Motion reduced" } else { "Reduce motion" }, send(.Reduced(!c.reduced)))
+        row.describe_switch(c.reduced)
+    }
+}
+
+priv fn position(path: client.Movement) -> str {
+    "Before (${path.before.x}, ${path.before.y}) · After (${path.after.x}, ${path.after.y})"
+}
+
+priv fn field_value(value: Option<std.json.Value>) -> str {
+    let .Some(item) = value else { return "Absent" }
+    if item is .Str(text) { return if text.is_empty() { "Empty" } else { text.clone() } }
+    std.json.encode(item)
+}
+
+priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
+    mut v: ui.View<M>, send: |move Msg| -> M)
+{
+    let revision = selected.revision
+    heading(mut v, "Revision $revision")
+    v.label(selected.id)
+    if selected.removed { v.label("Removed") }
+    if entry.targets.len() > 1 {
+        for index in 0..entry.targets.len() {
+            if entry.targets[index] != selected.id { continue }
+            v.row("siblings", ui.Box.row(4.0)) { mut row =>
+                if index > 0 {
+                    row.button("previous", "Previous", send(.Inspect { revision, id: entry.targets[index - 1].clone() }))
+                }
+                row.label("${index + 1} of ${entry.targets.len()}")
+                if index + 1 < entry.targets.len() {
+                    row.button("next", "Next", send(.Inspect { revision, id: entry.targets[index + 1].clone() }))
+                }
+            }
+        }
+    }
+    if selected.movement is .Some(path) {
+        v.label(position(path))
+        if s.replay && !selected.overlay { v.label("Outside this view or geometry changed.") }
+        v.button("show", "Show on Map", send(.Replay { revision, id: selected.id.clone() }))
+    }
+    for field in selected.fields {
+        if selected.movement.is_some() && (field.name == "x" || field.name == "y") { continue }
+        v.label(field.name)
+        v.label("Before · ${field_value(field.before)}")
+        v.label("After · ${field_value(field.after)}")
+    }
+}
+
+pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !c.panel.open { return }
+    v.col("activity", ui.Box.fill().with_gap(8.0).with_pad_all(8.0)) { mut panel =>
+        panel.row("header", ui.Box.row(6.0)) { mut row =>
+            heading(mut row, "Agent Activity")
+            row.space()
+            row.button("close", "Close", send(.Close))
+        }
+        panel.button("pin", if c.panel.pinned { "Unpin Activity" } else { "Pin Activity" }, send(.Pin(!c.panel.pinned)))
+        panel.describe_switch(c.panel.pinned)
+        feedback(c, mut panel, send)
+        panel.row("actors", ui.Box.row(4.0)) { mut row =>
+            for actor in ["", "human", "agent"] {
+                let name = if actor.is_empty() { "All" } else if actor == "agent" { "Agents" } else { "Humans" }
+                row.button(name, if actor == c.panel.actor { "✓ $name" } else { name.clone() }, send(.Filter(actor.clone())))
+            }
+        }
+        if c.cache.stale || waiting(s, c) {
+            panel.label("Waiting for current Activity.")
+            return
+        }
+        let entries = client.entries(c)
+        if detail(s, c, ctx.view) is .Some(selected) {
+            panel.row("actions", ui.Box.row(6.0)) { mut row =>
+                if s.replay { row.button("back", "Back", send(.Back)) }
+                row.button("dismiss", "Dismiss comparison", send(.Dismiss))
+            }
+            panel.scroll("comparison", ui.Box.fill().with_gap(5.0)) { mut body =>
+                for entry in entries {
+                    if entry.revision == selected.revision { comparison(s, selected, entry, mut body, send) }
+                }
+            }
+        }
+        panel.scroll("changes", ui.Box.fill().with_gap(6.0)) { mut body =>
+            if entries.is_empty() { body.label("No retained changes match this filter.") }
+            for entry in entries {
+                let revision = entry.revision
+                body.col_at("group", revision, ui.Box.col(3.0)) { mut group =>
+                    let count = entry.targets.len()
+                    let target = entry.targets[0]
+                    let extra = if count > 1 { " + ${count - 1}" } else { "" }
+                    group.button_box("inspect", "#$revision · ${entry.actor} · ${entry.origin}", .Fill, .Hug,
+                        ui.StyleId.none(), send(.Inspect { revision, id: target.clone() }))
+                    group.label("$target$extra")
+                    if !entry.removed.is_empty() { group.label("Removed · ${std.text.join(entry.removed, ", ")}") }
+                    if ctx.frame.inlineRows.contains(revision) && ctx.view.reserved.contains(revision) {
+                        if client.detail_for(c, revision, target, ctx.view) is .Some(current) {
+                            if current.movement is .Some(path) { group.label(position(path)) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    heading(mut v, "Campaign · History")
+    if !s.notice.is_empty() { v.label(s.notice) }
+    if s.active.is_some() || waiting(s, c) {
+        v.label("Waiting for the campaign owner.")
+    } else if !controls(c, ctx) {
+        v.label("History controls need a current campaign connection.")
+    } else if s.confirm is .Some(request) {
+        let activity = request.which == .Activity
+        if activity {
+            v.label("Hide all current Activity for this campaign? This keeps Undo and Redo. Journal data and backups may remain.")
+        } else {
+            v.label("Discard this session’s Undo and Redo stacks? Activity and campaign content stay unchanged.")
+        }
+        v.row("decision", ui.Box.row(8.0)) { mut row =>
+            row.button("cancel", "Cancel", send(.Cancel))
+            row.button(method(request.which), if activity { "Confirm Clear Activity" } else { "Confirm Clear Undo/Redo" },
+                send(.Confirm(request.which)))
+        }
+    } else {
+        v.row("history", ui.Box.row(8.0)) { mut row =>
+            if available(s, c, ctx, .Activity) {
+                row.button("activity", "Clear Activity", send(.Ask(.Activity)))
+            } else { row.label("No Activity to clear.") }
+            row.button("undo", "Clear Undo/Redo", send(.Ask(.Undo)))
+        }
+    }
+}
+
+priv fn reports<M>(r: Reports, mut v: ui.View<M>, send: |move Msg| -> M) {
+    heading(mut v, "Copy Diagnostics")
+    if !r.safe { return }
+    if r.preview is .Some(value) {
+        v.label("Review this report before copying. Nothing is uploaded.")
+        v.text_box("report", diagnostics.visible(mut value, true), .Fill, .Hug, ui.StyleId.none())
+        v.row("decision", ui.Box.row(8.0)) { mut row =>
+            row.button("cancel", "Cancel", send(.CancelPreview))
+            row.button("copy", "Copy", send(.Copy(r.selected.clone())))
+        }
+        return
+    }
+    v.row("actions", ui.Box.row(8.0)) { mut row =>
+        row.button("back", "Back to Settings", send(.CloseReports))
+        row.button("refresh", "Refresh reports", send(.Reports))
+    }
+    if r.error { v.label("Diagnostics unavailable. Refresh to try again.") }
+    v.label("Keep up to 32 local failure reports for seven days. Reports include platform and operation details. Nothing is uploaded.")
+    if r.recording is .Some(pref) {
+        let label = if pref.enabled { "Local recording on" } else { "Local recording off" }
+        if pref.overridden {
+            v.label("$label · controlled by the launch environment")
+        } else {
+            v.button("record", label, send(.Recording(!pref.enabled)))
+            v.describe_switch(pref.enabled)
+        }
+    }
+    if r.listing.gap { v.label("Some reports are unavailable.") }
+    if r.listing.incidents.is_empty() && !r.error { v.label("No recent incidents.") }
+    for item in r.listing.incidents {
+        let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: item.hour.to_i64() * 3_600_000_000_000 })
+        v.button(item.reference, "Preview · $stamp · ${item.kind} · ${item.reference[0..8]}", send(.Preview(item.reference.clone())))
+    }
+}
+
+pub fn settings<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.scroll(if s.reports.open { "reports" } else { "settings" }, ui.Box.fill().with_gap(12.0).with_pad_all(12.0)) { mut body =>
+        if s.reports.open {
+            reports(s.reports, mut body, send)
+        } else {
+            history(s, c, ctx, mut body, send)
+            heading(mut body, "Activity feedback")
+            feedback(c, mut body, send)
+            body.label("Follow highlights visible changes. Your edits keep syncing when Follow is off.")
+            heading(mut body, "Private diagnostics")
+            body.button("diagnostics", "Copy Diagnostics", send(.Reports))
+        }
+    }
+}

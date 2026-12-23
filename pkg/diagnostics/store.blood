@@ -29,8 +29,8 @@ priv fn child(parent: std.os.DirFd, name: str, create_dir: bool) -> std.os.DirFd
 }
 
 /// Follow no symlinks, even in an override's parent. Only the final state root and
-/// its private diagnostics directory may be created, and only while recording.
-priv fn directory(root: str, writing: bool) -> std.os.DirFd
+/// its diagnostics directory may be created on opt-in or capture.
+priv fn state_directory(root: str, writing: bool) -> std.os.DirFd
     needs { std.os.Libc } fails { std.os.Errno }
 {
     if !root.starts_with("/") || root.len() > 4096 || root.ends_with("/") {
@@ -49,10 +49,17 @@ priv fn directory(root: str, writing: bool) -> std.os.DirFd
         dir = next
     }
     if !account_only(dir.borrow().fstat()?) { fail std.os.Errno { code: std.os.EACCES } }
+    dir
+}
+
+priv fn directory(root: str, writing: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno }
+{
+    let dir = state_directory(root, writing)?
+    defer std.os.DirFd.close_quiet(move dir)
     let log = child(dir, "diagnostics", writing)?
     errdefer { std.os.DirFd.close_quiet(move log) }
     if !account_only(log.borrow().fstat()?) { fail std.os.Errno { code: std.os.EACCES } }
-    std.os.DirFd.close_quiet(move dir)
     log
 }
 
@@ -183,13 +190,24 @@ priv fn update(root: str, failure: Option<Failure>)
 pub service Log {
     fn capture(failure: Option<Failure>)
     fn read() -> Listing fails { contract.Problem }
+    fn preference(change: Option<bool>) -> Recording fails { contract.Problem }
 }
 
 priv layer Live: Log needs { std.os.Libc, std.sys.Clock, std.os.UnameSys, ProductVersion, std.sys.Random, std.sys.Env } {
     fn capture(failure: Option<Failure>) {
-        if std.sys.Env.var("CGM_DIAGNOSTICS") != .Some("1") { return }
         // No raw fallback and no change to the original save result.
-        update(state_root(), failure) catch { std.os.Errno { .. } => return }
+        capture_if_enabled(failure) catch { std.os.Errno { .. } => return }
+    }
+
+    fn preference(change: Option<bool>) -> Recording fails { contract.Problem } {
+        if forced() is .Some(enabled) {
+            if change.is_some() { fail unavailable() }
+            return Recording { enabled, overridden: true }
+        }
+        let enabled = read_preference(state_root(), change) catch {
+            std.os.Errno { .. } => fail unavailable()
+        }
+        Recording { enabled }
     }
 
     fn read() -> Listing fails { contract.Problem } {

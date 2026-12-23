@@ -1,0 +1,80 @@
+namespace lanterns;
+
+/// The full catalog is one reviewed, precompiled puzzle. No imports, filesystem,
+/// host callbacks, runtime source input or general-purpose evaluation channel.
+priv const PIN: str = "3f713d859fbfbf93cf4afd267dc825b5f8fabaece90b7248316244054d5943e0"
+
+@target(os: "macos")
+priv extern service Mac {
+    fn restricted() -> i32 = "cgm_lantern_restrict"
+    fn memory() -> i32 = "cgm_lantern_memory"
+    fn create(cls: u64) -> u64 = "JSGlobalContextCreate"
+    fn release(context: u64) = "JSGlobalContextRelease"
+    fn string(source: std.ffi.CStr) -> u64 = "JSStringCreateWithUTF8CString"
+    fn free_string(s: u64) = "JSStringRelease"
+    fn eval(context: u64, code: u64, receiver: u64, url: u64, line: i32, exception: u64) -> u64 = "JSEvaluateScript"
+    fn is_string(context: u64, value: u64) -> bool = "JSValueIsString"
+    fn copy(context: u64, value: u64, exception: u64) -> u64 = "JSValueToStringCopy"
+    fn length(s: u64) -> u64 = "JSStringGetLength"
+    fn utf8(s: u64, mut out: [u8]) -> u64 = "JSStringGetUTF8CString"
+}
+
+priv fn evaluate(context: u64, code: str) -> Option<str> needs { Mac } {
+    if !(std.os.target() is .MacOs) { return .None }
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(code) catch { std.Malformed { .. } => return .None }
+        let source = Mac.string(text)
+        if source == 0 { return .None }
+        defer Mac.free_string(source)
+        let value = Mac.eval(context, source, 0, 0, 1, 0)
+        if value == 0 || !Mac.is_string(context, value) { return .None }
+        let result = Mac.copy(context, value, 0)
+        if result == 0 { return .None }
+        defer Mac.free_string(result)
+        let count = Mac.length(result)
+        if count == 0 || count >= puzzle.FRAME { return .None }
+        let bytes = std.slice.new<u8>(puzzle.FRAME, 0)
+        if Mac.utf8(result, mut bytes) != count + 1 { return .None }
+        let output = std.text.from_utf8_slice(bytes[0..count]) catch { std.Malformed { .. } => return .None }
+        .Some(output)
+    }
+}
+
+priv fn run() -> u8 needs { Mac, std.sys.Stdio } {
+    if !(std.os.target() is .MacOs) { return 69 }
+    if Mac.restricted() != 1 || std.enc.hex_str(std.crypto.sha256(BUNDLE)) != PIN { return 69 }
+    let context = Mac.create(0)
+    if context == 0 { return 69 }
+    defer Mac.release(context)
+    if evaluate(context, BUNDLE) != .Some("ready") || Mac.memory() != 1 { return 69 }
+    std.sys.Stdio.write_out("ready\n") catch { std.sys.IoError { .. } => return 68 }
+    let frame = std.bytes.Bytes.new()
+    let chunk = std.bytes.Bytes.new()
+    let game = puzzle.start()
+    defer puzzle.finish(mut game)
+    let turn: u64 = 1
+    loop {
+        chunk.clear()
+        let n = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => return 64 }
+        if n == 0 { return 0 }
+        if frame.len() + n > puzzle.FRAME { return 64 }
+        frame.push_bytes(chunk.view_of())
+        if frame.view_of()[frame.len() - 1] != '\n' { continue }
+        let raw = frame.to_str() catch { std.Malformed { .. } => return 64 }
+        let action = puzzle.request(raw, turn) catch { contract.Problem { .. } => return 64 }
+        // Only validated, canonically re-encoded bounded integers enter the call.
+        let input = puzzle.press(mut game, action.cell) catch { contract.Problem { .. } => return 64 }
+        let .Some(value) = evaluate(context, "play($input)") else { return 68 }
+        let reply = "$value\n"
+        puzzle.receive(mut game, reply) catch { contract.Problem { .. } => return 68 }
+        if Mac.memory() != 1 { return 68 }
+        std.sys.Stdio.write_out(reply) catch { std.sys.IoError { .. } => return 68 }
+        turn += 1
+        frame.clear()
+    }
+}
+
+pub fn main() -> u8 {
+    if !(std.os.target() is .MacOs) { return 69 }
+    provide { std.sys.Host, Mac } { run() }
+}

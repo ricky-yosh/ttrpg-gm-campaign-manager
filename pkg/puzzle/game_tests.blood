@@ -1,0 +1,88 @@
+namespace puzzle;
+
+test "press and still are separate, and play cannot alter a previous copy" {
+    let game = start()
+    assert (try still(game)).is_err()
+    assert (try press(mut game, 9)).is_err()
+    let first = press(mut game, 4)?
+    assert first == "{\"turn\":1,\"cell\":4}\n"
+    assert request(first, 1)?.cell == 4
+    assert (try request(first, 2)).is_err()
+    assert (try press(mut game, 5)).is_err()
+    assert (try still(game)).is_err()
+    receive(mut game, "{\"turn\":1,\"lights\":186}\n")?
+    let clue = still(game)?
+    assert clue.width == 24 && clue.height == 24 && clue.pixels.len() == 3456
+    assert press(mut game, 4)? == "{\"turn\":2,\"cell\":4}\n"
+    receive(mut game, "{\"turn\":2,\"lights\":0}\n")?
+    assert !still(game)?.pixels.contains("ffd681")
+    finish(mut game)
+    assert (try still(game)).is_err()
+    assert (try receive(mut game, "{\"turn\":3,\"lights\":511}\n")).is_err()
+    assert (try press(mut game, 3)).is_err()
+    for y in 0..24 {
+        for x in 0..24 {
+            let offset = (y * 24 + x) * 6
+            let pixel = clue.pixels[offset..offset + 6]
+            if x % 8 == 0 || y % 8 == 0 || x % 8 == 7 || y % 8 == 7 {
+                assert pixel == "121d30"
+            } else if x / 8 == 1 || y / 8 == 1 {
+                assert pixel == "ffd681"
+            } else {
+                assert pixel == "314664"
+            }
+        }
+    }
+}
+
+test "only a single matching canonical reply can produce pixels" {
+    for bad in [
+        "", "null\n", "[]\n", "{}\n", "{\"turn\":1,\"lights\":-1}\n",
+        "{\"turn\":1,\"lights\":512}\n", "{\"turn\":0,\"lights\":0}\n",
+        "{\"turn\":2,\"lights\":0}\n", "{\"turn\":1,\"lights\":1,\"lights\":0}\n",
+        "{\"turn\":1,\"lights\":1,\"secret\":\"ANSWER\"}\n",
+        "{\"turn\":1,\"lights\":1}", "{\"turn\":1,\"lights\":1}\n{}\n",
+        "{\"method\":\"presenter.stage\"}\n", "{\"method\":\"presenter.publish\"}\n",
+        "{\"turn\":1,\"lights\":1,\"payload\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}\n",
+    ] {
+        let game = start()
+        let _ = press(mut game, 1)?
+        assert (try receive(mut game, bad)).is_err()
+        assert (try still(game)).is_err()
+        assert (try press(mut game, 1)).is_err()
+    }
+    let game = start()
+    let _ = press(mut game, 1)?
+    let reply = "{\"turn\":1,\"lights\":1}\n"
+    receive(mut game, reply)?
+    assert (try receive(mut game, reply)).is_err()
+    assert (try still(game)).is_err()
+}
+
+test "one bounded channel denies other commands and over-budget play" {
+    for bad in [
+        "{\"turn\":1,\"cell\":9}\n", "{\"turn\":1,\"cell\":0,\"cell\":1}\n",
+        "{\"turn\":1,\"cell\":1,\"answer\":\"secret\"}\n", "{\"turn\":1,\"cell\":0}\r\n",
+        "{\"method\":\"presenter.stage\"}\n", "{\"method\":\"presenter.publish\"}\n",
+    ] {
+        assert (try request(bad, 1)).is_err()
+    }
+    let game = start()
+    for turn in 1..=TURNS {
+        let frame = press(mut game, turn % 9)?
+        assert request(frame, turn)?.turn == turn
+        receive(mut game, "{\"turn\":$turn,\"lights\":511}\n")?
+    }
+    assert (try press(mut game, 0)).is_err()
+}
+
+test "closing during a move revokes the pending reply and earlier private scene" {
+    let game = start()
+    let _ = press(mut game, 0)?
+    receive(mut game, "{\"turn\":1,\"lights\":11}\n")?
+    let _ = press(mut game, 4)?
+    finish(mut game)
+    assert (try receive(mut game, "{\"turn\":2,\"lights\":177}\n")).is_err()
+    assert (try still(game)).is_err()
+    assert (try press(mut game, 4)).is_err()
+}

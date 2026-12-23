@@ -1,0 +1,97 @@
+namespace gmactivity;
+
+priv fn context() -> gmview.Context {
+    gmview.Context { campaign: "c", epoch: "e", generation: 1,
+        view: client.View { map: "map:m", geometry: "1", right: 64, bottom: 64 } }
+}
+
+priv fn binding() -> sync.Binding {
+    sync.Binding { identity: "trial", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+}
+
+priv fn fixture() -> client.State fails { contract.Problem } {
+    let c = client.open()
+    let cursor = client.attach(mut c, binding(), 0)?
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: std.json.encode(maps.MapRecord { name: "Map", width: 64, height: 64 }) })
+    let before = contract.Row { id: "pin:a", version: "1",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: 2, y: 3 }) }
+    let after = contract.Row { id: "pin:a", version: "2",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: 5, y: 5 }) }
+    rows.insert("pin:a", after.clone())
+    let stream = sync.stream()
+    let request = sync.Request { binding: binding(), allowed: true, nowMs: 1 }
+    let part = sync.start(mut stream, request, true, cursor, 2, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, 1, sync.Limits {})?
+    let access = audit.classify(after, maps.links(after)?, rows)?
+    let change = contract.Change { before, after, oldAccess: access.clone(), newAccess: access, geometry: "1" }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: "k",
+        actor: "agent", origin: "cli", method: "pin.move", changes: [change] }
+    client.refresh(mut c, binding(), [group], "0")?
+    assert client.command(mut c, "Agent Activity")
+    c.editor = client.Editor { route: "Notes", focus: "draft", caret: 2, composition: "書", scroll: 80 }
+    c
+}
+
+test "Activity remains read-only and only explicit Show on Map enables a replay" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    let editor = c.editor.clone()
+    assert update(mut s, mut c, ctx, .Pin(true))? is .None
+    assert update(mut s, mut c, ctx, .Filter("agent"))? is .None
+    assert update(mut s, mut c, ctx, .Follow(true))? is .None
+    assert update(mut s, mut c, ctx, .Reduced(true))? is .None
+    assert c.reduced && c.follow && c.panel.pinned
+    assert update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })? is .None
+    let .Some(selected) = detail(s, c, ctx.view) else { assert false; return }
+    assert !selected.overlay && selected.movement.is_some() && c.editor == editor
+    let panel = ui.View.empty<Msg>(320.0, 380.0)
+    draw(s, c, ctx, mut panel) { move msg => msg }
+    assert panel.open.is_empty() && panel.msgs.len() > 6
+    let replay = update(mut s, mut c, ctx, .Replay { revision: 2, id: "pin:a" })?
+    let .ShowMap(id) = replay else { assert false; return }
+    assert id == "map:m"
+    let .Some(shown) = detail(s, c, ctx.view) else { assert false; return }
+    assert shown.overlay
+    assert update(mut s, mut c, ctx, .Back)? is .Back
+    client.back(mut c)
+    assert c.editor == editor && detail(s, c, ctx.view).is_none()
+    assert c.panel.pinned && c.panel.actor == "agent" && c.cache.cursor == 2
+}
+
+test "history confirmation binds the action and connection and hides covered details until refreshed" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })?
+    assert (try update(mut s, mut c, ctx, .Confirm(.Activity))).is_err()
+    let _ = update(mut s, mut c, ctx, .Ask(.Activity))?
+    assert (try update(mut s, mut c, ctx, .Confirm(.Undo))).is_err()
+    let _ = update(mut s, mut c, ctx, .Ask(.Activity))?
+    ctx.generation = 2
+    refresh(mut s, c, ctx)
+    assert (try update(mut s, mut c, ctx, .Confirm(.Activity))).is_err()
+    ctx.generation = 1
+    let _ = update(mut s, mut c, ctx, .Ask(.Activity))?
+    let .Call { method, params, .. } = update(mut s, mut c, ctx, .Confirm(.Activity))? else { assert false; return }
+    assert method == "history.clearActivity" && params == "{}"
+    assert detail(s, c, ctx.view).is_none()
+    reply(mut s, gmview.Reply { method, value: "{}" })?
+    assert detail(s, c, ctx.view).is_none()
+    refresh(mut s, c, ctx)
+    assert waiting(s, c)
+    let head = sync.head(sync.Request { binding: binding(), allowed: true, nowMs: 2 }, 2, 2)?
+    client.observe(mut c, binding(), head)?
+    refresh(mut s, c, ctx)
+    assert c.panel.open && client.entries(c).is_empty() && !waiting(s, c)
+    assert (try update(mut s, mut c, ctx, .Ask(.Activity))).is_err()
+    let _ = update(mut s, mut c, ctx, .Ask(.Undo))?
+    let .Call { method: undo, .. } = update(mut s, mut c, ctx, .Confirm(.Undo))? else { assert false; return }
+    assert undo == "history.clearUndo"
+    ctx.generation = 3
+    refresh(mut s, c, ctx)
+    assert (try reply(mut s, gmview.Reply { method: undo, value: "{}" })).is_err()
+    assert c.editor.composition == "書" && c.cache.cursor == 2
+}

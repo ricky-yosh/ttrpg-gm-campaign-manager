@@ -32,7 +32,7 @@ def build(work):
     binary = work / "run"
     subprocess.run(
         [ROOT / "scripts/blood", "build", "probe.main", "-o", binary], cwd=work,
-        env=dict(os.environ, BLOOD_JOBS="2", BLOOD_NO_VERDICT_CACHE="1"), check=True,
+        env=dict(os.environ, BLOOD_JOBS="1", BLOOD_NO_VERDICT_CACHE="1"), check=True,
     )
     return binary
 
@@ -71,6 +71,31 @@ class Offline(unittest.TestCase):
         self.env["CGM_DIAGNOSTICS"] = "true"
         self.invoke("media")
         self.assertFalse(self.state.exists())
+
+    def test_private_recording_preference(self):
+        del self.env["CGM_DIAGNOSTICS"]
+        self.assertEqual(self.invoke("recording"), "false false")
+        self.assertFalse(self.state.exists())
+        self.invoke("enable")
+        self.assertEqual(self.invoke("recording"), "true false")
+        marker = self.state / "diagnostics-enabled"
+        self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+        self.assertEqual(marker.read_bytes(), b"")
+        self.invoke("media")
+        self.assertEqual(len(self.listing()["incidents"]), 1)
+        self.env["CGM_DIAGNOSTICS"] = "0"
+        self.assertEqual(self.invoke("recording"), "false true")
+        self.assertEqual(self.invoke("enable", status=1), "diagnostics.unavailable")
+        self.invoke("media")
+        del self.env["CGM_DIAGNOSTICS"]
+        self.invoke("disable")
+        self.assertFalse(marker.exists())
+        self.invoke("media")
+        self.assertEqual(len(self.listing()["incidents"]), 1)
+        marker.symlink_to(self.log / "0.json")
+        self.invoke("media")
+        self.assertEqual(self.invoke("recording", status=1), "diagnostics.unavailable")
+        self.assertEqual(len(self.listing()["incidents"]), 1)
 
     def test_emitter(self):
         del self.env["CGM_STATE_DIR"]

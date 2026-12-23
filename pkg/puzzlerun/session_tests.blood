@@ -1,0 +1,40 @@
+namespace puzzlerun;
+
+test "closed sessions cannot submit a scene, promote, or restart implicitly" {
+    provide { Native } {
+        let s = Session.new()
+        defer close(mut s)
+        let idle = std.json.encode(puzzle.Status {})
+        assert handle(mut s, "puzzle.status", "{}", "")? == idle
+        assert (try handle(mut s, "puzzle.start", r#"{"path":"elsewhere"}"#, "")).is_err()
+        assert (try handle(mut s, "puzzle.start", "{}", "")).is_err()
+        let stale = r#"{"session":"old","turn":1,"cell":2}"#
+        assert (try handle(mut s, "puzzle.press", stale, "")).is_err()
+        assert (try handle(mut s, "puzzle.finish", r#"{"session":"old"}"#, "")).is_err()
+        assert (try handle(mut s, "presenter.publish", "{}", "")).is_err()
+        assert (try still(mut s, "puzzle:old_1")).is_err()
+        assert handle(mut s, "puzzle.status", "{}", "")? == idle
+    }
+}
+
+test "an idle tick retires an expired game and preserves its timeout for the GM" {
+    provide { Native } {
+        let s = Session.new()
+        defer close(mut s)
+        s.token = "old"
+        s.deadline = 30
+        expire(mut s, 29)
+        assert s.token == "old"
+        expire(mut s, 30)
+        assert current(mut s).is_empty()
+        assert current(mut s).is_empty()
+        let reason = try {
+            let _ = handle(mut s, "puzzle.status", "{}", "")?
+            "unexpected"
+        } catch {
+            contract.Problem { kind, .. } => kind
+        }
+        assert reason == "puzzle.timeout"
+        assert handle(mut s, "puzzle.status", "{}", "")? == std.json.encode(puzzle.Status {})
+    }
+}

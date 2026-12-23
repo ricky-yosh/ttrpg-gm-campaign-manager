@@ -1,0 +1,210 @@
+namespace gmactivity;
+
+@derive(Copy, std.Eq)
+pub enum Clear { Activity, Undo }
+
+pub enum Msg {
+    Pin(bool)
+    Close
+    Filter(str)
+    Inspect { pub revision: u64, pub id: str }
+    Replay { pub revision: u64, pub id: str }
+    Dismiss
+    Back
+    Follow(bool)
+    Reduced(bool)
+    Ask(Clear)
+    Confirm(Clear)
+    Cancel
+    Reports
+    Recording(bool)
+    Preview(str)
+    Copy(str)
+    CancelPreview
+    CloseReports
+}
+
+@derive(std.Eq)
+priv struct Intent {
+    which: Clear,
+    campaign: str,
+    epoch: str,
+    generation: u64,
+    head: u64,
+}
+
+pub struct State {
+    priv confirm: Option<Intent> = .None,
+    priv active: Option<Intent> = .None,
+    priv awaitingCutoff: Option<Intent> = .None,
+    priv notice: str = "",
+    priv replay: bool = false,
+    priv reports: Reports = Reports {},
+}
+
+pub fn open() -> State { State {} }
+
+priv fn stale() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+
+priv fn intent(which: Clear, c: client.State, ctx: gmview.Context) -> Intent {
+    Intent { which, campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(),
+        generation: ctx.generation, head: c.cache.cursor }
+}
+
+priv fn method(which: Clear) -> str {
+    match which {
+        .Activity => "history.clearActivity",
+        .Undo => "history.clearUndo",
+    }
+}
+
+priv fn controls(c: client.State, ctx: gmview.Context) -> bool {
+    client.ready(c) && !ctx.campaign.is_empty() && !ctx.epoch.is_empty() && ctx.generation != 0
+}
+
+priv fn bound(request: Intent, c: client.State, ctx: gmview.Context) -> bool {
+    !c.cache.stale && request.campaign == ctx.campaign && request.epoch == ctx.epoch &&
+        request.generation == ctx.generation
+}
+
+priv fn waiting(s: State, c: client.State) -> bool {
+    (s.awaitingCutoff is .Some(clear) && c.cache.cutoff < clear.head) ||
+        (s.active is .Some(request) && request.which == .Activity)
+}
+
+priv fn available(s: State, c: client.State, ctx: gmview.Context, which: Clear) -> bool {
+    controls(c, ctx) && s.active.is_none() && !waiting(s, c) &&
+        (which == .Undo || c.cache.cursor > c.cache.cutoff)
+}
+
+/// Recheck authorization, current geometry and retention on each frame.
+/// Inspect alone never draws a replay overlay.
+pub fn detail(s: State, c: client.State, view: client.View) -> Option<client.Detail> {
+    if !c.panel.open || c.panel.selected == 0 || waiting(s, c) { return .None }
+    let value = client.detail_for(c, c.panel.selected, c.panel.target, view)?
+    if !s.replay { value.overlay = false }
+    .Some(value)
+}
+
+pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    if s.confirm is .Some(request) {
+        if !available(s, c, ctx, request.which) || request != intent(request.which, c, ctx) {
+            s.confirm = .None
+            s.notice = "Campaign changed. Review before clearing."
+        }
+    }
+    if c.cache.stale || c.panel.selected == 0 { s.replay = false }
+    if s.active is .Some(request) {
+        if !bound(request, c, ctx) { s.active = .None }
+    }
+    if s.awaitingCutoff is .Some(request) {
+        // The request head is only a lower bound. The owner may have cleared
+        // additional edits. Wait for its new cutoff before drawing any rows.
+        if !bound(request, c, ctx) || c.cache.cutoff >= request.head { s.awaitingCutoff = .None }
+    }
+}
+
+pub fn leave_settings(mut s: State) {
+    s.confirm = .None
+    s.notice = ""
+    s.reports = Reports { safe: s.reports.safe }
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect
+    fails { contract.Problem }
+{
+    match move msg {
+        .Pin(value) => client.pin(mut c, value),
+        .Close => {
+            client.dismiss(mut c)
+            client.pin(mut c, false)
+            c.panel.open = false
+            s.replay = false
+        },
+        .Filter(actor) => {
+            client.filter(mut c, actor)?
+            if c.panel.selected == 0 { s.replay = false }
+        },
+        .Inspect { revision, id } => {
+            if !c.panel.open || waiting(s, c) { fail stale() }
+            s.replay = false
+            let _ = client.inspect(mut c, revision, id, ctx.view)?
+        },
+        .Replay { revision, id } => {
+            if !c.panel.open || waiting(s, c) || c.panel.selected != revision || c.panel.target != id {
+                fail stale()
+            }
+            let result = client.show_on_map(mut c, revision, id, ctx.view)?
+            let .Some(path) = result.movement else { fail stale() }
+            s.replay = true
+            return .ShowMap(path.map)
+        },
+        .Dismiss => {
+            client.dismiss(mut c)
+            s.replay = false
+        },
+        .Back => {
+            s.replay = false
+            return .Back
+        },
+        .Follow(value) => client.configure(mut c, client.Feedback { follow: value, reduced: c.reduced }),
+        .Reduced(value) => client.configure(mut c, client.Feedback { follow: c.follow, reduced: value }),
+        .Ask(which) => {
+            if !available(s, c, ctx, which) { fail stale() }
+            s.notice = ""
+            s.confirm = .Some(intent(which, c, ctx))
+        },
+        .Confirm(which) => {
+            let request = intent(which, c, ctx)
+            if !available(s, c, ctx, which) || s.confirm.take() != .Some(request.clone()) {
+                fail stale()
+            }
+            s.active = .Some(request)
+            return .Call { method: method(which), params: "{}" }
+        },
+        .Cancel => { s.confirm = .None },
+        .Reports => {
+            s.confirm = .None
+            s.reports = Reports { safe: s.reports.safe, open: true, request: .Read }
+        },
+        .Recording(enabled) => {
+            if !s.reports.safe || !s.reports.open || s.reports.preview.is_some() { fail stale() }
+            let .Some(pref) = s.reports.recording else { fail stale() }
+            if pref.overridden { fail stale() }
+            s.reports.request = .Set(enabled)
+        },
+        .Preview(reference) => {
+            if !s.reports.safe || !s.reports.open || s.reports.preview.is_some() { fail stale() }
+            s.reports.request = .Preview(reference)
+        },
+        .Copy(reference) => {
+            if !s.reports.safe || reference != s.reports.selected { fail stale() }
+            let .Some(value) = s.reports.preview.take() else { fail stale() }
+            let text = diagnostics.copy_text(move value, s.reports.safe)?
+            leave_settings(mut s)
+            return .Copy(text)
+        },
+        .CancelPreview => {
+            s.reports.preview = .None
+            s.reports.request = .None
+            s.reports.selected = ""
+        },
+        .CloseReports => leave_settings(mut s),
+    }
+    .None
+}
+
+pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    let .Some(request) = s.active.clone() else { fail stale() }
+    if result.method != method(request.which) { fail stale() }
+    s.active = .None
+    if !result.error.is_empty() { fail contract.Problem { kind: result.error.clone() } }
+    if result.value != "{}" { fail stale() }
+    if request.which == .Activity {
+        s.awaitingCutoff = .Some(request)
+        s.replay = false
+        s.notice = "Earlier Activity is hidden. Undo and Redo are unchanged."
+    } else {
+        s.notice = "Undo and Redo cleared for this session. Activity is unchanged."
+    }
+}

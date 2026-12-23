@@ -1,0 +1,39 @@
+namespace launchpad;
+
+test "campaign browser never descends into packages and rejects stale or hidden selections" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Places/Game.campaign")?
+        std.sys.Fs.make_dir_all("/GM/.Private.campaign")?
+        std.sys.write_text("/GM/Not.campaign", "flat file")?
+        let b = open("/GM", false)
+        load(mut b)
+        assert b.entries.len() == 1
+        assert update(mut b, .Choose { folder: "/GM", name: "Places" }).is_none()
+        assert b.pending && b.folder == "/GM/Places"
+        load(mut b)
+        assert update(mut b, .Choose { folder: "/GM", name: "Game.campaign" }).is_none()
+        assert update(mut b, .Choose { folder: b.folder.clone(), name: "../Not.campaign" }).is_none()
+        assert update(mut b, .Choose { folder: "/GM/Places", name: "Game.campaign" }) == .Some("/GM/Places/Game.campaign")
+    }
+}
+
+test "image browser offers only regular supported files and navigation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Secrets.campaign")?
+        std.sys.Fs.make_dir_all("/GM/Folder")?
+        for name in ["clue.PnG", "photo.JPEG", "art.jpg", "row.ppm", "pin.pnm", "sheet.txt", ".hidden.png"] {
+            std.sys.write_text("/GM/$name", "image")?
+        }
+        std.sys.Fs.symlink("/GM/clue.PnG", "/GM/alias.png")?
+        std.sys.Fs.symlink("/GM/Folder", "/GM/alias")?
+        let b = open("/GM", true)
+        load(mut b)
+        assert b.entries.len() == 6
+        assert update(mut b, .Choose { folder: "/GM", name: "clue.PnG" }) == .Some("/GM/clue.PnG")
+        assert update(mut b, .Choose { folder: "/GM", name: "Secrets.campaign" }).is_none()
+        assert !b.pending
+        let blocked = open("/GM/alias", true)
+        load(mut blocked)
+        assert blocked.failed
+    }
+}

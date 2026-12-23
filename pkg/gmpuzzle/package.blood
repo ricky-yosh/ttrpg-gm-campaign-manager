@@ -1,0 +1,13 @@
+Package {
+    name: "gmpuzzle"
+    caps: []
+    deps: [
+        Dep { name: "client" }
+        Dep { name: "contract" }
+        Dep { name: "gmview" }
+        Dep { name: "model" }
+        Dep { name: "puzzle" }
+        Dep { name: "ui", allow_ffi: true }
+    ]
+    test_deps: [Dep { name: "sync" }]
+}
