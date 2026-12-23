@@ -26,6 +26,8 @@ Proposed [map drafts](map-apply.md) stay outside Activity. Offer review through 
 
 The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If either footprint is clipped or offscreen, show the coordinates as text.
 
+**Back** restores the original pane, focus, map, selected marker and framing from the first replay. Repeated replay keeps the same return position. [Revalidate against current records](../../pkg/gmmap/state.blood), clamp pan after a resize and fit changed geometry. If the original board is unavailable, warn the GM and use the current valid view. Never resurrect deleted rows or restore an old player frame.
+
 Check view identity, coordinate frame, grid and transform against current geometry. On mismatch or uncertainty use textual before/after only, even if an old image exists. If details expired, report unavailable. Never infer history from current state. A later move leaves only the current pin selectable. Replay never writes, invokes Undo, stages Next or publishes.
 
 If offered, **Pop out** requires an explicit GM request. Inspect one selected change read-only, without following newer edits, creating an editable view or pinning anything to the permanent layout. Escape closes the inspector and restores prior focus.

@@ -3,6 +3,12 @@ namespace desktop;
 @derive(Copy, std.Eq)
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
+priv struct ReturnTo {
+    pane: Pane,
+    focus: ui.Id,
+    board: gmmap.Bookmark,
+}
+
 priv enum Msg {
     Open(Pane)
     Changed(ui.WindowInfo)
@@ -52,8 +58,7 @@ priv struct State {
     authoring: bool = false,
     notes: bool = false,
     typing: bool = false,
-    back: Option<Pane> = .None,
-    returnFocus: ui.Id = ui.Id.none(),
+    back: Option<ReturnTo> = .None,
     lastField: ui.Id = ui.Id.none(),
     focus: ui.Id = ui.Id.none(),
     width: f32 = 1180.0,
@@ -275,10 +280,19 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             navigate(mut s, .Records)
         }
         .ShowMap(id) => {
-            gmmap.select(mut s.board, s.c, id)?
+            let original = gmmap.bookmark(s.board)
+            gmmap.select(mut s.board, s.c, id) catch {
+                e => {
+                    if s.back.is_none() {
+                        client.back(mut s.c)
+                        s.c.mapOpen = s.tab == .Map
+                    }
+                    fail e
+                }
+            }
             if s.back.is_none() {
-                s.back = .Some(s.tab)
-                s.returnFocus = if s.lastField.is_none() { s.focus } else { s.lastField }
+                let focus = if s.lastField.is_none() { s.focus } else { s.lastField }
+                s.back = .Some(ReturnTo { pane: s.tab, focus, board: original })
             }
             navigate(mut s, .Map)
             refresh(mut s)
@@ -298,8 +312,12 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
 
 priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
     client.back(mut s.c)
-    if s.back.take() is .Some(pane) {
-        navigate(mut s, pane)
-        if !s.returnFocus.is_none() { cmds.focus(s.returnFocus) }
+    if s.back.take() is .Some(previous) {
+        navigate(mut s, previous.pane)
+        if !gmmap.restore(mut s.board, s.c, previous.board) {
+            s.notice = "The original map changed or is unavailable."
+        }
+        refresh(mut s)
+        if !previous.focus.is_none() { cmds.focus(previous.focus) }
     }
 }
