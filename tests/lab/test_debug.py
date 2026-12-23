@@ -231,6 +231,35 @@ class Debug(unittest.TestCase):
         self.assertEqual([e["kind"] for e in events], ["wire"])
         self.assertEqual(events[0]["value"], dict(generation=t.generation, deadline=t.deadline))
 
+    def test_capture_plane_larger_than_one_ipc_message(self):
+        with self.trial(debug=False) as t:
+            # Six chunks with a short tail. A single swap envelope containing
+            # the whole plane would exceed the 1 MiB IPC limit.
+            width, height = 512, 383
+            pixels = ("000000" * 256 + "0000ff" * 256) * height
+            rows = {"map:m": dict(name="Field", width=width, height=height, fogWidth=2, fogHeight=1),
+                    "fog:m": dict(map="map:m", cells="8")}
+            t.rpc("campaign.edit", t.mutation("field", dict.fromkeys(rows, "0"),
+                  rows=[dict(id=k, body=v) for k, v in rows.items()]))
+            generation = t.start()["generation"]
+            stage = t.gm("presenter.stage", dict(generation=generation, source="map:m"))
+            token = dict(generation=generation, stage=stage["stage"])
+            for offset in range(0, len(pixels), 196608):
+                part = t.gm("presenter.preview", dict(token, offset=offset))
+                self.assertTrue(part["pixels"] == pixels[offset:offset + 196608], offset)
+            approval = dict(token, digest=stage["digest"])
+            t.gm("presenter.review", approval)
+            t.gm("presenter.publish", approval)
+            events = t.drain()
+            self.assertEqual([e["kind"] for e in events], ["wire"] * 7 + ["swap", "ack", "wire"])
+            observed = [e["value"] for e in t.trace if e["channel"] == "receiver"]
+            digest = hashlib.sha256(bytes.fromhex(pixels)).hexdigest()
+            self.assertEqual(observed, [dict(kind="swap", width=width, height=height, rgbHash=digest, redraw=True)])
+            self.assertTrue(events[-3] == dict(kind="swap", width=width, height=height, pixels=pixels, redraw=True))
+            self.assertEqual(json.loads(events[-2]["raw"]), dict(generation=generation, frame=1, digest=stage["digest"]))
+            t.gm("presenter.stop", dict(generation=generation))
+            self.assertEqual(t.blank(), [{"kind": "blank"}])
+
     def publish_and_pause(self, t):
         generation = t.start()["generation"]
         stage = t.gm("presenter.stage", dict(generation=generation, source="map:a"))
