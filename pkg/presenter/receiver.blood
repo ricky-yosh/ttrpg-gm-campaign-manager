@@ -32,6 +32,18 @@ pub fn image(r: Receiver) -> Image {
     Image { width: r.width, height: r.height, pixels: std.enc.hex_str(r.plane) }
 }
 
+/// Dimensions of the last complete plane without re-encoding its pixels.
+pub fn size(r: Receiver) -> (u64, u64) {
+    (r.width, r.height)
+}
+
+/// Earliest safety deadline, or zero before a lease or after revocation.
+/// Save it before expired() consumes a complete delivery's deadline so the
+/// same limit can be checked after the swap and before sending the ACK.
+pub fn deadline(r: Receiver) -> u64 {
+    if r.deadline == 0 { r.lease } else { std.num.min(r.lease, r.deadline) }
+}
+
 /// Borrow the decoded opaque sRGB plane for a single complete swap.
 pub fn rgb(r: Receiver) -> [u8] from { r } {
     r.plane.view_of()

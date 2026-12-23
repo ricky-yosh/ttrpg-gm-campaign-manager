@@ -1,5 +1,22 @@
 namespace presenter;
 
+test "receiver exposes the complete extent and the earliest safety deadline" {
+    let h = running()?
+    assert size(h.receiver) == (0, 0) && deadline(h.receiver) == 5100
+    let proof = review(mut h, A)?
+    let _ = call(mut h, "publish", proof)?
+    let frame = take_output(mut h.owner)[0]
+    let short = Receiver.new()
+    assert deadline(short) == 0
+    let _ = receive(mut short, line(Lease { generation: G1, deadline: 1500 }), 100, sha)?
+    let _ = receive(mut short, frame, 100, sha)?
+    assert deadline(short) == 1500 && expired(mut short, 1500)
+    assert size(short) == (0, 0) && deadline(short) == 0
+    let _ = receive(mut h.receiver, frame, 100, sha)?
+    assert size(h.receiver) == (2, 2) && deadline(h.receiver) == 2100
+    assert !expired(mut h.receiver, 101) && deadline(h.receiver) == 5100
+}
+
 test "closed player envelopes, known exact digest, plane, ordered ack and duplicate rejection" {
     let h = running()?
     let proof = review(mut h, A)?
@@ -97,6 +114,7 @@ test "large private preview and ordered chunks swap only a complete image" {
     assert out.len() == 6
     let d = receive(mut h.receiver, out[0], 101, sha)?
     assert !d.redraw && d.ack.is_empty() && image(h.receiver).pixels == A
+    assert size(h.receiver) == (2, 2) && deadline(h.receiver) == 2100
     let blocked = h.receiver.clone()
     assert !expired(mut blocked, 2099) && expired(mut blocked, 2100)
     assert image(blocked).pixels.is_empty()

@@ -19,6 +19,11 @@ pub fn channel(fd: i32) -> Client needs { Native } fails { contract.Problem } {
     Client { fd, identity: "", nonce: "" }
 }
 
+/// Check the socket even when a complete frame remains in the input queue.
+pub fn connected(client: Client) -> bool needs { Native } {
+    Native.alive(client.fd) != 0
+}
+
 priv fn valid_nonce(s: str) -> bool {
     if s.len() != 32 { return false }
     for i in 0..32 {

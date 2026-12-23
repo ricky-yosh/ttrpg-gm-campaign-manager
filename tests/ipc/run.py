@@ -235,6 +235,20 @@ def trusted(exe, path):
             assert owner.wait(timeout=TIMEOUT) == 0
 
 
+def receiver(exe, path):
+    child, control = socket.socketpair()
+    with child, control:
+        assert child.fileno() == 3, "run with descriptor 3 free"
+        with start(exe, path, "receiver", (3,)) as client:
+            child.close()
+            control.sendall(b"first\nqueued\n")
+            assert line(client) == "connected"
+            control.shutdown(socket.SHUT_WR)
+            client.stdin.write(b"check")
+            assert line(client) == "disconnected"
+            assert client.wait(timeout=TIMEOUT) == 0
+
+
 def main():
     with tempfile.TemporaryDirectory(dir=TMP, prefix="ipc-trial-") as directory:
         work = Path(directory)
@@ -249,6 +263,7 @@ def main():
         (path / "owner.lock").touch(mode=0o600)
         election(exe, path)
         trusted(exe, path)
+        receiver(exe, path)
         for target in ("lock", "socket", "peer"):
             replacement(exe, path, target)
         recovery(exe, path)
