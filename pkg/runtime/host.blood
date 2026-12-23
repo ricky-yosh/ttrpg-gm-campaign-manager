@@ -1,0 +1,28 @@
+namespace runtime;
+
+/// Extra inherited channels are supplied by a separate executable. No caller
+/// of the ordinary socket can select a role or supply an executable or FD.
+pub trait Host {
+    fn player(mut host: Self) -> (str, i32)
+    fn event(mut host: Self, event: ipc.Event, owner: wire.Hello) -> Option<str> fails { contract.Problem }
+    fn before_commit(mut host: Self, key: str) -> Option<contract.Problem>
+}
+
+@derive(Copy)
+priv struct Local {}
+
+impl Host for Local {
+    fn player(mut _host: Local) -> (str, i32) { ("campaign-player", -1) }
+
+    fn event(mut _host: Local, _event: ipc.Event, _owner: wire.Hello) -> Option<str> fails { contract.Problem } {
+        fail problem("access.denied")
+    }
+
+    fn before_commit(mut _host: Local, _key: str) -> Option<contract.Problem> { .None }
+}
+
+priv fn before_commit<H: Host>(mut host: H, server: ipc.Server, key: str) -> Option<contract.Problem>
+    needs { ipc.Native } {
+    if (try ipc.verify(server)) is .Err(e) { return .Some(e) }
+    host.before_commit(key)
+}

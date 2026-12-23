@@ -1,0 +1,38 @@
+namespace runtime;
+
+priv fn problem(kind: str) -> contract.Problem {
+    contract.Problem { kind: kind.clone() }
+}
+
+priv fn require_empty(params: str) fails { contract.Problem } {
+    if params != "{}" { fail problem("invalid.params") }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Describe {
+    priv method: str,
+}
+
+priv fn describe(params: str, grants: Vec<str>) -> str fails { contract.Problem } {
+    let query = std.json.decode<Describe>(params) catch {
+        std.json.Bad { .. } => fail problem("invalid.params")
+    }
+    if !catalog.allowed(query.method, grants) { fail problem("method.not_found") }
+    catalog.describe(query.method)?
+}
+
+priv fn authorize(method: str, control: bool, grants: Vec<str>) fails { contract.Problem } {
+    if method.starts_with("presenter.") || method == "history.clearUndo" ||
+        method == "history.clearActivity" || method == "map.apply" ||
+        method == "map.offers" || method == "map.review" {
+        if !control { fail problem("access.denied") }
+        return
+    }
+    if control {
+        if method == "history.undo" || method == "history.redo" || method == "map.cancel" { return }
+        fail problem("method.not_found")
+    }
+    if !catalog.has(method) { fail problem("method.not_found") }
+    if !catalog.allowed(method, grants) { fail problem("access.denied") }
+}

@@ -1,0 +1,26 @@
+namespace runtime;
+
+test "activity clears notify watchers even without a new revision" {
+    let clients = bindings()
+    let update = wire.parse_request(changed(clients, 18, 0)?)?
+    assert update.id.is_empty()
+    assert update.method == "state.changed"
+    let before = std.json.decode<sync.Head>(update.params)?
+    let after = std.json.decode<sync.Head>(wire.parse_request(changed(clients, 18, 18)?)?.params)?
+    assert before.campaign == "c"
+    assert before.epoch == "e"
+    assert before.revision == "18"
+    assert before.cutoff == "0"
+    assert after.revision == "18"
+    assert after.cutoff == "18"
+}
+
+test "retained player output stays bounded even when lease renewal outpaces reads" {
+    let clients = bindings()
+    assert enqueue(mut clients, ["first", "second"])
+    assert enqueue(mut clients, Vec.filled<str>(510, "lease"))
+    assert !enqueue(mut clients, ["unaccepted"])
+    assert clients.output.len() == 512
+    assert clients.output[0] == "first"
+    assert clients.output[1] == "second"
+}

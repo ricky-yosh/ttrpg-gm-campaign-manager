@@ -1,0 +1,33 @@
+namespace runtime;
+
+test "ordinary methods never imply trusted control" {
+    let grants = catalog.capabilities()
+    for method in ["history.clearUndo", "history.clearActivity", "map.apply", "presenter.start", "presenter.resume"] {
+        assert (try authorize(method, false, grants)).is_err()
+        authorize(method, true, ["gm.control"])?
+        assert (try describe(std.json.encode(Describe { method: method.clone() }), grants)).is_err()
+    }
+    for method in ["gm.launch", "campaign.edit", "history.query", "catalog.methods", "state.watch"] {
+        authorize(method, false, grants)?
+        assert (try authorize(method, true, ["gm.control"])).is_err()
+    }
+    assert (try authorize("debug.arm", false, grants)).is_err()
+    assert (try authorize("debug.arm", true, ["gm.control"])).is_err()
+}
+
+test "discovery and dispatch require the negotiated grants" {
+    let grants: Vec<str> = ["catalog", "history.query"]
+    authorize("history.query", false, grants)?
+    assert !describe(r#"{"method":"history.query"}"#, grants)?.is_empty()
+    assert (try describe(r#"{"method":"state.head"}"#, grants)).is_err()
+    assert (try describe(r#"{"method":"history.query","role":"gm"}"#, grants)).is_err()
+    for method in ["state.head", "state.watch", "receipt.get", "campaign.edit", "gm.launch"] {
+        assert (try authorize(method, false, grants)).is_err()
+    }
+    assert (try authorize("campaign.edit", false, ["state.write"])).is_err()
+    assert (try authorize("map.replaceImage", false, ["state.write", "media.write"])).is_err()
+    authorize("map.replaceImage", false, ["state.read", "state.write", "media.write"])?
+    assert (try authorize("map.propose", false, ["structure.author"])).is_err()
+    authorize("map.propose", false, ["structure.author", "state.read"])?
+    assert (try require_empty(r#"{"exe":"other"}"#)).is_err()
+}
