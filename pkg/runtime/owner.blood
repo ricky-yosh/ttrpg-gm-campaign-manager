@@ -82,7 +82,14 @@ priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: e
         return
     }
     if event.kind == "open" { return }
-    if event.kind == "frame" && (try engine.ack(mut owner, event.frame, now)).is_ok() { return }
+    if event.kind == "frame" {
+        let ack = try engine.ack(mut owner, event.frame, now)
+        if ack.is_ok() { return }
+        // A delayed ACK for a different generation cannot end the current one.
+        if ack is .Err(e) {
+            if e.kind == "conflict.version" && engine.player_active(owner) { return }
+        }
+    }
     close_player(mut clients, mut server)
     engine.player_lost(mut owner)
 }

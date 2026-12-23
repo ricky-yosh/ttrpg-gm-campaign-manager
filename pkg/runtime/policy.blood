@@ -25,7 +25,7 @@ priv fn describe(params: str, grants: Vec<str>) -> str fails { contract.Problem 
 priv fn authorize(method: str, control: bool, grants: Vec<str>) fails { contract.Problem } {
     if method.starts_with("presenter.") || method == "history.clearUndo" ||
         method == "history.clearActivity" || method == "map.apply" ||
-        method == "map.offers" || method == "map.review" {
+        method == "map.offers" || method == "map.review" || method == "media.collect" {
         if !control { fail problem("access.denied") }
         return
     }

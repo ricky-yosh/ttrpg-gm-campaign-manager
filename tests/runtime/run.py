@@ -27,6 +27,10 @@ def trace(event, **fields):
     print(json.dumps(dict(event=event, at=time.monotonic_ns(), **fields)), flush=True)
 
 
+def clock_ms():
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000
+
+
 def offer(package=None, **overrides):
     identity = nonce = ""
     if package:
@@ -171,17 +175,26 @@ def gm_client(package):
         assert binding["capabilities"] == ["gm.control"]
         gm.call("history.clearActivity")
         gm.call("history.clearUndo")
+        assert gm.call("media.collect") == {"removed": 0}
         with data(package) as ordinary:
             ordinary.call("hello", offer(package, proof=binding["proof"]))
             ordinary.call("history.clearActivity", error="access.denied")
+            ordinary.call("media.collect", error="access.denied")
             ordinary.call("campaign.edit", edit(binding, "Third", "2"))
             ordinary.detach()
         witness.sendall(b"R")
         assert witness.recv(1) == b"X"
         # The owner must outlive the last data client while GM control exists.
         assert gm.call("presenter.status")["mode"] == "stopped"
-        deadline = time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000 + 4500
-        assert gm.call("presenter.start", {"deadline": deadline})["mode"] == "running"
+        first = gm.call("presenter.start", {"deadline": clock_ms() + 4500})
+        assert first["mode"] == "running"
+        assert witness.recv(1) == b"S"
+        assert gm.call("presenter.status")["mode"] == "stopped"
+        fresh = gm.call("presenter.start", {"deadline": clock_ms() + 4000})
+        assert fresh["generation"] != first["generation"]
+        assert witness.recv(1) == b"N"
+        renewal = dict(generation=fresh["generation"], deadline=clock_ms() + 4500)
+        assert gm.call("presenter.renew", renewal) == fresh
         assert witness.recv(1) == b"Y"
         with data(package) as bound:
             bound.call("hello", offer(package, proof=binding["proof"]))
@@ -191,17 +204,29 @@ def gm_client(package):
 
 
 def observe_lease():
-    # No content or route simulation. Start arms blank, then a GM disconnect
-    # must close this dedicated channel before the independent lease expires.
+    # Both Starts arm blank. Replay the first unexpected ACK on the new
+    # channel. Only the current generation should be stopped by that ACK.
     with socket.socket(fileno=3) as player, socket.socket(socket.AF_UNIX) as witness:
+        witness.settimeout(TIMEOUT)
         witness.connect(str(Path(__file__).parent / "observations"))
         peer = Peer(player)
         lease = peer.read()
         assert set(lease) == {"generation", "deadline"}
         assert len(lease["generation"]) == 32
-        witness.sendall(b"L")
+        witness.sendall(lease["generation"].encode())
+        with witness.makefile("rb") as stream:
+            generation = stream.read(32).decode()
+        ack = dict(generation=generation, frame=1, digest="0" * 64)
+        player.sendall(json.dumps(ack, separators=(",", ":")).encode() + b"\n")
+        if generation != lease["generation"]:
+            witness.sendall(b"L")
+            renewed = peer.read()
+            assert set(renewed) == set(lease) and renewed["generation"] == lease["generation"]
+            assert renewed["deadline"] > lease["deadline"]
+            lease = renewed
+            witness.sendall(b"R")
         assert not peer.reader.read(1)
-        assert time.clock_gettime_ns(time.CLOCK_MONOTONIC) // 1_000_000 < lease["deadline"]
+        assert clock_ms() < lease["deadline"]
         witness.sendall(b"D")
 
 
@@ -219,6 +244,9 @@ def exercise(binary, campaign, package):
             watch.call("hello", offer(package), error="access.denied")
             watch.call("gm.launch", {"role": "gm"}, error="invalid.params")
             watch.call("presenter.start", error="access.denied")
+            watch.call("media.collect", error="access.denied")
+            assert "media.collect" not in watch.call("catalog.methods")
+            watch.call("catalog.describe", {"method": "media.collect"}, error="method.not_found")
             assert watch.call("state.watch")["revision"] == "0"
             first = edit(binding, "First")
             duplicate = dict(jsonrpc="2.0", method="campaign.edit", params=first)
@@ -244,11 +272,25 @@ def exercise(binary, campaign, package):
                 assert watch.call("gm.launch") == {"launched": False}
                 watch.detach()
                 child.sendall(b"X")
-                with monitor.accept()[0] as player:
+                with monitor.accept()[0] as player, player.makefile("rb") as events:
                     player.settimeout(TIMEOUT)
-                    assert player.recv(1) == b"L"
+                    old = events.read(32)
+                    assert len(old) == 32
+                    player.sendall(old)
+                    assert events.read(1) == b"D"
+                    trace("unexpected-current-ack-stopped")
+                child.sendall(b"S")
+                with monitor.accept()[0] as player, player.makefile("rb") as events:
+                    player.settimeout(TIMEOUT)
+                    current = events.read(32)
+                    assert len(current) == 32 and current != old
+                    player.sendall(old)
+                    assert events.read(1) == b"L"
+                    child.sendall(b"N")
+                    assert events.read(1) == b"R"
+                    trace("stale-ack-ignored")
                     child.sendall(b"Y")
-                    assert player.recv(1) == b"D"
+                    assert events.read(1) == b"D"
                     trace("player-closed-on-control-loss")
                 assert child.recv(1) == b"D"
         assert process.wait(timeout=TIMEOUT) == 0

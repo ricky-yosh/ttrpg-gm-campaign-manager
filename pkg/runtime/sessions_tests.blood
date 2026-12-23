@@ -62,6 +62,7 @@ test "only the inherited GM socket binds control and its proof grants data only"
         assert (try login(mut clients, gm, std.json.encode(hello))).is_err()
         let session = clients.connections.get(11)?
         validate_binding(clients, session, gm)?
+        authorize("media.collect", session.role == "gm", session.capabilities)?
         assert (try validate_binding(clients, session, data)).is_err()
         hello = clients.owner.clone()
         hello.proof = clients.gmProof.clone()
@@ -72,6 +73,7 @@ test "only the inherited GM socket binds control and its proof grants data only"
         assert ordinary.session.role == "gm-data"
         assert !ordinary.session.capabilities.contains("gm.control")
         validate_binding(clients, ordinary.session, data)?
+        assert (try authorize("media.collect", ordinary.session.role == "gm", ordinary.session.capabilities)).is_err()
         clients.gm = 0
         clients.gmProof = ""
         assert (try validate_binding(clients, ordinary.session, data)).is_err()
