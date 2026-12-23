@@ -59,7 +59,7 @@ priv fn flags(words: Vec<str>, start: u64, allowed: Vec<str>) -> Map<str, str> f
     while i < words.len() {
         let flag = words[i].clone()
         if !allowed.contains(flag) || values.contains(flag) { fail invalid() }
-        if flag == "--related" {
+        if flag == "--related" || flag == "--prepare" {
             values.insert(flag.clone(), "true")
         } else {
             i += 1

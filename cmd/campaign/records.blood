@@ -1,0 +1,149 @@
+namespace campaign;
+
+/// Only the ordinary campaign.edit record families belong in this browser.
+/// Exclude collection guards, structural storage rows and deletion tombstones.
+priv fn record_types() -> Vec<str> {
+    [
+        "affiliation", "encounter", "faction", "fog", "item", "location",
+        "map", "note", "npc", "pin", "session", "thread", "token",
+    ]
+}
+
+priv fn snapshot(mut session: remote.Session) -> sync.Cache needs { ipc.Native } fails { contract.Problem } {
+    let binding = sync.Binding {
+        identity: session.hello.packageId.clone(), nonce: session.hello.nonce.clone(), connection: 1,
+        campaign: session.hello.campaign.clone(), epoch: session.hello.epoch.clone(),
+    }
+    let cache = sync.cache()
+    let _ = sync.attach(mut cache, binding)?
+    let raw = remote.request(mut session, "state.changesSince", "{}")?
+    while true {
+        let part = std.json.decode<sync.Part>(raw) catch {
+            std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" }
+        }
+        let applied = sync.accept(mut cache, binding, part, ipc.now_ms(), sync.Limits {})?
+        if applied.done { return cache }
+        let next = std.json.encode(sync.Continue { continuation: part.continuation })
+        raw = remote.request(mut session, "state.continue", next)?
+    }
+    fail contract.Problem { kind: "invalid.response" }
+}
+
+priv struct Filter {
+    types: bool = false,
+    kind: str = "",
+    query: str = "",
+}
+
+priv fn filter(words: Vec<str>) -> Filter fails { contract.Problem } {
+    if words[0] == "types" {
+        if words.len() != 1 { fail invalid() }
+        return Filter { types: true }
+    }
+    let search = words[0] == "search"
+    if search && (words.len() < 2 || words[1].trim().is_empty()) { fail invalid() }
+    let args = flags(words, if search { 2 } else { 1 }, ["--type"])?
+    let kind = args.get("--type") ?? ""
+    if !kind.is_empty() && !record_types().contains(kind) { fail invalid() }
+    Filter { kind, query: if search { std.text.lower(words[1].trim()) } else { "" } }
+}
+
+@derive(std.Json)
+priv struct Fields {
+    name: str = "",
+    label: str = "",
+    publicLabel: str = "",
+    publicDescription: str = "",
+    text: str = "",
+    caption: Option<str> = .None,
+    npc: str = "",
+    faction: str = "",
+    role: str = "",
+    map: str = "",
+    target: str = "",
+    session: str = "",
+    links: Vec<str> = [],
+}
+
+@derive(std.Json)
+priv struct Entry {
+    id: str,
+    version: str,
+    label: str,
+}
+
+priv fn entry(row: contract.Row, query: str) -> Option<Entry> fails { contract.Problem } {
+    let data = std.json.decode<Fields>(row.body) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.response" }
+    }
+    let label = if data.npc.is_empty() { "" } else { "${data.npc} → ${data.faction}" }
+    let match_text = query.is_empty() || std.text.lower(row.id).contains(query)
+    for value in [data.name, data.label, data.publicLabel, data.text, data.caption ?? "",
+        data.publicDescription, data.role, data.npc, data.faction, data.target, data.map, data.session] {
+        if label.is_empty() { label = value.trim().clone() }
+        if !match_text && std.text.lower(value).contains(query) { match_text = true }
+    }
+    if !match_text {
+        for link in data.links {
+            if std.text.lower(link).contains(query) { match_text = true; break }
+        }
+    }
+    if !match_text { return .None }
+    if label.len() > 96 { label = "${label[0..std.text.floor_char_boundary(label, 96)]}…" }
+    .Some(Entry { id: row.id.clone(), version: row.version.clone(), label })
+}
+
+@derive(std.Json)
+priv struct Listing {
+    campaign: str,
+    epoch: str,
+    revision: str,
+    @std.Json(omit_empty: true) types: Map<str, u64> = Map.new(),
+    @std.Json(omit_empty: true) records: Option<Vec<Entry>> = .None,
+}
+
+priv fn listing(head: wire.Hello, cache: sync.Cache, select: Filter) -> Listing fails { contract.Problem } {
+    let result = Listing {
+        campaign: head.campaign.clone(), epoch: head.epoch.clone(), revision: "${cache.cursor}",
+    }
+    let kinds = record_types()
+    if select.types {
+        for kind in kinds { result.types.insert(kind.clone(), 0) }
+    }
+    let found: Vec<Entry> = []
+    let ids = cache.rows.keys_view().to_vec()
+    ids.sort()
+    for id in ids {
+        let kind = id.split(":")[0].clone()
+        if !kinds.contains(kind) || (!select.kind.is_empty() && kind != select.kind) { continue }
+        let .Some(row) = cache.rows.get_view(id) else { continue }
+        if row.body == "null" { continue }
+        if select.types {
+            let count = result.types.get(kind) ?? 0
+            result.types.insert(kind.clone(), count + 1)
+        } else if entry(row, select.query)? is .Some(item) {
+            found.push(item)
+        }
+    }
+    if !select.types { result.records = .Some(move found) }
+    result
+}
+
+priv fn browse(opts: Options) -> str needs { std.sys.Stdio, ipc.Native } fails { contract.Problem } {
+    let select = filter(opts.words)?
+    let session = connect(opts)?
+    defer remote.close(move session)
+    let cache = snapshot(mut session)?
+    let result = listing(session.hello, cache, select)?
+    if opts.json { return std.json.encode(result) }
+    let output = "Campaign ${result.campaign}  Epoch ${result.epoch}  Revision ${result.revision}"
+    if result.records is .Some(records) {
+        if records.is_empty() { output.push("\nNo matching records.") }
+        for item in records {
+            output.push("\n${item.id}  v${item.version}  ${std.json.encode(item.label)}")
+        }
+    } else {
+        for kind in record_types() { output.push("\n$kind  ${result.types.get(kind) ?? 0}") }
+    }
+    output
+}
