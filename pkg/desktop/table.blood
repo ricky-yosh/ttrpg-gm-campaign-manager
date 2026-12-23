@@ -1,0 +1,168 @@
+namespace desktop;
+
+priv enum Action { Start, Stop, Stage(str), Pause, Continue, Review, Publish, Resume }
+
+priv struct Press {
+    action: Action,
+    seen: presenter.Status,
+}
+
+@derive(Copy)
+priv struct Picture {
+    id: ui.ImageId = ui.ImageId.none(),
+    width: u64 = 0,
+    height: u64 = 0,
+}
+
+priv struct Table {
+    current: presenter.Status,
+    route: Option<routing.Route> = .None,
+    renewAt: u64 = 0,
+    pollAt: u64 = 0,
+    stop: bool = false,
+    next: Picture = Picture {},
+    live: Picture = Picture {},
+    pixels: str = "",
+    retired: Vec<ui.ImageId> = [],
+}
+
+priv fn stopped() -> presenter.Status {
+    presenter.Status {
+        generation: "", mode: "stopped", frame: 0, live: "", pending: false, stage: "",
+        digest: "", width: 0, height: 0, reviewed: false, stale: false,
+    }
+}
+
+priv fn retire(mut t: Table, picture: Picture) {
+    if !picture.id.is_none() { t.retired.push(picture.id) }
+}
+
+priv fn blank(mut t: Table) {
+    let next = std.mem.replace(mut t.next, Picture {})
+    let live = std.mem.replace(mut t.live, Picture {})
+    retire(mut t, next)
+    retire(mut t, live)
+    t.current = stopped()
+    t.pixels = ""
+    t.stop = false
+    t.route = .None
+}
+
+priv fn blocked() -> contract.Problem { issue("presenter.state") }
+
+priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Problem } {
+    let s = t.current
+    if s != press.seen || t.stop { fail blocked() }
+    if press.action is .Start {
+        if s.mode != "stopped" || t.route.is_some() { fail blocked() }
+        return Request { method: "presenter.start", params: std.json.encode(presenter.Start { deadline: now + presenter.LEASE_MS }) }
+    }
+    if s.generation.is_empty() { fail blocked() }
+    let control = std.json.encode(presenter.Control { generation: s.generation.clone() })
+    if press.action is .Stop { return Request { method: "presenter.stop", params: control } }
+    if s.pending { fail blocked() }
+    if press.action is .Stage(source) {
+        let stage = presenter.Stage { generation: s.generation.clone(), source: source.clone() }
+        return Request { method: "presenter.stage", params: std.json.encode(stage) }
+    }
+    if press.action is .Pause {
+        if s.mode != "running" || s.frame == 0 { fail blocked() }
+        return Request { method: "presenter.pause", params: control }
+    }
+    if press.action is .Continue {
+        if s.mode != "paused" || s.live.is_empty() { fail blocked() }
+        let keep = presenter.Confirm { generation: s.generation.clone(), digest: s.live.clone() }
+        return Request { method: "presenter.continue", params: std.json.encode(keep) }
+    }
+    if t.next.id.is_none() || s.stale || s.stage.is_empty() { fail blocked() }
+    let method = match press.action {
+        .Review => "presenter.review"
+        .Publish => if s.reviewed && s.mode == "running" { "presenter.publish" } else { fail blocked() }
+        .Resume => if s.reviewed && s.mode == "paused" { "presenter.resume" } else { fail blocked() }
+        _ => fail blocked()
+    }
+    let approval = presenter.Approval {
+        generation: s.generation.clone(), stage: s.stage.clone(), digest: s.digest.clone(),
+    }
+    Request { method, params: std.json.encode(approval) }
+}
+
+priv fn upkeep(t: Table, now: u64) -> Option<Request> {
+    let s = t.current
+    if s.generation.is_empty() { return .None }
+    if t.stop {
+        let stop = presenter.Control { generation: s.generation.clone() }
+        return .Some(Request { method: "presenter.stop", params: std.json.encode(stop) })
+    }
+    if now >= t.renewAt {
+        let renew = presenter.Lease { generation: s.generation.clone(), deadline: now + presenter.LEASE_MS }
+        return .Some(Request { method: "presenter.renew", params: std.json.encode(renew) })
+    }
+    if s.pending && now >= t.pollAt { return .Some(Request { method: "presenter.status", params: "{}" }) }
+    if !s.pending && !s.stage.is_empty() && t.next.id.is_none() && t.pixels.len() < s.width * s.height * 6 {
+        let part = presenter.Read { generation: s.generation.clone(), stage: s.stage.clone(), offset: t.pixels.len() }
+        return .Some(Request { method: "presenter.preview", params: std.json.encode(part) })
+    }
+    .None
+}
+
+priv fn mismatch() -> contract.Problem { issue("invalid.response") }
+
+priv fn preview(mut t: Table, value: str) fails { contract.Problem } {
+    let part = std.json.decode<presenter.Preview>(value) catch { std.json.Bad { .. } => fail mismatch() }
+    let s = t.current
+    if part.generation != s.generation || part.digest != s.digest || part.stage != s.stage ||
+        part.width != s.width || part.height != s.height || part.offset != t.pixels.len() ||
+        part.offset >= s.width * s.height * 6 ||
+        part.pixels.len() != std.num.min(presenter.CHUNK, s.width * s.height * 6 - part.offset) {
+        fail mismatch()
+    }
+    t.pixels.push(part.pixels)
+}
+
+priv fn apply_status(mut t: Table, reply: gmview.Reply, now: u64) fails { contract.Problem } {
+    if reply.method == "presenter.preview" { preview(mut t, reply.value)?; return }
+    let s = std.json.decode<presenter.Status>(reply.value) catch { std.json.Bad { .. } => fail mismatch() }
+    if s.mode == "stopped" {
+        blank(mut t)
+        return
+    }
+    if s.generation.is_empty() || (s.mode != "running" && s.mode != "paused") ||
+        (reply.method != "presenter.start" && s.generation != t.current.generation) ||
+        (!s.stage.is_empty() && (s.width == 0 || s.height == 0 || s.width > 4096 || s.height > 4096 ||
+            s.width * s.height > 8388608 || s.digest.len() != 64)) { fail mismatch() }
+    if reply.method == "presenter.publish" || reply.method == "presenter.resume" {
+        if !s.pending || s.live != t.current.digest || !s.stage.is_empty() { fail mismatch() }
+        let old = std.mem.replace(mut t.live, std.mem.replace(mut t.next, Picture {}))
+        retire(mut t, old)
+    } else if s.live != t.current.live || s.frame != t.current.frame {
+        fail mismatch()
+    }
+    if s.stage != t.current.stage {
+        let old = std.mem.replace(mut t.next, Picture {})
+        retire(mut t, old)
+        t.pixels = ""
+    } else if s.digest != t.current.digest || s.width != t.current.width || s.height != t.current.height {
+        fail mismatch()
+    }
+    t.pollAt = now + 100
+    t.current = move s
+}
+
+priv fn release(mut t: Table, mut w: ui.Window) needs { ui.WindowHost } {
+    for id in t.retired { w.release_image(id) }
+    t.retired.clear()
+}
+
+priv fn images(mut t: Table, mut w: ui.Window)
+    needs { ui.WindowHost, vault.Native } fails { contract.Problem } {
+    release(mut t, mut w)
+    let s = t.current
+    if t.pixels.is_empty() || t.pixels.len() != s.width * s.height * 6 { return }
+    let pixels = std.mem.replace(mut t.pixels, "")
+    if vault.digest("RGB8/${s.width}/${s.height}/$pixels") != s.digest { fail mismatch() }
+    let rgb = std.text.from_hex(pixels) catch { std.Malformed { .. } => fail mismatch() }
+    let id = w.upload_image(routing.rgba(rgb), s.width, s.height)
+    if id.is_none() { fail issue("preview.unavailable") }
+    t.next = Picture { id, width: s.width, height: s.height }
+}

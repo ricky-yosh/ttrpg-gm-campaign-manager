@@ -1,0 +1,231 @@
+namespace desktop;
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    sh.window_with(1, "Campaign GM", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: ui.app.Size.new(1180.0, 760.0), min: .Some(ui.app.Size.new(940.0, 600.0)),
+            visible: s.safe, close: .Ask,
+        },
+        capacity: 2048, screen_share_private: true,
+        motion: if s.c.reduced { .Reduced } else { .Full },
+    })
+    sh.on_close(.Close)
+    sh.on_change { info => .Changed(info) }
+    sh.on_quit(.Close)
+}
+
+priv fn tab(mut v: ui.View<Msg>, label: str, pane: Pane, current: Pane) {
+    let active = pane == current
+    let style = if active { v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(43, 81, 105, 1.0)), color: .Some(ui.Color.srgb(255, 255, 255, 1.0)),
+        pad: ui.Insets.xy(12.0, 7.0), radius: 6.0,
+    }) } else { ui.StyleId.none() }
+    v.button_styled(label, label, style, .Open(pane))
+}
+
+priv fn toolbar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.open_row("toolbar", ui.Box.row(7.0).with_h(.Fixed { pt: 36.0 }))
+    defer v.end(move bar)
+    if s.tab == .Import {
+        v.label("Import a map image")
+        v.button("cancel", "Cancel", .Cancel)
+        return
+    }
+    tab(mut v, "Records", .Records, s.tab)
+    tab(mut v, "Map", .Map, s.tab)
+    tab(mut v, "Puzzles", .Puzzle, s.tab)
+    tab(mut v, "Presenter", .Table, s.tab)
+    tab(mut v, "Settings", .Settings, s.tab)
+    v.key(.Char { ch: 107 }, ui.Mods { cmd: true }, .Find)
+    v.text_field("search", "Find command  ⌘K", s.query, ui.FieldSpec {}) { move change => .Query(move change) }
+    v.on_key(.Enter, ui.Mods {}, .Run)
+    let command = search(s)
+    let button = ui.Sizing.Fixed { pt: 160.0 }
+    if !command.is_empty() {
+        v.button_box("run", command, button, .Hug, ui.StyleId.none(), .Run)
+    } else if s.ctx.frame.quiet {
+        v.button_box("cue", "Recent changes", button, .Hug, ui.StyleId.none(), .Recent)
+    } else {
+        v.button_box("cue", "Commands  ⌘K", button, .Hug, ui.StyleId.none(), .Find)
+    }
+}
+
+priv fn image(picture: Picture, width: f32, height: f32, mut v: ui.View<Msg>) {
+    if picture.id.is_none() || width < 1.0 || height < 1.0 { return }
+    let scale = std.num.min(width / picture.width.to_f32(), height / picture.height.to_f32())
+    v.image("preview", ui.Size {
+        w: scale * picture.width.to_f32(), h: scale * picture.height.to_f32(),
+    }, picture.id)
+}
+
+priv fn press(t: Table, move action: Action) -> Msg {
+    .Show(Press { action: move action, seen: t.current.clone() })
+}
+
+priv fn show(t: Table, width: f32, height: f32, mut v: ui.View<Msg>) {
+    let x = t.current
+    if x.mode == "stopped" {
+        v.label("Start with a blank projector")
+        v.label("Keep the main display private. Use one dedicated external projector in extended mode.")
+        v.label("Check that mirroring is off, the desktop is neutral and notifications are hidden.")
+        v.button("start", "I checked the displays · Start blank", press(t, .Start))
+        return
+    }
+    v.label("Stage saved records, maps or a puzzle still. Check the full image for secrets before approving it.")
+    let gap: f32 = 16.0
+    let available = width - gap - 40.0
+    let panels = v.open_row("previews", ui.Box.fill().with_gap(gap))
+    defer v.end(move panels)
+    v.col("live", ui.Box.fill().with_w(.Fixed { pt: available * 0.3 }).with_gap(8.0)) { mut live =>
+        live.label(if x.pending { "Awaiting player" } else if x.mode == "paused" { "Live · Paused" } else { "Live" })
+        if t.live.id.is_none() { live.label("Blank") }
+        image(t.live, available * 0.3, height - 100.0, mut live)
+        if x.mode == "paused" && !x.pending {
+            live.button("keep", "Continue current · Discard Next", press(t, .Continue))
+        }
+    }
+    v.col("next", ui.Box.fill().with_gap(8.0)) { mut next =>
+        next.label("Next · Private preview")
+        if x.stage.is_empty() { next.label("Nothing staged"); return }
+        if t.next.id.is_none() { next.label("Checking pixels…"); return }
+        image(t.next, available * 0.7, height - 132.0, mut next)
+        if x.stale { next.label("Source changed. Stage a fresh copy.") }
+        else if !x.reviewed { next.button("review", "I reviewed these pixels", press(t, .Review)) }
+        else if x.mode == "paused" { next.button("resume", "Resume with Next", press(t, .Resume)) }
+        else { next.button("publish", "Publish Next", press(t, .Publish)) }
+    }
+}
+
+priv fn workspace(s: State, mut v: ui.View<Msg>) {
+    let root = v.open_row("workspace", ui.Box.fill().with_gap(12.0))
+    defer v.end(move root)
+    let side = ui.Box.fill().with_w(.Fixed { pt: 320.0 })
+    match s.tab {
+        .Records => v.col("forms", ui.Box.fill()) { mut view =>
+            gmforms.draw(s.forms, s.c, s.ctx, mut view) { move msg => .Form(move msg) }
+        }
+        .Map => {
+            v.col("map", ui.Box.fill()) { mut view =>
+                gmmap.draw(s.board, s.c, s.ctx, mut view) { move msg => .Board(move msg) }
+            }
+            if plans(s) {
+                v.col("plans", side) { mut view =>
+                    gmauthor.draw(s.author, s.c, s.ctx, mut view) { move msg => .Plan(move msg) }
+                }
+            }
+        }
+        .Puzzle => v.col("puzzles", ui.Box.fill()) { mut view =>
+            gmpuzzle.draw(s.puzzle, s.c, s.ctx, mut view) { move msg => .Puzzle(move msg) }
+        }
+        .Settings => v.col("settings", ui.Box.fill()) { mut view =>
+            gmactivity.settings(s.activity, s.c, s.ctx, mut view) { move msg => .Activity(move msg) }
+        }
+        .Import => v.col("browser", ui.Box.fill()) { mut view =>
+            launchpad.draw(s.files, mut view) { move msg => .File(move msg) }
+        }
+        .Table => v.col("display", ui.Box.fill().with_gap(12.0)) { mut view =>
+            if !s.ctrl.trusted { view.label("GM control disconnected. Reopen the campaign to start again.") }
+            else {
+                let w = if panel(s) { s.width - 332.0 } else { s.width }
+                show(s.table, w, s.height - 172.0, mut view)
+            }
+        }
+    }
+    if panel(s) {
+        v.col("history", side) { mut view =>
+            gmactivity.draw(s.activity, s.c, s.ctx, mut view) { move msg => .Activity(move msg) }
+        }
+    }
+}
+
+priv fn state_label(s: State) -> str {
+    if !s.ctrl.trusted { return "GM control lost · Reopen the campaign for edits" }
+    if s.c.isolated { return "Campaign identity changed · Drafts isolated" }
+    if s.c.cache.stale { return "Reconnecting · Drafts retained" }
+    let saved = "Revision ${s.c.cache.cursor}"
+    if s.c.drafts.is_empty() { return saved }
+    "$saved · ${s.c.drafts.len()} drafts"
+}
+
+priv fn player_label(t: Table) -> str {
+    let x = t.current
+    if t.stop { return "Stopping…" }
+    if x.mode == "stopped" { return "Player off" }
+    if x.pending { return "Waiting for player" }
+    if x.frame == 0 { return "Player blank" }
+    if x.mode == "paused" { return "Paused · Frame ${x.frame}" }
+    "Live · Frame ${x.frame}"
+}
+
+priv fn status(s: State, mut v: ui.View<Msg>) {
+    let row = v.open_row("status", ui.Box.row(8.0).with_h(.Fixed { pt: 34.0 }))
+    defer v.end(move row)
+    if s.closeAsked {
+        v.label("Leave the campaign? Unsaved work will be lost. Submitted changes may still finish.")
+        v.space()
+        v.button("keep", "Keep editing", .Cancel)
+        v.button("close", "Leave", .Discard)
+        return
+    }
+    if s.reverse is .Some(action) && !action.target.is_empty() {
+        let verb = if action.direction == .Undo { "Undo" } else { "Redo" }
+        let prompt = if s.c.cache.cutoff >= s.clearing &&
+            client.operation(s.c, action.target) is .Some(entry) {
+            let more = if entry.targets.len() > 1 { " and ${entry.targets.len() - 1} more" } else { "" }
+            "$verb revision ${entry.revision} · ${entry.targets[0]}$more?"
+        } else { "$verb the latest eligible change in this campaign?" }
+        v.text_box("prompt", prompt, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none())
+        v.button("cancel", "Cancel", .Cancel)
+        v.button("confirm", verb, .Reverse(action.clone()))
+        return
+    }
+    if s.ctrl.trusted && client.ready(s.c) && s.tab != .Import {
+        v.button("undo", "Undo", .Review(.Undo))
+        v.button("redo", "Redo", .Review(.Redo))
+    }
+    if s.back.is_some() && s.tab != .Import { v.button("back", "Back", .Back) }
+    if s.tab == .Map { v.button("plans", if plans(s) { "Hide plans" } else { "Show plans" }, .Authoring) }
+    v.label(state_label(s))
+    let text = if s.notice.is_empty() { client.summary(s.c) } else { s.notice.clone() }
+    v.text_box("message", text, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none())
+    if !text.is_empty() { v.button("clear", "Dismiss", .Dismiss) }
+}
+
+priv fn table_bar(s: State, mut v: ui.View<Msg>) {
+    let row = v.open_row("player", ui.Box.row(8.0).with_h(.Fixed { pt: 36.0 }))
+    defer v.end(move row)
+    let t = s.table
+    let x = t.current
+    v.label(player_label(t))
+    if x.mode == "stopped" {
+        v.label("Only published content appears on the player display.")
+        return
+    }
+    if s.tab == .Import { v.space(); v.button("stop", "Stop", .Stop); return }
+    if x.stale { v.label("Next needs restaging") }
+    else if !x.stage.is_empty() { v.button("inspect", "Inspect Next", .Open(.Table)) }
+    v.space()
+    let id = selected(s)
+    if !x.pending && allowed_source(s, id) {
+        if id.starts_with("map:") {
+            let scene = "scene:${id[4..id.len()]}"
+            if allowed_source(s, scene) { v.button("trace", "Stage tracing", press(t, .Stage(scene))) }
+        }
+        v.button("stage", if s.tab == .Puzzle { "Stage puzzle still" } else { "Stage saved selection" }, press(t, .Stage(id)))
+    }
+    if !x.pending && x.mode == "running" && x.frame > 0 {
+        v.button("pause", "Pause", press(t, .Pause))
+    }
+    v.button("stop", "Stop", .Stop)
+}
+
+priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
+    let box = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { top: 32.0, left: 16.0, right: 16.0, bottom: 10.0 } }
+    let root = v.open_col("root", box)
+    defer v.end(move root)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    toolbar(s, mut v)
+    workspace(s, mut v)
+    status(s, mut v)
+    table_bar(s, mut v)
+}

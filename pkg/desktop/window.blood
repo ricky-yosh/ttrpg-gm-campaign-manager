@@ -1,0 +1,143 @@
+namespace desktop;
+
+priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
+    let slot = r.take_slot(0)
+    if move slot is .Some(window) {
+        defer r.restore_slot(0, move window)
+        let scene = window.session.scene
+        s.focus = scene.focused()
+        if s.tab == .Records && s.focus != query_id() {
+            for field in scene.slab.v.fields {
+                if field.id == s.focus { s.lastField = s.focus; break }
+            }
+        }
+        let composing = !s.c.editor.composition.is_empty()
+        s.c.editor.composition = std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
+        if composing && s.c.editor.composition.is_empty() { refresh(mut s) }
+        client.hold(mut s.c, scene.hovered() == cue_id() || s.focus == cue_id(), now)
+    }
+}
+
+priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
+    let last = s.ctx.frame
+    if !s.changed && !last.quiet && last.highlights.is_empty() { return }
+    s.ctx.view = match s.tab {
+        .Records => gmforms.view(s.forms, s.c)
+        .Map => gmmap.view(s.board, s.c)
+        _ => client.View {}
+    }
+    if s.focus == query_id() { s.ctx.view.typing = true }
+    s.ctx.detail = gmactivity.detail(s.activity, s.c, s.ctx.view)
+    s.ctx.frame = client.frame(mut s.c, s.ctx.view, now)
+    s.changed = false
+    r.invalidate(1)
+}
+
+priv fn resources(mut s: State, mut r: ui.app.Runner<u64, Msg>)
+    needs { ui.WindowHost, routing.Native, vault.Native } fails { contract.Problem } {
+    let slot = r.take_slot(0)
+    if move slot is .Some(window) {
+        defer r.restore_slot(0, move window)
+        if !s.copy.is_empty() {
+            let frozen = std.mem.replace(mut s.copy, "")
+            if s.tab != .Settings || !routing.guard() { fail issue("display.unsafe") }
+            s.notice = if window.sh.clipboard_write(frozen) { "Copied report" } else { "Clipboard unavailable" }
+            s.changed = true
+        }
+        if s.changed {
+            gmmap.resources(mut s.board, mut window.sh)
+            images(mut s.table, mut window.sh)?
+        }
+    } else { fail issue("window.closed") }
+}
+
+priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
+    needs { routing.Native, ipc.Native, diagnostics.Log } {
+    let wasSafe = s.safe
+    let ok = routing.guard()
+    if s.safe != ok { s.safe = ok; s.changed = true }
+    if !ok {
+        s.copy = ""
+        s.press = .None
+        gmmap.cancel(mut s.board)
+        if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "display.unsafe") }
+        if wasSafe && s.ctrl.trusted {
+            s.suspended = s.ctrl.port == .Puzzle && !s.ctrl.method.is_empty()
+            suspend(mut s)
+        }
+        if s.table.route.is_some() {
+            disarm(mut s, mut channel) catch { contract.Problem { .. } => lose(mut s, mut link, mut channel) }
+        }
+        let _ = gmactivity.service(mut s.activity, false)
+    }
+}
+
+priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.Link, mut channel: ipc.Client)
+    needs { ipc.Native, routing.Native, diagnostics.Log, std.sys.Fs, ui.WindowHost, vault.Native } {
+    let now = ipc.now_ms()
+    s.ctx.nowMs = now
+    feedback(mut s, mut r, now)
+    controls(mut s, mut channel, now) catch {
+        e => { s.notice = explain(e.kind); lose(mut s, mut link, mut channel) }
+    }
+    data(mut s, mut link, now)
+    if s.safe {
+        if s.tab == .Import && s.files.pending { launchpad.load(mut s.files); s.changed = true }
+        if gmactivity.service(mut s.activity, true) { s.changed = true }
+        resources(mut s, mut r) catch {
+            e => {
+                s.notice = explain(e.kind)
+                s.changed = true
+                if e.kind == "display.unsafe" { guard(mut s, mut link, mut channel) }
+                else { lose(mut s, mut link, mut channel) }
+            }
+        }
+    }
+    redraw(mut s, mut r, now)
+    r.set_idle_wait_ms(if !s.ctrl.method.is_empty() { 4 } else { 40 })
+}
+
+priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env }
+    fails { contract.Problem } {
+    let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    defer { routing.close() }
+    defer {
+        ipc.abort(mut channel)
+        blank(mut s.table)
+        let _ = r.with_window(1) { mut w =>
+            gmmap.close(mut s.board, mut w)
+            release(mut s.table, mut w)
+        }
+    }
+    r.wake_now()
+    if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("window.open") }
+    if !routing.guard() { fail issue("display.unsafe") }
+    s.safe = true
+    s.changed = true
+    resize(mut s)
+    r.wake_now()
+    while true {
+        guard(mut s, mut link, mut channel)
+        if !r.next(mut s, shell, draw, on) { break }
+        guard(mut s, mut link, mut channel)
+        service(mut s, mut r, mut link, mut channel)
+    }
+}
+
+/// Authenticate the inherited private stream before paying for native UI
+/// startup. The foreground owns it until it is aborted before the worker joins.
+pub fn run(path: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log,
+        std.sys.Fs, std.sys.Env, std.tasks.Tasks }
+    fails { contract.Problem } {
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let hello = handshake(mut channel)?
+    let owner = ipc.sibling("campaign-owner")?
+    gmdata.run(path, owner, hello) { mut link =>
+        window(mut channel, mut link)?
+    }
+}

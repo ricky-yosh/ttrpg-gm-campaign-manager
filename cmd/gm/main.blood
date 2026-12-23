@@ -1,0 +1,16 @@
+namespace gm;
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Native,
+        std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        desktop.run(args[0]) catch {
+            contract.Problem { kind, .. } => {
+                std.sys.Stdio.eprintln(kind)
+                return 1
+            }
+        }
+        0
+    }
+}
