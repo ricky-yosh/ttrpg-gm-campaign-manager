@@ -1,20 +1,26 @@
 namespace engine
 
 priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
-    needs { vault.Native, artwork.Native } fails { contract.Problem } {
+    needs { vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     let candidate = presenter.Candidate {}
     let sources: Set<str> = Set.new()
     let generation = if method == "presenter.start" { vault.nonce() } else { "" }
     if method == "presenter.stage" {
         let source = presenter.stage_request(raw)?.source
-        let path = owner.path.clone()
-        let art = artwork.build(owner.state.rows, source) { hash =>
-            let _ = sources.insert(hash.clone())
-            try vault.read(path, hash)
-        }?
-        candidate = presenter.Candidate {
-            width: art.width, height: art.height, pixels: art.pixels, dependencies: art.dependencies,
+        if source.starts_with("puzzle:") {
+            candidate = puzzle_candidate(mut owner, source)?
+        } else {
+            let path = owner.path.clone()
+            let art = artwork.build(owner.state.rows, source) { hash =>
+                let _ = sources.insert(hash.clone())
+                try vault.read(path, hash)
+            }?
+            candidate = presenter.Candidate {
+                width: art.width, height: art.height, pixels: art.pixels, dependencies: art.dependencies,
+            }
         }
+    } else {
+        sync_puzzle(mut owner)
     }
     let response = presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
         data => vault.digest(data)
@@ -35,11 +41,15 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
 
 priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
-    needs { std.sys.Fs, vault.Native, artwork.Native } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
     bound(owner, session)?
     let ctx = context(owner, session)
     if session.role == "gm" && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if method.starts_with("puzzle.") {
+        if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+        return puzzle_control(mut owner, method, raw)?
+    }
     if method.starts_with("presenter.") {
         if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
         return control(mut owner, session, method, raw, nowMs)?
@@ -90,7 +100,7 @@ priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, no
 /// database precedes logging. Unknown outcomes require recovery by receipt.
 pub fn dispatch(mut owner: Owner, session: wire.Session, method: str, params: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
-    needs { std.sys.Fs, vault.Native, artwork.Native, diagnostics.Log } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log } fails { contract.Problem } {
     let outcome = try route(mut owner, session, method, params, nowMs, beforeCommit)
     match outcome {
         .Ok(raw) => raw,

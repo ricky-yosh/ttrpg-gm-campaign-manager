@@ -16,6 +16,7 @@ pub linear struct Owner {
     priv stagedMedia: Set<str> = Set.new(),
     priv liveMedia: Set<str> = Set.new(),
     priv display: presenter.Owner,
+    priv game: puzzlerun.Session = puzzlerun.Session.new(),
     priv plans: structure.Plans,
     priv uncertain: bool = false,
 }
@@ -37,8 +38,9 @@ pub fn open(server: ipc.Server) -> Owner
     }
 }
 
-pub fn close(move owner: Owner) needs { std.sys.Fs } fails { contract.Problem } {
-    let Owner { db, .. } = move owner
+pub fn close(move owner: Owner) needs { std.sys.Fs, puzzlerun.Native } fails { contract.Problem } {
+    let Owner { db, game, .. } = move owner
+    puzzlerun.close(mut game)
     storage.close(move db)?
 }
 
@@ -60,19 +62,21 @@ pub fn connected(mut owner: Owner, session: wire.Session) fails { contract.Probl
     if session.role == "gm" { presenter.attach(mut owner.display, session.id)? }
 }
 
-pub fn disconnect(mut owner: Owner, session: wire.Session) {
+pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Native } {
     release_transfers(mut owner.transfers, session.id)
     let _ = owner.streams.remove(session.id)
     if session.role == "gm" && presenter.detach(mut owner.display, session.id) {
+        puzzlerun.close(mut owner.game)
         structure.expire(mut owner.plans, 0, 0)
     }
 }
 
-pub fn tick(mut owner: Owner, nowMs: u64) -> bool {
+pub fn tick(mut owner: Owner, nowMs: u64) -> bool needs { puzzlerun.Native } {
     sweep_transfers(mut owner.transfers, nowMs)
     owner.streams.for_each_mut { _id, mut stream => sync.expire(mut stream, nowMs) }
     let stopped = presenter.tick(mut owner.display, nowMs)
     let window = presenter.control(owner.display)
+    if window == 0 { puzzlerun.close(mut owner.game) } else { sync_puzzle(mut owner) }
     structure.expire(mut owner.plans, window, nowMs)
     stopped && window == 0
 }

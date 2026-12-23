@@ -18,12 +18,12 @@ priv fn test_edit(client: wire.Session, key: str, puts: Vec<contract.Put>) -> co
 }
 
 priv fn submit(mut owner: Owner, session: wire.Session, edit: contract.Edit) -> str
-    needs { std.sys.Fs, vault.Native, artwork.Native } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     route(mut owner, session, "campaign.edit", std.json.encode(edit), 1) { _key => .None }?
 }
 
 test "receipt precedes guards, never precedes authorization, and rollback leaves no effect" {
-    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native } {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-receipt-")?
         defer tmp.close()?
         let path = tmp.join("campaign.campaign")?
@@ -74,7 +74,7 @@ test "receipt precedes guards, never precedes authorization, and rollback leaves
 }
 
 test "backup preserves media, tombstones and retry keys while restore starts a new history" {
-    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native } {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-restore-")?
         defer tmp.close()?
         let path = tmp.join("source.campaign")?

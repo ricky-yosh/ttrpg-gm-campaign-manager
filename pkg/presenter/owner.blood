@@ -32,6 +32,14 @@ pub fn control(p: Owner) -> u64 { p.gm }
 
 pub fn armed(p: Owner) -> bool { !p.generation.is_empty() }
 
+/// A puzzle still depends on the lifetime of its game. Subsequent moves in
+/// that game do not modify the snapshot. Published bytes belong to Live.
+pub fn sync_puzzle(mut p: Owner, session: str) {
+    if !p.next.image.puzzleSession.is_empty() && p.next.image.puzzleSession != session {
+        p.next = Next {}
+    }
+}
+
 pub fn attach(mut p: Owner, gm: u64) fails { contract.Problem } {
     if p.gm != 0 || gm == 0 || gm == p.lastGm {
         fail contract.Problem { kind: "access.denied" }
@@ -142,11 +150,19 @@ priv fn stage(
 ) fails { contract.Problem } {
     same(p, request.generation)?
     let n = length(candidate.width, candidate.height)?
-    if !hex(candidate.pixels, n) || !candidate.dependencies.contains(request.source) {
-        fail contract.Problem { kind: "invalid.params" }
+    if !hex(candidate.pixels, n) { fail contract.Problem { kind: "invalid.params" } }
+    if request.source.starts_with("puzzle:") {
+        if !hex(candidate.puzzleSession, 32) || !request.source.starts_with("puzzle:${candidate.puzzleSession}_") ||
+            !candidate.dependencies.is_empty() {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+    } else {
+        if !candidate.puzzleSession.is_empty() || !candidate.dependencies.contains(request.source) {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        let .Some(source) = rows.get_view(request.source) else { fail contract.Problem { kind: "conflict.version" } }
+        if source.body == "null" || stale(candidate, rows) { fail contract.Problem { kind: "conflict.version" } }
     }
-    let .Some(source) = rows.get_view(request.source) else { fail contract.Problem { kind: "conflict.version" } }
-    if source.body == "null" || stale(candidate, rows) { fail contract.Problem { kind: "conflict.version" } }
     let hash = fingerprint(candidate.width, candidate.height, candidate.pixels, digest)
     if !hex(hash, 64) { fail contract.Problem { kind: "invalid.params" } }
     if p.serial == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }

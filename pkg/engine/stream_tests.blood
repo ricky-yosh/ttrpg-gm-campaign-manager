@@ -1,7 +1,7 @@
 namespace engine
 
 priv fn stream_part(mut owner: Owner, session: wire.Session, method: str, params: str, now: u64) -> sync.Part
-    needs { std.sys.Fs, vault.Native, artwork.Native } fails { contract.Problem } {
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
     let raw = route(mut owner, session, method, params, now) { _key => .None }?
     if wire.result("service", raw)?.len() > owner.streamLimits.frame + 1 {
         fail contract.Problem { kind: "limit.exceeded" }
@@ -10,7 +10,7 @@ priv fn stream_part(mut owner: Owner, session: wire.Session, method: str, params
 }
 
 test "small watch frames retain the barrier, expire once and never revive a continuation" {
-    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native } {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-stream-")?
         defer tmp.close()?
         let path = tmp.join("service.campaign")?

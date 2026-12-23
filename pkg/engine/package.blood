@@ -18,5 +18,6 @@ Package {
         Dep { name: "presenter" }
         Dep { name: "structure" }
         Dep { name: "artwork", allow_ffi: true }
+        Dep { name: "puzzlerun", allow_ffi: true }
     ]
 }
