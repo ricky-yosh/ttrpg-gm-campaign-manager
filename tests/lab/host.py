@@ -1,4 +1,4 @@
-"""Headless process controls shared by fixed trials and the Presenter driver."""
+"""Original host shared only by the pending Mac comparisons."""
 from contextlib import ExitStack
 import hashlib
 import json
@@ -140,13 +140,14 @@ def transfer_pages(peer, first):
 
 class Trial:
     def __init__(self, dev=ROOT / "build/dev", release=ROOT / "build/release", *,
-                 distribution=False, gm=None, debug=True):
+                 distribution=False, gm=None, debug=False):
         self.dev, self.release = Path(dev).resolve(), Path(release).resolve()
         self.campaign = self.release / "campaign"
         self.lab = self.dev / "campaign-lab-owner"
         self.distribution = distribution
         self.gm_binary = Path(gm).resolve() if gm else None
-        self.debug_channel = debug
+        if debug:
+            raise ValueError("Use scripts/test-debug.sh for Debug checks.")
         self.trace = []
         self.binding = None
         self.owner = self.receiver = self.data = None
@@ -265,20 +266,9 @@ class Trial:
                     raise AssertionError("wrong trusted GM binding")
                 if self.gm_binary and fresh.get("proof"):
                     raise AssertionError("native GM disclosed its data proof")
-                if self.binding:
-                    for key in ("campaign", "epoch", "packageId"):
-                        if fresh[key] != self.binding[key]:
-                            raise AssertionError("restart changed package")
-                    if fresh["nonce"] == self.binding["nonce"]:
-                        raise AssertionError("owner nonce reused")
-                    if self.debug_channel:
-                        self._reject_binding(self.binding)
                 self.binding = fresh
                 self.editor = None
-                if self.debug_channel:
-                    self.test.call("hello", self.test_binding())
-                else:
-                    self.test.close()
+                self.test.close()
             self.data = Channel(self._bridge(), "data", self.record)
             self.ordinary.callback(self.data.close)
             head = self.rpc("state.head")
@@ -290,18 +280,6 @@ class Trial:
             self.stop()
             raise
 
-    def test_binding(self):
-        return dict(self.binding, capabilities=[], proof="")
-
-    def _reject_binding(self, binding):
-        try:
-            self.test.call("hello", dict(binding, capabilities=[], proof=""))
-        except Problem as error:
-            if error.kind != "binding.mismatch":
-                raise
-        else:
-            raise AssertionError("stale test binding accepted")
-
     def stop(self):
         try:
             self.session.close()
@@ -312,18 +290,6 @@ class Trial:
                 self._reap(process)
             if self.receiver is not None:
                 self.blank()
-
-    def restart(self):
-        self.stop()
-        self.launch()
-
-    def kill(self):
-        self.ordinary.close()
-        process, self.owner = self.owner, None
-        process.kill()
-        process.communicate(timeout=TIMEOUT)
-        self.record("owner", "kill", process.returncode)
-        self.stop()
 
     def cli(self, method, params=None):
         result = self.run(self.campaign, "--package", self.package, "rpc", method, encode(params or {}))
@@ -469,21 +435,3 @@ class Trial:
         finally:
             self.sink.close()
             self._reap(process)
-
-    def debug(self, *args, check=True):
-        with self.ordinary_socket() as client:
-            result = self.run(self.dev / "campaign-debug", *args, sockets=(self.test.sock, client),
-                              check=check, timeout=600)
-        return json.loads(result.stdout) if check else result
-
-    def arm(self, key):
-        return self.debug("arm", "save.before_commit", "--key", key)
-
-    def fault(self):
-        return self.test.call("debug.status")
-
-    def disconnect_debug(self):
-        self.test.sock.shutdown(socket.SHUT_WR)
-        if self.test.reader.read(1):
-            raise AssertionError("unread Debug response")
-        self.test.close()

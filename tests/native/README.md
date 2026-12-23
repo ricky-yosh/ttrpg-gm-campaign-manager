@@ -49,7 +49,8 @@ Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
 [incident](mac_incident.blood) needs an unprivileged user. [puzzle](lanterns.blood)
 drives J3-P.2. [gate-h](sandbox.blood) is the separate development probe using
 the fixed synthetic bundle, Node with TypeScript stripping and `sandbox-exec`.
-Keep the [manual gates](../../docs/architecture/gates.md) open.
+Use the [paired Mac checks](mac-comparison.md) before retiring their Python
+references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
 ## Evidence
 

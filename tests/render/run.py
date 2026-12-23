@@ -1,4 +1,4 @@
-"""Run headless J3-M checks from the repository root with the real lab owner."""
+"""Mac CoreText comparator for 960×540 cards, with optional delivery."""
 import argparse
 import gzip
 import hashlib
@@ -19,7 +19,6 @@ sys.path.insert(0, str(ROOT / "tests"))
 from lab import host
 from lab.host import Problem, Trial
 from reveal import sink
-import fixtures
 
 
 def sha(data):
@@ -35,27 +34,10 @@ def denied(kind, call, *args):
     raise AssertionError(f"expected {kind}")
 
 
-def write(t, key, **fields):
-    return dict(campaign=t.binding["campaign"], epoch=t.binding["epoch"], key=key, **fields)
-
-
 def seed(t, records):
     rows = [dict(id=key, body=value) for key, value in records.items()]
     saved = t.cli("campaign.edit", t.mutation("seed", dict.fromkeys(records, "0"), rows=rows))
     assert saved["revision"] == "1"
-
-
-def apply(t, key, version, ops):
-    request = dict(map="map:m", version="1", sceneVersion=version, operations=ops)
-    offer = t.cli("map.propose", request)
-    ref = dict(id=offer["id"], version=offer["version"])
-    review = t.gm("map.review", ref)
-    assert review["offer"] == offer and review["expected"]["scene:m"] == version
-    receipt = t.gm("map.apply", write(t, key, **ref, digest=offer["digest"]))
-    scene = t.gm_data("record.get", {"id": "scene:m"})
-    assert receipt["undoable"] and receipt["versions"]["scene:m"] == scene["version"]
-    assert scene["body"] == next(r["body"] for r in review["after"] if r["id"] == "scene:m")
-    return scene
 
 
 class Screen:
@@ -173,93 +155,6 @@ class Screen:
         self.record("stop", blank)
 
 
-def private_edit(screen, client, key, version):
-    t = screen.t
-    request = t.mutation(key, {"note:n": version, "session:s": "1"},
-                         rows=[dict(id="note:n", body=dict(session="session:s", text=key))])
-    result = client("campaign.edit", request)
-    row = t.rpc("record.get", dict(id="note:n"))
-    assert row["body"]["text"] == key and row["version"] == result["revision"]
-    screen.observe(key)
-    return result["revision"]
-
-
-def lane(display, x, end):
-    t, log = display.t, display.log
-    log["route"] = [x, end]
-    seed(t, fixtures.town(t))
-    first = apply(t, "lane", "0", fixtures.tracing(x, end))
-    fixtures.private_geometry(first["body"], x, end)
-    log["privateGeometry"] = sha(json.dumps(first["body"], sort_keys=True).encode())
-    a, b = fixtures.expected(False), fixtures.expected(True)
-    display.start()
-    denied("access.denied", t.gm, "presenter.stage", dict(generation=t.generation, source="map:m"))
-    assert not display.observe("scan-denied")["stage"]
-    display.promote("publish", display.stage("scene:m", a), a)
-
-    # Two independent fresh approvals of retained pixels still require ACKs.
-    version = private_edit(display, t.cli, "cli-while-running", "1")
-    display.promote("publish", display.stage("scene:m", a), a)
-    display.pause()
-    same = display.stage("scene:m", a)
-    private_edit(display, t.gm_data, "gm-while-paused", version)
-    display.promote("resume", same, a)
-    display.pause()
-
-    clue = apply(t, "admit", first["version"], [dict(reveal=dict(group="inn", part="clue", visible=True))])
-    assert display.observe("admit")["mode"] == "paused"
-    old = display.stage("scene:m", b)
-    changed = apply(t, "move", clue["version"], [dict(move=dict(group="inn", x=1, y=1))])
-    assert changed["body"] != clue["body"]
-    assert display.observe("move")["stale"]
-    denied("conflict.version", t.gm, "presenter.resume", old)
-    assert display.observe("stale-after-apply")["mode"] == "paused"
-    undo = t.gm("history.undo", write(t, "undo-move", target="move"))
-    restored = t.gm_data("record.get", {"id": "scene:m"})
-    assert restored["body"] == clue["body"] and restored["version"] == undo["revision"]
-    assert int(restored["version"]) > int(changed["version"])
-    assert display.observe("undo")["stale"]
-    denied("conflict.version", t.gm, "presenter.resume", old)
-    assert display.observe("stale-after-undo")["mode"] == "paused"
-    log["sceneVersions"] = [r["version"] for r in (first, clue, changed, restored)]
-    display.promote("resume", display.stage("scene:m", b), b)
-    display.pause()
-    display.stop()
-    display.start()
-    display.promote("publish", display.stage("scene:m", b), b)
-    display.stop()
-
-
-def reveal(display):
-    # Replay the committed result of a 128x128 brush travelling down the
-    # right half. This exercises the owner, not gesture input or a GUI.
-    t, log, side = display.t, display.log, display.size["width"]
-    mask = ("f" * 32 + "0" * 32) * 256
-    seed(t, {"map:m": dict(name="Plain", width=side, height=side, fogWidth=256, fogHeight=256),
-             "fog:f": dict(map="map:m", cells=mask)})
-    apply(t, "landscape", "0", fixtures.clue_floor(side))
-    hidden = dict(map="map:m", x=side * 3 // 4, y=side // 2, hidden=True)
-    t.cli("campaign.edit", t.mutation("token", {"map:m": "1", "token:t": "0"},
-                                      rows=[dict(id="token:t", body=hidden)]))
-    a, b = fixtures.halves(side)
-    display.start()
-    display.promote("publish", display.stage("map:m", a), a)
-    display.pause()
-    spans = [[row, 128, 256] for row in range(256)]
-    request = t.mutation("fog", {"map:m": "1", "fog:f": "1"}, id="fog:f", map="map:m", value=1, runs=spans)
-    before = monotonic_ns()
-    receipt = t.cli("fog.edit", request)
-    log["cliReceiptNs"] = monotonic_ns() - before
-    after = t.gm_data("record.get", {"id": "fog:f"})
-    assert receipt["undoable"] and receipt["revision"] == after["version"]
-    assert after["body"]["cells"] == "f" * 16384
-    log["changedCells"] = (int(mask, 16) ^ int(after["body"]["cells"], 16)).bit_count()
-    assert log["changedCells"] == 32768
-    assert display.observe("reveal-stroke")["mode"] == "paused"
-    display.promote("resume", display.stage("map:m", b), b)
-    display.stop()
-
-
 def cards(screen, publish):
     # System text can vary by platform. Compare matched public content
     # with and without private names, notes, descriptions and links.
@@ -303,11 +198,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dev", type=Path, default=ROOT / "build/dev")
     parser.add_argument("--release", type=Path, default=ROOT / "build/release")
-    parser.add_argument("--large", action="store_true", help="Check 2048² artwork and card deliveries with a large-frame receiver")
+    parser.add_argument("--large", action="store_true", help="Also deliver the two 960×540 cards")
     args = parser.parse_args()
-    paths = [Path(__file__), Path(fixtures.__file__), Path(host.__file__), Path(sink.__file__),
+    if sys.platform != "darwin":
+        parser.error("CoreText requires macOS")
+    paths = [Path(__file__), Path(host.__file__), Path(sink.__file__),
              args.release / "campaign", args.dev / "campaign-lab-owner"]
-    evidence = dict(cases=["J3-M.1", "J3-M.2"], os=platform.platform(), arch=platform.machine(),
+    evidence = dict(cases=["CoreText cards"], os=platform.platform(), arch=platform.machine(),
                     command=sys.argv, adapter="host-v1", protocol="1.0",
                     python=sys.version, sha256={p.name: sha(p.read_bytes()) for p in paths},
                     scope="headless receiver redraw intent, synthetic private details",
@@ -329,13 +226,6 @@ def main():
         return log
 
     try:
-        left = exercise("west", 24, 12, lane, 5, 9)
-        right = exercise("east", 24, 12, lane, 16, 11)
-        assert left["privateGeometry"] != right["privateGeometry"]
-        assert left["deliveries"] == right["deliveries"]
-        assert [d["redraw"] for d in left["deliveries"]] == [True, False, False, True, True]
-        side = 2048 if args.large else 256
-        exercise("fog", side, side, reveal)
         exercise("cards", 960, 540, cards, args.large)
         assert evidence["sha256"] == {p.name: sha(p.read_bytes()) for p in paths}
         evidence["passed"] = True
