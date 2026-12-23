@@ -1,0 +1,7 @@
+Package {
+    name: "diagnostics"
+    deps: [Dep { name: "contract" }]
+    caps: [.Clock, .Env, .Random]
+    test_caps: [.Fs]
+    ffi: Ffi { symbols: ["sysctlbyname"] }
+}
