@@ -1,0 +1,97 @@
+namespace gmforms;
+
+/// Native single-line fields normally fold whitespace. Keep committed bytes
+/// intact, including empty lines, CRLF, tabs and a final newline.
+priv fn field(value: str) -> ui.TextField {
+    let end = value.len()
+    ui.TextField { value: value.clone(), selection: ui.FieldSelection { anchor: end, caret: end } }
+}
+
+priv fn lines(value: str) -> Vec<ui.TextField> {
+    let result: Vec<ui.TextField> = []
+    let start: u64 = 0
+    for i in 0..value.len() {
+        if value.byte(i) == '\n' {
+            result.push(field(value[start..i].clone()))
+            start = i + 1
+        }
+    }
+    result.push(field(value[start..value.len()].clone()))
+    result
+}
+
+priv fn value(f: Form, key: str) -> str {
+    let .Some(items) = f.fields.get_view(key) else { return "" }
+    let result = ""
+    for i in 0..items.len() {
+        if i > 0 { result.push("\n") }
+        result.push(items[i].value)
+    }
+    result
+}
+
+priv fn field_id(id: str, key: str, line: u64) -> ui.Id {
+    ui.key("root").child("workspace").child("forms").child("records").child(id)
+        .child("body").child(key).child("line/$line")
+}
+
+priv fn point(mut s: State, mut c: client.State, key: str, line: u64, field: ui.TextField) {
+    s.typing = true
+    c.editor.focus = "${s.form.base.id}/$key/$line"
+    c.editor.caret = field.selection.caret
+    c.editor.anchor = field.selection.anchor
+}
+
+priv fn edit_line(mut s: State, mut c: client.State, key: str, line: u64,
+                  change: ui.FieldChange) -> bool fails { contract.Problem } {
+    let .Some(current) = s.form.fields.get_view(key) else { fail invalid() }
+    if line >= current.len() { fail invalid() }
+    if change.basis is .Some(rev) && rev != current[line].rev { fail conflict() }
+    let .Some(items) = s.form.fields.remove(key) else { fail invalid() }
+    let target = line
+    let changed = false
+    if (change.operation is .Paste || change.operation is .Commit) &&
+        (change.text.contains("\n") || change.text.contains("\t") || change.text.contains("\r")) {
+        items[line].select(change.selection.anchor, change.selection.caret)
+        let sel = items[line].selection
+        let source = items[line].value.clone()
+        let before = source[0..sel.start()].clone()
+        let after = source[sel.end()..source.len()].clone()
+        let part = lines("$before${change.text}$after")
+        let _ = items.try_remove(line)
+        for i in 0..part.len() {
+            items.insert(line + i, part[i].clone()) catch { std.NotFound { .. } => fail invalid() }
+        }
+        target = line + part.len() - 1
+        let caret = items[target].value.len() - after.len()
+        items[target].select(caret, caret)
+        s.focus = .Some(field_id(s.form.base.id, key, target))
+        changed = true
+    } else {
+        changed = items[line].apply_change(change) is .Changed
+    }
+    point(mut s, mut c, key, target, items[target])
+    s.form.fields.insert(key.clone(), items)
+    changed
+}
+
+priv fn split_line(mut s: State, mut c: client.State, key: str, line: u64) fails { contract.Problem } {
+    let .Some(items) = s.form.fields.get_view(key) else { fail invalid() }
+    if line >= items.len() { fail invalid() }
+    let change = ui.FieldChange { operation: .Commit, selection: items[line].selection, text: "\n" }
+    let _ = edit_line(mut s, mut c, key, line, change)?
+}
+
+priv fn join_line(mut s: State, mut c: client.State, key: str, line: u64) fails { contract.Problem } {
+    let .Some(current) = s.form.fields.get_view(key) else { fail invalid() }
+    if line == 0 || line >= current.len() { fail invalid() }
+    let .Some(items) = s.form.fields.remove(key) else { fail invalid() }
+    let .Some(right) = items.try_remove(line) else { fail invalid() }
+    let index = line - 1
+    let caret = items[index].value.len()
+    items[index] = field("${items[index].value}${right.value}")
+    items[index].select(caret, caret)
+    point(mut s, mut c, key, index, items[index])
+    s.focus = .Some(field_id(s.form.base.id, key, index))
+    s.form.fields.insert(key.clone(), items)
+}

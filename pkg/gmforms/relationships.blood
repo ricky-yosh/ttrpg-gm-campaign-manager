@@ -1,0 +1,89 @@
+namespace gmforms;
+
+priv fn toggle(mut values: Vec<str>, id: str) {
+    for i in 0..values.len() {
+        if values[i] == id { let _ = values.try_remove(i); return }
+    }
+    values.push(id.clone())
+}
+
+priv fn person(f: Form, actor: str) -> u64 fails { contract.Problem } {
+    for i in 0..f.people.len() {
+        if f.people[i].actor == actor { return i }
+    }
+    fail invalid()
+}
+
+priv fn accepts(f: Form, c: client.State, target: Target, id: str) -> bool {
+    let k = kind(id)
+    if visible(c, id) == "null" { return false }
+    match target {
+        .Link => k != "affiliation" && kinds().contains(k) && id != f.base.id && !f.links.contains(id)
+        .Session => k == "session"
+        .Npc => k == "npc"
+        .Faction => k == "faction"
+        .Actor => k == "npc" && (try person(f, id)).is_err()
+        .Map => k == "map"
+        .Token(actor) => {
+            if k != "token" || f.map.is_empty() { return false }
+            let .Ok(token) = try decode<maps.Token>(visible(c, id)) else { return false }
+            token.map == f.map && token.target == actor
+        }
+    }
+}
+
+priv fn choose(mut f: Form, c: client.State, target: Target, id: str) fails { contract.Problem } {
+    if !id.is_empty() && !accepts(f, c, target, id) { fail conflict() }
+    if id.is_empty() && !(target is .Map || target is .Token(_)) { fail invalid() }
+    match target {
+        .Link => f.links.push(id.clone())
+        .Session => f.session = id.clone()
+        .Npc => f.npc = id.clone()
+        .Faction => f.faction = id.clone()
+        .Actor => {
+            f.people.push(Person { actor: id.clone() })
+            f.fields.insert("stats/$id", lines(""))
+        }
+        .Map => {
+            if f.map != id {
+                f.map = id.clone()
+                for p in mut f.people { p.token = "" }
+            }
+        }
+        .Token(actor) => {
+            let i = person(f, actor)?
+            f.people[i].token = id.clone()
+        }
+    }
+}
+
+/// Swapping or removing someone before the current turn must keep the
+/// active actor. Removing the active actor advances to the next survivor.
+priv fn move_actor(mut f: Form, actor: str, up: bool) fails { contract.Problem } {
+    let i = person(f, actor)?
+    if (up && i == 0) || (!up && i + 1 == f.people.len()) { fail invalid() }
+    let j = if up { i - 1 } else { i + 1 }
+    f.people.swap(i, j)
+    if f.turn == i { f.turn = j } else if f.turn == j { f.turn = i }
+}
+
+priv fn remove_actor(mut f: Form, actor: str) fails { contract.Problem } {
+    let i = person(f, actor)?
+    let .Some(p) = f.people.try_remove(i) else { fail invalid() }
+    let _ = f.fields.remove("stats/$actor")
+    for key in p.conditions { let _ = f.fields.remove(key) }
+    if i < f.turn { f.turn -= 1 }
+    if f.turn == f.people.len() { f.turn = 0 }
+}
+
+priv fn condition(mut f: Form, actor: str, key: str) fails { contract.Problem } {
+    let i = person(f, actor)?
+    if key.is_empty() {
+        let name = new_condition(mut f, "")
+        f.people[i].conditions.push(name)
+    } else {
+        if !f.people[i].conditions.contains(key) { fail invalid() }
+        toggle(mut f.people[i].conditions, key)
+        let _ = f.fields.remove(key)
+    }
+}

@@ -1,0 +1,128 @@
+namespace gmforms;
+
+priv fn discard(mut s: State, mut c: client.State, id: str) fails { contract.Problem } {
+    client.discard(mut c, id)?
+    forget(mut s, id)
+    let current = row(c, id)
+    s.form = if current.body == "null" { Form {} } else { load(current, current.body)? }
+    s.comparing = false
+    browse(mut s)
+}
+
+priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.Problem } {
+    if s.form.deleting { fail invalid() }
+    let next = fresh(c, kind(id))?
+    let .Some(start) = s.started.lookup(id) else { fail invalid() }
+    client.save_as(mut c, id, next)?
+    forget(mut s, id)
+    s.started.insert(next.clone(), start)
+    s.form.base = contract.Row { id: next }
+    s.members.clear()
+    s.comparing = false
+    browse(mut s)
+}
+
+/// The button names the snapshot the GM inspected. A second edit while the
+/// comparison is visible invalidates that exact request.
+priv fn rebase(mut s: State, mut c: client.State, id: str, cursor: u64) fails { contract.Problem } {
+    if !client.ready(c) || c.cache.cursor != cursor || !s.comparing { fail conflict() }
+    let .Some(draft) = c.drafts.lookup(id) else { fail invalid() }
+    if draft.incoming is .Some(incoming) {
+        client.rebase(mut c, id, incoming.version, draft.local)?
+        s.form.base = incoming
+    }
+    if c.drafts.contains(id) {
+        s.started.insert(id.clone(), cursor)
+    } else {
+        forget(mut s, id)
+        if s.form.base.body == "null" { s.form = Form {} }
+    }
+    s.comparing = false
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
+              move msg: Msg) -> gmview.Effect fails { contract.Problem } {
+    if c.isolated && !(msg is .Open(_) || msg is .Browse || msg is .Filter(_) || msg is .Compare || msg is .Discard) {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    let id = selected(s)
+    s.typing = false
+    s.focus = .None
+    match move msg {
+        .Open(record) => { select(mut s, c, record)?; return .None }
+        .Menu => { browse(mut s); s.newMenu = true; return .None }
+        .Browse => { browse(mut s); return .None }
+        .Filter(change) => {
+            let _ = s.search.apply_change(change)
+            s.typing = true
+            c.editor.focus = "records/search"
+            c.editor.caret = s.search.selection.caret
+            c.editor.anchor = s.search.selection.anchor
+            return .None
+        }
+        .New(k) => {
+            let next = fresh(c, k)?
+            let form = load(contract.Row { id: next.clone() }, "null")?
+            client.edit(mut c, next, encode(form))?
+            s.started.insert(next.clone(), c.cache.cursor)
+            select(mut s, c, next)?
+            if s.form.fields.contains("name") { s.focus = .Some(field_id(next, "name", 0)) }
+            return .None
+        }
+        .Pick(target) => { browse(mut s); s.picker = .Some(target); return .None }
+        .Choose(selectedId) => {
+            let .Some(target) = s.picker else { fail invalid() }
+            choose(mut s.form, c, target, selectedId)?
+            browse(mut s)
+        }
+        .ShowMap(map) => return .ShowMap(map)
+        .Edit { key, line, change } => {
+            if !edit_line(mut s, mut c, key, line, change)? { return .None }
+        }
+        .Split { key, line } => split_line(mut s, mut c, key, line)?
+        .Join { key, line } => join_line(mut s, mut c, key, line)?
+        .Unlink(target) => {
+            if !s.form.links.contains(target) { fail invalid() }
+            toggle(mut s.form.links, target)
+        }
+        .Relation(relation) => {
+            if !relations().contains(relation) { fail invalid() }
+            s.form.relation = relation
+        }
+        .AddCondition(actor) => {
+            condition(mut s.form, actor, "")?
+            s.focus = .Some(field_id(id, "condition/${s.form.nextCondition}", 0))
+        }
+        .RemoveCondition { actor, key } => condition(mut s.form, actor, key)?
+        .RemoveActor(actor) => remove_actor(mut s.form, actor)?
+        .Move { actor, up } => move_actor(mut s.form, actor, up)?
+        .Turn(actor) => s.form.turn = person(s.form, actor)?
+        .Next => {
+            if s.form.people.is_empty() { fail invalid() }
+            s.form.turn = (s.form.turn + 1) % s.form.people.len()
+        }
+        .Visibility(shared) => s.form.visibility = if shared { "shared" } else { "private" }
+        .Share(key) => {
+            if !shareable(s.form).contains(key) { fail invalid() }
+            toggle(mut s.form.shared, key)
+        }
+        .Delete => {
+            if s.form.base.body == "null" { fail invalid() }
+            s.form.deleting = !s.form.deleting
+            browse(mut s)
+        }
+        .Include => {
+            if !c.drafts.contains(id) { fail invalid() }
+            toggle(mut s.group, id)
+            return .None
+        }
+        .Save => return save(s, c, ctx, [id])?
+        .SaveGroup => return save(s, c, ctx, s.group)?
+        .Discard => { discard(mut s, mut c, id)?; return .None }
+        .SaveAs => { duplicate(mut s, mut c, id)?; return .None }
+        .Compare => { s.comparing = !s.comparing; return .None }
+        .Rebase(cursor) => { rebase(mut s, mut c, id, cursor)?; return .None }
+    }
+    remember(mut s, mut c)?
+    .None
+}

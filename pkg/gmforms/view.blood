@@ -1,0 +1,65 @@
+namespace gmforms;
+
+priv fn input<M>(f: Form, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(items) = f.fields.get_view(key) else { return }
+    let root = v.open_col(key, ui.Box { gap: 3.0 })
+    defer v.end(move root)
+    v.label(caption)
+    for i in 0..items.len() {
+        v.text_field("line/$i", "$caption · ${i+1}", items[i], ui.FieldSpec {}) { move change =>
+            send(.Edit { key: key.clone(), line: i, change: move change })
+        }
+        v.on_key(.Enter, ui.Mods {}, send(.Split { key: key.clone(), line: i }))
+        if i > 0 { v.button("join/$i", "Join previous line", send(.Join { key: key.clone(), line: i })) }
+    }
+}
+
+pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let root = v.open_row("records", ui.Box { h: .Fill, gap: 12.0 })
+    defer v.end(move root)
+    browser(s, c, mut v, send)
+    let id = selected(s)
+    if id.is_empty() {
+        v.label("Select a record or create one.")
+        return
+    }
+    let details = v.open_col(id, ui.Box { h: .Fill, gap: 6.0 })
+    defer v.end(move details)
+    let mark = false
+    for cue in ctx.frame.highlights {
+        if cue.id == id && cue.field == "name" { mark = true }
+    }
+    let heading = if mark { v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_BOLD) }) } else { ui.StyleId.none() }
+    let name = value(s.form, "name")
+    v.text_box("heading", if name.is_empty() { id } else { name }, .Fill, .Fixed { pt: 26.0 }, heading)
+    let dirty = c.drafts.contains(id)
+    let stale = stale_links(s, c, id)
+    controls(s, c, stale, mut v, send)
+    let body = v.open_scroll("body", ui.Box { h: .Fill, gap: 8.0 })
+    defer v.end(move body)
+    if dirty && s.comparing { comparison(s, c, stale, mut v, send) }
+    if !s.form.deleting {
+        let k = kind(id)
+        input(s.form, "name", "Name", mut v, send)
+        if k == "encounter" {
+            encounter(s, c, mut v, send)
+        } else if k == "affiliation" {
+            affiliation(s, c, mut v, send)
+        } else {
+            if k == "note" {
+                row_button(mut v, "session", "Session · ${label(s, c, s.form.session)}", send(.Pick(.Session)))
+            }
+            input(s.form, "text", "Notes", mut v, send)
+            linked(s, c, mut v, send)
+            if k != "note" {
+                input(s.form, "publicLabel", "Public label", mut v, send)
+                input(s.form, "publicDescription", "Public description", mut v, send)
+            }
+        }
+        access(s, mut v, send)
+    } else { v.label("Save deletion to remove this record.") }
+    incoming(s, c, mut v, send)
+    if s.form.base.body != "null" {
+        v.button("delete", if s.form.deleting { "Cancel deletion" } else { "Prepare deletion" }, send(.Delete))
+    }
+}
