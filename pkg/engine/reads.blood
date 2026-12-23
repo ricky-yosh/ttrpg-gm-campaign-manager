@@ -28,7 +28,9 @@ priv struct Activity {
     more: bool,
 }
 
-priv fn activity(owner: Owner, raw: str) -> str fails { contract.Problem } {
+priv const PAGE_BYTES: u64 = 786432
+
+priv fn activity(owner: Owner, raw: str) -> Activity fails { contract.Problem } {
     let interval = decode<Interval>(raw)?
     if interval.before.is_empty() && raw != "{}" { fail contract.Problem { kind: "invalid.params" } }
     let before = if interval.before.is_empty() { 0 } else { contract.version(interval.before)? }
@@ -44,13 +46,15 @@ priv fn activity(owner: Owner, raw: str) -> str fails { contract.Problem } {
             continue
         }
         bytes += std.json.encode(group).len() + 1
-        if bytes > 786432 {
-            if start == end { fail contract.Problem { kind: "limit.exceeded" } }
+        if bytes > PAGE_BYTES {
+            // One retained transaction may span several frames. Never hide it
+            // or let it make the older pages unreachable.
+            if start == end { start -= 1 }
             break
         }
         start -= 1
     }
-    std.json.encode(Activity { groups: rows.slice(start, end), cutoff: "${owner.state.cutoff}", more: start > 0 })
+    Activity { groups: rows.slice(start, end), cutoff: "${owner.state.cutoff}", more: start > 0 }
 }
 
 priv fn access(state: storage.State) -> Map<str, contract.Access> fails { contract.Problem } {
@@ -99,27 +103,52 @@ priv fn cursor(raw: str) -> sync.Cursor fails { contract.Problem } {
     sync.Cursor { epoch: pair.epoch, after: pair.after }
 }
 
-priv fn watch(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
+priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
     fails { contract.Problem } {
     let binding = sync.Binding {
         identity: session.packageId.clone(), nonce: session.nonce.clone(), connection: session.id,
         campaign: session.campaign.clone(), epoch: session.epoch.clone(),
     }
-    let request = sync.Request { binding, allowed: session.editor, nowMs }
     let head = owner.state.head
     let cutoff = owner.state.cutoff
+    let request = sync.Request {
+        binding, allowed: session.editor, nowMs, activityFloor: history.floor(owner.stack, cutoff, head),
+    }
     if method == "state.head" {
         empty(raw)?
         let status = sync.head(request, head, cutoff)?
         audit.disclose(mut owner.registry, query_scope(session), head)
         return std.json.encode(status)
     }
+    let firstActivity: u64 = 0
+    let value = ""
+    if method == "activity.list" {
+        let page = activity(owner, raw)?
+        if !page.groups.is_empty() { firstActivity = contract.version(page.groups[0].revision)? }
+        value = std.json.encode(page)
+    } else if method == "record.get" || method == "npc.get" {
+        let id = decode<Lookup>(raw)?.id
+        if method == "npc.get" && !id.starts_with("npc:") { fail contract.Problem { kind: "invalid.params" } }
+        let .Some(row) = owner.state.rows.get_view(id) else { fail contract.Problem { kind: "record.missing" } }
+        value = std.json.encode(row)
+    }
+    if !value.is_empty() && value.len() + sync.ENVELOPE <= owner.streamLimits.frame &&
+        (firstActivity == 0 || value.len() <= PAGE_BYTES) {
+        // A compact page can still exceed the wire decoder's item limit.
+        let framed = try wire.canonical("{\"jsonrpc\":\"2.0\",\"id\":\"r\",\"result\":$value}")
+        match framed {
+            .Ok(_) => return value
+            .Err(problem) => if problem.kind != "limit.exceeded" { fail problem }
+        }
+    }
     let stream = owner.streams.remove(session.id) ?? sync.stream()
     // Preserve the connection's serial even after a refused continuation.
     // Reusing it could make an older token valid for a later transfer.
     defer owner.streams.insert(session.id, move stream)
     errdefer sync.cancel(mut stream)
-    let part = if method == "state.continue" {
+    let part = if !value.is_empty() {
+        sync.start_read(mut stream, request, head, cutoff, move value, firstActivity, owner.streamLimits)?
+    } else if method == "state.continue" {
         sync.next(mut stream, request, decode<sync.Continue>(raw)?)?
     } else {
         sync.start(mut stream, request, method == "state.watch", cursor(raw)?,
@@ -136,14 +165,8 @@ priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, now
         fail contract.Problem { kind: "access.denied" }
     }
     match method {
-        "state.watch" | "state.changesSince" | "state.continue" | "state.head" =>
-            watch(mut owner, session, method, raw, nowMs)?,
-        "record.get" | "npc.get" => {
-            let id = decode<Lookup>(raw)?.id
-            if method == "npc.get" && !id.starts_with("npc:") { fail contract.Problem { kind: "invalid.params" } }
-            let .Some(row) = owner.state.rows.get_view(id) else { fail contract.Problem { kind: "record.missing" } }
-            std.json.encode(row)
-        },
+        "state.watch" | "state.changesSince" | "state.continue" | "state.head" |
+        "record.get" | "npc.get" | "activity.list" => read_transfer(mut owner, session, method, raw, nowMs)?,
         "roster.get" => std.json.encode(Roster { members: model.roster(owner.state.rows, decode<Lookup>(raw)?.id)? }),
         "receipt.get" => {
             let found = storage.lookup(mut owner.db, decode<ReceiptKey>(raw)?.key)?
@@ -154,7 +177,6 @@ priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, now
             empty(raw)?
             std.json.encode(Stacks { undo: history.keys(owner.stack, false), redo: history.keys(owner.stack, true) })
         },
-        "activity.list" => activity(owner, raw)?,
         "media.get" => media_get(owner, raw)?,
         _ => fail contract.Problem { kind: "method.not_found" },
     }

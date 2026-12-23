@@ -20,6 +20,13 @@ priv struct Pages {
 /// A new head or cutoff discards partial pages; re-pull after synchronization.
 priv fn activity(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
     if !event.error.is_empty() {
+        if event.error == "history.expired" {
+            // Clear Activity or retention moved during a multi-part read.
+            // Recheck the cutoff before retrying from the newest visible page.
+            link.state.pages = Pages {}
+            link.state.needHead = true
+            return false
+        }
         if event.error == "limit.exceeded" {
             if c.cache.latest > c.cache.cursor { return false }
             link.state.notice = event.error.clone()

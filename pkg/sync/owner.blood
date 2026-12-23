@@ -5,6 +5,7 @@ pub struct Request {
     pub binding: Binding,
     pub allowed: bool,
     pub nowMs: u64,
+    pub activityFloor: u64 = 0,
 }
 
 pub struct Stream {
@@ -22,6 +23,7 @@ priv struct Outgoing {
     priv part: Part,
     priv data: str,
     priv ends: Vec<u64>,
+    priv firstActivity: u64,
 }
 
 /// Invalidate the outstanding payload without recycling a transfer ID.
@@ -131,7 +133,6 @@ pub fn start(mut stream: Stream, request: Request, watch: bool, cursor: Cursor, 
     rows: Map<str, contract.Row>, journal: Vec<contract.Group>, limits: Limits) -> Part fails { contract.Problem } {
     stream.outgoing = .None
     let status = head(request, revision, cutoff)?
-    if limits.lifetimeMs == 0 || stream.serial == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
     let first = suffix(request.binding, cursor, revision, journal)?
     let data = payload(rows, journal, first, limits.assembled) catch {
         contract.Problem { kind, .. } => {
@@ -140,20 +141,39 @@ pub fn start(mut stream: Stream, request: Request, watch: bool, cursor: Cursor, 
             payload(rows, journal, first, limits.assembled)?
         }
     }
+    let part = begin(mut stream, request, move status, first.is_none(), move data, 0, limits)?
+    stream.watching = stream.watching || watch
+    part
+}
+
+/// Large read results share the connection's single continuation slot. Only
+/// Activity is subject to Clear Activity and the moving retention floor.
+pub fn start_read(mut stream: Stream, request: Request, revision: u64, cutoff: u64,
+    move data: str, firstActivity: u64, limits: Limits) -> Part fails { contract.Problem } {
+    stream.outgoing = .None
+    let status = head(request, revision, cutoff)?
+    if firstActivity != 0 && firstActivity <= request.activityFloor { fail contract.Problem { kind: "history.expired" } }
+    begin(mut stream, request, move status, false, move data, firstActivity, limits)?
+}
+
+priv fn begin(mut stream: Stream, request: Request, move status: Head, snapshot: bool,
+    move data: str, firstActivity: u64, limits: Limits) -> Part fails { contract.Problem } {
+    if data.is_empty() || data.len() > limits.assembled || limits.lifetimeMs == 0 || stream.serial == std.u64.MAX {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
     stream.serial += 1
-    let transfer = token("${std.json.encode(request.binding)}:${stream.serial}:$revision:$cutoff")
+    let transfer = token("${std.json.encode(request.binding)}:${stream.serial}:${status.revision}:${status.cutoff}")
     let part = Part {
         campaign: status.campaign, epoch: status.epoch, revision: status.revision, cutoff: status.cutoff,
-        resyncRequired: first.is_none(), transfer: transfer.clone(), index: MAX_PARTS, count: MAX_PARTS,
+        resyncRequired: snapshot, transfer: transfer.clone(), index: MAX_PARTS, count: MAX_PARTS,
         bytes: data.len(), continuation: transfer, data: "",
     }
     let ends = boundaries(data, part, limits.frame)?
     part.index = 0
     part.count = ends.len()
-    stream.watching = stream.watching || watch
     deliver(mut stream, Outgoing {
         binding: request.binding.clone(), started: request.nowMs, lifetime: limits.lifetimeMs,
-        part, data, ends,
+        part, data, ends, firstActivity,
     })
 }
 
@@ -164,6 +184,9 @@ pub fn next(mut stream: Stream, request: Request, params: Continue) -> Part fail
     if !request.allowed || request.binding != out.binding { fail contract.Problem { kind: "access.denied" } }
     if elapsed(out.started, request.nowMs, out.lifetime) || params.continuation != out.part.continuation {
         fail contract.Problem { kind: "invalid.params" }
+    }
+    if out.firstActivity != 0 && out.firstActivity <= request.activityFloor {
+        fail contract.Problem { kind: "history.expired" }
     }
     deliver(mut stream, move out)
 }

@@ -60,8 +60,12 @@ priv fn valid_text(text: str, shape: std.json.Cursor) -> bool fails { std.json.B
 }
 
 priv fn valid(value: std.json.Cursor, shape: std.json.Cursor) -> bool fails { std.json.Bad } {
-    if shape.get_field("anyOf")? is .Some(nullable) {
-        return value.kind()? == .Null || valid(value, nullable.index(0)?)?
+    if shape.get_field("anyOf")? is .Some(options) {
+        let choices = options
+        while choices.next_elem()? is .Some(choice) {
+            if valid(value, choice)? { return true }
+        }
+        return false
     }
     if shape.get_field("enum")? is .Some(choices) {
         let items = choices
@@ -72,6 +76,7 @@ priv fn valid(value: std.json.Cursor, shape: std.json.Cursor) -> bool fails { st
     }
     let .Some(t) = shape.get_field("type")? else { return true }
     match t.as_str()? {
+        "null" => value.kind()? == .Null
         "object" => valid_object(value, shape)?
         "array" => {
             let list = value

@@ -10,7 +10,7 @@
 
 ### Large replies
 
-Propose one bounded [JSON-RPC result](rpc.md#wire-contract) per request. For a large watch or pull, return the first part and an opaque continuation. Request each later part under a fresh RPC ID. Bind all parts to the original transfer, authenticated connection, package, epoch and fixed head. Recheck access before each delivery. This costs extra round trips and avoids multiple responses to one call.
+Return one bounded [JSON-RPC result](rpc.md#wire-contract) per request. A watch, pull, oversized record or single large [Activity group](history.md) returns a first part and an opaque continuation. Request each later part with `state.continue` under a fresh RPC ID. Bind all parts to the original transfer, authenticated connection, package, epoch and fixed head. Recheck access before each delivery. The CLI and GM worker join record and Activity parts before returning a result. Raw stdio clients join `data` themselves. If clear or retention overtakes a pending Activity read, discard it on `history.expired`, check head and restart pagination.
 
 Verify part order, count and total size before installing a snapshot or advancing past a group. Bound transfer lifetime, assembled bytes and buffered hints. Expiry, interruption or inconsistency discards the incomplete unit. Watch again from the last installed cursor. Never mix heads. If a full snapshot cannot fit, stay stale, suspend writes and report the limit instead of retrying forever. [Trial limits](../research/codec-wire.md#challenge-both-endpoints) remain unqualified.
 

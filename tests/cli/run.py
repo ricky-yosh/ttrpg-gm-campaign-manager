@@ -192,6 +192,31 @@ def owner(binary, env, path):
     assert machine(binary, env, "--package", restored, "list", "--type", "npc")["records"] == []
 
 
+def large_fog(binary, env, path):
+    """Ordinary commands join bounded wire replies across owner restarts."""
+    machine(binary, env, "create", path)
+
+    def call(*args):
+        return machine(binary, env, "--package", path, *args)
+
+    hello = call("hello")
+    binding = {key: hello[key] for key in ("campaign", "epoch")}
+    board = dict(name="Field", width=2048, height=2048, fogWidth=2048, fogHeight=2048)
+    rows = [dict(id="map:m", body=board), dict(id="fog:f", body=dict(map="map:m"))]
+    seed = call("edit", json.dumps(dict(**binding, key="seed", rows=rows,
+                                        expected={row["id"]: "0" for row in rows})))
+    stroke = dict(**binding, key="stroke", id="fog:f", map="map:m", value=1, runs=[[0, 0, 1]],
+                  expected={row["id"]: seed["revision"] for row in rows})
+    receipt = call("fog", "edit", json.dumps(stroke))
+    row = call("get", "fog:f")
+    assert row["version"] == receipt["revision"]
+    assert row["body"]["cells"] == "8" + "0" * (1048576 - 1)
+    page = call("activity")
+    assert page["more"] and len(page["groups"]) == 1
+    assert page["groups"][0]["changes"][0]["after"] == row
+    assert call("activity", "--before", receipt["revision"])["groups"][0]["key"] == "seed"
+
+
 def main(binary):
     with TemporaryDirectory(prefix="campaign-cli-") as temp:
         root = Path(temp).resolve()
@@ -200,6 +225,7 @@ def main(binary):
         env = dict(os.environ, CGM_STATE_DIR=str(state), CGM_DIAGNOSTICS="0")
         path = offline(binary, env, root)
         owner(binary, env, path)
+        large_fog(binary, env, root / "fog.campaign")
     print("CLI discovery, media transfers, browsing, guarded edits, diagnostics, stdio and restore passed")
 
 

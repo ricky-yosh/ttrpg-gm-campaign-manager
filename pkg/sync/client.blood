@@ -12,10 +12,18 @@ pub struct Cache {
     priv binding: Binding,
     priv active: bool = false,
     priv snapshot: bool = true,
-    priv started: u64 = 0,
     priv installed: str = "",
+    priv assembly: Assembly = Assembly {},
+}
+
+/// Reassemble one bounded JSON value. The caller checks the connection and
+/// campaign binding before accepting any bytes and validates the complete value.
+pub struct Assembly {
+    priv started: u64 = 0,
     priv incoming: Option<Part> = .None,
 }
+
+pub fn assembly() -> Assembly { Assembly {} }
 
 pub fn cache() -> Cache {
     Cache { binding: Binding { identity: "", nonce: "", campaign: "", epoch: "", connection: 0 } }
@@ -31,7 +39,7 @@ pub struct Applied {
 pub fn disconnect(mut cache: Cache) {
     cache.active = false
     cache.stale = true
-    cache.incoming = .None
+    cache.assembly = Assembly {}
 }
 
 pub fn block(mut cache: Cache) {
@@ -83,7 +91,7 @@ pub fn observe(mut cache: Cache, binding: Binding, status: Head) fails { contrac
 }
 
 pub fn pending(cache: Cache) -> bool {
-    !cache.stale && cache.incoming.is_none() && cache.cursor < cache.latest
+    !cache.stale && cache.assembly.incoming.is_none() && cache.cursor < cache.latest
 }
 
 priv fn validate_row(row: contract.Row, revision: u64) fails { contract.Problem } {
@@ -157,7 +165,8 @@ priv fn install(mut cache: Cache, part: Part) -> Applied fails { contract.Proble
     Applied { done: true, quiet, snapshot: part.resyncRequired, groups: payload.groups }
 }
 
-priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
+pub fn assemble(mut assembly: Assembly, part: Part, nowMs: u64, limits: Limits) -> Option<Part> fails { contract.Problem } {
+    errdefer { assembly.incoming = .None }
     if limits.frame > 1_048_576 || part.bytes > limits.assembled || part.count > MAX_PARTS || part.data.len() > limits.frame
         || std.json.encode(part).len() + ENVELOPE > limits.frame {
         fail contract.Problem { kind: "limit.exceeded" }
@@ -166,8 +175,9 @@ priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Ap
         || part.count > part.bytes || (part.index + 1 == part.count) != part.continuation.is_empty() {
         fail contract.Problem { kind: "invalid.params" }
     }
-    let combined = if cache.incoming.take() is .Some(previous) {
-        if previous.transfer != part.transfer || previous.index + 1 != part.index
+    let combined = if assembly.incoming.take() is .Some(previous) {
+        if previous.campaign != part.campaign || previous.epoch != part.epoch ||
+            previous.transfer != part.transfer || previous.index + 1 != part.index
             || previous.count != part.count || previous.bytes != part.bytes
             || previous.revision != part.revision || previous.cutoff != part.cutoff
             || previous.resyncRequired != part.resyncRequired || part.data.len() > previous.bytes - previous.data.len() {
@@ -178,21 +188,21 @@ priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Ap
         previous
     } else {
         if part.index != 0 { fail contract.Problem { kind: "invalid.params" } }
-        cache.started = nowMs
+        assembly.started = nowMs
         part.clone()
     }
-    if elapsed(cache.started, nowMs, limits.lifetimeMs) || combined.data.len() > part.bytes {
+    if elapsed(assembly.started, nowMs, limits.lifetimeMs) || combined.data.len() > part.bytes {
         fail contract.Problem { kind: "invalid.params" }
     }
     if !part.continuation.is_empty() {
         if part.count - part.index - 1 > part.bytes - combined.data.len() {
             fail contract.Problem { kind: "invalid.params" }
         }
-        cache.incoming = .Some(move combined)
-        return Applied {}
+        assembly.incoming = .Some(move combined)
+        return .None
     }
     if combined.data.len() != part.bytes { fail contract.Problem { kind: "invalid.params" } }
-    install(mut cache, combined)?
+    .Some(move combined)
 }
 
 /// Pass only the response for the outstanding request ID. Old connections
@@ -200,7 +210,10 @@ priv fn assemble(mut cache: Cache, part: Part, nowMs: u64, limits: Limits) -> Ap
 pub fn accept(mut cache: Cache, binding: Binding, part: Part, nowMs: u64, limits: Limits) -> Applied fails { contract.Problem } {
     check(mut cache, binding, part.campaign, part.epoch)?
     if !cache.installed.is_empty() && part.transfer == cache.installed { return Applied { done: true } }
-    assemble(mut cache, part, nowMs, limits) catch {
+    try {
+        let .Some(combined) = assemble(mut cache.assembly, part, nowMs, limits)? else { return Applied {} }
+        install(mut cache, combined)?
+    } catch {
         contract.Problem { kind, .. } => {
             disconnect(mut cache)
             if kind == "conflict.version" { cache.snapshot = true }

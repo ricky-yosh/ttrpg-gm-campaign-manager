@@ -167,6 +167,22 @@ priv fn created(n: u64) -> contract.Group {
     }
 }
 
+test "an expired Activity continuation discards partial pages and rechecks the cutoff" {
+    let f = fixture()
+    defer finish(move f)
+    let rows: Map<str, contract.Row> = Map.new()
+    for n in 1..=2 { rows.insert("npc:n$n", created(n).changes[0].after.clone()) }
+    let _ = pump(mut f.link, mut f.client, 800, false)
+    watch(mut f, 2, rows)?
+    let latest = Page { groups: [created(2)], more: true, cutoff: "0" }
+    assert !answer(mut f, "activity.list", std.json.encode(latest), "").ready
+    assert !answer(mut f, "activity.list", "", "history.expired").ready
+    assert f.link.state.pages.newestFirst.is_empty()
+    let _ = answer(mut f, "state.head", r#"{"campaign":"c","epoch":"e","revision":"2","cutoff":"2"}"#, "")
+    assert answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"2","more":false}"#, "").ready
+    assert client.entries(f.client).is_empty() && f.client.cache.cutoff == 2
+}
+
 test "Activity pagination installs complete ascending pages only and a hint wakes exactly one pull" {
     let f = fixture()
     defer finish(move f)

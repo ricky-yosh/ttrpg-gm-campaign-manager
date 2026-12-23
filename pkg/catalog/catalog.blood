@@ -175,7 +175,9 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
     if method == "npc.get" || method == "record.get" || method == "map.replaceImage" || method == "media.getPart" {
         errors.push("record.missing")
     }
-    if method == "history.undo" || method == "history.redo" { errors.push("history.expired") }
+    if method == "history.undo" || method == "history.redo" || method == "state.continue" {
+        errors.push("history.expired")
+    }
     std.json.encode(Description {
         source: source.clone(), method: method.clone(), authority: move grant, capabilities: requirements(method),
         readOnly: !write && method != "media.release" && method != "gm.launch" && method != "map.propose" && method != "map.cancel",
