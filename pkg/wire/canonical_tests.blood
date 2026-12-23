@@ -1,0 +1,65 @@
+namespace wire;
+
+test "canonical sorts nested names and retains array order and numeric tokens" {
+    assert canonical(r#" {"b":[{"z":1.0, "b":-0, "a":1e9},null],"\u0061":true} "#)?
+        == r#"{"a":true,"b":[{"a":1e9,"b":-0,"z":1.0},null]}"#
+}
+
+priv fn json_failure(raw: str) -> str {
+    let outcome = try canonical(raw)
+    match outcome {
+        .Ok(_) => ""
+        .Err(problem) => problem.kind
+    }
+}
+
+test "canonical rejects duplicate decoded keys at every depth" {
+    let cases: Vec<str> = [
+        r#"{"a":1,"a":2}"#,
+        r#"{"a":1,"\u0061":2}"#,
+        r#"{"a":[{},{"b":{"":1,"":2}}]}"#,
+        r#"[{"😀":1,"\ud83d\ude00":2}]"#,
+        r#"{"\t":1,"\u0009":2}"#,
+        r#"{"\u0000":null,"\u0000":true}"#,
+    ]
+    for src in cases { assert json_failure(src) == "parse.error" }
+    assert canonical(r#"{"a":{"a":1},"A":{"a":2}}"#)? == r#"{"A":{"a":2},"a":{"a":1}}"#
+}
+
+test "canonical rejects malformed scalar, escape, surrogate, container and trailing bytes" {
+    let cases: Vec<str> = [
+        "", " ", "+1", "01", ".1", "1.", "1e", "0x1", "-false", "NaN", "nullnull",
+        "{}[]", "{} { }", "[]\n1", "[1,]", "[,1]", "{\"a\":1,}", "{a:true}", "[}", "[",
+        r#""\x00""#, r#""\ud800""#, r#""\udc00""#, r#"{"\ud800":1}"#, "\"a\tb\"",
+    ]
+    for src in cases { assert json_failure(src) == "parse.error" }
+    assert canonical(r#""\ud83d\ude00""#)? == "\"😀\""
+}
+
+test "depth, numeric token and collection limits include the last permitted item" {
+    let nested = std.text.repeat("[", 32)
+    nested.push(std.text.repeat("]", 32))
+    assert canonical(nested)? == nested
+    assert json_failure("[$nested]") == "limit.exceeded"
+    assert canonical(std.text.repeat("1", 128))? == std.text.repeat("1", 128)
+    assert json_failure(std.text.repeat("1", 129)) == "limit.exceeded"
+    let items = std.text.repeat("0,", 8191)
+    assert canonical("[$items 1]")?.ends_with(",1]")
+    assert json_failure("[$items 1,2]") == "limit.exceeded"
+}
+
+test "a generated key cannot bypass duplicate rejection with an escaped leading byte" (suffix: u64, wrappers: u8) {
+    let depth = wrappers.to_u64() % 31
+    let raw = std.text.repeat("[", depth)
+    raw.push("{\"k$suffix\":0,\"\\u006b$suffix\":1}")
+    raw.push(std.text.repeat("]", depth))
+    assert json_failure(raw) == "parse.error"
+}
+
+test "total number of values is bounded across individually valid arrays" {
+    let group = std.text.repeat("0,", 8191)
+    let groups = std.text.repeat("[$group 0],", 7)
+    let tail = std.text.repeat("0,", 8182)
+    assert json_failure("[$groups [$tail 0]]") == ""
+    assert json_failure("[$groups [$tail 0,0]]") == "limit.exceeded"
+}

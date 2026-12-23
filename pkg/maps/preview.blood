@@ -1,0 +1,241 @@
+namespace maps;
+
+/// A new client connection must have a new generation, even on the same owner.
+@derive(std.Eq)
+pub struct Context {
+    pub campaign: str,
+    pub epoch: str,
+    pub generation: u64,
+}
+
+@derive(std.Eq, Copy)
+pub struct Point {
+    pub x: u64,
+    pub y: u64,
+}
+
+/// Fractional map coordinates after undoing camera pan and zoom.
+@derive(Copy)
+pub struct Sample {
+    pub x: f64,
+    pub y: f64,
+}
+
+priv struct Capture {
+    context: Context,
+    id: str,
+    map: str,
+    expected: Map<str, str>,
+    geometry: MapRecord,
+    active: bool = true,
+}
+
+priv fn capture(context: Context, rows: Map<str, contract.Row>, id: str, map: str) -> Capture fails { contract.Problem } {
+    let .Some(target) = rows.get_view(id) else { fail invalid() }
+    let .Some(base) = rows.get_view(map) else { fail invalid() }
+    let expected: Map<str, str> = Map.new()
+    expected.insert(id.clone(), target.version.clone())
+    expected.insert(map.clone(), base.version.clone())
+    Capture {
+        context: context.clone(), id: id.clone(), map: map.clone(),
+        expected: expected, geometry: geometry(rows, map)?,
+    }
+}
+
+priv fn inside(m: MapRecord, p: Sample) -> bool {
+    p.x >= 0.0 && p.x < m.width.to_f64() && p.y >= 0.0 && p.y < m.height.to_f64()
+}
+
+priv fn finish(mut c: Capture, context: Context, rows: Map<str, contract.Row>, key: str) -> bool {
+    if !c.active { return false }
+    c.active = false
+    if c.context != context || key.is_empty() { return false }
+    for id in c.expected.keys_view() {
+        let .Some(row) = rows.get_view(id) else { return false }
+        if row.body == "null" || c.expected.get_view(id) != .Some(row.version) { return false }
+    }
+    true
+}
+
+pub struct Drag {
+    capture: Capture,
+    origin: Point,
+    ghost: Option<Point>,
+}
+
+pub fn begin_drag(context: Context, rows: Map<str, contract.Row>, id: str) -> Drag fails { contract.Problem } {
+    if !id.starts_with("token:") { fail invalid() }
+    let .Some(row) = rows.get_view(id) else { fail invalid() }
+    let token = decode<Token>(row.body)?
+    let origin = Point { x: token.x, y: token.y }
+    Drag { capture: capture(context, rows, id, token.map)?, origin: origin, ghost: .Some(origin) }
+}
+
+/// Zero-based, half-open grid cells. At a boundary choose the larger center.
+/// A partial edge cell whose center is off-map is not a placement target.
+priv fn snap_axis(p: u64, origin: u64, step: u64, size: u64) -> Option<u64> {
+    let offset = (p + step - origin % step) % step
+    let mid = p + step / 2
+    if mid < offset || mid - offset >= size { return .None }
+    .Some(mid - offset)
+}
+
+priv fn destination(m: MapRecord, p: Sample) -> Option<Point> {
+    if !inside(m, p) { return .None }
+    let x = p.x.to_u64()
+    let y = p.y.to_u64()
+    if !m.snap { return .Some(Point { x: x, y: y }) }
+    let .Some(sx) = snap_axis(x, m.originX, m.gridSize, m.width) else { return .None }
+    let .Some(sy) = snap_axis(y, m.originY, m.gridSize, m.height) else { return .None }
+    .Some(Point { x: sx, y: sy })
+}
+
+pub fn Drag.sample(mut d: Drag, p: Sample) {
+    if d.capture.active { d.ghost = destination(d.capture.geometry, p) }
+}
+
+pub fn Drag.ghost(d: Drag) -> Option<Point> { d.ghost }
+
+pub fn Drag.cancel(mut d: Drag) {
+    d.capture.active = false
+    d.ghost = .None
+}
+
+pub fn Drag.release(mut d: Drag, context: Context, rows: Map<str, contract.Row>, key: str, p: Sample) -> Option<Move> {
+    d.ghost = .None
+    if !finish(mut d.capture, context, rows, key) { return .None }
+    let c = d.capture
+    let .Some(end) = destination(c.geometry, p) else { return .None }
+    if end == d.origin { return .None }
+    .Some(Move {
+        campaign: context.campaign.clone(), epoch: context.epoch.clone(), actor: "human", key: key.clone(),
+        id: c.id.clone(), map: c.map.clone(), expected: c.expected.clone(), x: end.x, y: end.y,
+    })
+}
+
+pub struct Brush {
+    capture: Capture,
+    base: Fog,
+    value: u64,
+    radius: u64,
+    last: Option<Point> = .None,
+    selected: Set<u64> = Set.new(),
+}
+
+/// Square brush, in raster cells. Radius zero touches just the center cell.
+pub fn begin_brush(context: Context, rows: Map<str, contract.Row>, id: str, value: u64, radius: u64) -> Brush fails { contract.Problem } {
+    if !id.starts_with("fog:") || value > 1 || radius > 4096 { fail invalid() }
+    let .Some(row) = rows.get_view(id) else { fail invalid() }
+    let base = decode<Fog>(row.body)?
+    let c = capture(context, rows, id, base.map)?
+    check_cells(c.geometry, base.cells)?
+    Brush { capture: c, base: base, value: value, radius: radius }
+}
+
+pub fn Brush.cancel(mut b: Brush) {
+    b.capture.active = false
+    b.selected.clear()
+    b.last = .None
+}
+
+pub fn Brush.changed(b: Brush, column: u64, row: u64) -> bool {
+    let m = b.capture.geometry
+    b.capture.active && column < m.fogWidth && row < m.fogHeight &&
+        b.selected.contains(row * m.fogWidth + column)
+}
+
+priv fn distance(a: u64, b: u64) -> u64 { if a >= b { a - b } else { b - a } }
+
+priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
+    let m = b.capture.geometry
+    let r = b.radius
+    let first_x = if center.x >= r { center.x - r } else { 0 }
+    let first_y = if center.y >= r { center.y - r } else { 0 }
+    let end_x = std.num.min(m.fogWidth, center.x + r + 1)
+    let end_y = std.num.min(m.fogHeight, center.y + r + 1)
+    for y in first_y..end_y {
+        let start = first_x
+        let end = end_x
+        // Consecutive centers are neighbors. Skip the overlapping rectangle.
+        if b.last is .Some(prev) {
+            if distance(prev.y, y) <= r {
+                if center.x > prev.x { start = prev.x + r + 1 }
+                else if center.x < prev.x && prev.x > r { end = prev.x - r }
+                else { continue }
+            }
+        }
+        for x in start..end {
+            if revealed(m, b.base, x, y) != (b.value == 1) {
+                let _ = b.selected.insert(y * m.fogWidth + x)
+                if b.selected.len() > MAX_AREA {
+                    b.cancel()
+                    fail limit()
+                }
+            }
+        }
+    }
+    b.last = .Some(center)
+}
+
+/// Feed every sample, including all coalesced samples, in delivery order.
+/// Fill fast-drag gaps in raster space, rounding exact half cells upward.
+pub fn Brush.sample(mut b: Brush, p: Sample) fails { contract.Problem } {
+    if !b.capture.active { return }
+    let m = b.capture.geometry
+    if !inside(m, p) {
+        b.last = .None
+        return
+    }
+    let next = Point {
+        x: std.num.min(m.fogWidth - 1, (p.x * m.fogWidth.to_f64() / m.width.to_f64()).to_u64()),
+        y: std.num.min(m.fogHeight - 1, (p.y * m.fogHeight.to_f64() / m.height.to_f64()).to_u64()),
+    }
+    let .Some(prev) = b.last else {
+        stamp(mut b, next)?
+        return
+    }
+    let steps = std.num.max(distance(prev.x, next.x), distance(prev.y, next.y))
+    for i in 1..=steps {
+        stamp(mut b, Point {
+            x: (prev.x * (steps - i) + next.x * i + steps / 2) / steps,
+            y: (prev.y * (steps - i) + next.y * i + steps / 2) / steps,
+        })?
+    }
+}
+
+priv fn spans(b: Brush) -> Vec<Vec<u64>> fails { contract.Problem } {
+    let sorted: Vec<u64> = Vec.with_capacity(b.selected.len())
+    for index in b.selected.items_view() { sorted.push(index) }
+    sorted.sort()
+    let runs: Vec<Vec<u64>> = []
+    let width = b.capture.geometry.fogWidth
+    for index in sorted {
+        let y = index / width
+        let x = index % width
+        if !runs.is_empty() {
+            let last = runs.len() - 1
+            if runs[last][0] == y && runs[last][2] == x {
+                runs[last][2] += 1
+                continue
+            }
+        }
+        if runs.len() == MAX_RUNS { fail limit() }
+        runs.push([y, x, x + 1])
+    }
+    runs
+}
+
+pub fn Brush.release(mut b: Brush, context: Context, rows: Map<str, contract.Row>, key: str, p: Sample) -> Option<Stroke> fails { contract.Problem } {
+    if !inside(b.capture.geometry, p) {
+        b.cancel()
+        return .None
+    }
+    b.sample(p)?
+    if !finish(mut b.capture, context, rows, key) || b.selected.len() == 0 { return .None }
+    let runs = spans(b)?
+    let c = b.capture
+    .Some(Stroke {
+        campaign: context.campaign.clone(), epoch: context.epoch.clone(), actor: "human", key: key.clone(),
+        id: c.id.clone(), map: c.map.clone(), expected: c.expected.clone(), value: b.value, runs: runs,
+    })
+}

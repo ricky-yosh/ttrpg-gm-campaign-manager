@@ -8,6 +8,7 @@ unset BLOOD_STD_STORE
 host=$(uname -sm)
 case "$host" in
     'Darwin arm64') build=54f5e63e ;;
+    'Linux aarch64') build=834b4810 ;;
     'Linux x86_64') build=5e13f0cd ;;
     *) echo "No verified Blood build for $host" >&2; exit 1 ;;
 esac

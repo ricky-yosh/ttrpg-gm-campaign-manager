@@ -1,0 +1,162 @@
+namespace wire;
+
+test "request and result round trip string IDs, quoted text and escaped line breaks" {
+    let frame = request("id", "npc.update", r#"{"z":"hi\n\"","a":"中"}"#)?
+    let q = parse_request(frame)?
+    assert q.params == r#"{"a":"中","z":"hi\n\""}"#
+    assert q.id == "id" && q.method == "npc.update"
+    assert parse_response(result("id", "null")?, "id")? == "null"
+}
+
+test "domain error retains kind and current versions" {
+    let current: Map<str, str> = Map.new()
+    current.insert("npc:n", "44")
+    let frame = error("id", contract.Problem { kind: "conflict.version", current })
+    let outcome = try parse_response(frame, "id")
+    let .Err(p) = outcome else { assert false; return }
+    assert p.kind == "conflict.version"
+    assert p.current.get("npc:n")? == "44"
+}
+
+test "oversized error details fall back to a canonical bounded error with the original ID" {
+    let problem = contract.Problem { kind: "conflict.version", affected: [std.text.repeat("a", MAX_FRAME)] }
+    let frame = error("id", problem)
+    assert response_failure(frame, "id") == "limit.exceeded"
+    let payload = frame[0..frame.len() - 1]
+    assert canonical(payload)? == payload
+}
+
+priv fn request_failure(frame: [u8]) -> str {
+    let outcome = try parse_request(frame)
+    match outcome {
+        .Ok(_) => ""
+        .Err(problem) => problem.kind
+    }
+}
+
+priv fn response_failure(frame: [u8], id: str) -> str {
+    let outcome = try parse_response(frame, id)
+    match outcome {
+        .Ok(_) => ""
+        .Err(problem) => problem.kind
+    }
+}
+
+test "J2-S.1 optional result fields survive and unknown command fields are rejected" {
+    let value = r#"{"added":true,"revision":"21"}"#
+    assert parse_response(result("q1", value)?, "q1")? == value
+    let raw = r#"{"jsonrpc":"2.0","id":"a","method":"m","role":"gm"}"#
+    assert request_failure("$raw\n") == "invalid.request"
+    let compact = "{\"jsonrpc\":\"2.0\",\"method\":\"list\",\"id\":\"a\"}\n"
+    assert parse_request(compact)?.params == "{}"
+}
+
+test "J2-S.2 malformed and binary input, duplicate guards and LF violations cannot dispatch" {
+    let invalid: Vec<u8> = [255, 10]
+    assert request_failure(invalid) == "parse.error"
+    let binary: Vec<u8> = [0, 0, 1, 0, 10]
+    assert request_failure(binary) == "parse.error"
+    let frame = request("q", "npc.update", "{}")?
+    assert request_failure("") == "parse.error"
+    assert request_failure("\n") == "parse.error"
+    assert request_failure(frame[0..frame.len() - 1]) == "parse.error"
+    assert request_failure("$frame$frame") == "parse.error"
+    assert request_failure(" \r$frame") == "parse.error"
+    assert request_failure(" \n$frame") == "parse.error"
+    let duplicate = r#"{"jsonrpc":"2.0","id":"q","method":"npc.update","params":{"expected":{"npc:n":"1","npc:\u006e":"2"}}}"#
+    assert request_failure("$duplicate\n") == "parse.error"
+}
+
+test "J2-S.2 reject batch, wrong version, invalid IDs, bad method and positional params" {
+    let invalid: Vec<str> = [
+        "[]", "null", "{}", r#"[{"jsonrpc":"2.0","method":"campaign.edit"}]"#,
+        r#"{"jsonrpc":"2.0","method":"npc.update","id":null}"#,
+        r#"{"jsonrpc":"2.0","method":"npc.update","id":1}"#,
+        r#"{"jsonrpc":"2.0","method":"npc.update","id":""}"#,
+        r#"{"jsonrpc":"2.0","method":"npc.update","id":"\u0000"}"#,
+        r#"{"jsonrpc":"2.0","method":"npc.update","id":"\n"}"#,
+        r#"{"jsonrpc":"1.0","method":"m"}"#, r#"{"jsonrpc":"2.0","method":""}"#,
+        r#"{"jsonrpc":"2.0","method":1}"#, r#"{"method":"m"}"#,
+    ]
+    for value in invalid { assert request_failure("$value\n") == "invalid.request" }
+    let array = r#"{"jsonrpc":"2.0","id":"q","method":"m","params":[]}"#
+    assert request_failure("$array\n") == "invalid.params"
+    let id = std.text.repeat("a", 128)
+    assert parse_request(request(id, "m", "{}")?)?.id == id
+    assert (try request("$id!", "m", "{}")).is_err()
+}
+
+test "J2-S.2 notifications carry no ID, distinct from malformed explicit id" {
+    let frame = request("", "campaign.edit", "{}")?
+    assert !frame.contains("\"id\"")
+    let call = parse_request(frame)?
+    assert call.id.is_empty() && call.method == "campaign.edit"
+    assert (try result("", "{}")).is_err()
+    assert error("", contract.Problem { kind: "parse.error" }).contains("\"id\":null")
+}
+
+test "J2-S.2 one MiB excludes terminal LF and is enforced before syntax" {
+    let frame = request("q", "m", "{}")?
+    let padded = std.text.repeat(" ", MAX_FRAME + 1 - frame.len())
+    padded.push(frame)
+    assert parse_request(padded)?.id == "q"
+    assert request_failure(" $padded") == "limit.exceeded"
+    let payload = std.text.repeat("0", MAX_FRAME)
+    assert request_failure("!$payload\n") == "limit.exceeded"
+    let large = "\"$payload\""
+    assert (try result("q", large)).is_err()
+}
+
+test "malformed or miscorrelated responses cannot be mistaken for acknowledgements" {
+    let bad: Vec<str> = [
+        r#"{"jsonrpc":"2.0","id":"other","result":1}"#,
+        r#"{"jsonrpc":"2.0","id":null,"result":1}"#,
+        r#"{"jsonrpc":"2.0","id":"q"}"#,
+        r#"{"jsonrpc":"2.0","id":"q","result":null,"error":null}"#,
+        r#"{"jsonrpc":"2.0","id":"q","error":null}"#,
+        r#"{"jsonrpc":"2.0","id":"q","error":{"code":-32601,"message":"x","data":{}}}"#,
+        r#"{"jsonrpc":"2.0","id":"q","result":{"a":0,"\u0061":1}}"#,
+        r#"{"jsonrpc":"1.0","id":"q","result":1}"#,
+    ]
+    for raw in bad { assert response_failure("$raw\n", "q") == "invalid.response" }
+    let valid = error("q", contract.Problem { kind: "invalid.params" })
+    assert response_failure(valid.replace("-32602", "-32601"), "q") == "invalid.response"
+    assert response_failure(valid.replace("stop", "retry"), "q") == "invalid.response"
+}
+
+test "standard errors have distinct codes and domain errors retain recovery guidance" {
+    let kinds: Vec<str> = ["parse.error", "invalid.request", "method.not_found", "invalid.params", "internal.error", "owner.busy", "write.uncertain", "access.denied"]
+    let codes: Vec<str> = ["-32700", "-32600", "-32601", "-32602", "-32603", "-32000", "-32000", "-32000"]
+    let recovery: Vec<str> = ["stop", "stop", "stop", "stop", "stop", "reattach", "query_receipt", "stop"]
+    for i in 0..kinds.len() {
+        let frame = error("q", contract.Problem { kind: kinds[i].clone() })
+        let number = codes[i]
+        let hint = recovery[i]
+        assert frame.contains("\"code\":$number")
+        assert frame.contains("\"retry\":\"$hint\"")
+        assert response_failure(frame, "q") == kinds[i]
+    }
+}
+
+test "generated invalid UTF-8 inside otherwise valid requests is rejected" (suffix: u64, byte: u8) {
+    let frame = std.bytes.Bytes.new()
+    frame.push_str("{\"jsonrpc\":\"2.0\",\"method\":\"m\",\"id\":\"q\",\"params\":{\"v\":\"")
+    frame.push_byte(128 + byte % 64)
+    frame.push_u64(suffix)
+    frame.push_str("\"}}\n")
+    assert request_failure(frame) == "parse.error"
+}
+
+test "preserve known IDs on invalid params and require an explicit uncorrelated error context" {
+    let raw = r#"{"jsonrpc":"2.0","id":"q","method":"m","params":[]}"#
+    let frame = "$raw\n"
+    let .Err(problem) = try parse_request(frame) else { assert false; return }
+    assert response_failure(rejection(frame, problem), "q") == "invalid.params"
+    let malformed = error("", contract.Problem { kind: "parse.error" })
+    assert response_failure(malformed, "") == "parse.error"
+    assert response_failure(malformed, "q") == "invalid.response"
+    let notification = raw.replace("\"id\":\"q\",", "")
+    let .Err(refused) = try parse_request("$notification\n") else { assert false; return }
+    assert refused.kind == "invalid.params"
+    assert rejection("$notification\n", refused).is_empty()
+}

@@ -1,0 +1,123 @@
+namespace maps;
+
+// The test world is a plain boolean grid. It has no packed arithmetic, selection
+// set or overlap optimization in common with the production rasterizer.
+priv fn oracle_digits(cells: Vec<bool>) -> str {
+    let out = ""
+    let symbols = "0123456789abcdef"
+    for k in 0..((cells.len() + 3) / 4) {
+        let value: u64 = 0
+        for j in 0..4 {
+            value *= 2
+            let index = k * 4 + j
+            if index < cells.len() && cells[index] { value += 1 }
+        }
+        out.push(symbols[value..value + 1])
+    }
+    out
+}
+
+priv fn oracle_path(mut grid: Vec<bool>, width: u64, radius: u64, from: Point, to: Point, value: bool) {
+    let dx = to.x.to_f64() - from.x.to_f64()
+    let dy = to.y.to_f64() - from.y.to_f64()
+    let across = if dx < 0.0 { -dx } else { dx }
+    let down = if dy < 0.0 { -dy } else { dy }
+    let count = std.num.max(1, std.num.max(across.to_u64(), down.to_u64()))
+    for i in 1..=count {
+        let t = i.to_f64() / count.to_f64()
+        let x = (from.x.to_f64() + dx * t + 0.5).to_u64()
+        let y = (from.y.to_f64() + dy * t + 0.5).to_u64()
+        for j in 0..grid.len() {
+            let col = j % width
+            let row = j / width
+            if col + radius >= x && x + radius >= col && row + radius >= y && y + radius >= row {
+                grid[j] = value
+            }
+        }
+    }
+}
+
+priv fn oracle_runs(before: Vec<bool>, after: Vec<bool>, width: u64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for y in 0..(before.len() / width) {
+        let base = y * width
+        let x: u64 = 0
+        while x < width {
+            if before[base + x] == after[base + x] {
+                x += 1
+                continue
+            }
+            let first = x
+            while x < width && before[base + x] != after[base + x] { x += 1 }
+            out.push([y, first, x])
+        }
+    }
+    out
+}
+
+test "generated strokes agree with an independent grid at every sample and after release" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let width = 1 + rng.below(8)
+    let height = 1 + rng.below(8)
+    let radius = rng.below(4)
+    let m = MapRecord {
+        name: "Field", width: 2 * width, height: 2 * height, fogWidth: width, fogHeight: height,
+        gridSize: 3, originX: 1, originY: 1,
+    }
+    let before: Vec<bool> = []
+    for _i in 0..(width * height) { before.push(rng.below(2) == 1) }
+    let initial = oracle_digits(before)
+    let rows = fixture(m, Fog { map: "map:m", cells: initial.clone() })
+    for value in 0..=1 {
+        let after = before.clone()
+        let b = begin_brush(context(), rows, "fog:f", value, radius)?
+        let prev = Point { x: rng.below(width), y: rng.below(height) }
+        for i in 0..12 {
+            let p = if i == 0 { prev } else { Point { x: rng.below(width), y: rng.below(height) } }
+            oracle_path(mut after, width, radius, prev, p, value == 1)
+            b.sample(cell(p.y, p.x))?
+            for j in 0..before.len() {
+                assert b.changed(j % width, j / width) == (before[j] != after[j])
+            }
+            prev = p
+        }
+        let runs = oracle_runs(before, after, width)
+        let submitted = b.release(context(), rows, "generated", cell(prev.y, prev.x))?
+        if runs.is_empty() {
+            assert submitted.is_none()
+            continue
+        }
+        let .Some(cmd) = submitted else { fail invalid() }
+        assert cmd.runs == runs
+        let patch = edit("fog.edit", std.json.encode(cmd), rows)?
+        assert patch.rows.len() == 1
+        let result = std.json.decode<Fog>(patch.rows[0].body)?
+        assert result.cells == oracle_digits(after)
+        assert painted(m, result, 1 - value, cmd.runs)? == initial
+    }
+}
+
+test "grid centers match nearest legal lattice point with high-side ties" {
+    // Include off-map centers in the search before deciding whether to reject.
+    for size in 1..=12 {
+        for origin in 0..size {
+            for step in 1..=9 {
+                for x in 0..size {
+                    let best: i64 = 0
+                    let cost: i64 = 1000
+                    for k in 0..=32 {
+                        let center = origin.to_i64() + (step / 2).to_i64() + (k.to_i64() - 16) * step.to_i64()
+                        let delta = center - x.to_i64()
+                        let distance = if delta < 0 { -delta } else { delta }
+                        if distance <= cost {
+                            cost = distance
+                            best = center
+                        }
+                    }
+                    let expected: Option<u64> = if best < 0 || best >= size.to_i64() { .None } else { .Some(best.to_u64()) }
+                    assert snap_axis(x, origin, step, size) == expected
+                }
+            }
+        }
+    }
+}

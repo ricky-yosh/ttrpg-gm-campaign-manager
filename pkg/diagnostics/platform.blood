@@ -1,0 +1,53 @@
+namespace diagnostics;
+
+@target(os: "macos")
+priv extern service ProductVersion {
+    fn read(name: std.ffi.CStr, @ptr mut buf: [u8], mut len: u64, newp: u64, newlen: u64) -> i32 = "sysctlbyname"
+}
+
+priv fn major_number(version: [u8]) -> u64 {
+    let major: u64 = 0
+    for byte in version {
+        if byte == '.' { return major }
+        if byte < '0' || byte > '9' || major > 99 { return 0 }
+        major = major * 10 + (byte - '0').to_u64()
+    }
+    0
+}
+
+priv fn os_major() -> u64 needs { std.os.UnameSys, ProductVersion } {
+    if std.os.linux() {
+        let name = std.os.UtsName { bytes: [0; 1536] }
+        let rc = std.os.UnameSys.uname(mut name)
+        if rc != 0 { return 0 }
+        // Linux uname.release is the third 65-byte field. Discard all but kernel major.
+        return major_number(name.bytes[130..195])
+    }
+    let buffer: [u8; 64] = [0; 64]
+    let size: u64 = 64
+    let rc = ProductVersion.read(c"kern.osproductversion", mut buffer, mut size, 0, 0)
+    if rc != 0 { return 0 }
+    major_number(buffer)
+}
+
+priv fn current_hour() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0 { 0 } else { (ns / HOUR_NS).to_u64() }
+}
+
+priv fn create(failure: Failure, hour: u64) -> Incident
+    needs { std.os.UnameSys, ProductVersion, std.sys.Random } fails { std.os.Errno }
+{
+    let reference = std.Uuid.v4()?.text()
+    let (operation, phase, kind, outcome) = codes(failure)
+    let arch = match std.os.host_arch_raw() {
+        .Some(.Aarch64) => "arm64",
+        .Some(.X86_64) => "x86_64",
+        .None => fail std.os.Errno { code: std.os.EINVAL },
+    }
+    Incident {
+        version: 1, reference, hour, build: BUILD,
+        os: if std.os.linux() { "Linux" } else { "macOS" },
+        major: os_major(), arch, operation, phase, kind, outcome,
+    }
+}

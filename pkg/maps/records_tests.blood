@@ -1,0 +1,74 @@
+namespace maps;
+
+test "a small map and its concealed fog normalize with private defaults" {
+    let m = contract.Row { id: "map:m", version: "1", body: r#"{"name":"Bridge","width":4,"height":4}"# }
+    let f = contract.Row { id: "fog:f", version: "1", body: r#"{"map":"map:m"}"# }
+    let cache: Map<str, contract.Row> = Map.new()
+    cache.insert(m.id.clone(), m.clone())
+    cache.insert(f.id.clone(), f.clone())
+    validate(cache)?
+    assert normalize(f)? == std.json.encode(Fog { map: "map:m" })
+    assert references(f)? == ["map:m"]
+    assert references(m)?.is_empty()
+    assert decode<MapRecord>(normalize(m)?)?.visibility == "private"
+}
+
+test "typed records retain optional caption and identify links by property" {
+    let pin = Pin { map: "map:m", x: 1, y: 1, target: "location:l", visibility: "shared", shared: ["x", "y", "caption"] }
+    let row = contract.Row { id: "pin:p", version: "4", body: std.json.encode(pin) }
+    let rows = fixture(small(), Fog { map: "map:m" })
+    rows.insert(row.id.clone(), row.clone())
+    validate(rows)?
+    assert decode<Pin>(normalize(row)?)?.caption.is_none()
+    let by_field = links(row)?
+    assert by_field.get("map")? == ["map:m"]
+    assert by_field.get("target")? == ["location:l"]
+    assert references(row)? == ["map:m", "location:l"]
+    assert references(contract.Row { id: "pin:p", version: "5" })?.is_empty()
+    assert references(rows.get("token:t")?)? == ["map:m", "npc:n"]
+}
+
+test "reject untyped fields, invalid visibility, malformed coordinates and duplicate layers" {
+    let rows = fixture(small(), Fog { map: "map:m" })
+    let bad: Vec<contract.Row> = [
+        contract.Row { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":1,"publish":true}"# },
+        contract.Row { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":8}"# },
+        contract.Row { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":1,"target":"token:t"}"# },
+        contract.Row { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":1,"visibility":"public"}"# },
+        contract.Row { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":1,"shared":["caption","caption"]}"# },
+        contract.Row { id: "token:t", body: r#"{"map":"map:m","x":1,"y":1,"shared":["secret"]}"# },
+        contract.Row { id: "token:t", body: r#"{"map":"map:m","x":1,"y":1,"shared":["visibility"]}"# },
+        contract.Row { id: "token:t", body: r#"{"map":"map:m","x":1,"y":1,"target":"location:l"}"# },
+        contract.Row { id: "token:t", body: r#"{"map":"pin:p","x":1,"y":1}"# },
+        contract.Row { id: "fog:f", body: r#"{"map":"map:m","cells":"abCC"}"# },
+        contract.Row { id: "fog:f", body: r#"{"map":"map:m","cells":"000"}"# },
+        contract.Row { id: "fog:f", body: r#"{"map":"map:m","cells":"ó00"}"# },
+        contract.Row { id: "fog:g", body: r#"{"map":"map:m"}"# },
+    ]
+    for row in bad {
+        let trial = rows.clone()
+        trial.insert(row.id.clone(), row.clone())
+        assert (try validate(trial)).is_err()
+    }
+}
+
+test "geometry and final nibble reject invalid sizes or padded bits" {
+    let m = MapRecord { name: "Odd", width: 3, height: 3, fogWidth: 3, fogHeight: 3 }
+    for cells in ["abc", "ff9", "fff", "f08f", "00z"] {
+        assert (try validate(fixture(m, Fog { map: "map:m", cells: cells.clone() }))).is_err()
+    }
+    validate(fixture(m, Fog { map: "map:m", cells: "ff8" }))?
+    let good = std.json.encode(m)
+    for bad in [
+        good.replace("Odd", "  "),
+        good.replace("\"gridSize\":1", "\"gridSize\":0"),
+        good.replace("\"originX\":0", "\"originX\":3"),
+        good.replace("\"width\":3", "\"width\":0"),
+        good.replace("\"height\":3", "\"height\":1048577"),
+        good.replace("\"fogWidth\":3", "\"fogWidth\":4097"),
+        good.replace("\"fogHeight\":3", "\"fogHeight\":0"),
+        good.replace("\"image\":\"\"", "\"image\":\"bad\""),
+    ] {
+        assert (try check_geometry(decode<MapRecord>(bad)?)).is_err()
+    }
+}

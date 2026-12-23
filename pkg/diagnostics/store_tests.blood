@@ -1,0 +1,30 @@
+namespace diagnostics;
+
+test "rotation keeps exactly the newest records and preserves failure identity" {
+    provide { std.sys.Host, Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "diagnostics")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        update(root, .Some(.Open))?
+        update(root, .Some(.Recovery))?
+        let before = load(root)?
+        assert before.incidents.len() == 2
+        for _ in 0..31 { update(root, .Some(.MediaWrite))? }
+        let after = load(root)?
+        assert !after.gap
+        assert after.incidents.len() == 32
+        assert after.incidents[31].reference == before.incidents[0].reference
+        assert after.incidents[31].kind == "storage.corrupt"
+        assert after.incidents[0].kind == "media.write_failed"
+        assert !summaries(after).contains(before.incidents[1].reference)
+    }
+}
+
+test "state override refuses relative paths, traversal and campaign directories" {
+    provide { std.sys.Host, Native } {
+        for path in ["", "relative", "/..", "/.", "/x.campaign", "/"] {
+            assert (try load(path)).is_err()
+        }
+    }
+}

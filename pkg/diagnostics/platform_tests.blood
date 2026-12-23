@@ -1,0 +1,9 @@
+namespace diagnostics;
+
+test "discard platform version suffixes without accepting arbitrary OS strings" {
+    assert major_number("15.4.1") == 15
+    assert major_number("6.9.0-local") == 6
+    for input in ["private", "1x.2", "", ".123", "1234.1"] {
+        assert major_number(input) == 0
+    }
+}

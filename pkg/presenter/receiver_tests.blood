@@ -1,0 +1,125 @@
+namespace presenter;
+
+test "closed player envelopes, known exact digest, plane, ordered ack and duplicate rejection" {
+    let h = running()?
+    let proof = review(mut h, A)?
+    let _ = call(mut h, "publish", proof)?
+    let frame = take_output(mut h.owner)[0]
+    let hash = sha("RGB8/2/2/$A")
+    assert frame == "{\"generation\":\"$G1\",\"frame\":1,\"deadline\":2100,\"digest\":\"$hash\",\"width\":2,\"height\":2,\"offset\":0,\"pixels\":\"$A\"}\n"
+    let d = receive(mut h.receiver, frame, 100, sha)?
+    assert d.redraw && d.ack == "{\"generation\":\"$G1\",\"frame\":1,\"digest\":\"$hash\"}\n"
+    let bytes = rgb(h.receiver)
+    assert bytes.len() == 12 && bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 255
+    ack(mut h.owner, d.ack, 101)?
+    assert (try ack(mut h.owner, d.ack, 102)).is_err() && !armed(h.owner)
+    assert (try receive(mut h.receiver, frame, 102, sha)).is_err()
+    assert image(h.receiver).pixels.is_empty() && expired(mut h.receiver, 103)
+}
+
+test "unframed, corrupted, delayed and ambiguous output fails closed" {
+    let h = published()?
+    let proof = review(mut h, B)?
+    let _ = call(mut h, "publish", proof)?
+    let frame = take_output(mut h.owner)[0]
+    for broken in [
+        frame.trim(),
+        frame.replace("}", ",\"raw\":\"SECRET-7\"}"),
+        frame.replace("}", ",\"width\":2}"),
+        frame.replace(B, A),
+        frame.replace(B, "ffffff"),
+        frame.replace("\"frame\":2", "\"frame\":3"),
+        frame.replace("\"width\":2", "\"width\":18446744073709551615"),
+        frame.replace("\"offset\":0", "\"offset\":6"),
+        frame.replace("\"deadline\":2100", "\"deadline\":100"),
+        frame.replace("\"deadline\":2100", "\"deadline\":2101"),
+    ] {
+        let r = h.receiver.clone()
+        assert (try receive(mut r, broken, 100, sha)).is_err()
+        assert expired(mut r, 100) && image(r).pixels.is_empty()
+        assert (try receive(mut r, frame, 100, sha)).is_err()
+    }
+    let d = receive(mut h.receiver, frame, 2099, sha)?
+    assert !d.ack.is_empty()
+    assert expired(mut h.receiver, 2100) && image(h.receiver).pixels.is_empty()
+}
+
+test "a player requires a fresh bounded lease before any pixels and never revives after expiry" {
+    let deadlines: Vec<u64> = [0, 99, 100, 5101, std.u64.MAX]
+    for deadline in deadlines {
+        let r = Receiver.new()
+        let bad = line(Lease { generation: G1, deadline })
+        assert (try receive(mut r, bad, 100, sha)).is_err()
+        assert expired(mut r, 100)
+    }
+    let h = running()?
+    let proof = review(mut h, A)?
+    let _ = call(mut h, "publish", proof)?
+    let frame = take_output(mut h.owner)[0]
+    let r = Receiver.new()
+    assert (try receive(mut r, frame, 100, sha)).is_err()
+    let lease = line(Lease { generation: G1, deadline: 6000 })
+    assert (try receive(mut h.receiver, lease, 5100, sha)).is_err()
+    assert image(h.receiver).pixels.is_empty()
+}
+
+test "contradictory lease on an armed channel immediately blanks and rejects buffered work" {
+    let h = published()?
+    let proof = review(mut h, B)?
+    let _ = call(mut h, "publish", proof)?
+    let queued = take_output(mut h.owner)[0]
+    let other = line(Lease { generation: G2, deadline: 5200 })
+    assert (try receive(mut h.receiver, other, 200, sha)).is_err()
+    assert image(h.receiver).pixels.is_empty() && expired(mut h.receiver, 200)
+    assert (try receive(mut h.receiver, queued, 201, sha)).is_err()
+}
+
+test "large private preview and ordered chunks swap only a complete image" {
+    let h = published()?
+    let c = candidate("")
+    c.width = 512
+    c.height = 350
+    c.pixels = std.enc.hex_str(Vec.filled<u8>(c.width * c.height * 3, 42))
+    assert c.pixels.len() > 1048576
+    let proof = stage_candidate(mut h, c)?
+    assert (try inspect(mut h, CHUNK)).is_err()
+    let previewBytes = ""
+    while previewBytes.len() < c.pixels.len() {
+        assert rejection(mut h, "review", proof) == "presenter.state"
+        let part = inspect(mut h, previewBytes.len())?
+        assert part.offset == previewBytes.len() && part.pixels.len() <= CHUNK
+        previewBytes.push(part.pixels)
+    }
+    assert previewBytes == c.pixels && take_output(mut h.owner).is_empty()
+    let _ = call(mut h, "review", proof)?
+    let _ = call(mut h, "publish", proof)?
+    let out = take_output(mut h.owner)
+    assert out.len() == 6
+    let d = receive(mut h.receiver, out[0], 101, sha)?
+    assert !d.redraw && d.ack.is_empty() && image(h.receiver).pixels == A
+    let blocked = h.receiver.clone()
+    assert !expired(mut blocked, 2099) && expired(mut blocked, 2100)
+    assert image(blocked).pixels.is_empty()
+    assert (try receive(mut blocked, out[1], 2101, sha)).is_err()
+    let lost = h.receiver.clone()
+    blank(mut lost)
+    assert (try receive(mut lost, out[1], 102, sha)).is_err()
+    for broken in [out[0].clone(), out[2].clone(), out[1].replace("\"deadline\":2100", "\"deadline\":2099")] {
+        let r = h.receiver.clone()
+        assert (try receive(mut r, broken, 102, sha)).is_err()
+        assert image(r).pixels.is_empty()
+    }
+    for i in 1..out.len() {
+        assert out[i].len() < 1048576
+        let display = receive(mut h.receiver, out[i], 102, sha)?
+        if i + 1 < out.len() {
+            assert !display.redraw && display.ack.is_empty()
+            assert image(h.receiver).pixels == A
+        } else {
+            assert display.redraw && !display.ack.is_empty()
+            assert !expired(mut h.receiver, 103) && image(h.receiver).pixels == c.pixels
+            ack(mut h.owner, display.ack, 103)?
+        }
+    }
+    assert !status(h.owner, h.rows).pending
+}

@@ -1,0 +1,168 @@
+namespace presenter;
+
+pub const LEASE_MS: u64 = 5000
+pub const RENEW_MS: u64 = 1000
+pub const ACK_MS: u64 = 2000
+/// Number of lowercase RGB8 hex digits in one chunk. Always ends on a pixel.
+pub const CHUNK: u64 = 196608
+
+/// Constructed by the owner from approved public sources. Never an RPC input.
+pub struct Candidate {
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    pub pixels: str = "",
+    pub dependencies: Map<str, str> = Map.new(),
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Stage {
+    pub generation: str,
+    pub source: str,
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Start {
+    pub deadline: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Control {
+    pub generation: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Confirm {
+    pub generation: str,
+    pub digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Approval {
+    pub generation: str,
+    pub stage: str,
+    pub digest: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Read {
+    pub generation: str,
+    pub stage: str,
+    pub offset: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Preview {
+    pub generation: str,
+    pub stage: str,
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub offset: u64,
+    pub pixels: str,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Status {
+    pub generation: str,
+    pub mode: str,
+    pub frame: u64,
+    pub live: str,
+    pub pending: bool,
+    pub stage: str,
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub reviewed: bool,
+    pub stale: bool,
+}
+
+// These three messages alone cross the private player channel.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Lease {
+    pub generation: str,
+    pub deadline: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Chunk {
+    pub generation: str,
+    pub frame: u64,
+    pub deadline: u64,
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub offset: u64,
+    pub pixels: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Ack {
+    pub generation: str,
+    pub frame: u64,
+    pub digest: str,
+}
+
+priv fn read<T: std.Json>(params: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(params) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+    }
+}
+
+pub fn stage_request(params: str) -> Stage fails { contract.Problem } {
+    let request = read<Stage>(params)?
+    if request.source.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    request
+}
+
+priv fn line<T: std.Json>(value: T) -> str {
+    let frame = std.json.encode(value)
+    frame.push("\n")
+    frame
+}
+
+/// Exact encoding rejects unrecognized fields, duplicate or escaped keys,
+/// alternate number spellings and extra data on the dedicated player pipe.
+priv fn packet<T: std.Json>(frame: str) -> T fails { contract.Problem } {
+    if frame.len() > CHUNK + 512 || !frame.ends_with("\n") {
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    let value = read<T>(frame)?
+    if line(value) != frame { fail contract.Problem { kind: "presenter.delivery" } }
+    value
+}
+
+priv fn hex(s: str, size: u64) -> bool {
+    if s.len() != size { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+priv fn length(width: u64, height: u64) -> u64 fails { contract.Problem } {
+    if width == 0 || height == 0 { fail contract.Problem { kind: "invalid.params" } }
+    if width > 4096 || height > 4096 || width * height > 8388608 {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    width * height * 6
+}
+
+priv fn valid_deadline(now: u64, deadline: u64) -> bool {
+    deadline > now && deadline - now <= LEASE_MS
+}
+
+priv fn fingerprint(width: u64, height: u64, pixels: str, digest: str -> str) -> str {
+    digest("RGB8/$width/$height/$pixels")
+}

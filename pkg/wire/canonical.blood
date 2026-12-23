@@ -1,0 +1,87 @@
+namespace wire;
+
+/// Limits apply to the full document, including the RPC envelope, excluding LF.
+pub const MAX_FRAME: u64 = 1048576;
+priv const MAX_DEPTH: u64 = 32;
+priv const MAX_ITEMS: u64 = 8192;
+priv const MAX_VALUES: u64 = 65536;
+
+priv struct Field {
+    priv name: str,
+    priv value: std.bytes.Bytes,
+}
+
+/// Compact JSON with decoded UTF-8 key ordering. Keep number tokens exact so
+/// fractions and exponents cannot become valid integer guards via rounding.
+pub fn canonical(json: str) -> str fails { contract.Problem } {
+    canonical_bytes(json)?
+}
+
+priv fn canonical_bytes(src: [u8]) -> str fails { contract.Problem } {
+    if src.len() > MAX_FRAME { fail contract.Problem { kind: "limit.exceeded" } }
+    let p = std.json.Pull.with_surrogates(src, .Reject)
+    let out = std.bytes.Bytes.new()
+    let count: u64 = 0
+    try {
+        write_value(mut p, mut out, 0, mut count)?
+        if !p.at_end() { fail contract.Problem { kind: "parse.error" } }
+        out.to_str()?
+    } catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "parse.error" }
+        std.Malformed { .. } => fail contract.Problem { kind: "parse.error" }
+        _ => ?
+    }
+}
+
+priv fn write_value(mut p: std.json.Pull, mut out: std.bytes.Bytes, depth: u64, mut count: u64)
+    fails { std.json.Bad, std.Malformed, contract.Problem } {
+    if count >= MAX_VALUES { fail contract.Problem { kind: "limit.exceeded" } }
+    count += 1
+    match p.peek_kind()? {
+        .Object => {
+            if depth >= MAX_DEPTH { fail contract.Problem { kind: "limit.exceeded" } }
+            p.enter_object()?
+            let fields: Vec<Field> = []
+            let scratch = std.bytes.Bytes.new()
+            while p.next_field_key_bytes(mut scratch)? is .Some(key) {
+                if fields.len() >= MAX_ITEMS { fail contract.Problem { kind: "limit.exceeded" } }
+                let name = std.text.from_utf8_slice(key)?
+                let value = std.bytes.Bytes.new()
+                write_value(mut p, mut value, depth + 1, mut count)?
+                fields.push(Field { name, value })
+            }
+            // Sorting also detects duplicate decoded names without hashing hostile keys.
+            fields.sort_by { a, b => std.text.cmp(a.name, b.name) }
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 {
+                    if fields[i - 1].name == fields[i].name { fail contract.Problem { kind: "parse.error" } }
+                    out.push_byte(',')
+                }
+                std.json.push_str(mut out, fields[i].name)
+                out.push_byte(':')
+                out.push_bytes(fields[i].value)
+            }
+            out.push_byte('}')
+        }
+        .Array => {
+            if depth >= MAX_DEPTH { fail contract.Problem { kind: "limit.exceeded" } }
+            p.enter_array()?
+            let items: u64 = 0
+            out.push_byte('[')
+            while p.next_elem_kind()?.is_some() {
+                if items >= MAX_ITEMS { fail contract.Problem { kind: "limit.exceeded" } }
+                if items > 0 { out.push_byte(',') }
+                write_value(mut p, mut out, depth + 1, mut count)?
+                items += 1
+            }
+            out.push_byte(']')
+        }
+        .Str => std.json.push_str(mut out, p.read_str()?)
+        .Null | .Bool | .Number => {
+            let literal = p.read_raw()?
+            if literal.len() > 128 { fail contract.Problem { kind: "limit.exceeded" } }
+            out.push_bytes(literal)
+        }
+    }
+}

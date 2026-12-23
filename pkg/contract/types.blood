@@ -40,6 +40,7 @@ pub struct Access {
     pub object: str = "",
     pub fields: Map<str, str> = Map.new(),
     pub references: Map<str, str> = Map.new(),
+    pub links: Map<str, Vec<str>> = Map.new(),
 }
 
 @derive(std.Json, std.Eq)

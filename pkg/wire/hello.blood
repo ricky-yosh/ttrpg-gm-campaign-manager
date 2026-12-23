@@ -1,0 +1,106 @@
+namespace wire;
+
+/// The owner constructs this context after peer and capability checks.
+/// It must never be deserialized from an RPC parameter.
+pub struct Session {
+    pub id: u64,
+    pub role: str,
+    pub caller: str,
+    pub generation: str,
+    pub editor: bool,
+    pub capabilities: Vec<str>,
+    pub campaign: str,
+    pub epoch: str,
+    pub packageId: str,
+    pub nonce: str,
+}
+
+@derive(std.Json)
+pub struct Hello {
+    pub major: u64 = 1,
+    pub minor: u64 = 0,
+    pub packageId: str,
+    pub nonce: str,
+    pub campaign: str,
+    pub epoch: str,
+    pub capabilities: Vec<str>,
+    pub proof: str = "",
+}
+
+// Version defaults ease construction, but peers must send both numbers.
+// Only results permit additional fields within this protocol major.
+priv fn decode_hello(raw: str, strict: bool) -> Hello fails { contract.Problem } {
+    let src = canonical(raw)?
+    let cursor = std.json.Cursor.new(src)
+    let major = false
+    let minor = false
+    try {
+        while cursor.next_field()? is .Some(field) {
+            match field.key_str()? {
+                "major" => { major = true }
+                "minor" => { minor = true }
+                "packageId" | "nonce" | "campaign" | "epoch" | "capabilities" | "proof" => {}
+                _ => if strict { fail contract.Problem { kind: "invalid.params" } }
+            }
+        }
+        if !major || !minor { fail contract.Problem { kind: "invalid.params" } }
+        std.json.decode<Hello>(src)?
+    } catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+        _ => ?
+    }
+}
+
+pub fn parse_hello(params: str) -> Hello fails { contract.Problem } {
+    decode_hello(params, true)?
+}
+
+priv fn validate(h: Hello) fails { contract.Problem } {
+    if h.major != 1 { fail contract.Problem { kind: "contract.incompatible" } }
+    if h.minor > 65535 || h.capabilities.len() > 128 { fail contract.Problem { kind: "limit.exceeded" } }
+    if !h.proof.is_empty() && !identifier(h.proof) { fail contract.Problem { kind: "invalid.params" } }
+    let seen: Vec<str> = []
+    for cap in h.capabilities {
+        if !identifier(cap) || seen.contains(cap) { fail contract.Problem { kind: "invalid.params" } }
+        seen.push(cap.clone())
+    }
+}
+
+priv fn negotiate(client: Hello, owner: Hello, trusted: bool) -> Hello fails { contract.Problem } {
+    validate(client)?
+    validate(owner)?
+    let bootstrap = trusted && client.packageId.is_empty() && client.nonce.is_empty()
+    let discover = client.campaign.is_empty() && client.epoch.is_empty()
+    if !identifier(owner.packageId) || !identifier(owner.nonce) || !identifier(owner.campaign) || !identifier(owner.epoch)
+        || (!bootstrap && (client.packageId != owner.packageId || client.nonce != owner.nonce))
+        || (!discover && (client.campaign != owner.campaign || client.epoch != owner.epoch)) {
+        fail contract.Problem { kind: "binding.mismatch" }
+    }
+    for cap in client.capabilities {
+        if !owner.capabilities.contains(cap) { fail contract.Problem { kind: "capability.unsupported" } }
+    }
+    let selected = owner.clone()
+    selected.minor = std.num.min(client.minor, owner.minor)
+    if !client.capabilities.is_empty() { selected.capabilities = client.capabilities.clone() }
+    selected
+}
+
+/// Supply only the peer's authorized capabilities and the owner-assigned proof.
+pub fn hello(params: str, owner: Hello) -> Hello fails { contract.Problem } {
+    negotiate(parse_hello(params)?, owner, false)?
+}
+
+/// Initial binding without an advertisement is exclusive to inherited channels.
+pub fn trusted_hello(params: str, owner: Hello) -> Hello fails { contract.Problem } {
+    negotiate(parse_hello(params)?, owner, true)?
+}
+
+pub fn check_hello(value: str, expected: Hello) -> Hello fails { contract.Problem } {
+    let reply = decode_hello(value, false) catch { contract.Problem { .. } => fail contract.Problem { kind: "invalid.response" } }
+    let selected = negotiate(expected, reply, true)?
+    if selected.minor != reply.minor || selected.capabilities.len() != reply.capabilities.len()
+        || (!expected.proof.is_empty() && expected.proof != reply.proof) {
+        fail contract.Problem { kind: "invalid.response" }
+    }
+    reply
+}
