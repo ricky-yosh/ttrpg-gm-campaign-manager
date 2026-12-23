@@ -36,7 +36,7 @@ fi
 host=$(uname -s)
 for path in pkg/* cmd/*; do
     case "$path" in
-        pkg/abi|pkg/bsqlite|pkg/image|pkg/ui|pkg/verify) continue ;;
+        pkg/abi|pkg/bsqlite|pkg/image|pkg/ui|pkg/verify|cmd/puzzleprobe|cmd/puzzlepreview) continue ;;
         pkg/gm*|pkg/desktop|pkg/routing|pkg/launcher|cmd/gm|cmd/player|cmd/launcher|cmd/puzzle)
             if [ "$host" != Darwin ]; then continue; fi ;;
     esac

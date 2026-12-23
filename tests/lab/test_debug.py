@@ -3,6 +3,7 @@ import gzip
 import hashlib
 import json
 import platform
+import plistlib
 from pathlib import Path
 import subprocess
 import sys
@@ -136,14 +137,36 @@ class Debug(unittest.TestCase):
         self.assertTrue(manifest["compiler"])
         names = set(manifest["files"])
         self.assertEqual({p.name for p in release.iterdir()}, names | {"manifest.json"})
-        self.assertTrue({"campaign", "campaign-owner"} <= names)
-        self.assertTrue(names <= {"campaign", "campaign-owner", "campaign-gm", "campaign-player"})
+        expected = {"campaign", "campaign-owner"}
+        if sys.platform == "darwin":
+            expected.update({"campaign-gm", "campaign-player", "campaign-launcher", "campaign-puzzle"})
+            contents = ROOT / "build/Campaign GM.app/Contents"
+            executables = contents / "MacOS"
+            self.assertEqual({p.name for p in contents.iterdir()}, {"MacOS", "Resources", "Info.plist"})
+            self.assertEqual({p.name for p in (contents / "Resources").iterdir()}, {"manifest.json", "LICENSE"})
+            self.assertEqual({p.name for p in executables.iterdir()}, expected)
+            self.assertEqual(json.loads((contents / "Resources/manifest.json").read_bytes()), manifest)
+            info = plistlib.loads((contents / "Info.plist").read_bytes())
+            self.assertEqual(info["CFBundleExecutable"], "campaign-launcher")
+            self.assertEqual(info["CFBundlePackageType"], "APPL")
+            kind, = info["UTExportedTypeDeclarations"]
+            self.assertIn("com.apple.package", kind["UTTypeConformsTo"])
+            self.assertEqual(kind["UTTypeTagSpecification"]["public.filename-extension"], ["campaign"])
+            doc, = info["CFBundleDocumentTypes"]
+            self.assertEqual(doc["LSItemContentTypes"], [kind["UTTypeIdentifier"]])
+            self.assertEqual(doc["CFBundleTypeRole"], "Editor")
+            self.assertTrue(doc["LSTypeIsPackage"])
+        self.assertEqual(names, expected)
         inspect = ["otool", "-L"] if sys.platform == "darwin" else ["readelf", "-d"]
         for name, pinned in manifest["files"].items():
             path = release / name
             self.assertFalse(path.is_symlink())
             data = path.read_bytes()
             self.assertEqual(hashlib.sha256(data).hexdigest(), pinned)
+            if sys.platform == "darwin":
+                bundled = executables / name
+                self.assertFalse(bundled.is_symlink())
+                self.assertEqual(hashlib.sha256(bundled.read_bytes()).hexdigest(), pinned)
             linked = subprocess.check_output([*inspect, path])
             symbols = subprocess.check_output(["nm", "-g", path])
             for marker in (

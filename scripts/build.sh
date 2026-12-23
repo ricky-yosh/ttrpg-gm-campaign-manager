@@ -38,6 +38,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,10 +57,16 @@ if mode == "release" and (not revision or revision.endswith("-dirty")):
     revision = f"{revision} source-sha256:{source.hexdigest()}".lstrip()
 
 output = Path("build") / mode
-if output.is_symlink() or (output.exists() and not output.is_dir()):
-    sys.exit(f"Refusing unsafe output directory {output}")
+app = Path("build/Campaign GM.app") if mode == "release" and sys.platform == "darwin" else None
+destinations = [output] if app is None else [output, app]
+for dest in destinations:
+    if dest.is_symlink() or (dest.exists() and not dest.is_dir()):
+        sys.exit(f"Refusing unsafe build destination {dest}")
 
 targets = {"campaign": "campaign", "campaign-owner": "owner"}
+if sys.platform == "darwin":
+    targets.update({"campaign-launcher": "launcher", "campaign-gm": "gm",
+                    "campaign-player": "player", "campaign-puzzle": "lanterns"})
 if mode == "dev":
     targets.update({"campaign-lab-owner": "labowner", "campaign-debug": "labtool"})
 
@@ -78,20 +86,57 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
         manifest = {"build": 1, "revision": revision, "compiler": compiler, "files": files}
         (stage / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
-    # Preserve unexpected files outside the package instead of removing them.
+    if app is not None:
+        # Resolve fixed siblings from the bundle, never the invoking directory.
+        bundle = Path(work) / app.name
+        contents = bundle / "Contents"
+        (contents / "MacOS").mkdir(parents=True)
+        (contents / "Resources").mkdir()
+        for name in targets:
+            shutil.copy2(stage / name, contents / "MacOS" / name)
+        shutil.copy2(stage / "manifest.json", contents / "Resources")
+        shutil.copy2("LICENSE", contents / "Resources")
+        document = "org.ricky-yosh.campaign-package"
+        info = {
+            "CFBundleDisplayName": "Campaign GM", "CFBundleName": "Campaign GM",
+            "CFBundleIdentifier": "org.ricky-yosh.campaign-gm",
+            "CFBundleExecutable": "campaign-launcher", "CFBundlePackageType": "APPL",
+            "CFBundleInfoDictionaryVersion": "6.0",
+            "CFBundleVersion": str(manifest["build"]), "CFBundleShortVersionString": "0.1.0",
+            "NSHighResolutionCapable": True, "NSPrincipalClass": "NSApplication",
+            "CFBundleDocumentTypes": [{
+                "CFBundleTypeName": "Campaign GM package", "CFBundleTypeRole": "Editor",
+                "LSItemContentTypes": [document], "LSTypeIsPackage": True, "LSHandlerRank": "Alternate",
+            }],
+            "UTExportedTypeDeclarations": [{
+                "UTTypeIdentifier": document, "UTTypeDescription": "Campaign GM package",
+                "UTTypeConformsTo": ["com.apple.package"],
+                "UTTypeTagSpecification": {"public.filename-extension": ["campaign"]},
+            }],
+        }
+        (contents / "Info.plist").write_bytes(plistlib.dumps(info))
+    # Stage the full family before replacing either location. Keep existing
+    # directories outside temporary cleanup, including any locally changed files.
     previous = Path(work + ".previous")
-    if output.exists():
-        output.rename(previous)
+    installed = []
+    saved = []
     try:
-        stage.rename(output)
-    except OSError:
-        if previous.exists():
-            previous.rename(output)
+        for dest in destinations:
+            if dest.exists():
+                previous.mkdir(mode=0o700, exist_ok=True)
+                dest.rename(previous / dest.name)
+                saved.append(dest)
+        for dest in destinations:
+            (Path(work) / dest.name).rename(dest)
+            installed.append(dest)
+    except BaseException:
+        for dest in reversed(installed):
+            dest.rename(Path(work) / dest.name)
+        for dest in saved:
+            (previous / dest.name).rename(dest)
         raise
-    if previous.exists():
-        names = {p.name for p in output.iterdir()}
-        if all(p.name in names and p.is_file() and not p.is_symlink() for p in previous.iterdir()):
-            previous.rename(Path(work) / "old")
-        else:
-            print(f"Previous outputs preserved in {previous}", file=sys.stderr)
+    if saved:
+        print(f"Previous outputs preserved in {previous}", file=sys.stderr)
+    for dest in destinations:
+        print(f"Built {dest}")
 PY
