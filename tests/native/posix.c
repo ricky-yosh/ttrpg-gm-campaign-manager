@@ -65,23 +65,26 @@ int cgm_test_poll(const int *fds, size_t n, int timeout) {
 int cgm_test_read(int fd, uint8_t *buf, size_t n) {
     ssize_t r;
     do { r = read(fd, buf, n); } while (r < 0 && errno == EINTR);
+    if (r < 0 && errno == ECONNRESET) return -2;
     return (int)r;
 }
 int cgm_test_write(int fd, const uint8_t *buf, size_t n, int timeout) {
     int flags = fcntl(fd, F_GETFL);
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK)) return -1;
     uint64_t end = cgm_test_ns() + (uint64_t)timeout * 1000000;
+    int broken = 0;
     while (n) {
         struct pollfd p = {fd, POLLOUT, 0};
         uint64_t t = cgm_test_ns();
         if (t >= end || poll(&p, 1, (int)((end-t)/1000000+1)) <= 0) break;
         ssize_t r = write(fd, buf, n);
         if (r < 0 && (errno == EINTR || errno == EAGAIN)) continue;
-        if (r <= 0) break;
+        if (r <= 0) { broken = r < 0 && (errno == EPIPE || errno == ECONNRESET); break; }
         buf += r;
         n -= (size_t)r;
     }
-    return fcntl(fd, F_SETFL, flags) || n ? -1 : 0;
+    if (fcntl(fd, F_SETFL, flags)) return -1;
+    return broken ? -2 : n ? -1 : 0;
 }
 int cgm_test_signal(int pid, int sig) {
     return pid > 0 ? kill(pid, sig) : -1;
@@ -175,7 +178,7 @@ int cgm_test_socket(STR(path), int server) {
 #endif
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
-    if (server ? (bind(fd,(struct sockaddr *)&addr,sizeof(addr)) || listen(fd,8)) :
+    if (server ? (bind(fd,(struct sockaddr *)&addr,sizeof(addr)) || (server == 1 && listen(fd,8))) :
                  connect(fd,(struct sockaddr *)&addr,sizeof(addr))) {
         close(fd);
         return -1;
@@ -222,4 +225,27 @@ int cgm_test_guard(void) {
     if (status.si_code != CLD_EXITED || status.si_status) (void)kill(-leader, SIGKILL);
     while (waitpid(leader, NULL, 0) < 0 && errno == EINTR) {}
     _exit(status.si_code == CLD_EXITED ? status.si_status : 128 + status.si_status);
+}
+
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
+int cgm_test_exe(char *buf, size_t n) {
+#ifdef __APPLE__
+    uint32_t size = (uint32_t)n;
+    if (_NSGetExecutablePath(buf, &size)) return -1;
+    return (int)strlen(buf);
+#else
+    ssize_t k = readlink("/proc/self/exe", buf, n);
+    return k < (ssize_t)n ? (int)k : -1;
+#endif
+}
+int cgm_test_open_fd(int fd) {
+    struct stat st;
+    return fstat(fd, &st) ? (errno == EBADF ? 0 : -1) : 1;
+}
+int cgm_test_owned(STR(path), int mode) {
+    struct stat st;
+    return path_ok(path,path_n) && !lstat(path,&st) && st.st_uid == geteuid()
+        && (st.st_mode & 07777) == (mode_t)mode;
 }

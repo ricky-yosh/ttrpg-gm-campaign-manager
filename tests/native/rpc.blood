@@ -1,0 +1,151 @@
+namespace trial;
+
+priv fn hello() -> J {
+    json(r#"{"major":1,"minor":0,"packageId":"","nonce":"","campaign":"","epoch":"","capabilities":[],"proof":""}"#)
+}
+priv fn error_kind(reply: J) -> str { reply.get("error").get("data").text("kind") }
+priv fn decode(line: str, cap: u64) -> J {
+    assert line.ends_with("\n") && line.len() <= cap+1 && !line.contains("\r") && line.lines().len() == 1
+    json(line)
+}
+priv fn mutation(binding: J, key: str, guards: J) -> J {
+    binding.only(["campaign", "epoch"]).s("key", key).put("expected", guards)
+}
+priv fn row(id: str, body: J) -> J { obj().s("id", id).put("body", body) }
+priv fn rows(bodies: J) -> J {
+    let result: Vec<J> = []
+    for id in bodies.keys() { result.push(row(id, bodies.get(id))) }
+    array(result)
+}
+priv fn guards(keys: Vec<str>, version: str) -> J {
+    let b = std.json.object()
+    for id in keys { b.push(id, word(version).value) }
+    J { value: b.finish() }
+}
+priv fn edit(binding: J, key: str, expected: J, bodies: J) -> J {
+    mutation(binding, key, expected).put("rows", rows(bodies))
+}
+priv fn seed_edit(binding: J, key: str, bodies: J) -> J {
+    edit(binding, key, guards(bodies.keys(), "0"), bodies)
+}
+priv fn by_id(id: str) -> J { obj().s("id", id) }
+priv fn by_key(key: str) -> J { obj().s("key", key) }
+priv fn empty_history() -> J { json(r#"{"undo":[],"redo":[]}"#) }
+
+pub struct Peer {
+    reader: Stream,
+    input: i32 = -1,
+    role: str,
+    serial: u64 = 0,
+    events: Vec<J> = [],
+    immediate: bool = false,
+}
+priv fn peer(fd: i32, role: str) -> Peer {
+    Peer { reader: Stream { fd }, role: role.clone() }
+}
+pub fn Peer.close(mut p: Peer) needs { OS } { p.reader.close() }
+pub fn Peer.fd(p: Peer) -> i32 {
+    if p.input >= 0 { p.input } else { p.reader.fd }
+}
+pub fn Peer.detach(mut p: Peer) needs { OS } {
+    assert p.input < 0 && OS.shutdown(p.fd(), 1) == 0
+    p.reader.eof()
+    p.close()
+}
+pub fn Peer.read(mut p: Peer) -> J needs { OS } {
+    let reply = decode(p.reader.line(), MAX_FRAME)
+    assert reply.text("jsonrpc") == "2.0"
+    if reply.has("id") {
+        assert reply.has("result") != reply.has("error")
+    } else {
+        assert reply.text("method") == "state.changed" && reply.has("params")
+    }
+    reply
+}
+pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    p.serial += 1
+    let id = if custom.is_empty() { "${p.serial}" } else { custom.clone() }
+    let line = "${frame(id, method, params).raw()}\n"
+    if !env("TRIAL_LOG").is_empty() {
+        event("request", obj().s("channel", p.role).s("method", method).s("id", id).n("bytes", line.len()))
+    }
+    send(p.fd(), line)
+    id
+}
+pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    while true {
+        let reply = p.read()
+        if !reply.has("id") {
+            assert !p.immediate
+            p.events.push(reply)
+            continue
+        }
+        assert reply.text("id") == id
+        let got = if reply.has("error") { error_kind(reply) } else { "" }
+        if !env("TRIAL_LOG").is_empty() { event("reply", obj().s("channel",p.role).s("id",id).s("error",got)) }
+        assert got == error
+        return reply.get(if error == "" { "result" } else { "error" })
+    }
+    J {}
+}
+pub fn Peer.ask(mut p: Peer, method: str, params: J, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let id = p.send_request(method, params, "")
+    p.response(id, error)
+}
+pub fn Peer.call(mut p: Peer, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    p.ask(method, params, "")
+}
+pub fn Peer.get(mut p: Peer, method: str) -> J needs { OS, std.sys.Fs, std.sys.Env } { p.call(method, obj()) }
+pub fn Peer.deny(mut p: Peer, method: str, params: J, kind: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert !kind.is_empty()
+    let _ = p.ask(method, params, kind)
+}
+pub fn Peer.hint(mut p: Peer, revision: str, cutoff: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let hint = p.read()
+    assert !hint.has("id") && hint.text("method") == "state.changed"
+    let data = hint.get("params")
+    assert data.text("revision") == revision && data.text("cutoff") == cutoff
+    event("hint", data.only(["revision", "cutoff"]))
+}
+
+pub fn SocketFixture.offer(t: SocketFixture) -> J needs { std.sys.Fs } {
+    let fields = read(t.gate).trim().split(" ")
+    assert fields.len() == 4
+    hello().s("packageId", t.key).s("nonce", fields[0])
+}
+pub fn SocketFixture.ordinary(t: SocketFixture, pid: i32) -> Peer needs { OS, std.sys.Fs } {
+    assert identity(t.path) == t.key
+    let fd = connect(t.endpoint)
+    assert pid > 0 && OS.peer(fd) == pid
+    let p = peer(fd, "ordinary")
+    p.immediate = true
+    p
+}
+pub fn SocketFixture.start_owner(t: SocketFixture, cmd: Command) -> Job needs { OS, std.sys.Fs, std.sys.Env } {
+    assert identity(t.path) == t.key
+    let owner = cmd.start()
+    let until = now()+30000
+    while true {
+        assert owner.alive() && now() < until
+        if exists(t.gate) && exists(t.endpoint) {
+            let ad = read(t.gate).trim().split(" ")
+            if ad.len() == 4 && ad[1] == "${owner.pid}" { break }
+        }
+        OS.sleep(10)
+    }
+    event("owner-ready", obj().n("pid", owner.pid.to_u64()).n("limit", cmd.limit))
+    owner
+}
+
+priv fn rpc_cli(root: str, path: str, method: str, params: J, grants: Vec<str>, proof: str) -> Output needs { OS, std.sys.Fs, std.sys.Env } {
+    let argv: Vec<str> = [binary(), "--package", path.clone()]
+    for grant in grants { argv.append_cloned(["--capability", grant.clone()]) }
+    if !proof.is_empty() { argv.push("--proof-stdin") }
+    argv.append_cloned(["rpc", method.clone(), params.raw()])
+    event("one-shot", obj().s("method", method))
+    let child = command(root, argv).start()
+    if !proof.is_empty() { send(child.input, proof) }
+    let result = child.finish()
+    event("exit", obj().s("method", method).s("code", "${result.code}"))
+    result
+}

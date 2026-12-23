@@ -33,6 +33,8 @@ priv fn cases(suite: str) -> Vec<str> {
         "storage" => ["before", "after", "future"],
         "vault" => if mac() { ["races", "copies", "media", "links", "bounds"] } else { ["mount", "races", "copies", "media", "links", "bounds"] },
         "diagnostics" => ["opt-in", "preference", "emitter", "unsafe", "rotation", "concurrent", "damaged", "duplicate", "unavailable"],
+        "ipc" => ["election-trust-replacement-recovery"],
+        "runtime" => ["owner-roles-watch-restart"],
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -44,6 +46,8 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "storage" => storage_trial(root, name),
         "vault" => vault_trial(root, name),
         "diagnostics" => offline_diagnostics(root, name),
+        "ipc" => ipc_trial(root),
+        "runtime" => runtime_trial(root),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
@@ -76,12 +80,20 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let inputs = obj().s("suite", suite).put("cases", words(selected)).s("compiler", env("TRIAL_BLOOD"))
         .s("platform", env("TRIAL_PLATFORM")).s("revision", env("TRIAL_REVISION"))
         .s("driverSha256", file_sha(probe("trial")))
+    let sources = contents("${base()}/tests/native")
+    inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
     let manifest = "${release()}/manifest.json"
     if exists(manifest) {
         inputs = inputs.s("releaseManifestSha256", file_sha(manifest)).put("release", json(read(manifest)))
     }
     let hashes = obj()
-    for path in ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug"] {
+    let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
+    if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
+       suite == "collection" || suite == "storage" {
+        paths.push("trials/$suite")
+        assert stat(probe(suite)).kind == .File
+    }
+    for path in paths {
         let file = "${base()}/build/$path"
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
@@ -100,6 +112,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         log_line("PASS $suite $name")
     }
     assert passed == selected
+    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
     for path in hashes.keys() { assert hashes.text(path) == file_sha("${base()}/build/$path") }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
     write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
@@ -109,7 +122,17 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
 
 pub fn main() -> u8 {
     provide { std.sys.Host, OS } {
-        assert OS.prepare() == 1 && OS.guard() == 0
+        assert OS.prepare() == 1
+        if executable().ends_with("/ipc-child") { ipc_child(std.os.args()); return 0 }
+        let exe = executable()
+        let root = std.path.parent(exe) ?? ""
+        if exe.ends_with("/campaign-gm") || exe.ends_with("/campaign-player") {
+            assert root.contains("/cgm-test-") && root.contains("/cgm-lab-")
+            if exe.ends_with("/campaign-gm") { gm_child(root, std.os.args()) }
+            else { player_child(root, std.os.args()) }
+            return 0
+        }
+        assert OS.guard() == 0
         run(std.os.args())
     }
 }

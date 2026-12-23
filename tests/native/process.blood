@@ -18,6 +18,9 @@ pub shareable extern service OS {
     fn sql_bytes(i: i32) -> i32 = "cgm_test_sql_bytes"
     fn sql_get(i: i32, mut data: [u8]) -> i32 = "cgm_test_sql_get"
     fn sql_finish() -> i32 = "cgm_test_sql_finish"
+    fn exe(mut buf: [u8]) -> i32 = "cgm_test_exe"
+    fn open_fd(fd: i32) -> i32 = "cgm_test_open_fd"
+    fn owned(path: [u8], mode: i32) -> i32 = "cgm_test_owned"
     fn guard() -> i32 = "cgm_test_guard"
     fn pair(sock: i32, mut out: [i32]) -> i32 = "cgm_test_pair"
     fn close(fd: i32) -> i32 = "cgm_test_close"
@@ -52,6 +55,8 @@ priv fn packed(v: Vec<str>) -> str {
     result
 }
 priv fn chmod(path: str, mode: i32) needs { OS } { assert OS.chmod(z(path), mode) == 0 }
+// The production rendezvous directory is fixed. Use only the entry keyed by
+// the dev/inode of the newly created fixture and check the serving PID.
 priv fn runtime() -> str needs { OS } {
     let tmp = if mac() { "/private/tmp" } else { "/tmp" }
     "$tmp/cgm-${OS.uid()}"
@@ -228,4 +233,33 @@ pub fn Output.machine(o: Output, error: str) -> J {
     let reply = json(o.out)
     if !error.is_empty() { assert reply.get("error").get("data").text("kind") == error }
     reply
+}
+
+priv fn executable() -> str needs { OS } {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = OS.exe(mut buf.items.slice_mut(0, 4096))
+    assert n > 0
+    utf8(buf.view_of()[0..n.to_u64()])
+}
+priv fn exact(fd: i32, count: u64) -> str needs { OS } {
+    let end = now() + 15000
+    let data: Vec<u8> = []
+    while data.len() < count {
+        let more = chunk(fd, count-data.len(), end)
+        assert !more.is_empty()
+        data.push_bytes(more)
+    }
+    utf8(data)
+}
+priv fn locked(path: str) -> bool needs { OS } {
+    let fd = OS.lock(z(path))
+    if fd == -2 { return true }
+    assert fd >= 0
+    close(fd)
+    false
+}
+priv fn executable_copy(source: str, dest: str) needs { OS, std.sys.Fs } {
+    copy(source, dest)
+    chmod(dest, 448)
+    assert file_sha(dest) == file_sha(source)
 }
