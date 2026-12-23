@@ -1,5 +1,10 @@
 namespace trial;
 
+test "hidden player sends canonical chunk bytes even when checked without Metal" {
+    let packet = player_packet(repeat("a",32),1,1900,"0000ff")
+    assert packet.raw() == r#"{"generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","frame":1,"deadline":1900,"digest":"d681210907d6b8d2343b3c2f10a4e7d8276b85df24c02f8a7c8b14acf31b1c13","width":1,"height":1,"offset":0,"pixels":"0000ff"}"#
+}
+
 test "compare typed objects without hiding duplicate names or extra events" {
     let x = json("{\"a\":[{\"b\":true,\"d\":null},1]}")
     assert x == obj().put("a", array([obj().put("d", J {}).put("b", flag(true)), number(1)]))
