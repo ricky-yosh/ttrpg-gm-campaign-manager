@@ -1,0 +1,323 @@
+namespace storage
+
+priv const DIGEST: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const CHANGED: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+priv fn sample(before: contract.Row, body: str, rev: u64, epoch: str) -> contract.Group {
+    let after = contract.Row { id: before.id.clone(), version: "$rev", body: body.clone() }
+    contract.Group {
+        campaign: "test", epoch: epoch.clone(), revision: "$rev", key: "op-$rev",
+        origin: "cli", actor: "agent", method: "npc.update",
+        changes: [contract.Change { before: before.clone(), after }],
+    }
+}
+
+priv fn receipt(group: contract.Group) -> contract.Receipt {
+    let versions: Map<str, str> = Map.new()
+    for change in group.changes { versions.insert(change.after.id.clone(), group.revision.clone()) }
+    contract.Receipt { key: group.key.clone(), revision: group.revision.clone(), versions, undoable: true }
+}
+
+test "create commit reopen and read durable tuple" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let group = sample(contract.Row { id: "npc:hero" }, r#"{"name":"東京"}"#, 1, "epoch")
+        {
+            let db = open(path, "test", "")?
+            defer close(move db)?
+            begin(mut db)?
+            write(mut db, group, DIGEST, receipt(group), 0)?
+            finish(mut db, true)?
+        }
+        let state = inspect(path, "test", "epoch")?
+        assert state.head == 1
+        assert state.journal == [group.clone()]
+        assert state.rows.get("npc:hero")? == group.changes[0].after
+        let again = open(path, "test", "epoch")?
+        defer close(move again)?
+        let stored_op = lookup(mut again, "op-1")?
+        assert stored_op.is_some()
+    }
+}
+
+priv fn save(mut db: Db, group: contract.Group, prune: u64) needs { std.sys.Fs } fails { contract.Problem } {
+    begin(mut db)?
+    write(mut db, group, DIGEST, receipt(group), prune)?
+    finish(mut db, true)?
+}
+
+test "rollback discards a staged edit and refuses to commit a partial write" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let group = sample(contract.Row { id: "npc:one" }, "{}", 1, "epoch")
+        begin(mut db)?
+        write(mut db, group, DIGEST, receipt(group), 0)?
+        assert (try lookup(mut db, group.key)).is_err()
+        finish(mut db, false)?
+        assert load(mut db)?.head == 0
+        assert lookup(mut db, "op-1")?.is_none()
+        let stale = sample(contract.Row { id: "npc:two", version: "0", body: "null" }, "{}", 1, "epoch")
+        group.changes.push(stale.changes[0].clone())
+        group.changes[1].after.body = "{invalid}"
+        begin(mut db)?
+        assert (try write(mut db, group, DIGEST, receipt(group), 0)).is_err()
+        assert (try finish(mut db, true)).is_err()
+        let state = load(mut db)?
+        assert state.head == 0 && state.rows.is_empty() && state.journal.is_empty()
+    }
+}
+
+test "retention crosses decimal boundaries and preserves receipts tombstones and cutoff" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        {
+            let db = open(path, "test", "epoch")?
+            defer close(move db)?
+            let row = contract.Row { id: "npc:test" }
+            for rev in 1..=12 {
+                let body = if rev == 12 { "null" } else { "{}" }
+                let group = sample(row, body, rev, "epoch")
+                save(mut db, group, rev - std.num.min(rev, 2))?
+                row = group.changes[0].after.clone()
+                if rev == 8 { assert clear_activity(mut db)? == 8 }
+            }
+        }
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let state = load(mut db)?
+        assert state.head == 12 && state.cutoff == 8 && state.journal.len() == 2
+        assert state.journal[0].revision == "11"
+        assert state.journal[1].revision == "12"
+        let tombstone = state.rows.get("npc:test")?
+        assert tombstone.version == "12" && tombstone.body == "null"
+        let old = lookup(mut db, "op-1")?
+        assert old.is_some()
+        let group = sample(tombstone, "{}", 13, "epoch")
+        save(mut db, group, 13)?
+        assert load(mut db)?.journal.is_empty()
+        assert lookup(mut db, "op-13")?.is_some()
+    }
+}
+
+test "restore starts a new epoch at the saved head and refuses old edits" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let group = sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch")
+        {
+            let db = open(path, "test", "epoch")?
+            defer close(move db)?
+            save(mut db, group, 0)?
+        }
+        assert (try restore(path, "test", "epoch", "epoch")).is_err()
+        restore(path, "test", "epoch", "fresh")?
+        assert (try inspect(path, "test", "epoch")).is_err()
+        let db = open(path, "test", "fresh")?
+        defer close(move db)?
+        let state = load(mut db)?
+        assert state.head == 1 && state.baseline == 1 && state.cutoff == 1
+        assert state.journal.is_empty()
+        assert lookup(mut db, "op-1")?.is_none()
+        let next_group = sample(group.changes[0].after, "null", 2, "epoch")
+        begin(mut db)?
+        assert (try write(mut db, next_group, DIGEST, receipt(next_group), 1)).is_err()
+        finish(mut db, false)?
+        next_group.epoch = "fresh"
+        save(mut db, next_group, 1)?
+        assert load(mut db)?.head == 2
+    }
+}
+
+test "admission rejects missing files wrong identity future versions and missing pruned receipts" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        assert (try inspect(path, "test", "")).is_err()
+        assert !std.sys.Fs.exists(path)?
+        create(path, "test", "epoch")?
+        assert (try create(path, "other", "epoch")).is_err()
+        assert (try inspect(path, "other", "")).is_err()
+        {
+            let db = open(path, "test", "epoch")?
+            defer close(move db)?
+            let group = sample(contract.Row { id: "npc:test" }, "{}", 1, "epoch")
+            save(mut db, group, 1)?
+            execute(mut db, "DELETE FROM receipts", [])?
+        }
+        assert (try inspect(path, "test", "epoch")).is_err()
+        let other = std.sys.Fs.resolve(tmp.join("future.db")?)?
+        create(other, "test", "epoch")?
+        {
+            let db = open(other, "test", "epoch")?
+            defer close(move db)?
+            execute(mut db, "PRAGMA user_version=2", [])?
+        }
+        let before = std.sys.Fs.read(other)?
+        assert (try inspect(other, "test", "")).is_err()
+        assert std.sys.Fs.read(other)? == before
+    }
+}
+
+priv fn check_quarantined_close(move db: Db) needs { std.sys.Fs } fails { contract.Problem } {
+    let result = try close(move db)
+    let .Err(problem) = result else { fail contract.Problem { kind: "missing.uncertainty" } }
+    valid(problem.kind == "storage.unknown")?
+}
+
+test "failed commit and rollback quarantine the connection until reopen" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        for commit in [true, false] {
+            let db = open(path, "test", "epoch")?
+            defer check_quarantined_close(move db)?
+            let group = sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch")
+            begin(mut db)?
+            write(mut db, group, DIGEST, receipt(group), 0)?
+            // End the underlying transaction behind the adapter so the next
+            // requested COMMIT or ROLLBACK actually fails in bsqlite.
+            execute(mut db, "ROLLBACK", [])?
+            let outcome = try finish(mut db, commit)
+            assert outcome.is_err()
+            if outcome is .Err(problem) { assert problem.kind == "storage.unknown" }
+            assert (try load(mut db)).is_err()
+            assert (try lookup(mut db, group.key)).is_err()
+            assert (try begin(mut db)).is_err()
+        }
+        assert inspect(path, "test", "epoch")?.head == 0
+    }
+}
+
+test "admission rejects tampered rows journal entries and triggers" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        for i in 0..3 {
+            let path = std.sys.Fs.resolve(tmp.join("campaign-$i.db")?)?
+            create(path, "test", "epoch")?
+            {
+                let db = open(path, "test", "epoch")?
+                defer close(move db)?
+                save(mut db, sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch"), 0)?
+                if i == 0 { execute(mut db, "UPDATE records SET body='null'", [])? }
+                if i == 1 { execute(mut db, "UPDATE journal SET entry='{}'", [])? }
+                if i == 2 { execute(mut db, "CREATE TRIGGER extra AFTER DELETE ON records BEGIN DELETE FROM journal; END", [])? }
+            }
+            assert (try inspect(path, "test", "epoch")).is_err()
+        }
+    }
+}
+
+test "multi-row commits reject duplicate keys stale before-images and revision gaps" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let group = sample(contract.Row { id: "npc:z" }, "{}", 1, "epoch")
+        let other = sample(contract.Row { id: "npc:a" }, "{}", 1, "epoch")
+        group.changes.push(other.changes[0].clone())
+        save(mut db, group, 0)?
+        for trial in 0..3 {
+            let proposed = sample(group.changes[0].after, "null", if trial == 2 { 3 } else { 2 }, "epoch")
+            if trial == 0 { proposed.key = group.key.clone() }
+            if trial == 1 { proposed.changes[0].before.body = "null" }
+            begin(mut db)?
+            assert (try write(mut db, proposed, CHANGED, receipt(proposed), 0)).is_err()
+            finish(mut db, false)?
+        }
+        let state = load(mut db)?
+        assert state.rows.len() == 2 && state.head == 1 && state.journal == [group.clone()]
+        let old = lookup(mut db, group.key)?
+        assert old.is_some()
+        if old is .Some(item) {
+            assert item.digest == DIGEST
+            assert std.json.encode(item.receipt) == std.json.encode(receipt(group))
+        }
+    }
+}
+
+// Reset edge counting immediately before COMMIT, after setup and the complete
+// staged edit. A cut fails further mutations, including cleanup, until crash.
+priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Disk, std.sys.Fs, std.sys.Random } fails { contract.Problem, std.sys.IoError } {
+    let path = "/campaign.db"
+    create(path, "test", "epoch")?
+    // A real vault syncs every package file and its directory before install.
+    for file in paths(path) {
+        if std.sys.Fs.exists(file)? {
+            let fd = std.sys.Fs.open(file, .ReadWrite)?
+            defer std.sys.Fs.close(move fd)?
+            std.sys.Fs.sync(fd, .Stable)?
+        }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str("/"))?
+    let group = sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch")
+    let edges: u64 = 0
+    let acknowledged = false
+    {
+        let db = open(path, "test", "epoch")?
+        defer { let _ = try close(move db) }
+        begin(mut db)?
+        write(mut db, group, DIGEST, receipt(group), 0)?
+        std.sim.Disk.faults(std.sim.SimFsFaults {
+            eio_at: 0, space: 0, ordered_volatile: true, subsector_tear: true,
+        })
+        let _ = std.sim.Disk.run(.Cut { at, before })?
+        let outcome = try finish(mut db, true)
+        acknowledged = outcome.is_ok()
+        if outcome is .Err(problem) { valid(problem.kind == "storage.unknown")? }
+        let .Cut { edges: count, hit } = std.sim.Disk.run(.CutState)? else { fail contract.Problem { kind: "missing.cut" } }
+        edges = count
+        valid(hit == (at != 0))?
+        if at == 0 { valid(acknowledged)? }
+    }
+    let _ = std.sim.Disk.run(.CutCrash { seed })?
+    for entry in std.sys.Fs.list("/")? { valid(!entry.name.starts_with(".cgm-inspect-"))? }
+    let recovered = open(path, "test", "epoch")?
+    defer close(move recovered)?
+    let state = load(mut recovered)?
+    let saved = lookup(mut recovered, group.key)?
+    if state.head == 0 {
+        valid(!acknowledged && saved.is_none() && state.rows.is_empty() && state.journal.is_empty())?
+    } else {
+        valid(state.head == 1 && state.journal == [group.clone()] && state.rows.len() == 1)?
+        valid(state.rows.lookup("npc:hero") == .Some(group.changes[0].after.clone()))?
+        let .Some(item) = saved else { fail contract.Problem { kind: "missing.receipt" } }
+        valid(item.digest == DIGEST && std.json.encode(item.receipt) == std.json.encode(receipt(group)))?
+    }
+    edges
+}
+
+test "simulated crashes around every commit write and flush recover one complete outcome" {
+    let edges = provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Random.Fixed } {
+        crash_commit(0, false, 0)?
+    }
+    assert edges >= 2
+    for i in 1..=edges {
+        for before in [true, false] {
+            for seed in 0..4 {
+                provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Random.Fixed } {
+                    assert crash_commit(i, before, seed)? == i
+                }
+            }
+        }
+    }
+}

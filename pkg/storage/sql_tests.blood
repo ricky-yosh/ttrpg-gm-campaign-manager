@@ -1,0 +1,46 @@
+namespace storage
+
+test "bound Unicode, NUL, quotes and BLOB bytes survive close and statement release" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        let expected: Vec<u8> = [255, 0, 1, 128, 254]
+        let message = "界\x00🦇 O'Neill"
+        {
+            let db = writer(path)?
+            defer close(move db)?
+            configure(mut db, true)?
+            execute(mut db, "CREATE TABLE sample (words TEXT, binary BLOB)", [])?
+            let params: Vec<bsqlite.OwnedVal> = [encoded(message)?, .Blob(expected.clone())]
+            let _ = db.sql.exec_params("INSERT INTO sample VALUES (?,?)", params)?
+        }
+        let db = writer(path)?
+        defer close(move db)?
+        let result = {
+            let stmt = prepare(mut db, "SELECT words, binary FROM sample", [])?
+            defer release(move stmt, mut db)?
+            assert next(mut stmt, mut db)?
+            assert text(stmt, 0)? == message
+            let data = cell(stmt, 1)?
+            assert !next(mut stmt, mut db)?
+            data
+        }
+        if result is .Blob(actual) { assert actual == expected } else { assert false }
+    }
+}
+
+test "invalid SQL and mismatched parameter counts leave a usable connection" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let db = writer(std.sys.Fs.resolve(tmp.join("campaign.db")?)?)?
+        defer close(move db)?
+        configure(mut db, true)?
+        for _ in 0..8 {
+            assert (try execute(mut db, "INSERT INTO missing VALUES (?)", ["x"])).is_err()
+            assert (try execute(mut db, "SELECT ?,?", ["x"])).is_err()
+            assert integer(mut db, "SELECT 1")? == 1
+        }
+    }
+}
