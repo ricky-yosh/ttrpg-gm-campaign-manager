@@ -268,3 +268,24 @@ priv fn executable_copy(source: str, dest: str) needs { OS, std.sys.Fs } {
     chmod(dest, 448)
     assert file_sha(dest) == file_sha(source)
 }
+
+// Detached CLI owners exit on EOF. Wait for their package locks as well as
+// the supervised children, including on hosts without Linux subreaping.
+priv fn fixtures_unlocked(folder: str, end: u64) -> bool needs { OS, std.sys.Fs } {
+    for name in names(folder) {
+        let path = "$folder/$name"
+        if stat(path).kind != .Dir { continue }
+        if name.starts_with("cgm-lab-") && !fixtures_unlocked(path,end) { return false }
+        if !name.ends_with(".campaign") { continue }
+        let lock = "$path/owner.lock"
+        let .Ok(info) = try std.sys.Fs.lstat(lock) else { continue }
+        if info.kind != .File { continue }
+        while true {
+            let fd = OS.lock(z(lock))
+            if fd >= 0 { close(fd); break }
+            if fd != -2 || now() >= end { return false }
+            OS.sleep(10)
+        }
+    }
+    true
+}

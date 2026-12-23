@@ -26,6 +26,9 @@ case ${1:-} in
     storage|diagnostics|ipc|service|collection|vault) scripts/trial-probe.sh "$1" ;;
 esac
 scratch="$TRIAL_BASE/build"
+# The private observation sockets must fit sockaddr_un even under a long
+# Actions checkout. Keep storage trials on the checkout's filesystem.
+case "${1:-}" in runtime|reveal) scratch=/tmp ;; esac
 if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
 TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
 export TRIAL_DIR
@@ -34,4 +37,15 @@ trap 'rm -rf "$TRIAL_DIR"' EXIT
 TRIAL_LOG=$(mktemp -d "$TRIAL_BASE/build/evidence/native/run-XXXXXXXX")
 export TRIAL_LOG
 echo "Native evidence $TRIAL_LOG"
-"$TRIAL_BIN/trial" "$@"
+# A signal delivered to the wrapper alone must not remove a live package.
+# POSIX defers these traps until the foreground supervisor returns.
+cancelled=0
+trap 'cancelled=1' HUP INT TERM
+result=0
+"$TRIAL_BIN/trial" "$@" || result=$?
+if [ "$result" = 125 ]; then
+    trap - EXIT
+    echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
+fi
+if [ "$cancelled" = 1 ] && [ "$result" = 0 ]; then result=143; fi
+exit "$result"

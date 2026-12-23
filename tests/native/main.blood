@@ -169,7 +169,15 @@ pub fn main() -> u8 {
             else { player_child(root, std.os.args()) }
             return 0
         }
-        assert OS.guard() == 0
-        run(std.os.args())
+        let status = OS.guard()
+        if status < 0 { return 125 }
+        if status == 0 { return run(std.os.args()) }
+        // setsid() descendants are outside the leader's signal group. Only
+        // inspect our private fixtures. Never signal PIDs read from a file.
+        let scratch = env("TRIAL_DIR")
+        if !scratch.starts_with("/") || !scratch.contains("/cgm-test-") { return 125 }
+        let ready = fixtures_unlocked(scratch,now()+30000)
+        if !ready { return 125 }
+        return (status-1).to_u8()
     }
 }

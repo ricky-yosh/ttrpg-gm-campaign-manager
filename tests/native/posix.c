@@ -13,6 +13,9 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/resource.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -219,25 +222,62 @@ int cgm_test_peer(int fd) {
 #endif
 }
 
-// Keep a trap or timeout in a failed assertion from leaving owners behind.
-// The leader stays waitable until its own group has been signalled.
+// The supervisor has only one direct child. Kill its isolated process group
+// on interruption or assertion failure while the leader is still waitable.
+static volatile sig_atomic_t supervised;
+static void cancel_trial(int sig) {
+    (void)sig;
+    int saved = errno;
+    if (supervised > 0) (void)kill(-supervised, SIGKILL);
+    errno = saved;
+}
 int cgm_test_guard(void) {
+#ifdef __linux__
+    // CLI-elected owners detach in setsid(). Adopt and reap them here, even
+    // in containers whose PID 1 never waits for orphaned grandchildren.
+    if (prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)) return -1;
+#endif
+    sigset_t blocked, prior;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGINT);
+    sigaddset(&blocked, SIGTERM);
+    sigaddset(&blocked, SIGHUP);
+    if (sigprocmask(SIG_BLOCK, &blocked, &prior)) return -1;
     pid_t leader = fork();
     if (leader < 0) return -1;
     if (!leader) {
-        if (setpgid(0, 0)) _exit(125);
+        if (setpgid(0, 0) || sigprocmask(SIG_SETMASK, &prior, NULL)) _exit(125);
         alarm(1800); // Last resort for a stuck driver or platform call.
         return 0;
     }
     (void)setpgid(leader, leader);
+    supervised = leader;
+    if (signal(SIGINT, cancel_trial) == SIG_ERR || signal(SIGTERM, cancel_trial) == SIG_ERR ||
+        signal(SIGHUP, cancel_trial) == SIG_ERR || sigprocmask(SIG_SETMASK, &prior, NULL)) {
+        (void)kill(leader, SIGKILL);
+    }
     siginfo_t status = {0};
     int result;
     do { result = waitid(P_PID, (id_t)leader, &status, WEXITED | WNOWAIT); }
     while (result && errno == EINTR);
+    supervised = 0;
     if (result || status.si_pid != leader) _exit(125);
     if (status.si_code != CLD_EXITED || status.si_status) (void)kill(-leader, SIGKILL);
-    while (waitpid(leader, NULL, 0) < 0 && errno == EINTR) {}
-    _exit(status.si_code == CLD_EXITED ? status.si_status : 128 + status.si_status);
+    pid_t waited;
+    do { waited = waitpid(leader, NULL, 0); } while (waited < 0 && errno == EINTR);
+    if (waited != leader) _exit(125);
+#ifdef __linux__
+    uint64_t deadline = cgm_test_ns() + 30000000000ULL;
+    for (;;) {
+        waited = waitpid(-1, NULL, WNOHANG);
+        if (waited < 0 && errno == ECHILD) break;
+        if ((waited < 0 && errno != EINTR) || cgm_test_ns() >= deadline) _exit(125);
+        if (!waited) cgm_test_sleep(10);
+    }
+#endif
+    // Positive values return the status to the supervisor, which checks
+    // fixture locks before the shell is allowed to delete the directory.
+    return 1 + (status.si_code == CLD_EXITED ? status.si_status : 128 + status.si_status);
 }
 
 #ifdef __APPLE__
