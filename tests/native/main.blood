@@ -30,6 +30,9 @@ priv fn check_driver(root: str) needs { OS, std.sys.Fs } {
 priv fn cases(suite: str) -> Vec<str> {
     match suite {
         "cli" => ["discovery-edits-restore-fog"],
+        "storage" => ["before", "after", "future"],
+        "vault" => if mac() { ["races", "copies", "media", "links", "bounds"] } else { ["mount", "races", "copies", "media", "links", "bounds"] },
+        "diagnostics" => ["opt-in", "preference", "emitter", "unsafe", "rotation", "concurrent", "damaged", "duplicate", "unavailable"],
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -38,6 +41,9 @@ priv fn cases(suite: str) -> Vec<str> {
 priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     match suite {
         "cli" => cli_trial(root),
+        "storage" => storage_trial(root, name),
+        "vault" => vault_trial(root, name),
+        "diagnostics" => offline_diagnostics(root, name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }

@@ -103,3 +103,29 @@ priv fn event(kind: str, observation: J) needs { OS, std.sys.Fs, std.sys.Env } {
     assert (try std.sys.Fs.close(move file)).is_ok()
     assert wrote
 }
+
+priv fn set_len(path: str, length: u64) needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.open(path, .WriteOnlyNoFollow) else { assert false; return }
+    let resized = (try std.sys.Fs.truncate(file, length)).is_ok()
+    assert (try std.sys.Fs.close(move file)).is_ok() && resized
+}
+
+// Mutate the same inode. Atomic replacement would miss readers with an open FD.
+priv fn overwrite(path: str, bytes: [u8]) needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.open(path, .WriteOnlyNoFollow) else { assert false; return }
+    let ok = (try std.sys.Fs.truncate(file, 0)).is_ok() && (try std.sys.Fs.write_all(file, bytes)).is_ok()
+    assert (try std.sys.Fs.close(move file)).is_ok() && ok
+}
+
+priv fn contents(path: str) -> J needs { std.sys.Fs } {
+    match stat(path).kind {
+        .File => word(file_sha(path)),
+        .Dir => {
+            let b = std.json.object()
+            for name in names(path) { b.push(name, contents("$path/$name").value) }
+            J { value: b.finish() }
+        },
+        .Symlink => word(link_target(path)),
+        .Other => { assert false; J {} },
+    }
+}

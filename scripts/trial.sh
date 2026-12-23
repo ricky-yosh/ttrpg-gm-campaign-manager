@@ -19,6 +19,9 @@ export TRIAL_REVISION="$(git rev-parse HEAD 2>/dev/null || echo archive)"
     cd tests
     ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
 )
+case ${1:-} in
+    storage|diagnostics|ipc|service|collection|vault) scripts/trial-probe.sh "$1" ;;
+esac
 scratch="$TRIAL_BASE/build"
 if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
 TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")

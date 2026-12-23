@@ -4,7 +4,7 @@ Package {
     ffi: Ffi {
         symbols: ["cgm_test_*"],
         common: Link {
-            c_sources: ["posix.c"],
+            c_sources: ["posix.c", "sqlite.c"],
             c_flags: ["-std=c11", "-Wall", "-Wextra"],
         },
     },
