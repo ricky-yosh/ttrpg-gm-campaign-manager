@@ -12,7 +12,7 @@ priv fn offline(opts: Options) -> str needs { ipc.Native, vault.Native, std.sys.
     if opts.json { r#"{"ok":true}"# } else { "OK" }
 }
 
-priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, ipc.Native, vault.Native, diagnostics.Log } {
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, std.os.Libc, ipc.Native, vault.Native, diagnostics.Log } {
     let opts = options(args) catch { e => return show_error(e, args.contains("--json") || args.contains("rpc")) }
     let command = opts.words.get(0) ?? "help"
     if command == "stdio" {
@@ -22,6 +22,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Ran
     let text = try {
         match command {
             "create" | "backup" | "restore" => offline(opts)?
+            "media" if opts.words.len() >= 2 && (opts.words[1] == "import" || opts.words[1] == "export") =>
+                local_media(opts)?
             _ => execute(opts)?
         }
     } catch {
