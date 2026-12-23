@@ -1,0 +1,273 @@
+namespace model;
+
+priv fn put(id: str, body: str) -> contract.Put {
+    contract.Put { id: id.clone(), body: body.clone() }
+}
+
+priv fn batch(rows: Vec<contract.Put>, ids: Vec<str>, version: str) -> contract.Edit {
+    let expected: Map<str, str> = Map.new()
+    for id in ids { expected.insert(id.clone(), version.clone()) }
+    contract.Edit { campaign: "c", epoch: "e", key: "key", expected, rows: rows.clone() }
+}
+
+priv fn apply(
+    cache: Map<str, contract.Row>, command: contract.Edit, version: str,
+) -> Map<str, contract.Row> fails { contract.Problem } {
+    let accepted = edit(std.json.encode(command), cache)?
+    let prospective = cache.clone()
+    let guards = collections(cache, accepted)?
+    for row in accepted.rows {
+        prospective.insert(row.id.clone(), contract.Row { id: row.id.clone(), body: row.body.clone(), version: version.clone() })
+    }
+    for row in guards {
+        prospective.insert(row.id.clone(), contract.Row { id: row.id.clone(), body: row.body.clone(), version: version.clone() })
+    }
+    validate(prospective)?
+    prospective
+}
+
+priv fn seed() -> contract.Edit {
+    let rows: Vec<contract.Put> = [
+        put("session:s", r#"{"name":"Night","text":"Prep\n正確","links":["npc:n","faction:f","location:l","item:i","thread:t"]}"#),
+        put("note:x", r#"{"session":"session:s","text":"Note\n🏹","links":["item:i"]}"#),
+        put("affiliation:a", r#"{"npc":"npc:n","faction":"faction:f","kind":"membership","role":"Captain"}"#),
+        put("thread:t", r#"{"name":"Rumor"}"#),
+        put("location:l", r#"{"name":"Mill"}"#),
+        put("item:i", r#"{"name":"Knife","links":["npc:n"]}"#),
+        put("npc:n", r#"{"name":"Ari","links":["location:l"],"text":"Private","visibility":"shared","shared":["name"]}"#),
+        put("npc:o", r#"{"name":"Rey"}"#),
+        put("faction:f", r#"{"name":"Guild"}"#),
+        put("token:b", r#"{"map":"map:m","x":1,"y":1,"target":"npc:n"}"#),
+        put("pin:p", r#"{"map":"map:m","x":2,"y":3,"target":"location:l"}"#),
+        put("fog:v", r#"{"map":"map:m","cells":"8"}"#),
+        put("map:m", r#"{"name":"Road","width":10,"height":10,"fogWidth":2,"fogHeight":2,"image":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#),
+        put("map:o", r#"{"name":"Other","width":10,"height":10}"#),
+        put("encounter:e", r#"{"name":"Ford","map":"map:m","participants":[{"actor":"npc:n","token":"token:b","conditions":["hurt"]},{"actor":"npc:o"}],"turn":0}"#),
+    ]
+    let ids: Vec<str> = ["members:f"]
+    for row in rows { ids.push(row.id.clone()) }
+    batch(rows, ids, "0")
+}
+
+test "linked prep round-trips as one guarded group with membership-only roster" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let reopened = std.json.decode<Map<str, contract.Row>>(std.json.encode(cache))?
+    validate(reopened)?
+    assert roster(reopened, "faction:f")? == ["npc:n"]
+    let session = reopened.get("session:s")?
+    assert decode<Prep>(session.body)?.text == "Prep\n正確"
+    assert references(session)? == ["faction:f", "item:i", "location:l", "npc:n", "thread:t"]
+    let note = reopened.get("note:x")?
+    assert decode<Note>(note.body)?.text == "Note\n🏹"
+    assert links(note)?.get("session")? == ["session:s"]
+    assert references(reopened.get("pin:p")?)? == ["location:l", "map:m"]
+    assert links(reopened.get("encounter:e")?)?.get("participants")? == ["npc:n", "token:b", "npc:o"]
+    for guard in ["members:f", "linksmap:m", "linksnpc:n", "linksitem:i", "linksfaction:f"] {
+        assert reopened.get(guard)?.body == "{}"
+    }
+    let change = batch([
+        put("affiliation:a", "null"),
+        put("item:i", r#"{"name":"Dagger","links":["npc:n"]}"#),
+    ], ["affiliation:a", "item:i", "npc:n", "faction:f", "members:f"], "1")
+    change.expected.insert("linksaffiliation:a", "0")
+    let saved = apply(reopened, change, "2")?
+    assert roster(saved, "faction:f")?.is_empty()
+    assert saved.get("members:f")?.version == "2"
+    assert saved.get("linksitem:i")?.version == "1"
+    assert saved.get("note:x")? == note
+}
+
+test "rename reads only the NPC and preserves all other fields and row guards" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let command = r#"{"campaign":"c","epoch":"e","key":"k","expected":{"npc:n":"1"},"patch":{"id":"npc:n","name":"Willow"}}"#
+    let saved = rename(command, cache)?
+    let npc = decode<Prep>(saved.rows[0].body)?
+    assert npc.name == "Willow" && npc.links == ["location:l"]
+    assert npc.text == "Private" && npc.visibility == "shared" && npc.shared == ["name"]
+    assert collections(cache, saved)?.is_empty()
+    assert (try rename(command.replace("1", "0"), cache)).is_err()
+    assert (try rename(command.replace("npc:n", "item:i"), cache)).is_err()
+    assert (try rename(command.replace("Willow", " "), cache)).is_err()
+}
+
+test "turn, conditions and pin move fail together on stale participants, geometry or wrong map" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let request = batch([
+        put("pin:p", r#"{"map":"map:m","x":4,"y":5,"target":"location:l"}"#),
+        put("encounter:e", r#"{"name":"Ford","map":"map:m","participants":[{"actor":"npc:n","token":"token:b","conditions":["healed"]},{"actor":"npc:o"}],"turn":1}"#),
+    ], ["pin:p", "location:l", "encounter:e", "map:m", "token:b", "npc:n", "npc:o"], "1")
+    for id in ["npc:n", "npc:o", "map:m", "token:b", "pin:p", "encounter:e"] {
+        let stale = request.clone()
+        stale.expected.insert(id.clone(), "0")
+        let result = try apply(cache, stale, "2")
+        let .Err(problem) = result else { assert false; return }
+        assert problem.kind == "conflict.version"
+        assert problem.current.get(id)? == "1"
+    }
+    let wrong = request.clone()
+    wrong.expected.insert("map:o", "1")
+    wrong.rows[1].body = request.rows[1].body.replace("map:m", "map:o")
+    assert (try apply(cache, wrong, "2")).is_err()
+    assert decode<maps.Pin>(cache.get("pin:p")?.body)?.x == 2
+    assert encounter(cache.get("encounter:e")?.body)?.turn == 0
+    let saved = apply(cache, request, "2")?
+    assert decode<maps.Pin>(saved.get("pin:p")?.body)?.x == 4
+    let fight = encounter(saved.get("encounter:e")?.body)?
+    assert fight.turn == 1 && fight.participants[0].conditions == ["healed"]
+    assert saved.get("linksmap:m")?.version == "1"
+    let reassigned = batch([
+        put("token:b", r#"{"map":"map:m","x":1,"y":1,"target":"npc:o"}"#),
+    ], ["map:m", "token:b", "npc:n", "npc:o"], "1")
+    assert (try apply(saved, reassigned, "3")).is_err()
+}
+
+test "reject missing guards, duplicate pairs and stale membership reads" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let duplicate = batch([
+        put("affiliation:b", r#"{"npc":"npc:n","faction":"faction:f","kind":"friendly"}"#),
+    ], ["members:f", "npc:n", "faction:f"], "1")
+    duplicate.expected.insert("affiliation:b", "0")
+    assert (try apply(cache, duplicate, "2")).is_err()
+    let change = batch([
+        put("affiliation:a", r#"{"npc":"npc:o","faction":"faction:f","kind":"enemy"}"#),
+    ], ["members:f", "npc:n", "npc:o", "faction:f", "affiliation:a"], "1")
+    for id in ["members:f", "npc:n", "npc:o", "faction:f", "affiliation:a"] {
+        let incomplete = change.clone()
+        let _ = incomplete.expected.remove(id)
+        assert (try apply(cache, incomplete, "2")).is_err()
+    }
+    let changed = apply(cache, change, "2")?
+    assert roster(changed, "faction:f")?.is_empty()
+    let result = try apply(changed, duplicate, "3")
+    let .Err(problem) = result else { assert false; return }
+    assert problem.kind == "conflict.version" && problem.current.get("members:f")? == "2"
+}
+
+test "delete reports all incoming references, guarded unlink works until another reference appears" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let deletion = batch([put("item:i", "null")], ["item:i", "npc:n", "linksitem:i"], "1")
+    let result = try apply(cache, deletion, "2")
+    let .Err(problem) = result else { assert false; return }
+    assert problem.affected == ["item:i", "note:x", "session:s"]
+    let unlink = batch([
+        put("item:i", "null"),
+        put("session:s", r#"{"name":"Night","links":["npc:n","faction:f","location:l","thread:t"]}"#),
+        put("note:x", r#"{"session":"session:s","text":"New"}"#),
+    ], ["item:i", "npc:n", "linksitem:i", "note:x", "session:s", "faction:f", "location:l", "thread:t"], "1")
+    let saved = apply(cache, unlink, "2")?
+    assert saved.get("item:i")?.body == "null" && saved.get("linksitem:i")?.version == "2"
+    let extra = batch([put("npc:o", r#"{"name":"Rey","links":["item:i"]}"#)], ["item:i", "npc:o"], "1")
+    let raced = apply(cache, extra, "2")?
+    let conflict = try apply(raced, unlink, "3")
+    let .Err(reason) = conflict else { assert false; return }
+    assert reason.kind == "conflict.version" && reason.current.get("linksitem:i")? == "2"
+    let recreate = batch([put("item:i", r#"{"name":"Dagger"}"#)], ["item:i"], "0")
+    assert (try apply(saved, recreate, "3")).is_err()
+    recreate.expected.insert("item:i", "2")
+    assert apply(saved, recreate, "3")?.get("item:i")?.version == "3"
+}
+
+test "the editor captures all read and write versions from its draft snapshot" {
+    let request = seed()
+    let empty: Map<str, contract.Row> = Map.new()
+    assert guards(request.rows, empty)? == request.expected
+    let cache = apply(empty, request, "1")?
+    let rows: Vec<contract.Put> = [
+        put("affiliation:a", "null"),
+        put("npc:n", r#"{"name":"Willow","links":["item:i"]}"#),
+    ]
+    let required = guards(rows, cache)?
+    assert required.len() == 7
+    for id in ["affiliation:a", "npc:n", "members:f", "faction:f", "location:l", "item:i"] {
+        assert required.get(id)? == "1"
+    }
+    assert required.get("linksaffiliation:a")? == "0"
+    let role = batch([
+        put("affiliation:a", r#"{"npc":"npc:n","faction":"faction:f","kind":"membership","role":"New"}"#),
+    ], ["npc:n", "faction:f", "affiliation:a"], "1")
+    assert guards(role.rows, cache)? == role.expected
+    assert collections(cache, role)?.is_empty()
+}
+
+test "invalid bodies, metadata, mixed case kinds and protected rows fail closed" {
+    let empty: Map<str, contract.Row> = Map.new()
+    for body in [
+        "null", "[]", "{}", r#"{"name":" "}"#, r#"{"name":"N","links":["map:m"]}"#,
+        r#"{"name":"N","visibility":"public"}"#, r#"{"name":"N","shared":["visibility"]}"#,
+        r#"{"name":"N","shared":["text","text"]}"#, r#"{"name":"N","shared":["secret"]}"#,
+    ] {
+        let command = batch([put("npc:n", body)], ["npc:n"], "0")
+        assert (try apply(empty, command, "1")).is_err()
+    }
+    for id in ["Npc:n", "npc:", "npc:a:b", "note:../a", "npc:!", "linksitem:i", "members:f", "scene:m", "asset:v"] {
+        let command = batch([put(id, r#"{"name":"N"}"#)], [id.clone()], "0")
+        assert (try apply(empty, command, "1")).is_err()
+    }
+    let plain = r#"{"campaign":"c","epoch":"e","key":"k","expected":{"npc:n":"0"},"rows":[{"id":"npc:n","body":{"name":"N"}}]}"#
+    assert edit(plain, empty)?.actor == "unknown"
+    assert (try edit(plain.replace("0", "00"), empty)).is_err()
+    assert (try edit(plain.replace(r#""key""#, r#""actor":"gm","key""#), empty)).is_err()
+    assert (try edit(plain.replace(r#""key""#, r#""origin":"gm","key""#), empty)).is_err()
+    assert (try edit(plain.replace(r#""body""#, r#""version":"0","body""#), empty)).is_err()
+    let duplicate = batch([put("npc:n", r#"{"name":"N"}"#), put("npc:n", r#"{"name":"M"}"#)], ["npc:n"], "0")
+    assert (try apply(empty, duplicate, "1")).is_err()
+}
+
+test "reopen rejects malformed cache entries and mismatched or missing endpoints" {
+    let cache = apply(Map.new(), seed(), "1")?
+    for broken in [
+        contract.Row { id: "npc:o", version: "1", body: r#"{"name":"N"}"# },
+        contract.Row { id: "npc:n", version: "0", body: r#"{"name":"N"}"# },
+        contract.Row { id: "npc:n", version: "01", body: r#"{"name":"N"}"# },
+        contract.Row { id: "npc:n", version: "2", body: "null" },
+        contract.Row { id: "npc:n", version: "2", body: r#"{"name":"N","links":["npc:missing"]}"# },
+    ] {
+        let damaged = cache.clone()
+        damaged.insert("npc:n", broken.clone())
+        assert (try validate(damaged)).is_err()
+    }
+    let _ = cache.remove("location:l")
+    let result = try validate(cache)
+    let .Err(problem) = result else { assert false; return }
+    assert problem.affected == ["location:l", "npc:n", "pin:p", "session:s"]
+}
+
+test "generic batches cannot bypass token, fog or map image operations" {
+    let cache = apply(Map.new(), seed(), "1")?
+    for row in [
+        put("token:b", r#"{"map":"map:m","x":5,"y":1,"target":"npc:n"}"#),
+        put("fog:v", r#"{"map":"map:m","cells":"0"}"#),
+        put("map:m", r#"{"name":"Road","width":10,"height":10,"fogWidth":2,"fogHeight":2}"#),
+    ] {
+        let request = batch([row.clone()], ["map:m", "npc:n", "fog:v", "token:b"], "1")
+        assert (try apply(cache, request, "2")).is_err()
+    }
+}
+
+test "ordinary requests cannot write or delete structural and collection rows" {
+    for id in ["asset:a", "scene:m", "members:f", "linksasset:a", "linksmap:m"] {
+        for body in ["{}", "null"] {
+            let command = batch([put(id, body)], [id.clone()], "0")
+            let result = try edit(std.json.encode(command), Map.new())
+            let .Err(problem) = result else { assert false; return }
+            assert problem.kind == "access.denied"
+        }
+    }
+}
+
+test "structural links constrain campaign deletion and generate protected guard rows" {
+    let cache = apply(Map.new(), seed(), "1")?
+    let scene = contract.Row { id: "scene:o", version: "2", body: r#"{"map":"map:o"}"# }
+    assert read(scene)?.body == scene.body
+    let reviewed = batch([put("scene:o", scene.body)], ["map:o"], "1")
+    let generated = collections(cache, reviewed)?
+    assert generated.len() == 1 && generated[0].id == "linksmap:o"
+    cache.insert(scene.id.clone(), scene)
+    cache.insert("linksmap:o", contract.Row { id: "linksmap:o", version: "2", body: "{}" })
+    validate(cache)?
+    let deletion = batch([put("map:o", "null")], ["map:o"], "1")
+    deletion.expected.insert("linksmap:o", "2")
+    let result = try apply(cache, deletion, "3")
+    let .Err(problem) = result else { assert false; return }
+    assert problem.affected == ["map:o", "scene:o"]
+}
