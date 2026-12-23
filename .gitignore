@@ -44,3 +44,9 @@ __pycache__/
 # Blood working store and local builds
 .blood/
 /build/
+
+# Pinned Blood packages installed by scripts/prepare.sh
+/pkg/abi/
+/pkg/bsqlite/
+/pkg/ui/
+/pkg/verify/
