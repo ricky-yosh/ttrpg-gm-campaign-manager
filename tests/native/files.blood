@@ -1,0 +1,105 @@
+namespace trial;
+
+priv fn log_line(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(s)
+}
+priv fn env(key: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(key) ?? ""
+}
+priv fn base() -> str needs { std.sys.Env } { env("TRIAL_BASE") }
+priv fn dev() -> str needs { std.sys.Env } { "${base()}/build/dev" }
+priv fn release() -> str needs { std.sys.Env } { "${base()}/build/release" }
+priv fn binary() -> str needs { std.sys.Env } { "${release()}/campaign" }
+priv fn probe(name: str) -> str needs { std.sys.Env } { "${env("TRIAL_BIN")}/$name" }
+priv fn mac() -> bool { std.os.macos() }
+priv fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let .Ok(v) = try std.sys.Fs.read(path) else { assert false; return [] }
+    v
+}
+priv fn read(path: str) -> str needs { std.sys.Fs } { utf8(read_bytes(path)) }
+priv fn file_sha(path: str) -> str needs { std.sys.Fs } { sha(read_bytes(path)) }
+priv fn write_bytes(path: str, bytes: Vec<u8>) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.write(path, bytes)).is_ok()
+}
+priv fn write(path: str, text: str) needs { std.sys.Fs } { write_bytes(path, std.bytes.of_str(text)) }
+priv fn stat(path: str) -> std.sys.Stat needs { std.sys.Fs } {
+    let .Ok(s) = try std.sys.Fs.lstat(path) else { assert false; return std.sys.Stat { kind: .Other, len: 0, inode: 0, modified: std.time.Timestamp { ns: 0 } } }
+    s
+}
+priv fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(ok) = try std.sys.Fs.exists(path) else { assert false; return false }
+    ok
+}
+priv fn names(path: str) -> Vec<str> needs { std.sys.Fs } {
+    let .Ok(dir) = try std.sys.Fs.list_lossless(path) else { assert false; return [] }
+    assert dir.invalid.is_empty()
+    let result: Vec<str> = []
+    for item in dir.entries { result.push(item.name.clone()) }
+    result.sort()
+    result
+}
+priv fn dir(path: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.create_dir_mode(path, 448)).is_ok()
+}
+priv fn remove(path: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.remove(path)).is_ok()
+}
+priv fn rename(from: str, to: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.rename(from, to)).is_ok()
+}
+priv fn symlink(target: str, link: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.symlink(target, link)).is_ok()
+}
+priv fn hardlink(target: str, link: str) needs { std.sys.Fs } {
+    assert (try std.sys.Fs.link_os(std.path.OsPath.from_str(target), std.path.OsPath.from_str(link))).is_ok()
+}
+priv fn link_target(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(v) = try std.sys.Fs.read_link(path) else { assert false; return "" }
+    v
+}
+priv fn copy(from: str, to: str) needs { std.sys.Fs } {
+    assert stat(from).kind == .File && !exists(to)
+    assert (try std.sys.Fs.copy_file(from, to)).is_ok()
+}
+priv fn tree_copy(from: str, to: str) needs { std.sys.Fs } {
+    assert stat(from).kind == .Dir
+    dir(to)
+    for entry in names(from) {
+        let source = "$from/$entry"
+        if stat(source).kind == .Dir { tree_copy(source, "$to/$entry") }
+        else { copy(source, "$to/$entry") }
+    }
+}
+priv fn permissions(path: str) -> u64 needs { std.sys.Fs } { stat(path).mode.to_u64() & 511 }
+priv fn identity(path: str) -> str needs { std.sys.Fs } {
+    let s = stat(path)
+    assert s.kind == .Dir && s.inode != 0
+    "${s.dev}-${s.inode}"
+}
+
+priv fn snapshot_files(path: str) -> J needs { std.sys.Fs } {
+    let s = stat(path)
+    let item = obj().n("mode", s.mode.to_u64()).n("inode", s.inode).s("modified", "${s.modified.ns}")
+    match s.kind {
+        .Dir => {
+            let children = std.json.object()
+            for name in names(path) { children.push(name, snapshot_files("$path/$name").value) }
+            item.put("children", J { value: children.finish() })
+        },
+        .File => item.n("size", s.len).s("sha256", file_sha(path)),
+        .Symlink => item.s("link", sha(link_target(path))),
+        .Other => { assert false; item },
+    }
+}
+
+// Append before the next step. A trap leaves a partial trace and an explicitly
+// incomplete manifest. Callers pass observations, never environments or proofs.
+priv fn event(kind: str, observation: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let directory = env("TRIAL_LOG")
+    assert directory.starts_with("/")
+    let line = obj().n("timeNs", OS.ns()).s("kind", kind).put("value", observation)
+    let .Ok(file) = try std.sys.Fs.open("$directory/events.jsonl", .Append) else { assert false; return }
+    let wrote = (try std.sys.Fs.write_all(file, "${line.raw()}\n")).is_ok()
+    assert (try std.sys.Fs.close(move file)).is_ok()
+    assert wrote
+}

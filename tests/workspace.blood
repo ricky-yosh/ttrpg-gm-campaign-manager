@@ -1,0 +1,2 @@
+// Separate compiler store. Product builds copy only pkg/, cmd/ and the root manifest.
+Workspace { members: ["native"] }

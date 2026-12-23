@@ -1,0 +1,12 @@
+namespace trial;
+
+test "compare typed objects without hiding duplicate names or extra events" {
+    let x = json("{\"a\":[{\"b\":true,\"d\":null},1]}")
+    assert x == obj().put("a", array([obj().put("d", J {}).put("b", flag(true)), number(1)]))
+    assert x != json("{\"a\":[{\"b\":1,\"d\":null},1]}")
+    assert x != json("{\"a\":[1,{\"b\":true,\"d\":null}]}")
+    assert x != x.n("other", 0)
+    assert !unique(std.json.Value.parse("[{\"a\":1,\"\\u0061\":2}]")?)
+    assert x.get("a").at(0).yes("b")
+    assert x.get("a").at(1).int() == 1
+}

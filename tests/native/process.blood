@@ -1,0 +1,220 @@
+namespace trial;
+
+pub shareable extern service OS {
+    fn ns() -> u64 = "cgm_test_ns"
+    fn sleep(ms: u64) = "cgm_test_sleep"
+    fn uid() -> i32 = "cgm_test_uid"
+    fn pid() -> i32 = "cgm_test_pid"
+    fn xfsz() -> i32 = "cgm_test_xfsz"
+    fn prepare() -> i32 = "cgm_test_prepare"
+    fn guard() -> i32 = "cgm_test_guard"
+    fn pair(sock: i32, mut out: [i32]) -> i32 = "cgm_test_pair"
+    fn close(fd: i32) -> i32 = "cgm_test_close"
+    fn shutdown(fd: i32, how: i32) -> i32 = "cgm_test_shutdown"
+    fn poll(fds: [i32], ms: i32) -> i32 = "cgm_test_poll"
+    fn read(fd: i32, mut data: [u8]) -> i32 = "cgm_test_read"
+    fn write(fd: i32, data: [u8], ms: i32) -> i32 = "cgm_test_write"
+    fn signal(pid: i32, sig: i32) -> i32 = "cgm_test_signal"
+    fn wait(pid: i32, mut code: i32) -> i32 = "cgm_test_wait"
+    fn alive(pid: i32) -> i32 = "cgm_test_alive"
+    fn capture(path: [u8]) -> i32 = "cgm_test_capture"
+    fn rewind(fd: i32) -> i32 = "cgm_test_rewind"
+    fn spawn(cwd: [u8], args: [u8], env: [u8], fds: [i32], limit: u64, fatal: i32, barrier: i32) -> i32 = "cgm_test_spawn"
+    fn chmod(path: [u8], mode: i32) -> i32 = "cgm_test_chmod"
+    fn fifo(path: [u8]) -> i32 = "cgm_test_fifo"
+    fn lock(path: [u8]) -> i32 = "cgm_test_lock"
+    fn socket(path: [u8], server: i32) -> i32 = "cgm_test_socket"
+    fn accept(fd: i32) -> i32 = "cgm_test_accept"
+    fn peer(fd: i32) -> i32 = "cgm_test_peer"
+}
+
+priv const MAX_FRAME: u64 = 1048576
+priv fn now() -> u64 needs { OS } { OS.ns() / 1000000 }
+priv fn bit(b: bool) -> i32 { if b { 1 } else { 0 } }
+priv fn z(s: str) -> str {
+    assert !s.contains("\x00")
+    "$s\x00"
+}
+priv fn packed(v: Vec<str>) -> str {
+    let result: str = ""
+    for s in v { result.push(z(s)) }
+    result
+}
+priv fn chmod(path: str, mode: i32) needs { OS } { assert OS.chmod(z(path), mode) == 0 }
+priv fn runtime() -> str needs { OS } {
+    let tmp = if mac() { "/private/tmp" } else { "/tmp" }
+    "$tmp/cgm-${OS.uid()}"
+}
+priv fn connect(path: str) -> i32 needs { OS } {
+    let fd = OS.socket(z(path), 0)
+    assert fd >= 0
+    fd
+}
+priv fn close(fd: i32) needs { OS } { if fd >= 0 { assert OS.close(fd) == 0 } }
+priv fn pair(sock: bool) -> (i32, i32) needs { OS } {
+    let fds = Vec.filled<i32>(2, -1)
+    assert OS.pair(bit(sock), mut fds.items.slice_mut(0, 2)) == 0
+    (fds[0], fds[1])
+}
+priv fn send(fd: i32, data: [u8]) needs { OS } {
+    assert fd >= 0 && OS.write(fd, data, 30000) == 0
+}
+priv fn ready(fd: i32, timeout: u64) -> bool needs { OS } {
+    let fds: Vec<i32> = [fd]
+    assert fd >= 0
+    let rc = OS.poll(fds, timeout.to_i32())
+    assert rc >= 0
+    rc == 1
+}
+priv fn chunk(fd: i32, limit: u64, end: u64) -> Vec<u8> needs { OS } {
+    let start = now()
+    assert start < end && ready(fd, end - start)
+    let bytes = Vec.filled<u8>(limit, 0)
+    let n = OS.read(fd, mut bytes.items.slice_mut(0, limit))
+    assert n >= 0
+    bytes.slice(0, n.to_u64())
+}
+priv fn drain_fd(fd: i32, end: u64) -> Vec<u8> needs { OS } {
+    let buffer: Vec<u8> = []
+    while true {
+        let bytes = chunk(fd, 65536, end)
+        if bytes.is_empty() { break }
+        buffer.push_bytes(bytes)
+        assert buffer.len() <= 256 * 1048576
+    }
+    buffer
+}
+
+pub struct Stream {
+    fd: i32 = -1,
+    pending: Vec<u8> = [],
+}
+
+pub fn Stream.line_limit(mut s: Stream, cap: u64) -> str needs { OS } {
+    let end = now() + 30000
+    let start: u64 = 0
+    while true {
+        let n = s.pending.len()
+        let lf = std.bytes.find_byte(s.pending, start, n, 10)
+        if lf < n {
+            assert lf <= cap
+            let result = utf8(s.pending.view_of()[0..lf+1])
+            s.pending = s.pending.slice(lf + 1, n)
+            return result
+        }
+        assert n <= cap
+        let more = chunk(s.fd, 65536, end)
+        assert !more.is_empty()
+        start = n
+        s.pending.push_bytes(more)
+    }
+    ""
+}
+pub fn Stream.line(mut s: Stream) -> str needs { OS } { s.line_limit(MAX_FRAME) }
+pub fn Stream.eof(s: Stream) needs { OS } {
+    assert s.pending.is_empty() && chunk(s.fd, 1, now() + 30000).is_empty()
+}
+pub fn Stream.close(mut s: Stream) needs { OS } {
+    trial.close(s.fd)
+    s.fd = -1
+}
+
+// Real stdin/stdout pipes by default. Bridge mode maps one Unix socket onto
+// both. Trusted handles are mapped explicitly at 3..N. Capture stderr in an
+// unlinked file so a blocked stderr writer cannot deadlock the stdout reader.
+pub struct Job {
+    pid: i32 = -1,
+    input: i32 = -1,
+    output: Stream = Stream {},
+    errors: i32 = -1,
+}
+
+pub struct Command {
+    root: str,
+    args: Vec<str>,
+    env: Vec<str> = [],
+    pass: Vec<i32> = [],
+    bridge: i32 = -1,
+    limit: u64 = 0,
+    fatal: bool = false,
+    barrier: bool = false,
+}
+
+pub struct Output {
+    code: i32,
+    out: str,
+    err: str,
+}
+
+priv fn environment(root: str) -> Vec<str> {
+    ["HOME=$root", "TMPDIR=$root", "PATH=/usr/bin:/bin", "LC_ALL=C",
+     "CGM_STATE_DIR=$root/state", "CGM_DIAGNOSTICS=1"]
+}
+
+priv fn command(root: str, args: Vec<str>) -> Command {
+    Command { root: root.clone(), args: args.clone(), env: environment(root) }
+}
+
+pub fn Command.set(mut c: Command, name: str, value: str) {
+    let next: Vec<str> = []
+    for entry in c.env { if !entry.starts_with("$name=") { next.push(entry.clone()) } }
+    if value != "" { next.push("$name=$value") }
+    c.env = next
+}
+
+pub fn Command.start(c: Command) -> Job needs { OS } {
+    let (in_read, in_write) = pair(false)
+    let (out_read, out_write) = pair(false)
+    let errors = OS.capture(z("${c.root}/.stderr-${OS.pid()}-${OS.ns()}"))
+    assert errors >= 0
+    let fds: Vec<i32> = if c.bridge >= 0 { [c.bridge, c.bridge, errors] } else { [in_read, out_write, errors] }
+    fds.append_copy(c.pass)
+    assert c.args[0].starts_with("/")
+    let pid = OS.spawn(z(c.root), packed(c.args), packed(c.env), fds, c.limit, bit(c.fatal), bit(c.barrier))
+    assert pid > 0
+    close(in_read)
+    close(out_write)
+    Job { pid, input: in_write, output: Stream { fd: out_read }, errors }
+}
+pub fn Job.close_in(mut child: Job) needs { OS } {
+    close(child.input)
+    child.input = -1
+}
+pub fn Job.alive(child: Job) -> bool needs { OS } { OS.alive(child.pid) == 1 }
+pub fn Job.signal(child: Job, sig: i32) needs { OS } { assert OS.signal(child.pid, sig) == 0 }
+pub fn Job.finish_by(mut child: Job, end: u64) -> Output needs { OS } {
+    child.close_in()
+    let out = child.output.pending.clone()
+    out.push_bytes(drain_fd(child.output.fd, end))
+    child.output.close()
+    let code: i32 = 0
+    while true {
+        let result = OS.wait(child.pid, mut code)
+        if result == 1 { break }
+        assert result == 0 && now() < end
+        OS.sleep(2)
+    }
+    child.pid = -1
+    assert OS.rewind(child.errors) == 0
+    let err = utf8(drain_fd(child.errors, end))
+    close(child.errors)
+    child.errors = -1
+    assert code != 126 && code != 127
+    Output { code, out: utf8(out), err }
+}
+pub fn Job.finish(mut child: Job) -> Output needs { OS } { child.finish_by(now() + 30000) }
+pub fn Command.run(c: Command) -> Output needs { OS } {
+    let job = c.start()
+    job.finish()
+}
+pub fn Output.ok(o: Output) -> str {
+    assert o.code == 0
+    o.out.clone()
+}
+pub fn Output.machine(o: Output, error: str) -> J {
+    assert (o.code == 0) == error.is_empty()
+    assert o.out.ends_with("\n") && o.out.lines().len() == 1
+    let reply = json(o.out)
+    if !error.is_empty() { assert reply.get("error").get("data").text("kind") == error }
+    reply
+}
