@@ -74,6 +74,10 @@ int cgm_ipc_file(int dir, const uint8_t *name, size_t len, int create) {
     if (copy_text(path, sizeof path, name, len) || strchr(path, '/')) return -1;
     int flags = O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK | (create ? O_RDWR | O_CREAT : O_RDONLY);
     int fd = openat(dir, path, flags, 0600);
+#ifdef __APPLE__
+    // Concurrent gate creation can return ENOENT on Darwin. Try the winner's file once.
+    if (fd < 0 && create && errno == ENOENT) fd = openat(dir, path, flags & ~O_CREAT);
+#endif
     struct stat st, parent;
     if (fd < 0 || fstat(fd, &st) || fstat(dir, &parent) || !S_ISREG(st.st_mode) ||
         st.st_dev != parent.st_dev || st.st_nlink != 1 || !private_mode(&st, 0600))
