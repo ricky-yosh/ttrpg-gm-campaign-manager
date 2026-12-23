@@ -71,7 +71,8 @@ pub fn suspend(mut s: State) -> gmview.Effect {
 
 /// Expiry and helper loss can happen while the GM is on another tab.
 pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
-    if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < 2000 {
+    let interval: u64 = if s.game.starting { 200 } else { 2000 }
+    if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < interval {
         return .None
     }
     call(mut s, "puzzle.status", "{}", nowMs)
@@ -112,7 +113,10 @@ priv fn save(mut s: State, mut c: client.State, ctx: gmview.Context, session: st
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg)
     -> gmview.Effect fails { contract.Problem } {
     refresh(mut s, c, ctx)
-    if !s.pending.is_empty() { return .None }
+    // Cancel can supersede an in-flight status check. Desktop serializes the
+    // calls, and the obsolete status reply cannot make the board playable.
+    let cancel = s.game.starting && s.pending == "puzzle.status" && msg is .Finish { .. }
+    if !s.pending.is_empty() && !cancel { return .None }
     if msg is .Discard && s.result {
         if !c.isolated && ctx.campaign == s.campaign && ctx.epoch == s.epoch && owns_draft(s, c) {
             client.discard(mut c, s.note)?
@@ -128,7 +132,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             s.notice = ""
             call(mut s, "puzzle.start", "{}", ctx.nowMs)
         }
-        .Press(action) if !s.game.session.is_empty() && action.session == s.game.session &&
+        .Press(action) if !s.game.starting && !s.game.session.is_empty() && action.session == s.game.session &&
             action.turn == s.game.turn && action.cell < 9 && s.game.turn < puzzle.TURNS && !s.game.solved =>
             call(mut s, "puzzle.press", std.json.encode(action), ctx.nowMs)
         .Finish { session, turn } if !session.is_empty() && session == s.game.session && turn == s.game.turn =>
@@ -143,12 +147,14 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
 }
 
 priv fn ended(mut s: State, reason: str) {
-    s.game = puzzle.Status {}
     s.notice = match reason {
-        "puzzle.unavailable" => "Nine Lanterns is unavailable on this Mac."
+        "puzzle.unavailable" => "Nine Lanterns couldn’t start on this Mac. Check the installation and try again."
+        "puzzle.timeout" if s.game.starting => "Nine Lanterns took too long to start. Try again."
         "puzzle.timeout" => "The puzzle timed out. Start a new game to play again."
+        _ if s.game.starting => "Nine Lanterns couldn’t start. Try again."
         _ => "The puzzle closed. Start a new game to play again."
     }
+    s.game = puzzle.Status {}
 }
 
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
@@ -186,7 +192,7 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
         }
     }
     if next.session.is_empty() {
-        if next.turn != 0 || next.lights != 0 || next.solved {
+        if next.turn != 0 || next.lights != 0 || next.solved || next.starting {
             ended(mut s, "puzzle.failed")
             fail contract.Problem { kind: "puzzle.state" }
         }
@@ -203,8 +209,9 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     }
     let valid = match result.method {
         "puzzle.start" => next.turn == 0 && next.lights == 0
-        "puzzle.press" => next.session == s.game.session && next.turn == s.game.turn + 1
-        "puzzle.status" => next.session == s.game.session && next.turn == s.game.turn && next.lights == s.game.lights
+        "puzzle.press" => !next.starting && next.session == s.game.session && next.turn == s.game.turn + 1
+        "puzzle.status" => (!next.starting || s.game.starting) && next.session == s.game.session &&
+            next.turn == s.game.turn && next.lights == s.game.lights
         _ => false
     }
     if !valid || next.turn > puzzle.TURNS || next.lights > 511 || next.solved != (next.lights == 511) {

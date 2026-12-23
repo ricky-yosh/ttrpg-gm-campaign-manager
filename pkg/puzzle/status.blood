@@ -8,6 +8,7 @@ pub struct Status {
     pub turn: u64 = 0,
     pub lights: u64 = 0,
     pub solved: bool = false,
+    pub starting: bool = false,
 }
 
 @derive(std.Json)
@@ -36,6 +37,6 @@ pub fn status(game: Game, session: str) -> Status {
 
 /// A Stage request selects the exact visible move. Later play does not alter an existing still.
 pub fn source(current: Status) -> str {
-    if current.session.is_empty() || current.turn == 0 { return "" }
+    if current.starting || current.session.is_empty() || current.turn == 0 { return "" }
     "puzzle:${current.session}_${current.turn}"
 }

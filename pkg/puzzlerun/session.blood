@@ -1,9 +1,12 @@
 namespace puzzlerun;
 
+priv const READY: str = "ready\n"
+
 pub extern service Native {
     priv fn now_ms() -> u64 = "cgm_lantern_now_ms"
     priv fn launch(mut channel: i32) -> i32 = "cgm_lantern_launch"
     priv fn healthy(child: i32, channel: i32) -> i32 = "cgm_lantern_healthy"
+    priv fn greeting(child: i32, channel: i32, mut out: [u8]) -> i32 = "cgm_lantern_greeting"
     priv fn exchange(child: i32, channel: i32, request: [u8], mut reply: [u8], ms: u32) -> i32 = "cgm_lantern_exchange"
     priv fn stop(child: i32, channel: i32) = "cgm_lantern_stop"
 }
@@ -14,7 +17,9 @@ pub struct Session {
     priv channel: i32 = -1,
     priv token: str = "",
     priv deadline: u64 = 0,
-    priv expired: bool = false,
+    priv bootUntil: u64 = 0,
+    priv matched: u64 = 0,
+    priv failure: str = "",
     priv game: puzzle.Game,
 }
 
@@ -29,27 +34,64 @@ pub fn close(mut s: Session) needs { Native } {
     s.channel = -1
     s.token = ""
     s.deadline = 0
-    s.expired = false
+    s.bootUntil = 0
+    s.matched = 0
+    s.failure = ""
+}
+
+priv fn lost(mut s: Session, reason: str) needs { Native } {
+    close(mut s)
+    // An owner tick may precede the next explicit GM operation.
+    s.failure = reason.clone()
 }
 
 priv fn expire(mut s: Session, now: u64) needs { Native } {
-    if s.deadline > 0 && now >= s.deadline {
-        close(mut s)
-        // An owner tick may precede the next explicit GM operation.
-        s.expired = true
+    if (s.deadline > 0 && now >= s.deadline) || (s.bootUntil > 0 && now >= s.bootUntil) {
+        lost(mut s, "puzzle.timeout")
     }
 }
 
-/// Check before every promotion, as well as independently on the owner tick.
+priv fn greet(mut s: Session, bytes: [u8], now: u64) needs { Native } {
+    expire(mut s, now)
+    if s.bootUntil == 0 { return }
+    for byte in bytes {
+        if s.matched == READY.len() || byte != READY.byte(s.matched) {
+            lost(mut s, "puzzle.unavailable")
+            return
+        }
+        s.matched += 1
+    }
+    if s.matched == READY.len() {
+        s.bootUntil = 0
+        s.matched = 0
+    }
+}
+
+/// One nonblocking read per tick. A pending session can be cancelled but
+/// cannot supply or retain a candidate for promotion.
 pub fn current(mut s: Session) -> str needs { Native } {
     if s.deadline > 0 { expire(mut s, Native.now_ms()) }
-    if s.child > 0 && Native.healthy(s.child, s.channel) != 1 { close(mut s) }
+    let starting = s.bootUntil > 0
+    if starting {
+        // An extra byte catches oversize greetings without an unbounded buffer.
+        let bytes = [0u8; 7]
+        let n = Native.greeting(s.child, s.channel, mut bytes)
+        if n < 0 {
+            lost(mut s, "puzzle.unavailable")
+            return ""
+        }
+        greet(mut s, bytes[0..n.to_u64()], Native.now_ms())
+        if s.bootUntil > 0 { return "" }
+    }
+    if s.child > 0 && Native.healthy(s.child, s.channel) != 1 {
+        if starting { lost(mut s, "puzzle.unavailable") } else { close(mut s) }
+    }
     s.token.clone()
 }
 
 pub fn still(mut s: Session, source: str) -> puzzle.Still needs { Native } fails { contract.Problem } {
     let token = current(mut s)
-    if s.expired { fail contract.Problem { kind: "puzzle.timeout" } }
+    if !s.failure.is_empty() { fail contract.Problem { kind: s.failure.clone() } }
     if token.is_empty() || source.is_empty() || source != puzzle.source(puzzle.status(s.game, token)) {
         fail contract.Problem { kind: "conflict.version" }
     }
@@ -73,22 +115,18 @@ priv fn exchange(s: Session, request: str, ms: u32) -> str needs { Native } fail
 priv fn begin(mut s: Session, fresh: str) needs { Native } fails { contract.Problem } {
     if fresh.len() != 32 || !s.token.is_empty() { fail contract.Problem { kind: "puzzle.state" } }
     errdefer close(mut s)
-    s.deadline = Native.now_ms() + 30 * 60 * 1000
-    s.expired = false
+    let now = Native.now_ms()
+    s.deadline = now + 30 * 60 * 1000
+    s.bootUntil = now + 5000
+    s.failure = ""
     s.child = Native.launch(mut s.channel)
     if s.child <= 0 { fail contract.Problem { kind: "puzzle.unavailable" } }
-    let greeting = exchange(s, "", 750) catch {
-        contract.Problem { .. } => fail contract.Problem { kind: "puzzle.unavailable" }
-    }
-    if greeting != "ready\n" || Native.healthy(s.child, s.channel) != 1 {
-        fail contract.Problem { kind: "puzzle.unavailable" }
-    }
     s.game = puzzle.start()
     s.token = fresh.clone()
 }
 
 priv fn play(mut s: Session, moveRequest: puzzle.Move) needs { Native } fails { contract.Problem } {
-    if s.token.is_empty() { fail contract.Problem { kind: "puzzle.state" } }
+    if s.token.is_empty() || s.bootUntil > 0 { fail contract.Problem { kind: "puzzle.state" } }
     if s.token != moveRequest.session || puzzle.status(s.game, s.token).turn != moveRequest.turn {
         fail contract.Problem { kind: "conflict.version" }
     }
@@ -105,9 +143,8 @@ priv fn play(mut s: Session, moveRequest: puzzle.Move) needs { Native } fails { 
 /// duplicate-free params. No method grants Stage, preview approval or Save.
 pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> str needs { Native } fails { contract.Problem } {
     let _ = current(mut s)
-    if s.expired && (method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish") {
-        s.expired = false
-        fail contract.Problem { kind: "puzzle.timeout" }
+    if !s.failure.is_empty() && (method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish") {
+        fail contract.Problem { kind: std.mem.take(mut s.failure) }
     }
     match method {
         "puzzle.start" | "puzzle.status" => {
@@ -129,5 +166,11 @@ pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> st
         }
         _ => fail contract.Problem { kind: "access.denied" }
     }
-    std.json.encode(puzzle.status(s.game, s.token))
+    std.json.encode(status(s))
+}
+
+priv fn status(s: Session) -> puzzle.Status {
+    let state = puzzle.status(s.game, s.token)
+    state.starting = s.bootUntil > 0
+    state
 }

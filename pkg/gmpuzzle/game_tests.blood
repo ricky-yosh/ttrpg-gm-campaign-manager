@@ -38,7 +38,15 @@ test "private game starts on request, draws nine accessible buttons and yields o
     assert selected(s).is_empty() && poll(mut s, 9000) is .None
     let start = update(mut s, mut c, context(), .Start)?
     assert start is .Call { method: "puzzle.start", params: "{}", key: "" }
-    reply(mut s, response("puzzle.start", puzzle.Status { session: "private" }))?
+    let boot = puzzle.Status { session: "private", starting: true }
+    reply(mut s, response("puzzle.start", boot))?
+    let early = puzzle.Move { session: "private", turn: 0, cell: 0 }
+    assert (try update(mut s, mut c, context(), .Press(early))).is_err()
+    assert selected(s).is_empty() && poll(mut s, 299) is .None
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    reply(mut s, response("puzzle.status", boot))?
+    assert poll(mut s, 500) is .Call { method: "puzzle.status", .. }
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "private" }))?
     assert selected(s).is_empty()
     let v = ui.View.empty<Msg>(640.0, 520.0)
     draw(s, c, context(), mut v) { move message => message }
@@ -143,7 +151,7 @@ test "unsafe routing drops a game, ignores late moves and closes a late Start be
     assert !dirty(s) && c.drafts.is_empty()
     assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
     assert suspend(mut s) is .None
-    reply(mut s, response("puzzle.start", puzzle.Status { session: "late" }))?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "late", starting: true }))?
     let .Call { params: late, .. } = suspend(mut s) else { assert false; return }
     assert std.json.decode<puzzle.Finish>(late)?.session == "late"
     reply(mut s, response("puzzle.finish", puzzle.Status {}))?
@@ -165,4 +173,34 @@ test "unsafe routing distinguishes an in-flight Finish from one refused before t
     assert suspend(mut other) is .Call { method: "puzzle.finish", .. }
     reply(mut other, response("puzzle.finish", puzzle.Status {}))?
     assert !dirty(other) && c.drafts.is_empty()
+}
+
+test "Cancel during startup overrides a late ready reply and creates no result" {
+    let c = connected()?
+    let s = open()
+    let _ = update(mut s, mut c, context(), .Start)?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "boot", starting: true }))?
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    let v = ui.View.empty<Msg>(640.0, 520.0)
+    draw(s, c, context(), mut v) { move message => message }
+    assert v.msgs.len() == 1 && v.msgs[0] is .Finish { session: "boot", turn: 0 }
+    let cancel = update(mut s, mut c, context(), v.msgs[0].clone())?
+    assert cancel is .Call { method: "puzzle.finish", .. }
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "boot" }))?
+    assert s.game.starting && selected(s).is_empty()
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert s.game.session.is_empty() && !dirty(s) && c.drafts.is_empty()
+}
+
+test "startup timeout and unavailable helper leave an explicit retry with no Stage source" {
+    let c = connected()?
+    let s = open()
+    for reason in ["puzzle.timeout", "puzzle.unavailable"] {
+        assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+        reply(mut s, response("puzzle.start", puzzle.Status { session: "boot", starting: true }))?
+        let _ = poll(mut s, 300)
+        reply(mut s, gmview.Reply { method: "puzzle.status", error: reason.clone() })?
+        assert s.notice.contains("start") && s.game.session.is_empty()
+        assert selected(s).is_empty() && !dirty(s) && poll(mut s, 5000) is .None
+    }
 }

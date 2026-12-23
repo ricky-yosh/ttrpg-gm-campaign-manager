@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <libproc.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,10 +35,11 @@ int cgm_lantern_restrict(void) {
                 peer <= 1 || peer != getppid()) return 0;
         }
     }
-    int max = getdtablesize();
-    for (int i = 3; i < max; ++i) {
-        if (fcntl(i, F_GETFD) != -1 || errno != EBADF) return 0;
-    }
+    // The three validated descriptors must be the complete list. Reserve an
+    // extra slot to detect overflow without walking the inherited open limit.
+    struct proc_fdinfo fds[4];
+    if (proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, fds, sizeof fds) != 3 * sizeof fds[0]) return 0;
+    for (int i = 0; i < 3; ++i) if (fds[i].proc_fd < 0 || fds[i].proc_fd > 2) return 0;
     struct rlimit none = {0, 0}, cpu = {4, 4};
     if (setrlimit(RLIMIT_CORE, &none) || setrlimit(RLIMIT_FSIZE, &none) ||
         setrlimit(RLIMIT_CPU, &cpu) || signal(SIGALRM, SIG_DFL) == SIG_ERR) return 0;

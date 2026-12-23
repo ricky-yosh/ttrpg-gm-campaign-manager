@@ -36,6 +36,14 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         return
     }
     v.label("Light all nine lanterns. Each press changes that lantern and its neighbors above, below, left and right.")
+    if s.game.starting || s.pending == "puzzle.start" {
+        v.label(if s.pending == "puzzle.finish" { "Closing Nine Lanterns…" } else { "Starting Nine Lanterns…" })
+        if s.game.starting {
+            v.button("cancel", "Cancel", send(.Finish { session: s.game.session.clone(), turn: 0 }))
+            if !s.online || s.revoked || s.pending == "puzzle.finish" { v.describe(ui.DISABLED, "") }
+        }
+        return
+    }
     if s.game.session.is_empty() {
         v.label("Play privately for up to 30 minutes or 256 moves. Only you control what goes to the table.")
         v.button("start", "Start private game", send(.Start))
