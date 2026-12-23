@@ -43,7 +43,7 @@ def main():
                   unmeasured=[
                       "These separate vault faults inside the production owner",
                       "Server interruption between durable commit and sending its reply",
-                      "Automatic owner launch error reporting",
+                      "Automatic owner launch errors other than a missing receipt",
                       "Physical storage exhaustion and power loss",
                   ],
                   sqlite=sqlite3.sqlite_version, python=platform.python_version(),

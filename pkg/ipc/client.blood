@@ -14,6 +14,13 @@ pub fn close(move client: Client) needs { Native } {
     let _ = Native.reap(child)
 }
 
+/// Revoke a live channel immediately. Its owner must still consume it with close.
+pub fn abort(mut client: Client) needs { Native } {
+    Native.close(client.fd)
+    client.fd = -1
+    client.input = Queue {}
+}
+
 pub fn channel(fd: i32) -> Client needs { Native } fails { contract.Problem } {
     if Native.stream(fd) == 0 { fail issue("ipc.unavailable") }
     Client { fd, identity: "", nonce: "" }
@@ -38,7 +45,7 @@ priv fn valid_nonce(s: str) -> bool {
 pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } {
     let anchor = opened(path, 0)?
     defer { unlock(anchor) }
-    let socket = endpoint(anchor.key)?
+    let socket = endpoint(anchor.key, anchor.gate)?
     if socket.is_empty() { fail issue("ipc.unavailable") }
     let fd = Native.connect(anchor.key)
     if fd < 0 { fail issue("ipc.unavailable") }
@@ -51,9 +58,37 @@ pub fn connect(path: str) -> Client needs { Native } fails { contract.Problem } 
         parts.len() != 4 || !valid_nonce(parts[0]) ||
         info != advertisement(anchor, parts[0], socket, peer)? ||
         socket != endpoint(anchor.key)? {
+        // The old peer can die before unlink, or its successor may already
+        // be listening. Validate the paths, discard this fd and rediscover
+        // from scratch. Never submit a request on an unverified connection.
+        if Native.alive(fd) == 0 {
+            recheck(path, anchor)?
+            let _ = endpoint(anchor.key, anchor.gate)?
+            fail issue("ipc.unavailable")
+        }
         fail issue("ipc.identity")
     }
     Client { fd, identity: anchor.key.clone(), nonce: parts[0].clone() }
+}
+
+/// Before the owner listens it can return only this closed set of errors.
+/// Never forward stderr or file names from the child to another client.
+pub fn owner_exit(kind: str) -> u8 {
+    match kind {
+        "package.invalid" => 65
+        "storage.corrupt" => 66
+        "storage.write_failed" => 74
+        "storage.unknown" => 75
+        "ipc.identity" => 76
+        _ => 1
+    }
+}
+
+priv fn check_exit(status: i32) fails { contract.Problem } {
+    if status == 127 { fail issue("ipc.launch") }
+    for kind in ["package.invalid", "storage.corrupt", "storage.write_failed", "storage.unknown", "ipc.identity"] {
+        if status == owner_exit(kind).to_i32() { fail issue(kind) }
+    }
 }
 
 /// Retry a lost election during shutdown. A concurrent losing process can exit
@@ -68,7 +103,13 @@ pub fn attach(path: str, ownerExe: str) -> Client needs { Native } fails { contr
         let client = connect(path) catch {
             e => {
                 if e.kind != "ipc.unavailable" || now_ms() >= deadline { fail e }
-                if Native.reap(child) == 1 { child = 0 }
+                if child != 0 {
+                    let status = Native.child_exit(child)
+                    if status >= 0 {
+                        child = 0
+                        check_exit(status)?
+                    }
+                }
                 if child == 0 && attempts < 3 && now_ms() >= retry {
                     if Native.spawn(ownerExe, path, 0, mut child) < 0 { fail issue("ipc.launch") }
                     attempts += 1
@@ -102,10 +143,7 @@ pub fn write(mut client: Client, frame: str, timeoutMs: u64) needs { Native } fa
     let deadline = now_ms().saturating_add(timeoutMs)
     let pending = Queue {}
     let _ = queue_append(mut pending, frame)
-    errdefer {
-        Native.close(client.fd)
-        client.fd = -1
-    }
+    errdefer { abort(mut client) }
     while queue_pending(pending) > 0 {
         wait_for(client.fd, 2, deadline)?
         if !queue_flush(mut pending, client.fd) { fail issue("ipc.closed") }
@@ -129,6 +167,7 @@ pub fn read(mut client: Client, timeoutMs: u64) -> str needs { Native } fails { 
 /// Pump both directions independently, including any bytes read ahead by
 /// hello. Bound memory and close only the request half at stdin EOF.
 pub fn bridge(mut client: Client) needs { Native } fails { contract.Problem } {
+    if client.fd < 0 { fail issue("ipc.closed") }
     let requests = Queue {}
     let eof = false
     let finished = false

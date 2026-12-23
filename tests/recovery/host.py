@@ -116,7 +116,8 @@ class Trial:
                                 timeout=TIMEOUT, text=True)
         failure = result.stderr.strip()
         self.record("refused", code=result.returncode, kind=failure)
-        assert result.returncode == 1 and failure == kind, (failure, result.returncode, kind)
+        codes = {"package.invalid": 65, "storage.corrupt": 66, "ipc.identity": 76}
+        assert result.returncode == codes[kind] and failure == kind, (failure, result.returncode, kind)
         assert not endpoint.exists()
         assert inventory(path) == before
         dest = self.folder / "rejected.campaign"

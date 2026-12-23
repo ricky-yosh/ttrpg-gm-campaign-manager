@@ -10,7 +10,7 @@ pub fn main() -> u8 {
         runtime.start(args[0]) catch {
             e => {
                 std.sys.Stdio.eprintln(e.kind)
-                return 1
+                return ipc.owner_exit(e.kind)
             }
         }
         0

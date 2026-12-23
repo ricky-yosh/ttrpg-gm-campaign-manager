@@ -130,8 +130,10 @@ int cgm_ipc_endpoint(const uint8_t *key, size_t len, uint8_t *out, size_t size) 
     struct stat st;
     if (address(&addr, key, len)) return -1;
     if (lstat(addr.sun_path, &st)) return errno == ENOENT ? 0 : -1;
-    if (!S_ISSOCK(st.st_mode) || st.st_nlink != 1 || !private_mode(&st, 0600))
-        return -1;
+    if (!S_ISSOCK(st.st_mode) || st.st_nlink != 1 || st.st_uid != geteuid()) return -1;
+    // A same-account socket can be visible in the 0700 directory for a
+    // moment after bind and before chmod. It is never usable in that state.
+    if (!private_mode(&st, 0600)) return -2;
     return identity(&st, out, size);
 }
 
@@ -147,6 +149,10 @@ static int nonblocking(int fd) {
 #ifdef __APPLE__
     int one = 1;
     if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one)) return -1;
+    // Let a frame chunk progress without dozens of 8 KiB wakeups on Darwin.
+    // Flow control and the receiver's deadline still apply at any buffer size.
+    int bytes = 131072;
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof bytes);
 #endif
     return 0;
 }
@@ -319,7 +325,22 @@ int cgm_ipc_spawn(const uint8_t *exe, size_t n, const uint8_t *path, size_t len,
         return reject(pair[0]);
     }
     char *argv[] = {binary, len ? package : NULL, NULL};
-    char *envp[] = {"PATH=/usr/bin:/bin", NULL};
+    char *envp[] = {"PATH=/usr/bin:/bin", NULL, NULL, NULL};
+    char state[4096 + sizeof "CGM_STATE_DIR="];
+    // Only the owner and GM use the account's offline diagnostics settings.
+    // The player has no package argument and receives none of this state.
+    if (len) {
+        const char *root = getenv("CGM_STATE_DIR");
+        const char *key = root ? "CGM_STATE_DIR" : "HOME";
+        if (!root) root = getenv("HOME");
+        int next = 1;
+        if (root && strlen(root) <= 4096) {
+            snprintf(state, sizeof state, "%s=%s", key, root);
+            envp[next++] = state;
+        }
+        const char *opt = getenv("CGM_DIAGNOSTICS");
+        if (opt) envp[next] = !strcmp(opt, "1") ? "CGM_DIAGNOSTICS=1" : "CGM_DIAGNOSTICS=0";
+    }
     pid_t child = fork();
     if (child == 0) {
         // Only async-signal-safe calls between fork and exec.
@@ -342,7 +363,12 @@ int cgm_ipc_spawn(const uint8_t *exe, size_t n, const uint8_t *path, size_t len,
     return trusted ? pair[0] : 0;
 }
 
-int cgm_ipc_reap(int pid) {
+int cgm_ipc_child_exit(int pid) {
     int status;
-    return pid > 0 && waitpid(pid, &status, WNOHANG) == pid;
+    if (pid <= 0 || waitpid(pid, &status, WNOHANG) != pid) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+int cgm_ipc_reap(int pid) {
+    return cgm_ipc_child_exit(pid) >= 0;
 }

@@ -31,6 +31,7 @@ pub extern service Native {
     priv fn exe(mut buf: [u8]) -> i32 = "cgm_ipc_exe"
     priv fn spawn(exe: [u8], path: [u8], trusted: i32, mut pid: i32) -> i32 = "cgm_ipc_spawn"
     priv fn reap(pid: i32) -> i32 = "cgm_ipc_reap"
+    priv fn child_exit(pid: i32) -> i32 = "cgm_ipc_child_exit"
 }
 
 pub fn now_ms() -> u64 needs { Native } {

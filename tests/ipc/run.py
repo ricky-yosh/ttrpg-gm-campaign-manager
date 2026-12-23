@@ -147,6 +147,26 @@ def election(exe, path):
         assert gate.exists() and not locked(gate) and not endpoint.exists()
 
 
+def before_listen(exe, path):
+    # Deterministically expose the interval between bind and chmod. The
+    # election winner has both locks, but no peer may connect to this fd.
+    info = path.stat()
+    key = f"{info.st_dev}-{info.st_ino}"
+    endpoint = RUNTIME / f"{key}.sock"
+    gate = RUNTIME / f"{key}.lock"
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.bind(str(endpoint))
+        try:
+            endpoint.chmod(0o755)
+            with gate.open("rb") as election, (path / "owner.lock").open("rb") as lock:
+                for handle in (election, lock):
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert request(exe, path, "starting", expected=1) == "ipc.unavailable"
+            assert request(exe, path, "unsafe", expected=1) == "ipc.identity"
+        finally:
+            endpoint.unlink()
+
+
 def replacement(exe, path, what):
     lock = path / "owner.lock"
     with start(exe, path) as owner:
@@ -262,6 +282,7 @@ def main():
         path.mkdir(mode=0o700)
         (path / "owner.lock").touch(mode=0o600)
         election(exe, path)
+        before_listen(exe, path)
         trusted(exe, path)
         receiver(exe, path)
         for target in ("lock", "socket", "peer"):

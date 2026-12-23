@@ -312,7 +312,7 @@ def exercise(binary, campaign, package):
             reply = peer.reader.readline()
             if reply:
                 assert json.loads(reply)["error"]["data"]["kind"] == "ipc.identity"
-        assert process.wait(timeout=TIMEOUT) == 1, "lost identity must end ownership"
+        assert process.wait(timeout=TIMEOUT) == 76, "lost identity must end ownership"
         trace("lock-replacement")
     with owner(binary, package) as process, data(package) as peer:
         peer.call("hello", offer(package))
@@ -361,9 +361,11 @@ if __name__ == "__main__":
         root = Path(__file__).resolve().parent
         assert root.parent == TMP and root.name.startswith("owner-trial-")
         assert len(sys.argv) == 2 and Path(sys.argv[1]) == root / "tiny.campaign"
+        assert os.environ.get("CGM_STATE_DIR") == str(root) and "HOME" not in os.environ
         gm_client(root / "tiny.campaign")
     elif Path(sys.argv[0]).name == "campaign-player":
         assert len(sys.argv) == 1
+        assert not {"CGM_STATE_DIR", "CGM_DIAGNOSTICS", "HOME"}.intersection(os.environ)
         observe_lease()
     else:
         main(Path(sys.argv[1] if len(sys.argv) > 1 else "build/release").resolve())

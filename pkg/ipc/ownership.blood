@@ -23,10 +23,15 @@ priv fn file_id(fd: i32) -> str needs { Native } fails { contract.Problem } {
     }
 }
 
-priv fn endpoint(key: str) -> str needs { Native } fails { contract.Problem } {
+priv fn endpoint(key: str, discoveryGate: i32 = -1) -> str needs { Native } fails { contract.Problem } {
     provide { std.mem.Arena } {
         let buf = std.slice.new<u8>(48, 0)
         let size = Native.endpoint(key, mut buf)
+        // Only initial discovery can wait on a lock holder finishing bind.
+        // Existing connections and owners must reject every mode change.
+        if size == -2 && discoveryGate >= 0 && Native.lock(discoveryGate) == 0 {
+            fail issue("ipc.unavailable")
+        }
         returned_text(buf, size)?
     }
 }

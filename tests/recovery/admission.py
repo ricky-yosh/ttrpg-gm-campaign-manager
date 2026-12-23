@@ -158,6 +158,12 @@ def corrupt(t, case):
             assert db.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
     elif case == "missing-receipt":
         alter_database(path, "DELETE FROM receipts WHERE op='seed'")
+        before = inventory(path)
+        result = subprocess.run([t.cli, "--package", path, "rpc", "state.head", "{}"],
+                                env=t.env, capture_output=True, timeout=TIMEOUT)
+        problem = json.loads(result.stdout)["error"]["data"]
+        assert result.returncode != 0 and problem["kind"] == "storage.corrupt", problem
+        assert inventory(path) == before
     elif case == "malformed-receipt":
         alter_database(path, "UPDATE receipts SET digest=x'00' WHERE op='seed'")
     elif case == "missing-journal":
