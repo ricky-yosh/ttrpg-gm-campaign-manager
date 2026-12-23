@@ -11,7 +11,7 @@ DOCS = ROOT / "docs/architecture"
 QUEUE = ROOT / "PROGRESS/queue.md"
 CASE = r"J\d+(?:-[A-Z]+)?(?:\.\d+)?"
 SCOPE = {"accepted", "proposed", "candidate", "deferred"}
-STATE = {"pending", "active", "blocked", "implemented", "verified", "failed", "unsupported"}
+STATE = {"manual", "pending", "active", "blocked", "implemented", "verified", "failed", "unsupported"}
 
 # These matrix checks have no journey ID of their own.
 OTHER_CHECKS = {
@@ -78,7 +78,7 @@ def check():
         require(scope in SCOPE and state in STATE, f"{name} invalid scope or state")
         work[name], states[name] = title, state
         graph[name] = set() if needs == "-" else set(needs.split())
-        if state in {"implemented", "verified", "failed"}:
+        if state in {"manual", "implemented", "verified", "failed"}:
             require(re.search(r"\[[^]]+\]\([^)]+\)", evidence), f"{name} needs linked evidence")
         if state == "unsupported" or (state == "blocked" and not graph[name]):
             require(evidence != "-", f"{name} needs a reason")

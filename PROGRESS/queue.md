@@ -3,11 +3,14 @@
 [Progress and evidence rules](README.md#updating-a-result) · [Matrix rows](#requirements) · [Acceptance cases](#save-and-reopen) · [Verification](#blood-verification) · [Open choices](#open-choices)
 
 Read each row from left to right. `Needs` lists direct prerequisites by ID.
-Follow them transitively for blockers. A dash means no listed dependency or
+Follow these to assess full verification. Beta implementation can proceed independently. A dash means no listed dependency or
 no evidence yet. The linked specifications contain every required trial,
 including negative paths. Headless acceptance uses Linux and macOS, GUI
 checks use macOS, and audience checks require the physical setup.
 Record evidence for each target separately. Use synthetic disposable fixtures.
+An implemented row identifies code for the workflow or an executable acceptance
+case. It carries no claim that all its checks passed. Manual rows remain open.
+See the [integration log](log.md) for runs and limits by target.
 
 ## Prerequisites
 
@@ -15,22 +18,22 @@ Record evidence for each target separately. Use synthetic disposable fixtures.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| owner | Exercise both launch orders, lock replacement and shutdown with test peers | accepted | B | blocked | - |
-| store | Open, commit and recover disposable bsqlite packages | accepted | owner T | blocked | - |
-| gm | Prove trusted inherited control and deny ordinary clients | accepted | owner | blocked | - |
-| cli | Run the regular CLI against the real owner via JSON-RPC | accepted | store | blocked | - |
-| caller | Demonstrate caller continuity, revocation and scoped history access | proposed | cli | blocked | [Binding remains open](../docs/architecture/audit.md#filter-before-paging) |
-| debug | Isolate the dev-only Debug CLI and test owner | accepted | cli | blocked | - |
-| dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | blocked | - |
-| sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | blocked | - |
-| gui | Integrate the Mac GM editor and separate player process | accepted | R cli debug J3 | blocked | - |
-| gui-pause | Repeat Pause, CLI and Blood GUI edits and Resume against the ordered sink | accepted | gui sink | blocked | - |
-| lab | Pair the instrumented Mac build with a distribution build on a projector | accepted | gui J2-S.6 | blocked | Physical projector, observer and synchronized captures required |
-| privacy | Assess the complete player privacy claim | accepted | J3 J3-T.2 gui-pause D | blocked | Keep all evidence streams separate |
+| owner | Exercise both launch orders, lock replacement and shutdown with test peers | accepted | B | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| store | Open, commit and recover disposable bsqlite packages | accepted | owner T | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| gm | Prove trusted inherited control and deny ordinary clients | accepted | owner | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| cli | Run the regular CLI against the real owner via JSON-RPC | accepted | store | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| caller | Demonstrate caller continuity, revocation and scoped history access | proposed | cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| debug | Isolate the dev-only Debug CLI and test owner | accepted | cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | active | [Release isolation](../tests/lab/test_debug.py) · Mac bundle in progress |
+| sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| gui | Integrate the Mac GM editor and separate player process | accepted | R cli debug J3 | implemented | [GM shell and worker](log.md#beta-integration) |
+| gui-pause | Repeat Pause, CLI and Blood GUI edits and Resume against the ordered sink | accepted | gui sink | active | [GM shell and worker](log.md#beta-integration) |
+| lab | Pair the instrumented Mac build with a distribution build on a projector | accepted | gui J2-S.6 | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| privacy | Assess the complete player privacy claim | accepted | J3 J3-T.2 gui-pause D | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | reader | Qualify each selected legacy reader against a synthetic inventory | proposed | store formats | blocked | No admitted legacy dialect |
 | permission | Confirm a supported format, agree on the representative inventory and verify a backup | deferred | - | blocked | Separate GM authorization required before any representative campaign access |
-| authoring | Implement disposable Mill Lane fixtures and trusted Apply | proposed | cli gm | blocked | [GM choices](../docs/architecture/map-decision.md#decisions-for-the-gm) remain open |
-| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | blocked | Helper selection and quotas remain open |
+| authoring | Implement disposable Mill Lane fixtures and trusted Apply | proposed | cli gm | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | active | [Cold-start failure](log.md#beta-integration) |
 
 ## Stack gates
 
@@ -40,18 +43,18 @@ power interruption independently of process termination.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | blocked | [Starter only](../docs/research/blood-linux.md) |
-| B-mac | Repeat the complete ownership and IPC probe on macOS | accepted | - | blocked | [Starter only](../docs/research/blood-macos.md) |
-| B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | blocked | - |
-| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | blocked | Typed parameters, handle lifetime and teardown unqualified |
-| T-mac | Repeat parameter binding, commit and crash cases on macOS | accepted | B | blocked | Typed parameters, handle lifetime and teardown unqualified |
-| T-flush | Inject flush faults on both targets | accepted | B | blocked | - |
-| T-power | Observe interruption of power on both targets | accepted | B | blocked | Requires a controlled power-loss fixture |
-| T | Pure Blood `pkg/bsqlite` and durable acknowledgement | accepted | B T-linux T-mac T-flush T-power | blocked | - |
-| R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | blocked | Native `pkg/ui` and `pkg/ui/app` host, inherited GM channel and independent blanking unqualified |
-| E | Reproduce the planted leak and pass a clean control on both targets | accepted | B T J3-T.1 | blocked | - |
-| D | Observe physical output and Follow routing, including loss and timing | accepted | B T R J3-D.1 J3-D.2 J3-D.3 J3-D.4 J3-D.5 J3-D.6 J2-L.7 timing | blocked | - |
-| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | blocked | - |
+| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | pending | Linux IPC workspace corrected. [Guest results](log.md#cli-and-owner-integration) |
+| B-mac | Repeat the complete ownership and IPC probe on macOS | accepted | - | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | pending | Linux IPC workspace corrected. [Guest results](log.md#cli-and-owner-integration) |
+| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | pending | [ARM64 reopen](log.md#cli-and-owner-integration). Full target coverage pending |
+| T-mac | Repeat parameter binding, commit and crash cases on macOS | accepted | B | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| T-flush | Inject flush faults on both targets | accepted | B | manual | Cross-target fault sweeps remain open · [Deferred checks](log.md#deferred-and-manual-checks) |
+| T-power | Observe interruption of power on both targets | accepted | B | manual | Controlled interruption on dedicated storage · [Deferred checks](log.md#deferred-and-manual-checks) |
+| T | Pure Blood `pkg/bsqlite` and durable acknowledgement | accepted | B T-linux T-mac T-flush T-power | manual | Process recovery observed. Physical durability open · [Deferred checks](log.md#deferred-and-manual-checks) |
+| R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | implemented | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| E | Reproduce the planted leak and pass a clean control on both targets | accepted | B T J3-T.1 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| D | Observe physical output and Follow routing, including loss and timing | accepted | B T R J3-D.1 J3-D.2 J3-D.3 J3-D.4 J3-D.5 J3-D.6 J2-L.7 timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | active | [Cold-start failure](log.md#beta-integration) |
 
 ## Open choices
 
@@ -69,12 +72,12 @@ decision before adopting an alternative.
 | codecs | Compare other wire formats | candidate | - | pending | [Wire study](../docs/research/codec-wire.md) |
 | helpers | Compare system and bundled puzzle renderers | candidate | - | pending | [Helper options](../docs/architecture/puzzles.md#candidate-runtime) |
 | layouts | Evaluate workspace layouts and Zoom | candidate | - | pending | [Workspace study](../docs/research/workspace.md) |
-| framing | Qualify frame and assembled limits | candidate | J2-S.2 J2-S.3 | blocked | - |
-| lease | Evaluate lease, renewal, acknowledgement and blanking budgets | candidate | timing | blocked | - |
-| snapping | Evaluate brush, edge and snap rules | candidate | J2-M.3 | blocked | - |
-| limits | Qualify retention limits | candidate | J1-H.4 J1-H.5 | blocked | - |
-| performance | Assess live session budgets | candidate | J3-M.1 | blocked | - |
-| energy | Measure energy independently of redraw and byte counts | candidate | - | blocked | Qualified metering required |
+| framing | Qualify frame and assembled limits | candidate | J2-S.2 J2-S.3 | pending | [Trial values in the beta](log.md#cli-and-owner-integration). Final limits open |
+| lease | Evaluate lease, renewal, acknowledgement and blanking budgets | candidate | timing | pending | [Trial values in the beta](log.md#cli-and-owner-integration). Final limits open |
+| snapping | Evaluate brush, edge and snap rules | candidate | J2-M.3 | pending | [Trial values in the beta](log.md#cli-and-owner-integration). Final limits open |
+| limits | Qualify retention limits | candidate | J1-H.4 J1-H.5 | pending | [Trial values in the beta](log.md#cli-and-owner-integration). Final limits open |
+| performance | Assess live session budgets | candidate | J3-M.1 | manual | Extended measurements · [Deferred checks](log.md#deferred-and-manual-checks) |
+| energy | Measure energy independently of redraw and byte counts | candidate | - | manual | Extended measurements · [Deferred checks](log.md#deferred-and-manual-checks) |
 
 ## Requirements
 
@@ -84,37 +87,37 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q01 | Blood launch, IPC and cancellation | accepted | B | blocked | - |
-| Q02 | Native bsqlite storage and durability | accepted | T | blocked | - |
-| Q03 | Native Blood UI windows and callback lifetime | accepted | R | blocked | - |
-| Q04 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | accepted | J1-S.1 J1-S.2 | blocked | - |
-| Q05 | Linked prep, membership-only roster, map and atomic encounter edits | accepted | J1.1 J1-S.3 J1-S.4 | blocked | - |
-| Q06 | Durable reopen with Activity and empty stacks, media faults | accepted | J1.2 J1.3 | blocked | - |
-| Q07 | Copy upgrade and rollback by admitted format | proposed | J1.4 | blocked | - |
-| Q08 | Representative campaign review | deferred | J1.5 | blocked | - |
-| Q09 | Exclusive creation, safe admission, quarantine, restore and asset lifetime | accepted | J1-S.5 J1-S.6 J1-S.7 | blocked | - |
-| Q10 | Session-only guarded Undo and Redo | accepted | J1-H.1 | blocked | - |
-| Q11 | Settings only → Clear Activity and Clear Undo/Redo | accepted | J1-H.2 J1-H.3 J2-S.1 | blocked | - |
-| Q12 | Activity, reversal and journal limits, asset release and receipt retries | accepted | J1-H.4 J1-H.5 | blocked | - |
-| Q13 | JSON-RPC by default, guarded retries and bounded transfer and continuation failure | accepted | J2-S.1 J2-S.2 J2-S.3 | blocked | - |
-| Q14 | Scoped access and actor declarations | accepted | J2-S.4 | blocked | - |
-| Q15 | Missed clears leave catch-up intact | accepted | J2-S.5 | blocked | - |
-| Q16 | Trusted attach, control loss, reattach and draft close | accepted | J2.5 | blocked | - |
-| Q17 | CLI commit updates the private GM view without stealing focus | accepted | J2.1 | blocked | - |
-| Q18 | Private reconnect, ambiguous replies and draft conflicts | accepted | J2.2 J2.3 J2.4 J2-L.6 | blocked | - |
-| Q19 | Visible emphasis and quiet offscreen command-bar cue | accepted | J2-L.1 J2-L.2 | blocked | - |
-| Q20 | Timing, cue controls, bursts, reduced motion and pending edits | accepted | J2-L.3 J2-L.4 J2-L.5 | blocked | - |
-| Q21 | Top command search, keyboard access and pinned live rows | accepted | J2-L.9 | blocked | - |
-| Q22 | Canonical Map replay and geometry fallback | accepted | J2-L.8 | blocked | - |
-| Q23 | Private comparisons and optional pop-out routing | accepted | J2-L.7 J2-L.10 | blocked | - |
-| Q24 | Authorized transaction expansion and hidden metadata | accepted | J2-A.1 J2-A.2 | blocked | - |
-| Q25 | Historical access after reopen, bounded pages and token failures | accepted | J2-A.3 J2-A.4 J2-A.5 | blocked | - |
-| Q26 | GM-only approval and frozen Pause. Keep Live on data disconnect. After output loss stay blank until fresh Start and Publish | accepted | J3 | blocked | - |
-| Q27 | Blood process driver qualification and leak replay (E) | accepted | J3-T.1 E | blocked | - |
-| Q28 | Generated Presenter privacy runs | accepted | J3-T.2 | blocked | - |
-| Q29 | Physical audience output and routing (D) | accepted | J3-D.1 J3-D.2 J3-D.3 D | blocked | - |
-| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | blocked | - |
-| Q31 | GM-operated TypeScript puzzle, still lifetime and separate result edit | accepted | J3-P.2 | blocked | - |
+| Q01 | Blood launch, IPC and cancellation | accepted | B | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q02 | Native bsqlite storage and durability | accepted | T | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q03 | Native Blood UI windows and callback lifetime | accepted | R | implemented | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q04 | One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen | accepted | J1-S.1 J1-S.2 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q05 | Linked prep, membership-only roster, map and atomic encounter edits | accepted | J1.1 J1-S.3 J1-S.4 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q06 | Durable reopen with Activity and empty stacks, media faults | accepted | J1.2 J1.3 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q07 | Copy upgrade and rollback by admitted format | proposed | J1.4 | blocked | [No admitted legacy reader](../docs/architecture/migration.md#format-and-compatibility) |
+| Q08 | Representative campaign review | deferred | J1.5 | blocked | [Representative data requires separate approval](../docs/architecture/migration.md#representative-campaign-review) |
+| Q09 | Exclusive creation, safe admission, quarantine, restore and asset lifetime | accepted | J1-S.5 J1-S.6 J1-S.7 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q10 | Session-only guarded Undo and Redo | accepted | J1-H.1 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q11 | Settings only → Clear Activity and Clear Undo/Redo | accepted | J1-H.2 J1-H.3 J2-S.1 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q12 | Activity, reversal and journal limits, asset release and receipt retries | accepted | J1-H.4 J1-H.5 | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q13 | JSON-RPC by default, guarded retries and bounded transfer and continuation failure | accepted | J2-S.1 J2-S.2 J2-S.3 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q14 | Scoped access and actor declarations | accepted | J2-S.4 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q15 | Missed clears leave catch-up intact | accepted | J2-S.5 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q16 | Trusted attach, control loss, reattach and draft close | accepted | J2.5 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q17 | CLI commit updates the private GM view without stealing focus | accepted | J2.1 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q18 | Private reconnect, ambiguous replies and draft conflicts | accepted | J2.2 J2.3 J2.4 J2-L.6 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q19 | Visible emphasis and quiet offscreen command-bar cue | accepted | J2-L.1 J2-L.2 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q20 | Timing, cue controls, bursts, reduced motion and pending edits | accepted | J2-L.3 J2-L.4 J2-L.5 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q21 | Top command search, keyboard access and pinned live rows | accepted | J2-L.9 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q22 | Canonical Map replay and geometry fallback | accepted | J2-L.8 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q23 | Private comparisons and optional pop-out routing | accepted | J2-L.7 J2-L.10 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q24 | Authorized transaction expansion and hidden metadata | accepted | J2-A.1 J2-A.2 | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q25 | Historical access after reopen, bounded pages and token failures | accepted | J2-A.3 J2-A.4 J2-A.5 | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q26 | GM-only approval and frozen Pause. Keep Live on data disconnect. After output loss stay blank until fresh Start and Publish | accepted | J3 | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q27 | Blood process driver qualification and leak replay (E) | accepted | J3-T.1 E | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q28 | Generated Presenter privacy runs | accepted | J3-T.2 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q29 | Physical audience output and routing (D) | accepted | J3-D.1 J3-D.2 J3-D.3 D | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | active | [Cold-start failure](log.md#beta-integration) |
+| Q31 | GM-operated TypeScript puzzle, still lifetime and separate result edit | accepted | J3-P.2 | active | [Cold-start failure](log.md#beta-integration) |
 
 ### Live maps
 
@@ -122,13 +125,13 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q32 | One guarded token move or fog row batch with complete Undo and retry-safe Redo | accepted | J1-M.1 J1-M.2 J1-M.3 J1-M.4 | blocked | - |
-| Q33 | Private preview, cancel and one undoable release | accepted | J2-M.1 | blocked | - |
-| Q34 | Atomic CLI fog update, missing parts and wrong base | accepted | J2-M.2 | blocked | - |
-| Q35 | Brush footprints and token snapping across zoom and edge cases | accepted | J2-M.3 | blocked | - |
-| Q36 | CLI pin move during typing, live and after data reconnect | accepted | J2-L.2 J2.2 | blocked | - |
-| Q37 | Approved reveal, blank reconnect and unchanged display without app redraws | accepted | J3-D.4 J3-D.5 J3-D.6 | blocked | - |
-| Q38 | Live session traffic, responsiveness and zero static player redraws | accepted | J3-M.1 | blocked | - |
+| Q32 | One guarded token move or fog row batch with complete Undo and retry-safe Redo | accepted | J1-M.1 J1-M.2 J1-M.3 J1-M.4 | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q33 | Private preview, cancel and one undoable release | accepted | J2-M.1 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q34 | Atomic CLI fog update, missing parts and wrong base | accepted | J2-M.2 | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q35 | Brush footprints and token snapping across zoom and edge cases | accepted | J2-M.3 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q36 | CLI pin move during typing, live and after data reconnect | accepted | J2-L.2 J2.2 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q37 | Approved reveal, blank reconnect and unchanged display without app redraws | accepted | J3-D.4 J3-D.5 J3-D.6 | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q38 | Live session traffic, responsiveness and zero static player redraws | accepted | J3-M.1 | manual | Extended measurements · [Deferred checks](log.md#deferred-and-manual-checks) |
 
 ### Map authoring
 
@@ -136,12 +139,12 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q39 | Reusable buildings, linked doors and flat-map cleanup | proposed | J1-M.5 J1-M.6 | blocked | - |
-| Q40 | Sampled roads, protected details, keep-clear and passage | proposed | J1-M.7 | blocked | - |
-| Q41 | Recheck users at Apply and reverse one complete group | proposed | J1-M.8 J1-M.9 | blocked | - |
-| Q42 | Scoped site, local search, adaptation and GM handoff | proposed | J2-M.4 J2-M.6 | blocked | - |
-| Q43 | In-place review and private catch-up while typing | proposed | J2-M.5 | blocked | - |
-| Q44 | Hidden routes cannot shape public artwork or previews | proposed | J3-M.2 J3-T.3 J3-D.7 | blocked | - |
+| Q39 | Reusable buildings, linked doors and flat-map cleanup | proposed | J1-M.5 J1-M.6 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q40 | Sampled roads, protected details, keep-clear and passage | proposed | J1-M.7 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q41 | Recheck users at Apply and reverse one complete group | proposed | J1-M.8 J1-M.9 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q42 | Scoped site, local search, adaptation and GM handoff | proposed | J2-M.4 J2-M.6 | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| Q43 | In-place review and private catch-up while typing | proposed | J2-M.5 | implemented | [GM shell and worker](log.md#beta-integration) |
+| Q44 | Hidden routes cannot shape public artwork or previews | proposed | J3-M.2 J3-T.3 J3-D.7 | active | [Structural rendering](../tests/render/run.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
 
 ### Debug and diagnostics
 
@@ -149,11 +152,11 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q45 | Dev-only Debug CLI before GUI, isolated setup through normal APIs | accepted | J1-S.8 | blocked | - |
-| Q46 | Distribution excludes Debug, verification tools and test fixtures and rejects direct requests. Test arms expire on restart | accepted | J2-S.6 | blocked | - |
-| Q47 | Confirmed save failure, private output and restart evidence | accepted | J1-S.9 fault-replay | blocked | - |
-| Q48 | Regular CLI preview before GUI, bounded private logs and safe errors | accepted | J2-S.7 J2-S.8 | blocked | - |
-| Q49 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | deferred | J2-S.9 | blocked | - |
+| Q45 | Dev-only Debug CLI before GUI, isolated setup through normal APIs | accepted | J1-S.8 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q46 | Distribution excludes Debug, verification tools and test fixtures and rejects direct requests. Test arms expire on restart | accepted | J2-S.6 | active | [Release isolation](../tests/lab/test_debug.py) · Mac bundle in progress |
+| Q47 | Confirmed save failure, private output and restart evidence | accepted | J1-S.9 fault-replay | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q48 | Regular CLI preview before GUI, bounded private logs and safe errors | accepted | J2-S.7 J2-S.8 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| Q49 | Later Copy Diagnostics preview, explicit copy, cancellation and display privacy | deferred | J2-S.9 | implemented | [GM shell and worker](log.md#beta-integration) |
 
 ### Verification progress
 
@@ -161,10 +164,10 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q50 | Released runner and library | accepted | runner-mac runner-linux | blocked | - |
-| Q51 | Input properties and differential checks | proposed | wire-properties fog-properties | blocked | - |
-| Q52 | Presenter state space and implementation conformance | proposed | model conform walks | blocked | - |
-| Q53 | Schedule exploration and recorded histories | proposed | schedules histories | blocked | - |
+| Q50 | Released runner and library | accepted | runner-mac runner-linux | pending | [Mac runner](../docs/research/blood-verification.md). Linux runner pending |
+| Q51 | Input properties and differential checks | proposed | wire-properties fog-properties | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
+| Q52 | Presenter state space and implementation conformance | proposed | model conform walks | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q53 | Schedule exploration and recorded histories | proposed | schedules histories | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 
 ## Save and reopen
 
@@ -172,26 +175,26 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J1.1 | [Commit linked prep, membership, map and encounter together](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | blocked | - |
-| J1.2 | [Move and reopen offline with Activity and empty stacks](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | blocked | - |
-| J1.3 | [Fail media and commit phases and reconcile uncertain outcomes](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | blocked | - |
-| J1.4 | [Validate copy upgrade and rollback per admitted dialect](../docs/architecture/journeys.md#j1-save-and-reopen) | proposed | reader | blocked | - |
-| J1.5 | [Review representative workflows and unchanged source on a copy](../docs/architecture/migration.md#representative-campaign-review) | deferred | permission gui | blocked | - |
-| J1-S.1 | [Race owners, replace locks and reject substituted endpoints](../docs/architecture/storage-checks.md#one-owner) | accepted | cli gm | blocked | - |
-| J1-S.2 | [Drain shutdown, recover from crash and retry a standalone edit](../docs/architecture/storage-checks.md#one-owner) | accepted | cli | blocked | - |
-| J1-S.3 | [Derive rosters, preserve links and reject unsafe deletion](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | blocked | - |
-| J1-S.4 | [Guard encounter groups through reversal and reopen](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | blocked | - |
-| J1-S.5 | [Refuse unsafe packages and race exclusive creation](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | blocked | - |
-| J1-S.6 | [Quarantine damage and restore into a fresh epoch](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | blocked | - |
-| media-holds | Test reader and backup references before a Presenter is available | accepted | store | blocked | - |
-| J1-S.7 | [Release assets only after all holds, including staged frames](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | media-holds sink | blocked | - |
-| J1-H.1 | [Reverse across unrelated commits and refuse conflicts](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | blocked | - |
-| clear-activity | Exercise cutoff, reconnect and reopen through the trusted test channel | accepted | store gm | blocked | - |
-| clear-stacks | Exercise stack clear, retained Activity and receipt retry headlessly | accepted | store gm | blocked | - |
-| J1-H.2 | [Repeat Clear Activity in Settings and reject stale comparisons](../docs/architecture/journeys.md#j1-history-controls) | accepted | clear-activity gui | blocked | - |
-| J1-H.3 | [Repeat Clear Undo and Redo in Settings and preserve replay](../docs/architecture/journeys.md#j1-history-controls) | accepted | clear-stacks gui | blocked | - |
-| J1-H.4 | [Check whole-group budget expiry, catch-up and asset release](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | blocked | - |
-| J1-H.5 | [Exceed each byte budget separately and retry receipts](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | blocked | - |
+| J1.1 | [Commit linked prep, membership, map and encounter together](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | implemented | [Campaign journeys](../tests/campaign/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1.2 | [Move and reopen offline with Activity and empty stacks](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | implemented | [Campaign journeys](../tests/campaign/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1.3 | [Fail media and commit phases and reconcile uncertain outcomes](../docs/architecture/journeys.md#j1-save-and-reopen) | accepted | store | implemented | [Recovery checks](../tests/recovery/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1.4 | [Validate copy upgrade and rollback per admitted dialect](../docs/architecture/journeys.md#j1-save-and-reopen) | proposed | reader | blocked | [No admitted legacy reader](../docs/architecture/migration.md#format-and-compatibility) |
+| J1.5 | [Review representative workflows and unchanged source on a copy](../docs/architecture/migration.md#representative-campaign-review) | deferred | permission gui | blocked | [Representative data requires separate approval](../docs/architecture/migration.md#representative-campaign-review) |
+| J1-S.1 | [Race owners, replace locks and reject substituted endpoints](../docs/architecture/storage-checks.md#one-owner) | accepted | cli gm | implemented | [Owner trials](../tests/runtime/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.2 | [Drain shutdown, recover from crash and retry a standalone edit](../docs/architecture/storage-checks.md#one-owner) | accepted | cli | implemented | [Owner trials](../tests/runtime/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.3 | [Derive rosters, preserve links and reject unsafe deletion](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | implemented | [Campaign journeys](../tests/campaign/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.4 | [Guard encounter groups through reversal and reopen](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | implemented | [Campaign journeys](../tests/campaign/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.5 | [Refuse unsafe packages and race exclusive creation](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/recovery/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.6 | [Quarantine damage and restore into a fresh epoch](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/recovery/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| media-holds | Test reader and backup references before a Presenter is available | accepted | store | implemented | [Media trials](../tests/media/trial.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.7 | [Release assets only after all holds, including staged frames](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | media-holds sink | implemented | [Media trials](../tests/media/trial.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-H.1 | [Reverse across unrelated commits and refuse conflicts](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| clear-activity | Exercise cutoff, reconnect and reopen through the trusted test channel | accepted | store gm | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| clear-stacks | Exercise stack clear, retained Activity and receipt retry headlessly | accepted | store gm | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-H.2 | [Repeat Clear Activity in Settings and reject stale comparisons](../docs/architecture/journeys.md#j1-history-controls) | accepted | clear-activity gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J1-H.3 | [Repeat Clear Undo and Redo in Settings and preserve replay](../docs/architecture/journeys.md#j1-history-controls) | accepted | clear-stacks gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J1-H.4 | [Check whole-group budget expiry, catch-up and asset release](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-H.5 | [Exceed each byte budget separately and retry receipts](../docs/architecture/journeys.md#j1-history-controls) | accepted | store | implemented | [History trials](../tests/history/README.md) · [Owner and CLI](log.md#cli-and-owner-integration) |
 
 ## Service and history privacy
 
@@ -199,16 +202,16 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J2-S.1 | [Compare discovery, replies, compatibility and Settings denial](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli gm | blocked | - |
-| J2-S.2 | [Reject malformed input and prove retry identity](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | blocked | - |
-| J2-S.3 | [Interrupt bounded transfers and recover a consistent snapshot](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | blocked | - |
-| J2-S.4 | [Deny scope escalation and separate attribution from authority](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli caller | blocked | - |
-| J2-S.5 | [Recover a missed cutoff without losing the journal](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli gm | blocked | - |
-| J2-A.1 | [Prepare matched visible and mixed histories](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | blocked | - |
-| J2-A.2 | [Compare permitted fields, page counts and expansion](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | blocked | - |
-| J2-A.3 | [Revoke cursors and checkpoints after access, clear or expiry](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller gm | blocked | - |
-| J2-A.4 | [Validate discovery, stable anchors, limits and atomic pages](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | blocked | - |
-| J2-A.5 | [Test delayed revocation, token binding and access after reopen](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | blocked | - |
+| J2-S.1 | [Compare discovery, replies, compatibility and Settings denial](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli gm | implemented | [Service trials](../tests/service/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.2 | [Reject malformed input and prove retry identity](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | implemented | [Service trials](../tests/service/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.3 | [Interrupt bounded transfers and recover a consistent snapshot](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | implemented | [Service trials](../tests/service/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.4 | [Deny scope escalation and separate attribution from authority](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli caller | implemented | [Service trials](../tests/service/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.5 | [Recover a missed cutoff without losing the journal](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli gm | implemented | [Service trials](../tests/service/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-A.1 | [Prepare matched visible and mixed histories](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-A.2 | [Compare permitted fields, page counts and expansion](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-A.3 | [Revoke cursors and checkpoints after access, clear or expiry](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller gm | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-A.4 | [Validate discovery, stable anchors, limits and atomic pages](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-A.5 | [Test delayed revocation, token binding and access after reopen](../docs/architecture/journeys.md#j2-history-privacy) | accepted | caller | implemented | [Scoped history](../tests/audit/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 
 ## Debug and diagnostics checks
 
@@ -216,12 +219,12 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J1-S.8 | [Seed and verify disposable fixtures and cancellation cleanup](../docs/architecture/diagnostic-checks.md#disposable-setup) | accepted | debug | blocked | - |
-| J2-S.6 | [Exercise one-shot arms, direct denial and distribution exclusions](../docs/architecture/diagnostic-checks.md#release-boundary) | accepted | debug dist | blocked | - |
-| J1-S.9 | [Capture large-fixture rollback, held output, restart and retry](../docs/architecture/diagnostic-checks.md#save-and-restart) | accepted | debug sink | blocked | - |
-| J2-S.7 | [Compare offline CLI reports and stable media errors](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | blocked | - |
-| J2-S.8 | [Bound private logs and reject damaged or unavailable records](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | blocked | - |
-| J2-S.9 | [Verify preview, cancellation, explicit Copy and routing privacy](../docs/architecture/diagnostic-checks.md#copy-in-the-gm-window) | deferred | D J2-S.7 | blocked | - |
+| J1-S.8 | [Seed and verify disposable fixtures and cancellation cleanup](../docs/architecture/diagnostic-checks.md#disposable-setup) | accepted | debug | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.6 | [Exercise one-shot arms, direct denial and distribution exclusions](../docs/architecture/diagnostic-checks.md#release-boundary) | accepted | debug dist | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.9 | [Capture large-fixture rollback, held output, restart and retry](../docs/architecture/diagnostic-checks.md#save-and-restart) | accepted | debug sink | implemented | [Debug boundary and rollback](../tests/lab/test_debug.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J2-S.7 | [Compare offline CLI reports and stable media errors](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [Offline diagnostics](../tests/diagnostics/test_offline.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-S.8 | [Bound private logs and reject damaged or unavailable records](../docs/architecture/diagnostic-checks.md#offline-report) | accepted | dist | implemented | [Offline diagnostics](../tests/diagnostics/test_offline.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-S.9 | [Verify preview, cancellation, explicit Copy and routing privacy](../docs/architecture/diagnostic-checks.md#copy-in-the-gm-window) | deferred | D J2-S.7 | implemented | [GM shell and worker](log.md#beta-integration) |
 
 ## Live map checks
 
@@ -229,15 +232,15 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J1-M.1 | [Commit a single token move or fog batch and retry once](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | blocked | - |
-| J1-M.2 | [Reverse gestures with dependency guards](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | blocked | - |
-| gesture-limits | Reject malformed moves and spans and test inverse limits | accepted | cli | blocked | - |
-| J1-M.3 | [Complete rollback and interrupted multipart recovery](../docs/architecture/map-checks.md#owner-commands) | accepted | gesture-limits debug | blocked | - |
-| J1-M.4 | [Retry lost Undo and Redo replies without duplicate effects](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | blocked | - |
-| J2-M.1 | [Preview, cancel, race edits and commit once on release](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | blocked | - |
-| J2-M.2 | [Apply CLI fog atomically and recover from missing parts or base](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | blocked | - |
-| J2-M.3 | [Compare hand-calculated edge, snap and zoom results](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | blocked | - |
-| J3-M.1 | [Measure Mac traffic, latency and zero static redraws separately](../docs/architecture/map-checks.md#workload-budget) | accepted | gui | blocked | - |
+| J1-M.1 | [Commit a single token move or fog batch and retry once](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.2 | [Reverse gestures with dependency guards](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| gesture-limits | Reject malformed moves and spans and test inverse limits | accepted | cli | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.3 | [Complete rollback and interrupted multipart recovery](../docs/architecture/map-checks.md#owner-commands) | accepted | gesture-limits debug | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.4 | [Retry lost Undo and Redo replies without duplicate effects](../docs/architecture/map-checks.md#owner-commands) | accepted | cli | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-M.1 | [Preview, cancel, race edits and commit once on release](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-M.2 | [Apply CLI fog atomically and recover from missing parts or base](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | implemented | [Map actions](../pkg/maps/package.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-M.3 | [Compare hand-calculated edge, snap and zoom results](../docs/architecture/map-checks.md#gm-gestures) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J3-M.1 | [Measure Mac traffic, latency and zero static redraws separately](../docs/architecture/map-checks.md#workload-budget) | accepted | gui | manual | Extended measurements · [Deferred checks](log.md#deferred-and-manual-checks) |
 
 ## Map authoring checks
 
@@ -245,16 +248,16 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J1-M.5 | [Revise independent inn copies and their connected entrances](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | blocked | - |
-| J1-M.6 | [Keep flat artwork, site cleanup and media aligned](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | blocked | - |
-| J1-M.7 | [Refit roads around protected details and verify passage](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | blocked | - |
-| J1-M.8 | [Reject stale plans and review shared path repairs](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring | blocked | - |
-| apply-rollback | Inject precommit failure during a structural change | proposed | authoring debug | blocked | - |
-| J1-M.9 | [Reverse complete repairs and reject stale retries](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring apply-rollback | blocked | - |
-| J2-M.4 | [Search locally, adapt a proposal and deny bypasses](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | blocked | - |
-| J2-M.5 | [Review plans in Map and recover privately while typing](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring gui | blocked | - |
-| J2-M.6 | [Hand off a scoped plan and reconcile lost Apply replies](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | blocked | - |
-| J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | blocked | - |
+| J1-M.5 | [Revise independent inn copies and their connected entrances](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.6 | [Keep flat artwork, site cleanup and media aligned](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.7 | [Refit roads around protected details and verify passage](../docs/architecture/map-authoring-checks.md#parts-and-roads) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J1-M.8 | [Reject stale plans and review shared path repairs](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| apply-rollback | Inject precommit failure during a structural change | proposed | authoring debug | pending | Check one failed Apply with the [development owner](../cmd/labowner/main.blood) |
+| J1-M.9 | [Reverse complete repairs and reject stale retries](../docs/architecture/map-authoring-checks.md#apply-and-reverse) | proposed | authoring apply-rollback | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-M.4 | [Search locally, adapt a proposal and deny bypasses](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J2-M.5 | [Review plans in Map and recover privately while typing](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-M.6 | [Hand off a scoped plan and reconcile lost Apply replies](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
+| J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | active | [Structural rendering](../tests/render/run.py) · [Desktop integration](log.md#native-desktop-and-authoring) |
 
 ## Observe an agent
 
@@ -262,22 +265,22 @@ the linked case descriptions below for execution details.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J2.1 | [Observe the CLI rename without stealing focus](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | blocked | - |
-| J2.2 | [Recover missing edits by replay or snapshot with drafts intact](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | blocked | - |
-| J2.3 | [Reconcile uncertain submissions while retaining later typing](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | blocked | - |
-| J2.4 | [Preserve conflicting edits and isolate drafts after epoch change](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | blocked | - |
-| J2.5 | [Attach in both launch orders, replace control safely and close drafts](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | blocked | - |
-| J2-L.1 | [Emphasize visible changes with one selectable target](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.2 | [Keep offscreen and typing feedback quiet with a current pin](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.3 | [Check cue timing, hover and keyboard focus](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.4 | [Coalesce bursts while retaining separate Activity replays](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.5 | [Exercise reduced motion, Follow off and rejected commands](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.6 | [Keep catch-up quiet until the first new edit](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| follow-lab | Capture Follow and any inspector messages in the lab | accepted | gui | blocked | - |
-| J2-L.7 | [Film distribution routing while paused and running](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | follow-lab lab | blocked | - |
-| J2-L.8 | [Replay a historical move once on Map or fall back to text](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.9 | [Search, filter and pin live Activity without editor reflow](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
-| J2-L.10 | [Keep the selected revision in an inspector or verify no detached window opens](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | blocked | - |
+| J2.1 | [Observe the CLI rename without stealing focus](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2.2 | [Recover missing edits by replay or snapshot with drafts intact](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2.3 | [Reconcile uncertain submissions while retaining later typing](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2.4 | [Preserve conflicting edits and isolate drafts after epoch change](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2.5 | [Attach in both launch orders, replace control safely and close drafts](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.1 | [Emphasize visible changes with one selectable target](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.2 | [Keep offscreen and typing feedback quiet with a current pin](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.3 | [Check cue timing, hover and keyboard focus](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.4 | [Coalesce bursts while retaining separate Activity replays](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.5 | [Exercise reduced motion, Follow off and rejected commands](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.6 | [Keep catch-up quiet until the first new edit](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| follow-lab | Capture Follow and any inspector messages in the lab | accepted | gui | active | [GM shell and worker](log.md#beta-integration) |
+| J2-L.7 | [Film distribution routing while paused and running](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | follow-lab lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J2-L.8 | [Replay a historical move once on Map or fall back to text](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.9 | [Search, filter and pin live Activity without editor reflow](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
+| J2-L.10 | [Keep the selected revision in an inspector or verify no detached window opens](../docs/architecture/journeys.md#j2-live-comparisons) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
 
 ## Reveal a clue
 
@@ -288,14 +291,14 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| J3/1 | Deny unsafe input and ordinary controls, hold A and reveal reviewed B | accepted | sink | blocked | - |
-| J3/2 | Invalidate every dependency change and require fresh review | accepted | sink | blocked | - |
-| J3/3 | Race Resume against a dependent edit in both orders | accepted | sink | blocked | - |
-| J3/4 | Reject stale approvals, continue A and acknowledge identical reveals | accepted | sink | blocked | - |
-| J3/5 | Stop safely on loss, stale frames, timeouts and expired leases | accepted | sink | blocked | - |
-| J3/6 | Hold A on data loss and require fresh Publish after player loss | accepted | sink | blocked | - |
-| J3/7 | Keep control alive without data clients and shut down safely | accepted | sink | blocked | - |
-| J3 | [Complete the deterministic clue procedure](../docs/architecture/journeys.md#j3-reveal-a-clue) | accepted | J3/1 J3/2 J3/3 J3/4 J3/5 J3/6 J3/7 | blocked | - |
+| J3/1 | Deny unsafe input and ordinary controls, hold A and reveal reviewed B | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/2 | Invalidate every dependency change and require fresh review | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/3 | Race Resume against a dependent edit in both orders | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/4 | Reject stale approvals, continue A and acknowledge identical reveals | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/5 | Stop safely on loss, stale frames, timeouts and expired leases | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/6 | Hold A on data loss and require fresh Publish after player loss | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3/7 | Keep control alive without data clients and shut down safely | accepted | sink | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J3 | [Complete the deterministic clue procedure](../docs/architecture/journeys.md#j3-reveal-a-clue) | accepted | J3/1 J3/2 J3/3 J3/4 J3/5 J3/6 J3/7 | implemented | [Headless reveal](../tests/reveal/run.py) · [Owner and CLI](log.md#cli-and-owner-integration) |
 
 ## Generated replay
 
@@ -303,13 +306,13 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | blocked | - |
-| leak-linux | Detect a planted Stage leak, shrink and replay twice on Linux, then pass clean | accepted | driver runner-linux | blocked | - |
-| leak-mac | Repeat the planted leak and clean control on macOS | accepted | driver runner-mac | blocked | - |
-| J3-T.1 | [Reject drift, compare manifests and qualify both targets](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | leak-linux leak-mac | blocked | - |
-| J3-T.2 | [Observe required generated clue paths, denials and fog reversal](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | E | blocked | - |
-| J3-T.3 | [Run a separately pinned Mill Lane generation model](../docs/architecture/presenter-checks.md#qualification-and-replay) | proposed | E authoring | blocked | - |
-| fault-replay | [Generate a small-fixture rollback and recreate the arm on replay](../docs/architecture/presenter-checks.md#using-debug-for-setup) | proposed | E debug | blocked | - |
+| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | pending | [Fixed process oracle](../tests/reveal/sink.py) exists. Generated replay deferred |
+| leak-linux | Detect a planted Stage leak, shrink and replay twice on Linux, then pass clean | accepted | driver runner-linux | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| leak-mac | Repeat the planted leak and clean control on macOS | accepted | driver runner-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-T.1 | [Reject drift, compare manifests and qualify both targets](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | leak-linux leak-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-T.2 | [Observe required generated clue paths, denials and fog reversal](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | E | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-T.3 | [Run a separately pinned Mill Lane generation model](../docs/architecture/presenter-checks.md#qualification-and-replay) | proposed | E authoring | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
+| fault-replay | [Generate a small-fixture rollback and recreate the arm on replay](../docs/architecture/presenter-checks.md#using-debug-for-setup) | proposed | E debug | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 
 ## Physical output and puzzles
 
@@ -317,33 +320,33 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| timing | Measure loss to blank, expiry and delayed renewals with timing error | accepted | lab | blocked | - |
-| J3-D.1 | [Refuse unsafe routes and confirm an initially blank display](../docs/architecture/display.md#physical-checks) | accepted | lab | blocked | - |
-| J3-D.2 | [Compare approved clues and GM-only operations while paused](../docs/architecture/display.md#physical-checks) | accepted | lab | blocked | - |
-| J3-D.3 | [Interrupt routing and processes and require fresh publication](../docs/architecture/display.md#physical-checks) | accepted | lab | blocked | - |
-| J3-D.4 | [Hold static A during gestures and publish the complete clue](../docs/architecture/display.md#live-map-checks) | accepted | lab | blocked | - |
-| J3-D.5 | [Reject flashes on reconnect and check blanking while paused](../docs/architecture/display.md#live-map-checks) | accepted | lab timing | blocked | - |
-| J3-D.6 | [Observe static views for 30 minutes and correlate lab counters](../docs/architecture/display.md#live-map-checks) | accepted | lab | blocked | - |
-| J3-D.7 | [Film private Mill Lane edits, display loss and blank recovery](../docs/architecture/display.md#live-map-checks) | proposed | D authoring | blocked | - |
-| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | blocked | - |
-| J3-P.2 | [Show only a reviewed still and persist a result by separate GM edit](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | blocked | - |
+| timing | Measure loss to blank, expiry and delayed renewals with timing error | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.1 | [Refuse unsafe routes and confirm an initially blank display](../docs/architecture/display.md#physical-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.2 | [Compare approved clues and GM-only operations while paused](../docs/architecture/display.md#physical-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.3 | [Interrupt routing and processes and require fresh publication](../docs/architecture/display.md#physical-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.4 | [Hold static A during gestures and publish the complete clue](../docs/architecture/display.md#live-map-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.5 | [Reject flashes on reconnect and check blanking while paused](../docs/architecture/display.md#live-map-checks) | accepted | lab timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.6 | [Observe static views for 30 minutes and correlate lab counters](../docs/architecture/display.md#live-map-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-D.7 | [Film private Mill Lane edits, display loss and blank recovery](../docs/architecture/display.md#live-map-checks) | proposed | D authoring | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
+| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | active | [Cold-start failure](log.md#beta-integration) |
+| J3-P.2 | [Show only a reviewed still and persist a result by separate GM edit](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | active | [Cold-start failure](log.md#beta-integration) |
 
 ## Blood verification
 
 [One model per contract](../docs/architecture/verification.md) · [Release probes](../docs/research/blood-verification.md) · [Actual process boundaries](../docs/architecture/presenter-checks.md#test-channels)
 
 Use pinned Blood with verdict caching disabled. Keep verification code test-only.
-Start with the Presenter model. Record exact, sampled and incomplete results
-separately, preserve counterexamples and rerun affected checks in development and CI.
+Run targeted regressions in development and a periodic smoke suite in CI.
+Keep exhaustive, sampled and incomplete observations separate.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | runner-mac | Qualify the released runner, library and child probe on macOS arm64 | accepted | - | verified | [Runner and replay](../docs/research/blood-verification.md#reproduce-the-release-checks) and [child process](../docs/research/blood-process.md#reproduce-the-positive-control) only |
 | runner-linux | Repeat runner, library and child probes on Linux | accepted | - | pending | Linux release suite and replay evidence pending |
-| model | Explore finite Presenter states, including denial replies, silence and progress | proposed | - | pending | Require an exact graph for proof |
-| conform | Compare observed replies and complete output intervals after reset | proposed | model | blocked | Resettable Presenter implementation required |
-| walks | Exercise alternate model histories and mandatory generated paths | proposed | model | blocked | - |
-| wire-properties | Compare frame and cursor properties to explicit protocol rules | proposed | - | blocked | Requires parsers and independent expectations |
-| fog-properties | Compare generated strokes against an independent cell grid | proposed | - | blocked | Requires gesture edit logic |
-| schedules | Explore edit and loss races exhaustively before any schedule reduction | proposed | model | blocked | Check reduced schedules against exhaustive controls if used |
-| histories | Test recorded owner races for a legal serial order and reconcile uncertain calls | proposed | cli | blocked | Actual replies, invocation and return order required |
+| model | Explore finite Presenter states, including denial replies, silence and progress | proposed | - | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
+| conform | Compare observed replies and complete output intervals after reset | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
+| walks | Exercise alternate model histories and mandatory generated paths | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
+| wire-properties | Compare frame and cursor properties to explicit protocol rules | proposed | - | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
+| fog-properties | Compare generated strokes against an independent cell grid | proposed | - | pending | [Sampled properties](log.md#native-package-and-owner). Independent differentials partial |
+| schedules | Explore edit and loss races exhaustively before any schedule reduction | proposed | model | implemented | [Bounded schedules](../tests/verification/schedules_tests.blood) · [Separate evidence](log.md#separate-evidence-streams) |
+| histories | Test recorded owner races for a legal serial order and reconcile uncertain calls | proposed | cli | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |

@@ -1,6 +1,6 @@
 # Presenter model checks
 
-Run these native checks after changes to Presenter or its contract. Set
+These extended native checks are opt-in. Use focused privacy regressions for routine changes. Set
 `BLOOD_SRC` to the unpacked [Blood v0.0.19 source](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34).
 
 ```sh
