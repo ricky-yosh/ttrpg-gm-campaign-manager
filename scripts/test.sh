@@ -13,6 +13,22 @@ esac
 native_checks() {
     scripts/blood check "$@"
     scripts/blood lint "$@"
+    # A package selection can include the SDK's own ui.app tests in v0.0.19.
+    # Check all application code above, then select the project's test files.
+    for target do
+        shift
+        if [ -d "$target" ]; then
+            for source in "$target"/*_tests.blood; do
+                if [ -f "$source" ]; then set -- "$@" "$source"; fi
+            done
+        else
+            set -- "$@" "$target"
+        fi
+    done
+    if [ "$#" -eq 0 ]; then
+        echo "Type and lint checks only. No *_tests.blood files under the selected packages."
+        return
+    fi
     scripts/blood test --engine native --skip-tag extended "$@"
 }
 

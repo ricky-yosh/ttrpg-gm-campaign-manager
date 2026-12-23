@@ -2,13 +2,13 @@
 
 [Architecture](README.md) · **Keep beta checks focused.** Test changed behavior and protect core workflows, data integrity, permissions and player privacy. Use the [pinned compiler](../../scripts/blood) and existing tests.
 
-- In a [prepared checkout](../../scripts/prepare.sh), run `scripts/blood test` on the affected package or file. For example, use `scripts/blood test pkg/presenter` for changes to approval or blanking.
+- In a [prepared checkout](../../scripts/prepare.sh), use `scripts/test.sh pkg/presenter` for changes to approval or blanking. The [test script](../../scripts/test.sh) checks and lints the selected packages and runs their `*_tests.blood` files natively. A package-wide `blood test` on v0.0.19 can also select upstream UI tests whose capability declarations the runner refuses. Keep application tests in the named files. Pass an individual file for a narrower regression check.
 - Periodically smoke-test real binaries with disposable synthetic data. Use the [save trial](../../tests/campaign/run.py) or select a [service](../../tests/service/main.py) or [fixed Presenter](../../tests/reveal/run.py) case with `--case`. Keep CLI edits, GM controls and ordered player observations separate.
 - Reserve independent Luna review for significant architecture or high-risk changes, including authority, storage, concurrency and private output. Routine work needs no review.
 
 Defer exhaustive models, extra permutations, power-loss simulations, projector and hardware qualification, extended benchmarks and repeat qualification. Avoid redundant harnesses. Record manual QA gaps without passing credit. Continue beta features while these checks remain open.
 
-The following criteria apply to **full qualification**. At `5c34072`, the [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
+The following criteria apply to **full qualification**. The [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
 
 ## Properties and models
 
