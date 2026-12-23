@@ -4,30 +4,40 @@ Campaign GM is a local, offline Mac app operated by the GM at the table.
 Players need no devices and see only what the GM
 explicitly publishes to a separate, read-only projector.
 
-## Implementation in progress
+## Try the beta
 
-Start with [progress and blockers](PROGRESS/README.md), the
-[architecture](docs/architecture/README.md) and the
-[delivery order](docs/architecture/milestones.md). Use **Blood v0.0.19**
-for the local campaign owner and its clients.
+Build on an Apple Silicon Mac with Xcode command line tools and Python 3.
+Use a new campaign on local storage. Leave earlier campaigns and backups
+closed. The beta does not import legacy packages.
 
-1. Use the pure Blood `pkg/bsqlite` engine. One owner must serialize edits,
-   write receipts and serve the CLI and GM window.
-2. Build the [regular JSON-RPC CLI](docs/architecture/rpc.md) and the
-   [development-only Debug CLI](docs/architecture/debug.md) before the product GUI.
-3. **Blood Rune** means Blood’s native `pkg/ui` toolkit and `pkg/ui/app` desktop
-   runner. Keep the GM editor and read-only player window in separate processes.
-   Target macOS for play and Linux for development and headless checks.
+```sh
+scripts/bootstrap-blood.sh
+export BLOOD_BIN="$PWD/build/blood/blood"
+scripts/prepare.sh
+BLOOD_JOBS=1 scripts/build.sh release
+open "build/Campaign GM.app"
+```
 
-The [Blood starter](scripts/check-blood.sh) passed on
-[Linux x86-64](docs/research/blood-linux.md) and [Apple Silicon](docs/research/blood-macos.md).
-Run the [pinned compiler](scripts/blood) with `BLOOD_NO_VERDICT_CACHE=1` for qualification.
-The [verification plan](docs/architecture/verification.md) separates unit tests,
-real process checks and physical trials. See the [stack gates](docs/architecture/gates.md)
-for the pinned package sources and outstanding qualification work.
-Follow the [implementation matrix](docs/architecture/matrix.md)
-to the [acceptance journeys](docs/architecture/journeys.md) and
-[open choices](docs/architecture/matrix.md#open-choices).
+Choose a folder, enter a name and select **Create and open**. The
+[beta guide](docs/beta.md) walks through prep, maps, a concurrent CLI edit
+and private review. Keep the projector disconnected for the first session.
+Physical audience output still needs manual QA.
+
+The [regular CLI](cmd/campaign/README.md) in `build/release` and the
+[native Blood Rune app](pkg/desktop/window.blood) use the same
+[local owner](pkg/runtime/owner.blood). The owner writes the campaign through
+pure Blood `pkg/bsqlite`. The GUI uses `pkg/ui` and `pkg/ui/app`. Only the
+GM can publish to the separate player process. Linux builds provide the
+headless owner and CLI. The [Debug CLI](docs/architecture/debug.md) requires a development build.
+
+The scripts pin Blood v0.0.19 and check the compiler and package sources.
+If that release is installed under `~/.blood/toolchains/v0.0.19`, omit
+the first two commands. See [the build and test notes](docs/beta.md#building-and-checking-changes)
+and [toolchain evidence](docs/architecture/gates.md).
+
+[Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md)
+· [Matrix](docs/architecture/matrix.md) · [Journeys](docs/architecture/journeys.md)
+· [Progress and blockers](PROGRESS/README.md) · [Open choices](docs/architecture/matrix.md#open-choices)
 [Projections](docs/architecture/projections.md) compares only a subset of the contracts.
 Interactive reports in the PR’s **Artifacts** tab require [separate approval](docs/architecture/projections-native.md).
 
@@ -53,8 +63,9 @@ Interactive reports in the PR’s **Artifacts** tab require [separate approval](
   An unchanged player frame requires no app redraws. Safety stops override Pause.
   After display loss or restart, stay blank until the GM re-arms and publishes.
   Only the GM operates [temporary TypeScript puzzle plugins](docs/architecture/puzzles.md).
-- [Preview safe diagnostics](docs/architecture/diagnostics.md) offline from
-  the regular CLI first. Add explicit Copy in the GM window later. Never upload automatically.
+- [Preview safe diagnostics](docs/architecture/diagnostics.md) offline through
+  the regular CLI or **Settings → Copy Diagnostics**. Copy requires a separate
+  action. Reports stay local.
 
 ## Documentation style
 

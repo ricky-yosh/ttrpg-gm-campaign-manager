@@ -1,0 +1,152 @@
+# First session in Campaign GM
+
+[Build the beta](../README.md#try-the-beta) · [CLI examples](../cmd/campaign/README.md) · [Coverage and limits](../PROGRESS/README.md)
+
+## Open a new table
+
+Start with one private display and a disposable campaign on local storage.
+Open `build/Campaign GM.app`. Choose a writable folder, type a name such as
+**River Crossing** and click **Create and open**. To return, browse to that
+folder and select **Open** beside the package. Keep the entire app together.
+
+A campaign is a directory. The manifest, database, lock, assets and database
+sidecars belong together. Leave retired campaigns closed. No legacy importer
+is enabled. The beta uses the local OS account as its trust boundary. Use a
+private account and avoid shared or synchronized storage.
+
+## Prep a scene
+
+1. In **Records → New record**, create a session. Name it and write the opening
+   scene. **Save** or **⌘S** commits a draft. Enter starts a new line.
+2. Add an NPC, a faction and an affiliation between them. Choose membership
+   to put the NPC on the roster. Link the session to the NPC. Add a note to
+   the session for information the players should never see.
+3. Use **Include in group** on related drafts and **Save group** to commit
+   them together. A version conflict keeps the draft for comparison. Review
+   the incoming version before choosing whether to keep, duplicate or discard
+   your draft.
+4. Create an encounter and add participants. Assign tokens from its map,
+   update conditions and use **Next turn**. Save the encounter to commit
+   the new turn and conditions together.
+
+**Undo** and **Redo** work during the current owner session. Closing the last
+client can end that session. Recent Activity can survive reopening.
+In **Settings → Campaign · History**, clearing Activity hides past entries
+and keeps the reversal stacks. Clearing Undo/Redo releases those stacks.
+Neither action erases backups.
+
+## Run a map
+
+Use **Map → Import image**, choose a PNG, JPEG or binary P6 PPM, then choose
+**New map**. The original stays untouched. The [image limits and conversions](../cmd/campaign/README.md#attach-artwork-to-a-new-map)
+also apply in the GM window. For an existing, unlinked private map, **Replace
+image** requires matching dimensions. Save any intended attachments before
+using **Settings → Remove unused artwork**. That permanent operation can
+remove imported files that were never attached.
+
+- Use **Details** for map settings. Create pins and tokens in **Records**.
+  Choose their map, position and linked record. **Move** previews a drag.
+  Release commits the move. Escape cancels a pending gesture.
+- Choose **Reveal** or **Conceal** and add a concealed fog layer if needed.
+  Release commits the changed cells as one stroke. Check the fog at the
+  intended zoom. A revealed cell can expose anything painted into the image.
+- **Show notes** keeps a session or note editable beside the map. You can
+  switch between drafts and return to them in Records.
+- **Author** opens tools for parts, roads and sites. Choose an operation,
+  fill its fields and use **Add to draft**. Propose the steps and inspect
+  the comparison in **Plans**. **Apply to campaign** accepts the edit.
+  A conflicting edit can require replanning. This [authoring workflow](architecture/map-authoring.md)
+  is available for feedback. Its design and interchange format remain open.
+
+## Try the CLI alongside the GM
+
+Keep a session draft open. Set `table` to your new package path. From the
+checkout, inspect the owner and records the CLI can access.
+
+```sh
+export PATH="$PWD/build/release:$PATH"
+table="$HOME/River Crossing.campaign"
+campaign --package "$table" types
+campaign --package "$table" list --type npc
+campaign --package "$table" describe npc.update --json
+```
+
+Use the [guarded rename](../cmd/campaign/README.md#edit-with-version-checks)
+with the displayed IDs and version. Add `--actor agent` to identify an agent
+edit. Actor labels affect attribution only. On a lost response, check the
+original operation key with `receipt` before attempting another edit.
+
+Press **⌘K**, type **Agent Activity** and press Enter. Filter by actor,
+pin the panel or inspect a change. **Show on Map** replays a retained
+movement privately when geometry allows it. An inline inspector is available.
+Detached inspectors are unsupported. **Follow** starts off. Turn it on for
+in-place emphasis or a quiet command-bar cue during typing. **Reduce motion**
+keeps the cues static. Changes still arrive with Follow off.
+
+## Share only a reviewed view
+
+**Physical output awaits manual QA.** Rehearse with synthetic content and no
+audience. Use the main display for the GM and exactly one independent external
+display in extended mode. Turn off mirroring and notifications. Leave a neutral
+desktop underneath the player window. The beta refuses ambiguous routing,
+including mirrored and extra displays, even during setup.
+
+1. In **Presenter**, check the display arrangement and choose **Start blank**.
+2. Select a saved record or map with eligible public content. Choose **Stage
+   saved selection**. Inspect **Next** for private text and baked-in map
+   details. If anything is wrong, change the source and stage again.
+3. Choose **I reviewed these pixels**, then **Publish Next**. The separate
+   player process receives the approved image.
+4. **Pause** holds Live. Prepare a new Next, review it and **Resume with Next**.
+   **Continue current** discards Next. If a source edit makes Next stale,
+   stage and review a fresh copy.
+5. **Stop** blanks output. Loss of a trusted route, control or player can also
+   stop output during Pause. Check the displays and start blank again. Reopening
+   a campaign or reconnecting cannot restore a player picture.
+
+In **Puzzles**, start a private game of **Nine Lanterns**. Each press changes
+one light and its immediate neighbors. **Stage puzzle still** captures one
+board. Further play leaves that preview alone. Finish clears the game's
+unpublished still. Choose a session and **Save note** separately to keep a
+result. The [helper](architecture/puzzles.md) runs one bundled game on macOS.
+
+## Close, back up and troubleshoot
+
+Save or discard drafts, stop presentation and close clients before copying a
+campaign. Choose unused destinations for backup and restore.
+
+```sh
+campaign backup "$table" "$HOME/River backup.campaign"
+campaign restore "$HOME/River backup.campaign" "$HOME/Recovered.campaign"
+```
+
+Restore starts a new epoch. Use fresh versions and operation keys. If a write
+is unconfirmed, preserve the complete package and consult the [recovery rules](architecture/save.md#failure-semantics).
+
+**Settings → Copy Diagnostics** offers opt-in local failure recording and a
+preview. Only **Copy** writes to the clipboard. Reports contain limited
+operation and platform details. The owner can be closed when you run
+`campaign diagnostics list` and `campaign diagnostics export REF`. No automatic
+upload occurs. Review the text before sharing it.
+
+## Building and checking changes
+
+Use the [pinned Blood wrapper](../scripts/blood). The build scripts put all
+dependencies and outputs inside the checkout. Linux x86-64 and ARM64 target
+headless work. Use an Apple Silicon Mac for the native windows and helper.
+The Mac build is local and has no Developer ID signature or notarization.
+
+```sh
+scripts/test.sh pkg/presenter
+scripts/build.sh dev
+scripts/build.sh release
+scripts/test.sh --smoke
+```
+
+The development build adds the [Debug CLI and lab owner](architecture/debug.md).
+Keep them separate from release files. For a focused Mac check after those
+builds, run `python3 -I tests/gm/run.py build/dev build/release` for the
+hidden GM window or `python3 -B tests/reveal/run.py --case J3-P.2` for the
+puzzle and headless player. These checks use disposable campaigns.
+See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing
+conclusions about physical output, power loss or performance.
