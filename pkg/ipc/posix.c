@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -228,8 +229,12 @@ uint64_t cgm_ipc_clock(void) {
     return ts.tv_sec * UINT64_C(1000) + ts.tv_nsec / 1000000;
 }
 
-static volatile sig_atomic_t stopping;
-static void request_stop(int sig) { (void)sig; stopping = 1; }
+_Static_assert(ATOMIC_INT_LOCK_FREE == 2, "signal handler requires lock-free atomic int");
+static atomic_int stopping;
+static void request_stop(int sig) {
+    (void)sig;
+    atomic_store_explicit(&stopping, 1, memory_order_relaxed);
+}
 
 int cgm_ipc_interrupts(void) {
     struct sigaction action = {0};
@@ -238,7 +243,7 @@ int cgm_ipc_interrupts(void) {
     return sigaction(SIGINT, &action, NULL) == 0 && sigaction(SIGTERM, &action, NULL) == 0;
 }
 
-int cgm_ipc_stopping(void) { return stopping; }
+int cgm_ipc_stopping(void) { return atomic_load_explicit(&stopping, memory_order_relaxed); }
 
 // Translate platform poll flags. Bit 0 read, bit 1 write, bit 2 terminal.
 int cgm_ipc_poll(const int *fds, size_t count, uint8_t *events, size_t n, int timeout) {

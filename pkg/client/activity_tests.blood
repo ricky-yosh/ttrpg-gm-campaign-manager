@@ -132,3 +132,15 @@ test "cleared reconnect revisions still install, then a partial clear narrows on
     assert summary(state) == "Up to date" && entries(state).is_empty()
     assert state.cache.cursor == 22 && ready(state)
 }
+
+test "drawing Activity details never changes the selection and rechecks Clear" {
+    let state = fixture()?
+    move_mill(mut state, 5, 5, 100)?
+    move_mill(mut state, 6, 6, 200)?
+    let _ = inspect(mut state, 22, "pin:mill", full_view())?
+    assert detail_for(state, 21, "pin:mill", full_view()).is_some()
+    assert state.panel.selected == 22
+    observe(mut state, connection(1), sync.head(request(1), 22, 21)?)?
+    assert detail_for(state, 21, "pin:mill", full_view()).is_none()
+    assert state.panel.selected == 22
+}

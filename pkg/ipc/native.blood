@@ -1,6 +1,6 @@
 namespace ipc;
 
-pub extern service Native {
+pub shareable extern service Native {
     priv fn root(path: [u8]) -> i32 = "cgm_ipc_root"
     priv fn path(fd: i32, mut out: [u8]) -> i32 = "cgm_vault_path"
     priv fn runtime(create: i32) -> i32 = "cgm_ipc_runtime"

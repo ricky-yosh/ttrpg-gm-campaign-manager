@@ -30,11 +30,45 @@ pub fn attach_scoped(path: str, ownerExe: str, capabilities: Vec<str>, proof: st
 priv fn handshake(path: str, ownerExe: str, capabilities: Vec<str>, proof: str) -> Session
     needs { ipc.Native } fails { contract.Problem } {
     let client = ipc.attach(path, ownerExe)?
-    errdefer ipc.close(move client)
     let offer = wire.Hello {
         packageId: client.identity.clone(), nonce: client.nonce.clone(),
         campaign: "", epoch: "", capabilities: capabilities.clone(), proof: proof.clone(),
     }
+    negotiate(move client, offer)?
+}
+
+/// A GM proof belongs only to the owner that issued it. Never serialize or
+/// write it until discovery has independently authenticated that same peer.
+priv fn bound_offer(expected: wire.Hello, packageId: str, nonce: str) -> wire.Hello fails { contract.Problem } {
+    if expected.packageId != packageId || expected.campaign.is_empty() || expected.epoch.is_empty() {
+        fail contract.Problem { kind: "binding.mismatch" }
+    }
+    if !expected.proof.is_empty() && expected.nonce != nonce {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    wire.Hello {
+        packageId: packageId.clone(), nonce: nonce.clone(),
+        campaign: expected.campaign.clone(), epoch: expected.epoch.clone(),
+        proof: expected.proof.clone(),
+        capabilities: if expected.proof.is_empty() { ["state.read"] } else { [] },
+    }
+}
+
+pub fn attach_bound(path: str, ownerExe: str, expected: wire.Hello) -> Session
+    needs { ipc.Native } fails { contract.Problem } {
+    let client = ipc.attach(path, ownerExe)?
+    let offer = bound_offer(expected, client.identity, client.nonce) catch {
+        e => {
+            ipc.close(move client)
+            fail e
+        }
+    }
+    negotiate(move client, offer)?
+}
+
+priv fn negotiate(move client: ipc.Client, offer: wire.Hello) -> Session
+    needs { ipc.Native } fails { contract.Problem } {
+    errdefer ipc.close(move client)
     let frame = wire.request("hello", "hello", std.json.encode(offer))?
     ipc.write(mut client, frame, TIMEOUT_MS)?
     let answer = wire.parse_response(ipc.read(mut client, TIMEOUT_MS)?, "hello")?

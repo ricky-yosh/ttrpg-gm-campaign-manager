@@ -74,3 +74,18 @@ test "media parts bind the digest, offset, byte count and completion flag" {
     assert correlated("media.putPart", part.replace(":5", ":6"), done.replace("true", "false"), binding())
     assert !correlated("media.putPart", part, done.replace("3aaa", "4aaa"), binding())
 }
+
+test "owner-bound offers refuse changed peers before sending GM proof" {
+    let expected = binding()
+    expected.proof = "private"
+    expected.capabilities = ["gm.control"]
+    assert (try bound_offer(expected, "p", "other")).is_err()
+    assert (try bound_offer(expected, "other", "n")).is_err()
+    let offer = bound_offer(expected, "p", "n")?
+    assert offer.proof == "private" && offer.capabilities.is_empty()
+    expected.proof = ""
+    let read = bound_offer(expected, "p", "new-owner")?
+    assert read.proof.is_empty() && read.capabilities == ["state.read"]
+    assert read.campaign == "c" && read.epoch == "e"
+    assert (try bound_offer(expected, "other", "n")).is_err()
+}

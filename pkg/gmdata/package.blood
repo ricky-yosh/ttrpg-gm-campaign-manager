@@ -1,0 +1,16 @@
+Package {
+    name: "gmdata",
+    caps: [.Fs, .Scheduler],
+    deps: [
+        Dep { name: "catalog" },
+        Dep { name: "client" },
+        Dep { name: "contract" },
+        Dep { name: "gmview" },
+        Dep { name: "gmmedia", allow_ffi: true, caps: [.Fs] },
+        Dep { name: "history" },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "remote", allow_ffi: true },
+        Dep { name: "sync" },
+        Dep { name: "wire" },
+    ],
+}

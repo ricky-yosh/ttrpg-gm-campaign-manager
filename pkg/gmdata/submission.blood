@@ -1,0 +1,109 @@
+namespace gmdata;
+
+priv struct Pending {
+    method: str = "",
+    key: str = "",
+    cursor: u64 = 0,
+    revision: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct Lookup { key: str }
+
+@derive(std.Json)
+priv struct Found { receipt: Option<contract.Receipt> }
+
+priv fn validate_call(binding: sync.Binding, method: str, params: str, key: str) fails { contract.Problem } {
+    if !catalog.has(method) || method == "gm.launch" || method.starts_with("state.") ||
+        method == "campaign.edit" || method == "receipt.get" || method == "activity.list" {
+        fail problem("access.denied")
+    }
+    let mutation = catalog.capability(method) == "state.write" || method == "map.replaceImage"
+    if !mutation {
+        if !key.is_empty() { fail problem("invalid.params") }
+        return
+    }
+    let value = std.json.Cursor.new(params)
+    let matches = try {
+        !key.is_empty() && value.field("key")?.as_str()? == key &&
+            value.field("campaign")?.as_str()? == binding.campaign &&
+            value.field("epoch")?.as_str()? == binding.epoch
+    } catch { std.json.Bad { .. } => false }
+    if !matches { fail problem("invalid.params") }
+}
+
+pub fn submit(mut link: Link, mut c: client.State, move effect: gmview.Effect) fails { contract.Problem } {
+    if !ready(link, c) { fail problem("owner.busy") }
+    let pending = Pending { cursor: c.cache.cursor }
+    let body = match move effect {
+        .Save(edit) => {
+            pending.key = edit.key.clone()
+            pending.method = "campaign.edit"
+            let params = wire.canonical(std.json.encode(edit))?
+            client.submit(mut c, edit)?
+            params
+        }
+        .ImportImage(path) => {
+            if !path.starts_with("/") || path.len() > 4096 || path.contains("\u{0}") {
+                fail problem("invalid.params")
+            }
+            pending.method = "image.import"
+            path
+        }
+        .Call { method, params, key } => {
+            let body = wire.canonical(params)?
+            validate_call(link.state.binding, method, body, key)?
+            pending.method = method
+            pending.key = key
+            body
+        }
+        _ => fail problem("invalid.params")
+    }
+    enqueue(mut link, pending.method, body) catch {
+        e => {
+            if pending.method == "campaign.edit" { client.rejected(mut c, link.state.binding, pending.key)? }
+            fail e
+        }
+    }
+    link.state.pending = pending
+}
+
+/// Never retry a write. A rewatch only asks for its original receipt.
+priv fn resolve(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
+    let pending = link.state.pending.clone()
+    let save = pending.method == "campaign.edit"
+    let reply = gmview.Reply { method: pending.method.clone(), error: event.error.clone(), value: event.value.clone() }
+    if event.method == "receipt.get" {
+        if !event.error.is_empty() {
+            link.state.stopped = true
+            fail problem(event.error)
+        }
+        let found = decode<Found>(event.value)?
+        if found.receipt is .Some(receipt) {
+            reply.value = std.json.encode(receipt)
+        } else {
+            reply.value = ""
+            reply.error = "write.absent"
+        }
+    }
+    if !reply.error.is_empty() {
+        if save { client.rejected(mut c, link.state.binding, pending.key)? }
+        if reply.error == "conflict.version" { link.state.needHead = true }
+    } else if !pending.key.is_empty() {
+        let receipt = decode<contract.Receipt>(reply.value)?
+        let revision = contract.version(receipt.revision)?
+        if receipt.key != pending.key || revision <= pending.cursor { fail problem("invalid.response") }
+        if save { client.received(mut c, link.state.binding, receipt)? }
+        link.state.pending.revision = revision
+        c.cache.latest = std.num.max(c.cache.latest, revision)
+    }
+    link.state.reply = .Some(reply)
+    true
+}
+
+priv fn deliver(mut state: Data, c: client.State) -> Option<gmview.Reply> {
+    if state.reply.is_none() || (state.pending.revision != 0 &&
+        (c.cache.stale || c.cache.cursor < state.pending.revision)) { return .None }
+    state.pending = Pending {}
+    state.reply.take()
+}
