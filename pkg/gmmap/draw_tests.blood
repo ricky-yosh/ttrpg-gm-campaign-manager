@@ -54,6 +54,31 @@ priv fn event(mut scene: ui.Scene<Msg>, mut f: Fixture, input: ui.Input) {
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
 }
 
+test "map captions paint a dark backing under each pin and token label" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let figures = ui.key("panel").child("canvas").child("figures")
+    for id in ["pin:p", "token:t"] {
+        let parent = figures.child(id)
+        let .Some(pos) = scene.rect_of(parent) else { fail invalid() }
+        let backed = false
+        for paint in scene.slab.v.decl.paints {
+            if scene.slab.v.decl.id[paint.node.to_u64()] == parent {
+                assert scene.rect_of(parent.child("label")) == .Some(paint.mark.at.offset(pos.x, pos.y))
+                let c = paint.mark.fill
+                let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+                // Pure white art gives the lowest contrast against white captions.
+                assert 1.05 / (0.05 + c.a * lum + (1.0 - c.a)) >= 4.5
+                backed = true
+            }
+        }
+        assert backed
+    }
+    scene.close()
+}
+
 test "native UI routes a captured token drag to one move on release and cancels on blur" {
     let f = fixture()?
     let scene = ui.Scene.open<Msg>(512, 560.0, 380.0)
