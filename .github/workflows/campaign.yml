@@ -44,9 +44,13 @@ jobs:
           scripts/check-blood.sh
       - name: Prepare the pinned Blood packages
         run: scripts/prepare.sh
-      - name: Test Campaign GM
+      - name: Validate coverage and documentation links
+        run: |
+          python3 -B scripts/check-coverage.py
+          python3 -B scripts/check-doc-links.py
+      - name: Test Campaign GM and its isolated Blood driver
         run: scripts/test.sh
-      - name: Build and smoke-test the clients and owner
+      - name: Build and run the native CLI, owner and Presenter smoke cases
         run: |
           scripts/build.sh dev
           # Keep 40,000,000 and above available for manual and local builds.
@@ -55,3 +59,8 @@ jobs:
           export CGM_BUILD_NUMBER=$((10000 + GITHUB_RUN_NUMBER * 100 + GITHUB_RUN_ATTEMPT))
           scripts/build.sh release
           scripts/test.sh --smoke
+          # Keep the original plist, signing and linkage assertions until the
+          # new Darwin branch has passed against the same signed bundle.
+          if [ "$RUNNER_OS" = macOS ]; then
+            PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts
+          fi
