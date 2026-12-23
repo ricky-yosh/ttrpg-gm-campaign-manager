@@ -5,6 +5,8 @@ Package {
     deps: [
         Dep { name: "contract" },
         Dep { name: "catalog" },
+        Dep { name: "model" },
+        Dep { name: "sync" },
         Dep { name: "imageimport", caps: [.Fs] },
         Dep { name: "ipc", allow_ffi: true },
         Dep { name: "wire" },

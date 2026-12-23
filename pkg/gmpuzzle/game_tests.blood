@@ -130,3 +130,39 @@ test "a refused Save leaves an editable result and Discard preserves other edits
     let _ = update(mut s, mut c, context(), .Discard)?
     assert !dirty(s) && c.drafts.get("note:k1")?.local == "edited elsewhere"
 }
+
+test "unsafe routing drops a game, ignores late moves and closes a late Start before fresh play" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Press(puzzle.Move { session: "private", turn: 1, cell: 0 }))?
+    let .Call { method, params, .. } = suspend(mut s) else { assert false; return }
+    assert method == "puzzle.finish" && std.json.decode<puzzle.Finish>(params)?.session == "private"
+    reply(mut s, response("puzzle.press", puzzle.Status { session: "private", turn: 2 }))?
+    assert selected(s).is_empty() && s.game.session.is_empty() && suspend(mut s) is .None
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && c.drafts.is_empty()
+    assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+    assert suspend(mut s) is .None
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "late" }))?
+    let .Call { params: late, .. } = suspend(mut s) else { assert false; return }
+    assert std.json.decode<puzzle.Finish>(late)?.session == "late"
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && selected(s).is_empty() && poll(mut s, 5000) is .None
+    assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", .. }
+}
+
+test "unsafe routing distinguishes an in-flight Finish from one refused before transmission" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
+    assert suspend(mut s) is .None
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(s) && s.game.session.is_empty()
+    let other = playing()
+    let _ = update(mut other, mut c, context(), .Finish { session: "private", turn: 1 })?
+    reply(mut other, gmview.Reply { method: "puzzle.finish", error: "display.unsafe" })?
+    assert selected(other).is_empty()
+    assert suspend(mut other) is .Call { method: "puzzle.finish", .. }
+    reply(mut other, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty(other) && c.drafts.is_empty()
+}

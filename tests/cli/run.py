@@ -112,17 +112,21 @@ def owner(binary, env, path):
     limited = call("--capability", "catalog", "--capability", "history.query", "--help")
     assert limited["source"] == "owner"
     assert limited["methods"] == ["catalog.methods", "catalog.describe", "history.query"]
-    assert "npc.update" not in json.dumps(limited)
+    assert "npc.update" not in json.dumps(limited) and "search TEXT" not in json.dumps(limited)
+    call("--capability", "history.query", "list", error="access.denied")
     assert call("--capability", "history.query", "--help")["methods"] == []
     call("--capability", "catalog", "describe", "history.query", error="method.not_found")
     call("--capability", "history.query", "head", error="access.denied")
-    edit = {
-        **binding,
-        "key": "add",
-        "expected": {"npc:n7": "0"},
-        "rows": [{"id": "npc:n7", "body": {"name": "Oak", "text": "line one\nline two"}}],
-    }
-    first = call("edit", json.dumps(edit))
+    empty = call("types")
+    assert empty["types"]["npc"] == 0 and empty["epoch"] == binding["epoch"]
+    create = [
+        "put", "npc:n7", json.dumps({"name": "Oak", "text": "line one\nline two"}),
+        "--campaign", binding["campaign"], "--epoch", binding["epoch"], "--key", "add", "--expect", "0",
+    ]
+    prepared = call(*create, "--prepare")
+    assert prepared["expected"] == {"npc:n7": "0"}
+    first = call(*create)
+    assert call("edit", json.dumps(prepared)) == first
     before = call("npc", "get", "n7")
     assert before["version"] == first["versions"]["npc:n7"]
     rename = [
@@ -135,6 +139,8 @@ def owner(binary, env, path):
     assert conflict["current"]["npc:n7"] == receipt["revision"]
     assert conflict["retry"] == "reconcile"
     assert call("receipt", "rename")["receipt"] == receipt
+    found = call("search", "WILLOW", "--type", "npc")
+    assert found["records"] == [dict(id="npc:n7", version=receipt["revision"], label="Willow 日本")]
     assert call("receipt", "stale")["receipt"] is None
     assert call("get", "npc:n7")["body"]["text"] == "line one\nline two"
     activity = call("activity")
@@ -180,6 +186,10 @@ def owner(binary, env, path):
     after = machine(binary, env, "--package", restored, "head")
     assert after["campaign"] == binding["campaign"] and after["epoch"] != binding["epoch"]
     assert after["revision"] == receipt["revision"]
+    machine(binary, env, "--package", restored, *create, error="binding.mismatch")
+    machine(binary, env, "--package", restored, "delete", "npc:n7", "--campaign", after["campaign"],
+            "--epoch", after["epoch"], "--key", "remove", "--expect", receipt["revision"])
+    assert machine(binary, env, "--package", restored, "list", "--type", "npc")["records"] == []
 
 
 def main(binary):
@@ -190,7 +200,7 @@ def main(binary):
         env = dict(os.environ, CGM_STATE_DIR=str(state), CGM_DIAGNOSTICS="0")
         path = offline(binary, env, root)
         owner(binary, env, path)
-    print("CLI discovery, media transfers, offline diagnostics, guarded edits, stdio and restore passed")
+    print("CLI discovery, media transfers, browsing, guarded edits, diagnostics, stdio and restore passed")
 
 
 if __name__ == "__main__":

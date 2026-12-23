@@ -1,0 +1,28 @@
+namespace campaign;
+
+test "put prepares all target and reference versions from one snapshot" {
+    let cache = sync.cache()
+    cache.rows.insert("session:x", contract.Row { id: "session:x", version: "8", body: r#"{"name":"Arrival"}"# })
+    let draft = change(["put", "note:n", r#"{"session":"session:x","text":"Dock"}"#,
+        "--campaign", "c", "--epoch", "e", "--key", "note", "--expect", "0", "--prepare"])?
+    assert draft.prepare
+    let edit = prepared(draft, cache)?
+    assert edit.campaign == "c" && edit.epoch == "e" && edit.key == "note"
+    assert edit.expected.get("note:n")? == "0"
+    assert edit.expected.get("session:x")? == "8"
+    assert edit.expected.len() == 2
+    assert (try change(["put", "note:n", "null", "--campaign", "c", "--epoch", "e", "--key", "k", "--expect", "0"])).is_err()
+    assert (try change(["delete", "note:n", "--campaign", "c", "--key", "k", "--expect", "1"])).is_err()
+}
+
+test "delete keeps incoming-link guards and never refreshes a stale target" {
+    let cache = sync.cache()
+    cache.rows.insert("npc:x", contract.Row { id: "npc:x", version: "2", body: r#"{"name":"Oak"}"# })
+    cache.rows.insert("linksnpc:x", contract.Row { id: "linksnpc:x", version: "4", body: "{}" })
+    let draft = change(["delete", "npc:x", "--expect", "2", "--campaign", "c", "--epoch", "e", "--key", "k"])?
+    let edit = prepared(draft, cache)?
+    assert edit.rows[0].body == "null" && edit.expected.get("linksnpc:x")? == "4"
+    cache.rows.insert("npc:x", contract.Row { id: "npc:x", version: "3", body: r#"{"name":"Willow"}"# })
+    let .Err(issue) = try prepared(draft, cache) else { assert false; return }
+    assert issue.kind == "conflict.version" && issue.current.get("npc:x")? == "3"
+}

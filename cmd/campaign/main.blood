@@ -24,6 +24,8 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Ran
             "create" | "backup" | "restore" => offline(opts)?
             "media" if opts.words.len() >= 2 && (opts.words[1] == "import" || opts.words[1] == "export") =>
                 local_media(opts)?
+            "list" | "types" | "search" => browse(opts)?
+            "put" | "delete" => single_edit(opts)?
             _ => execute(opts)?
         }
     } catch {

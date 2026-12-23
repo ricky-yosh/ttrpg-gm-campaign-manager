@@ -1,0 +1,31 @@
+namespace campaign;
+
+priv fn editor() -> wire.Hello {
+    wire.Hello { packageId: "p", nonce: "n", campaign: "c", epoch: "e", capabilities: ["state.read"] }
+}
+
+test "discovery includes empty types and only live editable record summaries" {
+    let cache = sync.cache()
+    cache.cursor = 7
+    let empty = listing(editor(), cache, filter(["types"])?)?
+    assert empty.types.get("note")? == 0 && empty.types.get("map")? == 0
+    cache.rows.insert("npc:b", contract.Row { id: "npc:b", version: "3", body: r#"{"name":"Éowyn","text":"private trail","links":["item:badge"]}"# })
+    cache.rows.insert("item:a", contract.Row { id: "item:a", version: "4", body: r#"{"name":"Compass"}"# })
+    for id in ["members:f", "linksnpc:b", "scene:m"] {
+        cache.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "2", body: "{}" })
+    }
+    cache.rows.insert("npc:gone", contract.Row { id: "npc:gone", version: "6" })
+    let counts = listing(editor(), cache, filter(["types"])?)?
+    assert counts.types.get("npc")? == 1 && !counts.types.contains("scene")
+    let all = listing(editor(), cache, filter(["list"])?)?
+    let .Some(rows) = all.records else { assert false; return }
+    assert rows.len() == 2 && rows[0].id == "item:a" && rows[1].version == "3"
+    for query in ["TRAIL", "éowyn", "item:badge", "NPC:B"] {
+        let page = listing(editor(), cache, filter(["search", query.clone(), "--type", "npc"])?)?
+        assert page.campaign == "c" && page.epoch == "e" && page.revision == "7"
+        let json = std.json.encode(page)
+        assert json.contains("Éowyn") && !json.contains("private") && !json.contains("Compass")
+    }
+    assert (try filter(["search", " "])).is_err()
+    assert (try filter(["list", "--type", "members"])).is_err()
+}
