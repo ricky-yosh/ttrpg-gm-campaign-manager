@@ -34,6 +34,7 @@ jobs:
       actions: read # Read deployment environment requirements on version tags.
     outputs:
       runners: ${{ steps.plan.outputs.runners }}
+      macos: ${{ contains(steps.plan.outputs.runners, 'macos-26') && 'macos-26' || 'macos-15' }}
       full: ${{ steps.plan.outputs.full }}
       package: ${{ steps.plan.outputs.package }}
       release: ${{ steps.plan.outputs.release }}
@@ -94,21 +95,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: '"$RUNNER_TEMP/zizmor" --no-config --strict-collection .github/workflows'
 
-  test:
+  # Keep separate dependencies so a delayed Mac runner cannot block the Linux download.
+  linux:
     needs: plan
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.runners) }}
-    runs-on: ${{ matrix.os }}
+    if: contains(fromJSON(needs.plan.outputs.runners), 'ubuntu-24.04')
+    name: test (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
-    env:
+    env: &build-env
       BLOOD_BIN: ${{ github.workspace }}/build/blood/blood
       BLOOD_SRC: ${{ github.workspace }}/build/blood-src
       BLOOD_NO_VERDICT_CACHE: '1'
       BLOOD_JOBS: '2'
       CI_DOWNLOAD_CACHE: ${{ github.workspace }}/build/downloads
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -135,7 +135,7 @@ jobs:
         id: downloads
         with:
           path: ${{ env.CI_DOWNLOAD_CACHE }}
-          key: ${{ matrix.os }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
+          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
       - name: Verify Blood and the native toolchain
         run: |
           clang --version
@@ -191,7 +191,7 @@ jobs:
         if: needs.plan.outputs.package == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unverified-${{ matrix.os }}
+          name: unverified-${{ runner.os }}
           path: build/candidate/
           if-no-files-found: error
           compression-level: 0
@@ -201,7 +201,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: diagnostics-${{ matrix.os }}-${{ github.run_attempt }}
+          name: diagnostics-${{ runner.os }}-${{ github.run_attempt }}
           path: |
             build/release/manifest.json
             build/evidence/**/*.json
@@ -216,8 +216,17 @@ jobs:
           path: ${{ env.CI_DOWNLOAD_CACHE }}
           key: ${{ steps.downloads.outputs.cache-primary-key }}
 
+  macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.runners), needs.plan.outputs.macos)
+    name: test (${{ needs.plan.outputs.macos }})
+    runs-on: ${{ needs.plan.outputs.macos }}
+    timeout-minutes: 90
+    env: *build-env
+    steps: *build-steps
+
   sign:
-    needs: [plan, infrastructure, test]
+    needs: [plan, infrastructure, macos]
     if: >-
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
       needs.plan.outputs.release == 'true' && needs.plan.outputs.signing != 'ad-hoc'
@@ -238,7 +247,7 @@ jobs:
             /scripts/ci/sign-macos.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unverified-macos-15
+          name: unverified-macOS
           path: candidate
       - name: Validate the ad hoc build without executing it
         run: python3 -I scripts/ci/distribution.py extract-for-signing candidate
@@ -254,26 +263,20 @@ jobs:
       - run: python3 -I scripts/ci/distribution.py package signed --signing "$SIGNING"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: unverified-signed-macos-15
+          name: unverified-signed-macOS
           path: signed/
           if-no-files-found: error
           compression-level: 0
           retention-days: 1
           overwrite: true
 
-  verify:
-    needs: [plan, infrastructure, test, sign]
-    if: >-
-      !cancelled() && needs.plan.outputs.package == 'true' &&
-      needs.infrastructure.result == 'success' && needs.test.result == 'success' &&
-      (needs.sign.result == 'success' || needs.sign.result == 'skipped')
-    strategy:
-      fail-fast: false
-      matrix:
-        os: ${{ fromJSON(needs.plan.outputs.runners) }}
-    runs-on: ${{ matrix.os }}
+  verify-linux:
+    needs: [plan, infrastructure, linux]
+    if: needs.plan.outputs.package == 'true'
+    name: verify (ubuntu-24.04)
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
-    steps:
+    steps: &verify-steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
@@ -285,7 +288,7 @@ jobs:
             /scripts/ci/smoke.py
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unverified-${{ matrix.os == 'macos-15' && needs.sign.result == 'success' && 'signed-' || '' }}${{ matrix.os }}
+          name: unverified-${{ runner.os == 'macOS' && needs.plan.outputs.signing != 'ad-hoc' && 'signed-' || '' }}${{ runner.os }}
           path: ${{ runner.temp }}/candidate
       - name: Verify the exact download and run in a disposable installation
         id: verify
@@ -304,11 +307,24 @@ jobs:
           retention-days: 14
           overwrite: true
 
+  verify-macos:
+    needs: [plan, infrastructure, macos, sign]
+    if: >-
+      !cancelled() && needs.plan.outputs.package == 'true' &&
+      needs.infrastructure.result == 'success' && needs.macos.result == 'success' &&
+      (needs.sign.result == 'success' ||
+       (needs.plan.outputs.signing == 'ad-hoc' && needs.sign.result == 'skipped'))
+    name: verify (${{ needs.plan.outputs.macos }})
+    runs-on: ${{ needs.plan.outputs.macos }}
+    timeout-minutes: 12
+    steps: *verify-steps
+
   release:
-    needs: [plan, verify]
+    needs: [plan, verify-linux, verify-macos]
     if: >-
       !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') &&
-      needs.plan.outputs.release == 'true' && needs.verify.result == 'success'
+      needs.plan.outputs.release == 'true' &&
+      needs.verify-linux.result == 'success' && needs.verify-macos.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: release

@@ -82,7 +82,10 @@ run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 | `package` | Manual only | Focused work plus packaging and verification of the downloaded archives |
 | `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, supported native probes, packaging and download verification |
 
-Superseded PR runs cancel. The two platform jobs run in parallel. The
+Superseded PR runs cancel. Each platform can produce a verified download
+while the other is still running. Releases require both. If a runner was
+never assigned, rerun that job in Actions. Retrying only a verification job
+reuses its original one-day candidate while available. The
 [documentation workflow](../.github/workflows/docs.yml) checks diff whitespace,
 local links, matrix routes, coverage and progress on PRs and main. Blood 0.0.19
 has no formatter. The existing `test (ubuntu-24.04)`, `test (macos-15)` and
