@@ -1,0 +1,102 @@
+namespace puzzle;
+
+/// Trial limits for the disposable nine-lantern puzzle, including the LF.
+pub const FRAME: u64 = 48
+pub const TURNS: u64 = 256
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Press {
+    pub turn: u64,
+    pub cell: u64,
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Scene {
+    turn: u64,
+    lights: u64,
+}
+
+/// Own one instance per dedicated helper channel. Never persist or reuse it.
+pub struct Game {
+    priv active: bool,
+    priv pending: bool,
+    priv scene: Scene,
+    priv _pin: std.Pinned = std.Pinned {},
+}
+
+pub struct Still {
+    pub width: u64,
+    pub height: u64,
+    pub pixels: str,
+}
+
+pub fn start() -> Game {
+    Game { active: true, pending: false, scene: Scene { turn: 0, lights: 0 } }
+}
+
+/// Call on EOF, timeout or crash. An owner must also revoke this game's unpublished Next.
+pub fn finish(mut game: Game) {
+    game = start()
+    game.active = false
+}
+
+pub fn press(mut game: Game, cell: u64) -> str fails { contract.Problem } {
+    if !game.active || game.pending { fail contract.Problem { kind: "puzzle.state" } }
+    if cell > 8 { fail contract.Problem { kind: "invalid.params" } }
+    if game.scene.turn == TURNS { fail contract.Problem { kind: "limit.exceeded" } }
+    game.pending = true
+    let request = Press { turn: game.scene.turn + 1, cell }
+    "${std.json.encode(request)}\n"
+}
+
+priv fn decode<T: std.Json>(frame: str) -> T fails { contract.Problem } {
+    if frame.len() > FRAME { fail contract.Problem { kind: "limit.exceeded" } }
+    let value = std.json.decode<T>(frame) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+    }
+    if "${std.json.encode(value)}\n" != frame { fail contract.Problem { kind: "invalid.params" } }
+    value
+}
+
+pub fn request(frame: str, turn: u64) -> Press fails { contract.Problem } {
+    let action = decode<Press>(frame)?
+    if action.cell > 8 || turn == 0 || turn > TURNS || action.turn != turn {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    action
+}
+
+pub fn receive(mut game: Game, frame: str) fails { contract.Problem } {
+    errdefer finish(mut game)
+    if !game.active || !game.pending { fail contract.Problem { kind: "puzzle.state" } }
+    let scene = decode<Scene>(frame)?
+    if scene.turn != game.scene.turn + 1 || scene.lights > 511 {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    game.scene = scene
+    game.pending = false
+}
+
+/// Trusted RGB8 template. This creates a private copy and has no publication authority.
+pub fn still(game: Game) -> Still fails { contract.Problem } {
+    if !game.active || game.pending || game.scene.turn == 0 {
+        fail contract.Problem { kind: "puzzle.state" }
+    }
+    let pixels = ""
+    for y in 0..24 {
+        for x in 0..24 {
+            let lamp = 3 * (y / 8) + (x / 8)
+            let edge = x % 8 == 0 || y % 8 == 0 || x % 8 == 7 || y % 8 == 7
+            if edge {
+                pixels.push("121d30")
+            } else if (game.scene.lights >> lamp) & 1 == 1 {
+                pixels.push("ffd681")
+            } else {
+                pixels.push("314664")
+            }
+        }
+    }
+    Still { width: 24, height: 24, pixels }
+}

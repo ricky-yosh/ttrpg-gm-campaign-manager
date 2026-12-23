@@ -1,0 +1,17 @@
+Package {
+    name: "puzzleprobe",
+    caps: [.Stdio],
+    deps: [Dep { name: "puzzle" }, Dep { name: "contract" }],
+    ffi: Ffi {
+        symbols: [
+            "cgm_puzzle_check", "JSGlobalContextCreate", "JSGlobalContextRelease",
+            "JSStringCreateWithUTF8CString", "JSStringRelease", "JSEvaluateScript",
+            "JSValueIsString", "JSValueToStringCopy", "JSStringGetLength", "JSStringGetUTF8CString",
+        ],
+        macos: Link {
+            c_sources: ["darwin.c"],
+            c_flags: ["-std=c11", "-Wall", "-Wextra"],
+            frameworks: ["JavaScriptCore"],
+        },
+    },
+}

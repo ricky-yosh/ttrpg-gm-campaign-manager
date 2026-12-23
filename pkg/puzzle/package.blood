@@ -1,0 +1,4 @@
+Package {
+    name: "puzzle",
+    deps: [Dep { name: "contract" }],
+}
