@@ -1,0 +1,237 @@
+namespace trial;
+
+priv const PIN: str = "pin:mill"
+priv const LOCATION: str = "location:ford"
+priv fn history_grants() -> Vec<str> { ["catalog","history.query"] }
+priv fn target(id: str) -> J { obj().s("target",id) }
+priv fn incomplete() -> J { json(r#"{"groups":[],"count":0,"incompleteHistory":true}"#) }
+priv fn audit_error(kind: str) -> J {
+    obj().s("kind",kind).put("affected",array([])).put("current",obj()).s("retry","stop")
+}
+priv fn refused(mut p: Peer, method: str, params: J, kind: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let error = p.ask(method,params,kind)
+    assert error.get("data") == audit_error(kind)
+    error.only(["code","data"])
+}
+priv fn denied(mut p: Peer, method: str, params: J) needs { OS, std.sys.Fs, std.sys.Env } { let _ = refused(mut p,method,params,"access.denied") }
+priv fn sorted(items: Vec<str>) -> Vec<str> { let result = items.clone(); result.sort(); result }
+priv fn token32(value: str) -> bool { value.len() == 32 && lowercase_hex(value) }
+priv fn audit_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    // Never use a proof as an argument or retain proof/anchor values.
+    let argv: Vec<str> = [binary(),"--package",t.path.clone()]
+    for grant in grants { argv.append_cloned(["--capability",grant.clone()]) }
+    if !proof.is_empty() { argv.push("--proof-stdin") }
+    argv.append_cloned(args)
+    argv.push("--json")
+    let child = command(t.root,argv).start()
+    if !proof.is_empty() { send(child.input,proof) }
+    let result = child.finish()
+    assert result.err == ""
+    let body = result.machine(error)
+    if !error.is_empty() { assert body.keys() == ["error"] && body.get("error").get("data") == audit_error(error) }
+    event("limited-cli",obj().s("verb",args[0]).s("error",error))
+    body
+}
+priv fn limited_proof(t: Trial) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let auth = audit_cli(t,["hello"],"",history_grants(),"")
+    assert sorted(strings(auth.get("capabilities"))) == history_grants() && token32(auth.text("proof"))
+    assert auth.text("campaign") == t.binding.text("campaign") && auth.text("epoch") == t.binding.text("epoch")
+    auth.text("proof")
+}
+priv fn scoped(t: Trial, proof: str) -> Peer needs { OS, std.sys.Fs, std.sys.Env } {
+    let p = t.ordinary()
+    p.role = "history"
+    let login = p.call("hello",t.binding.put("capabilities",words(history_grants())).s("proof",proof))
+    assert login.text("proof") == proof && sorted(strings(login.get("capabilities"))) == history_grants()
+    p
+}
+pub fn Trial.history(mut t: Trial, proof: str, params: J, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let args: Vec<str> = ["history","--target",params.or("target",word(PIN)).string()]
+    if params.has("related") && params.yes("related") { args.push("--related") }
+    for name in params.keys() {
+        if name == "related" || name == "target" { continue }
+        let value = params.get(name)
+        args.push("--$name")
+        args.push(if value.value.is_str() { value.string() } else { value.raw() })
+    }
+    let result = audit_cli(t,args,proof,history_grants(),error)
+    if t.receiver.pid > 0 { t.quiet() }
+    result
+}
+pub fn Trial.page(mut t: Trial, proof: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } { t.history(proof,params,"") }
+priv fn exact_page(actual: J, groups: Vec<J>, more: bool) -> str {
+    let k = if more { "next" } else { "checkpoint" }
+    let token = actual.text(k)
+    assert token32(token)
+    assert actual == obj().put("groups",array(groups)).n("count",groups.len()).put("incompleteHistory",flag(false)).s(k,token)
+    token
+}
+priv fn projected(changes: Vec<J>) -> J { obj().s("origin","cli").s("actor","unknown").put("changes",array(changes)) }
+priv fn moved_pin() -> J {
+    json(r#"{"origin":"cli","actor":"agent","changes":[{"id":"pin:mill","fields":[{"name":"x","before":2,"after":5},{"name":"y","before":3,"after":5}]}]}"#)
+}
+priv fn caption() -> J { json(r#"{"id":"pin:mill","fields":[{"name":"caption","after":"Ford"}]}"#) }
+priv fn location_name() -> J { json(r#"{"id":"location:ford","fields":[{"name":"name","before":"Crossing","after":"Mill"}]}"#) }
+priv fn paired(mut t: Trial, proof: str, mut p: Peer, related: bool) -> (str,str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let second = if related { projected([caption(),location_name()]) } else { projected([caption()]) }
+    let params = target(PIN).put("related",flag(related)).n("limit",1)
+    let cursor = exact_page(t.page(proof,params),[moved_pin()],true)
+    let token = exact_page(t.page(proof,params.s("cursor",cursor)),[second.clone()],false)
+    let direct = exact_page(p.call("history.query",params),[moved_pin()],true)
+    let _ = exact_page(p.call("history.query",params.s("cursor",direct)),[second],false)
+    let _ = exact_page(p.call("history.query",params.s("checkpoint",token)),[],false)
+    assert p.events.is_empty()
+    (cursor,token)
+}
+priv fn fill_audit(mut t: Trial, count: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let version = "0"
+    for i in 0..count {
+        let vals = obj().put("npc:pad",obj().s("name","Pad $i"))
+        let change = edit(t.binding,"fill-$i",obj().s("npc:pad",version),vals)
+        version = t.data.call("campaign.edit",change).text("revision")
+    }
+}
+priv fn pin(text: J, shared: bool, label: str) -> J {
+    let fields = if shared { words(["x","y","caption"]) } else { words(["x","y"]) }
+    obj().s("map","map:m").n("x",5).n("y",5).put("caption",text).s("visibility","shared").put("shared",fields).s("label",label)
+}
+priv fn location(name: str) -> J { obj().s("name",name).s("visibility","shared").put("shared",words(["name"])) }
+pub struct Mill { base: str, last: str, moved: J, first: J }
+priv fn mill(mut t: Trial, mixed: bool, start: u64) -> Mill needs { OS, std.sys.Fs, std.sys.Env } {
+    fill_audit(mut t,start-1)
+    let records = obj().put("map:m",obj().s("name","River").n("width",10).n("height",10))
+        .put(PIN,pin(J {},false,"").n("x",2).n("y",3)).put(LOCATION,location("Crossing"))
+        .put("session:one",obj().s("name","Day")).put("note:hidden",obj().s("session","session:one").s("text","private"))
+    let request = seed_edit(t.binding,"seed",records)
+    let baseline = t.data.call("campaign.edit",request).text("revision")
+    assert baseline == "$start"
+    let _ = t.control.get("history.clearActivity")
+    let head = t.data.get("state.head")
+    assert head.text("revision") == baseline && head.text("cutoff") == baseline
+    let moved = mutation(t.binding,"move",guards([PIN,"map:m"],baseline)).s("id",PIN).s("map","map:m")
+        .n("x",5).n("y",5).s("actor","agent")
+    let first = t.cli("pin.move",moved)
+    let version = first.text("revision")
+    if mixed {
+        let secret = edit(t.binding,"secret",obj().s(PIN,version).s("map:m",baseline),obj().put(PIN,pin(word("SECRET-7"),false,"")))
+        version = t.data.call("campaign.edit",secret).text("revision")
+    }
+    let expected = obj().s(PIN,version).s("map:m",baseline).s(LOCATION,baseline)
+    let changes = obj().put(PIN,pin(word("Ford"),true,"")).put(LOCATION,location("Mill"))
+    if mixed {
+        expected = expected.s("note:hidden",baseline).s("session:one",baseline)
+        changes = changes.put("note:hidden",obj().s("session","session:one").s("text","forbidden"))
+    }
+    let last = t.cli("campaign.edit",edit(t.binding,"rename",expected,changes)).text("revision")
+    let groups = t.data.get("activity.list").get("groups")
+    assert groups.column("key") == (if mixed { words(["move","secret","rename"]) } else { words(["move","rename"]) })
+    assert last == "${start+groups.len()}"
+    Mill { base: baseline, last, moved, first }
+}
+
+priv fn history_compare(mut t: Trial, mixed: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let m = mill(mut t,mixed,120)
+    let proof = limited_proof(t)
+    let p = scoped(t,proof)
+    let before = t.data.get("state.head")
+    t.begin_view()
+    let _ = paired(mut t,proof,mut p,false)
+    let (cursor,token) = paired(mut t,proof,mut p,true)
+    t.quiet()
+    t.end_view()
+    assert t.data.get("state.head") == before
+    let related = obj().put("related",flag(true))
+    let next = related.s("cursor",cursor)
+    let checkpoint = related.s("checkpoint",token)
+    assert t.page("",next) == incomplete() && t.page("",checkpoint) == incomplete()
+    let _ = audit_cli(t,["hello"],proof,["history.query"],"access.denied")
+    let denied = t.history(proof,obj().s("since",m.base),"invalid.params")
+    assert denied == t.history(proof,obj().s("since","999999"),"invalid.params")
+    let count = decimal(m.last)-decimal(m.base)
+    assert t.data.call("history.query",target(PIN).s("since",m.base)).num("count") == count
+    event("J2-A.1",obj().put("mixed",flag(mixed)).n("start",decimal(m.base)).n("committed",count))
+    event("J2-A.2",json(r#"{"transports":["cli","rpc"],"related":[false,true],"groupCounts":[1,1],"playerFrames":0}"#).put("mixed",flag(mixed)))
+    if !mixed { p.close(); return }
+
+    let last = m.last.clone()
+    for expand in ["False","True"] {
+        let changes = obj().put(PIN,pin(word("Ford"),true,"private-$expand"))
+        let expected = obj().s(PIN,last).s("map:m",m.base)
+        if expand == "True" {
+            changes = changes.put(LOCATION,location("Unrelated"))
+            expected = expected.s(LOCATION,"${decimal(m.base)+3}")
+        }
+        let request = edit(t.binding,"tail-$expand",expected,changes)
+        last = t.data.call("campaign.edit",request).text("revision")
+        let _ = exact_page(p.call("history.query",checkpoint.s("target",PIN)),[],false)
+        let _ = paired(mut t,proof,mut p,true)
+    }
+    let narrow = ""
+    for grant in ["False","True"] {
+        let expected = obj().s(PIN,last).s("map:m",m.base)
+        let request = edit(t.binding,"grant-$grant",expected,obj().put(PIN,pin(word("Ford"),grant == "True","")))
+        last = t.data.call("campaign.edit",request).text("revision")
+        assert t.page(proof,next) == incomplete() && t.page(proof,checkpoint) == incomplete()
+        if grant == "False" { narrow = exact_page(t.page(proof,related),[moved_pin()],false) }
+        else { assert t.page(proof,related.s("checkpoint",narrow)) == incomplete() }
+    }
+    let fresh = t.page(proof,obj().n("limit",1))
+    let watermark = t.page(proof,obj()).only(["checkpoint"])
+    let _ = t.control.get("history.clearActivity")
+    assert t.page(proof,obj().s("cursor",fresh.text("next"))) == incomplete()
+    assert t.page(proof,watermark) == incomplete()
+    let _ = exact_page(t.page(proof,obj()),[],false)
+    assert t.cli("pin.move",m.moved) == m.first && t.data.get("state.head").text("revision") == last
+    let suffix = t.data.call("state.changesSince",t.binding.only(["epoch"]).s("after",m.base))
+    assert !suffix.yes("resyncRequired") && suffix.text("cutoff") == last
+    assert json(suffix.text("data")).get("groups").at(0).text("key") == "move"
+    p.close()
+    event("J2-A.3",json(r#"{"narrow":true,"widen":true,"clear":true,"originalReceipt":true,"retainedSync":true}"#))
+}
+priv fn history_retention(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let m = mill(mut t,false,1)
+    let proof = limited_proof(t)
+    let p = scoped(t,proof)
+    let (cursor,token) = paired(mut t,proof,mut p,false)
+    fill_audit(mut t,501)
+    let head = t.data.get("state.head")
+    assert decimal(head.text("revision")) == decimal(m.last)+501
+    assert t.page(proof,obj().s("cursor",cursor)) == incomplete() && t.page(proof,obj().s("checkpoint",token)) == incomplete()
+    let _ = exact_page(t.page(proof,obj()),[],false)
+    assert t.cli("pin.move",m.moved) == m.first && t.data.get("state.head") == head
+    let suffix = t.data.call("state.changesSince",t.binding.only(["epoch"]).s("after",m.last))
+    assert !suffix.yes("resyncRequired") && suffix.text("revision") == head.text("revision")
+    p.close()
+    event("J2-A.3 retention",json(r#"{"commits":501,"expired":["cursor","checkpoint"],"retainedSync":true}"#))
+}
+priv fn discovery(t: Trial, proof: str, mut p: Peer) needs { OS, std.sys.Fs, std.sys.Env } {
+    let usage = audit_cli(t,["--help"],proof,history_grants(),"")
+    let checkpoint = false
+    for line in strings(usage.get("usage")) { if line.contains("--checkpoint") { checkpoint = true } }
+    assert usage.text("source") == "owner" && checkpoint
+    let methods = sorted(strings(usage.get("methods")))
+    assert methods == ["catalog.describe","catalog.methods","history.query"]
+    assert sorted(strings(p.get("catalog.methods"))) == methods
+    let spec = audit_cli(t,["describe","history.query"],proof,history_grants(),"")
+    assert spec == p.call("catalog.describe",obj().s("method","history.query"))
+    assert spec.yes("readOnly") && spec.text("authority") == "history.query"
+    assert spec.get("capabilities") == words(["history.query"]) && spec.text("limits").contains("524288")
+    let errors = strings(spec.get("errors"))
+    for kind in ["invalid.params","access.denied","limit.exceeded"] { assert errors.contains(kind) }
+    let params = spec.get("params")
+    let fields = params.get("properties")
+    assert params.get("required") == words(["target"]) && !params.yes("additionalProperties")
+    assert sorted(fields.keys()) == ["checkpoint","cursor","limit","related","since","target"]
+    assert fields.get("limit") == json(r#"{"type":"integer","minimum":1,"maximum":50,"default":20}"#)
+    assert fields.get("related") == json(r#"{"type":"boolean","default":false}"#)
+    let pairs: Vec<str> = []
+    for item in params.get("not").get("anyOf").list() {
+        let keys = sorted(strings(item.get("required")))
+        assert keys.len() == 2
+        pairs.push("${keys[0]} ${keys[1]}")
+    }
+    assert sorted(pairs) == ["checkpoint cursor","checkpoint since","cursor since"]
+    let result = spec.get("result")
+    assert sorted(result.get("properties").keys()) == ["checkpoint","count","groups","incompleteHistory","next"]
+    assert sorted(strings(result.get("required"))) == ["count","groups","incompleteHistory"]
+}
