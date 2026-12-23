@@ -1,0 +1,97 @@
+namespace subscriber;
+
+/// Test-only adapter. The process harness controls delivery order while the
+/// production GM client owns the cache, pending writes and Activity.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Delivery {
+    kind: str,
+    now: u64,
+    @std.Json(raw: true) value: str = "{}",
+    assembled: u64 = 33_554_432,
+    inspect: bool = false,
+}
+
+@derive(std.Json)
+priv struct Observation {
+    error: str = "",
+    done: bool = false,
+    quiet: bool = true,
+    applied: Vec<str> = [],
+    cursor: sync.Cursor = sync.Cursor {},
+    revision: u64 = 0,
+    cutoff: u64 = 0,
+    pending: str = "",
+    stale: bool = true,
+    blocked: bool = false,
+    ready: bool = false,
+    pull: bool = false,
+    summary: str = "",
+    entries: Vec<u64> = [],
+    feedback: bool = false,
+    rows: Map<str, contract.Row> = Map.new(),
+}
+
+priv fn deliver(mut state: client.State, mut binding: sync.Binding, action: Delivery, mut seen: Observation)
+    fails { contract.Problem, std.json.Bad } {
+    let value = action.value
+    match action.kind {
+        "attach" => {
+            binding = std.json.decode<sync.Binding>(value)?
+            seen.cursor = client.attach(mut state, binding, action.now)?
+        }
+        "head" => client.observe(mut state, binding, std.json.decode<sync.Head>(value)?)?
+        "part" => {
+            let limits = sync.Limits { assembled: action.assembled }
+            let installed = client.accept(mut state, binding, std.json.decode<sync.Part>(value)?, action.now, limits)?
+            seen.done = installed.done
+            seen.quiet = installed.quiet
+            for group in installed.groups { seen.applied.push(group.revision.clone()) }
+        }
+        "submit" => {
+            let edit = std.json.decode<contract.Edit>(value)?
+            for row in edit.rows { client.edit(mut state, row.id, row.body)? }
+            client.submit(mut state, edit)?
+        }
+        "receipt" => client.received(mut state, binding, std.json.decode<contract.Receipt>(value)?)?
+        "disconnect" | "blocked" => client.disconnect(mut state, binding, action.kind == "blocked")?
+        _ => fail contract.Problem { kind: "invalid.delivery" }
+    }
+}
+
+priv fn run() -> u8 needs { std.sys.Stdio } {
+    let state = client.open()
+    client.configure(mut state, client.Feedback { follow: true, reduced: false })
+    let binding = sync.Binding { identity: "", nonce: "", connection: 0, campaign: "", epoch: "" }
+    let frame = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut frame) catch { std.sys.IoError { .. } => return 1 }
+        if n == 0 { return if frame.is_empty() { 0 } else { 2 } }
+        if frame.len() > 2_097_152 { return 3 }
+        if frame.view_of()[frame.len() - 1] != '\n' { continue }
+        let action = std.json.decode_bytes<Delivery>(frame.view_of()) catch { std.json.Bad { .. } => return 4 }
+        frame.clear()
+        let seen = Observation {}
+        deliver(mut state, mut binding, action, mut seen) catch {
+            contract.Problem { kind, .. } => { seen.error = kind }
+            std.json.Bad { .. } => return 5
+        }
+        seen.revision = state.cache.cursor
+        seen.cutoff = state.cache.cutoff
+        seen.pending = client.pending_key(state)
+        seen.stale = state.cache.stale
+        seen.blocked = state.cache.blocked
+        seen.ready = client.ready(state)
+        seen.pull = sync.pending(state.cache)
+        seen.summary = client.summary(state)
+        for entry in client.entries(state) { seen.entries.push(entry.revision) }
+        let view = client.frame(mut state, client.View {}, action.now)
+        seen.feedback = view.quiet || !view.highlights.is_empty() || !view.inlineRows.is_empty()
+        if action.inspect { seen.rows = state.cache.rows.clone() }
+        std.sys.Stdio.write_out("${std.json.encode(seen)}\n") catch { std.sys.IoError { .. } => return 6 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { run() }
+}
