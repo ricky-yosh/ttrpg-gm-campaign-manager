@@ -24,6 +24,8 @@ pub enum Effect {
     Select(str)
     Back
     Copy(str)
+    PickImage
+    ImportImage(str)
 }
 
 pub struct Reply {
