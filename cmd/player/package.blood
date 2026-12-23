@@ -1,0 +1,13 @@
+Package {
+    name: "player",
+    entry: "player.main",
+    caps: [.Env],
+    deps: [
+        Dep { name: "contract" },
+        Dep { name: "presenter" },
+        Dep { name: "ipc", allow_ffi: true },
+        Dep { name: "vault", allow_ffi: true },
+        Dep { name: "routing", allow_ffi: true },
+        Dep { name: "ui", allow_ffi: true },
+    ],
+}
