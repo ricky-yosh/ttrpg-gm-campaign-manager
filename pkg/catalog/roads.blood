@@ -1,0 +1,48 @@
+namespace catalog;
+
+priv fn road_command(kind: str, extra: Vec<Field>) -> str {
+    let fields: Vec<Field> = [field("kind", "{\"const\":\"$kind\"}"), field("id", SLUG)]
+    for f in extra { fields.push(f.clone()) }
+    params(fields)
+}
+
+priv fn road() -> str {
+    let point = params([field("x", NUMBER), field("y", NUMBER)])
+    let node = params([
+        optional("site", point), optional("door", TEXT), optional("level", LEVEL),
+        optional("visible", BOOLEAN), optional("blocked", BOOLEAN),
+    ])
+    let length = r#"{"type":"integer","minimum":0,"maximum":4096}"#
+    let brush = params([
+        optional("kit", SLUG), optional("version", VERSION), optional("width", r#"{"type":"integer","minimum":1,"maximum":63}"#),
+        optional("paving", r#"{"type":"integer","minimum":1,"maximum":4096}"#),
+        optional("left", length), optional("right", length), optional("end", length), optional("spacing", length),
+        optional("stones", array(COLOR)), optional("curb", COLOR), optional("lamp", COLOR), optional("blend", BOOLEAN),
+    ])
+    let access = params([
+        optional("mode", r#"{"enum":["unknown","foot","cart","stairs","blocked"]}"#),
+        optional("supported", BOOLEAN), optional("locked", BOOLEAN),
+    ])
+    let opening = params([
+        optional("site", point), optional("door", TEXT), field("width", DIMENSION), field("height", DIMENSION),
+        field("purpose", REQUIRED_TEXT), optional("visible", BOOLEAN),
+    ])
+    let detail = params([
+        optional("site", point), optional("anchor", TEXT), optional("dx", OFFSET), optional("dy", OFFSET),
+        field("kind", r#"{"enum":["sign","lamp","mark"]}"#), field("color", COLOR), optional("visible", BOOLEAN),
+    ])
+    alternatives([
+        road_command("node", [field("node", node)]), road_command("move", [field("node", node)]),
+        road_command("disconnect", []), road_command("brush", [field("recipe", brush)]),
+        road_command("sample", [field("brush", SLUG), field("line", list(SLUG, 2, 2))]),
+        road_command("draw", [
+            field("line", list(SLUG, 2, 256)), field("brush", SLUG), optional("access", access),
+            optional("order", r#"{"type":"integer","minimum":0,"maximum":1024}"#), optional("visible", BOOLEAN),
+        ]),
+        road_command("reroute", [field("line", list(SLUG, 2, 256)), field("brush", SLUG)]),
+        road_command("access", [field("access", access)]), road_command("clear", [field("opening", opening)]),
+        road_command("uncover", []), road_command("detail", [field("detail", detail)]),
+        road_command("release", []), road_command("delete", [field("piece", REQUIRED_TEXT)]),
+        road_command("protect", [field("piece", REQUIRED_TEXT), optional("dx", OFFSET), optional("dy", OFFSET), optional("visible", BOOLEAN)]),
+    ])
+}

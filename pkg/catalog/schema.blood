@@ -1,0 +1,84 @@
+namespace catalog;
+
+// Schema fragments are constants or constructed from fields in this package.
+// The owner alone interprets dynamic constraints such as versioned read sets.
+priv const TEXT: str = r#"{"type":"string"}"#
+priv const REQUIRED_TEXT: str = r#"{"type":"string","minLength":1}"#
+priv const KEY: str = r#"{"type":"string","minLength":1,"maxLength":128,"pattern":"^[^\\x00-\\x1f\\x7f]+$","description":"At most 128 UTF-8 bytes."}"#
+priv const BOOLEAN: str = r#"{"type":"boolean"}"#
+priv const NUMBER: str = r#"{"type":"integer","minimum":0,"maximum":18446744073709551615}"#
+priv const VERSION: str = r#"{"type":"string","pattern":"^(0|[1-9][0-9]{0,19})$"}"#
+priv const ID: str = r#"{"type":"string","pattern":"^[a-z]{1,64}:[A-Za-z0-9_-]{1,64}$"}"#
+priv const ACTOR: str = r#"{"enum":["human","agent","unknown"],"default":"unknown"}"#
+priv const TOKEN: str = r#"{"type":"string","pattern":"^[0-9a-f]{32}$"}"#
+
+priv struct Field {
+    name: str,
+    schema: str,
+    required: bool,
+}
+
+priv fn field(name: str, schema: str) -> Field {
+    Field { name: name.clone(), schema: schema.clone(), required: true }
+}
+
+priv fn optional(name: str, schema: str) -> Field {
+    Field { name: name.clone(), schema: schema.clone(), required: false }
+}
+
+priv fn array(schema: str) -> str {
+    "{\"type\":\"array\",\"items\":$schema}"
+}
+
+priv fn typed_id(kinds: str) -> str {
+    ID.replace("[a-z]{1,64}", "($kinds)")
+}
+
+priv fn versions() -> str {
+    "{\"type\":\"object\",\"additionalProperties\":$VERSION}"
+}
+
+priv fn object(fields: Vec<Field>, closed: bool, rules: str) -> str {
+    let required: Vec<str> = []
+    let properties: Vec<str> = []
+    for f in fields {
+        if f.required { required.push(f.name.clone()) }
+        properties.push("\"${f.name}\":${f.schema}")
+    }
+    let names = std.json.encode(required)
+    let members = std.text.join(properties, ",")
+    let extra = if closed { ",\"additionalProperties\":false" } else { "" }
+    "{\"type\":\"object\",\"properties\":{$members},\"required\":$names$extra$rules}"
+}
+
+priv fn params(fields: Vec<Field>) -> str { object(fields, true, "") }
+priv fn result(fields: Vec<Field>) -> str { object(fields, false, "") }
+
+priv fn schema(body: str) -> str {
+    let prefix = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","#
+    "$prefix${body[1..body.len()]}"
+}
+
+priv fn receipt() -> str {
+    result([
+        field("key", REQUIRED_TEXT), field("revision", VERSION),
+        field("versions", versions()), field("undoable", BOOLEAN),
+    ])
+}
+
+priv fn guarded(extra: Vec<Field>) -> str {
+    let fields: Vec<Field> = [
+        field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT),
+        field("key", KEY), optional("actor", ACTOR), field("expected", versions()),
+    ]
+    for f in extra { fields.push(f.clone()) }
+    params(fields)
+}
+
+priv fn rpc_error() -> str {
+    let data = result([
+        field("kind", REQUIRED_TEXT), field("current", versions()),
+        field("affected", array(TEXT)), field("retry", TEXT),
+    ])
+    result([field("code", r#"{"type":"integer"}"#), field("message", TEXT), field("data", data)])
+}

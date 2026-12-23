@@ -1,0 +1,109 @@
+namespace catalog;
+
+priv fn history() -> Spec {
+    let value = result([field("name", TEXT), optional("before", "{}"), optional("after", "{}")])
+    let change = result([field("id", ID), field("fields", array(value))])
+    let group = result([
+        field("actor", ACTOR), field("origin", TEXT), optional("revision", VERSION),
+        field("changes", array(change)),
+    ])
+    let query = object([
+        field("target", ID), optional("related", r#"{"type":"boolean","default":false}"#),
+        optional("limit", r#"{"type":"integer","minimum":1,"maximum":50,"default":20}"#),
+        optional("since", VERSION), optional("cursor", TOKEN), optional("checkpoint", TOKEN),
+    ], true, r#","not":{"anyOf":[{"required":["since","cursor"]},{"required":["since","checkpoint"]},{"required":["cursor","checkpoint"]}]}"#)
+    let page = object([
+        field("groups", list(group, 0, 50)), field("count", r#"{"type":"integer","minimum":0,"maximum":50}"#), field("incompleteHistory", BOOLEAN),
+        optional("next", TOKEN), optional("checkpoint", TOKEN),
+    ], false, r#","not":{"required":["next","checkpoint"]}"#)
+    Spec {
+        params: query, result: page,
+        guards: "Use one visible revision, page cursor or completed checkpoint, or omit all three. Keep the same caller, target and expansion.",
+        limits: "1 to 50 complete visible groups, at most 524288 bytes. Restart if incompleteHistory is true.",
+        example: r#"{"target":"pin:mill-42","since":"120","related":true,"limit":10}"#,
+    }
+}
+
+priv fn head_fields() -> Vec<Field> {
+    [
+        field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT),
+        field("revision", VERSION), field("cutoff", VERSION),
+    ]
+}
+
+priv fn transfer(method: str) -> Spec {
+    let more = method == "state.continue"
+    let query = if more {
+        params([field("continuation", REQUIRED_TEXT)])
+    } else {
+        let rules = r#","dependentRequired":{"epoch":["after"],"after":["epoch"]},"if":{"properties":{"epoch":{"const":""}}},"then":{"properties":{"after":{"const":""}}},"else":{"properties":{"after":VERSION}}"#
+        object([optional("epoch", TEXT), optional("after", TEXT)], true, rules.replace("VERSION", VERSION))
+    }
+    let fields = head_fields()
+    fields.push(field("resyncRequired", BOOLEAN))
+    fields.push(field("transfer", REQUIRED_TEXT))
+    fields.push(field("index", NUMBER))
+    fields.push(field("count", NUMBER))
+    fields.push(field("bytes", NUMBER))
+    fields.push(field("continuation", TEXT))
+    fields.push(field("data", TEXT))
+    Spec {
+        params: query, result: result(fields),
+        guards: "For a snapshot omit both epoch and after, or send both empty. Otherwise send epoch and a decimal after. Continue in order on the same connection.",
+        effects: if method == "state.watch" { "Subscribe to state.changed and start a fixed transfer." } else { "Read a fixed transfer." },
+        limits: "One transfer per connection. Use stdio for continuations and subscriptions.",
+        example: if more { r#"{"continuation":"opaque"}"# } else { "{}" },
+    }
+}
+
+priv fn nullable(shape: str) -> str {
+    "{\"anyOf\":[$shape,{\"type\":\"null\"}]}"
+}
+
+priv fn row() -> str {
+    result([field("id", ID), field("version", VERSION), field("body", nullable(r#"{"type":"object"}"#))])
+}
+
+priv fn activity() -> str {
+    let labels = r#"{"type":"object","additionalProperties":{"type":"string"}}"#
+    let links = r#"{"type":"object","additionalProperties":{"type":"array","items":{"type":"string"}}}"#
+    let access = result([
+        field("policy", TEXT), field("object", TEXT), field("fields", labels), field("references", labels), field("links", links),
+    ])
+    let change = result([
+        field("before", row()), field("after", row()), field("geometry", TEXT),
+        field("oldAccess", access), field("newAccess", access),
+    ])
+    let group = result([
+        field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT), field("revision", VERSION),
+        field("key", REQUIRED_TEXT), field("origin", TEXT), field("actor", ACTOR),
+        field("method", TEXT), field("changes", array(change)),
+    ])
+    result([field("groups", array(group)), field("cutoff", VERSION), field("more", BOOLEAN)])
+}
+
+priv fn read(method: str) -> Spec fails { contract.Problem } {
+    match method {
+        "record.get" | "npc.get" => Spec {
+            params: params([field("id", if method == "npc.get" { typed_id("npc") } else { ID })]), result: row(), example: r#"{"id":"npc:n7"}"#,
+        }
+        "roster.get" => Spec {
+            params: params([field("id", typed_id("faction"))]), result: result([field("members", array(ID))]),
+            example: r#"{"id":"faction:guild"}"#,
+        }
+        "receipt.get" => Spec {
+            params: params([field("key", REQUIRED_TEXT)]), result: result([field("receipt", nullable(receipt()))]),
+            guards: "Reconcile only against the original campaign and epoch. Only a null receipt confirms absence.",
+            example: r#"{"key":"k9"}"#,
+        }
+        "history.status" => Spec {
+            params: params([]), result: result([field("undo", array(TEXT)), field("redo", array(TEXT))]),
+            limits: "Retained reversal keys in this owner session only.",
+        }
+        "activity.list" => Spec {
+            params: params([optional("before", VERSION)]), result: activity(),
+            limits: "Newest retained groups after cutoff in ascending order, up to 786432 bytes. When more is true, pass the first revision as before.",
+        }
+        _ => fail contract.Problem { kind: "method.not_found" }
+    }
+}

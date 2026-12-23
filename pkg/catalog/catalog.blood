@@ -1,0 +1,184 @@
+namespace catalog;
+
+/// Ordinary requests only. Authentication is a separate handshake.
+priv fn registry() -> Map<str, str> {
+    let entries: Map<str, str> = Map.new()
+    entries.insert("catalog.methods", "catalog")
+    entries.insert("catalog.describe", "catalog")
+    for method in [
+        "state.head", "state.watch", "state.changesSince", "state.continue",
+        "record.get", "npc.get", "roster.get", "receipt.get", "history.status", "activity.list", "media.get",
+    ] {
+        entries.insert(method.clone(), "state.read")
+    }
+    for method in ["campaign.edit", "npc.update", "token.move", "pin.move", "fog.edit", "history.undo", "history.redo"] {
+        entries.insert(method.clone(), "state.write")
+    }
+    entries.insert("media.put", "media.write")
+    entries.insert("map.replaceImage", "media.write")
+    for method in ["map.site", "assets.find", "map.propose", "map.inspect", "map.cancel"] {
+        entries.insert(method.clone(), "structure.author")
+    }
+    entries.insert("history.query", "history.query")
+    entries.insert("gm.launch", "gm.launch")
+    entries
+}
+
+pub fn methods() -> Vec<str> {
+    let entries = registry()
+    let names: Vec<str> = []
+    for name in entries.keys_view() { names.push(name.clone()) }
+    names
+}
+
+pub fn capabilities() -> Vec<str> {
+    let entries = registry()
+    let grants: Vec<str> = []
+    entries.for_each { _, grant =>
+        if !grants.contains(grant) { grants.push(grant.clone()) }
+    }
+    grants
+}
+
+pub fn capability(method: str) -> str { registry().get(method) ?? "" }
+
+pub fn has(method: str) -> bool { !capability(method).is_empty() }
+
+priv fn requirements(method: str) -> Vec<str> {
+    let grant = capability(method)
+    if grant.is_empty() { return [] }
+    if method == "map.replaceImage" { return ["media.write", "state.write", "state.read"] }
+    if grant == "state.write" { return ["state.write", "state.read"] }
+    if grant == "structure.author" { return ["structure.author", "state.read"] }
+    [grant]
+}
+
+pub fn allowed(method: str, grants: Vec<str>) -> bool {
+    let required = requirements(method)
+    if required.is_empty() { return false }
+    for grant in required {
+        if !grants.contains(grant) { return false }
+    }
+    true
+}
+
+pub fn available(grants: Vec<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in methods() {
+        if allowed(name, grants) { names.push(name.clone()) }
+    }
+    names
+}
+
+@derive(std.Json)
+priv struct Description {
+    version: str = "1.0",
+    source: str,
+    method: str,
+    authority: str,
+    capabilities: Vec<str>,
+    readOnly: bool,
+    guards: str,
+    sideEffects: str,
+    maxFrameBytes: u64 = 1048576,
+    limits: str,
+    @std.Json(raw: true) params: str,
+    @std.Json(raw: true) result: str,
+    @std.Json(raw: true) error: str,
+    @std.Json(raw: true) example: str,
+    errors: Vec<str>,
+}
+
+priv struct Spec {
+    params: str,
+    result: str,
+    guards: str = "Bound campaign and epoch. Require negotiated authority.",
+    effects: str = "Read only.",
+    limits: str = "One bounded JSON-RPC object per line.",
+    example: str = "{}",
+}
+
+priv fn specification(method: str) -> Spec fails { contract.Problem } {
+    match method {
+        "catalog.methods" => Spec { params: params([]), result: array(TEXT) }
+        "catalog.describe" => Spec {
+            params: params([field("method", REQUIRED_TEXT)]),
+            result: result([
+                field("version", TEXT), optional("source", r#"{"enum":["owner"]}"#), field("method", TEXT), field("authority", TEXT),
+                field("capabilities", array(TEXT)), field("readOnly", BOOLEAN), field("guards", TEXT), field("sideEffects", TEXT),
+                field("limits", TEXT), field("maxFrameBytes", NUMBER),
+                field("params", r#"{"type":"object"}"#), field("result", r#"{"type":"object"}"#),
+                field("error", r#"{"type":"object"}"#), field("example", r#"{"type":"object"}"#),
+                field("errors", array(TEXT)),
+            ]),
+            example: r#"{"method":"catalog.methods"}"#,
+        }
+        "gm.launch" => Spec {
+            params: params([]), result: result([field("launched", BOOLEAN)]),
+            effects: "Request a GM window from the owner. The caller retains ordinary access.",
+        }
+        "record.get" | "npc.get" | "roster.get" | "receipt.get" | "history.status" | "activity.list" => read(method)?
+        "media.get" | "media.put" | "map.replaceImage" => media(method)?
+        "map.site" | "assets.find" | "map.propose" | "map.inspect" | "map.cancel" => structure(method)?
+        "history.query" => history()
+        "state.head" => Spec { params: params([]), result: result(head_fields()) }
+        "state.watch" | "state.changesSince" | "state.continue" => transfer(method)
+        "campaign.edit" => edit()
+        "npc.update" => Spec {
+            params: guarded([field("patch", params([field("id", typed_id("npc")), field("name", REQUIRED_TEXT)]))]),
+            result: receipt(),
+            guards: "Expect the NPC version. Reuse a key only for an identical request in this epoch.",
+            effects: "Rename one NPC, preserving its links, private text and public labels.",
+            example: r#"{"campaign":"c1","epoch":"e1","key":"k9","expected":{"npc:n7":"4"},"patch":{"id":"npc:n7","name":"Willow"}}"#,
+        }
+        "history.undo" | "history.redo" => Spec {
+            params: params([
+                field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT),
+                field("key", KEY), field("target", KEY), optional("actor", ACTOR),
+            ]),
+            result: receipt(),
+            guards: "Fresh operation key. Target a retained key in this owner session. Redo targets the undo key.",
+            effects: "Reverse a retained command with a guarded commit and new versions.",
+            example: r#"{"campaign":"c","epoch":"e","key":"k2","target":"k1"}"#,
+        }
+        "token.move" | "pin.move" | "fog.edit" => gesture(method)
+        _ => fail contract.Problem { kind: "method.not_found" }
+    }
+}
+
+/// A static CLI reference carries no claim about the caller's authority.
+pub fn reference(method: str) -> str fails { contract.Problem } {
+    description(method, "local")?
+}
+
+pub fn describe(method: str) -> str fails { contract.Problem } {
+    description(method, "owner")?
+}
+
+priv fn description(method: str, source: str) -> str fails { contract.Problem } {
+    let grant = capability(method)
+    if grant.is_empty() { fail contract.Problem { kind: "method.not_found" } }
+    let spec = specification(method)?
+    let errors: Vec<str> = ["invalid.params", "access.denied", "limit.exceeded"]
+    let write = grant == "state.write" || grant == "media.write"
+    if write && method != "media.put" {
+        errors.push("conflict.version")
+        errors.push("conflict.key")
+        errors.push("storage.write_failed")
+        errors.push("storage.unknown")
+        errors.push("write.uncertain")
+    }
+    if grant == "structure.author" { errors.push("conflict.version") }
+    if grant == "media.write" { errors.push("media.write_failed") }
+    if method == "npc.get" || method == "record.get" || method == "map.replaceImage" {
+        errors.push("record.missing")
+    }
+    if method == "history.undo" || method == "history.redo" { errors.push("history.expired") }
+    std.json.encode(Description {
+        source: source.clone(), method: method.clone(), authority: move grant, capabilities: requirements(method),
+        readOnly: !write && method != "gm.launch" && method != "map.propose" && method != "map.cancel",
+        guards: spec.guards, sideEffects: spec.effects, limits: spec.limits,
+        params: schema(spec.params), result: schema(spec.result), error: schema(rpc_error()),
+        example: spec.example, errors: move errors,
+    })
+}

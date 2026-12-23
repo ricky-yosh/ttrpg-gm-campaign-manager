@@ -1,0 +1,37 @@
+namespace campaign;
+
+priv fn offline(opts: Options) -> str needs { ipc.Native, vault.Native, std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    let words = opts.words
+    if !opts.path.is_empty() || opts.proofStdin || !opts.capabilities.is_empty() { fail invalid() }
+    match words[0] {
+        "create" if words.len() == 2 => lifecycle.create(words[1])?
+        "backup" if words.len() == 3 => lifecycle.backup(words[1], words[2])?
+        "restore" if words.len() == 3 => lifecycle.restore(words[1], words[2])?
+        _ => fail invalid()
+    }
+    if opts.json { r#"{"ok":true}"# } else { "OK" }
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Random, ipc.Native, vault.Native, diagnostics.Log } {
+    let opts = options(args) catch { e => return show_error(e, args.contains("--json") || args.contains("rpc")) }
+    let command = opts.words.get(0) ?? "help"
+    if command == "stdio" {
+        bridge(opts) catch { e => return show_error(e, false) }
+        return 0
+    }
+    let text = try {
+        match command {
+            "create" | "backup" | "restore" => offline(opts)?
+            _ => execute(opts)?
+        }
+    } catch {
+        e => return show_error(e, opts.json || command == "rpc")
+    }
+    print_line(text)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ipc.Native, vault.Native, diagnostics.Native } {
+        run(std.os.args())
+    }
+}

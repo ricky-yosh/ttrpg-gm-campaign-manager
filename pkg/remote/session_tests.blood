@@ -1,0 +1,60 @@
+namespace remote;
+
+priv fn binding() -> wire.Hello {
+    wire.Hello { packageId: "p", nonce: "n", campaign: "c", epoch: "e", capabilities: [] }
+}
+
+test "unanswered writes require reconciliation while unavailable reads stay unavailable" {
+    let problem = contract.Problem { kind: "ipc.closed" }
+    assert lost("campaign.edit", problem).kind == "write.uncertain"
+    assert lost("map.replaceImage", problem).kind == "write.uncertain"
+    assert lost("receipt.get", problem).kind == "ipc.closed"
+    assert lost("media.get", problem).kind == "ipc.closed"
+}
+
+test "a bound wakeup has no request ID and comes from the negotiated campaign" {
+    let status = r#"{"campaign":"c","epoch":"e","revision":"7","cutoff":"3"}"#
+    let event = wire.request("", "state.changed", status)?
+    assert hint(event, binding())? == wire.canonical(status)?
+    assert (try hint(wire.request("id", "state.changed", status)?, binding())).is_err()
+    assert (try hint(wire.request("", "other", status)?, binding())).is_err()
+    assert (try hint(event.replace(r#""e""#, r#""x""#), binding())).is_err()
+    assert !correlated("state.head", "{}", status.replace(r#""c""#, r#""x""#), binding())
+}
+
+test "a result must belong to the requested record or operation" {
+    let result = r#"{"key":"k","revision":"1","versions":{"note:a":"1"},"undoable":false}"#
+    assert correlated("campaign.edit", r#"{"key":"k"}"#, result, binding())
+    assert !correlated("campaign.edit", r#"{"key":"no"}"#, result, binding())
+    let row = r#"{"id":"npc:n7","version":"3","body":{"name":"Willow"}}"#
+    assert correlated("npc.get", r#"{"id":"npc:n7"}"#, row, binding())
+    assert !correlated("npc.get", r#"{"id":"npc:n8"}"#, row, binding())
+}
+
+test "receipt reconciliation accepts absence and rejects another operation" {
+    let query = r#"{"key":"k"}"#
+    assert correlated("receipt.get", query, r#"{"receipt":null}"#, binding())
+    let other = r#"{"receipt":{"key":"other","revision":"1","versions":{"note:a":"1"},"undoable":true}}"#
+    assert !correlated("receipt.get", query, other, binding())
+}
+
+test "each catalog entry fits the wire budgets and has a named example" {
+    for method in catalog.methods() {
+        let desc = catalog.describe(method)?
+        let frame = wire.result("q", desc)?
+        let parsed = wire.parse_response(frame, "q")?
+        assert catalog.valid_result("catalog.describe", parsed)
+        let example = std.json.Cursor.new(parsed).field("example")?.raw()?
+        let call = wire.request("q", method, std.text.from_utf8_slice(example)?)?
+        assert wire.parse_request(call)?.method == method
+    }
+}
+
+test "discovery cannot expand the negotiated method list" {
+    let hello = binding()
+    hello.capabilities = ["catalog", "history.query"]
+    assert correlated("catalog.methods", "{}", r#"["catalog.methods","catalog.describe","history.query"]"#, hello)
+    assert !correlated("catalog.methods", "{}", r#"["history.query","state.head"]"#, hello)
+    assert correlated("catalog.describe", r#"{"method":"history.query"}"#, catalog.describe("history.query")?, hello)
+    assert !correlated("catalog.describe", r#"{"method":"state.head"}"#, catalog.describe("state.head")?, hello)
+}

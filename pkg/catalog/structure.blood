@@ -1,0 +1,131 @@
+namespace catalog;
+
+priv const SLUG: str = r#"{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}"#
+priv const OFFSET: str = r#"{"type":"integer","minimum":-1048576,"maximum":1048576}"#
+priv const DIMENSION: str = r#"{"type":"integer","minimum":1,"maximum":1048576}"#
+priv const LEVEL: str = r#"{"type":"integer","minimum":0,"maximum":128}"#
+priv const COLOR: str = r#"{"type":"string","pattern":"^[0-9a-f]{6}$"}"#
+priv const PART: str = r#"{"enum":["wall","floor","roof","door","steps","window","mark","stamp"]}"#
+
+priv fn list(schema: str, min: u64, max: u64) -> str {
+    "{\"type\":\"array\",\"minItems\":$min,\"maxItems\":$max,\"items\":$schema}"
+}
+
+priv fn alternatives(options: Vec<str>) -> str {
+    "{\"oneOf\":[${std.text.join(options, ",")}]}"
+}
+
+priv fn site(input: bool) -> str {
+    let bounds: Vec<Field> = [field("x", NUMBER), field("y", NUMBER), field("width", DIMENSION), field("height", DIMENSION)]
+    let fields = bounds.clone()
+    fields.push(field("id", SLUG))
+    fields.push(optional("view", r#"{"enum":["top"]}"#))
+    fields.push(optional("facing", r#"{"enum":["north","south","west","east"]}"#))
+    fields.push(optional("pixelsPerMeter", r#"{"type":"integer","minimum":0,"maximum":1048576}"#))
+    fields.push(optional("level", LEVEL))
+    fields.push(optional("exclude", list(object(bounds, input, ""), 0, 16)))
+    fields.push(optional("need", list(PART, 0, 16)))
+    fields.push(optional("assets", list(ID, 0, 256)))
+    fields.push(optional("examples", list(ID, 0, 16)))
+    object(fields, input, "")
+}
+
+priv fn piece() -> str {
+    params([
+        field("id", SLUG), field("kind", PART), field("x", OFFSET), field("y", OFFSET),
+        field("width", DIMENSION), field("height", DIMENSION), field("color", COLOR), optional("parent", TEXT),
+    ])
+}
+
+priv fn asset(input: bool) -> str {
+    let fields: Vec<Field> = [
+        field("id", ID), field("name", r#"{"type":"string","minLength":1,"maxLength":64}"#),
+        field("version", VERSION), field("kind", r#"{"enum":["group","part","stamp"]}"#),
+        field("origin", r#"{"enum":["manual","tracing"]}"#), field("width", DIMENSION), field("height", DIMENSION),
+    ]
+    let permission = r#"{"enum":["campaign"]}"#
+    if input {
+        fields.push(optional("uncertain", BOOLEAN))
+        fields.push(optional("permission", permission))
+        fields.push(field("parts", list(piece(), 1, 64)))
+        return params(fields)
+    }
+    fields.push(field("uncertain", BOOLEAN))
+    fields.push(field("permission", permission))
+    for name in ["fits", "editable", "entrance", "match"] { fields.push(field(name, BOOLEAN)) }
+    result(fields)
+}
+
+priv fn operation(name: str, value: str) -> str {
+    params([field(name, value)])
+}
+
+priv fn operations() -> str {
+    let group = field("group", SLUG)
+    let part = field("part", SLUG)
+    let halls = "{\"type\":\"object\",\"propertyNames\":$SLUG,\"additionalProperties\":$ID}"
+    let shapes: Vec<str> = [
+        operation("site", site(true)), operation("asset", asset(true)),
+        operation("place", params([
+            field("id", SLUG), field("asset", ID), field("x", NUMBER), field("y", NUMBER), optional("halls", halls),
+        ])),
+        operation("move", params([group.clone(), optional("part", TEXT), field("x", OFFSET), field("y", OFFSET)])),
+        operation("add", params([group.clone(), field("piece", piece())])),
+        operation("swap", params([group.clone(), part.clone(), field("asset", ID)])),
+        operation("link", params([group.clone(), field("door", SLUG), field("hall", TEXT)])),
+        operation("reveal", params([group.clone(), part, field("visible", BOOLEAN)])),
+        operation("remove", params([group, optional("part", TEXT)])),
+        operation("patch", params([
+            field("id", SLUG), field("x", NUMBER), field("y", NUMBER), field("width", DIMENSION),
+            field("height", DIMENSION), field("color", COLOR), field("image", DIGEST),
+        ])),
+        operation("road", road()),
+    ]
+    list(alternatives(shapes), 1, 64)
+}
+
+priv fn offer() -> str {
+    result([
+        field("id", TOKEN), field("version", VERSION), field("digest", DIGEST),
+        field("map", ID), field("expiresMs", NUMBER), field("affected", array(TEXT)),
+    ])
+}
+
+priv fn structure(method: str) -> Spec fails { contract.Problem } {
+    match method {
+        "map.site" => Spec {
+            params: params([field("map", ID), field("site", SLUG)]),
+            result: result([field("map", ID), field("version", VERSION), field("sceneVersion", VERSION), field("site", site(false))]),
+            guards: "Use a GM-selected site.", example: r#"{"map":"map:m","site":"plot"}"#,
+        }
+        "assets.find" => Spec {
+            params: params([
+                field("map", ID), field("site", SLUG), optional("need", TEXT),
+                optional("query", r#"{"type":"string","maxLength":64}"#),
+                optional("limit", r#"{"type":"integer","minimum":1,"maximum":50,"default":10}"#),
+            ]),
+            result: result([field("candidates", list(asset(false), 0, 50))]),
+            limits: "Search the selected site only. Fit and capability rank ahead of style.",
+            example: r#"{"map":"map:m","site":"plot","need":"roof","query":"slate"}"#,
+        }
+        "map.propose" => Spec {
+            params: object([
+                field("map", ID), field("version", VERSION), field("sceneVersion", VERSION),
+                field("operations", operations()), optional("replace", TOKEN), optional("planVersion", VERSION),
+            ], true, r#","dependentRequired":{"replace":["planVersion"],"planVersion":["replace"]}"#),
+            result: offer(),
+            guards: "Require an attached GM, current map and scene versions. To replace your plan supply its ID and version together.",
+            effects: "Offer a private plan for review. No campaign commit or publication.",
+            limits: "64 operations, 64 parts per asset, 262144 bytes per row, 524288 bytes per comparison. 16 plans for up to 300000 ms.",
+            example: r#"{"map":"map:m","version":"1","sceneVersion":"0","operations":[{"site":{"id":"plot","x":20,"y":4,"width":12,"height":8}}]}"#,
+        }
+        "map.inspect" | "map.cancel" => Spec {
+            params: params([field("id", TOKEN), field("version", VERSION)]),
+            result: if method == "map.inspect" { offer() } else { result([]) },
+            guards: "Only the creator with the same scope and a current plan version.",
+            effects: if method == "map.inspect" { "Read only." } else { "Discard the private proposal." },
+            example: r#"{"id":"0123456789abcdef0123456789abcdef","version":"1"}"#,
+        }
+        _ => fail contract.Problem { kind: "method.not_found" }
+    }
+}

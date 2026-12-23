@@ -1,0 +1,68 @@
+namespace campaign;
+
+test "global options and trailing machine flag leave command input intact" {
+    let chosen = options(["--package", "/tmp/A B", "rpc", "campaign.edit", "{}", "--json"])?
+    assert chosen.json
+    assert chosen.path == "/tmp/A B"
+    let call = request(chosen.words)?
+    assert call.method == "campaign.edit"
+    assert call.params == "{}"
+    assert (try options(["--package", "one", "--package", "two"])).is_err()
+    assert (try options(["--package", "--json"])).is_err()
+    assert (try options(["--capability", "history.query", "--capability", "history.query"])).is_err()
+}
+
+test "history maps flags to closed typed params and rejects conflicting anchors" {
+    let call = request(["history", "--target", "pin:mill-42", "--since", "120", "--related", "--limit", "10"])?
+    assert call.method == "history.query"
+    assert call.params == r#"{"target":"pin:mill-42","related":true,"limit":10,"since":"120"}"#
+    assert (try request(["history", "--target", "pin:p", "--since", "07"])).is_err()
+    assert (try request(["history", "--target", "pin:p", "--target", "pin:p"])).is_err()
+    assert (try request(["history", "--target", "pin:p", "--since", "2", "--cursor", "x"])).is_err()
+    assert (try request(["history", "--target", "pin:p", "--limit", "51"])).is_err()
+    assert (try request(["history", "--target", "pin:p", "--role", "gm"])).is_err()
+    assert (try request(["history", "--target"])).is_err()
+}
+
+test "undo sends target and fresh key separately" {
+    let call = request(["undo", "old", "--campaign", "c", "--epoch", "e", "--key", "k"])?
+    assert call.method == "history.undo"
+    let args = std.json.decode<Map<str, str>>(call.params)?
+    assert args.get("key")? == "k"
+    assert args.get("target")? == "old"
+    assert !args.contains("actor")
+    assert (try request(["redo", "k", "--key", "k2"])).is_err()
+}
+
+test "NPC shorthand expands stable IDs and guards the intended version" {
+    let call = request(["npc", "get", "n7"])?
+    assert call.method == "npc.get"
+    assert call.params == r#"{"id":"npc:n7"}"#
+    let args = options([
+        "npc", "update", "npc:n7", "--campaign", "c1", "--epoch", "e1", "--expect", "4",
+        "--name", "Willow \"Oak\"\nA", "--key", "k9", "--json",
+    ])?
+    let update = request(args.words)?
+    let patch = std.json.Cursor.new(update.params)
+    assert update.method == "npc.update"
+    assert patch.field("expected")?.field("npc:n7")?.as_str()? == "4"
+    assert patch.field("patch")?.field("name")?.as_str()? == "Willow \"Oak\"\nA"
+    assert patch.get_field("actor")?.is_none()
+    assert (try request(["npc", "update", "n7", "--name", "Willow"])).is_err()
+    assert (try request(["npc", "get", "n7", "--role", "gm"])).is_err()
+}
+
+test "caller proof requires an explicit narrower scope and never takes an argv value" {
+    assert (try options(["--proof-stdin", "hello"])).is_err()
+    let opts = options(["--capability", "history.query", "--proof-stdin", "history", "--target", "npc:n7"])?
+    assert opts.proofStdin && opts.capabilities == ["history.query"]
+    assert (try request(["history", "--target", "npc:n7", "--proof", "x"])).is_err()
+    assert (try request(["map", "apply", "{}"])).is_err()
+}
+
+test "activity backward pages send an exclusive canonical revision" {
+    let page = request(["activity", "--before", "20"])?
+    assert page.method == "activity.list"
+    assert page.params == r#"{"before":"20"}"#
+    assert (try request(["activity", "--before", "00"])).is_err()
+}
