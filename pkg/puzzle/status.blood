@@ -1,0 +1,41 @@
+namespace puzzle;
+
+/// Private GM controls, separate from the child protocol. An empty session is closed.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Status {
+    pub session: str = "",
+    pub turn: u64 = 0,
+    pub lights: u64 = 0,
+    pub solved: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Move {
+    pub session: str,
+    pub turn: u64,
+    pub cell: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Finish {
+    pub session: str,
+}
+
+pub fn status(game: Game, session: str) -> Status {
+    if session.is_empty() || !game.active || game.pending { return Status {} }
+    Status {
+        session: session.clone(),
+        turn: game.scene.turn,
+        lights: game.scene.lights,
+        solved: game.scene.lights == 511,
+    }
+}
+
+/// A Stage request selects the exact visible move. Later play does not alter an existing still.
+pub fn source(current: Status) -> str {
+    if current.session.is_empty() || current.turn == 0 { return "" }
+    "puzzle:${current.session}_${current.turn}"
+}
