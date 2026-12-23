@@ -1,0 +1,34 @@
+namespace lifecycle
+
+priv fn inspect(path: str) -> storage.State
+    needs { ipc.Native, std.sys.Fs, std.sys.Random, vault.Native } fails { contract.Problem } {
+    let lock = ipc.acquire(path)?
+    defer ipc.release(move lock)
+    preflight(lock)?
+}
+
+test "exclusive creation and offline copies preserve identity and renew the restored epoch" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-copy-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        let copy = tmp.join("backup.campaign")?
+        let restored = tmp.join("restored.campaign")?
+        create(path)?
+        assert (try create(path)).is_err()
+        backup(path, copy)?
+        restore(copy, restored)?
+        let source = inspect(path)?
+        let saved = inspect(copy)?
+        let fresh = inspect(restored)?
+        assert saved.epoch == source.epoch
+        assert fresh.epoch != saved.epoch
+        assert fresh.campaign == saved.campaign
+        assert fresh.head == 0 && fresh.rows.len() == 0
+        assert (try restore(copy, path)).is_err()
+        assert inspect(path)?.epoch == source.epoch
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        assert (try backup(path, tmp.join("busy.campaign")?)).is_err()
+    }
+}

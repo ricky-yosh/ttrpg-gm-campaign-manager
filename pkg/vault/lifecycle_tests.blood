@@ -39,7 +39,14 @@ test "explicit staging and verified quiescent copies retain WAL and immutable as
         assert inspect(target)? == manifest
         assert (try discard(target)).is_err()
         assert collect(path, Set.new())? == 1
+        let .Err(missing) = try fetch(path, hash) else { fail problem("expected.failure") }
+        assert missing.kind == "record.missing"
+        let .Err(required) = try read(path, hash) else { fail problem("expected.failure") }
+        assert required.kind == "storage.corrupt"
         assert std.text.from_utf8(read(target, hash)?)? == "first"
+        std.sys.write_text("$target/assets/$hash", "tampered")?
+        let .Err(damaged) = try fetch(target, hash) else { fail problem("expected.failure") }
+        assert damaged.kind == "storage.corrupt"
     }
 }
 

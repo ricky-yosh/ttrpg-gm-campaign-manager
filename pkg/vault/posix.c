@@ -166,8 +166,11 @@ int cgm_vault_file(int parent, const uint8_t *bytes, size_t len, int create, int
     char name[NAME_MAX + 1];
     if (component(bytes, len, name)) return -1;
     struct stat prev, st, dir;
-    if (!create && (fstatat(parent, name, &prev, AT_SYMLINK_NOFOLLOW) < 0 ||
-                    !S_ISREG(prev.st_mode))) return -1;
+    if (!create) {
+        if (fstatat(parent, name, &prev, AT_SYMLINK_NOFOLLOW) < 0)
+            return errno == ENOENT ? -2 : -1;
+        if (!S_ISREG(prev.st_mode)) return -1;
+    }
     int flags = create ? O_RDWR | O_CREAT | O_EXCL : O_RDONLY;
     int fd = openat(parent, name, flags | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
     if (fd < 0) return -1;

@@ -26,10 +26,22 @@ priv fn media(path: str) -> i32 needs { Native } fails { contract.Problem } {
 
 /// Verify bytes again on each read, including old images retained by Undo.
 pub fn read(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.Problem } {
+    fetch(path, hash) catch {
+        e => {
+            if e.kind == "record.missing" { fail problem("storage.corrupt") }
+            fail e
+        }
+    }
+}
+
+/// An arbitrary requested digest may be absent. Required references use read.
+pub fn fetch(path: str, hash: str) -> Vec<u8> needs { Native } fails { contract.Problem } {
     if !hex(hash, 64) { fail problem("invalid.params") }
     let dir = media(path)?
     defer Native.close(dir)
-    let fd = require(open_file(dir, hash, 0), "storage.corrupt")?
+    let result = open_file(dir, hash, 0)
+    if result == -2 { fail problem("record.missing") }
+    let fd = require(result, "storage.corrupt")?
     defer Native.close(fd)
     let bytes = load(fd, MAX_ASSET)?
     if bytes.is_empty() || digest(bytes) != hash { fail problem("storage.corrupt") }
