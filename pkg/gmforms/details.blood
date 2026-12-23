@@ -1,0 +1,96 @@
+namespace gmforms;
+
+priv fn reference<M>(s: State, c: client.State, key: str, id: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if kinds().contains(kind(id)) {
+        row_button(mut v, key, label(s, c, id), send(.Open(id.clone())))
+        return
+    }
+    if kind(id) != "pin" && kind(id) != "token" { v.label("Map reference · $id"); return }
+    let map = if kind(id) == "pin" {
+        if (try decode<maps.Pin>(row(c, id).body)) is .Ok(pin) { pin.map } else { "" }
+    } else {
+        if (try decode<maps.Token>(row(c, id).body)) is .Ok(token) { token.map } else { "" }
+    }
+    if !map.is_empty() { row_button(mut v, key, "Show on Map · ${label(s, c, id)}", send(.ShowMap(map))) }
+}
+
+priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.label("Linked records")
+    for target in s.form.links {
+        v.row("link/$target", ui.Box { gap: 5.0 }) { mut v =>
+            reference(s, c, "record", target, mut v, send)
+            v.button("unlink", "Unlink", send(.Unlink(target.clone())))
+        }
+    }
+    v.button("link", "Add a link", send(.Pick(.Link)))
+}
+
+priv fn incoming<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let id = selected(s)
+    if kind(id) == "faction" {
+        v.label("Committed members")
+        if s.members.is_empty() { v.label("No membership affiliations") }
+        for person in s.members { reference(s, c, "member/$person", person, mut v, send) }
+    }
+    if s.catalog.incoming.get_view(id) is .Some(ids) {
+        v.label("Linked from")
+        for source in ids.view_of() { reference(s, c, "from/$source", source, mut v, send) }
+    }
+}
+
+priv fn affiliation<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let f = s.form
+    row_button(mut v, "npc", "NPC · ${label(s, c, f.npc)}", send(.Pick(.Npc)))
+    row_button(mut v, "faction", "Faction · ${label(s, c, f.faction)}", send(.Pick(.Faction)))
+    v.label("Only membership adds the NPC to the roster.")
+    for relation in relations() {
+        v.toggle_on(relation, relation, f.relation == relation) { _ => send(.Relation(relation.clone())) }
+    }
+    input(f, "role", "Role", mut v, send)
+}
+
+priv fn encounter<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let f = s.form
+    row_button(mut v, "map", "Map · ${label(s, c, f.map)}", send(.Pick(.Map)))
+    if !f.map.is_empty() { v.button("open-map", "Show on Map", send(.ShowMap(f.map.clone()))) }
+    v.row("turn", ui.Box { gap: 6.0 }) { mut v =>
+        v.button("actor", "Add participant", send(.Pick(.Actor)))
+        if !f.people.is_empty() { v.button("next", "Next turn", send(.Next)) }
+    }
+    if f.turn < f.people.len() {
+        v.label("Current turn · ${label(s, c, f.people[f.turn].actor)}")
+    }
+    for i in 0..f.people.len() {
+        let p = f.people[i]
+        let actor = p.actor.clone()
+        v.label("${i+1} · ${label(s, c, actor)}")
+        v.row("order/$actor", ui.Box { gap: 5.0 }) { mut v =>
+            if i > 0 { v.button("up", "Up", send(.Move { actor: actor.clone(), up: true })) }
+            if i+1 < f.people.len() { v.button("down", "Down", send(.Move { actor: actor.clone(), up: false })) }
+            if i != f.turn { v.button("turn", "Set turn", send(.Turn(actor.clone()))) }
+            v.button("remove", "Remove", send(.RemoveActor(actor.clone())))
+        }
+        if !f.map.is_empty() {
+            row_button(mut v, "token/$actor", "Token · ${label(s, c, p.token)}", send(.Pick(.Token(actor.clone()))))
+        }
+        input(f, "stats/$actor", "Private GM statistics", mut v, send)
+        for key in p.conditions {
+            input(f, key, "Condition", mut v, send)
+            v.button("remove/$key", "Remove condition", send(.RemoveCondition { actor: actor.clone(), key: key.clone() }))
+        }
+        v.button("add/$actor", "Add condition", send(.AddCondition(actor)))
+    }
+}
+
+priv fn access<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    v.label("Activity access")
+    v.toggle_on("visibility", "Share selected history fields", s.form.visibility == "shared") { checked =>
+        send(.Visibility(checked))
+    }
+    if s.form.visibility == "shared" {
+        for key in shareable(s.form) {
+            v.toggle_on("share/$key", key, s.form.shared.contains(key)) { _ => send(.Share(key.clone())) }
+        }
+    }
+    v.label("History access never publishes to players.")
+}

@@ -1,6 +1,11 @@
 # What must the released stack demonstrate?
 
-[Architecture](README.md) · **Targets selected, qualification pending.** Use Blood v0.0.19 for the owner, native storage and desktop clients. The pinned package sources describe available APIs. Record Campaign GM results separately in the [progress queue](../../PROGRESS/queue.md#stack-gates).
+[Architecture](README.md) · **Qualification pending.** These gates govern evidence claims. Continue beta implementation with [focused checks](verification.md). Deferred manual QA, hardware trials and extended qualification carry no passing credit.
+
+At `5c34072` the [Blood owner](../../pkg/runtime/owner.blood), [storage adapter](../../pkg/storage/write.blood) and [fixed J3 tests](../../tests/reveal/run.py) are integrated. Two earlier Apple Silicon results have narrower scope.
+
+- At `7b8f691`, the [storage process trial](../../tests/storage/check.py) observed the old or new tuple across process kills before or after commit. Physical power interruption remains untested.
+- At `d32d0aa`, the [hidden-window probe](../../scripts/check-ui.py) used a synthetic owner. It preserved composition during three updates and blanked after owner loss. The actual GM workflow, separate player window and audience routing still need evidence.
 
 | Gate | Documented evidence | Smallest qualifying experiment and failure condition |
 | --- | --- | --- |
@@ -9,9 +14,9 @@
 | R · Blood UI after B | Blood Rune uses [`pkg/ui`](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/README.md) and [`pkg/ui/app`](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/app/runner.blood) with the native macOS host. | Create a GM editor and separate [player process and window](presenter.md#independent-blanking) on Mac. Exercise the inherited GM channel without exposing it to ordinary clients. Deliver one socket update on the UI thread while typing, render one approved frame then close during a callback. Require intact draft and focus, correct pixels, safe teardown, no late callback and receiver blanking on owner exit. Headless Linux cannot qualify display placement. |
 | E · Generated process replay after B and T | [Blood v0.0.19 checks](../research/blood-verification.md) passed on one Mac. Campaign GM replay remains unqualified. | On Linux and macOS run the [planted leak and clean control](presenter-checks.md#qualification-and-replay) against the real owner, CLI, trusted GM and ordered sink. Require shrinking and two fresh matching replays. Drift or an unobservable interval blocks E. |
 | D · Physical display after B, T and R | The [Presenter boundary](presenter.md) requires a distinct player surface. | Run the [core Mac and projector checks](display.md#physical-checks). A private pixel or unsafe automatic re-arm fails the setup. |
-| H · Puzzle helper after B | [System and bundled renderer alternatives](puzzles.md) remain candidates. | Run the [isolated helper check](puzzles.md#puzzle-checks) on a Mac. Failure blocks puzzle integration. Player delivery needs D separately. |
+| H · Puzzle helper after B | [System and bundled renderer alternatives](puzzles.md) remain candidates. | Run the [isolated helper check](puzzles.md#puzzle-checks) on a Mac. A failed isolation check rules out that helper for play. Player delivery needs D separately. |
 
-Gate prerequisites describe feasibility. Follow the [delivery order](milestones.md) for the product. An isolated Blood UI probe after B does not move the GUI ahead of either CLI.
+Follow the [delivery order](milestones.md) and record qualification against the [queue](../../PROGRESS/queue.md#stack-gates). Keep the native GUI and puzzle implementation moving while D and H remain open.
 
 Call bsqlite directly in Blood. Keep one database handle under the campaign owner. Blood’s desktop runner supports multiple windows, but [independent blanking](presenter.md#independent-blanking) still requires a separate player process. For any native bridge, qualify layout, allocation and release, callback lifetime, thread affinity, linking and packaging. Record counterexamples and reopen a failed decision before replacing a component. No fallback is approved.
 
