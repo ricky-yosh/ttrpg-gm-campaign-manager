@@ -41,6 +41,7 @@ pub shareable extern service OS {
     fn lock(path: [u8]) -> i32 = "cgm_test_lock"
     fn socket(path: [u8], server: i32) -> i32 = "cgm_test_socket"
     fn accept(fd: i32) -> i32 = "cgm_test_accept"
+    fn right(socket: i32, descriptor: i32, tag: i32) -> i32 = "cgm_test_right"
     fn peer(fd: i32) -> i32 = "cgm_test_peer"
 }
 

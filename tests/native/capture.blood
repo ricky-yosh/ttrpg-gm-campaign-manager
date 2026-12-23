@@ -51,7 +51,7 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             }
             t.parts = ""
         }
-        event("player",observation)
+        t.record_player(observation)
         seen.push(observation)
         if kind == "blank" { assert barrier.value.is_null(); break }
     }

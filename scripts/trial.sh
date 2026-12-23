@@ -12,6 +12,9 @@ case ${BLOOD_BIN:-} in
 esac
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
+export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"
+export TRIAL_PRESENTER_BLOB="$(git hash-object docs/architecture/presenter-checks.md)"
+export TRIAL_PUZZLE_BLOB="$(git hash-object docs/architecture/puzzles.md)"
 export TRIAL_BLOOD="$(scripts/blood --version)"
 export TRIAL_PLATFORM="$(uname -smr)"
 export TRIAL_REVISION="$(git rev-parse HEAD 2>/dev/null || echo archive)"

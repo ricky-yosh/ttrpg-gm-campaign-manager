@@ -1,0 +1,95 @@
+namespace trial;
+
+// An isolated interposer forwards complete raw lines without rewriting them.
+// FD 3 faces the real owner and FD 4 the real receiver. Stdin configures one
+// fault or injects one packet. Stdout acknowledges commands and carries any
+// withheld bytes. Neither test pipe is inherited by the owner or receiver.
+priv fn relay_child() needs { OS } {
+    assert OS.open_fd(3) == 1 && OS.open_fd(4) == 1
+    let fds: Vec<i32> = [0,3,4]
+    let from_owner: Vec<u8> = []
+    let from_player: Vec<u8> = []
+    let commands = Stream { fd: 0 }
+    let hold_ack = false
+    let hold_tail = false
+    while true {
+        let ready = OS.poll(fds,30000)
+        assert ready >= 1 && ready <= 3
+        let fd = fds[ready.to_u64()-1]
+        let data = chunk(fd,65536,now()+30000)
+        if data.is_empty() {
+            assert from_owner.is_empty() && from_player.is_empty() && commands.pending.is_empty()
+            break
+        }
+        if fd == 0 {
+            commands.pending.push_bytes(data)
+            let command = commands.line_limit(MAX_FRAME+1)
+            assert commands.pending.is_empty()
+            if command == "ack\n" { hold_ack = true }
+            else if command == "tail\n" { hold_tail = true }
+            else {
+                assert command.starts_with("O") || command.starts_with("P")
+                send(if command.starts_with("O") { 3 } else { 4 }, command[1..command.len()])
+            }
+            send(1,"ok\n")
+        } else if fd == 3 {
+            from_owner.push_bytes(data)
+            route_lines(mut from_owner,4,false,hold_tail)
+        } else {
+            from_player.push_bytes(data)
+            route_lines(mut from_player,3,hold_ack,false)
+        }
+    }
+    close(3)
+    close(4)
+}
+priv fn route_lines(mut pending: Vec<u8>, dest: i32, ack: bool, tail: bool) needs { OS } {
+    while !pending.is_empty() {
+        let n = pending.len()
+        let lf = std.bytes.find_byte(pending,0,n,10)
+        assert lf <= MAX_FRAME
+        if lf == n { return }
+        let raw = utf8(pending.view_of()[0..lf+1])
+        if ack || tail && decode(raw,MAX_FRAME).or("offset",number(0)).int() > 0 { send(1,raw) }
+        else { send(dest,raw) }
+        pending = pending.slice(lf+1,n)
+    }
+}
+
+pub struct Relay {
+    worker: Job,
+    late: i32 = -1,
+}
+priv fn interpose(mut t: Trial, retain: bool) -> Relay needs { OS } {
+    let owner = t.routes[0]
+    let (player,receiver) = pair(true)
+    assert (try t.routes.set(0,receiver)).is_ok()
+    let command = command(t.root,[executable(),"--relay"])
+    command.pass = [owner,player]
+    let worker = command.start()
+    close(player)
+    if !retain { close(owner) }
+    Relay { worker, late: if retain { owner } else { -1 } }
+}
+pub fn Relay.command(mut r: Relay, packet: str) needs { OS } {
+    send(r.worker.input,packet)
+    assert r.worker.output.line() == "ok\n"
+}
+pub fn Relay.take(mut r: Relay) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let raw = r.worker.output.line()
+    event("withheld",word(raw))
+    raw
+}
+pub fn Relay.inject(mut r: Relay, owner: bool, raw: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert raw.ends_with("\n") && raw.lines().len() == 1
+    event(if owner { "inject-owner" } else { "inject-player" },word(raw))
+    let prefix = if owner { "O" } else { "P" }
+    r.command("$prefix$raw")
+}
+pub fn Relay.disconnect(mut r: Relay) needs { OS } {
+    close(r.late)
+    r.late = -1
+    let result = r.worker.finish()
+    // Any unread held packet or partial line fails the trial.
+    assert result.code == 0 && result.out == "" && result.err == ""
+}

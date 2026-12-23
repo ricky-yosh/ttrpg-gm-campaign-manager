@@ -45,6 +45,8 @@ priv fn cases(suite: str) -> Vec<str> {
         "collection" => ["cleanup-and-rollback"],
         "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages"],
         "audit" => audit_cases(),
+        "reveal" => reveal_cases(),
+        "puzzle" => if mac() { ["J3-P.2"] } else { [] },
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -66,6 +68,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "collection" => collection_trial(root),
         "service" => service_trial(root,name),
         "audit" => audit_trial(root,name),
+        "reveal" | "puzzle" => reveal_trial(root,name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
@@ -111,10 +114,12 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
     }
+    if suite == "puzzle" { paths.push("dev/campaign-puzzle") }
     for path in paths {
         let file = "${base()}/build/$path"
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
+    if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
     let record = inputs.put("artifacts", hashes).put("complete", flag(false))
     let passed: Vec<str> = []
     write("$output/inputs.json", record.raw())
@@ -133,6 +138,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
     for path in hashes.keys() { assert hashes.text(path) == file_sha("${base()}/build/$path") }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
+    if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
     write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
         .s("traceSha256", file_sha("$output/events.jsonl")).raw())
     0
@@ -141,12 +147,16 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
 pub fn main() -> u8 {
     provide { std.sys.Host, OS } {
         assert OS.prepare() == 1
+        if std.os.args() == ["--relay"] && env("TRIAL_BASE").is_empty() { relay_child(); return 0 }
         if executable().ends_with("/ipc-child") { ipc_child(std.os.args()); return 0 }
         let exe = executable()
         let root = std.path.parent(exe) ?? ""
         if exe.ends_with("/campaign-gm") || exe.ends_with("/campaign-player") {
             assert root.contains("/cgm-test-") && root.contains("/cgm-lab-")
-            if exe.ends_with("/campaign-gm") { gm_child(root, std.os.args()) }
+            if exe.ends_with("/campaign-gm") {
+                if std.os.args() == ["$root/fixture.campaign"] { pass_gm(root) }
+                else { gm_child(root, std.os.args()) }
+            }
             else { player_child(root, std.os.args()) }
             return 0
         }

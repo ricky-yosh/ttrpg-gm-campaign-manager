@@ -57,17 +57,25 @@ priv fn ppm_plane(width: u64, height: u64, pixels: str) -> J {
     bytes.push_bytes(unhex(pixels))
     image_data(bytes)
 }
-pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn clue_recipe() -> J {
+    let media: Vec<J> = []
     let bodies = json(r#"{"session:one":{"name":"Game"},"note:one":{"session":"session:one","text":"SECRET-7"},"npc:one":{"name":"Hidden","publicLabel":"Sentry"}}"#)
     let labels: Vec<str> = ["a","b"]
     for label in labels {
         let image = ppm_plane(2,2,if label == "a" { A } else { B })
-        let _ = t.data.call("media.put",image)
+        media.push(array([image.get("digest"),image.get("hex")]))
         let source = "map:$label"
         let map = obj().s("name","PRIVATE-MAP-$label").n("width",2).n("height",2)
             .n("fogWidth",2).n("fogHeight",2).s("image",image.text("digest")).put("publicImage",flag(true))
         bodies = bodies.put(source,map).put("fog:$label",obj().s("map",source).s("cells","e"))
             .put("token:$label",obj().s("map",source).n("x",1).n("y",1).put("hidden",flag(true)))
     }
-    t.data.call("campaign.edit",seed_edit(t.binding,"clue-v1",bodies))
+    array([bodies,array(media)])
+}
+pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let recipe = clue_recipe()
+    for image in recipe.at(1).list() {
+        let _ = t.data.call("media.put",obj().put("digest",image.at(0)).put("hex",image.at(1)))
+    }
+    t.data.call("campaign.edit",seed_edit(t.binding,"clue-v1",recipe.at(0)))
 }

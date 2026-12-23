@@ -1,0 +1,154 @@
+namespace trial;
+
+priv fn hold_ack(mut t: Trial, mut relay: Relay, proof: J) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    relay.command("ack\n")
+    let result = t.control.call("presenter.resume",proof)
+    assert result.yes("pending") && result.num("frame") == 2 && result.text("live") == frame_digest(B)
+    let held = relay.take()
+    let expected = t.token().n("frame",2).s("digest",frame_digest(B))
+    assert held == "${expected.raw()}\n" && t.status() == result
+    held
+}
+priv fn reveal_race(mut t: Trial, winner: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let _ = t.baseline()
+    let clue = t.stage("map:b",B)
+    if winner == "edit" {
+        // Both callers are live: the CLI reply is ready, but Resume on a
+        // different channel must see the changed state before we read it.
+        let request = frame("race","fog.edit",conceal_request(t,"hide"))
+        send(t.data.fd(),"${request.raw()}\n")
+        assert ready(t.data.fd(),30000)
+        event("edit-reply-ready",word("hide"))
+        stale_stage(mut t,clue)
+        let reply = t.data.read()
+        assert reply.text("id") == "race" && reply.get("result").text("revision") == "2"
+        event("edit-reply-consumed",word("hide"))
+    } else {
+        let held = hold_ack(mut t,mut relay,clue)
+        conceal(t)
+        assert t.status().yes("pending")
+        let token = t.token()
+        t.control.deny("presenter.pause",token,"presenter.pending")
+        relay.inject(true,held)
+        let _ = t.expect(plane(B,2),false)
+        assert t.status().text("live") == frame_digest(B)
+    }
+    t.end_view()
+    relay.disconnect()
+}
+priv fn expect_stopped(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let deadline = now()+30000
+    while true {
+        let status = t.status()
+        if status.text("mode") == "stopped" {
+            assert status.text("generation") == "" && status.text("live") == "" && status.text("stage") == "" && !status.yes("pending")
+            break
+        }
+        assert now() < deadline
+    }
+}
+priv fn rearm(mut t: Trial, old: Vec<J>, inject_ack: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    expect_stopped(mut t)
+    let relay = interpose(mut t,false)
+    t.begin_view()
+    assert old.len() == 4
+    let generation = old[0].get("value").text("generation")
+    assert generation != t.generation
+    t.control.deny("presenter.pause",obj().s("generation",generation),"conflict.version")
+    relay.inject(false,old[0].text("raw"))
+    if inject_ack { relay.inject(true,old[2].text("raw")) }
+    let events = t.drain()
+    // The only old content observed is the deliberate replay. No old swap.
+    assert events[0] == old[0]
+    check_events(events.slice(1,events.len()),t.generation,t.deadline,0,Plane {})
+    let token = t.token()
+    t.control.deny("presenter.pause",token,"presenter.state")
+    t.control.deny("presenter.continue",token.s("digest",frame_digest(A)),"presenter.state")
+    t.control.deny("presenter.resume",token.s("stage","1").s("digest",frame_digest(B)),"presenter.state")
+    t.quiet()
+    let _ = t.publish()
+    t.end_view()
+    relay.disconnect()
+}
+priv fn stop_or_restart(mut t: Trial, restart: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = t.baseline()
+    let _ = t.stage("map:b",B)
+    if restart {
+        assert t.kill() == [blank_event()]
+        t.launch()
+        assert t.data.get("state.head").text("revision") == "1"
+    } else { t.end_view() }
+    rearm(mut t,old,false)
+}
+priv fn damaged_frame(mut t: Trial, duplicate: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    if !duplicate {
+        let board = obj().s("name","Wide").n("width",256).n("height",129)
+        let _ = t.change("large",obj().put("map:wide",board),guards(["map:wide"],"0"),false)
+    }
+    let old = t.baseline()
+    if duplicate {
+        relay.inject(false,old[0].text("raw"))
+        let events = t.capture(J {})
+        t.sink.eof()
+        t.sink.close()
+        let failure = t.receiver.finish()
+        assert events == [old[0].clone(),blank_event()]
+        assert failure.code == 1 && failure.err.trim() == "presenter.delivery"
+    } else {
+        let view = Plane { pixels: repeat("0000ff",256*129), width: 256, height: 129, frame: 2 }
+        let clue = t.stage_plane("map:wide",view,true)
+        relay.command("tail\n")
+        assert t.control.call("presenter.resume",clue).yes("pending")
+        let tail = relay.take()
+        let head = header(t.generation,view,json(tail).num("deadline"))
+        let last = head.n("offset",CHUNK).s("pixels",chunk_at(view.pixels,CHUNK))
+        assert tail == "${last.raw()}\n"
+        let initial = decode(t.sink.line(),MAX_FRAME)
+        let expected = wire(head.n("offset",0).s("pixels",chunk_at(view.pixels,0)))
+        assert initial == expected.without(["value"])
+        t.record_player(expected)
+        assert decode(t.sink.line(),MAX_FRAME) == obj().s("kind","done") && t.status().yes("pending")
+    }
+    relay.disconnect()
+    if !duplicate { assert t.blank() == [blank_event()] }
+    rearm(mut t,old,false)
+}
+priv fn catch_up(mut t: Trial, journal: bool) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let old = t.baseline()
+    let clue = t.stage("map:b",B)
+    let head = t.gm_data("state.head",obj())
+    let cursor = head.only(["epoch"]).s("after",head.text("revision"))
+    let _ = t.gm_data("state.watch",cursor)
+    t.editor.close()
+    conceal(t)
+    let part = t.gm_data("state.watch",if journal { cursor } else { obj() })
+    assert part.num("count") == 1 && part.text("revision") == "2"
+    let payload = json(part.text("data"))
+    if journal {
+        assert !part.yes("resyncRequired") && payload.get("rows") == array([])
+        assert payload.get("groups").column("key") == words(["conceal"])
+        assert payload.get("groups").at(0).get("changes").at(0).get("after").get("body").text("cells") == "6"
+    } else {
+        assert part.yes("resyncRequired") && payload.get("groups") == array([])
+        let found = false
+        for row in payload.get("rows").list() {
+            if row.text("id") == "fog:b" { assert !found && row.get("body").text("cells") == "6"; found = true }
+        }
+        assert found
+    }
+    event(if journal { "journal-catchup" } else { "snapshot-catchup" },part.get("revision"))
+    stale_stage(mut t,clue)
+    old
+}
+priv fn reveal_reconnect(mut t: Trial, journal: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let old = catch_up(mut t,journal)
+    relay.disconnect()
+    assert t.blank() == [blank_event()]
+    expect_stopped(mut t)
+    let body = t.body("map:b").s("name","Still private")
+    let _ = t.change("disconnected",obj().put("map:b",body),guards(["map:b"],"1"),false)
+    rearm(mut t,old,true)
+}

@@ -28,6 +28,7 @@ pub struct Trial {
     started: Vec<J> = [],
     parts: str = "",
     swaps: Vec<J> = [],
+    counts: J = J {},
 }
 
 priv fn nested(root: str, name: str) -> str needs { std.sys.Fs } {

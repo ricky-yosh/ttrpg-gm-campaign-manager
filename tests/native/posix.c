@@ -262,3 +262,36 @@ int cgm_test_owned(STR(path), int mode) {
     return path_ok(path,path_n) && !lstat(path,&st) && st.st_uid == geteuid()
         && (st.st_mode & 07777) == (mode_t)mode;
 }
+
+// Send or receive one inherited descriptor plus one identifying byte on a
+// private Unix stream. The test adapter never receives a login proof.
+int cgm_test_right(int socket, int descriptor, int tag) {
+    union { struct cmsghdr align; unsigned char data[CMSG_SPACE(sizeof(int))]; } control = {0};
+    unsigned char byte = descriptor < 0 ? 0 : (unsigned char)tag;
+    struct iovec io = { &byte, 1 };
+    struct msghdr msg = {0};
+    msg.msg_iov = &io;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.data;
+    msg.msg_controllen = sizeof(control.data);
+    struct cmsghdr *header;
+    ssize_t n;
+    if (descriptor >= 0) {
+        header = CMSG_FIRSTHDR(&msg);
+        if (!header || cgm_test_open_fd(descriptor) != 1) return -1;
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(header), &descriptor, sizeof(int));
+        do { n = sendmsg(socket, &msg, 0); } while (n < 0 && errno == EINTR);
+        return n == 1 ? 0 : -1;
+    }
+    if (cgm_test_poll(&socket, 1, 10000) != 1) return -1;
+    do { n = recvmsg(socket, &msg, 0); } while (n < 0 && errno == EINTR);
+    header = CMSG_FIRSTHDR(&msg);
+    if (n != 1 || byte != tag || (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) ||
+        !header || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+        header->cmsg_len != CMSG_LEN(sizeof(int)) || CMSG_NXTHDR(&msg, header)) return -1;
+    memcpy(&descriptor, CMSG_DATA(header), sizeof(int));
+    return descriptor;
+}
