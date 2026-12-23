@@ -35,6 +35,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "diagnostics" => ["opt-in", "preference", "emitter", "unsafe", "rotation", "concurrent", "damaged", "duplicate", "unavailable"],
         "ipc" => ["election-trust-replacement-recovery"],
         "runtime" => ["owner-roles-watch-restart"],
+        "recovery" => recovery_cases(),
         "driver" => ["boundaries"],
         _ => [],
     }
@@ -48,6 +49,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "diagnostics" => offline_diagnostics(root, name),
         "ipc" => ipc_trial(root),
         "runtime" => runtime_trial(root),
+        "recovery" => recovery_trial(root, name),
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
