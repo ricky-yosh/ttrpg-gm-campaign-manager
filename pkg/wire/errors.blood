@@ -1,0 +1,86 @@
+namespace wire;
+
+@derive(std.Json)
+priv struct ErrorData {
+    priv kind: str,
+    priv current: Map<str, str>,
+    priv affected: Vec<str>,
+    priv retry: str,
+}
+
+@derive(std.Json)
+priv struct ErrorBody {
+    priv code: i64,
+    priv message: str,
+    priv data: ErrorData,
+}
+
+priv fn code(kind: str) -> i64 {
+    match kind {
+        "parse.error" => -32700
+        "invalid.request" => -32600
+        "method.not_found" => -32601
+        "invalid.params" => -32602
+        "internal.error" => -32603
+        _ => -32000
+    }
+}
+
+priv fn retry(kind: str) -> str {
+    match kind {
+        "conflict.version" => "reconcile"
+        "owner.busy" => "reattach"
+        "write.uncertain" | "storage.unknown" => "query_receipt"
+        _ => "stop"
+    }
+}
+
+priv fn message(kind: str) -> str {
+    match kind {
+        "parse.error" => "Parse error"
+        "invalid.request" => "Invalid Request"
+        "method.not_found" => "Method not found"
+        "invalid.params" => "Invalid params"
+        "internal.error" => "Internal error"
+        _ => "Campaign operation failed"
+    }
+}
+
+priv fn decode_error(raw: str) -> contract.Problem fails { contract.Problem } {
+    let invalid = contract.Problem { kind: "invalid.response" }
+    let body = std.json.decode<ErrorBody>(raw) catch { std.json.Bad { .. } => fail invalid }
+    if !identifier(body.data.kind) || body.code != code(body.data.kind)
+        || body.message.is_empty() || body.data.retry != retry(body.data.kind) { fail invalid }
+    for key in body.data.current.keys_view() {
+        let _ = contract.version(body.data.current.get(key) ?? "") catch { contract.Problem { .. } => fail invalid }
+    }
+    contract.Problem { kind: body.data.kind, current: body.data.current, affected: body.data.affected }
+}
+
+/// Never reflect untrusted parse text, details, or malformed request IDs.
+pub fn error(id: str, problem: contract.Problem) -> str {
+    let body = ErrorBody {
+        code: code(problem.kind), message: message(problem.kind),
+        data: ErrorData {
+            kind: problem.kind.clone(), current: problem.current.clone(),
+            affected: problem.affected.clone(), retry: retry(problem.kind),
+        },
+    }
+    let reply = Reply {
+        jsonrpc: "2.0", id: if identifier(id) { std.json.encode(id) } else { "null" },
+        result: "", error: std.json.encode(body),
+    }
+    framed(std.json.encode(reply)) catch {
+        contract.Problem { .. } => {
+            let fallback = ErrorBody {
+                code: -32000, message: "Campaign operation failed",
+                data: ErrorData { kind: "limit.exceeded", current: Map.new(), affected: [], retry: "stop" },
+            }
+            let small = Reply { jsonrpc: "2.0", id: reply.id, result: "", error: std.json.encode(fallback) }
+            let raw = std.json.encode(small)
+            let out = canonical(raw) ?? raw
+            out.push("\n")
+            out
+        }
+    }
+}
