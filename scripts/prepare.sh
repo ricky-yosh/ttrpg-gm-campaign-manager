@@ -14,7 +14,7 @@ cd "$root"
 
 work=$(mktemp -d build/prepare.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-for name in abi bsqlite ui verify; do
+for name in abi bsqlite image ui verify; do
     src="build/blood-src/pkg/$name"
     dest="pkg/$name"
     test -f "$src/package.blood"

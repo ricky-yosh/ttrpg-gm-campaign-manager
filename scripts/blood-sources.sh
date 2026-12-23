@@ -24,7 +24,7 @@ else
     shasum -a 256 -c SHA256SUMS
 fi
 tar -xzf source.tar.gz
-for package in verify bsqlite ui; do
+for package in abi bsqlite image ui verify; do
     test -s "blood-$revision/pkg/$package/package.blood"
 done
 

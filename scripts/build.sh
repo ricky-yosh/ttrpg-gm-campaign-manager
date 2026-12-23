@@ -14,7 +14,7 @@ for dir in build build/blood-src build/blood-src/pkg pkg; do
         exit 1
     fi
 done
-for name in abi bsqlite ui verify; do
+for name in abi bsqlite image ui verify; do
     src="build/blood-src/pkg/$name"
     dest="pkg/$name"
     if [ ! -d "$dest" ] || [ ! -d "$src" ] || [ -n "$(find "$src" "$dest" -type l -print -quit)" ] ||
