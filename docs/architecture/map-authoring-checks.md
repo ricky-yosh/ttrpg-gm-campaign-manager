@@ -1,6 +1,6 @@
 # Does the second edit preserve the first?
 
-[Mill Lane workflow](map-authoring.md) · **Proposed checks, blocked.** Use a disposable town with the inn, bakery, well, Mill Lane and ferry road. Pin the fixture, kit versions, builds, commands and limits. Compare with hand-authored expected relationships, placements and pixels.
+[Mill Lane workflow](map-authoring.md) · **Proposed workflow checks.** The [Map editor](../../pkg/gmauthor/panel.blood) and [owner](../../pkg/structure/plans.blood) support proposals. Full Mill Lane acceptance remains open. Use a disposable town with the inn, bakery, well, Mill Lane and ferry road. Pin the fixture, kit versions, builds, commands and limits. Compare with hand-authored expected relationships, placements and pixels.
 
 Run owner and tool cases after B/T on Linux and Mac with the real CLI, a second subscriber and a [test GM](presenter-checks.md#test-channels) for privileged actions. Use the native Blood GUI on Mac for the open window and [D](display.md) for physical output.
 

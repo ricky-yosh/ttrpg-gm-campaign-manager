@@ -1,6 +1,24 @@
 # What may Debug do to a campaign?
 
-[Architecture](README.md) · **Dev-only CLI before GUI, unverified.** A separate test tool prepares synthetic cases. The [ordinary CLI and owner](rpc.md) exercise the behavior under test. Proposed commands are illustrative.
+[Architecture](README.md) · **Development only.** The [Debug CLI](../../cmd/labtool/main.blood) prepares disposable cases on a [lab owner](../../cmd/labowner/main.blood). The [ordinary CLI](../../cmd/campaign/README.md) exercises the same campaign operations as a user.
+
+Build both configurations from the [beta guide](../beta.md#building-and-checking-changes). The test launcher passes a private control socket and a fresh data socket to each Debug command. Only help works on its own. Try the named rollback case from the repository root.
+
+```sh
+build/dev/campaign-debug --help
+PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_fault_targets_one_write
+```
+
+Use [Trial](../../tests/lab/host.py) to explore the command set from a development checkout. This example creates a new scratch package, seeds the small `clue-v1` recipe and arms one operation. Leaving the block discards the unused arm and the fixture.
+
+```sh
+PYTHONPATH=tests python3 -B - <<'PY'
+from lab.host import Trial
+with Trial() as trial:
+    trial.clue()
+    print(trial.arm("k9"))
+PY
+```
 
 ## Disposable setup
 

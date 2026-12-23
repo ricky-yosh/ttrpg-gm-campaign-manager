@@ -1,6 +1,6 @@
 # What is campaign truth?
 
-[Architecture](README.md) · **Private by default, runtime pending.** Keep one authoritative model. The proposed records use stable opaque IDs. Treat inverse lists, search results and screen state as projections.
+[Architecture](README.md) · **Private by default.** The [model](../../pkg/model/edits.blood) uses stable record IDs. The [Records editor](../../pkg/gmforms/view.blood) and [ordinary CLI](../../cmd/campaign/README.md) submit guarded changes to one authority. Inverse lists, search results and screen state are projections.
 
 | Stored input | Rule or derived view |
 | --- | --- |

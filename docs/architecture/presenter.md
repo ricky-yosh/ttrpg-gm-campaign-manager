@@ -1,6 +1,6 @@
 # What may reach the projector?
 
-[Architecture](README.md) · **Accepted boundary, unverified.** Only the GM can publish. The proposed read-only Blood UI player surface receives flattened frames matching the GM’s reviewed preview. No player devices, database access, campaign feed or GM window capture.
+[Architecture](README.md) · **The GM alone publishes.** The [Blood player](../../cmd/player/main.blood) receives flattened frames matching the reviewed preview. It runs in a separate process with no database access, campaign feed or GM window capture. Check the [headless results](../../PROGRESS/log.md#beta-integration) separately from [physical display QA](display.md).
 
 ## Private construction
 

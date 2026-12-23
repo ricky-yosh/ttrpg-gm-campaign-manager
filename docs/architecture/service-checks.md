@@ -1,6 +1,6 @@
 # Can the CLI and owner disagree safely?
 
-[Architecture](README.md) · **Proposed J2 checks, blocked on B and T.** Use a disposable owner and real CLI on Linux and macOS, with a second test subscriber. For J2-S.1 and J2-S.5 attach the [trusted test GM](presenter-checks.md#test-channels) without a display. Record the negotiated catalog, fixture, framed traffic, exit statuses, receipts, cursors and head. Run these checks headlessly.
+[Architecture](README.md) · **J2 procedures.** See the [CLI and owner log](../../PROGRESS/log.md#cli-and-owner-integration) for specific results. Full B and T remain open. Use a disposable owner and real CLI on Linux and macOS, with a second test subscriber. For J2-S.1 and J2-S.5 attach the [trusted test GM](presenter-checks.md#test-channels) without a display. Record the negotiated catalog, fixture, framed traffic, exit statuses, receipts, cursors and head. Run these checks headlessly.
 
 Use [Blood properties](verification.md#properties-and-models) for framing and cursor boundaries. Repeat the actual socket and reconnect checks below.
 

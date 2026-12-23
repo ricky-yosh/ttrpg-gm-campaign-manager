@@ -1,6 +1,6 @@
 # What requires a real Mac and projector?
 
-[Architecture](README.md) · **Gate D, blocked on an integrated distribution Mac build, native Blood UI and hardware.** A Linux transcript cannot establish window routing, screen transitions or actual audience pixels.
+[Architecture](README.md) · **Gate D is reserved for manual Mac and projector QA.** The [routing guard](../../pkg/routing/routing.blood) and the [player window](../../cmd/player/main.blood) are implemented. Headless checks cannot establish physical window routing, screen transitions or audience pixels.
 
 Use a disposable campaign and an observer at a physical projector. Record Mac model, OS, build, display topology, resolution, scale and observer notes with synchronized video of the audience output, GM controls and approved preview.
 
