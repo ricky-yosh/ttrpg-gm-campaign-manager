@@ -1,0 +1,283 @@
+namespace presenter;
+
+priv struct Next {
+    priv image: Candidate = Candidate {},
+    priv stage: str = "",
+    priv digest: str = "",
+    priv readUntil: u64 = 0,
+    priv reviewed: bool = false,
+}
+
+/// Volatile per owner. Only the serialized owner queue may call these methods.
+/// A trusted attachment and each Start require fresh, server-issued identities.
+pub struct Owner {
+    priv gm: u64 = 0,
+    priv lastGm: u64 = 0,
+    priv generation: str = "",
+    priv previous: str = "",
+    priv deadline: u64 = 0,
+    priv pendingUntil: u64 = 0,
+    priv queued: bool = false,
+    priv paused: bool = false,
+    priv frame: u64 = 0,
+    priv live: str = "",
+    priv serial: u64 = 0,
+    priv next: Next = Next {},
+    priv output: Vec<str> = [],
+}
+
+pub fn Owner.new() -> Owner { Owner {} }
+
+pub fn control(p: Owner) -> u64 { p.gm }
+
+pub fn armed(p: Owner) -> bool { !p.generation.is_empty() }
+
+pub fn attach(mut p: Owner, gm: u64) fails { contract.Problem } {
+    if p.gm != 0 || gm == 0 || gm == p.lastGm {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    p.gm = gm
+    p.lastGm = gm
+}
+
+/// Revoking output also discards unsent chunks. The runtime closes the channel.
+pub fn player_lost(mut p: Owner) {
+    if armed(p) {
+        p = Owner { gm: p.gm, lastGm: p.lastGm, previous: p.generation }
+    }
+}
+
+pub fn detach(mut p: Owner, gm: u64) -> bool {
+    if gm == 0 || gm != p.gm { return false }
+    player_lost(mut p)
+    p.gm = 0
+    true
+}
+
+pub fn tick(mut p: Owner, nowMs: u64) -> bool {
+    if !armed(p) { return false }
+    if nowMs >= p.deadline {
+        let gm = p.gm
+        return detach(mut p, gm)
+    }
+    if p.pendingUntil != 0 && nowMs >= p.pendingUntil {
+        player_lost(mut p)
+        return true
+    }
+    false
+}
+
+pub fn take_output(mut p: Owner) -> Vec<str> {
+    p.queued = false
+    std.mem.replace(mut p.output, [])
+}
+
+/// A valid delayed ACK from a different generation cannot disturb a new one.
+/// A malformed or ambiguous ACK on the current channel is a safety stop.
+pub fn ack(mut p: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
+    if tick(mut p, nowMs) || !armed(p) { fail contract.Problem { kind: "presenter.delivery" } }
+    let a = packet<Ack>(frame) catch {
+        contract.Problem { .. } => {
+            player_lost(mut p)
+            fail contract.Problem { kind: "presenter.delivery" }
+        }
+    }
+    if a.generation != p.generation && hex(a.generation, 32) {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if a.generation != p.generation || p.pendingUntil == 0 || a.frame != p.frame || a.digest != p.live || p.queued {
+        player_lost(mut p)
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    p.pendingUntil = 0
+}
+
+priv fn stale(candidate: Candidate, rows: Map<str, contract.Row>) -> bool {
+    for id in candidate.dependencies.keys_view() {
+        let expected = candidate.dependencies.get(id) ?? ""
+        if rows.get_view(id) is .Some(row) {
+            if row.version != expected { return true }
+        } else if expected != "0" {
+            return true
+        }
+    }
+    false
+}
+
+pub fn status(p: Owner, rows: Map<str, contract.Row>) -> Status {
+    let outOfDate = stale(p.next.image, rows)
+    Status {
+        generation: p.generation.clone(),
+        mode: if !armed(p) { "stopped" } else if p.paused { "paused" } else { "running" },
+        frame: p.frame,
+        live: p.live.clone(),
+        pending: p.pendingUntil != 0,
+        stage: p.next.stage.clone(),
+        digest: p.next.digest.clone(),
+        width: p.next.image.width,
+        height: p.next.image.height,
+        reviewed: p.next.reviewed && !outOfDate,
+        stale: outOfDate,
+    }
+}
+
+priv fn same(p: Owner, generation: str) fails { contract.Problem } {
+    if generation != p.generation { fail contract.Problem { kind: "conflict.version" } }
+}
+
+priv fn renew(mut p: Owner, now: u64, deadline: u64) fails { contract.Problem } {
+    if deadline <= p.deadline || !valid_deadline(now, deadline) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    p.deadline = deadline
+    p.output.push(line(Lease { generation: p.generation.clone(), deadline }))
+}
+
+priv fn stage(
+    mut p: Owner,
+    request: Stage,
+    candidate: Candidate,
+    rows: Map<str, contract.Row>,
+    digest: str -> str,
+) fails { contract.Problem } {
+    same(p, request.generation)?
+    let n = length(candidate.width, candidate.height)?
+    if !hex(candidate.pixels, n) || !candidate.dependencies.contains(request.source) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let .Some(source) = rows.get_view(request.source) else { fail contract.Problem { kind: "conflict.version" } }
+    if source.body == "null" || stale(candidate, rows) { fail contract.Problem { kind: "conflict.version" } }
+    let hash = fingerprint(candidate.width, candidate.height, candidate.pixels, digest)
+    if !hex(hash, 64) { fail contract.Problem { kind: "invalid.params" } }
+    if p.serial == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+    p.serial += 1
+    p.next = Next { image: candidate.clone(), stage: "${p.serial}", digest: hash }
+}
+
+priv fn preview(mut p: Owner, request: Read) -> str fails { contract.Problem } {
+    same(p, request.generation)?
+    if p.next.stage.is_empty() { fail contract.Problem { kind: "presenter.state" } }
+    if request.stage != p.next.stage { fail contract.Problem { kind: "conflict.version" } }
+    let offset = request.offset
+    let size = p.next.image.pixels.len()
+    if offset >= size || offset > p.next.readUntil || offset % CHUNK != 0 {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let end = std.num.min(size, offset + CHUNK)
+    p.next.readUntil = std.num.max(p.next.readUntil, end)
+    std.json.encode(Preview {
+        generation: p.generation.clone(), stage: p.next.stage.clone(), digest: p.next.digest.clone(),
+        width: p.next.image.width, height: p.next.image.height, offset,
+        pixels: p.next.image.pixels[offset..end].clone(),
+    })
+}
+
+/// The complete immutable delivery is enqueued here. No later row read,
+/// dependency change or redraw can substitute pixels while waiting for ACK.
+priv fn promote(mut p: Owner, now: u64) fails { contract.Problem } {
+    if p.frame == std.u64.MAX || now > std.u64.MAX - ACK_MS {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    p.frame += 1
+    p.pendingUntil = now + ACK_MS
+    p.queued = true
+    p.paused = false
+    p.live = p.next.digest
+    let offset: u64 = 0
+    while offset < p.next.image.pixels.len() {
+        let end = std.num.min(offset + CHUNK, p.next.image.pixels.len())
+        p.output.push(line(Chunk {
+            generation: p.generation.clone(), frame: p.frame, deadline: p.pendingUntil, digest: p.live.clone(),
+            width: p.next.image.width, height: p.next.image.height, offset,
+            pixels: p.next.image.pixels[offset..end].clone(),
+        }))
+        offset = end
+    }
+    p.next = Next {}
+}
+
+priv fn approve(
+    mut p: Owner,
+    method: str,
+    request: Approval,
+    rows: Map<str, contract.Row>,
+    now: u64,
+) fails { contract.Problem } {
+    same(p, request.generation)?
+    if p.next.stage.is_empty() || (method == "presenter.publish" && p.paused) || (method == "presenter.resume" && !p.paused) {
+        fail contract.Problem { kind: "presenter.state" }
+    }
+    if request.stage != p.next.stage || request.digest != p.next.digest || stale(p.next.image, rows) {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if method == "presenter.review" {
+        if p.next.readUntil != p.next.image.pixels.len() { fail contract.Problem { kind: "presenter.state" } }
+        p.next.reviewed = true
+    } else {
+        if !p.next.reviewed { fail contract.Problem { kind: "presenter.state" } }
+        promote(mut p, now)?
+    }
+}
+
+/// Dispatch only post-handshake GM requests, parsed by the bounded wire decoder.
+/// freshGeneration is a new owner nonce after route verification. The digest
+/// callback computes SHA-256. The GM never supplies either value or a Candidate.
+pub fn handle(
+    mut p: Owner,
+    gm: u64,
+    nowMs: u64,
+    method: str,
+    params: str,
+    freshGeneration: str,
+    candidate: Candidate,
+    rows: Map<str, contract.Row>,
+    digest: str -> str,
+) -> str fails { contract.Problem } {
+    if gm == 0 || gm != p.gm { fail contract.Problem { kind: "access.denied" } }
+    if tick(mut p, nowMs) { fail contract.Problem { kind: "presenter.delivery" } }
+    if method == "presenter.status" {
+        if params != "{}" { fail contract.Problem { kind: "invalid.params" } }
+        return std.json.encode(status(p, rows))
+    }
+    if method == "presenter.start" {
+        if armed(p) { fail contract.Problem { kind: "presenter.state" } }
+        let start = read<Start>(params)?
+        if !hex(freshGeneration, 32) || freshGeneration == p.previous || !valid_deadline(nowMs, start.deadline) {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        p.generation = freshGeneration.clone()
+        renew(mut p, nowMs, start.deadline)?
+        return std.json.encode(status(p, rows))
+    }
+    if !armed(p) { fail contract.Problem { kind: "presenter.state" } }
+    if method == "presenter.stop" {
+        same(p, read<Control>(params)?.generation)?
+        player_lost(mut p)
+    } else if method == "presenter.renew" {
+        let lease = read<Lease>(params)?
+        same(p, lease.generation)?
+        renew(mut p, nowMs, lease.deadline)?
+    } else if p.pendingUntil != 0 {
+        fail contract.Problem { kind: "presenter.pending" }
+    } else if method == "presenter.stage" {
+        stage(mut p, stage_request(params)?, candidate, rows, digest)?
+    } else if method == "presenter.preview" {
+        return preview(mut p, read<Read>(params)?)?
+    } else if method == "presenter.pause" {
+        same(p, read<Control>(params)?.generation)?
+        if p.frame == 0 { fail contract.Problem { kind: "presenter.state" } }
+        p.paused = true
+    } else if method == "presenter.continue" {
+        let confirm = read<Confirm>(params)?
+        same(p, confirm.generation)?
+        if !p.paused { fail contract.Problem { kind: "presenter.state" } }
+        if confirm.digest != p.live { fail contract.Problem { kind: "conflict.version" } }
+        p.next = Next {}
+        p.paused = false
+    } else if method == "presenter.review" || method == "presenter.publish" || method == "presenter.resume" {
+        approve(mut p, method, read<Approval>(params)?, rows, nowMs)?
+    } else {
+        fail contract.Problem { kind: "method.not_found" }
+    }
+    std.json.encode(status(p, rows))
+}
