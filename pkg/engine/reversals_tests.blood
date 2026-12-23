@@ -1,0 +1,54 @@
+namespace engine
+
+priv fn status_keys(mut owner: Owner, peer: wire.Session, filter: str) -> Stacks
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let raw = route(mut owner, peer, "history.status", filter, 1) { _key => .None }?
+    decode<Stacks>(raw)?
+}
+
+priv fn reverse_key(mut owner: Owner, peer: wire.Session, method: str, key: str, target: str) -> contract.Receipt
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let params = history.Request { campaign: campaign(owner), epoch: epoch(owner), key: key.clone(), target: target.clone() }
+    let raw = route(mut owner, peer, method, std.json.encode(params), 1) { _key => .None }?
+    decode<contract.Receipt>(raw)?
+}
+
+test "Undo can reach independent work behind a stale edit and never retargets a confirmed key" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-undo-")?
+        defer tmp.close()?
+        let path = tmp.join("session.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = test_client(owner)
+        let session = contract.Put { id: "session:s", body: r#"{"name":"Prep"}"# }
+        let a = contract.Put { id: "npc:n", body: r#"{"name":"Ada"}"# }
+        let b = contract.Put { id: "npc:n", body: r#"{"name":"Bea"}"# }
+        let _ = submit(mut owner, peer, test_edit(peer, "prep", [session]))?
+        let _ = submit(mut owner, peer, test_edit(peer, "a", [a]))?
+        let edit = test_edit(peer, "b", [b])
+        edit.expected.insert("npc:n", "2")
+        let _ = submit(mut owner, peer, edit)?
+        let eligible = r#"{"eligibleOnly":true}"#
+        assert status_keys(mut owner, peer, eligible)?.undo == ["prep", "b"]
+        assert reverse_key(mut owner, peer, "history.undo", "undo-b", "b")?.revision == "4"
+        assert status_keys(mut owner, peer, "{}")?.undo == ["prep", "a"]
+        let status = status_keys(mut owner, peer, eligible)?
+        assert status.undo == ["prep"] && status.redo == ["undo-b"]
+        let stale = try reverse_key(mut owner, peer, "history.undo", "stale", "a")
+        let .Err(e) = stale else { assert false; return }
+        assert e.kind == "conflict.version" && revision(owner) == 4 && storage.lookup(mut owner.db, "stale")?.is_none()
+        assert reverse_key(mut owner, peer, "history.undo", "undo-prep", "prep")?.revision == "5"
+        assert owner.state.rows.get("session:s")?.body == "null"
+        assert status_keys(mut owner, peer, eligible)?.redo == ["undo-b", "undo-prep"]
+        assert reverse_key(mut owner, peer, "history.redo", "redo-prep", "undo-prep")?.revision == "6"
+        assert reverse_key(mut owner, peer, "history.redo", "redo-b", "undo-b")?.revision == "7"
+        assert owner.state.rows.get("session:s")?.body.contains("Prep")
+        assert owner.state.rows.get("npc:n")?.body.contains("Bea")
+        assert status_keys(mut owner, peer, eligible)?.undo == ["redo-prep", "redo-b"]
+        assert revision(owner) == 7 && take_output(mut owner).is_empty()
+    }
+}

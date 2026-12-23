@@ -166,6 +166,8 @@ test "session reversals require a confirmed current key, identity and revision" 
     review(mut s, .Undo)?
     let .Some(read) = s.ordinary.take() else { assert false; return }
     assert read.method == "history.status" && s.privateCall.is_none()
+    let .Call { params: filter, .. } = read.effect else { assert false; return }
+    assert filter == r#"{"eligibleOnly":true}"#
     history_reply(mut s, status)?
     let .Some(seen) = s.reverse.clone() else { assert false; return }
     assert seen.target == "b" && s.privateCall.is_none()
@@ -180,6 +182,25 @@ test "session reversals require a confirmed current key, identity and revision" 
     assert call.method == "history.redo" && call.port == .History
     let params = std.json.decode<history.Request>(call.params)?
     assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
+}
+
+test "a filtered Undo confirmation sends the independent key and cannot follow a newer revision" {
+    let s = connected()?
+    let status = gmview.Reply { method: "history.status", value: r#"{"undo":["prep"],"redo":["undo-b"]}"# }
+    review(mut s, .Undo)?
+    let _ = s.ordinary.take()
+    history_reply(mut s, status)?
+    let .Some(old) = s.reverse.clone() else { assert false; return }
+    assert old.target == "prep"
+    s.c.cache.cursor += 1
+    assert (try reverse(mut s, old)).is_err() && s.privateCall.is_none()
+    review(mut s, .Undo)?
+    let _ = s.ordinary.take()
+    history_reply(mut s, status)?
+    let .Some(current) = s.reverse.clone() else { assert false; return }
+    reverse(mut s, current)?
+    let .Some(call) = s.privateCall.take() else { assert false; return }
+    assert call.method == "history.undo" && std.json.decode<history.Request>(call.params)?.target == "prep"
 }
 
 test "a quiet Follow cue leaves a matched search command usable" {

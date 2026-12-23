@@ -17,6 +17,10 @@ priv struct Roster { members: Vec<str> }
 @derive(std.Json)
 priv struct Stacks { undo: Vec<str>, redo: Vec<str> }
 
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct HistoryFilter { eligibleOnly: bool = false }
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Interval { before: str = "" }
@@ -174,7 +178,12 @@ priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, now
             std.json.encode(LookupResult { receipt })
         },
         "history.status" => {
-            empty(raw)?
+            if decode<HistoryFilter>(raw)?.eligibleOnly {
+                return std.json.encode(Stacks {
+                    undo: history.eligible(owner.stack, owner.state.rows, false),
+                    redo: history.eligible(owner.stack, owner.state.rows, true),
+                })
+            }
             std.json.encode(Stacks { undo: history.keys(owner.stack, false), redo: history.keys(owner.stack, true) })
         },
         "media.get" => media_get(owner, raw)?,

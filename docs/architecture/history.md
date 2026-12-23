@@ -25,6 +25,10 @@ Measure before fixing these numbers. Stop at the first count or byte limit. Coun
 
 [Token drags and fog strokes](map-edits.md#commit-and-reverse) and proposed [structural edits](#structural-map-edits) require a complete reversal at admission. Reject before commit if it cannot fit. Test the general oversized-group behavior in [J1-H.5](journeys.md#j1-history-controls) with a different command.
 
+### Which reversal does the GM confirm?
+
+`history.status` lists retained keys in order. The [desktop](../../pkg/desktop/history.blood) requests `eligibleOnly: true` so the [owner](../../pkg/history/history.blood) skips stale version guards in either direction. A newer version with identical content still conflicts. Confirm one explicit key at the reviewed head and owner generation. Recheck all guards and constraints on submission. Reject a stale selection without substituting another target. [J1-H.1](journeys.md#j1-history-controls) covers the sequence.
+
 ## Structural map edits
 
 Proposed [Apply](map-apply.md#apply-once) retains exact before and after parts, links, fits, protected details, patches and media references in one reversal. Undo the selected edit and its repairs together without regenerating art or restoring a whole map. Redo uses the same recorded choices. Each successful reversal is a fresh guarded commit with its own retry key.

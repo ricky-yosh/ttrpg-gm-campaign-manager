@@ -109,8 +109,9 @@ priv fn read(method: str) -> Spec fails { contract.Problem } {
             example: r#"{"key":"k9"}"#,
         }
         "history.status" => Spec {
-            params: params([]), result: result([field("undo", array(TEXT)), field("redo", array(TEXT))]),
-            limits: "Retained reversal keys in this owner session only.",
+            params: params([optional("eligibleOnly", BOOLEAN)]),
+            result: result([field("undo", array(TEXT)), field("redo", array(TEXT))]),
+            limits: "Retained keys in this owner session, oldest first. eligibleOnly filters to matching version guards. Recheck all constraints on reversal.",
         }
         "activity.list" => Spec {
             params: params([optional("before", VERSION)]), result: bounded(activity()),
