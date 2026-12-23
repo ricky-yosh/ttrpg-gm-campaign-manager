@@ -57,6 +57,18 @@ priv fn call(mut s: State, method: str, move params: str, nowMs: u64) -> gmview.
     gmview.Effect.Call { method: method.clone(), params }
 }
 
+/// The GM display became unsafe. Drop the board before requesting cleanup
+/// so a late move or Finish cannot restore it or create a result. If Start
+/// is in flight, desktop calls suspend again when the session ID arrives.
+pub fn suspend(mut s: State) -> gmview.Effect {
+    if s.game.session.is_empty() { return .None }
+    let finish = puzzle.Finish { session: s.game.session.clone() }
+    s.game = puzzle.Status {}
+    s.notice = "The display changed. Start a new game to play again."
+    if s.pending == "puzzle.finish" { return .None }
+    call(mut s, "puzzle.finish", std.json.encode(finish), s.checked)
+}
+
 /// Expiry and helper loss can happen while the GM is on another tab.
 pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
     if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < 2000 {
@@ -160,6 +172,10 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     }
     if !result.error.is_empty() {
         if result.error == "access.denied" || result.error == "write.uncertain" { lost(mut s) }
+        else if result.error == "display.unsafe" {
+            // An unsent action was refused. Keep only the ID for suspend.
+            s.game = puzzle.Status { session: s.game.session.clone() }
+        }
         else if result.error != "owner.busy" { ended(mut s, result.error) }
         return
     }
