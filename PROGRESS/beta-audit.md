@@ -50,7 +50,7 @@ The release manifest identified local build `78097302`, SHA-256
 
 These results used the original Python process drivers. The links and
 commands below use the [Blood equivalents](../tests/native/README.md)
-in a [prepared checkout](../docs/beta.md#building-and-checking-changes).
+in a [prepared checkout](../docs/builds.md#development-checkout).
 See the [same-build comparison](native-tests.md) for the later driver run.
 
 ```sh

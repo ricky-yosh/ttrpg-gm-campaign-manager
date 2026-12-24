@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Development only.** The [Debug CLI](../../cmd/labtool/main.blood) prepares disposable cases on a [lab owner](../../cmd/labowner/main.blood). The [ordinary CLI](../../cmd/campaign/README.md) exercises the same campaign operations as a user.
 
-Build both configurations from the [beta guide](../beta.md#building-and-checking-changes). The test launcher passes a private control socket and a fresh data socket to each Debug command. Only help works on its own. Try the named rollback case from the repository root.
+Build both configurations using the [build guide](../builds.md#build-and-run). The test launcher passes a private control socket and a fresh data socket to each Debug command. Only help works on its own. Try the named rollback case from the repository root.
 
 ```sh
 build/dev/campaign-debug --help

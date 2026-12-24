@@ -1,6 +1,6 @@
 # Which process trial should I run?
 
-[Beta guide](../../docs/beta.md#building-and-checking-changes) · [Verification](../../docs/architecture/verification.md)
+[Build both configurations](../../docs/builds.md#build-and-run) · [Verification](../../docs/architecture/verification.md)
 
 **Run one suite for the boundary you changed.** Use a prepared checkout
 and the [pinned compiler](../../scripts/blood). Build dev and release first

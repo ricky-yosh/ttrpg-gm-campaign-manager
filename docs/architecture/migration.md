@@ -1,6 +1,6 @@
 # How does a package cross versions?
 
-[Architecture](README.md) · **Proposed.** Upgrade into a new sibling package. Keep the original and an independently verified backup. Use only disposable synthetic fixtures for development.
+[Architecture](README.md) · **Current format only.** [Creation and admission](matrix.md#q09) are separate from [proposed upgrades](matrix.md#q07). No legacy reader is admitted. Use only disposable synthetic fixtures for development.
 
 ## Format and compatibility
 
@@ -22,6 +22,8 @@ separate from file validation.
 The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md#L1895-L1911) describes `campaign.sqlite`, assets, possible WAL and v1–v30 readers. Try a synthetic v30 fixture first because the retired adapter wrote that version. No legacy dialect has qualified. [Format support](matrix.md#open-choices) remains open. Identify each legacy dialect explicitly. SQLite file compatibility alone cannot prove safe admission. Require a qualified reader for each admitted version.
 
 ## Copy, validate, select
+
+**Proposed.** Upgrade into a new sibling package. Keep the original and an independently verified backup.
 
 1. Require exclusive offline access to the source independently of the new format’s lock. If exclusivity cannot be proven for a legacy package, stop. Inventory and hash the entire closed package including sidecars. Copy to independent backup storage, compare byte inventories and reopen a disposable clone for recovery checks. A live database-file copy can omit committed changes, as illustrated by [SQLite WAL persistence](https://github.com/sqlite/sqlite/blob/master/src/wal.c). Prove bsqlite recovery separately under [T](gates.md).
 2. Work on another copy. Recover there, apply ordered version steps with explicit field and ID maps and transaction markers. Preserve linked records and media by digest. Map [membership classifications](model.md) per dialect. Report contradictions, ambiguous labels, missing assets or unsupported fields for resolution. Never infer public permission. Quarantine legacy presentation checkpoints as private, never launch puzzles.

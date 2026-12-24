@@ -1,10 +1,10 @@
 # What changed on this object since my last check?
 
-[Architecture](README.md) · **Proposed.** Give authenticated, trusted local GM tools a read-only query over [retained Activity](history.md). Never expose it to players or the projector. The [local trust model](owner.md) cannot isolate hostile code running as the GM.
+[Architecture](README.md) · **[Read-only history](../../pkg/audit/query.blood) is in the beta.** Authenticated, trusted local GM tools can query [retained Activity](history.md). [Caller isolation](#filter-before-paging) still needs qualification. Never expose it to players or the projector. The [local trust model](owner.md) cannot isolate hostile code running as the GM.
 
 ## One method
 
-`campaign history --target pin:mill-42 --since 120 --related --limit 10 --json` maps to `history.query` in the [RPC catalog](rpc.md). Bind the campaign and epoch at handshake. Use a stable target kind and ID, including for renames and deletions. Start after a revision already disclosed to this scope or supply an opaque cursor via `--cursor`. For a first query or restart without a usable anchor, omit both to request only the currently visible Activity window. Reject unrecognized and unauthorized revision anchors identically. Never probe arbitrary global revisions.
+`campaign --package "$package" history --target pin:mill-42 --since 120 --related --limit 10 --json` maps to `history.query` in the [RPC catalog](rpc.md). Bind the campaign and epoch at handshake. Use a stable target kind and ID, including for renames and deletions. Start after a revision already disclosed to this scope or supply an opaque cursor via `--cursor`. For a first query or restart without a usable anchor, omit both to request only the currently visible Activity window. Reject unrecognized and unauthorized revision anchors identically. Never probe arbitrary global revisions.
 
 The [discovery entry](rpc.md#history-discovery) uses named parameters. Require `target` (stable kind and ID string). Allow optional boolean `related` (default false), integer `limit` and at most one string anchor (`since` as a decimal revision, `cursor` or `checkpoint`). Derive caller and permissions from the authenticated session.
 
