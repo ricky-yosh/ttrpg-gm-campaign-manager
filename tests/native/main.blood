@@ -61,7 +61,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
-        "puzzle" => if mac() { ["J3-P.2"] } else { [] },
+        "puzzle" => if mac() { ["J3-P.2","J3-P.2-pairs","J3-P.2-setups","J3-P.2-rejections"] } else { [] },
         "render" => ["lanes","fog","cards"],
         "gm" => if mac() { ["focus-save"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
@@ -151,7 +151,13 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         for name in ["puzzleprobe","puzzlepreview"] { assert stat("${base()}/build/$name").kind == .File }
     }
     if suite == "gate-r" { paths.append_cloned(["trials/gate-r-dev","trials/gate-r-release"]) }
-    if suite == "puzzle" { paths.push("dev/campaign-puzzle") }
+    if suite == "puzzle" {
+        paths.push("dev/campaign-puzzle")
+        if selected.contains("J3-P.2-setups") {
+            assert stat("${release()}/campaign-puzzle").kind == .File
+            paths.push("release/campaign-puzzle")
+        }
+    }
     for path in paths {
         let file = artifact_path(path)
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
