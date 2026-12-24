@@ -24,3 +24,7 @@ Keep the ID stable. Update its [queue row](queue.md) with the state, evidence or
 - Record source and spec revisions, build, OS, architecture, tools, engine, fixture and commands. Compare expected and observed results, include counts and link retained artifacts. Follow the [evidence and replay rules](../docs/architecture/verification.md#what-counts) for failures too. Exclude campaign data and secrets.
 - Keep the matrix’s backend, CLI and GUI notes aligned with the affected surfaces. When coverage changes, update the owning cases, [journeys](../docs/architecture/journeys.md), matrix and queue together. Reopen affected rows and dependents after a change or counterexample.
 - Run the [documentation checks](../docs/builds.md#reproduce-the-checks) from the repository root. They check links, case routes and dependencies. They grant no runtime credit.
+
+## Local branches
+
+The [pre-squash assignments](log.md#local-branches) are historical. Start new work from the current integration baseline.

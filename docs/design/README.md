@@ -1,6 +1,6 @@
 # Campaign GM design references
 
-Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link below to its owner, implementation and acceptance plan. Use the PNG for layout and visible state, the MP4 for interactions and feedback. Capture the running Mac app with synthetic data under the [UI completion procedure](../architecture/verification.md#ui-completion).
+Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link below to its owner, implementation and [acceptance plan](../architecture/journeys.md). Use the PNG for layout and visible state, the MP4 for interactions and feedback. Capture the running Mac app with synthetic data under the [UI completion procedure](../architecture/verification.md#ui-completion).
 
 **Compare only the stated behavior within the linked scope.** A design does not approve features or prove implementation. **Proposed** and **deferred** work retain their matrix status. **Explore** means the concept has no approved contract. Flag conflicts for review and follow the owning decision.
 
@@ -89,3 +89,13 @@ Distinguish proposed map review (15), exploratory record approval (16), committe
 | --- | --- | --- | --- |
 | 27 | <a name="d27"></a>[Preferences](ui-images/preferences/27-preferences.png) | — | [Q20](../architecture/matrix.md#q20) · [Q49](../architecture/matrix.md#q49)<br>Follow and reduced motion. Report entry only, with Copy qualification deferred. Independent cue, text size and contrast settings are exploratory. |
 | 34 | <a name="d34"></a>— | [Enable reduced motion and observe an agent move](ux-videos/preferences/34-reduce-motion.mp4) | [Q20](../architecture/matrix.md#q20)<br>Static, labeled feedback without motion or fades. Check keyboard access separately. |
+
+## Maintain a reference
+
+Keep the numeric ID stable across filenames and the row anchor. Follow 31 for
+multiple stills. Link the row to each relevant Q and link back from the
+matrix’s owning contract cell. If no requirement owns the concept, mark the
+row [Explore](../architecture/matrix.md#references-awaiting-review) and list
+its numeric link under **References awaiting review** in the matrix.
+Describe the limits here. Keep criteria in the owning decision or case and
+results in the [run log](../../PROGRESS/log.md). Run the [documentation checks](../builds.md#reproduce-the-checks).

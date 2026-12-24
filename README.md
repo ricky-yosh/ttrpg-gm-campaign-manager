@@ -73,13 +73,19 @@ and [process trials](tests/native/README.md). Maintainers can
 
 ## Work on a feature
 
-Start with the [queue](PROGRESS/queue.md#requirements) and follow the same
-Q ID in the [matrix](docs/architecture/matrix.md) to the owning contract,
-code and [acceptance cases](docs/architecture/journeys.md). For UI changes,
-check the [mockups and walkthroughs](docs/design/README.md).
+Start with the [queue](PROGRESS/queue.md#requirements). Click a title or run
+`python3 scripts/check-coverage.py --focus Q18` with that Q ID. The
+[matrix](docs/architecture/matrix.md) links the owner, [design references](docs/design/README.md),
+code, tests and [acceptance cases](docs/architecture/journeys.md).
 Use the [progress guide](PROGRESS/README.md) to find and record evidence.
 
 [Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md) · [Open choices](docs/architecture/matrix.md#open-choices) · [Agent guide](AGENTS.md)
+
+## Documentation style
+
+Keep the architecture index short. Give each decision one focused page
+with its takeaway, a link to its parent and the next useful check.
+Keep coverage in the matrix and [results in the queue](PROGRESS/README.md#updating-a-result).
 
 ## Historical builds and references
 

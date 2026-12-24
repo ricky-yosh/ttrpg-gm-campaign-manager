@@ -71,7 +71,8 @@ class AcceptanceCoverage(unittest.TestCase):
         check("Q05", "accepted", route, "[Model](model.md)", entry)
         with self.assertRaisesRegex(ValueError, "architecture"):
             check("Q05", "accepted", route, "[Study](../research/workspace.md)", entry)
-        for bad in (entry.split("<br>")[0], entry.replace("GUI pending", "GUI code")):
+        for bad in (entry.split("<br>")[0], entry.replace("GUI pending", "GUI code"),
+                    entry.replace("[code]", "[manual]")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check("Q05", "accepted", route, "[Model](model.md)", bad)
 

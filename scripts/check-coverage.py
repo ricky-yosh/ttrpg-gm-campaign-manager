@@ -179,7 +179,7 @@ def check_row(name, scope, route, owner, surfaces):
             status = part.removeprefix(label + " ")
             require(part.startswith(label + " ") and (
                 status in {"—", "blocked", "denied", "manual", "pending", "unsupported"}
-                or re.fullmatch(r"\[(code|partial|manual)\]\(\.\./\.\./(?:cmd|pkg|scripts)/[^)]+\)", status)),
+                or re.fullmatch(r"\[(code|partial)\]\(\.\./\.\./(?:cmd|pkg|scripts)/[^)]+\)", status)),
                 f"{name} invalid {label} entry: {part}")
 
 
