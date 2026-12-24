@@ -18,7 +18,9 @@ A [history query](audit.md) alone grants no access to raw changes, subscriptions
 
 ### Trusted GM calls
 
-Propose the same bounded JSON-RPC framing on the [inherited GM control channel](owner.md#lifetime-and-authority), with a separate method list. Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
+Propose the same bounded JSON-RPC framing on the [inherited GM control channel](owner.md#lifetime-and-authority), with a separate method list. Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [puzzle controls](puzzles.md#private-play), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
+
+The ordinary [setup record](../../cmd/campaign/README.md#start-an-empty-campaign) uses the regular read, write and history grants. A full editor can read its private values. Setup discovery and edits grant no control methods. Start checks the campaign-local setup version and exact installed release. Press and Stage bind to the active game and turn. Finish names the active session.
 
 ## Proposed map tools
 

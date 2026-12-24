@@ -16,12 +16,12 @@ reference. Keep both observations, including negative cases and timeouts.
 | `debug --case release-artifacts` | `PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts` | Signed files, package registration, hashes, symbols and linkage |
 | `diagnostics --case emitter` | `python3 -B tests/diagnostics/test_offline.py` | Platform, architecture, build, closed fields and private default path |
 | `incident` | `python3 -B tests/diagnostics/trial.py` | Denied asset write, intact data, matching offline reports and restored permissions |
-| `gm` | `python3 -I tests/gm/run.py build/dev build/release` | External CLI edit, focus, draft and save |
+| `gm` | `python3 -I tests/gm/run.py build/dev build/release` | External CLI edit, focus, draft, private puzzle setup, play and note save |
 | `player` | `python3 -B tests/player/run.py` | Owner, lease and route loss |
 | `render` | `python3 -B tests/render/run.py` | CoreText cards and unsupported glyph refusal. Repeat both with `--large` for delivery |
-| `puzzle` | `python3 -B tests/reveal/run.py --case J3-P.2` | Reviewed still and separate private result edit |
+| `puzzle` | `python3 -B tests/reveal/run.py --case J3-P.2` | Classic reviewed still and separate private result edit. Additional setup, fault, pin and shipping helper cases run in Blood |
 | `gate-r` | `python3 -B scripts/check-ui.py` | Both build modes, hidden surfaces, composition and blanking |
-| `gate-h` | `python3 -B scripts/check-puzzle.py` | Pinned helper and preview, all 16 scenarios and cleanup |
+| `gate-h` | `python3 -B scripts/check-puzzle.py` | Pinned helper and preview, all 29 scenarios and cleanup |
 
 For `render`, compare the two 960×540 card cases with matching delivery
 settings, including the Mac-only `橋` label. The original map lanes and
@@ -29,8 +29,10 @@ fog trials already matched on Linux. Only the native command still runs
 those, including 2048² fog in the large run.
 
 The last row uses the synthetic development probe. Run the native command
-first to build its two binaries. Both drivers need `sandbox-exec` and Node
-with TypeScript stripping. Never load campaign scripts into this probe.
+first to build its two binaries. Both drivers use `sandbox-exec`
+with the [shipping profile](../../pkg/puzzlerun/process.c). The separate
+[shipping helper case](puzzle_helper.blood) drives the optimized binary directly.
+Use only synthetic input.
 
 Record OS, compiler, hashes, failures and captures under the [evidence rules](../../docs/architecture/verification.md#what-counts).
 A skip earns no credit. Retire shared helpers only after their last caller

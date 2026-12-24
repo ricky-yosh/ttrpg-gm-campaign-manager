@@ -68,7 +68,9 @@ and [toolchain evidence](docs/architecture/gates.md). Maintainers can
   holds Live while the GM stages Next. Resume reveals only the reviewed frame.
   An unchanged player frame requires no app redraws. Safety stops override Pause.
   After display loss or restart, stay blank until the GM re-arms and publishes.
-  Only the GM operates [temporary TypeScript puzzle plugins](docs/architecture/puzzles.md).
+  Play [Nine Lanterns or Rune Pairs](docs/beta.md#run-a-private-puzzle)
+  privately. Reuse a [Blood puzzle package](docs/puzzle-authoring.md) with
+  different clues and presets across campaigns. Only the GM can stage a still.
 - [Preview safe diagnostics](docs/architecture/diagnostics.md) offline through
   the regular CLI or **Settings → Copy Diagnostics**. Copy requires a separate
   action. Reports stay local.

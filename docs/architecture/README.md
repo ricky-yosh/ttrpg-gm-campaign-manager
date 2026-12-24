@@ -11,7 +11,7 @@ Start with [the beta guide](../beta.md) and [CLI examples](../../cmd/campaign/RE
 | Reproduce or explain a failure | [Dev-only Debug](debug.md) · [Offline diagnostics and Copy](diagnostics.md) | [Distribution and privacy](diagnostic-checks.md) |
 | Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac trials](../research/live-map-benchmark.md) |
 | Build or revise a map | [Mill Lane walkthrough](map-authoring.md) · [Decision record](map-decision.md) · [Agent tools](map-tools.md) | [Authoring checks](map-authoring-checks.md) · [Matrix](matrix.md#map-authoring) |
-| Reveal a clue | [Presenter](presenter.md) · [Puzzle plugins](puzzles.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
+| Reveal a clue | [Presenter](presenter.md) · [Blood puzzles](puzzles.md) · [Authoring](../puzzle-authoring.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
 
 [Verification](verification.md) · [Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/architecture-audit.md)
 

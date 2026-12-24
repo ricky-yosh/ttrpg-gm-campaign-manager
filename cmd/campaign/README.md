@@ -32,6 +32,14 @@ campaign --package "$package" get npc:oak
 snapshot. Search matches text, labels, IDs and links without regard to case.
 Use `--type TYPE` to narrow either command. Use `get` for the complete record.
 
+Authorized campaign editors can list, read and edit [private puzzle setups](../../docs/architecture/puzzles.md#private-play)
+using `puzzlesetup:<slug>`. The body requires `name`, `packageId`, `packageVersion`,
+`digest` and the zero-based `setting`. Copy the exact release from the
+[lock](../../scripts/puzzles.lock.json). A trimmed name can use up to 128 UTF-8
+bytes. Optional `clue` and `answer` can use up to 2,048 UTF-8 bytes each.
+Search omits their contents. A setup cannot carry public fields, links or live
+progress. The ordinary CLI cannot start a game, stage a still or publish.
+
 ## Edit with version checks
 
 `put` replaces the full body. Keep fields you want to preserve. Expect `0` only

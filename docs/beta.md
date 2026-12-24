@@ -107,11 +107,27 @@ including mirrored and extra displays, even during setup.
    stop output during Pause. Check the displays and start blank again. Reopening
    a campaign or reconnecting cannot restore a player picture.
 
-In **Puzzles**, start a private game of **Nine Lanterns**. Each press changes
-one light and its immediate neighbors. **Stage puzzle still** captures one
-board. Further play leaves that preview alone. Finish clears the game's
-unpublished still. Choose a session and **Save note** separately to keep a
-result. The [helper](architecture/puzzles.md) runs one bundled game on macOS.
+## Run a private puzzle
+
+1. In **Puzzles**, choose a preset and **Start private game**. In **Nine
+   Lanterns**, light all nine by toggling a lantern and its neighbors above,
+   below, left and right. In **Rune Pairs**, turn over cards to match all four
+   pairs. A mismatch stays visible until the next press.
+2. To prepare a game ahead of time, choose **New setup**. Add a name, private
+   clue and answer, then **Save setup**. Choose **Play** to start it fresh.
+   Make another setup for a different room or campaign. Each holds its own
+   preset and text. Authorized local campaign editors can read these records.
+3. **Edit setup** changes a saved setup. If another editor saves first, use
+   **Keep as new setup** or **Discard draft**. An edit to a setup in play
+   closes its game. If a release is missing, the entry stays saved. Restore
+   the [exact package](puzzle-authoring.md#share-and-update) to play it.
+4. To show the table a board after a move, use **Stage puzzle still**.
+   Inspect **Next**, then [review and publish or resume](#share-only-a-reviewed-view).
+   Only the board goes to the player. More moves leave Next and Live alone.
+5. **Cancel** stops startup. **Finish game** clears this game's unpublished
+   still. After a move, edit the optional result and choose **Save note** for
+   a session or **Discard result**. No moves are saved. Closing or losing
+   the [Mac helper](architecture/puzzles.md) discards the game.
 
 ## Close, back up and troubleshoot
 
@@ -166,8 +182,9 @@ scripts/test.sh --smoke
 The development build adds the [Debug CLI and lab owner](architecture/debug.md).
 Keep them separate from release files. Choose a [focused process trial](../tests/native/README.md)
 after both builds. On a Mac, `scripts/test.sh --trial gm` exercises the hidden
-GM window. `scripts/test.sh --trial puzzle` checks the puzzle and headless
-player. Use `scripts/test.sh --integration` for the [full process suite](builds.md#reproduce-the-checks).
+GM window. `scripts/test.sh --trial puzzle` checks the shipping helper and
+headless player. `scripts/test.sh --trial gate-h` probes isolation. Use
+`scripts/test.sh --integration` for the [full process suite](builds.md#reproduce-the-checks).
 These use disposable campaigns. Keep the [Mac comparisons](../tests/native/mac-comparison.md)
 until the results agree.
 See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing

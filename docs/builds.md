@@ -66,7 +66,7 @@ on disposable data. Linux ARM64 remains a local headless development target.
 The pinned [Rune package](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/package.blood)
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
-require AppKit, CoreGraphics, JavaScriptCore and Mac-specific isolation. Linux desktop, player windows and
+require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
 puzzle delivery are unsupported. The headless tests give no desktop evidence.
 
 ## Choose a run
@@ -105,7 +105,7 @@ If a ruleset required the retired
 Start with [the source build](../README.md#build-from-source). On Ubuntu 24.04
 use Python 3, Clang 18, LLD 18 and OpenSSL headers (`libssl-dev`). Put
 `/usr/lib/llvm-18/bin` first on PATH. On Mac use Xcode Command Line Tools
-and Node 24 for the puzzle checks. From a clean checkout with the pinned
+and the system `/usr/bin/sandbox-exec`. From a clean checkout with the pinned
 compiler selected, use these steps in place of the release build and launch.
 Process checks need the system SQLite runtime (`libsqlite3-0` on Ubuntu)
 as an independent test oracle. The app uses pure Blood bsqlite.
@@ -118,6 +118,8 @@ scripts/blood pkg lock --offline
 git diff --exit-code HEAD -- package.lock tests/package.lock
 python3 scripts/check-coverage.py
 python3 scripts/check-doc-links.py
+python3 -I scripts/puzzles.py --check
+python3 -B -m unittest discover -s scripts/ci
 scripts/test.sh
 BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused
 BLOOD_JOBS=1 scripts/build.sh dev
@@ -136,8 +138,10 @@ the extended storage simulation and applicable Mac comparisons. See the
 [model bounds](../tests/verification/README.md). Run just the affected boundary
 with e.g. `scripts/test.sh --trial ipc` while developing.
 
-On Mac both profiles also run the original bundle comparison after the native checks.
-Full Mac trials need an unprivileged user and `/usr/bin/sandbox-exec`. See the
+On Mac, focused CI follows smoke with `scripts/test.sh --trial puzzle` and
+`scripts/test.sh --trial gate-h`. Full integration runs both, the hidden GM
+workflow when Metal is available, and the Mac comparisons. Both profiles run
+the original bundle comparison below. Use an unprivileged account. See the
 [remaining comparison criteria](../tests/native/mac-comparison.md).
 
 ```sh
@@ -175,8 +179,12 @@ remain separate from automated results.
 - The [app lock](../package.lock) and [driver lock](../tests/package.lock)
   currently contain no external resolutions. The SDK packages are verified
   workspace copies. Regenerate the affected lock offline after intentional
-  dependency changes and review the diff. Changes to the
-  [puzzle source](../cmd/puzzle/lanterns.ts) also require reviewing the generated bundle and digest.
+  dependency changes and review the diff.
+- [Blood puzzle packages](puzzle-authoring.md) are reviewed workspace source.
+  The [registrar](../scripts/puzzles.py) generates the display catalog and helper
+  registry. Build and test entry points check both against the immutable
+  [release pins](../scripts/puzzles.lock.json) before compiling. Only the helper
+  links the game rules in the distribution.
 - The infrastructure job verifies tool downloads and runs actionlint,
   ShellCheck and [zizmor](https://docs.zizmor.sh/audits/#known-vulnerable-actions).
   [Trivy](../scripts/ci/scan-linux.sh) scans recognized dependency manifests
