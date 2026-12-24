@@ -22,7 +22,9 @@ offers article previews and custom snippets.
 [Kanka](https://docs.kanka.io/en/latest/features/mentions.html) resolves mentions
 by ID, limits nested expansion and substitutes plain text for inaccessible targets.
 Use saved excerpts so the GM maintains each fact in one place.
-Related names stay inert to prevent cycles.
+Related names stay inert to prevent cycles. [Foundry journals](https://foundryvtt.com/article/journal/)
+distinguish entry, page and secret content. Resolve each displayed field
+and relationship independently here, including the target's heading.
 
 Show **GM only**, the kind and the saved name where present. Use only these
 [record fields](../../pkg/model/records.blood) and [relationships](model.md).
@@ -37,7 +39,8 @@ Show **GM only**, the kind and the saved name where present. Use only these
 | Encounter | Show whose turn it is from `participants[turn].actor`. Omit statistics, conditions and token details. |
 
 Show up to two related names, in stored link order or stable ID order for
-derived sets. Filter before choosing names. Omit empty or inaccessible
+derived sets. Filter before choosing names. Require access to the source
+relation and target identity before showing a saved link. Omit empty or inaccessible
 details without counts or placeholders. Limit the whole summary to 512 UTF-8
 bytes, including ellipses. Preserve the heading first. Truncate plain text
 at grapheme boundaries. Never expand a second card, load media or fetch URLs.

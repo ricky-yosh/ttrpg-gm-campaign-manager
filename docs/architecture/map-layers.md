@@ -98,6 +98,11 @@ distinguishes object and paint targets. [Krita](https://docs.krita.org/en/refere
 documents pass-through and isolated groups. Campaign GM uses one target to
 prevent accidental edits. Pass-through preserves pixels at unchanged order and visibility.
 
+[Foundry's tile lock](https://foundryvtt.com/article/tiles/) protects
+overlapping drawings. Here the layer list remains available for inspection
+and explicit unlock. The GM can expose a drawing for editing without
+changing what the audience may see.
+
 </details>
 
 ## Guard each change
@@ -109,6 +114,12 @@ Omit these actions from ordinary discovery. Deny forged roles, direct requests,
 generic writes, batches and history calls that would bypass this rule.
 Include layers in dependency checks on map deletion, recalibration and
 [image replacement](rpc.md#private-image-replacement). Preserve unrelated edits.
+
+**Delegation remains open.** Keep artwork changes with the GM. An
+alternative would let a CLI submit a bounded placement or paint plan for
+review. Revisit only with a separate decision on preview fidelity, target
+guards and agent limits. Existing [map tools](map-tools.md) grant no such
+authority.
 
 1. Capture IDs and expected versions at the start. The [owner](owner.md)
    rechecks effective state along both paths, membership and absence, order,

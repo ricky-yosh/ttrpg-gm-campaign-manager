@@ -29,6 +29,12 @@ NPC/faction pairs. Derive rosters from membership edges alone. Reject no-ops, du
 fields, arbitrary paths, inverse lists, access rules, public fields and owner metadata.
 Creation, deletion, encounters, media, maps and puzzles stay outside this workflow.
 
+**Scope for review.** Keep acceptance to one existing record. A batch could
+link new records or combine unlinking with deletion, but would need group
+comparison, explicit removal review and shared conflict handling. Revisit
+that extension separately. A GM who needs a coordinated edit today can
+still use [guarded group Save](save.md#commit-protocol).
+
 ## Who may act?
 
 Extend the [catalog](rpc.md#private-editing-access) and CLI help. Bind discovery
@@ -174,8 +180,11 @@ safety stops. Publishing eligible content still requires fresh staging, review a
 ## Design precedents
 
 [Google Docs](https://support.google.com/docs/answer/6033474?hl=en) supports individual review
-and previews. [GitHub can dismiss stale approvals](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging)
-when the reviewed difference changes. Here field choices produce one fresh comparison.
+and previews. GitHub supports [batching suggestions into one commit](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/incorporating-feedback-in-your-pull-request)
+and [dismissing stale approvals](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-pull-request-reviews-before-merging).
+Here unit choices produce one fresh comparison. This lets the GM keep a
+preferred name without applying half an affiliation or racing a later edit
+between two saves.
 [RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1) describes strong
 preconditions and [RFC 5789 §2](https://www.rfc-editor.org/rfc/rfc5789.html#section-2) requires
 atomic patching. We apply these principles through typed local JSON-RPC and epoch receipts.

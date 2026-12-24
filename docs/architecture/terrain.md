@@ -93,8 +93,13 @@ blue gives `(0,0,32767,32767)`.
 
 ## Bound the work
 
-Use sparse 128 × 128 tiles anchored at map zero. Clip edge tiles. Keep only
-guarded references in campaign rows, snapshots and journal changes. Bind map,
+Use sparse 128 × 128 tiles anchored at map zero. Clip edge tiles.
+[GEGL's aligned copies](https://developer.gimp.org/api/gegl/method.Buffer.copy.html)
+illustrate how unchanged tiles can share storage. Replace only references
+whose bytes or restrictions changed. This bounds writes for small
+corrections and permits exact reversal across renderer updates.
+
+Keep only guarded references in rows, snapshots and journal changes. Bind map,
 leaf, tile coordinates, extent, digest and contributing texture versions.
 Tombstone empty tiles. Never-painted and cleared areas are transparent.
 Store a conservative set of contributing texture **versions** per tile.

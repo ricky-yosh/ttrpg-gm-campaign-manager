@@ -66,6 +66,7 @@ decision before adopting an alternative.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | map-scope | Decide the first authoring workflow, delegation, art and interchange format | proposed | - | pending | [GM direction](../docs/architecture/map-decision.md#decisions-for-the-gm) |
+| editing-scope | Review possible artwork delegation and multi-record offers separately | proposed | - | pending | [Retain the current boundaries](../docs/architecture/matrix.md#open-choices). Neither extension blocks the accepted work. |
 | follow-default | Choose initial Follow activation | proposed | - | pending | [Controls](../docs/architecture/follow.md#follow-controls) |
 | capture-default | Choose initial failure recording behavior | proposed | - | pending | [Log settings](../docs/architecture/diagnostics.md#bound-the-local-log) |
 | formats | Select legacy formats to evaluate | proposed | - | pending | [No import promise](../docs/architecture/migration.md#format-and-compatibility) |

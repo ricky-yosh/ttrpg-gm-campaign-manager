@@ -6,6 +6,11 @@ Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link be
 
 An ID pairs related media. Subjects and states can differ. Letters distinguish stills for one interaction. A dash means no dedicated file.
 
+For [12](#d12), [13](#d13), [16](#d16) and [29](#d29), compare the
+approved behavior. The clips and stills use 1600 × 1000 pixels except the
+1585 × 992 still for 29. Record window size and display scale separately.
+Composition, decoration and control placement remain open.
+
 ## Campaign records
 
 | ID | UI still | UX walkthrough | Contract and limits |
