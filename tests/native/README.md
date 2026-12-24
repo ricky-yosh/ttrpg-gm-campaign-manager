@@ -34,7 +34,7 @@ smoke and distribution checks to this checkout’s own builds.
 | --- | --- |
 | [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
-| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, image transfers and backup locks |
+| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
 | [service](service.blood) | Schemas, reconnects and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |

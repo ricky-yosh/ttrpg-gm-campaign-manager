@@ -3,17 +3,19 @@
 [Storage checks](../../docs/architecture/storage-checks.md#recovery-and-media) · [Old map images](../../docs/architecture/history.md#old-map-images)
 
 Run from the repository root on Linux or macOS with the pinned compiler and
-the local CLI, owner and lab owner. The lab uses inherited GM control and an
-ordered test receiver. The trial closes the Debug channel without using it.
+[matching builds](../../docs/builds.md#build-and-run) of the CLI, owner and lab owner.
+The lab uses inherited GM control and an ordered test receiver. The trial
+closes the Debug channel without using it.
 
 ```sh
-BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=1 scripts/blood test --engine native pkg/engine/chunks_tests.blood
+BLOOD_JOBS=1 scripts/test.sh pkg/engine/chunks_tests.blood
 scripts/test.sh --trial media
 ```
 
 The [process trial](../native/media.blood) uses `build/release` and `build/dev`.
 See the [runner](../native/README.md) for alternate binary directories.
 Each case creates its own disposable package.
+The remaining [Python helpers](trial.py) support the [Mac incident comparison](../native/mac-comparison.md).
 
 - Transfer a 4096 × 2048 P6 image in 97 chunks. Reject malformed, oversized,
   reordered and cross-connection requests. Compare every byte and verify
