@@ -10,14 +10,15 @@ Follow the linked contracts for beta behavior and the [progress guide](../../PRO
 | Question | Studies and limits | Owning contract |
 | --- | --- | --- |
 | Which workspace preferences should persist? | [Panel recall, Zoom and Follow trials](workspace.md) | [Follow](../architecture/follow.md#follow-controls) |
-| Should failure recording start on? | [Recording tradeoffs and fixture options](debug-and-diagnostics.md) | [Local log](../architecture/diagnostics.md#bound-the-local-log) |
+| Should failure recording start enabled? | [Recording tradeoffs and fixture options](debug-and-diagnostics.md) | [Local log](../architecture/diagnostics.md#bound-the-local-log) |
+| Could a browser host puzzles? | [Browser alternatives](../architecture/puzzles.md#candidate-runtime) require a new isolation decision. | [Native helper](../architecture/puzzles.md#beta-runtime) |
 | Would a binary protocol help? | [Codec options](rpc-codecs.md) · [Wire experiments](codec-wire.md) · [Linux byte counts](codec-bytes.md) | [JSON-RPC](../architecture/rpc.md#wire-contract) |
 | When does fog need a packed mask? | [Live updates](live-map-updates.md) · [Synthetic payload sizes](fog-payloads.md) | [Map gestures](../architecture/map-edits.md#preview-and-release) |
 | What does a session cost on battery? | [Replay plan](session-replay.md) · [Mac measurements](session-measurement.md) · [Map benchmark plan](live-map-benchmark.md). No energy result. | [J3-M.1](../architecture/map-checks.md#workload-budget) |
 
 ## Toolchain evidence
 
-- The [Mac](blood-macos.md) and [Linux](blood-linux.md) starter checks record the compiler and linker environments. For a Campaign GM checkout, use the [project build instructions](../../README.md#build-from-source).
+- The [Mac](blood-macos.md) and [Linux](blood-linux.md) starter checks record the compiler and linker environments. Use the [project build instructions](../builds.md#reproduce-the-checks) for Campaign GM.
 - The [Blood verification study](blood-verification.md) superseded the proposed Tear host. The [child process probe](blood-process.md) reduced one synthetic failure. See [runner results by target](../../PROGRESS/queue.md#blood-verification) and the separate [Gate E replay criteria](../architecture/presenter-checks.md#qualification-and-replay).
 
 ## Historical builds and references

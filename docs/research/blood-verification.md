@@ -1,8 +1,9 @@
 # Does released Blood cover the planned Tear pilot?
 
-[Verification plan](../architecture/verification.md) · **Yes for the testing
-primitives. Real app replay still needs qualification.** No current acceptance
-case needs a separate Tear installation, TypeScript host, model or replay suite.
+[Verification plan](../architecture/verification.md) · **Blood replaced the proposed Tear host.**
+These Mac probes cover the released testing primitives. See [native process trials](../../tests/native/README.md)
+for the app and [Gate E](../architecture/presenter-checks.md#qualification-and-replay)
+for the separate generated replay requirement.
 
 ## What changed
 
@@ -65,7 +66,8 @@ export PATH="$HOME/.blood/bin:$PATH" BLOOD_NO_VERDICT_CACHE=1
 
 Default, forced native and release each executed and passed the same 330
 upstream tests with zero skips or refusals. The [interactive pipe test](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/std/sys/process/io_tests.blood#L106-L159)
-passed 1/1. Linux has [starter evidence](blood-linux.md) only.
+passed 1/1. The [Linux starter](blood-linux.md) and [Linux application trials](../../PROGRESS/native-tests.md)
+do not qualify the [Linux runner](../../PROGRESS/queue.md#blood-verification).
 
 For a negative control, run `blood new hello` here. Append the
 [pagination example](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/README.md#find-a-pagination-error)

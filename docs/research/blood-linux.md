@@ -4,10 +4,17 @@
 
 ## Set up the toolchain
 
+For Campaign GM, use the [project bootstrap](../../scripts/bootstrap-blood.sh)
+and [Linux build instructions](../builds.md#reproduce-the-checks). The steps
+below reproduce the standalone compiler probe.
+
 Use the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19) on an [x86-64-v3 host with glibc 2.27+ and Clang 16+](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/README.md#get-started).
 
 - For the tested setup put **Clang and LLD 19.1.7** on `PATH`. With Debian 13’s `clang-19` and `lld-19` packages, use `export PATH="/usr/lib/llvm-19/bin:$PATH"`.
 - Have the native C development files (`libc6-dev` and `libgcc-14-dev` here), `curl`, `sha256sum`, `tar` and `gzip` available. The final linker check uses `readelf` from `binutils`.
+
+<details>
+<summary>Original upstream installer, which changes the user default</summary>
 
 Read the [Blood skill](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/skills/blood/SKILL.md) and inspect the [installer](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh). It checks the release archive against `SHA256SUMS.txt`, installs the compiler and standard library under `~/.blood` and selects this version as the user default. Skip installation if already set up.
 
@@ -24,6 +31,8 @@ export PATH="$HOME/.blood/bin:$PATH"
   sh install.sh --repo anomalyco/blood --version 0.0.19 --root "$HOME/.blood"
 )
 ```
+
+</details>
 
 ## Run the starter
 

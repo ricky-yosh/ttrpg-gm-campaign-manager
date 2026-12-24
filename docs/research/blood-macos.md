@@ -8,11 +8,18 @@ Campaign GM still needs [bsqlite and native UI qualification](../architecture/ga
 
 ## Set up the toolchain
 
+For Campaign GM, use the [project bootstrap](../../README.md#build-from-source)
+and [starter check](../../scripts/check-blood.sh). The steps below reproduce
+the standalone compiler probe.
+
 [Blood v0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19)
 [requires macOS 15+ on Apple Silicon and Xcode Command Line Tools](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/README.md#get-started).
 Use a native terminal. `uname -sm` should print `Darwin arm64`. If
 `xcrun --find clang` fails on a fresh Mac, install the tools with
 `xcode-select --install` before continuing.
+
+<details>
+<summary>Original upstream installer, which changes the user default</summary>
 
 Read the [Blood skill](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/skills/blood/SKILL.md)
 and inspect the [installer](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh).
@@ -31,6 +38,8 @@ verifies the Mac archive against `SHA256SUMS.txt` and sets the user default.
   sh install.sh --repo anomalyco/blood --version 0.0.19 --root "$HOME/.blood"
 )
 ```
+
+</details>
 
 ## Run the starter
 

@@ -8,7 +8,7 @@
 | Right half, 32,768 cells | 7,284 | 313,768 | 3,641 | 11,092 |
 | Checkerboard, 16,384 cells | 227,883 | 156,968 | 222,503 | 11,092 |
 
-Each column uses the same envelope, guards and LF. The first carries a complete resulting map with an image digest. The others carry only the edit. Adjacent spans merge in the half-map snapshot. Totals over the [64 KiB trial limit](codec-wire.md#challenge-both-endpoints) would be rejected. This measures no replies, journal, inverse, rendering, player frames, timing or power.
+Each column uses the same envelope, guards and LF. The first carries a complete resulting map with an image digest. The others carry only the edit. Adjacent spans merge in the half-map snapshot. Totals over 64 KiB would fail the [codec experiment](codec-wire.md#challenge-both-endpoints). The [beta uses different limits](../architecture/sync.md#large-replies). This measures no replies, journal, inverse, rendering, player frames, timing or power.
 
 ## Reproduce the size comparison
 

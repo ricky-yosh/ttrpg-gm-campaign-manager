@@ -2,7 +2,7 @@
 
 [Architecture](../architecture/README.md) · **Research only.** [PR #6](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/6) recorded top command search, a quiet offscreen cue, live pinned Activity and explicit Show on Map. [Follow](../architecture/follow.md) owns that workflow and [J2-L](../architecture/journeys.md#j2-live-comparisons) checks it. Persistence across launches is still open.
 
-The standalone brief proposes trying Follow on first. Compare it with Follow off while typing in [J2-L.2 and J2-L.5](../architecture/journeys.md#j2-live-comparisons). Activation and timing remain open. Keep the following trials inside the [GM boundary](../architecture/follow.md#gm-only).
+The [beta starts with Follow off](../architecture/follow.md#follow-controls). The standalone brief proposed trying it on first. Compare both while typing in [J2-L.2 and J2-L.5](../architecture/journeys.md#j2-live-comparisons). The long-term default and timing remain open. Keep the following trials inside the [GM boundary](../architecture/follow.md#gm-only).
 
 - Start Quiet. Try one optional side panel for Prep, Live Session or Activity. Pin Live Session, visit Prep temporarily, quit cleanly and reopen. Revalidate the document. Recall only the pinned tool, width, visibility and filter for that GM, Mac, campaign and epoch. Choose the session afresh. Hide and narrow windows collapse the panel. Unpin removes recall. No restored cues, player window or approvals.
 - Try one explicitly requested read-only result in space already reserved in Activity. Cancel the invitation on Hide, tool switch, clear, access loss or disconnect. Never fill a hidden panel. A reply must not open a panel, reflow notes, change focus or move the camera.
