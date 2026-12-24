@@ -6,6 +6,7 @@ unset CDPATH BLOOD_DB
 cd "$(dirname "$0")/.."
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 export BLOOD_SRC="$PWD/build/blood-src"
+python3 -I scripts/puzzles.py --check
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
