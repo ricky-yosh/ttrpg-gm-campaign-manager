@@ -54,6 +54,8 @@ for [Nine Lanterns](lanterns.blood), [Rune Pairs and setup reuse](puzzles.blood)
 Run [gate-h](sandbox.blood) separately for development probes under the
 shipping `sandbox-exec` profile. The [hidden GM window](../gm/window.blood)
 also exercises private setup, play, concurrent editing and a separate note save.
+It inspects the Stage action against a synthetic blank status. The separate
+puzzle trials check actual approval and delivery to the test receiver.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 

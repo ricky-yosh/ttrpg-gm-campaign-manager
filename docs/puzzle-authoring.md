@@ -124,6 +124,8 @@ Share just the four files in the named directory, with the release ID, version, 
 
 The release digest is SHA-256 over `package.blood`, `puzzle.json` and `game.blood` in that order. For each file concatenate its name, a NUL byte, its decimal ASCII byte count, another NUL and the exact bytes. Test-only changes do not change the runtime digest. A digest detects changes relative to an already trusted pin. It does not identify the author.
 
+Treat the lock as reviewed source. Check its diff against the previous release. An install cannot rebind an existing ID and version. A build checks its current checkout, so a manual rewrite of both the lock and the package requires source review to detect. A different digest still cannot run an old saved setup or rewrite it.
+
 - **Same release** — Reinstalling identical files is a no-op. `python3 -I scripts/puzzles.py --refresh` repairs generated outputs from checked pins. Neither operation opens campaigns or contacts the owner.
-- **New release** — Keep the ID. Use a new integer version and directory/namespace, such as `gamethreekeys2`. Install alongside v1. Changing pinned production bytes in place fails the build. Preserve old releases so saved setups keep working.
+- **New release** — Keep the ID. Use a new integer version and directory/namespace, such as `gamethreekeys2`. Install alongside v1. Changing production bytes without changing the pin fails the build. Preserve old releases so saved setups keep working.
 - **Missing release** — The GM can still open the campaign and see the saved entry. Reinstall the exact release and rebuild to play it. To switch an available setup to another preset or release, choose **Edit setup** and **Save setup**. Keep a separate setup if both are needed.

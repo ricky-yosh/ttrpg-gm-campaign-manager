@@ -48,6 +48,28 @@ priv fn type_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract
 
 priv fn puzzle_panel() -> ui.Id { ui.key("root").child("workspace").child("puzzles") }
 
+// Inspect the actual GM strip against a blank synthetic status. Never arm
+// a route, send the action or admit a private field into the Stage request.
+priv fn check_stage_button(mut s: State, expected: bool) fails { contract.Problem } {
+    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.player") }
+    s.table.current.mode = "running"
+    s.table.current.generation = "fixture"
+    defer { s.table.current = stopped() }
+    let v = ui.View.empty<Msg>(900.0, 64.0)
+    table_bar(s, mut v)
+    let found = false
+    for msg in v.msgs {
+        if msg is .Show(intent) {
+            let request = command(s.table, intent, 0)?
+            if found || request.method != "presenter.stage" { fail issue("probe.action") }
+            let stage = presenter.stage_request(request.params)?
+            if stage.generation != "fixture" || stage.source != selected(s) { fail issue("probe.stage") }
+            found = true
+        }
+    }
+    if found != expected || s.press.is_some() { fail issue("probe.button") }
+}
+
 /// The Metal host stays headless. Admit private controls during service only,
 /// without a player route or a Presenter action. Wait for the mounted button.
 priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
@@ -128,9 +150,11 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     for revision in [4u64, 5u64] {
         puzzle_step(mut r, mut s, mut channel, mut link, revision, button, true)?
         if !selected(s).is_empty() { fail issue("probe.stale") }
+        check_stage_button(mut s, false)?
         puzzle_step(mut r, mut s, mut channel, mut link, revision, center, true)?
         puzzle_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
         if !selected(s).ends_with("_1") || !allowed_source(s, selected(s)) { fail issue("probe.move") }
+        check_stage_button(mut s, true)?
         if revision == 4 {
             ipc.write(mut driver, wire.result(play, "{}")?, 1000)?
             // A concurrent CLI edit must revoke this board before replay.

@@ -166,6 +166,8 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let changed = first.n("setting",1).s("answer","PRIVATE REVISED ANSWER")
     let guard = obj().s("puzzlesetup:one","2")
     let _ = t.change("selected-row",obj().put("puzzlesetup:one",changed),guard,false)
+    // The next GM request must see the revocation even before any Presenter call.
+    t.control.deny("puzzle.finish",obj().s("session",session),"conflict.version")
     t.control.deny("presenter.resume",proof,"presenter.state")
     assert t.status() == paused && t.control.get("puzzle.status") == puzzle_status("",0,0,false)
     t.control.deny("puzzle.start",request,"conflict.version")

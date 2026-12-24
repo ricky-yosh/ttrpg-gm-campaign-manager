@@ -144,6 +144,8 @@ def campaign(binaries, options):
     exchange(("campaign.edit", edit, receipt),
              ("campaign.edit", dict(edit, key="stale"), "conflict.version"),
              ("campaign.edit", dict(edit, key="foreign", epoch="wrong"), "access.denied"),
+             ("puzzle.start", {}, "access.denied"),
+             ("puzzle.status", {}, "access.denied"),
              ("presenter.publish", {}, "access.denied"),
              ("presenter.resume", {}, "access.denied"),
              ("debug.arm", {}, "method.not_found"))

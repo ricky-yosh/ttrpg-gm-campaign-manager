@@ -38,7 +38,7 @@ priv fn cli_offline(c: Cli, path: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let meta = c.call(["--help"])
     assert meta.text("source") == "local" && help.contains("Static command reference")
     c.deny(["--capability", "history.query", "--help"], "invalid.params")
-    for hidden in ["debug.", "history.clear", "presenter.", "map.apply", "map.review", "media.collect"] {
+    for hidden in ["debug.", "history.clear", "presenter.", "puzzle.", "map.apply", "map.review", "media.collect"] {
         assert !help.contains(hidden) && !meta.raw().contains(hidden)
     }
     for name in ["npc.get", "npc.update", "history.query", "map.propose"] {
@@ -191,6 +191,27 @@ priv fn cli_edit(c: Cli, local: Cli, binding: J) needs { OS, std.sys.Env } {
     assert restored.call(["list", "--type", "npc"]).get("records") == array([])
 }
 
+// A headless editor can prepare a setup even when that release is unavailable.
+priv fn cli_puzzle(c: Cli, binding: J) needs { OS, std.sys.Env } {
+    let id = "puzzlesetup:gate"
+    let body = obj().s("name", "West gate").s("packageId", "absent").n("packageVersion", 3)
+        .s("digest", repeat("a", 64)).n("setting", 1).s("clue", "Moonlight").s("answer", "Opal")
+    let create: Vec<str> = ["put", id.clone(), body.raw(), "--campaign", binding.text("campaign"),
+        "--epoch", binding.text("epoch"), "--key", "prepare-gate", "--expect", "0"]
+    let version = c.call(create).text("revision")
+    assert c.call(["types"]).get("types").num("puzzlesetup") == 1
+    let summary = array([obj().s("id", id).s("label", "West gate").s("version", version)])
+    assert c.call(["list", "--type", "puzzlesetup"]).get("records") == summary
+    assert c.call(["search", "WEST", "--type", "puzzlesetup"]).get("records") == summary
+    for secret in ["Moonlight", "Opal"] {
+        assert c.call(["search", secret.clone()]).get("records") == array([])
+    }
+    assert c.call(["get", id.clone()]).get("body") == body
+    c.deny(["--capability", "catalog", "get", id.clone()], "access.denied")
+    c.deny(["describe", "puzzle.start"], "method.not_found")
+    assert c.call(["head"]).text("revision") == version
+}
+
 priv fn cli_fog(c: Cli) needs { OS, std.sys.Env } {
     let binding = c.call(["hello"]).only(["campaign", "epoch"])
     let seed = binding.merge(json(r#"{"key":"seed","rows":[{"id":"map:m","body":{"name":"Field","width":2048,"height":2048,"fogWidth":2048,"fogHeight":2048}},{"id":"fog:f","body":{"map":"map:m"}}],"expected":{"map:m":"0","fog:f":"0"}}"#))
@@ -217,6 +238,7 @@ priv fn cli_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     cli_media(c)
     cli_catalog(c, local)
     cli_edit(c, local, hello)
+    cli_puzzle(c, hello)
     let _ = local.call(["create", "$root/fog.campaign"])
     cli_fog(Cli { root: root.clone(), path: "$root/fog.campaign" })
 }
