@@ -1,54 +1,33 @@
 # Campaign GM progress
 
-[Product brief](../README.md) · [Delivery order](../docs/architecture/milestones.md) · [Requirements](../docs/architecture/matrix.md) · [Dependency queue](queue.md)
+[Beta guide](../docs/beta.md) · [Delivery order](../docs/architecture/milestones.md) · [Open choices](../docs/architecture/matrix.md#open-choices)
 
 ## Where to resume
 
-Start a local branch from `main`. See [native test comparisons](native-tests.md),
-[native puzzle checks](native-puzzles.md), [beta audit regressions](beta-audit.md)
-and the [integration log](log.md) for
-revisions, checks and limits.
-[The queue](queue.md) links all 53 requirements to the acceptance steps
-and dependencies. Feature work can
-proceed while specialist qualification is outstanding.
+1. Find the feature in the [dependency queue](queue.md#requirements). Read its scope, state, prerequisites and evidence by target. A missing qualification limits what you can claim. Independent beta work can continue.
+2. Find the same Q ID in the [matrix](../docs/architecture/matrix.md). Follow its owning contract and acceptance cases. For UI work, compare the [design references](../docs/design/README.md) with the GM workflow.
+3. Choose a [focused check](../docs/architecture/verification.md) for the change. For a process boundary, use the [native trial index](../tests/native/README.md) with matching builds. Use disposable synthetic fixtures only.
 
-1. Start with [the beta guide](../docs/beta.md) and the [remaining work](log.md#open-work). Keep a single writer for CLI and desktop.
-2. Run `scripts/test.sh pkg/NAME` on a prepared checkout and the matching [process case](../tests/native/README.md) when a boundary changes.
-3. Use `scripts/test.sh --smoke` with both builds for a periodic CLI, permission, rollback and player privacy check.
-4. Keep physical displays, power loss, exhaustive exploration and extended performance measurements on the [manual QA list](log.md#deferred-and-manual-checks). Leave existing campaigns closed.
+## Find a run
 
-## Local branches
-
-This table records work allocation before the [beta squash](log.md#hosted-beta-checks)
-on 2026-12-23 UTC. The original worker tips were ancestors of `codex/dev`.
-New work does not require these local branches.
-
-| Area | Branches |
+| Question | Evidence |
 | --- | --- |
-| Integration, progress and checks | `codex/dev`, `codex/ledger`, `codex/ci` |
-| GM forms and Linux | `codex/qualification`, `codex/linux` |
-| Owner, IPC, storage and package lifecycle | `codex/runtime`, `codex/ipc`, `codex/storage`, `codex/package`, `codex/mediatest` |
-| Records, launcher, puzzle view, history and access | `codex/model`, `codex/history`, `codex/audit` |
-| Protocol, clients and recovery | `codex/wire`, `codex/cli`, `codex/sync`, `codex/client` |
-| Live maps and proposed authoring | `codex/maps`, `codex/structure`, `codex/roads`, `codex/artwork`, `codex/bench` |
-| Presentation, diagnostics and independent tests | `codex/presenter`, `codex/diagnostics`, `codex/debugdriver`, `codex/verification`, `codex/replay` |
-| Blood desktop, player and puzzles | `codex/desktop`, `codex/player`, `codex/puzzle` |
+| Which regressions did the beta audit reproduce? | [Linux fixes, checks and an unexplained refusal](beta-audit.md) |
+| Did the native process drivers reproduce earlier observations? | [Linux trials](native-tests.md) · [Apple Silicon comparisons](native-tests.md#apple-silicon-comparisons) |
+| What did the Mac helper and hidden GM window exercise? | [Native puzzle checks](native-puzzles.md#integrated-mac-checks) · [Qualification limits](native-puzzles.md#qualification-limits) |
+| Which build ran, and what still needs manual testing? | [Integration log](log.md) · [Deferred and manual checks](log.md#deferred-and-manual-checks) |
 
 ## Updating a result
 
-Edit one row in [the queue](queue.md) and link its evidence. Record partial progress
-by target in that cell or link a detailed run record. Keep verification separate from feature delivery. A prerequisite describes what is
-needed to close a row. It does not prevent independent probes or implementation work.
+Keep the ID stable. Update its [queue row](queue.md) with the state, evidence or blocker for each affected target. Use the [matrix definitions](../docs/architecture/matrix.md#evidence-rules) for scope and state. A successful experiment cannot approve an open choice.
 
-- **Scope** follows the [matrix](../docs/architecture/matrix.md#evidence-rules). `accepted` tracks chosen behavior or delivery order, `proposed` a design or test, `candidate` an alternative or trial value, and `deferred` later work. Scope and execution are independent. A test result alone cannot approve a design.
-- **State** starts `pending` or `blocked`. Record the missing prerequisite in `Needs` or name the blocker. Use `active` for work underway. Use `manual` for deferred QA, with a reason and no passing credit. `implemented` requires a linked code revision and reproducible build. `verified` requires a linked passing record for that scope and all prerequisites. Link failures as `failed`. Mark unavailable options `unsupported` with the reason. Neither counts as a pass.
-- **Evidence** identifies the exact source, spec and build revisions, OS and architecture, pinned tools, engine, commands, fixture, expected and actual observations, counts and retained artifacts. Keep original and reduced failures, identity, seeds, tokens or schedules, manifests and captures under the [replay rules](../docs/architecture/verification.md#what-counts). Reopen affected rows and their dependents after a change or counterexample. Never include campaign data or secrets.
+- Record source and spec revisions, build, OS, architecture, tools, engine, fixture and commands. Compare expected and observed results, include counts and link retained artifacts. Follow the [evidence and replay rules](../docs/architecture/verification.md#what-counts) for failures too. Exclude campaign data and secrets.
+- Keep the matrix’s backend, CLI and GUI notes aligned with the affected surfaces. When coverage changes, update the owning cases, [journeys](../docs/architecture/journeys.md), matrix and queue together. Reopen affected rows and dependents after a change or counterexample.
+- Run the [documentation checks](../.github/workflows/docs.yml) from the repository root. They check links, case routes and dependencies. They grant no runtime credit.
 
-Run `python3 scripts/check-coverage.py` and `python3 scripts/check-doc-links.py`
-from the repository root. The [coverage check](../scripts/check-coverage.py) compares
-all matrix tables, architecture case definitions, J3 step numbers and gates with
-the queue and checks its dependencies. It verifies that each case ID in a matrix
-verification cell links to the heading that defines it, including cases on
-separate pages such as [diagnostics](../docs/architecture/diagnostic-checks.md).
-It cannot assess the quality of a run, prove that the product brief is
-exhaustive or grant runtime credit.
+```sh
+python3 scripts/check-coverage.py
+python3 scripts/check-doc-links.py
+python3 -B scripts/test-coverage.py
+git diff --check
+```
