@@ -1,6 +1,6 @@
 # How does the GM review a proposed record edit?
 
-[Q57 in the matrix](matrix.md) · [Design 16](../design/README.md#d16) · **Accepted scope. Implementation and verification pending.**
+[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted scope. Implementation and verification pending.**
 
 An agent can offer a private edit for the GM to decide later. In Records on Mac,
 open Mara Venn and choose **Review agent proposal**. Compare **Current** “Miller”
@@ -31,7 +31,9 @@ Creation, deletion, encounters, media, maps and puzzles stay outside this workfl
 
 ## Who may act?
 
-Extend the [catalog](rpc.md#catalog-boundaries) and CLI help. Bind discovery and dispatch to current grants.
+Extend the [catalog](rpc.md#private-editing-access) and CLI help. Bind discovery
+and dispatch to current grants. A proposal-only connection has no direct write
+capability. A direct writer can continue to edit without sending an offer.
 
 | Caller | Operations and limits |
 | --- | --- |
@@ -45,17 +47,26 @@ affected fields, old and new references, derived effects and retained values und
 Filter before counts, hints and paging. Return the same unavailable result for missing and
 hidden offers. IDs, keys, labels and declared actors grant no authority.
 
-Record the authenticated account and scope, grant and policy versions, origin channel and
-declared actor (human, agent or unknown). Store no credentials. Require [caller continuity](audit.md#filter-before-paging)
-for creator operations across processes. A new CLI cannot claim an old scoped identity after its
-[owner-bound proof](../../pkg/runtime/sessions.blood) expires. The OS account boundary cannot
-isolate hostile agents running as that user.
+Record the verified author scope, grant and policy versions, origin channel and
+declared actor (human, agent or unknown). Store no credentials. Use that same
+scope for the per-author quota and [continuity checks](audit.md#filter-before-paging).
 
-A fresh GM attach after normal reopen can review a local account’s offer independently.
-Re-evaluate that account’s current proposal and read grants, capped by the stored scope.
-Disconnect alone leaves the offer eligible. Block acceptance on revocation or if eligibility
-depends on an identity lost at restart. An authorized GM may reject that version without
-exposing blocked values. Require a fresh authorized offer to proceed.
+- **Full local account.** All full-grant ordinary clients authenticated as
+  [local](../../pkg/runtime/sessions.blood) share one author. For continuity,
+  require the same installation and independently checked OS account binding
+  as at submission. Match a non-secret installation identifier from private
+  local state and the [peer account](../../pkg/ipc/posix.c), never a package
+  assertion alone. On reopen the fresh owner must rederive local grants under
+  current policy, capped by the recorded scope. No per-agent isolation follows.
+- **Restricted session.** Bind the offer to owner instance and scoped caller.
+  Resumption requires the original proof and grant set. Exit alone preserves
+  the offer while the owner retains the binding. Expiry, eviction or restart
+  prevents reclaiming it, even by another session with identical grants.
+
+Block acceptance if either party's authority is revoked or cannot be proved.
+For an unresumable author, an independently authorized GM may close the
+blocked version by rejection without receiving restricted values. Accepting
+the intent requires a fresh authorized offer. No new grant revives an old review.
 
 ## Hand off and revise
 
@@ -71,6 +82,12 @@ exposing blocked values. Require a fresh authorized offer to proceed.
 4. Creator withdrawal or GM rejection closes the exact pending version even when stale.
    The first valid transition wins. A late request cannot retarget a replacement or reopen
    an accepted, rejected or withdrawn offer. A fresh lookup reports the current status.
+
+Keep a private decision record for the epoch with offer ID and version, author
+and deciding scope, owner-assigned order, outcome, selected and excluded unit
+names, digest and any content receipt link. Show the creator only authorized
+status. Superseded versions retain lineage and receipt identity without old
+proposal text. Do not use this ledger to reconstruct cleared Activity.
 
 ## Compare in Records
 
@@ -105,7 +122,8 @@ The [current format](../../pkg/storage/state.blood) checks exact tables and one 
 per revision. Persist each submit, replace, withdraw or reject with its separate receipt
 atomically. Leave records, revision, journal, Activity, reversal stacks and sync cursor intact.
 
-Require a fresh key per mutation. Separate lifecycle keys from [Save keys](save.md#commit-protocol)
+Require a fresh key per mutation. Use a [Save key](save.md#commit-protocol)
+for acceptance and a separate namespace for all other lifecycle operations
 within a campaign and epoch. Bind each to the canonical command, authenticated caller and
 authority class. Retain minimal results and digests for the epoch. After authorization check
 receipts **before** live offer, review or version checks. Exact retries return the original
@@ -143,10 +161,13 @@ Restore and upgrade start a new epoch. Leave old offers, receipts and operations
 Trial limits are 64 open offers per campaign, 16 per author, 8 MiB combined, 256 KiB per
 encoded offer including guards, 64 referenced records and 16 summaries per page.
 Enforce [wire limits](rpc.md#wire-contract). Reserve room to close offers. Refuse excess work
-before writing. Never evict pending offers silently. Measure open time, list latency, receipt growth
-and typing responsiveness under load.
+before writing. Never evict pending offers to make room. Measure open time,
+list latency, receipt growth and typing responsiveness under load. Fetch
+details on demand. Coalesce inbox refreshes and cancel superseded reads.
+Trial a 100 ms p95 for the first local summary page on a warm owner with
+a full inbox. Never block keystrokes or delay a safety stop to finish review.
 
-Keep proposal data out of snapshots, search, Activity, diagnostics, [Next and player output](presenter.md).
+Keep proposal data out of ordinary snapshots, search, Activity, diagnostics, [Next and player output](presenter.md).
 Acceptance invalidates only affected Next approvals. Live stays fixed even during Pause, subject to
 safety stops. Publishing eligible content still requires fresh staging, review and explicit Publish or Resume.
 

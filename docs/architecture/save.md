@@ -27,6 +27,15 @@ The session lasts from [owner open to package close](owner.md). A client reconne
 
 For proposed [structural map edits](map-apply.md#apply-once), Save excludes unaccepted work. Apply installs any new immutable media before referencing it and commits the placement, changed links and dependent fixes together. A crash cannot leave a moved building with half its repairs. Reopen from accepted records without running a generator.
 
+### Ordinary record proposals
+
+The [private offer lifecycle](record-proposals.md#save-once) has its own
+idempotent transactions. It never advances the content revision by itself.
+Only explicit acceptance closes the offer and commits the reviewed edit
+in one transaction. Ordinary Save excludes pending offers. Keep pending
+payloads out of exported history and diagnostics. Apply the same exclusive
+recovery rules to both kinds of transaction.
+
 ## Failure semantics
 
 On a storage error with an unknown commit outcome (`storage.unknown`), stop serving requests, close the handle and reopen under exclusive ownership. On ambiguous I/O or a lost reply, suspend dependent edits. Look up the key through the authorized owner in the same epoch after earlier work settles. A matching receipt settles the outcome, even if Undo has since expired. Only a confirmed absence after recovery permits resubmission of a still-valid command. An unreachable owner, denied lookup or failed integrity check leaves the outcome unknown. Never replay across restore.

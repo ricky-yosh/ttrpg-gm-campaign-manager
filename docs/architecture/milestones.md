@@ -61,6 +61,20 @@ during that run. No catalog image specifies the foundation or promises a
 theme editor. [Compare two running workflows](journeys.md#j2-native-ui)
 before claiming reuse. This work leaves the current GUI and its gates intact.
 
+## Linked records and review
+
+These accepted workflows can proceed independently. Keep the existing
+[guarded CLI edits](service-checks.md#record-commands) and [draft checks](journeys.md#j2-observe-an-agent).
+
+- **[Q56](matrix.md#q56)** builds on Q05. Prove [filtered reads](record-checks.md#preview-a-saved-link)
+  with linked records and scoped callers. Then verify the running Records
+  window through keyboard use, navigation and interrupted editing.
+- **[Q57](matrix.md#q57)** starts with [offer persistence and atomic acceptance](record-checks.md#submit-and-decide)
+  using the CLI and trusted test GM. Test [access and competing edits](record-checks.md#authority-and-the-gm-window),
+  crash recovery and [player isolation](record-checks.md#player-isolation)
+  before comparing the Mac review flow. A live draft conflict and a
+  structural proposal keep their separate resolution paths.
+
 ## Map authoring
 
 Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.

@@ -26,6 +26,15 @@ Keep [Activity visibility](history.md#settings--campaign--history) independent o
 
 Drive comparisons once per applied change, never from pending requests, hints or replies alone. Rejections produce no committed activity. An uncertain reply waits for committed evidence. On initial attach or reconnect, apply everything through watch head H quietly, including retained history. If revisions were missed, show one dismissible status in private Activity even with Follow off. This status is separate from edit entries. Show only the recovered range above the cutoff or, on snapshot replacement, a history gap warning and the new head if above the cutoff. For fully hidden ranges say only “Up to date” or “Resynced from snapshot”. Refresh any existing summary on clear. Never reconstruct comparisons from a snapshot. Resume live cues only for new revisions beyond H. Clear old comparisons on campaign or epoch change.
 
+## Previews and ordinary proposals
+
+Refresh or retire [link previews](link-previews.md#resolve-against-one-committed-state)
+with the committed view. A [private offer](record-proposals.md#reconnect-and-recover)
+can change while the content head stays fixed. Refresh its authorized inbox
+separately. A notice cannot advance watch, start Follow or conflict with a
+draft. Only an accepted edit joins the normal feed. Compare an overlapping
+local draft with that commit using [the same recovery rules](#protect-the-draft).
+
 ## Proposed map updates
 
 An agent can offer [a private plan](map-apply.md) for inspection. Keep that notice separate from committed hints, the cursor and Activity. Fetch current plans on request and revalidate them on reconnect. No forced tab switch, focus change, camera move or automatic [Follow](follow.md) replay.

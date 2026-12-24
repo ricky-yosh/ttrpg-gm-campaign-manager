@@ -22,6 +22,30 @@ The [inherited GM control channel](owner.md#lifetime-and-authority) uses the sam
 
 The ordinary [setup record](../../cmd/campaign/README.md#start-an-empty-campaign) uses the regular read, write and history grants. A full editor can read its private values. Setup discovery and edits grant no control methods. Start checks the campaign-local setup version and exact installed release. Press and Stage bind to the active game and turn. Finish names the active session.
 
+### Private editing access
+
+**Accepted, pending.** The current [catalog](../../pkg/catalog/catalog.blood)
+checks method grants. A complete local `state.read` grant covers current
+private records, including material that cannot be shown to players.
+It grants no access to the proposal store. A declared actor, a shared
+history field and a public label confer no permissions.
+
+For [link previews](link-previews.md#resolve-against-one-committed-state) and
+[ordinary proposals](record-proposals.md#who-may-act), derive effective access
+from the bound connection and the owner's current policy. Require each
+method's grants. For narrower access, require a versioned owner policy
+covering the operation, campaign, target, each field and referenced endpoint.
+Intersect with the recorded policy for retained values. Omit inaccessible
+optional context. Refuse a comparison or mutation if any required permission
+is missing or unverifiable. Never hand a partial reader a raw watch or row
+to filter locally. Revoke cached views, pages and reviews on scope change.
+The [local account boundary](owner.md#lifetime-and-authority) still applies.
+
+Reserve review decisions for the inherited GM channel with matching live
+GM data authority. Bind both connections to the same window, owner and epoch.
+An ordinary writer may still submit a direct guarded edit. It cannot mark
+an offer accepted. Never route proposals through structural Apply.
+
 ## Proposed map tools
 
 Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary CLI help and machine discovery under their own capabilities. Map and CLI send the same typed intents. A proposal returns a private review reference and authorized effects, never a commit receipt. Check access on read, replacement and discard. Reject invented part IDs, arbitrary file paths, unbounded areas and raw record patches.

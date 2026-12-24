@@ -177,6 +177,8 @@ dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
+| Q56 | <a name="q56"></a>[Private linked-record hover cards and accessible previews](../docs/architecture/matrix.md#q56) | accepted | J2-C.1 J2-C.2 J2-C.3 | pending | No scoped summary or Mac interaction run. [Q05](#q05) covers the underlying links. |
+| Q57 | <a name="q57"></a>[Private ordinary record proposals and guarded GM acceptance](../docs/architecture/matrix.md#q57) | accepted | J1-R.1 J1-R.2 J1-R.3 J2-R.1 J2-R.2 J3-R.1 | pending | No offer, decision or recovery run. [Caller continuity](../docs/architecture/audit.md#filter-before-paging) still needs proof. |
 | Q58 | <a name="q58"></a>[Semantic design tokens and customizable reusable UI primitives](../docs/architecture/matrix.md#q58) | accepted | J2-U.1 | pending | Future UI run. No foundation or comparison evidence yet. |
 
 ## Save and reopen
@@ -284,6 +286,22 @@ dependency for outstanding work on the target you need.
 | J2-M.5 | [Review plans in Map and recover privately while typing](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-M.6 | [Hand off a scoped plan and reconcile lost Apply replies](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | implemented | [Two hidden paths at the ordered sink](log.md#paired-mac-builds). Generated and physical checks open |
+
+## Record previews and proposals
+
+[Fixture and evidence](../docs/architecture/record-checks.md#the-ferry-fixture) · [Linked records](#q05) · [Draft conflicts](#q18)
+
+| ID | Work | Scope | Needs | State | Evidence or blocker |
+| --- | --- | --- | --- | --- | --- |
+| J2-C.1 | [Filter saved summaries and reject stale or hidden targets](../docs/architecture/record-checks.md#preview-a-saved-link) | accepted | sink J1-S.3 J2-S.4 | pending | - |
+| J2-C.2 | [Preview and return by pointer, keyboard and VoiceOver](../docs/architecture/record-checks.md#preview-a-saved-link) | accepted | gui J1-G.2 J2-C.1 | pending | - |
+| J2-C.3 | [Preserve typing across target changes, loss and reconnect](../docs/architecture/record-checks.md#preview-a-saved-link) | accepted | J2-C.2 J2.2 J2.4 | pending | - |
+| J1-R.1 | [Offer, reopen, revise, withdraw and reject without editing content](../docs/architecture/record-checks.md#submit-and-decide) | accepted | gm J1-S.3 J2-S.10 J2-S.4 | pending | - |
+| J1-R.2 | [Accept one exact candidate and guard competing decisions](../docs/architecture/record-checks.md#submit-and-decide) | accepted | J1-R.1 J1-H.1 | pending | - |
+| J1-R.3 | [Refuse stale bases and recover offers and acceptance exactly once](../docs/architecture/record-checks.md#submit-and-decide) | accepted | J1-R.2 J1-S.6 debug | pending | - |
+| J2-R.1 | [Check ordinary and trusted permissions, pages, revocation and limits](../docs/architecture/record-checks.md#authority-and-the-gm-window) | accepted | J1-R.1 J2-S.3 J2-A.5 | pending | - |
+| J2-R.2 | [Review in Records through a concurrent edit and draft conflict](../docs/architecture/record-checks.md#authority-and-the-gm-window) | accepted | gui J1-G.2 J2.3 J2.4 J3-R.1 | pending | - |
+| J3-R.1 | [Distinguish an offer from a commit on a reviewed dependency](../docs/architecture/record-checks.md#player-isolation) | accepted | sink J1-R.3 J2-R.1 | pending | - |
 
 ## Observe an agent
 

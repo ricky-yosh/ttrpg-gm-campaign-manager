@@ -1,6 +1,6 @@
 # How can the GM preview a linked record?
 
-[Architecture](README.md) · [Matrix](matrix.md) · **Q56 accepted, implementation and verification pending.**
+[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted, implementation and verification pending.**
 
 While running a session, the GM can check a [linked record](matrix.md#q05)
 without leaving the sentence. In [design 29](../design/README.md#d29),
@@ -8,8 +8,10 @@ hover *Mara Venn* in *The Midnight Crossing*. In the clip for *The Last Ferry*,
 hover *Old Watermill*, move onto its card (0:03), then check *The missing
 apprentice* (0:06). The session stays in place.
 
-Use the same behavior for **Linked records** rows and linked text that
-carries an explicit record ID. A name in plain text creates no link.
+Use the same behavior for **Linked records** rows, incoming links, roster
+entries and inline labels rendered from those same typed references. Bind
+the label to the target ID when rendering. Authoring arbitrary links inside
+prose is outside this scope. Never parse names or ID-like text as links.
 The pictured layout, portraits, generated decoration, rich text editing and
 [map pin hover](../design/README.md#d14) remain outside this decision.
 
@@ -76,11 +78,16 @@ existing draft. Draft-only records stay available through the draft editor.
 
 ## Resolve against one committed state
 
-Use a bounded read under the [owner’s data authority](rpc.md#catalog-boundaries).
-Require current [`state.read`](../../pkg/catalog/catalog.blood) authority.
-Check the source link, target, fields, edges and endpoints against that
-scope before returning, displaying or retrying a summary. Resolve local
-links against authorized saved targets without sending drafts. A link,
+Use a bounded read on the GM data connection under the
+[owner's current read policy](rpc.md#private-editing-access). For a saved
+link send source ID, relation, target ID and expected source version.
+The owner resolves the relation at one queue barrier, including its direction
+and membership evidence. For a locally added link request the saved target
+alone. The client checks the draft link before and after the read. Never
+send the draft or infer a stored relationship. Both paths require independent
+target access. Return only the bounded summary and a validity handle tied to
+the consulted rows, collection versions and policy. Keep hidden IDs out of
+the result. Recheck before return, display, activation and retry. A link,
 public label or history grant conveys no read access. For missing, deleted,
 cross-campaign or forbidden targets show only **Record unavailable**.
 Clear stale labels, accessible descriptions and actions together.
@@ -88,13 +95,16 @@ Clear stale labels, accessible descriptions and actions together.
 Bind each request to the package, campaign, epoch, owner instance, connection
 generation, source link, target ID and a fresh request sequence. Match the
 versions of all rows and collections used against the current committed
-state before display. Reject late results even on A → B → A. On each
-[complete commit](sync.md#committed-changes) refresh changed content in
-place. Cancel requests and clear cards on unlink, lost access, stale data
+state before display. Reject late results even on A → B → A. On a relevant
+[commit](sync.md#committed-changes), immediately clear the old description
+and refresh in place. Coalesce further invalidations into one latest request
+without extending the deadline. After timeout wait for a new trigger.
+Cancel requests and clear cards on unlink, lost access, stale data
 or changed binding. Require a fresh trigger after [catch-up](sync.md#subscribe-without-a-gap).
 Isolate old drafts and return points across campaigns and epochs.
 
-**Trial budgets.** Measure from focus, explicit Preview or the end of pointer
+**Trial budgets.** The dwell and summary limits are provisional.
+Measure from focus, explicit Preview or the end of pointer
 dwell. Show content or **Loading** within 100 ms. Cancel unresolved work
 at two seconds and show **Record unavailable**. Never block input.
 

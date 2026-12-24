@@ -28,6 +28,10 @@ can supply comparison data only.
 - **J1-G.5** Open the [Undo confirmation](history.md#which-reversal-does-the-gm-confirm) with unrelated drafts present. Cancel, then confirm separately. Race a change after review. Require no retargeting, no write on cancellation or conflict and one new revision on success. Repeat for Redo. Check [Settings clears](#j1-history-controls) independently.
 - **J1-G.6** In Settings, cancel [Remove unused artwork](history.md#old-map-images), then explicitly confirm on a disposable copy with held and unreferenced images. Compare inventories with [J1-S.7](storage-checks.md#recovery-and-media). A failed cleanup after unlink must warn about possible partial removal and [must not claim rollback](diagnostics.md#record-only-what-support-needs).
 
+For an [ordinary proposal](record-checks.md#submit-and-decide),
+reopen before and after the decision. Verify exactly when the saved
+record and its history change.
+
 ### J1 History controls
 
 Use a [trusted test GM](presenter-checks.md#test-channels) for headless [History controls](history.md). For each clear compare data, head, epoch, receipts, asset references and retry results. Only the specified history and its references may change. In the Blood GUI, repeat via **Settings → Campaign → History**. Both controls must be absent from Activity. Verify the Activity explanation disclaims secure deletion. In the GUI run require unchanged drafts, Next and player output.
@@ -53,6 +57,9 @@ For J2.1–4 keep the trusted GM and player channels intact with an approved A. 
 - **J2.5** Run GUI-first and CLI-first on a Mac. Keep a CLI subscriber attached during GUI launch in the second run. Verify the same owner and a working [private GM channel](owner.md#lifetime-and-authority) in both. Check that its capability appears in neither arguments nor logs. An ordinary client cannot become the GM by claiming the role. Lose the private channel and reconnect the data client. With the data socket alone reject Start and stay blank. Attach the GM through a fresh trusted channel. Reject old requests after replacement and verify [blank recovery](presenter.md#idle-and-reconnect). With unsent typing, cancel close and require the same draft, focus and caret. Confirm discard in a separate trial and verify no commit.
 
 Run the [service cases](service-checks.md) independently of the Mac window.
+Repeat with a [linked-record preview](record-checks.md#preview-a-saved-link)
+and separately with an [ordinary proposal](record-checks.md#authority-and-the-gm-window).
+Only a committed edit may trigger ordinary conflict recovery.
 
 ### J2 Live comparisons
 
@@ -103,6 +110,10 @@ Use the [clue fixture and test channels](presenter-checks.md#test-channels) inde
 Run the [puzzle checks](puzzles.md#puzzle-checks) alongside this journey. J3-P.1 exercises the Mac helper and its denials. J3-P.2 reuses one release across local setups and campaigns, stages only a board and saves a private result separately. Repeat with a changed setup, a failed game and lost control or player. Verify that reinstall, refresh and play never deliver or edit the campaign.
 
 Record the seven steps separately. Compare with the [Blood model and schedule checks](verification.md), [generated replay](presenter-checks.md#qualification-and-replay) and separate [physical display checks](display.md).
+
+Check [a reviewed record during proposal acceptance](record-checks.md#player-isolation)
+separately. Changing private text on a captured record invalidates approval
+even when the public label is identical.
 
 For the proposed [Map authoring journey](map-authoring.md), repeat these boundaries with [two moves, a shared path and hidden artwork](map-authoring-checks.md).
 

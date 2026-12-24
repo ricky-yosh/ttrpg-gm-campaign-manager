@@ -17,6 +17,14 @@ Reject dangling links, cross-campaign IDs and implicit cascading deletion. Retur
 
 The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md) motivates linked work. The [Tauri commands](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs) passed whole campaigns for save and NPC updates. Replacing a snapshot from a stale editor can discard unrelated work. Choose intent commands over whole-document replacement. Full event sourcing offers reconstruction but requires replaying every historical command interpretation. Current rows plus a transaction journal suffice for reopen and bounded catch-up.
 
+### Check a link or offer an edit
+
+[Linked-record previews](link-previews.md) project authorized saved values
+from these same links. They create no stored summary. A
+[record proposal](record-proposals.md) persists separately from current
+records. Only acceptance runs a guarded record edit. Until then a proposal
+cannot supply a name, link, roster member, preview or player input.
+
 ## Proposed editable map records
 
 The [same owner](owner.md) stores the following in the bsqlite database alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
