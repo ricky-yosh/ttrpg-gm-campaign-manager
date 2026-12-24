@@ -27,6 +27,7 @@ for name in abi bsqlite image ui verify; do
     fi
 done
 
+python3 -I scripts/puzzles.py --check
 compiler=$(scripts/blood --version)
 revision=
 if [ "$mode" = release ] && [ -e .git ]; then
