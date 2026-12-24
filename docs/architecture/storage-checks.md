@@ -24,4 +24,8 @@ For concurrent trials also capture [call histories](verification.md#concurrency)
 - **J1-S.6** On admitted packages separately corrupt the database, omit a committed receipt, introduce duplicate IDs, break a link and remove or corrupt required media. Require a quarantine diagnosis and no writable session or empty replacement. Reject a damaged backup. Restore a validated backup to a new destination and epoch. Verify the baseline, reject the old epoch’s submissions and accept one new edit. A missing replay-only image must still permit a normal open.
 - **J1-S.7** Switch a map to a new digest while a reader, a staged frame dependency or a backup holds a reference to the old asset. Run collection after clearing reversal history and after each release. Verify unchanged bytes while any required reference survives. After the last release require eligibility for collection even if an Activity digest remains. [Retention](history.md#old-map-images) determines eligibility.
 
+## CLI artwork and backup
+
+- **J1-S.10** [Import and attach](../../cmd/campaign/README.md#attach-artwork-to-a-new-map) a synthetic PNG, JPEG and P6 image in separate runs. Compare dimensions, digest and exported P6 bytes with the expected conversions. Refuse unsupported input and occupied export paths without replacing files. Close clients and [back up and restore](../beta.md#close-back-up-and-troubleshoot) to fresh destinations. Compare the attached bytes and map data after reopen. Require an unchanged source, a new restore epoch and refusal of old writes. Exercise occupied destinations and failed staging as in J1-S.5.
+
 Next → [Save and reopen](journeys.md#j1-save-and-reopen) · [Evidence matrix](matrix.md)

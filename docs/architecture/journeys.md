@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Acceptance plans.** Track results in the [progress queue](../../PROGRESS/queue.md). Use disposable fixtures only. Each journey needs a recorded run on the named build. A single counterexample fails the corresponding decision.
 
-[Save](#j1-save-and-reopen) · [History controls](#j1-history-controls) · [Live edits](#j2-observe-an-agent) · [Follow](#j2-live-comparisons) · [History privacy](#j2-history-privacy) · [Reveal](#j3-reveal-a-clue) · [Map gestures](map-checks.md) · [All checks](matrix.md)
+[Save](#j1-save-and-reopen) · [Mac editing](#j1-mac-editing) · [History controls](#j1-history-controls) · [Live edits](#j2-observe-an-agent) · [Follow](#j2-live-comparisons) · [History privacy](#j2-history-privacy) · [Reveal](#j3-reveal-a-clue) · [GM publication](#gm-publication) · [Map gestures](map-checks.md) · [All checks](matrix.md)
 
 ## J1 Save and reopen
 
@@ -12,6 +12,21 @@
 - **J1.4** For each admitted legacy fixture run [copy upgrade](migration.md) through selection and rollback. After reopening, compare transformed records and media against the source inventory using the declared mapping. Require the dialect’s recognized members on the roster. Keep nonmembers and ambiguous ties off it and report ambiguity. Validate the backup on a restored copy. Interrupt each step including sibling rename and directory flush, race an occupied destination, run out of space and inject a broken reference in separate trials. Require unchanged source hashes and selection on failure, no public permission inferred, no restored output and no puzzle launch. Record unsupported formats as blocked, never a vacuous pass.
 
 Also check [owner races, record guards and recovery](storage-checks.md), [failed saves and private diagnostics](diagnostic-checks.md#save-and-restart) and, separately, [representative acceptance](migration.md#representative-campaign-review).
+
+### J1 Mac editing
+
+These checks exercise the [first session](../beta.md) in a running Mac window.
+Use the [UI evidence procedure](verification.md#ui-completion) for the relevant
+states. Check committed data independently with the [CLI](../../cmd/campaign/README.md).
+Keep player output blank and require no automatic staging. A headless J1 run
+can supply comparison data only.
+
+- **J1-G.1** [Create and open](../beta.md#open-a-new-table) a disposable package in a fresh folder. Try the occupied name and an invalid package. Require [safe refusal](migration.md#format-and-compatibility) without replacement. Save a session and note, close all clients and reopen offline through the launcher and separately from Finder. Check the same records and note, retained Activity within budget and empty reversal stacks.
+- **J1-G.2** In [Records](../beta.md#prep-a-scene), find or create the J1.1 session, NPC, faction, location, item and thread. Link them, read the linked records and return to the draft. Save a group including a membership and private session note, excluding another dirty draft. Require one receipt, stable links after rename and the [membership-only roster](model.md) after reopen. Reject a dangling link without losing input.
+- **J1-G.3** [Open Map](../beta.md#run-a-map), import a synthetic image, set its grid and place a linked pin and token. Reject invalid artwork and a mismatched replacement. Check alignment after reopen. Edit the same note beside Map and in Records. Verify the draft survives switching, and only explicit Save commits it. Check [movement and fog](map-checks.md#gm-gestures) separately.
+- **J1-G.4** In the [encounter editor](../beta.md#prep-a-scene), order participants, assign tokens from the encounter map, change a condition and advance the turn. Check the [atomic group](storage-checks.md#guarded-records) before Save and after reopen. A stale participant or wrong-map token must leave the entire saved encounter unchanged. Keep GM statistics private.
+- **J1-G.5** Open the [Undo confirmation](history.md#which-reversal-does-the-gm-confirm) with unrelated drafts present. Cancel, then confirm separately. Race a change after review. Require no retargeting, no write on cancellation or conflict and one new revision on success. Repeat for Redo. Check [Settings clears](#j1-history-controls) independently.
+- **J1-G.6** In Settings, cancel [Remove unused artwork](history.md#old-map-images), then explicitly confirm on a disposable copy with held and unreferenced images. Compare inventories with [J1-S.7](storage-checks.md#recovery-and-media). A failed cleanup after unlink must warn about possible partial removal and [must not claim rollback](diagnostics.md#record-only-what-support-needs).
 
 ### J1 History controls
 
@@ -84,5 +99,18 @@ Run the [puzzle checks](puzzles.md#puzzle-checks) alongside this journey. J3-P.1
 Record the seven steps separately. Compare with the [Blood model and schedule checks](verification.md), [generated replay](presenter-checks.md#qualification-and-replay) and separate [physical display checks](display.md).
 
 For the proposed [Map authoring journey](map-authoring.md), repeat these boundaries with [two moves, a shared path and hidden artwork](map-authoring-checks.md).
+
+### GM publication
+
+The [shared editing milestone](milestones.md#gui-and-the-table) calls for a
+separate Mac trial (`gui-pause`). Run the [Presenter controls](../beta.md#share-only-a-reviewed-view)
+against the ordered sink. Start blank, Stage, Review and Publish A. Pause,
+stage B and make unrelated edits through both the GUI and CLI. Compare Live,
+Next and every delivery. Require frozen A until the GM reviews and resumes
+with exactly B. Repeat with a dependent edit, Continue current and player
+loss in separate runs. Check the [specified transitions](presenter.md#serialized-transitions),
+including stale refusal, no extra delivery and fresh blank recovery.
+Keep this [UI evidence](verification.md#ui-completion) separate from the
+seven headless steps and [physical display observations](display.md).
 
 Next → [Requirements and evidence](matrix.md)
