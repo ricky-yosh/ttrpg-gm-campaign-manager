@@ -1,6 +1,6 @@
 # Download and verify Campaign GM
 
-[Start here](../README.md) · [First session](beta.md) · [Release procedure](releases.md)
+[Start here](../README.md) · [First session](beta.md) · [Development checkout](#development-checkout) · [Release procedure](releases.md)
 
 Use a **verified** package for the exact commit and machine you want to test.
 The application runs offline without Blood or a source checkout.
@@ -30,6 +30,8 @@ for troubleshooting. They exclude the raw event streams and player captures.
 
 ### macOS
 
+Disconnect the projector before opening the app.
+
 ```sh
 shasum -a 256 -c ./*.zip.sha256
 ditto -x -k ./*.zip .
@@ -37,10 +39,11 @@ codesign --verify --deep --strict "Campaign GM.app"
 open "Campaign GM.app"
 ```
 
-Keep the bundle intact. You can move it to Applications in Finder.
-Disconnect the projector and use a new disposable campaign for the
-[first session](beta.md). For the [CLI examples](../cmd/campaign/README.md),
-use `export PATH="$PWD/Campaign GM.app/Contents/MacOS:$PATH"` before moving the app.
+Use a disposable campaign for the [first session](beta.md). For the
+[CLI examples](../cmd/campaign/README.md), run
+`export PATH="$PWD/Campaign GM.app/Contents/MacOS:$PATH"` from the folder
+containing the app. If you move the bundle to Applications in Finder, keep
+it intact and update the path.
 
 Development builds are **ad hoc signed**. macOS can block downloads without
 a notarized Developer ID signature. Check the source, hash and manifest first.
@@ -69,6 +72,104 @@ has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cm
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
 puzzle delivery are unsupported. The headless tests give no desktop evidence.
 
+## Development checkout
+
+Run commands from the repository root. Check `uname -sm`, `python3 --version`
+and `scripts/blood --version`. Use Python 3 and **Blood v0.0.19**.
+
+- **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
+  with Xcode Command Line Tools. Puzzle trials use `/usr/bin/sandbox-exec`.
+- **Linux headless** — On x86-64-v3 or ARM64, use Clang, OpenSSL headers
+  and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-22).
+  [Ubuntu 24.04 CI](../.github/workflows/campaign.yml) uses Clang 18, LLD 18,
+  `libssl-dev` and `/usr/lib/llvm-18/bin` first on PATH.
+
+Install missing dependencies only with authorization.
+
+1. [`scripts/blood`](../scripts/blood) checks the host compiler build and store
+   vintage. It defaults to `~/.blood/toolchains/v0.0.19/blood`. If missing,
+   run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once and
+   `export BLOOD_BIN="$PWD/build/blood/blood"` in each shell.
+   [`scripts/check-blood.sh`](../scripts/check-blood.sh) tests the toolchain
+   alone with a disposable starter in dev and release modes.
+2. On a fresh checkout, run [`scripts/prepare.sh`](../scripts/prepare.sh).
+   It verifies the [pinned SDK](../scripts/blood-sources.sh) in `build/blood-src`
+   and copies `abi`, `bsqlite`, `image`, `ui` (Rune) and `verify` into `pkg/`.
+   Leave these ignored copies untouched. The
+   [workspace](../workspace.blood) needs `pkg/ui/app` even for focused checks.
+
+For offline setup, pass the compiler archive to `scripts/bootstrap-blood.sh`
+and the matching source archive to `scripts/prepare.sh`. Both scripts
+[verify the archive digest](../scripts/verified-archive.sh).
+
+### Edit Blood
+
+Read `share/skill/SKILL.md` under the selected compiler directory. Check
+features against its `share/skill/references/language.md` or run
+`scripts/blood guide language`. Blood v0.0.19 has no formatter.
+Follow adjacent code and the capabilities in
+`package.blood`. Borrow by default, use `mut` for exclusive access and `move`
+for transfer. Declare services and failures with `needs` and `fails`. Use
+refinements for meaningful constraints. Review [offline lock changes](#what-the-dependency-checks-cover)
+when changing dependencies.
+
+### Focused checks
+
+Start with `scripts/test.sh pkg/presenter`, substituting the affected package.
+The [test wrapper](../scripts/test.sh) clears `BLOOD_DB`, sets `BLOOD_SRC` and
+disables verdict caching. It checks and lints the selection, then runs project
+`*_tests.blood` files natively, skipping `extended`. This avoids selecting
+[SDK UI tests](architecture/verification.md) with unavailable permissions.
+Packages without tests get static checks only. With no arguments the wrapper
+also checks the [isolated driver](../tests/workspace.blood).
+
+To narrow a regression, check the file first. The second command isolates one
+case but skips the test wrapper's setup. Bare `blood` also skips the pin check.
+
+```sh
+scripts/test.sh pkg/presenter/receiver_tests.blood
+scripts/blood test --engine native -k 'earliest safety deadline' pkg/presenter/receiver_tests.blood
+```
+
+Add regressions for changed rules and [properties](architecture/verification.md#properties-and-models)
+for input ranges. Reuse [models and schedules](../tests/verification/README.md)
+and keep [replay evidence](architecture/verification.md#what-counts).
+For puzzle changes, keep [earlier releases](puzzle-authoring.md#share-and-update)
+intact. Follow the [registration and pin checks](puzzle-authoring.md#register-and-run),
+then run the [Mac trials](../tests/native/README.md#mac-comparisons) for
+`puzzle`, `gate-h` and `gm` with both builds ready.
+
+### Build and run
+
+Run one build at a time. Keep the [ordinary CLI](../cmd/campaign/README.md)
+beside its owner.
+
+- `scripts/build.sh dev` adds the lab owner and [Debug CLI](architecture/debug.md)
+  in `build/dev`. Only Debug help works alone. Neither tool ships.
+- `BLOOD_JOBS=1 scripts/build.sh release` writes optimized binaries to
+  `build/release`. On Mac, disconnect the projector and run
+  `open "build/Campaign GM.app"` for a [first session](beta.md).
+
+For [process trials](../tests/native/README.md), build both configurations from
+the same checkout first. Use disposable synthetic fixtures only. Run one suite
+at a time. Process checks use the system SQLite runtime (`libsqlite3-0` on Ubuntu)
+as an independent oracle. The app uses pure Blood bsqlite.
+
+### Build numbers
+
+Keep `build/release/manifest.json` for each distribution. It records the
+standalone binaries and the separately sealed Mac launcher. The [builder](../scripts/build.sh)
+embeds the build identity in the Mac app, signs it [ad hoc](#macos) without an
+account key and verifies the app and nested executables before replacing outputs.
+See [Apple's code signing note](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+
+- [CI](../.github/workflows/campaign.yml) assigns a number below 40000000 per
+  run and attempt, shared by both platforms.
+- For manual distribution, set `CGM_BUILD_NUMBER` to an unused decimal number
+  from 40000000 to 49999999 and reserve it against reuse.
+- Unassigned local releases use a source and compiler fingerprint in
+  50000000–99999999. Fingerprints can collide. Use assigned numbers for distribution.
+
 ## Choose a run
 
 In [Campaign GM](../.github/workflows/campaign.yml) select **Run workflow**, the
@@ -91,33 +192,45 @@ while the other is still running. Releases require both. If a runner was
 never assigned, rerun that job in Actions. Retrying only a verification job
 reuses its original one-day candidate while available. The
 [documentation workflow](../.github/workflows/docs.yml) checks diff whitespace,
-local links, matrix routes, coverage and progress on PRs and main. Blood 0.0.19
-has no formatter. The existing `test (ubuntu-24.04)` and `Documentation checks`
-names remain. Replace `test (macos-15)` with `test (macos-26)` in any
-required checks. The original image repeatedly failed to acquire a hosted
-runner during [validation](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51304794945).
-If a ruleset required the retired
-`Journey contract changes (informational)` check, remove it and require
-`Documentation checks` instead.
+local links, matrix routes, coverage and progress on PRs and main.
+
+<details>
+<summary>Updating an older required-check list</summary>
+
+Keep `test (ubuntu-24.04)` and `Documentation checks`. The default Mac job
+changed from `test (macos-15)` to `test (macos-26)` after the older image
+repeatedly [failed to acquire a runner](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51304794945).
+Replace the retired `Journey contract changes (informational)` requirement
+with `Documentation checks` if still present.
+
+</details>
 
 ## Reproduce the checks
 
-Start with [the source build](../README.md#build-from-source). On Ubuntu 24.04
-use Python 3, Clang 18, LLD 18 and OpenSSL headers (`libssl-dev`). Put
-`/usr/lib/llvm-18/bin` first on PATH. On Mac use Xcode Command Line Tools
-and the system `/usr/bin/sandbox-exec`. From a clean checkout with the pinned
-compiler selected, use these steps in place of the release build and launch.
-Process checks need the system SQLite runtime (`libsqlite3-0` on Ubuntu)
-as an independent test oracle. The app uses pure Blood bsqlite.
+For documentation changes, run these [checks](../.github/workflows/docs.yml)
+from the repository root. They require Git and Python 3 only.
 
 ```sh
-scripts/check-blood.sh
-scripts/prepare.sh
+git diff --check
+python3 scripts/check-coverage.py
+python3 scripts/check-doc-links.py
+python3 -B scripts/test-coverage.py
+```
+
+The [coverage check](../scripts/check-coverage.py) compares requirement IDs,
+scope, acceptance links and queue dependencies. It checks both directions
+between the [matrix](architecture/matrix.md) and [catalog](design/README.md),
+including the PNG and MP4 inventory. Use `--focus Q18` with a requirement ID
+to print one feature after validation. These checks give no runtime credit.
+
+For focused app checks, start with a clean [development checkout](#development-checkout).
+After checking the compiler and preparing the SDK, verify both offline locks,
+run the tests and build both configurations before the smoke suite.
+
+```sh
 scripts/blood pkg lock --offline
 (cd tests && ../scripts/blood pkg lock --offline)
 git diff --exit-code HEAD -- package.lock tests/package.lock
-python3 scripts/check-coverage.py
-python3 scripts/check-doc-links.py
 python3 -I scripts/puzzles.py --check
 python3 -B -m unittest discover -s scripts/ci
 scripts/test.sh
@@ -128,8 +241,8 @@ scripts/test.sh --smoke
 ```
 
 For full checks omit `--focused` and replace `--smoke` with `--integration`.
-Both modes need the existing dev and release builds. Keep the same
-[build number](beta.md#building-and-checking-changes) throughout. The
+Both suites use the existing dev and release builds. Keep the same
+[release build number](#build-numbers) throughout. The
 [native driver](../scripts/trial.sh) runs the [process suites](../tests/native/README.md)
 sequentially on disposable fixtures, including create/save/reopen, recovery,
 owner races, permissions, private output, Pause, reconnect, blanking and rollback.
@@ -140,9 +253,10 @@ with e.g. `scripts/test.sh --trial ipc` while developing.
 
 On Mac, focused CI follows smoke with `scripts/test.sh --trial puzzle` and
 `scripts/test.sh --trial gate-h`. Full integration runs both, the hidden GM
-workflow when Metal is available, and the Mac comparisons. Both profiles run
-the original bundle comparison below. Use an unprivileged account. See the
-[remaining comparison criteria](../tests/native/mac-comparison.md).
+workflow (`scripts/test.sh --trial gm`) when Metal is available, and the Mac
+comparisons. Both profiles run the original bundle comparison below. Use an
+unprivileged account with `PYTHONOPTIMIZE` unset. Keep each [Mac comparison](../tests/native/mac-comparison.md)
+until the results agree on the same builds and inputs.
 
 ```sh
 PYTHONPATH=tests python3 -B -m unittest -v lab.test_debug.Debug.test_j2_s6_release_artifacts

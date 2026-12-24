@@ -1,6 +1,6 @@
 # Which process trial should I run?
 
-[Beta guide](../../docs/beta.md#building-and-checking-changes) · [Verification](../../docs/architecture/verification.md)
+[Build both configurations](../../docs/builds.md#build-and-run) · [Verification](../../docs/architecture/verification.md)
 
 **Run one suite for the boundary you changed.** Use a prepared checkout
 and the [pinned compiler](../../scripts/blood). Build dev and release first
@@ -34,7 +34,7 @@ smoke and distribution checks to this checkout’s own builds.
 | --- | --- |
 | [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
-| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, image transfers and backup locks |
+| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
 | [service](service.blood) | Schemas, reconnects and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
@@ -46,6 +46,9 @@ Authored map planes and matched public-text cards check privacy. Redraw
 intent and ACK timing cannot establish physical output or power use.
 
 ## Mac comparisons
+
+For visible changes, follow [UI completion](../../docs/architecture/verification.md#ui-completion)
+alongside these hidden-window trials.
 
 Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
 [incident](mac_incident.blood) needs an unprivileged user. Run `--trial puzzle`

@@ -1,6 +1,6 @@
 # What did the Campaign GM audit establish?
 
-[Architecture](../architecture/README.md) · **Documentation checked. No app behavior verified.** The [reset](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/4) left workflow and migration references. The [product brief](../../README.md) and [delivery order](../architecture/milestones.md) govern the rebuild.
+[Research archive](README.md#historical-builds-and-references) · **Historical documentation audit.** The [matrix](../architecture/matrix.md) and [queue](../../PROGRESS/queue.md) supersede the counts and status below. The [documentation checks](../../.github/workflows/docs.yml) replace the retired reporting workflow. This audit verified no app behavior.
 
 ## Decisions and gaps
 
@@ -39,7 +39,8 @@ Reproduced all 24 [codec](codec-bytes.md) and 12 [fog](fog-payloads.md) byte cou
 The [released toolchain reassessment](blood-verification.md) supersedes the
 planned Tear host. The [manual matrix](../architecture/matrix.md#verification-progress)
 separates the Mac probes from app evidence. Against `7e038a8c`, the updated
-contracts retain all 78 case IDs and all seven numbered J3 steps. The
-[real process pilot](../architecture/presenter-checks.md) remains blocked.
+contracts retain all 78 case IDs and all seven numbered J3 steps. At that checkpoint the
+[real process pilot](../architecture/presenter-checks.md) was blocked. See
+[generated replay](../../PROGRESS/queue.md#generated-replay) for current prerequisites and limits.
 
 Next → [Open choices](../architecture/matrix.md#open-choices) · [Stack qualification](../architecture/gates.md)

@@ -14,7 +14,7 @@
 
 [Apple's lock documentation](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/flock.2.html) describes advisory locks on files. An [unlinked file can stay open](https://man7.org/linux/man-pages/man2/unlink.2.html) while its name points at a replacement. Checking a path once leaves a race between cooperating starters.
 
-Propose two OS-held locks in fixed order. First take a stable election lock in the GM's private runtime directory keyed by the open package directory's filesystem identity. Then lock the existing package lock file exclusively without modifying it. Refuse a missing or unsafe file. Keep both handles owner-only through shutdown. Never pass them to child clients. Never unlink the election lock to signal release. Qualify both locks under [B](gates.md).
+The [beta owner](../../pkg/ipc/ownership.blood) takes two OS-held locks in fixed order. First take a stable election lock in the GM's private runtime directory keyed by the open package directory's filesystem identity. Then lock the existing package lock file exclusively without modifying it. Refuse a missing or unsafe file. Keep both handles owner-only through shutdown. Never pass them to child clients. Never unlink the election lock to signal release. Qualify both locks under [B](gates.md).
 
 Recheck directory and lock identities before advertising, attaching or accepting work. On mismatch stop admission and writes, [blank output](presenter.md#idle-and-reconnect) and close safely. Reconcile in-flight writes [by receipt](save.md#failure-semantics) after recovery. Reject unsupported filesystems or an untrustworthy runtime directory.
 

@@ -1,6 +1,6 @@
 # What does one unplugged session test?
 
-[Codec research](rpc-codecs.md) · **Proposed, blocked on [B, T and R](../architecture/gates.md).** Replay the same 20 minutes for every [wire profile](codec-wire.md). A faster result with missing work, disturbed typing or changed player content fails.
+[Codec research](rpc-codecs.md) · **Proposed measurement plan.** [B, T and R](../architecture/gates.md) are prerequisites for [workload qualification](../architecture/map-checks.md#workload-budget). Replay the same 20 minutes for every [wire profile](codec-wire.md). A faster result with missing work, disturbed typing or changed player content fails.
 
 ## Freeze the inputs
 
@@ -15,7 +15,7 @@ Warm each clone with one full watch and map render. Verify H. Fix layout, zoom, 
 | 0–600 | Discuss with static A running. No input or commits. Retain GM head checks. Keep [safety renewals](../architecture/presenter.md#independent-blanking) active. Require zero player frame builds, frame sends or app redraws while A is unchanged. Measure [30-minute idle](live-map-benchmark.md#matched-trials) separately. |
 | 600–960 | Focus the S editor and type `oak ` 450 times at five characters/s. Launch the regular CLI with `--json` in the background at 603.1 + 6k seconds for k = 0…59. Alternate Mill to E5 and B3 with fresh keys, current pin and geometry guards and declared agent origin. Require 60 durable commits. During typing, [Follow](../architecture/follow.md) gives only a quiet cue. No focus switch, ghost, camera move or auto-save. A stays fixed even while running. |
 | 960–1020 | GM Pause and confirm latched A. At 970 interrupt only the GM data connection in the lab. Keep trusted control and player channels alive. Repeat the CLI moves at 980 and 990. Reattach at 1000 from H+60. Require stale status and suspended submission while offline, ordered quiet recovery through H+62, one private Activity status and no replayed cues. |
-| 1020–1080 | Compare the draft with the expected 1,800 characters and Apply once at 1020. Require a receipt and H+63. At 1040 stage and review B privately. At 1060 send a forbidden Resume request directly to the ordinary socket. Require denial, unchanged Next and uninterrupted A. |
+| 1020–1080 | Compare the draft with the expected 1,800 characters and choose [Save](../beta.md#prep-a-scene) once at 1020. Require a receipt and H+63. At 1040 stage and review B privately. At 1060 send a forbidden Resume request directly to the ordinary socket. Require denial, unchanged Next and uninterrupted A. |
 | 1080–1200 | GM explicitly approves Resume at 1080. Require exactly the reviewed B, matching acknowledgement, empty Next and stable B for the remaining discussion. |
 
 Compare applied groups and final versions against the owner. Check draft bytes, base, caret, selection, focus, camera, route and scroll against the script at each edit and reconnect. Inspect **every** player delivery, generation, digest and decoded frame for unauthorized data. Check synchronized audience video for transient changes, GM UI, hidden markers and early B. A final screenshot cannot establish privacy.

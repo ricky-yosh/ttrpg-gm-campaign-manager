@@ -1,18 +1,19 @@
 # Campaign GM architecture
 
-[Product brief](../../README.md) · **Beta implementation.** One local Blood owner uses pure Blood `pkg/bsqlite`. The GM alone publishes to a separate read-only player process. Target macOS for play and Linux for headless checks.
+[Product brief](../../README.md) · [Beta guide](../beta.md) · [CLI examples](../../cmd/campaign/README.md) · [Design references](../design/README.md)
 
-Start with [the beta guide](../beta.md) and [CLI examples](../../cmd/campaign/README.md). The [owner](../../cmd/owner/main.blood) serves the [regular CLI](../../cmd/campaign/main.blood) and the [native GM window](../../pkg/desktop/window.blood). The [player](../../cmd/player/main.blood) and [puzzle helper](../../cmd/puzzle/main.blood) are separate processes. The [Debug CLI](../../cmd/labtool/main.blood) uses a development-only owner. Follow the [milestones](milestones.md) and [focused checks](verification.md). The [matrix](matrix.md) links requirements to code and [progress](../../PROGRESS/README.md) records the evidence.
+The [native GM window](../../pkg/desktop/window.blood) and [ordinary CLI](../../cmd/campaign/main.blood) share one [Blood owner](../../cmd/owner/main.blood). Only the owner writes the campaign through pure Blood `pkg/bsqlite`. On Mac, only the GM can publish to the read-only [player process](../../cmd/player/main.blood). A separate [helper](../../cmd/puzzle/main.blood) runs private puzzles. Linux runs headless. The [Debug CLI](../../cmd/labtool/main.blood) uses a development-only owner.
 
-| Workflow | Contract | What would prove it? |
+Choose a workflow or follow a [queue ID](../../PROGRESS/queue.md#requirements) to its [matrix row](matrix.md) for code and checks. See [run evidence](../../PROGRESS/README.md#find-a-run) for results and limits.
+
+| Workflow | Owning contracts | Acceptance checks |
 | --- | --- | --- |
-| Save and reopen | [Owner](owner.md) → [Model](model.md) → [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1](journeys.md#j1-save-and-reopen) |
+| Save and reopen | [Owner](owner.md) → [Model](model.md) → [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1](journeys.md#j1-save-and-reopen) · [Mac editing](journeys.md#j1-mac-editing) · [Storage](storage-checks.md) |
 | Make and observe an edit | [JSON-RPC](rpc.md) → [Catch-up](sync.md) → [Follow](follow.md) · [Query history](audit.md) | [Service](service-checks.md) · [J2](journeys.md#j2-observe-an-agent) |
 | Reproduce or explain a failure | [Dev-only Debug](debug.md) · [Offline diagnostics and Copy](diagnostics.md) | [Distribution and privacy](diagnostic-checks.md) |
-| Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac trials](../research/live-map-benchmark.md) |
+| Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac workload](map-checks.md#workload-budget) |
 | Build or revise a map | [Mill Lane walkthrough](map-authoring.md) · [Decision record](map-decision.md) · [Agent tools](map-tools.md) | [Authoring checks](map-authoring-checks.md) · [Matrix](matrix.md#map-authoring) |
-| Reveal a clue | [Presenter](presenter.md) · [Blood puzzles](puzzles.md) · [Authoring](../puzzle-authoring.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
+| Reveal a clue | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
+| Run a private puzzle | [Mac helper and private play](puzzles.md) · [Authoring](../puzzle-authoring.md) | [Confinement and reviewed stills](puzzles.md#puzzle-checks) |
 
-[Verification](verification.md) · [Stack probes](gates.md) · [Open choices](matrix.md#open-choices) · [Audit trail](../research/architecture-audit.md)
-
-Research → [RPC alternatives](../research/rpc-codecs.md) · [Workspace and Zoom](../research/workspace.md) · [Debug and diagnostics](../research/debug-and-diagnostics.md)
+[Milestones](milestones.md) · [Verification](verification.md) · [Stack gates](gates.md) · [Open choices](matrix.md#open-choices) · [Research and audits](../research/README.md)

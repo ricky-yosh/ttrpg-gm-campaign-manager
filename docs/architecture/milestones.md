@@ -19,6 +19,11 @@ The table preserves the criteria for full acceptance.
 | Dev-only Debug CLI | Regular CLI and isolated test owner | [Seed disposable fixtures](diagnostic-checks.md#disposable-setup). Arm a named fault, exercise the real CLI, complete J1-M.3 rollback and [prove direct denial](diagnostic-checks.md#release-boundary) on ordinary development and distribution endpoints. No GUI or projector needed. |
 | Headless Presenter | Backend, CLI, trusted GM channel and ordered test sink | [J3](journeys.md#j3-reveal-a-clue) and the [J1-S.7 staged media case](storage-checks.md#recovery-and-media) without Debug, then [save failure through restart](diagnostic-checks.md#save-and-restart) with Debug. |
 
+Include the [record command walkthrough](service-checks.md#record-commands)
+and [artwork, backup and restore](storage-checks.md#cli-artwork-and-backup)
+in regular CLI acceptance on both targets. Keep these results separate from
+the Mac window checks below.
+
 **Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.
 After E require [generated paths](presenter-checks.md#qualification-and-replay)
@@ -31,7 +36,8 @@ The [GM view contract](../../pkg/gmview/types.blood) defines private state,
 requested effects and correlated replies. The [native desktop](../../pkg/desktop/window.blood)
 connects it to the owner. Keep manual acceptance separate from implementation.
 
-- **Shared editing.** After both CLIs, headless Presenter and R, run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat Pause, edits through the real GUI and CLI, and Resume with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
+- **Mac editing.** After both CLIs, headless Presenter and R, check the [launcher, Records, Map, encounter, reversal and cleanup workflows](journeys.md#j1-mac-editing). Record [visual comparisons and behavior tests](verification.md#ui-completion) for each affected UI, including proposed workflows under review. Keep their scope unchanged.
+- **Shared editing.** With the same prerequisites run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat [Pause, edits and Resume](journeys.md#gm-publication) with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
 - **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
 - **Puzzle and Copy acceptance.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 

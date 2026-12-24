@@ -2,18 +2,66 @@
 
 [Architecture](README.md) · **Keep beta checks focused.** Test changed behavior and protect core workflows, data integrity, permissions and player privacy. Use the [pinned compiler](../../scripts/blood) and existing tests.
 
-- In a [prepared checkout](../../scripts/prepare.sh), use `scripts/test.sh pkg/presenter` for changes to approval or blanking. The [test script](../../scripts/test.sh) checks and lints the selected packages and runs their `*_tests.blood` files natively. A package-wide `blood test` on v0.0.19 can also select upstream UI tests whose capability declarations the runner refuses. Keep application tests in the named files. Pass an individual file for a narrower regression check.
+- Start with [focused package or file checks](../builds.md#focused-checks). For approval or blanking use `scripts/test.sh pkg/presenter`.
 - With dev and release built, use `scripts/test.sh --smoke` periodically or select one [process suite](../../tests/native/README.md) such as `scripts/test.sh --trial campaign` or `scripts/test.sh --trial reveal --case J3.1`. Keep CLI edits, GM controls and ordered player observations separate. Use disposable synthetic data. See [Linux comparisons and Mac limits](../../PROGRESS/native-tests.md).
-- Run `python3 scripts/check-coverage.py` and `python3 scripts/check-doc-links.py` separately for documentation changes. [CI](../../.github/workflows/campaign.yml) runs both before the native tests.
+- Run the [documentation checks](../builds.md#reproduce-the-checks) separately. [CI](../../.github/workflows/campaign.yml) checks links and coverage before the native tests.
 - Reserve independent Luna review for significant architecture or high-risk changes, including authority, storage, concurrency and private output. Routine work needs no review.
 
 [CI profiles](../builds.md#choose-a-run) select existing checks. The full profile includes the [bounded Presenter suite](../../tests/verification/README.md), automated process trials and verification of downloaded packages. It does not settle the [stack gates](gates.md).
 
 Defer exhaustive models, extra permutations, power-loss simulations, projector and hardware qualification, extended benchmarks and repeat qualification. Avoid redundant harnesses. Record manual QA gaps without passing credit. Continue beta features while these checks remain open.
 
-The following criteria apply to **full qualification**. The [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
+## UI completion
+
+Start with the approved scope of one [matrix row](matrix.md) and its
+[journey](journeys.md). Review and link the relevant [stills and clips](../design/README.md)
+by ID and timestamp where available. List exploratory ideas and unsupported
+controls separately. If a reference is missing, flag the gap, leave that
+comparison open and still test the approved behavior.
+
+1. **Compare screenshots.** Capture the running Mac app in each approved
+   state. Match each reference’s exact state at a comparable viewport.
+   Record the build, OS, viewport dimensions, scale, disposable synthetic
+   fixture and steps to reproduce each capture. Compare layout, text,
+   controls and feedback side by side.
+2. **Test behavior.** Add and run state and interaction tests for the inputs,
+   transitions, failures and recovery. Assert the saved state and any effects
+   on drafts, focus and player delivery independently of the screenshot.
+3. **Record both results.** In the [run log](../../PROGRESS/log.md), give
+   commands, expected and actual observations, and links to screenshots
+   and test results. Explain deviations and link outstanding work. Update
+   the [queue](../../PROGRESS/queue.md) with the run link under the
+   [evidence rules](matrix.md#evidence-rules).
+
+Mockups, clips and screenshots alone earn no verification credit. Keep GM
+captures private and observe [player deliveries](presenter-checks.md#test-channels)
+independently. Retain the [paired Mac checks](../../tests/native/mac-comparison.md)
+and separate [physical display checks](display.md#physical-checks).
+
+### Q18 draft conflict
+
+1. Open [Q18 in the queue](../../PROGRESS/queue.md#q18) and its [matrix row](matrix.md#q18)
+   or run `python3 scripts/check-coverage.py --focus Q18`. Follow the
+   [draft contract](sync.md#protect-the-draft) and [J2.4](journeys.md#j2-observe-an-agent).
+2. In a disposable campaign, leave NPC n7 dirty. Commit an overlapping edit
+   with the ordinary CLI. Capture the unresolved comparison in [25](../design/README.md#d25)
+   before choosing a resolution. The still shows only two values. Keep the
+   base, local and incoming values distinct. Record the missing base as a
+   reference gap. Block Save until explicit resolution. Require no automatic
+   save, staging or player delivery.
+3. Trace [draft state](../../pkg/client/drafts.blood) to the [comparison](../../pkg/gmforms/conflicts.blood).
+   Run `scripts/test.sh pkg/client/drafts_tests.blood` and
+   `scripts/test.sh pkg/gmforms/forms_tests.blood`. Exercise the visible
+   resolution, deleted record and changed epoch separately. Preserve unrelated
+   drafts and caret and reject stale writes.
+4. The [paired Mac run at `2b90e2f`](../../PROGRESS/log.md#paired-mac-builds)
+   moved an unrelated pin while typing in a hidden window. It never armed
+   the player. The visible overlapping conflict, matching captures and
+   independent player observations still need evidence.
 
 ## Properties and models
+
+The following criteria apply to **full qualification**. The [Presenter model](../../tests/verification/model.blood), [adapter](../../tests/verification/adapter.blood) and [schedules](../../tests/verification/schedules_tests.blood) are test sources. Keep one independent model per contract and `pkg/verify` test-only. No separate Tear suite.
 
 Start with [Presenter](presenter-checks.md#actions-and-oracle). Share the
 test model, action vocabulary and expected results across these checks.

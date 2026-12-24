@@ -4,7 +4,7 @@
 
 ## Wire contract
 
-**Proposed framing.** Use bounded LF-delimited UTF-8 JSON-RPC 2.0 on the private local socket. A stdio bridge forwards to that same owner. In machine mode put the JSON result or structured error on stdout, including requested [diagnostics exports](diagnostics.md#offline-export). Send only ancillary messages to stderr.
+**Beta framing, limits under evaluation.** The [private local socket](../../pkg/ipc/stream.blood) carries bounded LF-delimited UTF-8 JSON-RPC 2.0. A stdio bridge forwards to that same owner. In machine mode put the JSON result or structured error on stdout, including requested [diagnostics exports](diagnostics.md#offline-export). Send only ancillary messages to stderr.
 
 The [Language Server Protocol](https://github.com/microsoft/language-server-protocol/blob/gh-pages/_specifications/lsp/3.17/specification.md) documents a typed JSON-RPC 2.0 profile with Content-Length framing. Trial one compact object per line for script inspection on both platforms. Escape embedded newlines, reject oversized frames before parsing and move large media through bounded chunks. Reject duplicate field names after unescaping at every nesting level. [RFC 8259 §4](https://www.rfc-editor.org/rfc/rfc8259.html#section-4) describes inconsistent parser behavior. Bound depth and collection sizes before dispatch.
 
@@ -18,7 +18,7 @@ A [history query](audit.md) alone grants no access to raw changes, subscriptions
 
 ### Trusted GM calls
 
-Propose the same bounded JSON-RPC framing on the [inherited GM control channel](owner.md#lifetime-and-authority), with a separate method list. Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [puzzle controls](puzzles.md#private-play), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
+The [inherited GM control channel](owner.md#lifetime-and-authority) uses the same bounded JSON-RPC framing with a [separate method list](../../pkg/runtime/policy.blood). Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [puzzle controls](puzzles.md#private-play), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
 
 The ordinary [setup record](../../cmd/campaign/README.md#start-an-empty-campaign) uses the regular read, write and history grants. A full editor can read its private values. Setup discovery and edits grant no control methods. Start checks the campaign-local setup version and exact installed release. Press and Stage bind to the active game and turn. Finish names the active session.
 
@@ -28,7 +28,9 @@ Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary
 
 Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirmation under the proposal. Deny them on the ordinary socket, even with a valid plan ID. The regular CLI keeps its [direct live edits](map-edits.md). No Debug, puzzle or Presenter access follows from authoring.
 
-For the [distribution failure trial](diagnostic-checks.md#offline-report), propose a narrow ordinary CLI operation to replace private flat artwork. Require media-write authority, map ID, expected image digest, new bounded content and digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
+## Private image replacement
+
+The [distribution failure trial](diagnostic-checks.md#offline-report) uses the ordinary [`map.replaceImage` operation](../../pkg/catalog/writes.blood). Require media-write and state read/write authority, map ID, expected image digest, new bounded content or a prior upload with matching digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
 
 ## Local CLI boundaries
 
@@ -36,18 +38,20 @@ List [diagnostics](diagnostics.md#offline-export) in ordinary help as a read-onl
 
 ## History discovery
 
-List `history` in authenticated GM CLI help. `campaign describe history.query --json` exposes the [canonical query contract](audit.md#one-method) as a read-only catalog entry with authority, parameter and result schemas, limits and failure outcomes. Never advertise it on the player surface.
+List `history` in authenticated GM CLI help. `campaign --package "$package" describe history.query --json` exposes the [canonical query contract](audit.md#one-method) as a read-only catalog entry with authority, parameter and result schemas, limits and failure outcomes. Never advertise it on the player surface.
 
 ## Example exchange, illustrative only
 
-1. `campaign --help` lists verbs. `campaign describe npc.update --json` returns version, required guards, schema, example, authority, side effects and errors. `campaign npc get n7 --json` against the selected package returns campaign c1, epoch e1 and version 4 at head 20.
-2. `campaign npc update n7 --campaign c1 --epoch e1 --expect 4 --name Willow --key k9 --json` sends the following on a session already bound to campaign c1 and epoch e1.
+Use a disposable [CLI fixture](../../cmd/campaign/README.md#edit-with-version-checks). Substitute its actual identifiers and versions for the sample values.
+
+1. `campaign --help` and `campaign describe npc.update --json` give the static reference. Add `--package "$package"` to discover authorized methods and their versions, guards, schemas, examples, authority, effects and errors. For this example `campaign --package "$package" head --json` gives campaign c1, epoch e1, revision 20 and cutoff 0. `campaign --package "$package" npc get n7 --json` gives row `npc:n7` at version 4.
+2. `campaign --package "$package" npc update n7 --campaign c1 --epoch e1 --expect 4 --name Willow --key k9 --json` sends the following [guarded rename](../../pkg/catalog/catalog.blood) on the bound session.
 
 ```json
-{"jsonrpc":"2.0","id":"q1","method":"npc.update","params":{"campaign":"c1","epoch":"e1","key":"k9","expected":{"n7":"4"},"patch":{"id":"n7","name":"Willow"}}}
+{"jsonrpc":"2.0","id":"q1","method":"npc.update","params":{"campaign":"c1","epoch":"e1","key":"k9","expected":{"npc:n7":"4"},"patch":{"id":"npc:n7","name":"Willow"}}}
 ```
 
-3. Result for q1 contains `{ "key":"k9", "revision":"21", "versions":{"n7":"5"} }`. The subscribed GM receives `{"jsonrpc":"2.0","method":"state.changed","params":{"epoch":"e1","revision":"21"}}` without a request ID. Arrival relative to the CLI reply is unspecified.
+3. The [commit](../../pkg/engine/commit.blood) assigns revision 21 to the changed row. The result for q1 includes `{"key":"k9","revision":"21","versions":{"npc:n7":"21"}}` and an `undoable` flag. The subscribed GM receives a [hint](../../pkg/runtime/transport.blood) without a request ID, `{"jsonrpc":"2.0","method":"state.changed","params":{"campaign":"c1","epoch":"e1","revision":"21","cutoff":"0"}}`. Arrival relative to the CLI reply is unspecified.
 
 A request ID correlates one exchange. The operation key survives retries. Require request IDs for writes, ignore mutation notifications and reject batch envelopes in this profile. Use one domain command for atomic groups. Never expose arbitrary SQL or an agent publication verb.
 

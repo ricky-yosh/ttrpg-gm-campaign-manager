@@ -5,7 +5,7 @@
 See [local Apple Silicon results](../../PROGRESS/native-tests.md#apple-silicon-comparisons).
 Keep each reference until its replacement
 agrees on the same checkout, compiler, app builds and synthetic inputs.
-Use an unprivileged account with Metal and both [builds](../../docs/beta.md#building-and-checking-changes).
+Use an unprivileged account with Metal and both [builds](../../docs/builds.md#build-and-run).
 Run from the repository root with `PYTHONOPTIMIZE` unset.
 
 Run `scripts/test.sh --trial` followed by the first column. Then run the
