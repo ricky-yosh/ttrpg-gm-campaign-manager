@@ -2,7 +2,7 @@ Package {
     name: "puzzlerun",
     deps: [Dep { name: "contract" }, Dep { name: "puzzle" }],
     ffi: Ffi {
-        symbols: ["cgm_lantern_*"],
+        symbols: ["cgm_puzzle_*"],
         common: Link {
             c_sources: ["process.c"],
             c_flags: ["-std=c11", "-Wall", "-Wextra"],

@@ -39,7 +39,10 @@ priv fn presenter_inputs(inputs: J, puzzle: bool, hashes: J) -> J needs { std.sy
     }
     if puzzle {
         assert mac() && hashes.has("dev/campaign-puzzle")
-        result = result.s("lanternsSha256",file_sha("${base()}/cmd/puzzle/lanterns.ts"))
+        result = result.s("puzzleLockSha256",file_sha("${base()}/scripts/puzzles.lock.json"))
+        if hashes.has("release/campaign-puzzle") && inputs.has("release") {
+            assert inputs.get("release").get("files").text("campaign-puzzle") == hashes.text("release/campaign-puzzle")
+        }
     }
     result
 }
@@ -70,6 +73,12 @@ priv fn trial_sources(suite: str) -> J needs { std.sys.Fs, std.sys.Env } {
     let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood"]
     if suite == "debug" { paths.push("scripts/test-debug.sh") }
     if suite == "reveal" || suite == "puzzle" { paths.push("docs/architecture/journeys.md") }
+    if suite == "puzzle" || suite == "gate-h" || suite == "gm" {
+        paths.append_cloned(["scripts/puzzles.py","scripts/puzzles.lock.json","pkg/puzzlekit","pkg/puzzle",
+            "pkg/puzzlehost","pkg/puzzlerun","cmd/puzzle"])
+        let lock = json(read("${base()}/scripts/puzzles.lock.json"))
+        for release in sorted(lock.keys()) { paths.push("pkg/${lock.get(release).text("name")}") }
+    }
     let adapter: Vec<str> = match suite {
         "gm" => ["tests/gm/main.blood","tests/gm/window.blood","cmd/gm/package.blood"],
         "player" => ["tests/player/hidden.blood","cmd/player/package.blood","cmd/player/receiver.blood"],

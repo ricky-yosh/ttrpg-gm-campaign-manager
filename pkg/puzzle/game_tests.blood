@@ -6,8 +6,10 @@ test "press and still are separate, and play cannot alter a previous copy" {
     assert (try press(mut game, 9)).is_err()
     let first = press(mut game, 4)?
     assert first == "{\"turn\":1,\"cell\":4}\n"
-    assert request(first, 1)?.cell == 4
-    assert (try request(first, 2)).is_err()
+    let peer = start()
+    assert request(mut peer, first)?.cell == 4
+    receive(mut peer, "{\"turn\":1,\"lights\":186}\n")?
+    assert (try request(mut peer, first)).is_err()
     assert (try press(mut game, 5)).is_err()
     assert (try still(game)).is_err()
     receive(mut game, "{\"turn\":1,\"lights\":186}\n")?
@@ -65,12 +67,15 @@ test "one bounded channel denies other commands and over-budget play" {
         "{\"turn\":1,\"cell\":1,\"answer\":\"secret\"}\n", "{\"turn\":1,\"cell\":0}\r\n",
         "{\"method\":\"presenter.stage\"}\n", "{\"method\":\"presenter.publish\"}\n",
     ] {
-        assert (try request(bad, 1)).is_err()
+        let peer = start()
+        assert (try request(mut peer, bad)).is_err()
     }
     let game = start()
+    let peer = start()
     for turn in 1..=TURNS {
         let frame = press(mut game, turn % 9)?
-        assert request(frame, turn)?.turn == turn
+        assert request(mut peer, frame)?.turn == turn
+        receive(mut peer, reply(turn, 511))?
         receive(mut game, "{\"turn\":$turn,\"lights\":511}\n")?
     }
     assert (try press(mut game, 0)).is_err()
@@ -85,4 +90,34 @@ test "closing during a move revokes the pending reply and earlier private scene"
     assert (try receive(mut game, "{\"turn\":2,\"lights\":177}\n")).is_err()
     assert (try still(game)).is_err()
     assert (try press(mut game, 4)).is_err()
+}
+
+test "each installed preset accepts only bounded public boards and exact canonical frames" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let catalog = definitions()
+    assert !catalog.is_empty() && catalog[0].id == "nine-lanterns" && catalog[0].version == 1
+    for d in catalog {
+        let count = d.columns * d.rows
+        let limit: u64 = 1
+        for _ in 0..count { limit *= d.tiles.len() }
+        assert d.api == 1 && valid_board(d, limit - 1) && !valid_board(d, limit)
+        for setting in 0..d.settings.len() {
+            let choice = Launch { digest: d.digest.clone(), setting }
+            assert std.json.encode(choice).len() + 1 <= INIT_FRAME
+            let game = open(choice)?
+            let initial = status(game, "first")
+            assert initial.lights == d.settings[setting].initial && source(initial).is_empty() && !initial.solved
+            let board = rng.below(limit)
+            let input = press(mut game, rng.below(count))?
+            let frame = reply(1, board)
+            assert input.len() <= FRAME && frame.len() <= FRAME
+            receive(mut game, frame)?
+            let scene = still(game)?
+            assert scene.width == d.columns * 8 && scene.height == d.rows * 8
+            assert scene.pixels.len() == count * 64 * 6 && std.enc.is_lower_hex(scene.pixels)
+            let _ = press(mut game, 0)?
+            assert (try receive(mut game, reply(2, limit))).is_err()
+            assert (try still(game)).is_err()
+        }
+    }
 }

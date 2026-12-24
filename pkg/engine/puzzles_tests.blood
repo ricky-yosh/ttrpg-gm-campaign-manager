@@ -35,3 +35,44 @@ test "puzzle control requires the attached GM, closed games cannot stage or writ
         assert revision(owner) == 0 && take_output(mut owner).is_empty() && !player_active(owner)
     }
 }
+
+test "only the exact private setup becomes a public preset and stale versions cannot launch" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-setup-")?
+        defer tmp.close()?
+        let path = tmp.join("fixture.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let client = test_client(owner)
+        let d = puzzle.classic()
+        let setup = model.PuzzleSetup {
+            name: "Private gate", packageId: d.id, packageVersion: d.version, digest: d.digest.clone(),
+            setting: 1, clue: "Private clue", answer: "Private answer",
+        }
+        let id = "puzzlesetup:gate"
+        let put = contract.Put { id: id.clone(), body: std.json.encode(setup) }
+        let _ = submit(mut owner, client, test_edit(client, "create", [put.clone()]))?
+        let saved = puzzle.Saved { setup: id.clone(), version: "1" }
+        let launch = resolve_setup(owner, saved)?
+        assert std.json.encode(launch) == "{\"digest\":\"${d.digest}\",\"setting\":1}"
+        assert !puzzlerun.active(owner.game)
+        for bad in [
+            puzzle.Saved { setup: "note:gate", version: "1" },
+            puzzle.Saved { setup: id.clone(), version: "0" },
+            puzzle.Saved { setup: id.clone(), version: "2" },
+        ] {
+            assert (try resolve_setup(owner, bad)).is_err()
+        }
+        let edit = test_edit(client, "change", [put])
+        edit.expected.insert(id, "1")
+        setup.answer = "Revised"
+        edit.rows[0].body = std.json.encode(setup)
+        let _ = submit(mut owner, client, edit)?
+        let .Err(reason) = try resolve_setup(owner, saved) else { assert false; return }
+        assert reason.kind == "conflict.version"
+        assert !puzzlerun.active(owner.game) && revision(owner) == 2 && take_output(mut owner).is_empty()
+    }
+}

@@ -3,12 +3,13 @@ namespace puzzlerun;
 priv const READY: str = "ready\n"
 
 pub extern service Native {
-    priv fn now_ms() -> u64 = "cgm_lantern_now_ms"
-    priv fn launch(mut channel: i32) -> i32 = "cgm_lantern_launch"
-    priv fn healthy(child: i32, channel: i32) -> i32 = "cgm_lantern_healthy"
-    priv fn greeting(child: i32, channel: i32, mut out: [u8]) -> i32 = "cgm_lantern_greeting"
-    priv fn exchange(child: i32, channel: i32, request: [u8], mut reply: [u8], ms: u32) -> i32 = "cgm_lantern_exchange"
-    priv fn stop(child: i32, channel: i32) = "cgm_lantern_stop"
+    priv fn now_ms() -> u64 = "cgm_puzzle_now_ms"
+    priv fn launch(mut channel: i32) -> i32 = "cgm_puzzle_launch"
+    priv fn init(channel: i32, data: [u8]) -> i32 = "cgm_puzzle_init"
+    priv fn healthy(child: i32, channel: i32) -> i32 = "cgm_puzzle_healthy"
+    priv fn greeting(child: i32, channel: i32, mut out: [u8]) -> i32 = "cgm_puzzle_greeting"
+    priv fn exchange(child: i32, channel: i32, request: [u8], mut reply: [u8], ms: u32) -> i32 = "cgm_puzzle_exchange"
+    priv fn stop(child: i32, channel: i32) = "cgm_puzzle_stop"
 }
 
 /// One per owner. The channel is unrelated to both GM and player transports.
@@ -26,6 +27,8 @@ pub struct Session {
 pub fn Session.new() -> Session {
     Session { game: puzzle.start() }
 }
+
+pub fn active(s: Session) -> bool { !s.token.is_empty() }
 
 pub fn close(mut s: Session) needs { Native } {
     if s.child > 0 { Native.stop(s.child, s.channel) }
@@ -112,16 +115,18 @@ priv fn exchange(s: Session, request: str, ms: u32) -> str needs { Native } fail
     }
 }
 
-priv fn begin(mut s: Session, fresh: str) needs { Native } fails { contract.Problem } {
+priv fn begin(mut s: Session, fresh: str, launch: puzzle.Launch) needs { Native } fails { contract.Problem } {
     if fresh.len() != 32 || !s.token.is_empty() { fail contract.Problem { kind: "puzzle.state" } }
     errdefer close(mut s)
+    s.game = puzzle.open(launch)?
     let now = Native.now_ms()
     s.deadline = now + 30 * 60 * 1000
     s.bootUntil = now + 5000
     s.failure = ""
     s.child = Native.launch(mut s.channel)
     if s.child <= 0 { fail contract.Problem { kind: "puzzle.unavailable" } }
-    s.game = puzzle.start()
+    let init = "${std.json.encode(launch)}\n"
+    if Native.init(s.channel, init) != 1 { fail contract.Problem { kind: "puzzle.unavailable" } }
     s.token = fresh.clone()
 }
 
@@ -147,9 +152,18 @@ pub fn handle(mut s: Session, method: str, params: str, freshSession: str) -> st
         fail contract.Problem { kind: std.mem.take(mut s.failure) }
     }
     match method {
-        "puzzle.start" | "puzzle.status" => {
+        "puzzle.start" => {
+            let launch = if params == "{}" {
+                puzzle.Launch { digest: puzzle.classic().digest, setting: 0 }
+            } else {
+                std.json.decode<puzzle.Launch>(params) catch {
+                    std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+                }
+            }
+            begin(mut s, freshSession, launch)?
+        }
+        "puzzle.status" => {
             if params != "{}" { fail contract.Problem { kind: "invalid.params" } }
-            if method == "puzzle.start" { begin(mut s, freshSession)? }
         }
         "puzzle.press" => {
             let request = std.json.decode<puzzle.Move>(params) catch {

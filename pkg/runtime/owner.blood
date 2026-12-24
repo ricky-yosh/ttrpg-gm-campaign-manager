@@ -76,7 +76,7 @@ priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: e
 }
 
 priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner,
-    event: ipc.Event, now: u64) needs { ipc.Native } {
+    event: ipc.Event, now: u64) needs { ipc.Native, puzzlerun.Native } {
     if event.id != clients.player {
         ipc.drop_client(mut server, event.id)
         return
