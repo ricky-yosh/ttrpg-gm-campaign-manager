@@ -27,6 +27,11 @@ comparison open and still test the approved behavior.
 2. **Test behavior.** Add and run state and interaction tests for the inputs,
    transitions, failures and recovery. Assert the saved state and any effects
    on drafts, focus and player delivery independently of the screenshot.
+   Retain an input and state trace or a recording of the running interaction
+   alongside the assertions. Include keyboard and assistive access, interrupted
+   actions and the first frame after recovery. Check the
+   [future UI foundation](milestones.md#native-ui-foundation) across screens
+   when that work lands.
 3. **Record both results.** In the [run log](../../PROGRESS/log.md), give
    commands, expected and actual observations, and links to screenshots
    and test results. Explain deviations and link outstanding work. Update

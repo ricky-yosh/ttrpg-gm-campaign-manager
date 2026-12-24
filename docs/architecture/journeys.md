@@ -82,6 +82,12 @@ Use two disposable campaigns with the same [history query](audit.md) scope, visi
 - **J2-A.5** Require no player discovery entry and reject unauthenticated and player requests before returning history. Pause delivery after selecting page two, narrow access and release it. Require an empty incomplete response with neither token. Try swapping token types, modifying a token and reusing it across callers, targets, expansion modes, campaigns and epochs. Require no data or useful metadata. Unknown and forbidden anchors must fail identically. A claimed actor change must never grant access. With no declaration require unknown even for CLI edits.
   In a fresh trial, close and reopen after the mixed edit. With a new authenticated query require “Ford” and no private predecessor, even with a later grant on the caption. Check the owner’s stored visibility for each side against the fixture. In a disposable variant remove the old visibility information for an otherwise readable move. Require no old position or revealing delta. Keep the permitted destination.
 
+### J2 Native UI
+
+- **J2-U.1** In the next UI run, use [the same customizable primitives](milestones.md#native-ui-foundation) in Records and Map. Capture equivalent actions with different labels and states. Change the theme at the semantic source and override one instance. Require both screens to reflect shared changes, the override to stay local and the same actions and accessible semantics to work in both.
+  - Exercise keyboard traversal, VoiceOver, increased contrast, larger text, differentiation without color and reduced motion, including disabled and failing actions. Check for clipped controls and lost focus at the [minimum window size](../../pkg/desktop/view.blood).
+  - Switch appearance during a dirty edit with paused Live and reviewed Next. Require the same draft, caret, authorization and candidate bytes as an unchanged control, with zero player deliveries. Record [running captures and interaction results](verification.md#ui-completion) separately. No dedicated visual target exists yet.
+
 ## J3 Reveal a clue
 
 Use the [clue fixture and test channels](presenter-checks.md#test-channels) independently of generated actions. Capture the queue order, approvals, every serialized player delivery, acknowledgement and pixel plane, including intermediate frames. A leaked field, wrong frame or missing approved reveal fails the journey.

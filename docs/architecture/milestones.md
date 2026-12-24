@@ -43,6 +43,24 @@ connects it to the owner. Keep manual acceptance separate from implementation.
 
 Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
+### Native UI foundation
+
+[Q58](matrix.md#q58) is a requirement for the **next UI run**. Give the GM
+window semantic design tokens for color, typography, spacing, radii and
+motion. Let screens customize reusable primitives by role, content and state.
+Keep keyboard operation, accessible names, focus, contrast, non-color cues
+and reduced motion consistent under theming and local customization.
+Cover default, hover, focus, pressed, selected, disabled, pending, error
+and conflict states where applicable. Appearance changes must preserve
+drafts and permissions and leave reviewed player pixels alone.
+
+Use [theme contexts](https://www.designtokens.org/tr/2025.10/resolver/) and
+[Mac accessibility preferences](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor)
+as references. Choose values, component APIs, tooling and visual direction
+during that run. No catalog image specifies the foundation or promises a
+theme editor. [Compare two running workflows](journeys.md#j2-native-ui)
+before claiming reuse. This work leaves the current GUI and its gates intact.
+
 ## Map authoring
 
 Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.

@@ -171,6 +171,14 @@ dependency for outstanding work on the target you need.
 | Q52 | <a name="q52"></a>[Presenter state space and implementation conformance](../docs/architecture/matrix.md#q52) | proposed | model conform walks | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q53 | <a name="q53"></a>[Schedule exploration and recorded histories](../docs/architecture/matrix.md#q53) | proposed | schedules histories | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 
+### Native editing
+
+[Matrix section](../docs/architecture/matrix.md#native-editing) · [How to record the first run](README.md#updating-a-result)
+
+| ID | Work | Scope | Needs | State | Evidence or blocker |
+| --- | --- | --- | --- | --- | --- |
+| Q58 | <a name="q58"></a>[Semantic design tokens and customizable reusable UI primitives](../docs/architecture/matrix.md#q58) | accepted | J2-U.1 | pending | Future UI run. No foundation or comparison evidence yet. |
+
 ## Save and reopen
 
 [Storage](../docs/architecture/storage-checks.md) · [History](../docs/architecture/journeys.md#j1-history-controls)
@@ -211,6 +219,7 @@ dependency for outstanding work on the target you need.
 | J1-G.4 | [Advance a turn and save conditions together in the encounter editor](../docs/architecture/journeys.md#j1-mac-editing) | accepted | gui J1-S.4 | pending | [Encounter comparison regression](log.md#paired-mac-builds) |
 | J1-G.5 | [Confirm, cancel and race a reversal in the GM window](../docs/architecture/journeys.md#j1-mac-editing) | accepted | gui J1-H.1 | pending | [Offscreen input](log.md#beta-integration) |
 | J1-G.6 | [Cancel and confirm artwork cleanup and check the partial failure warning](../docs/architecture/journeys.md#j1-mac-editing) | accepted | gui J1-S.7 | pending | [Cleanup regression](beta-audit.md) |
+| J2-U.1 | [Compare shared UI behavior and local customization across Records and Map](../docs/architecture/journeys.md#j2-native-ui) | accepted | gui | pending | No run yet |
 
 ## Service and history privacy
 

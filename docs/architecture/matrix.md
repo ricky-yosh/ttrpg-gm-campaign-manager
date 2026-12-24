@@ -29,7 +29,7 @@ for the kinds of evidence you need.
   results cannot establish a GUI pass. All visible comparisons remain open
   unless a run identifies the exact build, state and captures.
 
-[Campaign](#campaign-and-history) · [CLI and collaboration](#cli-and-collaboration) · [Player and puzzles](#player-and-puzzles) · [Live maps](#live-maps) · [Authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification](#verification-progress) · [Open choices](#open-choices)
+[Campaign](#campaign-and-history) · [CLI and collaboration](#cli-and-collaboration) · [Player and puzzles](#player-and-puzzles) · [Live maps](#live-maps) · [Authoring](#map-authoring) · [Debug and diagnostics](#debug-and-diagnostics) · [Verification](#verification-progress) · [Native editing](#native-editing) · [Open choices](#open-choices)
 
 ## Campaign and history
 
@@ -123,6 +123,15 @@ and contract. Toolchain checks alone earn no app credit.
 | <a name="q51"></a>[Q51](../../PROGRESS/queue.md#q51) · proposed<br>Input properties and differential checks | [RPC](rpc.md) · [Map edits](map-edits.md) | Test only | [wire-properties, fog-properties](verification.md#properties-and-models) | [Wire tests](../../pkg/wire/rpc_tests.blood) · [Fog oracle](../../pkg/maps/oracle_tests.blood). Extended differential checks open. |
 | <a name="q52"></a>[Q52](../../PROGRESS/queue.md#q52) · proposed<br>Presenter state space and implementation conformance | [Presenter](presenter.md) | Test only | [model, conform, walks](verification.md#properties-and-models) | [Model](../../tests/verification/model.blood) · [Conformance tests](../../tests/verification/adapter_tests.blood). Exhaustive checks open. |
 | <a name="q53"></a>[Q53](../../PROGRESS/queue.md#q53) · proposed<br>Schedule exploration and recorded histories | [Owner](owner.md) · [Promotion](presenter.md#serialized-transitions) | Test only | [schedules, histories](verification.md#concurrency) | [Schedule tests](../../tests/verification/schedules_tests.blood). Recorded history qualification open. |
+
+## Native editing
+
+**Accepted, pending implementation.** Source and test links here identify
+where to start. Each surface still needs its own evidence.
+
+| Requirement | Owning contract | Implementation by surface | Acceptance plan | Tests and gaps |
+| --- | --- | --- | --- | --- |
+| <a name="q58"></a>[Q58](../../PROGRESS/queue.md#q58) · accepted<br>Semantic design tokens and customizable reusable UI primitives | [Future UI foundation](milestones.md#native-ui-foundation)<br>No reference | Backend —<br>CLI —<br>GUI pending | [J2-U.1](journeys.md#j2-native-ui) | [GM window](../../pkg/desktop/view.blood) · [Window tests](../../pkg/desktop/window_tests.blood). Design, implementation and cross-screen comparison belong to the separate UI run. |
 
 ## Open choices
 
