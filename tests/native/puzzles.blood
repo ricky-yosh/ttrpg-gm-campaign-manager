@@ -99,6 +99,33 @@ priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.body("note:result") == note && t.data.call("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
 }
 
+// Re-run the real registration tools in a disposable source tree while
+// both owners are live. A reviewed still must survive without delivery.
+priv fn refresh_install(root: str) needs { OS, std.sys.Env, std.sys.Fs } {
+    let checkout = nested(root,"sources")
+    dir("$checkout/scripts")
+    dir("$checkout/pkg")
+    for file in ["scripts/puzzles.py","scripts/puzzles.lock.json"] {
+        copy("${base()}/$file","$checkout/$file")
+    }
+    for folder in ["puzzle","puzzlehost"] { tree_copy("${base()}/pkg/$folder","$checkout/pkg/$folder") }
+    let lock = json(read("$checkout/scripts/puzzles.lock.json"))
+    for key in lock.keys() {
+        let name = lock.get(key).text("name")
+        tree_copy("${base()}/pkg/$name","$checkout/pkg/$name")
+    }
+    let release = lock.get("rune-pairs@1").text("name")
+    tree_copy("$checkout/pkg/$release","$checkout/$release")
+    let before = contents(checkout)
+    let script = "$checkout/scripts/puzzles.py"
+    let _ = command(root,["/usr/bin/python3","-IB",script.clone(),"--install","$checkout/$release"]).run().ok()
+    assert contents(checkout) == before
+    remove("$checkout/pkg/puzzle/catalog.blood")
+    let _ = command(root,["/usr/bin/python3","-IB",script,"--refresh"]).run().ok()
+    assert contents(checkout) == before
+    event("registration",words(["reinstalled","refreshed"]))
+}
+
 priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let first = puzzle_setup("Bridge",0)
     let second = puzzle_setup("Archive",1)
@@ -126,7 +153,10 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     play_move(mut t,session,0,0,1,false)
     let proof = t.stage_plane("puzzle:${session}_1",gem_plane(),true)
     let reviewed = t.status()
-    assert t.state() == before
+    refresh_install(t.root)
+    assert t.state() == before && other.state() == away && t.status() == reviewed
+    t.preview(proof,gem_plane())
+    t.quiet()
 
     // Only edits to the selected row may revoke its session and reviewed still.
     let updated = second.n("setting",0)
@@ -230,5 +260,27 @@ priv fn puzzle_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     play_move(mut t,lanterns,0,4,511,true)
     finish_game(mut t,lanterns)
     assert t.state() == before && t.status() == paused
+    t.quiet()
+}
+
+priv fn puzzle_publish(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.begin_view()
+    let before = t.state()
+    let session = ready_game(mut t,puzzle_config("rune-pairs",0),0)
+    play_move(mut t,session,0,0,1,false)
+    t.quiet()
+    let view = gem_plane()
+    view.frame = 1
+    let proof = t.stage_plane("puzzle:${session}_1",view,false)
+    t.control.deny("presenter.publish",proof,"presenter.state")
+    let reviewed = t.control.call("presenter.review",proof)
+    assert reviewed.yes("reviewed") && reviewed.text("live").is_empty()
+    play_move(mut t,session,1,5,38885,false)
+    t.preview(proof,view)
+    t.quiet()
+    let _ = t.show("publish",proof,view)
+    let live = t.status()
+    finish_game(mut t,session)
+    assert t.status() == live && t.state() == before
     t.quiet()
 }

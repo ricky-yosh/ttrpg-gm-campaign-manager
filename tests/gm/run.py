@@ -4,6 +4,7 @@ Run on macOS after prepare and building the ordinary CLI and lab owner.
 The disposable app uses a headless Metal host. It never arms a player.
 """
 
+import json
 import os
 from pathlib import Path
 import shutil
@@ -46,7 +47,25 @@ def exercise(dev, release, binary):
         if (final["session:one"]["body"]["text"] != "Unsent\nnote" or
                 final["pin:mill"]["body"]["x"] != 180 or final["pin:mill"]["body"]["y"] != 120):
             raise AssertionError("The CLI and GM edits did not both persist.")
-    print("Passed hidden Map, note draft, CLI pin catch-up, quiet Follow cue, native focus and GM save.")
+        trial.gm("window.puzzle")
+        first = trial.snapshot()
+        setup, = first.keys() - final.keys()
+        pins = json.loads((ROOT / "scripts/puzzles.lock.json").read_bytes())
+        body = dict(name="Hidden name", clue="Hidden clue", answer="Hidden answer", packageId="nine-lanterns",
+                    packageVersion=1, digest=pins["nine-lanterns@1"]["digest"], setting=0)
+        assert setup.startswith("puzzlesetup:") and first[setup] == dict(id=setup, body=body, version="4")
+        body.update(setting=1, answer="Revised private answer")
+        trial.cli("campaign.edit", trial.mutation("setup", {setup: "4"}, rows=[dict(id=setup, body=body)]))
+        trial.gm("window.changed")
+        draft = trial.snapshot()
+        assert draft.keys() == first.keys() and draft[setup] == dict(id=setup, body=body, version="5")
+        trial.gm("window.result")
+        result = trial.snapshot()
+        note, = [key for key in result if key.startswith("note:")]
+        assert result[note]["version"] == "6" and result[note]["body"] == dict(
+            session="session:one", links=[], visibility="private", shared=[],
+            text="Nine Lanterns · Four Corners · Hidden name — Solved after 1 move.")
+    print("Passed hidden Map, note draft, CLI catch-up, focus, setup, puzzle replay and explicit result save.")
 
 
 if __name__ == "__main__":

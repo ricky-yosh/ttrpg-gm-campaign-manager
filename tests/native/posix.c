@@ -12,6 +12,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#endif
 #include <sys/file.h>
 #include <sys/resource.h>
 #ifdef __linux__
@@ -113,6 +116,25 @@ int cgm_test_alive(int pid) {
     return pid > 0 && !waitid(P_PID, (id_t)pid, &info, WEXITED|WNOHANG|WNOWAIT) &&
         (!info.si_pid || info.si_code == CLD_STOPPED || info.si_code == CLD_CONTINUED);
 }
+
+// Fault injection belongs to the isolated driver. Match the exact executable
+// of the only child of our still-waitable test owner before signalling it.
+int cgm_test_puzzle_child(int owner, STR(path), int fault) {
+#ifdef __APPLE__
+    pid_t ids[2];
+    char actual[PROC_PIDPATHINFO_MAXSIZE], expected[PATH_MAX];
+    if (!cgm_test_alive(owner) || !path_ok(path, path_n) || !realpath(path, expected) ||
+        proc_listpids(PROC_PPID_ONLY, owner, ids, sizeof ids) != sizeof(pid_t) || ids[0] <= 1 ||
+        proc_pidpath(ids[0], actual, sizeof actual) <= 0 || strcmp(actual, expected)) return -1;
+    if (fault && kill(ids[0], fault == 1 ? SIGSTOP : SIGKILL)) return -1;
+    return ids[0];
+#else
+    (void)owner; (void)path; (void)path_n; (void)fault;
+    return -1;
+#endif
+}
+int cgm_test_devnull(void) { return open("/dev/null", O_WRONLY | O_CLOEXEC); }
+int cgm_test_gone(int pid) { return pid > 1 && kill(pid, 0) < 0 && errno == ESRCH; }
 
 // One helper at a time. A monitor in its own group owns the new session,
 // including while the driver is suspended, interrupted or killed. Its private
