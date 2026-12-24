@@ -193,7 +193,13 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
     assert t.clue().text("revision") == "1"
     let parts = name.split("-")
     match parts[0] {
-        "J3" => { assert name == "J3-P.2"; lanterns(mut t) },
+        "J3" => match name {
+            "J3-P.2" => lanterns(mut t),
+            "J3-P.2-pairs" => rune_pairs(mut t),
+            "J3-P.2-setups" => saved_puzzles(mut t),
+            "J3-P.2-rejections" => puzzle_rejections(mut t),
+            _ => { assert false },
+        },
         "J3.1" => reveal_controls(mut t),
         "J3.2" => {
             if parts[1] == "media" { reveal_media(mut t) }

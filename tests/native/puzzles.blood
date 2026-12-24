@@ -1,0 +1,234 @@
+namespace trial;
+
+// Only the installed pins come from the build. Expected moves, pixels and
+// presenter events stay independent of the games and the owner's renderer.
+priv fn puzzle_config(id: str, setting: u64) -> J needs { std.sys.Fs, std.sys.Env } {
+    let lock = json(read("${base()}/scripts/puzzles.lock.json"))
+    let digest = lock.get("$id@1").text("digest")
+    assert digest.len() == 64 && lowercase_hex(digest)
+    obj().s("digest",digest).n("setting",setting)
+}
+priv fn puzzle_setup(name: str, setting: u64) -> J needs { std.sys.Fs, std.sys.Env } {
+    puzzle_config("rune-pairs",setting).s("packageId","rune-pairs").n("packageVersion",1)
+        .s("name",name).s("clue","PRIVATE CLUE $name").s("answer","PRIVATE ANSWER $name")
+}
+priv fn saved_game(id: str, version: str) -> J {
+    obj().s("setup","puzzlesetup:$id").s("version",version)
+}
+priv fn puzzle_status(session: str, turn: u64, board: u64, solved: bool) -> J {
+    obj().s("session",session).n("turn",turn).n("lights",board).put("solved",flag(solved)).put("starting",flag(false))
+}
+priv fn ready_game(mut t: Trial, params: J, initial: u64) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    let game = t.control.call("puzzle.start",params)
+    let session = game.text("session")
+    assert token32(session)
+    let ready = puzzle_status(session,0,initial,false)
+    let deadline = now()+6000
+    while game.yes("starting") {
+        assert game == ready.put("starting",flag(true)) && now() < deadline
+        OS.sleep(50)
+        if t.receiver.pid > 0 { t.quiet() }
+        game = t.control.get("puzzle.status")
+    }
+    assert game == ready
+    session
+}
+priv fn play_move(mut t: Trial, session: str, turn: u64, cell: u64, board: u64, solved: bool)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = obj().s("session",session).n("turn",turn).n("cell",cell)
+    assert t.control.call("puzzle.press",request) == puzzle_status(session,turn+1,board,solved)
+}
+priv fn finish_game(mut t: Trial, session: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.control.call("puzzle.finish",obj().s("session",session)) == puzzle_status("",0,0,false)
+}
+
+// Grove after the first pick. Top-left gem and seven face-down cards.
+priv fn gem_plane() -> Plane {
+    let edge = repeat("121d30",32)
+    let back = "121d30${repeat("314664",6)}121d30"
+    let rest = repeat(back,3)
+    let i = "121d30"
+    let g = "a6daf8"
+    let top = "$i$g$g$i$i$g$g$i$rest"
+    let slope = "$i$g$i$g$g$i$g$i$rest"
+    let middle = "$i$i$g$g$g$g$i$i$rest"
+    let pixels = "$edge$top$slope$middle$middle$slope$top$edge$edge${repeat(back,24)}$edge"
+    Plane { pixels, width: 32, height: 16, frame: 2 }
+}
+priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.baseline()
+    let setup = obj().put("puzzlesetup:gate",puzzle_setup("Gate",0))
+    let _ = t.change("save-setup",setup,guards(setup.keys(),"0"),true)
+    let before = t.state()
+    let session = ready_game(mut t,saved_game("gate","2"),0)
+    play_move(mut t,session,0,0,1,false)
+    let view = gem_plane()
+    let proof = t.stage_plane("puzzle:${session}_1",view,false)
+    t.control.deny("presenter.resume",proof,"presenter.state")
+    let frozen = t.control.call("presenter.review",proof)
+    assert frozen.yes("reviewed") && frozen.text("live") == frame_digest(A)
+    // One mismatch, then all four pairs. Board digits are in base six.
+    let moves: Vec<(u64,u64)> = [(1,13),(0,1),(5,38885),(1,38897),(7,1438595),
+        (2,1438703),(4,1445255),(3,1446119),(6,1679615)]
+    for i in 0..moves.len() {
+        let (cell,board) = moves[i]
+        play_move(mut t,session,i+1,cell,board,i+1 == moves.len())
+    }
+    assert t.status() == frozen
+    t.preview(proof,view)
+    t.quiet()
+    let _ = t.show("resume",proof,view)
+    let live = t.status()
+    finish_game(mut t,session)
+    assert t.state() == before && t.status() == live
+    t.quiet()
+
+    let note = hidden().s("session","session:one").s("text","All four pairs").put("links",array([]))
+    let expected = obj().s("note:result","0").s("session:one","1")
+    let receipt = t.change("save-result",obj().put("note:result",note),expected,true)
+    assert receipt == receipt_expected("save-result","3",["note:result","linkssession:one"])
+    let saved = t.state()
+    assert saved.get("rows") == before.get("rows").put("note:result",row("note:result",note).s("version","3"))
+        .put("linkssession:one",row("linkssession:one",obj()).s("version","3"))
+    assert saved.get("activity").get("groups").at(2).text("origin") == "gm"
+    assert t.status() == live
+    t.quiet()
+    t.end_view()
+    let _ = t.reopen(saved,false)
+    assert t.control.get("puzzle.status") == puzzle_status("",0,0,false) && t.status().text("mode") == "stopped"
+    assert t.body("note:result") == note && t.data.call("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
+}
+
+priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = puzzle_setup("Bridge",0)
+    let second = puzzle_setup("Archive",1)
+    let setups = obj().put("puzzlesetup:one",first).put("puzzlesetup:two",second)
+    let saved = t.change("setups",setups,guards(setups.keys(),"0"),true)
+    assert saved == receipt_expected("setups","2",setups.keys())
+    let before = t.state()
+
+    // Same row id, version, operation key and package, different campaign.
+    let other = start_trial(nested(t.root,"other"),.Lab,false)
+    assert other.binding.text("campaign") != t.binding.text("campaign")
+    let _ = other.clue()
+    let local = obj().put("puzzlesetup:one",puzzle_setup("River",1))
+    let _ = other.change("setups",local,guards(local.keys(),"0"),true)
+    let away = other.state()
+    let request = saved_game("one","2")
+    let remote = ready_game(mut other,request,0)
+    play_move(mut other,remote,0,0,3,false)
+
+    let _ = t.baseline()
+    let paused = t.status()
+    let session = ready_game(mut t,request,0)
+    assert session != remote
+    t.control.deny("puzzle.press",obj().s("session",remote).n("turn",0).n("cell",0),"conflict.version")
+    play_move(mut t,session,0,0,1,false)
+    let proof = t.stage_plane("puzzle:${session}_1",gem_plane(),true)
+    let reviewed = t.status()
+    assert t.state() == before
+
+    // Only edits to the selected row may revoke its session and reviewed still.
+    let updated = second.n("setting",0)
+    let _ = t.change("other-row",obj().put("puzzlesetup:two",updated),obj().s("puzzlesetup:two","2"),false)
+    assert t.status() == reviewed && t.control.get("puzzle.status") == puzzle_status(session,1,1,false)
+    t.quiet()
+    let changed = first.n("setting",1).s("answer","PRIVATE REVISED ANSWER")
+    let guard = obj().s("puzzlesetup:one","2")
+    let _ = t.change("selected-row",obj().put("puzzlesetup:one",changed),guard,false)
+    t.control.deny("presenter.resume",proof,"presenter.state")
+    assert t.status() == paused && t.control.get("puzzle.status") == puzzle_status("",0,0,false)
+    t.control.deny("puzzle.start",request,"conflict.version")
+    let after = t.state()
+    let stale = edit(t.binding,"stale",guard,obj().put("puzzlesetup:one",first))
+    t.reject_edit(after,stale,"conflict.version",[],obj().s("puzzlesetup:one","4"))
+    t.quiet()
+    t.end_view()
+    play_move(mut other,remote,1,7,1399685,false)
+    finish_game(mut other,remote)
+    assert other.state() == away && other.stop().is_empty()
+
+    // Reopen during play from a fresh install with the optimized helper.
+    let current = saved_game("one","4")
+    let closing = ready_game(mut t,current,0)
+    play_move(mut t,closing,0,0,3,false)
+    let install = nested(t.root,"install")
+    executable_copy(t.lab,"$install/campaign-lab-owner")
+    executable_copy("${release()}/campaign-puzzle","$install/campaign-puzzle")
+    t.lab = "$install/campaign-lab-owner"
+    let restored = t.reopen(after,false)
+    assert t.control.get("puzzle.status") == puzzle_status("",0,0,false) && t.status().text("mode") == "stopped"
+    assert t.body("puzzlesetup:one") == changed && t.body("puzzlesetup:two") == updated
+    let fresh = ready_game(mut t,current,0)
+    assert fresh != closing
+    play_move(mut t,fresh,0,0,3,false)
+    finish_game(mut t,fresh)
+    let next = ready_game(mut t,saved_game("two","3"),0)
+    play_move(mut t,next,0,0,1,false)
+    finish_game(mut t,next)
+    assert t.state() == restored
+}
+
+priv fn puzzle_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let setup = puzzle_setup("Gate",0)
+    let direct = setup.only(["digest","setting"])
+    let missing = repeat("0",64)
+    let bodies = obj().put("puzzlesetup:one",setup).put("puzzlesetup:missing",setup.s("digest",missing))
+        .put("puzzlesetup:id",setup.s("packageId","nine-lanterns")).put("puzzlesetup:version",setup.n("packageVersion",2))
+        .put("puzzlesetup:preset",setup.n("setting",2))
+    let _ = t.change("prepare",bodies,guards(bodies.keys(),"0"),true)
+    let saved = t.state()
+    let before = t.reopen(saved,false)
+    let unsafe = obj().put("puzzlesetup:bad",setup.s("script","unused"))
+    t.invalid(before,seed_edit(t.binding,"unsafe",unsafe),[])
+    let limited = scoped(t,limited_proof(t))
+    denied(mut limited,"record.get",by_id("puzzlesetup:one"))
+    let _ = exact_page(limited.call("history.query",target("puzzlesetup:one")),[],false)
+    limited.close()
+    let _ = t.baseline()
+    let paused = t.status()
+    let token = t.token()
+    t.control.deny("presenter.stage",token.s("source","puzzlesetup:one"),"access.denied")
+    for id in ["missing","id","version"] {
+        t.control.deny("puzzle.start",saved_game(id,"2"),"puzzle.unavailable")
+    }
+    t.control.deny("puzzle.start",direct.s("digest",missing),"puzzle.unavailable")
+    let valid = saved_game("one","2")
+    for bad in [valid.merge(direct),valid.only(["setup"]),direct.s("script","unused"),
+        direct.n("setting",2),saved_game("preset","2")] {
+        t.control.deny("puzzle.start",bad,"invalid.params")
+    }
+    assert t.control.get("puzzle.status") == puzzle_status("",0,0,false)
+    let pending = t.control.call("puzzle.start",valid)
+    assert pending.yes("starting") && token32(pending.text("session"))
+    finish_game(mut t,pending.text("session"))
+    let session = ready_game(mut t,direct,0)
+    assert session != pending.text("session")
+    let identity = obj().s("session",session)
+    let press = identity.n("turn",0).n("cell",0)
+    let calls = obj().put("start",valid).put("status",obj()).put("press",press).put("finish",identity)
+    t.ensure_editor()
+    for method in strings(t.data.get("catalog.methods")) { assert !method.starts_with("puzzle.") }
+    for key in calls.keys() {
+        let method = "puzzle.$key"
+        t.data.deny(method,calls.get(key),"access.denied")
+        t.editor.deny(method,calls.get(key),"access.denied")
+        t.data.deny("catalog.describe",obj().s("method",method),"method.not_found")
+    }
+    t.control.deny("puzzle.start",direct,"puzzle.state")
+    t.control.deny("puzzle.finish",pending.only(["session"]),"conflict.version")
+    t.control.deny("puzzle.press",press.n("cell",8),"invalid.params")
+    t.control.deny("puzzle.press",press.n("lights",1),"invalid.params")
+    t.control.deny("puzzle.press",press.s("session",pending.text("session")),"conflict.version")
+    play_move(mut t,session,0,0,1,false)
+    t.control.deny("puzzle.press",press,"conflict.version")
+    t.control.deny("presenter.stage",token.s("source","puzzle:${session}_2"),"conflict.version")
+    assert t.control.get("puzzle.status") == puzzle_status(session,1,1,false)
+    finish_game(mut t,session)
+    t.control.deny("presenter.stage",token.s("source","puzzle:${session}_1"),"conflict.version")
+    let lanterns = ready_game(mut t,puzzle_config("nine-lanterns",1),325)
+    play_move(mut t,lanterns,0,4,511,true)
+    finish_game(mut t,lanterns)
+    assert t.state() == before && t.status() == paused
+    t.quiet()
+}

@@ -1,7 +1,6 @@
 namespace trial;
 
-// Darwin only. Keep the original Mac comparison until a native run verifies
-// the confined TypeScript helper and this hand-authored amber cross together.
+// Darwin only. Keep the original fast-start case and hand-authored amber cross.
 priv fn lanterns(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert mac()
     let _ = t.baseline()
