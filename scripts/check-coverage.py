@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the progress graph against the local architecture contracts."""
+"""Check the progress graph, design catalog and local architecture contracts."""
 
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -8,6 +8,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 DOCS = ROOT / "docs/architecture"
+DESIGN = ROOT / "docs/design"
 QUEUE = ROOT / "PROGRESS/queue.md"
 CASE = r"J\d+(?:-[A-Z]+)?(?:\.\d+)?"
 CASE_REF = re.compile(rf"\b{CASE}\b")
@@ -94,6 +95,67 @@ def compare(label, actual, expected):
             f"{label} missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
 
 
+def design_catalog(folder):
+    """Index media and backlinks from the catalog without a second asset list."""
+    entries, routes, media = {}, set(), set()
+    for key, stills, clip, note in rows(folder / "README.md", "ID", 4):
+        anchor = f'<a name="d{key}"></a>'
+        require(re.fullmatch(r"\d{2,}", key) and key not in entries and stills.startswith(anchor),
+                f"Invalid or duplicate design ID or anchor: {key}")
+        stills = stills.removeprefix(anchor)
+        require((stills, clip) != ("—", "—"), f"Design {key} has no media")
+        for cell, directory, suffix in ((stills, "ui-images", "png"), (clip, "ux-videos", "mp4")):
+            if cell == "—":
+                continue
+            files = LINK.findall(cell)
+            require(files and not LINK.sub("", cell).strip(" ·"),
+                    f"Design {key} needs linked {suffix} media")
+            for _, asset in files:
+                path = folder / asset
+                require(re.fullmatch(rf"{directory}/[^/]+/{key}[a-z]?-[^/]+\.{suffix}", asset)
+                        and path.resolve() == path and path.is_file() and asset not in media,
+                        f"Design {key} missing, mismatched or repeated asset: {asset}")
+                media.add(asset)
+        links, _, limits = note.partition("<br>")
+        targets = LINK.findall(links)
+        require(targets and not LINK.sub("", links).strip(" ·") and limits.strip(),
+                f"Design {key} needs a route and limits")
+        for label, dest in targets:
+            if label == "Explore":
+                require(LINK.fullmatch(links), f"Design {key} cannot also map to a requirement")
+                fragment = "references-awaiting-review"
+            else:
+                require(re.fullmatch(r"Q\d+", label), f"Design {key} invalid route {label}")
+                fragment = label.lower()
+            require(dest == f"../architecture/matrix.md#{fragment}" and (label, key) not in routes,
+                    f"Design {key} invalid or repeated link to {label}")
+            routes.add((label, key))
+        entries[key] = stills, clip, limits
+    inventory = {path.relative_to(folder).as_posix() for path in folder.rglob("*")
+                 if path.suffix.lower() in {".png", ".mp4"}}
+    compare("Design assets", media, inventory)
+    return entries, routes, len(media)
+
+
+def design_ids(name, cell):
+    ids = set()
+    for key, dest in LINK.findall(cell):
+        if key.isdecimal() or dest.startswith("../design/README.md#d"):
+            require(key.isdecimal() and dest == f"../design/README.md#d{key}" and key not in ids,
+                    f"{name} invalid or repeated design link: {key} → {dest}")
+            ids.add(key)
+    return ids
+
+
+def exploratory_ids(path):
+    review = False
+    for _, line in lines(path):
+        if line.startswith("#"):
+            review = line == "### References awaiting review"
+        if review and line.startswith("- "):
+            yield from design_ids("Explore", line)
+
+
 def queue_title(name, cell):
     key = name.lower()
     anchor = f'<a name="{key}"></a>'
@@ -159,14 +221,22 @@ def check():
     for gate, needs in gates.items():
         require(needs <= graph[gate], f"{gate} missing prerequisites {sorted(needs - graph[gate])}")
 
+    matrix_path = DOCS / "matrix.md"
+    designs, backlinks, media = design_catalog(DESIGN)
+    routes = {("Explore", key) for key in exploratory_ids(matrix_path)}
     matrix, covered = set(), set()
-    for first, owner, surfaces, checks, _ in rows(DOCS / "matrix.md", "Requirement", 5):
+    for first, owner, surfaces, checks, _ in rows(matrix_path, "Requirement", 5):
         route, _, title = first.partition("<br>")
         require(title not in matrix, f"Duplicate matrix requirement {title}")
         matrix.add(title)
         require(title in requirements, f"Missing queue requirement {title}")
         name, scope = requirements[title]
         check_row(name, scope, route, owner, surfaces)
+        refs = design_ids(name, owner)
+        if "<br>GUI " in surfaces and not surfaces.endswith("GUI —"):
+            require(bool(refs) != owner.endswith(("<br>No reference", "<br>No visual target")),
+                    f"{name} must link designs or identify a reference gap")
+        routes.update((name, key) for key in refs)
         ids = matrix_cases(name, checks, locations)
         covered.update(ids)
         for label, target in LINK.findall(checks):
@@ -178,8 +248,10 @@ def check():
         compare(f"{name} queue prerequisites", graph[name], ids)
     compare("Matrix requirements", requirements.keys(), matrix)
     compare("Matrix cases", covered, locations.keys())
+    compare("Matrix design routes", routes, backlinks)
     print(f"Covered {len(matrix)} requirements, {len(locations) - 1} explicit cases, "
           f"J3 with {len(steps)} steps and {len(gates)} gates in {len(graph)} queue rows.")
+    print(f"Matched {len(designs)} design IDs and {media} assets in both directions.")
 
 
 if __name__ == "__main__":
