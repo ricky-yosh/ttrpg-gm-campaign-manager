@@ -33,15 +33,15 @@ Use 29 and 31a–b for *The Midnight Crossing* layout. The corresponding clips s
 
 ## Map editor
 
-For proposed tools and live gestures, check [map proposals](../architecture/map-apply.md) and [live edits](../architecture/map-edits.md) before deciding when an edit commits.
+Layer operations and terrain strokes are accepted GM edits. Keep [structural proposals](../architecture/map-apply.md) and [live gestures](../architecture/map-edits.md) separate. No layer toggle, edit or Apply publishes.
 
 | ID | UI still | UX walkthrough | Contract and limits |
 | --- | --- | --- | --- |
 | 09 | <a name="d09"></a>[Asset library](ui-images/map-editor/09-asset-library.png) | [Place several assets](ux-videos/map-editor/09-place-several-assets.mp4) | [Q39](../architecture/matrix.md#q39) · [Q42](../architecture/matrix.md#q42)<br>**Proposed** local asset search and placement. No bundled library or interchange promise. |
 | 10 | <a name="d10"></a>[Modular roads](ui-images/map-editor/10-modular-roads.png) | [Connect and reshape roads](ux-videos/map-editor/10-connect-and-reshape-roads.mp4) | [Q40](../architecture/matrix.md#q40)<br>**Proposed** connected roads and refits. Handles and width controls are illustrative. |
 | 11 | <a name="d11"></a>[Building groups](ui-images/map-editor/11-building-groups.png) | [Edit one part of a group](ux-videos/map-editor/11-edit-one-part-of-a-group.mp4) | [Q39](../architecture/matrix.md#q39)<br>**Proposed** editable parts within a group. Resize and ungroup controls need review. |
-| 12 | <a name="d12"></a>[Layers](ui-images/map-editor/12-layers.png) | [Organize layers](ux-videos/map-editor/12-organize-layers.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Layer creation, ordering, locks and visibility. Layer visibility cannot grant publication. |
-| 13 | <a name="d13"></a>[Terrain painting](ui-images/map-editor/13-terrain-painting.png) | [Paint terrain](ux-videos/map-editor/13-paint-terrain.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Terrain texture, paint and softness. Fog edits have separate rules. |
+| 12 | <a name="d12"></a>[Layers](ui-images/map-editor/12-layers.png) | [Organize layers](ux-videos/map-editor/12-organize-layers.mp4) | [Q54](../architecture/matrix.md#q54)<br>**Accepted** layers. Compare Buildings in the still, Watermill below Roads at 0:03, hidden at 0:05 and locked at 0:08. The Pins row is illustrative. Visibility grants no player access. |
+| 13 | <a name="d13"></a>[Terrain painting](ui-images/map-editor/13-terrain-painting.png) | [Paint terrain](ux-videos/map-editor/13-paint-terrain.mp4) | [Q55](../architecture/matrix.md#q55)<br>**Accepted** textured painting and edge softness. Compare the 144 → 72 px change at 0:06–0:09. Swatches, values and toolbar are illustrative. Fog stays independent. |
 | 14 | <a name="d14"></a>[Map pin preview](ui-images/map-editor/14-map-pin-preview.png) | [Preview a map pin](ux-videos/map-editor/14-preview-a-map-pin.mp4) | [Q05](../architecture/matrix.md#q05) · [Q36](../architecture/matrix.md#q36)<br>Linked pin and location. Hovering a map pin remains exploratory. [29](#d29) covers record links. Compare the notes state separately in 20. |
 | 32 | <a name="d32"></a>— | [Switch contextual tools](ux-videos/map-editor/32-switch-contextual-tools.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Contextual toolbar and tool switching. Individual tools retain their own scope. |
 

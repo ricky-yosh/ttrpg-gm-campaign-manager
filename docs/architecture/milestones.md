@@ -75,6 +75,19 @@ These accepted workflows can proceed independently. Keep the existing
   before comparing the Mac review flow. A live draft conflict and a
   structural proposal keep their separate resolution paths.
 
+## Layers and terrain
+
+1. With the trusted test GM, prove [Q54](matrix.md#q54) on flat maps.
+   Verify [ordering, independent copies, rollback and recovery](map-art-checks.md#watermill-fixture).
+   Deny ordinary writes to layers and keep live map commands working.
+2. Build [Q55](matrix.md#q55) on those targets. Compare with the
+   [independent raster](map-art-checks.md#stroke-oracle), including
+   clipping, mixed textures, lost replies and offline reopen.
+3. For each workflow, check [public pixels](map-art-checks.md#player-pixels)
+   at the ordered sink before [Mac interaction and performance](map-art-checks.md#visible-map-editing).
+   Layers can qualify separately from paint. Neither depends on structural
+   authoring or a library.
+
 ## Map authoring
 
 Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.

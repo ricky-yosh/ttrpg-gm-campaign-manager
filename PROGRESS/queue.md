@@ -177,6 +177,8 @@ dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
+| Q54 | <a name="q54"></a>[Map layers, independent artwork and guarded editing targets](../docs/architecture/matrix.md#q54) | accepted | J1-M.10 J1-M.11 J2-M.7 J3-M.3 | pending | No editable stack, CLI denial or Mac comparison run. |
+| Q55 | <a name="q55"></a>[Reversible terrain painting with map-aligned textures](../docs/architecture/matrix.md#q55) | accepted | J1-M.12 J1-M.13 J2-M.8 J2-M.9 J3-M.4 | pending | No paint, storage, denial or timing evidence. [Layers](#q54) supply the target. |
 | Q56 | <a name="q56"></a>[Private linked-record hover cards and accessible previews](../docs/architecture/matrix.md#q56) | accepted | J2-C.1 J2-C.2 J2-C.3 | pending | No scoped summary or Mac interaction run. [Q05](#q05) covers the underlying links. |
 | Q57 | <a name="q57"></a>[Private ordinary record proposals and guarded GM acceptance](../docs/architecture/matrix.md#q57) | accepted | J1-R.1 J1-R.2 J1-R.3 J2-R.1 J2-R.2 J3-R.1 | pending | No offer, decision or recovery run. [Caller continuity](../docs/architecture/audit.md#filter-before-paging) still needs proof. |
 | Q58 | <a name="q58"></a>[Semantic design tokens and customizable reusable UI primitives](../docs/architecture/matrix.md#q58) | accepted | J2-U.1 | pending | Future UI run. No foundation or comparison evidence yet. |
@@ -286,6 +288,22 @@ dependency for outstanding work on the target you need.
 | J2-M.5 | [Review plans in Map and recover privately while typing](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2-M.6 | [Hand off a scoped plan and reconcile lost Apply replies](../docs/architecture/map-authoring-checks.md#tools-and-the-open-window) | proposed | authoring caller | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | J3-M.2 | [Compare public pixels and metadata with different hidden routes](../docs/architecture/map-authoring-checks.md#player-artwork) | proposed | authoring sink | implemented | [Two hidden paths at the ordered sink](log.md#paired-mac-builds). Generated and physical checks open |
+
+## Layers and terrain
+
+[Watermill fixture](../docs/architecture/map-art-checks.md#watermill-fixture) · [Live gestures](#live-map-checks) · [Structural proposals](#map-authoring-checks)
+
+| ID | Work | Scope | Needs | State | Evidence or blocker |
+| --- | --- | --- | --- | --- | --- |
+| J1-M.10 | [Reorder nested artwork and reopen independent copies](../docs/architecture/map-art-checks.md#watermill-fixture) | accepted | gm J1-S.7 J1-H.1 | pending | - |
+| J1-M.11 | [Deny unauthorized changes and recover whole layer edits](../docs/architecture/map-art-checks.md#watermill-fixture) | accepted | J1-M.10 J1-S.6 J2-S.3 J2-S.4 debug | pending | - |
+| J1-M.12 | [Compare coverage, blending, erasure and seams against an independent raster](../docs/architecture/map-art-checks.md#stroke-oracle) | accepted | J1-M.10 | pending | - |
+| J1-M.13 | [Guard tile changes, fail installs and recover exact strokes](../docs/architecture/map-art-checks.md#stroke-oracle) | accepted | J1-M.11 J1-M.12 J1-M.1 J1-M.3 | pending | - |
+| J2-M.7 | [Organize Watermill, verify locks and cancel layer edits](../docs/architecture/map-art-checks.md#visible-map-editing) | accepted | gui J1-G.3 J3-M.3 | pending | - |
+| J2-M.8 | [Paint and cancel at two zooms while preserving live map edits](../docs/architecture/map-art-checks.md#visible-map-editing) | accepted | J2-M.7 J2-M.1 J2-L.2 J3-M.4 | pending | - |
+| J2-M.9 | [Measure large stacks and fill, resync and reopen a full terrain leaf](../docs/architecture/map-art-checks.md#visible-map-editing) | accepted | J2-M.8 | pending | - |
+| J3-M.3 | [Compare eligible artwork and invalidate stale layer order](../docs/architecture/map-art-checks.md#player-pixels) | accepted | J1-M.11 sink | pending | - |
+| J3-M.4 | [Keep private paint, exposed ground and fog out of unapproved deliveries](../docs/architecture/map-art-checks.md#player-pixels) | accepted | J3-M.3 J1-M.13 | pending | - |
 
 ## Record previews and proposals
 

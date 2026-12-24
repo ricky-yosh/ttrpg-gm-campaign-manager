@@ -91,7 +91,7 @@ for the kinds of evidence you need.
 
 ## Map authoring
 
-[Planned workflow](map-authoring.md) · [Proposed design](map-decision.md) · [Milestones](milestones.md#map-authoring). Run these cases separately from live token and fog checks.
+[Planned workflow](map-authoring.md) · [Proposed design](map-decision.md) · [Milestones](milestones.md#map-authoring). Keep these trials separate from live gestures and accepted [layers](#q54) and [terrain](#q55).
 
 | Requirement | Owning contract | Implementation by surface | Acceptance plan | Tests and gaps |
 | --- | --- | --- | --- | --- |
@@ -131,6 +131,8 @@ where to start. Each surface still needs its own evidence.
 
 | Requirement | Owning contract | Implementation by surface | Acceptance plan | Tests and gaps |
 | --- | --- | --- | --- | --- |
+| <a name="q54"></a>[Q54](../../PROGRESS/queue.md#q54) · accepted<br>Map layers, independent artwork and guarded editing targets | [Map layers](map-layers.md) · [Copies](map-assets.md#originals-and-placed-copies) · [Player](presenter.md#editable-maps)<br>Design [12](../design/README.md#d12) | Backend pending<br>CLI denied<br>GUI pending | [J1-M.10, J1-M.11](map-art-checks.md#watermill-fixture) · [J2-M.7](map-art-checks.md#visible-map-editing) · [J3-M.3](map-art-checks.md#player-pixels) | [Map records](../../pkg/maps/records.blood) · [GM canvas](../../pkg/gmmap/paint.blood) · [Public projection](../../pkg/artwork/projection.blood) · [Render tests](../../tests/native/render.blood). Fixed passes only. Add stack, lock, denial and recovery trials. |
+| <a name="q55"></a>[Q55](../../PROGRESS/queue.md#q55) · accepted<br>Reversible terrain painting with map-aligned textures | [Terrain](terrain.md) · [Q54 target](#q54) · [Media](history.md#old-map-images)<br>Design [13](../design/README.md#d13) | Backend pending<br>CLI denied<br>GUI pending | [J1-M.12, J1-M.13](map-art-checks.md#stroke-oracle) · [J2-M.8, J2-M.9](map-art-checks.md#visible-map-editing) · [J3-M.4](map-art-checks.md#player-pixels) | [GM input](../../pkg/gmmap/input.blood) · [Storage](../../pkg/engine/commit.blood) · [Raster](../../pkg/artwork/raster.blood) · [Canvas tests](../../pkg/gmmap/draw_tests.blood). Needs a new paint oracle and tile trials. [Fog sampling](#q35) remains separate. |
 | <a name="q56"></a>[Q56](../../PROGRESS/queue.md#q56) · accepted<br>Private linked-record hover cards and accessible previews | [Preview](link-previews.md) · [Q05 links](#q05) · [Drafts](sync.md#protect-the-draft)<br>Design [29](../design/README.md#d29) | Backend pending<br>CLI —<br>GUI pending | [J2-C.1, J2-C.2, J2-C.3](record-checks.md#preview-a-saved-link) | [Model](../../pkg/model/records.blood) · [Link buttons](../../pkg/gmforms/details.blood) · [Forms tests](../../pkg/gmforms/forms_tests.blood). Add scoped reads, keyboard, VoiceOver and stale-response tests. No ordinary CLI card command. |
 | <a name="q57"></a>[Q57](../../PROGRESS/queue.md#q57) · accepted<br>Private ordinary record proposals and guarded GM acceptance | [Record proposals](record-proposals.md) · [Authority](rpc.md#catalog-boundaries) · [Save](save.md#commit-protocol)<br>Design [16](../design/README.md#d16) | Backend pending<br>CLI pending<br>GUI pending | [J1-R.1, J1-R.2, J1-R.3](record-checks.md#submit-and-decide) · [J2-R.1, J2-R.2](record-checks.md#authority-and-the-gm-window) · [J3-R.1](record-checks.md#player-isolation) | [Guards](../../pkg/model/edits.blood) · [Schema](../../pkg/storage/state.blood) · [CLI](../../cmd/campaign/edit.blood) · [GM forms](../../pkg/gmforms/view.blood) · [Access tests](../../pkg/runtime/policy_tests.blood). CLI offers only. GM decides. Add lifecycle and recovery trials. Keep [Q18](#q18) separate. |
 | <a name="q58"></a>[Q58](../../PROGRESS/queue.md#q58) · accepted<br>Semantic design tokens and customizable reusable UI primitives | [Future UI foundation](milestones.md#native-ui-foundation)<br>No reference | Backend —<br>CLI —<br>GUI pending | [J2-U.1](journeys.md#j2-native-ui) | [GM window](../../pkg/desktop/view.blood) · [Window tests](../../pkg/desktop/window_tests.blood). Design, implementation and cross-screen comparison belong to the separate UI run. |
@@ -145,11 +147,17 @@ where to start. Each surface still needs its own evidence.
 
 ### References awaiting review
 
-These exploratory references have no approved requirement. Keep them out of acceptance until a product decision names an owner and scope.
+- [32](../design/README.md#d32) remains exploratory. Compare a contextual toolbar with stable tool entry points during the UI run. Favor stable access until keyboard, cancellation and target continuity are demonstrated.
 
-- [12](../design/README.md#d12) layers, [13](../design/README.md#d13) terrain painting and [32](../design/README.md#d32) contextual toolbar. The existing [fog and token gestures](map-edits.md#preview-and-release) cover specific actions only.
+Two clips need corrections before comparison. Preserve the controlling decisions.
 
-For mixed references, follow the limits beside each asset. In particular, the depicted CLI authority in [clip 35](../design/README.md#d35) and retention of Next in [recovery 28](../design/README.md#d28) conflict with the owning decisions.
+**[35 · CLI edits](../design/README.md#d35)** shows committed feedback only.
+Keep [GM Apply](map-apply.md#apply-once) for structural changes.
+[Bounded delegation](map-decision.md#decisions-for-the-gm) remains a separate choice.
+
+**[28 · Display loss](../design/README.md#d28)** shows a blank reconnect.
+Discard the depicted Next and approval. Require [fresh Start, Stage, Review and Publish](presenter.md#idle-and-reconnect).
+A data disconnect with trusted channels intact preserves Live.
 
 ## Evidence rules
 

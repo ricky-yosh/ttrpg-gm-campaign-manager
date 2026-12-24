@@ -13,6 +13,7 @@ Choose a workflow or follow a [queue ID](../../PROGRESS/queue.md#requirements) t
 | Preview a link or review a suggestion | [Linked-record cards](link-previews.md) · [Ordinary proposals](record-proposals.md) | [Ferry fixture](record-checks.md) |
 | Reproduce or explain a failure | [Dev-only Debug](debug.md) · [Offline diagnostics and Copy](diagnostics.md) | [Distribution and privacy](diagnostic-checks.md) |
 | Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac workload](map-checks.md#workload-budget) |
+| Organize and paint a map | [Layers](map-layers.md) → [Terrain](terrain.md) · [Independent copies](map-assets.md#originals-and-placed-copies) | [Watermill and tile checks](map-art-checks.md) |
 | Build or revise a map | [Mill Lane walkthrough](map-authoring.md) · [Decision record](map-decision.md) · [Agent tools](map-tools.md) | [Authoring checks](map-authoring-checks.md) · [Matrix](matrix.md#map-authoring) |
 | Reveal a clue | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
 | Run a private puzzle | [Mac helper and private play](puzzles.md) · [Authoring](../puzzle-authoring.md) | [Confinement and reviewed stills](puzzles.md#puzzle-checks) |

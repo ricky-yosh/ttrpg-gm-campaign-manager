@@ -35,6 +35,17 @@ separately. A notice cannot advance watch, start Follow or conflict with a
 draft. Only an accepted edit joins the normal feed. Compare an overlapping
 local draft with that commit using [the same recovery rules](#protect-the-draft).
 
+## Saved artwork
+
+Install the full [stack change](map-layers.md#guard-each-change) or all
+[tile references](terrain.md#commit-or-cancel) with the matching cursor.
+Fetch visible tile bytes separately under the same authorized identity
+and recorded versions. Recheck access, generation and current need before
+display. Never mix revisions or allow hits on stale pixels. Invalidate
+affected regions and selections together. On an unavailable version, retire
+late replies and resync. On denied access, clear protected content. Keep
+unrelated drafts and the camera in place. Cancel an invalid gesture locally.
+
 ## Proposed map updates
 
 An agent can offer [a private plan](map-apply.md) for inspection. Keep that notice separate from committed hints, the cursor and Activity. Fetch current plans on request and revalidate them on reconnect. No forced tab switch, focus change, camera move or automatic [Follow](follow.md) replay.

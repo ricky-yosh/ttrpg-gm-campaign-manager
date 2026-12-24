@@ -2,6 +2,11 @@
 
 [Architecture](README.md) · **Accepted live gestures, unverified.** Preview tokens and fog locally. Release sends one guarded [JSON-RPC command](rpc.md#wire-contract) per changed gesture. One accepted token move or batch of changed fog rows gets one revision and one Undo entry. Neither publishes.
 
+For new GM artwork, [layer operations](map-layers.md#choose-an-edit-target)
+commit on explicit action. [Terrain](terrain.md#commit-or-cancel) commits a
+changed stroke on release or explicit finish. Neither changes a fog cell,
+pin, token, grid or encounter. The live tools below remain independent.
+
 ## Building and road edits
 
 In the proposed [Map workspace](map-authoring.md), releasing a building or finishing a road stroke requests a private comparison. Show affected parts, protected details, reconnections and conflicts. Only [Apply](map-apply.md) commits the reviewed group. Enter a group to revise a part or sample an existing stretch without opening another Map. Keep the following live controls independent.

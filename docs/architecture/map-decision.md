@@ -1,6 +1,6 @@
 # What should remain editable after the first move?
 
-[Map workflow](map-authoring.md) · **Decision record · proposed, unverified.** The direction is authoring in one Map tab. The representation, approval policy and supporting tools remain proposals.
+[Map workflow](map-authoring.md) · **Structural design proposed, unverified.** The direction is authoring in one Map tab. [Map layers](map-layers.md), [terrain painting](terrain.md) and [independent copies](map-assets.md#originals-and-placed-copies) are accepted separately. The structural representation, delegation and supporting tools remain proposals.
 
 ## Starting point
 
@@ -26,7 +26,7 @@ with local RPC, gesture and safety work. See the [current authoring rows](matrix
 | Regenerate the district from routes or rules | Rapid broad revisions. [Procedural architecture research](https://www.cg.tuwien.ac.at/research/publications/2008/LIPP-2008-IEV/) shows why persistent exceptions matter. | A small bend can disturb distant work. Reopen and Undo depend on reproducing old generation exactly. |
 | Independent editable copies and bounded path refits over optional flat art | Keep authored parts, replace a short run and review the affected connections. | More records, explicit anchors and versioned kit preparation. Fixes to an original need deliberate reuse. |
 
-**Recommend the last approach.** Store [accepted parts and links](model.md) and [fitted placements](map-roads.md) in the campaign. Keep the drawing and its editable inputs. A reopened street remains usable without a library, model or generator. Reconsider if the [second move or refit](map-authoring-checks.md) loses hand work, leaks a clue or costs more GM effort than the manual baseline.
+**Recommend bounded refits with independent copies.** Store [accepted parts and links](model.md) and [fitted placements](map-roads.md) in the campaign. Keep the drawing and its editable inputs. A reopened street remains usable without a library, model or generator. Reconsider the fit strategy if the [second move or refit](map-authoring-checks.md) loses hand work, leaks a clue or costs more GM effort than the manual baseline. Implicit template propagation is excluded.
 
 ## Decisions for the GM
 

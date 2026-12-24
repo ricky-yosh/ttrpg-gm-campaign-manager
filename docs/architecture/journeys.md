@@ -31,6 +31,9 @@ can supply comparison data only.
 For an [ordinary proposal](record-checks.md#submit-and-decide),
 reopen before and after the decision. Verify exactly when the saved
 record and its history change.
+For [layers and terrain](map-art-checks.md), reopen offline after moving
+one copy and painting another leaf. Compare the saved tree, media hashes
+and untouched copies across maps and campaigns.
 
 ### J1 History controls
 
@@ -60,6 +63,9 @@ Run the [service cases](service-checks.md) independently of the Mac window.
 Repeat with a [linked-record preview](record-checks.md#preview-a-saved-link)
 and separately with an [ordinary proposal](record-checks.md#authority-and-the-gm-window).
 Only a committed edit may trigger ordinary conflict recovery.
+In [Map](map-art-checks.md#visible-map-editing), race a pin move against
+layer and brush previews. Cancel once, then commit and lose the reply.
+Require the same unrelated draft, one pin and a single saved edit.
 
 ### J2 Live comparisons
 
@@ -114,6 +120,9 @@ Record the seven steps separately. Compare with the [Blood model and schedule ch
 Check [a reviewed record during proposal acceptance](record-checks.md#player-isolation)
 separately. Changing private text on a captured record invalidates approval
 even when the public label is identical.
+For [artwork and paint](map-art-checks.md#player-pixels), compare the
+explicit public selection with and without private art. Exercise order,
+erase, review invalidation, Pause and loss independently.
 
 For the proposed [Map authoring journey](map-authoring.md), repeat these boundaries with [two moves, a shared path and hidden artwork](map-authoring-checks.md).
 

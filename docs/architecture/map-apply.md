@@ -4,6 +4,14 @@
 
 ## Preview and decide
 
+Only structural work enters this path. [Ordinary record offers](record-proposals.md)
+have a separate durable lifecycle. [Layer edits](map-layers.md#guard-each-change)
+and [terrain strokes](terrain.md#commit-or-cancel) use their own guarded GM
+commands. A plan that assigns a structural drawing to an artwork layer
+must also guard the destination, source, ancestors and membership. Recheck
+locks and eligibility on Apply and reversal. Never turn placement into public
+permission or let a layer operation edit a building's parts.
+
 The GM's working strokes stay client-local. The [owner](owner.md) plans the same typed intent from Map or the [regular CLI](map-tools.md). At one consistent revision it records the before and after values, affected dependencies and version guards. The GM compares the result in place. Other edits can commit during review.
 
 | Show the GM | Example for Mill Lane |

@@ -10,6 +10,14 @@ The [prior Presenter](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/bl
 
 ## Editable maps
 
+**Accepted layers and terrain.** [GM visibility and locks](map-layers.md#keep-player-output-separate)
+never authorize output. Construct from the explicitly chosen eligible
+placements and [painted leaves](terrain.md#player-boundary) alone, in their
+relative order. Keep uncovered ground opaque unless independently cleared.
+Apply opaque fog. Require fresh review on any captured row change, even a
+lock toggle or an Undo to identical pixels. Changes to unconsulted private
+inputs leave approval intact. Compare [paired public frames](map-art-checks.md#player-pixels).
+
 **Proposed construction.** Build player artwork and every player-facing preview from permitted inputs **before** fitting curbs, placing details, clipping, casting shadows or choosing bounds. A hidden route must not change the public layout, spacing, random choices, crop or metadata. Never flatten the GM composite and then hide its markers. Keep [private authoring previews](map-apply.md), overlays and asset searches out of Next.
 
 If a private cellar caused a missing bush or lowered curb, use an independently authored public frontage or refit from public inputs alone. Keep newly uncovered ground opaque until explicitly included. A scan can contain printed secrets. Refuse unsafe candidates and offer a clean tracing. Only the GM can deliberately include a clue and review its exact pixels.

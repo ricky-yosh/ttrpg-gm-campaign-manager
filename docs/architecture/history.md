@@ -23,11 +23,22 @@ Require historical permission and current permission. A later grant cannot expos
 
 Measure before fixing these numbers. Stop at the first count or byte limit. Count encoded metadata and changed values, including both sides of note deltas. A small pin move may cost under 1 KiB, while replacing 100 KiB of unrelated text can require about 200 KiB. These are estimates. Compact ranges need a matching base for [cache application](sync.md#subscribe-without-a-gap). Retain readable, authorized before and after values for any offered comparison. A version alone cannot reconstruct them. An oversized group cannot leave a partial comparison or reversal. If only the reversal exceeds its limit, flag unavailable Undo. If the journal cannot retain a group, Activity also loses that group and sync needs a snapshot across the gap. Losing Activity alone leaves Undo and sync intact.
 
-[Token drags and fog strokes](map-edits.md#commit-and-reverse) and proposed [structural edits](#structural-map-edits) require a complete reversal at admission. Reject before commit if it cannot fit. Test the general oversized-group behavior in [J1-H.5](journeys.md#j1-history-controls) with a different command.
+[Token drags and fog strokes](map-edits.md#commit-and-reverse),
+[layer edits](map-layers.md#guard-each-change),
+[terrain strokes](terrain.md#commit-or-cancel) and proposed
+[structural edits](#structural-map-edits) require a complete reversal at
+admission. Reject before commit if it cannot fit. Test the general
+oversized-group behavior in [J1-H.5](journeys.md#j1-history-controls)
+with a different command.
 
 ### Which reversal does the GM confirm?
 
 `history.status` lists retained keys in order. The [desktop](../../pkg/desktop/history.blood) requests `eligibleOnly: true` so the [owner](../../pkg/history/history.blood) skips stale version guards in either direction. A newer version with identical content still conflicts. Confirm one explicit key at the reviewed head and owner generation. Recheck all guards and constraints on submission. Reject a stale selection without substituting another target. [J1-H.1](journeys.md#j1-history-controls) covers the sequence.
+
+For layers and terrain require the same [trusted GM authority](rpc.md#trusted-gm-calls)
+in either direction. Recheck locks, target identity, membership, media and
+version guards. Reversing a lock changes only that setting. Reversing
+content never restores permission to publish or a prior review.
 
 ## Structural map edits
 
@@ -41,7 +52,14 @@ Store digest references in edits. Budget unique old map bytes separately from me
 
 In [GM Settings](../../pkg/gmactivity/view.blood), **Remove unused artwork** requires confirmation. The [owner](../../pkg/engine/media.blood) computes the current live references in its serialized queue. Backup and restore require exclusive access. Permanent removal may include unattached uploads. There is no automatic retry or ordinary CLI collection command.
 
-For [editable maps](map-assets.md) retain the bytes required by adopted definitions, placed parts and patches. Pin existing media while a pending proposal reads it. Release that claim on discard or expiry. A catalog hit alone never imports media.
+For [independent artwork](map-assets.md#originals-and-placed-copies) count
+each use, including both states of a retained reversal. Pin tile and texture
+versions required for [synchronization](sync.md#saved-artwork) through journal
+expiry. Protect new installs until their outcome is known. Recompute live
+references after recovery before offering confirmed orphan cleanup. A
+failed install must never release another copy's bytes.
+
+For proposed structural edits retain the bytes required by adopted definitions, placed parts and patches. Pin existing media while a pending plan reads it. Release that claim on discard or expiry. A catalog hit alone never imports media.
 
 ## Settings → Campaign → History
 

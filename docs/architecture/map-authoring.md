@@ -2,6 +2,11 @@
 
 [Architecture](README.md) · **Proposed design with a working beta path.** In the [Map tab](../../pkg/gmauthor/panel.blood), draft changes, inspect the comparison and keep editing. The GM accepts a campaign edit and a player reveal separately. The [checks](map-authoring-checks.md) below describe the complete target workflow. See [progress](../../PROGRESS/queue.md#requirements) for the narrower evidence.
 
+For the accepted, pending workflows, start with [layers](map-layers.md) or
+[terrain painting](terrain.md). Either can work without structural tools.
+A layer group controls stacking and editing. A structural group controls
+parts and connections. The two can coexist without transferring authority.
+
 ## One street from placement to publication
 
 Start with the **old town view** paused on a safe projector. The GM has notes open beside Map and a private scan of Mill Lane. Players see the old town through steps 1–6, including after the GM saves, accepts or reverses work.
