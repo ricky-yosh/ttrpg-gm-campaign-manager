@@ -1,0 +1,1 @@
+Package { name: "gamelanterns", caps: [], deps: [Dep { name: "puzzlekit" }] }

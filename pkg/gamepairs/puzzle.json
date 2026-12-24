@@ -1,0 +1,22 @@
+{
+  "api": 1,
+  "id": "rune-pairs",
+  "version": 1,
+  "title": "Rune Pairs",
+  "instructions": "Turn over two cards to find a pair. Matching runes become check marks. A mismatch stays visible until your next press. Find all four pairs.",
+  "button": "Card",
+  "columns": 4,
+  "rows": 2,
+  "tiles": [
+    {"label": "Hidden", "color": "314664", "ink": "ffffff", "glyph": []},
+    {"label": "Gem", "color": "a6daf8", "ink": "121d30", "glyph": ["..##..", ".#..#.", "#....#", "#....#", ".#..#.", "..##.."]},
+    {"label": "Sun", "color": "ffd681", "ink": "121d30", "glyph": ["#.##.#", ".#..#.", "#.##.#", "#.##.#", ".#..#.", "#.##.#"]},
+    {"label": "Wave", "color": "cdb9fa", "ink": "121d30", "glyph": ["......", ".##..#", "#..##.", "......", ".##..#", "#..##."]},
+    {"label": "Tree", "color": "90e3bc", "ink": "121d30", "glyph": ["..##..", ".####.", "..##..", ".####.", "######", "..##.."]},
+    {"label": "Matched", "color": "1d6959", "ink": "ffffff", "glyph": ["......", ".....#", "....#.", "#..#..", ".##...", "......"]}
+  ],
+  "settings": [
+    {"name": "Grove", "initial": 0, "goal": 1679615},
+    {"name": "Cavern", "initial": 0, "goal": 1679615}
+  ]
+}

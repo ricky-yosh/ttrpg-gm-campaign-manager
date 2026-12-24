@@ -1,0 +1,59 @@
+namespace gamepairs
+
+test "a repeat cannot match itself and a mismatch lasts one turn" {
+    let state = start(puzzlekit.Config { setting: 0, initial: 0 })
+    assert play(mut state, puzzlekit.Input { turn: 1, cell: 8 }).is_none()
+    assert play(mut state, puzzlekit.Input { turn: 1, cell: std.u64.MAX }).is_none()
+    let cells: [u64; 7] = [0, 0, 1, 0, 5, 1, 5]
+    let expected: [u64; 7] = [1, 1, 13, 1, 38885, 38897, 38897]
+    for i in 0..cells.len() {
+        let scene = play(mut state, puzzlekit.Input { turn: i + 1, cell: cells[i] })
+        assert scene is .Some(s) && s.board == expected[i]
+    }
+}
+
+test "both rune layouts can match all four pairs and start over hidden" {
+    for setting in 0..2 {
+        let config = puzzlekit.Config { setting, initial: 0 }
+        let state = start(config)
+        let cells: [u64; 8] = if setting == 0 { [0, 5, 1, 7, 2, 4, 3, 6] } else { [3, 6, 2, 5, 0, 7, 1, 4] }
+        for i in 0..cells.len() {
+            let scene = play(mut state, puzzlekit.Input { turn: i + 1, cell: cells[i] })
+            assert scene is .Some(s) && (s.board == 1679615) == (i == 7)
+        }
+        let fresh = start(config)
+        let scene = play(mut fresh, puzzlekit.Input { turn: 1, cell: 0 })
+        assert scene is .Some(s) && s.board == 1 + 2 * setting
+    }
+}
+
+test "generated picks agree with a model of the visible cards after each turn" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for setting in 0..2 {
+        let deck: [u64; 8] = if setting == 0 { [1, 2, 3, 4, 3, 1, 4, 2] } else { [3, 4, 2, 1, 4, 2, 1, 3] }
+        let state = start(puzzlekit.Config { setting, initial: 0 })
+        let visible: [u64; 8] = [0; 8]
+        for turn in 1..=256 {
+            let cell = rng.below(8)
+            let exposed: Vec<u64> = []
+            for i in 0..8 {
+                if visible[i] > 0 && visible[i] < 5 { exposed.push(i) }
+            }
+            if exposed.len() == 2 {
+                for i in exposed { visible[i] = 0 }
+            }
+            if visible[cell] == 0 {
+                visible[cell] = deck[cell]
+                for i in 0..8 {
+                    if i != cell && visible[i] == deck[cell] {
+                        visible[i] = 5
+                        visible[cell] = 5
+                    }
+                }
+            }
+            let .Some(scene) = play(mut state, puzzlekit.Input { turn, cell }) else { assert false; return }
+            assert scene.board <= 1679615
+            for i in 0..8 { assert puzzlekit.tile(scene.board, 6, i) == visible[i] }
+        }
+    }
+}

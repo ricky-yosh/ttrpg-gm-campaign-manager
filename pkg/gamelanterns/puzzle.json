@@ -1,0 +1,18 @@
+{
+  "api": 1,
+  "id": "nine-lanterns",
+  "version": 1,
+  "title": "Nine Lanterns",
+  "instructions": "Light all nine lanterns. Each press changes that lantern and its neighbors above, below, left and right.",
+  "button": "Lantern",
+  "columns": 3,
+  "rows": 3,
+  "tiles": [
+    {"label": "Dark", "color": "314664", "ink": "ffffff", "glyph": []},
+    {"label": "Lit", "color": "ffd681", "ink": "121d30", "glyph": []}
+  ],
+  "settings": [
+    {"name": "Classic", "initial": 0, "goal": 511},
+    {"name": "Four Corners", "initial": 325, "goal": 511}
+  ]
+}

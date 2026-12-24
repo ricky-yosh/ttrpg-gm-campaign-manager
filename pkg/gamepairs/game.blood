@@ -1,0 +1,45 @@
+namespace gamepairs
+
+priv const MATCHED: u8 = 5
+
+@derive(Copy)
+pub struct State {
+    priv cards: [u8; 8],
+    priv open: Option<u64> = .None,
+}
+
+pub fn start(config: puzzlekit.Config) -> State {
+    if config.setting == 0 {
+        State { cards: [1, 2, 3, 4, 3, 1, 4, 2] }
+    } else {
+        State { cards: [3, 4, 2, 1, 4, 2, 1, 3] }
+    }
+}
+
+pub fn play(mut state: State, input: puzzlekit.Input) -> Option<puzzlekit.Scene> {
+    let cell = input.cell
+    if cell >= state.cards.len() { return .None }
+    let previous = state.open
+    if state.cards[cell] != MATCHED && previous != .Some(cell) {
+        if previous is .Some(first) {
+            if state.cards[first] == state.cards[cell] {
+                state.cards[first] = MATCHED
+                state.cards[cell] = MATCHED
+            }
+            state.open = .None
+        } else {
+            state.open = .Some(cell)
+        }
+    }
+
+    // Show a mismatch on this turn only. The next pick starts a fresh pair.
+    let board: u64 = 0
+    for i in 0..8 {
+        let index = 7 - i
+        board *= 6
+        if state.cards[index] == MATCHED || index == cell || previous == .Some(index) {
+            board += state.cards[index].to_u64()
+        }
+    }
+    .Some(puzzlekit.Scene { board })
+}

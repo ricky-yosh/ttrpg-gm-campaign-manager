@@ -1,0 +1,14 @@
+namespace puzzlekit
+
+test "tile recovers every digit across all supported board sizes and radices" {
+    for radix in 2..=8 {
+        let place: u64 = 1
+        for cell in 0..16 {
+            for digit in 0..radix {
+                assert tile(place * digit, radix, cell) == digit
+            }
+            place *= radix
+        }
+        for cell in 0..16 { assert tile(place - 1, radix, cell) == radix - 1 }
+    }
+}
