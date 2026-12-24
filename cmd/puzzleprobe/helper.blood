@@ -1,104 +1,41 @@
 namespace puzzleprobe;
 
-/// Development-only. The parent supplies the single pinned offline fixture before any moves.
-priv const BUNDLE_BYTES: u64 = 300
-priv const BUNDLE_DIGEST: str = "e2b086ac8920049cc7e2e521b8f15f749e6feda57dd4a218420ed525ba6187a8"
-
 @target(os: "macos")
 priv extern service Mac {
     fn check() -> i32 = "cgm_puzzle_check"
-    fn create(cls: u64) -> u64 = "JSGlobalContextCreate"
-    fn release(context: u64) = "JSGlobalContextRelease"
-    fn string(source: std.ffi.CStr) -> u64 = "JSStringCreateWithUTF8CString"
-    fn free_string(s: u64) = "JSStringRelease"
-    fn eval(context: u64, code: u64, receiver: u64, url: u64, line: i32, exception: u64) -> u64 = "JSEvaluateScript"
-    fn is_string(context: u64, value: u64) -> bool = "JSValueIsString"
-    fn copy(context: u64, value: u64, exception: u64) -> u64 = "JSValueToStringCopy"
-    fn length(s: u64) -> u64 = "JSStringGetLength"
-    fn utf8(s: u64, mut out: [u8]) -> u64 = "JSStringGetUTF8CString"
 }
 
-priv fn evaluate(context: u64, code: str) -> Option<str> needs { Mac } {
-    if !(std.os.target() is .MacOs) { return .None }
-    provide { std.mem.Arena } {
-        let text = std.ffi.CStr.from_str(code) catch { std.Malformed { .. } => return .None }
-        let source = Mac.string(text)
-        if source == 0 { return .None }
-        defer Mac.free_string(source)
-        let value = Mac.eval(context, source, 0, 0, 1, 0)
-        if value == 0 || !Mac.is_string(context, value) { return .None }
-        let result = Mac.copy(context, value, 0)
-        if result == 0 { return .None }
-        defer Mac.free_string(result)
-        let count = Mac.length(result)
-        if count == 0 || count >= puzzle.FRAME { return .None }
-        let bytes = std.slice.new<u8>(puzzle.FRAME, 0)
-        if Mac.utf8(result, mut bytes) != count + 1 { return .None }
-        let output = std.text.from_utf8_slice(bytes[0..count]) catch { std.Malformed { .. } => return .None }
-        .Some(output)
-    }
-}
-
-/// A missing or unexpectedly functional restriction aborts the trial.
-priv const DENIALS: str = r#"
-(() => {
-    for (const attempt of [
-        () => fetch("http://127.0.0.1:0"), () => new WebSocket("ws://127.0.0.1:0"),
-        () => require("fs"), () => read("fixture.campaign/notes"),
-        () => showOpenFilePicker(), () => location.assign("about:blank"),
-        () => navigator.clipboard.readText(), () => process.env,
-        () => campaign.rpc(), () => presenter.stage(), () => presenter.publish()
-    ]) {
-        try { attempt(); return "allowed" }
-        catch (e) { if (!(e instanceof ReferenceError)) return "unknown" }
-    }
-    return "denied"
-})()
-"#
-
+// Development-only. Exercise the compiled game after the OS denials. The
+// comparison drivers batch moves and expect only scene frames on stdout.
 priv fn run() -> u8 needs { Mac, std.sys.Stdio } {
     if !(std.os.target() is .MacOs) { return 69 }
     let status = Mac.check()
     if status != 0 { return status.to_u8() }
-    let context = Mac.create(0)
-    if context == 0 { return 66 }
-    defer Mac.release(context)
-    if evaluate(context, DENIALS) != .Some("denied") { return 67 }
-    let ready = false
+    let runner: Option<puzzlehost.Runner> = .None
     let frame = std.bytes.Bytes.new()
     let chunk = std.bytes.Bytes.new()
-    let game = puzzle.start()
-    defer puzzle.finish(mut game)
-    let turn: u64 = 1
     loop {
         chunk.clear()
         let n = std.sys.Stdio.read_in(mut chunk) catch { std.sys.IoError { .. } => return 64 }
         if n == 0 {
-            if ready && frame.is_empty() { return 0 }
+            if runner.is_some() && frame.is_empty() { return 0 }
             return 64
         }
         for byte in chunk.view_of() {
+            let limit = if runner.is_none() { puzzle.INIT_FRAME } else { puzzle.FRAME }
+            if frame.len() == limit { return 64 }
             frame.push_byte(byte)
-            if !ready {
-                if frame.len() < BUNDLE_BYTES { continue }
-                if std.enc.hex_str(std.crypto.sha256(frame.view_of())) != BUNDLE_DIGEST { return 65 }
-                let source = frame.to_str() catch { std.Malformed { .. } => return 65 }
-                if evaluate(context, source) != .Some("ready") { return 65 }
-                frame.clear()
-                ready = true
-                continue
-            }
-            if frame.len() > puzzle.FRAME { return 64 }
             if byte != '\n' { continue }
             let raw = frame.to_str() catch { std.Malformed { .. } => return 64 }
-            let action = puzzle.request(raw, turn) catch { contract.Problem { .. } => return 64 }
-            let _ = puzzle.press(mut game, action.cell) catch { contract.Problem { .. } => return 64 }
-            let .Some(result) = evaluate(context, "play(${std.json.encode(action)})") else { return 68 }
-            let reply = "$result\n"
-            puzzle.receive(mut game, reply) catch { contract.Problem { .. } => return 68 }
-            std.sys.Stdio.write_out(reply) catch { std.sys.IoError { .. } => return 68 }
-            turn += 1
             frame.clear()
+            if runner.take() is .Some(game) {
+                let .Some(reply) = puzzlehost.turn(mut game, raw) else { return 64 }
+                std.sys.Stdio.write_out(reply) catch { std.sys.IoError { .. } => return 68 }
+                runner = .Some(game)
+            } else {
+                runner = puzzlehost.open(raw)
+                if runner.is_none() { return 65 }
+            }
         }
     }
 }

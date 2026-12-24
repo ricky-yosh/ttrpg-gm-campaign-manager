@@ -48,12 +48,23 @@ test "synthetic lantern moves and public preview match fixed comparison bytes" {
     assert sha(actions) == "1abb479309fc5b424b9ff47f2e498daa0a7f6272fba7117616c4dd4c969d78c3"
     assert sha(replies) == "4f4aa46fb1403a992fea10541e14745e1e9630859cb23c0bb69b62bbe87d7201"
     assert sha(amber_cross()) == "734d466690b86cbd740ca18cf800d4cf3174c43dfb31f80c394cf10b1e5d2321"
-    assert helper_cases().len() == 16
-    let normal = helper_case("normal","test")
-    assert normal.expected == CROSS && normal.exit == 0 && utf8(normal.input) == "test$PRESS"
+    assert helper_cases().len() == 29
+    let lanterns = repeat("a",64)
+    let pairs = repeat("b",64)
+    let normal = helper_case("normal",lanterns,pairs)
+    let init = "{\"digest\":\"$lanterns\",\"setting\":0}\n"
+    assert normal.expected == CROSS && normal.exit == 0 && utf8(normal.input) == "$init$PRESS"
+    let altered = helper_case("altered-bundle",lanterns,pairs)
+    assert altered.exit == 65 && utf8(altered.input) == init_frame("0${lanterns[1..]}",0)
+    assert helper_case("extra-init",lanterns,pairs).input.len() == 96
     for name in helper_cases() {
-        let c = helper_case(name,"abc")
-        if name != "normal" && name != "full-game" { assert c.exit != 0 }
+        let c = helper_case(name,lanterns,pairs)
+        assert (c.exit == 0) == (name == "normal" || name == "full-game" || name == "corners" || name == "pairs")
         if c.kill { assert c.exit == -9 && c.expected == CROSS }
     }
+}
+
+test "probe loads exactly the sandbox policy bytes embedded in the launcher" {
+    let sample = "static const char profile[] =\n  \"(version 1)(deny default)\"\n  \"(import \\\"dyld-support.sb\\\")\";\n"
+    assert sandbox_policy(sample) == r#"(version 1)(deny default)(import "dyld-support.sb")"#
 }

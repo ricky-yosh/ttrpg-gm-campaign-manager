@@ -1,4 +1,4 @@
-"""Mac-only J3-P.1 trial for a single synthetic TypeScript bundle.
+"""Mac-only J3-P.1 reference trial for the compiled Blood games.
 
 First run scripts/blood build puzzleprobe.main -o build/puzzleprobe
 and scripts/blood build puzzlepreview.main -o build/puzzlepreview.
@@ -24,9 +24,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 HELPER = ROOT / "build/puzzleprobe"
 PREVIEW = ROOT / "build/puzzlepreview"
-SOURCE = ROOT / "cmd/puzzleprobe/lanterns.ts"
-POLICY = ROOT / "cmd/puzzleprobe/darwin.sb"
-COMMAND = ["/usr/bin/sandbox-exec", "-D", f"HELPER={HELPER}", "-f", str(POLICY), str(HELPER)]
+LOCK = ROOT / "scripts/puzzles.lock.json"
+LAUNCHER = ROOT / "pkg/puzzlerun/process.c"
 ANSWER = b"indigo-hidden-gate"
 PRESS = b'{"turn":1,"cell":4}\n'
 CROSS = b'{"turn":1,"lights":186}\n'
@@ -41,6 +40,18 @@ def require(ok, message):
 
 def digest(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def sandbox_policy():
+    # Decode the launcher's adjacent C string literals, each a JSON string.
+    _, body = LAUNCHER.read_text().split("static const char profile[] =\n")
+    profile = "".join(json.loads(line) for line in body.split(";\n", 1)[0].splitlines())
+    require(profile.startswith("(version 1)(deny default)"), "unexpected launcher profile")
+    return profile
+
+
+def init_frame(pin, setting=0):
+    return f'{{"digest":"{pin}","setting":{setting}}}\n'.encode()
 
 
 def permissions(path):
@@ -64,7 +75,13 @@ def render_clue(scene):
     pixels = preview.stdout
     require(pixels == expected and ANSWER not in pixels and ANSWER.hex().encode() not in pixels,
             "unexpected public pixels")
-    return dict(clue="amber cross", width=24, height=24, rgb8_hex_sha256=digest(pixels))
+    invalid = [b'{"turn":1,"lights":512}\n', b'{"turn":1,"lights":186,"answer":"x"}\n',
+               CROSS + CROSS, b"x" * 49]
+    for bad in invalid:
+        rejected = subprocess.run([PREVIEW], input=bad, capture_output=True, timeout=WALL_SECONDS, env={})
+        require(rejected.returncode == 64 and not rejected.stdout and not rejected.stderr,
+                "preview failed to reject invalid scene cleanly")
+    return dict(clue="amber cross", width=24, height=24, rgb8_hex_sha256=digest(pixels), rejected=len(invalid))
 
 
 def exchange(child, payload, expected, fault, render):
@@ -91,6 +108,14 @@ def exchange(child, payload, expected, fault, render):
         if fault and received == CROSS:
             if fault == "timeout":
                 child.send_signal(signal.SIGSTOP)
+                while True:
+                    pid, status = os.waitpid(child.pid, os.WUNTRACED | os.WNOHANG)
+                    if pid:
+                        require(os.WIFSTOPPED(status) and os.WSTOPSIG(status) == signal.SIGSTOP,
+                                "game exited before stop")
+                        break
+                    require(time.monotonic() < deadline, "missing stop")
+                    time.sleep(0.001)
                 child.stdin.write(b'{"turn":2,"cell":1}\n')
                 child.stdin.flush()
                 require(not select.select([child.stdout], [], [], STALL_SECONDS)[0], "late reply")
@@ -98,11 +123,12 @@ def exchange(child, payload, expected, fault, render):
             fault = None
     require(received == expected and not fault, "missing scene or fault")
     result = child.wait(timeout=max(0, deadline - time.monotonic()))
-    require(not child.stderr.read(1), "unexpected helper diagnostics")
+    require(select.select([child.stderr], [], [], max(0, deadline - time.monotonic()))[0]
+            and not child.stderr.read(1), "unexpected helper diagnostics or missing EOF")
     return result, clue
 
 
-def trial(name, payload, expected, status, fault=None):
+def trial(command, name, payload, expected, status, fault=None):
     print(f"trial {name}", file=sys.stderr, flush=True)
     started = time.monotonic()
     with tempfile.TemporaryDirectory(dir="/private/tmp", prefix="puzzle-") as directory:
@@ -126,11 +152,15 @@ def trial(name, payload, expected, status, fault=None):
             rpc.listen(1)
             # Exercise a would-be inherited handle on every run.
             control.set_inheritable(True)
-            env = {"CGM_PROBE_PORT": str(net.getsockname()[1]), "JSC_useJIT": "false"}
-            command = [str(HELPER)] if name == "no-profile" else COMMAND
+            env = {"CGM_PROBE_PORT": str(net.getsockname()[1])}
+            if name == "no-profile":
+                command = [str(HELPER)]
+            if name == "ambient":
+                env["CGM_CONTROL"] = "synthetic"
+            handles = (control.fileno(),) if name == "descriptor" else ()
             require(ANSWER not in payload + expected + repr((command, env)).encode(), "private input")
             with subprocess.Popen(
-                command, cwd=directory, env=env, start_new_session=True, close_fds=True,
+                command, cwd=directory, env=env, start_new_session=True, close_fds=True, pass_fds=handles,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             ) as child:
                 try:
@@ -140,13 +170,13 @@ def trial(name, payload, expected, status, fault=None):
                     if child.poll() is None:
                         os.killpg(child.pid, signal.SIGKILL)
                         child.wait(timeout=1)
-            try:
-                os.killpg(child.pid, 0)
-            except ProcessLookupError:
-                pass
-            else:
-                os.killpg(child.pid, signal.SIGKILL)
-                raise RuntimeError("surviving process")
+                    try:
+                        os.killpg(child.pid, 0)
+                    except ProcessLookupError:
+                        pass
+                    else:
+                        os.killpg(child.pid, signal.SIGKILL)
+                        raise RuntimeError("surviving process")
             require(not select.select([net, rpc], [], [], 0)[0], "unexpected connection")
         require(notes.read_bytes() == ANSWER and not profile.read_bytes(), "file write")
         require(set(fixture.rglob("*")) == {
@@ -163,33 +193,34 @@ def trial(name, payload, expected, status, fault=None):
 
 def main():
     require(platform.system() == "Darwin", "J3-P.1 requires macOS")
-    bundle = subprocess.check_output([
-        "node", "--disable-warning=ExperimentalWarning", "-e",
-        'process.stdout.write(require("node:module").stripTypeScriptTypes(require("node:fs").readFileSync(0,"utf8")))',
-    ], input=SOURCE.read_bytes())
+    subprocess.run([sys.executable, "-B", ROOT / "scripts/puzzles.py", "--check"], check=True)
+    lock = json.loads(LOCK.read_bytes())
+    lanterns = lock["nine-lanterns@1"]["digest"]
+    pairs = lock["rune-pairs@1"]["digest"]
+    require(lanterns != pairs, "duplicate game pin")
+    profile = sandbox_policy()
+    command = ["/usr/bin/sandbox-exec", "-D", f"HELPER={HELPER}", "-p", profile, str(HELPER)]
     report = {
-        "scope": "JavaScriptCore fixed-bundle development probe. J3-P.1 and H remain unqualified.",
-        "open": ["helper selection", "WKWebView", "memory cap", "owner and Presenter integration",
-                 "production sandbox", "arbitrary bundles", "physical display"],
+        "scope": "Native Blood development probe. J3-P.1 and H remain unqualified.",
+        "open": ["shipping helper launch", "memory cap", "owner and Presenter integration", "physical display"],
         "process_exec": "Exact helper path for sandbox-exec launch. All stdio marked close-on-exec.",
         "permissions": {"euid": os.geteuid(), "egid": os.getegid(), "helper": permissions(HELPER),
-                        "preview": permissions(PREVIEW), "policy": permissions(POLICY),
-                        "fixture_source": permissions(SOURCE)},
+                        "preview": permissions(PREVIEW), "policy": permissions(LAUNCHER),
+                        "fixture_source": permissions(LOCK)},
         "target": [platform.mac_ver()[0], platform.machine(), platform.release()],
         "blood": subprocess.check_output([ROOT / "scripts/blood", "--version"], text=True).strip(),
-        "node": subprocess.check_output(["node", "--version"], text=True).strip(),
-        "sha256": {"typescript": digest(SOURCE.read_bytes()), "bundle": digest(bundle),
+        "sha256": {"lanterns": lanterns, "pairs": pairs, "lock": digest(LOCK.read_bytes()),
                    "helper": digest(HELPER.read_bytes()), "preview": digest(PREVIEW.read_bytes()),
-                   "profile": digest(POLICY.read_bytes())},
-        "limits": dict(bundle_bytes=len(bundle), frame_bytes=48, turns=256, cpu_seconds=2,
+                   "profile": digest(profile.encode())},
+        "limits": dict(init_bytes=96, frame_bytes=48, turns=256, cpu_seconds=2,
                        wall_seconds=WALL_SECONDS, stopped_seconds=STALL_SECONDS),
         "required_denials": [
             "campaign read", "profile write", "TCP loopback", "UNIX RPC", "fork", "exec /usr/bin/true",
-            "ambient environment and descriptors", "fetch", "WebSocket", "require", "read",
-            "picker", "navigation", "clipboard", "process", "campaign RPC", "stage", "publish",
+            "ambient environment and descriptors", "picker lookup", "navigation lookup",
+            "clipboard lookup", "campaign RPC", "stage", "publish",
         ],
     }
-    # Correctness oracle for all nine buttons uses cell distance, independent of the JS masks.
+    # Correctness oracle for all nine buttons uses cell distance, independent of the game.
     actions = bytearray()
     output = bytearray()
     lights = 0
@@ -200,26 +231,42 @@ def main():
                 lights ^= 1 << index
         actions.extend(f'{{"turn":{turn},"cell":{cell}}}\n'.encode())
         output.extend(f'{{"turn":{turn},"lights":{lights}}}\n'.encode())
+    init = init_frame(lanterns)
+    changed = ("1" if lanterns[0] == "0" else "0") + lanterns[1:]
     cases = [
         ("no-profile", b"", b"", 70),
-        ("altered-bundle", b"!" + bundle[1:], b"", 65),
-        ("normal", bundle + PRESS, CROSS, 0),
-        ("full-game", bundle + actions, output, 0),
-        ("turn-limit", bundle + actions + b'{"turn":257,"cell":0}\n', output, 64),
-        ("replay", bundle + PRESS + PRESS, CROSS, 64),
-        ("timeout", bundle + PRESS, CROSS, -signal.SIGKILL, "timeout"),
-        ("abrupt-death", bundle + PRESS, CROSS, -signal.SIGKILL, "crash"),
+        ("ambient", b"", b"", 71),
+        ("descriptor", b"", b"", 72),
+        ("altered-bundle", init_frame(changed), b"", 65),
+        ("missing-init", b"", b"", 64),
+        ("truncated-init", init[:-1], b"", 64),
+        ("oversize-init", b"x" * 97, b"", 64),
+        ("invalid-setting", init_frame(lanterns, 2), b"", 65),
+        ("extra-init", init.replace(b"}", b',"x":1}'), b"", 65),
+        ("normal", init + PRESS, CROSS, 0),
+        ("corners", init_frame(lanterns, 1) + PRESS, b'{"turn":1,"lights":511}\n', 0),
+        ("pairs", init_frame(pairs) + b'{"turn":1,"cell":0}\n{"turn":2,"cell":5}\n',
+         b'{"turn":1,"lights":1}\n{"turn":2,"lights":38885}\n', 0),
+        ("pair-bounds", init_frame(pairs) + b'{"turn":1,"cell":8}\n', b"", 64),
+        ("full-game", init + actions, output, 0),
+        ("turn-limit", init + actions + b'{"turn":257,"cell":0}\n', output, 64),
+        ("replay", init + PRESS + PRESS, CROSS, 64),
+        ("timeout", init + PRESS, CROSS, -signal.SIGKILL, "timeout"),
+        ("abrupt-death", init + PRESS, CROSS, -signal.SIGKILL, "crash"),
     ]
     for name, bad in [
         ("stage", b'{"method":"presenter.stage"}\n'),
         ("publish", b'{"method":"presenter.publish"}\n'),
+        ("campaign", b'{"method":"campaign.edit"}\n'),
         ("malformed", b'{"turn":1,"cell":false}\n'),
         ("duplicate", b'{"turn":1,"cell":2,"cell":3}\n'),
         ("out-of-bounds", b'{"turn":1,"cell":9}\n'),
         ("truncated", PRESS[:-1]), ("utf8", b"\xff\n"), ("oversize", b"x" * 49),
+        ("extra-field", b'{"turn":1,"cell":4,"stage":true}\n' + PRESS),
     ]:
-        cases.append((name, bundle + bad, b"", 64))
-    report["observations"] = [trial(*case) for case in cases]
+        cases.append((name, init + bad, b"", 64))
+    cases.append(("restart", init + PRESS + init_frame(pairs), CROSS, 64))
+    report["observations"] = [trial(command, *case) for case in cases]
     output = json.dumps(report, indent=2)
     require(ANSWER not in output.encode(), "answer in report")
     print(output)
