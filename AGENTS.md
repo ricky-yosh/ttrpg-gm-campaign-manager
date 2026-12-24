@@ -7,6 +7,7 @@
    lists a past `codex/dev` checkout. Use the [queue](PROGRESS/queue.md) and [milestones](docs/architecture/milestones.md) for priorities.
 3. Find your [matrix row](docs/architecture/matrix.md). Read just the owning [decision](docs/architecture/README.md)
    and relevant [journey](docs/architecture/journeys.md) (J1 save/reopen, J2 concurrent edits, J3 reveal).
+   For UI work, consult the matching [mockups and interaction videos](docs/design/README.md).
 4. From the repo root run `uname -sm`, `python3 --version` and `scripts/blood --version`.
    See [setup](#setup-and-builds) for missing tools or packages. Use only disposable synthetic fixtures.
 5. Start with `scripts/test.sh pkg/presenter` on a prepared checkout, substituting the affected
