@@ -17,7 +17,7 @@ Use the same typed values, text keys, decimal revision strings and bounded integ
 
 ## Challenge both endpoints
 
-Extend [J2-S.1–5](../architecture/service-checks.md) on synthetic connections before timing.
+Extend [J2-S.1–5](../architecture/service-checks.md) on synthetic connections before timing. The experiment below uses smaller trial limits. For the beta’s frame size, paging and deadline, use [Large replies](../architecture/sync.md#large-replies).
 
 - **Mixed versions.** Cross old/new clients and owners. Drop a committed C write’s reply, reconnect with J and reconcile by key. An explicit test retry with that key, command and a new RPC ID must return the original receipt without a second effect or event. Repeat after acknowledged success. Accept optional result fields within a major. Reject unknown command fields, changed retries, revoked reads and unauthorized controls.
 - **Limits.** Try 64 KiB per whole frame, depth 32, 4,096 items per frame and 32 MiB per assembled response as trial ceilings. Bound buffering, declared counts and read time before allocating. Test split reads, coalesced frames, cap ±1, truncated or stalled streams, wrong kind, extra items and missing or crossed parts. Close unsafe streams, discard incomplete units and [recover from the installed cursor](../architecture/sync.md#subscribe-without-a-gap).

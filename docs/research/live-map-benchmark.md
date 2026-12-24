@@ -1,6 +1,6 @@
 # What should a live map cost on battery?
 
-[Live map research](live-map-updates.md) · **Plan only.** The bsqlite, native Blood GUI and physical projector trials are pending. These isolated trials extend the [20-minute replay](session-replay.md). Report each separately.
+[Live map research](live-map-updates.md) · **Measurement plan only.** These [J3-M.1 trials](../architecture/map-checks.md#workload-budget) extend the [20-minute replay](session-replay.md). Report each separately. Existing [process and hidden-window checks](../../PROGRESS/README.md#find-a-run) establish no physical timing or battery result.
 
 ## Matched trials
 

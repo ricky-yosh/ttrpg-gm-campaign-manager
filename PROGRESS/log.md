@@ -2,11 +2,12 @@
 
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 
-The commands and artifact paths below describe the revisions tested then.
-Process-test links point to their current equivalents. See the
-[Blood trial index](../tests/native/README.md) for current commands.
-See the [Linux comparison](native-tests.md) for the port. Earlier Mac
-results do not qualify the replacement drivers.
+**Historical runs.** Each result applies to its recorded revision and target.
+The command blocks include retired drivers. Process-test links point to
+their current equivalents. For new runs, use the [native trial index](../tests/native/README.md)
+and [build instructions](../docs/builds.md#reproduce-the-checks).
+See the [Linux and Mac comparisons](native-tests.md) for the driver port.
+Earlier Mac results do not qualify the replacement drivers.
 
 ## Native Blood puzzles
 
@@ -25,8 +26,8 @@ passed 346/346. Both jobs built dev and release binaries and passed smoke
 checks. These runs cover that tree only. Physical display safety remains open.
 
 The earlier log records local work on `codex/dev` from `56e826a`, including
-the fast-forward to `0f605be`. Its worker hashes predate the squash. See
-[where to resume](README.md#where-to-resume) for current instructions.
+the fast-forward to `0f605be`. Its [worker branches](#local-branches) and
+hashes predate the squash.
 
 ## Tested tools and targets
 
@@ -91,7 +92,7 @@ probe observed `ENOENT` on the losing create. After the [Darwin fix](../pkg/ipc/
 - `48a1866` adds lock-bound campaign admission and offline copies.
   On `78abe9e`, the integrated storage, vault and lifecycle packages passed
   22/22 native tests. Lint reported the argument-order advisory on
-  `storage.restore`. Run the commands below from a prepared checkout.
+  `storage.restore`. The commands below used a prepared checkout.
 - `4f909c8` connects commands, durable key reconciliation, bounded history,
   access projection, subscriber state and explicit Presenter controls.
   Before the commit, a combined native suite passed 34/34 across engine,
@@ -161,8 +162,8 @@ supplies the inherited test channel. Neither Debug nor test fixtures ship.
   `scripts/test.sh pkg/storage` passed 11 tests and reported the existing
   argument-order advisory on `storage.restore`. The extended fault sweep is opt-in.
 
-Run on synthetic packages from a prepared checkout. The full smoke check
-expects both dev and release binaries built from the same sources.
+These commands used a prepared checkout and synthetic packages. The full
+smoke check required dev and release binaries built from the same sources.
 
 ```sh
 scripts/test.sh pkg/remote pkg/gmdata pkg/ipc
@@ -393,7 +394,22 @@ python3 -I tests/gm/run.py build/dev build/release
 
 ## Open work
 
-Use the [first session guide](../docs/beta.md) for beta testing and follow
-the [current branch guidance](README.md#where-to-resume).
-The [queue](queue.md) separates remaining manual checks from proposals
-and trial defaults. No representative campaign or legacy import is approved.
+Use the [progress guide](README.md#where-to-resume) and [queue](queue.md)
+for remaining work. No representative campaign or legacy import is approved.
+
+## Local branches
+
+This table records work allocation before the [beta squash](#hosted-beta-checks)
+on 2026-12-23 UTC. The original worker tips were ancestors of `codex/dev`.
+New work does not require these local branches.
+
+| Area | Branches |
+| --- | --- |
+| Integration, progress and checks | `codex/dev`, `codex/ledger`, `codex/ci` |
+| GM forms and Linux | `codex/qualification`, `codex/linux` |
+| Owner, IPC, storage and package lifecycle | `codex/runtime`, `codex/ipc`, `codex/storage`, `codex/package`, `codex/mediatest` |
+| Records, launcher, puzzle view, history and access | `codex/model`, `codex/history`, `codex/audit` |
+| Protocol, clients and recovery | `codex/wire`, `codex/cli`, `codex/sync`, `codex/client` |
+| Live maps and proposed authoring | `codex/maps`, `codex/structure`, `codex/roads`, `codex/artwork`, `codex/bench` |
+| Presentation, diagnostics and independent tests | `codex/presenter`, `codex/diagnostics`, `codex/debugdriver`, `codex/verification`, `codex/replay` |
+| Blood desktop, player and puzzles | `codex/desktop`, `codex/player`, `codex/puzzle` |

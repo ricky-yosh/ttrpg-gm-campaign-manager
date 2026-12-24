@@ -1,6 +1,6 @@
 # Debug CLI and Copy Diagnostics
 
-[Architecture](../architecture/README.md) · **Research brief.** Keep Debug development-only. Ship a regular CLI command that previews one failure as GitHub issue text after restart. Add the GM’s Copy button later. All runtime checks remain unverified.
+[Research](README.md) · **Earlier design options.** The beta has [development-only Debug](../architecture/debug.md), [offline CLI export](../architecture/diagnostics.md#offline-export) and [Copy Diagnostics in Settings](../architecture/diagnostics.md#later-gm-window). See [Q45–Q49](../architecture/matrix.md#debug-and-diagnostics) for evidence and remaining checks.
 
 ## How much setup needs a privilege?
 
@@ -16,7 +16,7 @@ Memory alone loses the incident on exit. Time-only rotation leaves bursts unboun
 
 [Git bugreport](https://github.com/git/git/blob/effcdde351a5f37d13f21ce6d2af9c61f156cfe6/Documentation/git-bugreport.adoc?plain=1#L15-L39) separates text from optional archives. Even [Git’s default archive](https://github.com/git/git/blob/effcdde351a5f37d13f21ce6d2af9c61f156cfe6/Documentation/git-diagnose.adoc?plain=1#L21-L35) includes a raw path. Defer bundles until a support question needs more than text and every additional field can be previewed safely.
 
-**Open product choice.** I recommend recording these minimal local failures by default so a GM can diagnose the first incident. Opt-in leaves less on disk but loses failures before activation. Measure retention limits before fixing them.
+**Long-term default open.** [Beta recording starts off](../architecture/diagnostics.md#bound-the-local-log). That leaves less on disk but loses failures before activation. The earlier proposal to start recording by default could help diagnose the first incident. Retention limits still need measurement.
 
 ## Two different trials
 
