@@ -47,6 +47,9 @@ intent and ACK timing cannot establish physical output or power use.
 
 ## Mac comparisons
 
+For visible changes, follow [UI completion](../../docs/architecture/verification.md#ui-completion)
+alongside these hidden-window trials.
+
 Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
 [incident](mac_incident.blood) needs an unprivileged user. Run `--trial puzzle`
 for [Nine Lanterns](lanterns.blood), [Rune Pairs and setup reuse](puzzles.blood),
