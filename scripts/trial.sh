@@ -76,9 +76,8 @@ run_trial() (
     case ${1:-} in
         storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
         gate-h)
-            TRIAL_NODE=$(command -v node)
-            export TRIAL_NODE
             test -x /usr/bin/sandbox-exec
+            python3 -B scripts/puzzles.py --check
             scripts/blood build puzzleprobe.main -o build/puzzleprobe
             scripts/blood build puzzlepreview.main -o build/puzzlepreview ;;
     esac

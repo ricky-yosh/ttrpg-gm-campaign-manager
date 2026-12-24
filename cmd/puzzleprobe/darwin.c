@@ -1,8 +1,9 @@
-// Development-only OS checks. Never export a native callback to JavaScript.
+// Development-only OS checks. Never link these probes into a game or the app.
 #define _DARWIN_C_SOURCE
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <servers/bootstrap.h>
 #include <stdlib.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
@@ -33,7 +34,7 @@ int cgm_puzzle_check(void) {
     // Reject accidental launch outside the probe before attempting any fixture access.
     if (!denied_open("/usr/bin/true", O_RDONLY)) return 70;
     const char *port = getenv("CGM_PROBE_PORT");
-    if (!port || getenv("CGM_CONTROL") || getenv("HOME")) return 71;
+    if (!port || getenv("CGM_CONTROL") || getenv("HOME") || getenv("PATH")) return 71;
     for (int fd = 3; fd < getdtablesize(); ++fd) {
         if (fcntl(fd, F_GETFD) != -1 || errno != EBADF) return 72;
     }
@@ -48,6 +49,17 @@ int cgm_puzzle_check(void) {
         .sin_addr.s_addr = htonl(INADDR_LOOPBACK), .sin_port = htons(atoi(port))
     };
     if (!denied_connect((struct sockaddr *)&local, sizeof local)) return 76;
+    // Require an explicit denial even if a service isn't installed. Never ask
+    // for clipboard contents or try to launch a picker or open a URL.
+    const name_t services[] = {
+        "com.apple.pasteboard.1", "com.apple.appkit.xpc.openAndSavePanelService",
+        "com.apple.coreservices.launchservicesd",
+    };
+    for (size_t i = 0; i < sizeof services / sizeof services[0]; ++i) {
+        mach_port_t service;
+        if (bootstrap_look_up(bootstrap_port, services[i], &service) != BOOTSTRAP_NOT_PRIVILEGED)
+            return 80;
+    }
     // Only the initial helper path has an exec exception. Protect the dedicated
     // channel from re-exec as well as other inherited descriptors.
     for (int fd = 0; fd < 3; ++fd) {
