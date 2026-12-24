@@ -40,7 +40,7 @@ Package { name: "gamethreekeys", caps: [], deps: [Dep { name: "puzzlekit" }] }
 
 ### game.blood
 
-Each launch creates a fresh `State`. The helper calls `start` once, then `play` once per validated move. Keep hidden information in `State` and put only visible tiles in `Scene`. The GM's setup name, clue, answer, campaign IDs and result never enter this API.
+Each launch creates a fresh `State`. The helper calls `start` once, then `play` once per validated move. The registry moves state between turns. Use `@derive(Copy)` for small values like this counter. A state that owns a bounded `Vec` can omit it. Keep hidden information in `State` and put only visible tiles in `Scene`. The GM's setup name, clue, answer, campaign IDs and result never enter this API.
 
 ```blood
 namespace gamethreekeys
