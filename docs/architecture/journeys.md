@@ -123,6 +123,8 @@ even when the public label is identical.
 For [artwork and paint](map-art-checks.md#player-pixels), compare the
 explicit public selection with and without private art. Exercise order,
 erase, review invalidation, Pause and loss independently.
+Repeat the [generated](presenter-checks.md#qualification-and-replay) and
+[physical](display.md#private-editing) private editing cases separately.
 
 For the proposed [Map authoring journey](map-authoring.md), repeat these boundaries with [two moves, a shared path and hidden artwork](map-authoring-checks.md).
 

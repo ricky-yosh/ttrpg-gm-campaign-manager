@@ -88,6 +88,14 @@ These accepted workflows can proceed independently. Keep the existing
    Layers can qualify separately from paint. Neither depends on structural
    authoring or a library.
 
+## Player checks for private editing
+
+Before a complete privacy claim, repeat the new map and record cases in
+[generated process trials](presenter-checks.md#qualification-and-replay)
+after E and [distribution projector trials](display.md#private-editing)
+after D. Record both separately from the direct owner and Mac interactions.
+Keep the original clue pilot, gate definitions and seven J3 steps intact.
+
 ## Map authoring
 
 Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.
