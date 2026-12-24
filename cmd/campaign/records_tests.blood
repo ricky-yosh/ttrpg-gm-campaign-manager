@@ -29,3 +29,19 @@ test "discovery includes empty types and only live editable record summaries" {
     assert (try filter(["search", " "])).is_err()
     assert (try filter(["list", "--type", "members"])).is_err()
 }
+
+test "puzzle setup discovery lists the name and excludes private clue and answer text" {
+    let cache = sync.cache()
+    let body = std.json.encode(model.PuzzleSetup {
+        name: "North gate", packageId: "lost-game", packageVersion: 1, digest: std.text.repeat("a", 64),
+        setting: 0, clue: "Silent river", answer: "Iron bridge",
+    })
+    cache.rows.insert("puzzlesetup:g", contract.Row { id: "puzzlesetup:g", version: "1", body })
+    assert listing(editor(), cache, filter(["types"])?)?.types.get("puzzlesetup")? == 1
+    let page = listing(editor(), cache, filter(["search", "gate", "--type", "puzzlesetup"])?)?
+    assert std.json.encode(page.records) == r#"[{"id":"puzzlesetup:g","version":"1","label":"North gate"}]"#
+    for text in ["silent", "bridge"] {
+        let hidden = listing(editor(), cache, filter(["search", text.clone()])?)?
+        assert std.json.encode(hidden.records) == "[]"
+    }
+}

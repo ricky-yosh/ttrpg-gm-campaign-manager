@@ -5,7 +5,7 @@ namespace campaign;
 priv fn record_types() -> Vec<str> {
     [
         "affiliation", "encounter", "faction", "fog", "item", "location",
-        "map", "note", "npc", "pin", "session", "thread", "token",
+        "map", "note", "npc", "pin", "puzzlesetup", "session", "thread", "token",
     ]
 }
 

@@ -24,6 +24,19 @@ pub struct Note {
     pub shared: Vec<str> = [],
 }
 
+/// Private GM preparation. The pinned release need not be installed to reopen a campaign.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct PuzzleSetup {
+    pub name: str,
+    pub packageId: str,
+    pub packageVersion: u64,
+    pub digest: str,
+    pub setting: u64,
+    pub clue: str = "",
+    pub answer: str = "",
+}
+
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Affiliation {
@@ -101,6 +114,23 @@ priv fn check_access(visibility: str, shared: Vec<str>, allowed: Vec<str>) fails
     for field in shared {
         if !allowed.contains(field) || !seen.insert(field.clone()) { fail invalid() }
     }
+}
+
+priv fn puzzle_setup(body: str) -> PuzzleSetup fails { contract.Problem } {
+    let setup = decode<PuzzleSetup>(body)?
+    if setup.name.is_empty() || setup.name.len() > 128 || setup.name.trim() != setup.name ||
+        setup.clue.len() > 2048 || setup.answer.len() > 2048 ||
+        setup.packageVersion == 0 || setup.packageVersion > 65535 || setup.setting > 15 ||
+        setup.digest.len() != 64 || !std.enc.is_lower_hex(setup.digest) {
+        fail invalid()
+    }
+    let id = setup.packageId
+    if id.is_empty() || id.len() > 48 || !std.text.is_ascii_lower(id.byte(0)) { fail invalid() }
+    for i in 1..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '-' { fail invalid() }
+    }
+    setup
 }
 
 priv fn affiliation(body: str) -> Affiliation fails { contract.Problem } {

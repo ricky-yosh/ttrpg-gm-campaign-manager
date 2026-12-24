@@ -93,6 +93,23 @@ test "hidden edits add neither values nor pages, even alongside a permitted sibl
     }
 }
 
+test "scoped history hides private puzzle setups as targets and siblings of shared changes" {
+    let setup = change("puzzlesetup:g", "null", r#"{"name":"Gate","packageId":"lost-game","packageVersion":1,"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","setting":0,"clue":"Hidden","answer":"Secret"}"#)?
+    let fixture = mill(false)?
+    fixture.current.insert(setup.after.id.clone(), setup.newAccess.clone())
+    fixture.journal[0].changes.push(setup)
+    let registry = Registry.new()
+    let scope = limited()
+    let target = r#"{"target":"puzzlesetup:g","related":true}"#
+    assert read(mut registry, fixture, scope, target, 1)? == Page { checkpoint: nonce(1) }
+    let related = r#"{"target":"pin:mill","related":true}"#
+    let visible = read(mut registry, fixture, scope, related, 2)?
+    assert visible.groups[0].changes.len() == 1 && visible.groups[0].changes[0].id == "pin:mill"
+    scope.editor = true
+    let full = std.json.encode(read(mut registry, fixture, scope, target, 3)?)
+    assert full.contains("Hidden") && full.contains("Secret")
+}
+
 test "token identity, mode, target, epoch, grants and retention bind a fixed interval" {
     let registry = Registry.new()
     let fixture = mill(false)?

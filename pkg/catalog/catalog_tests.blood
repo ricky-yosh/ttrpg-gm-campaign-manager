@@ -22,6 +22,26 @@ test "unavailable methods grant nothing and are not described" {
     }
 }
 
+test "ordinary discovery describes private puzzle setup edits without granting play" {
+    for method in ["puzzle.start", "puzzle.status", "puzzle.press", "puzzle.finish", "presenter.stage"] {
+        assert !allowed(method, capabilities()) && (try describe(method)).is_err()
+    }
+    let entry = std.json.decode<Description>(describe("campaign.edit")?)?
+    let rows = std.json.Cursor.new(entry.params).field("properties")?.field("rows")?
+    let choices = rows.field("items")?.field("oneOf")?
+    while choices.next_elem()? is .Some(choice) {
+        let fields = choice.field("properties")?
+        if !fields.field("id")?.field("pattern")?.as_str()?.contains("puzzlesetup") { continue }
+        let shape = fields.field("body")?.field("anyOf")?.index(0)?
+        assert !shape.field("additionalProperties")?.as_bool()?
+        assert shape.field("required")?.decode<Vec<str>>()? == ["name", "packageId", "packageVersion", "digest", "setting"]
+        let properties = shape.field("properties")?.decode<Map<str, std.json.Value>>()?
+        assert properties.len() == 7 && properties.contains("clue") && properties.contains("answer")
+        return
+    }
+    assert false
+}
+
 test "history query advertises its input, paging limits and scope" {
     let entry = std.json.decode<Description>(describe("history.query")?)?
     let query = std.json.Cursor.new(entry.params)
