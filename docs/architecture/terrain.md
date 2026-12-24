@@ -147,7 +147,8 @@ Keep previews out of Save, Stage, Activity and owner traffic. Cancel on Escape,
 loss of capture, focus or connection, leaving the map, changed settings,
 tool, transform or target, invalid release or no net pixel change. Submit once
 via [trusted GM control](rpc.md#trusted-gm-calls) with the same current
-[write and asset checks](map-layers.md#guard-each-change) as layers. Deny ordinary CLI discovery
+[target checks](map-layers.md#guard-each-change) as layers and the
+[required media grant](rpc.md#private-editing-access). Deny ordinary CLI discovery
 and execution of paint, erase and their reversals. Block generic write bypasses.
 
 1. The [owner](owner.md) checks authority and [receipts](save.md#commit-protocol)

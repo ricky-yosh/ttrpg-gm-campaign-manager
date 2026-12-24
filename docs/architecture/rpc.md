@@ -48,7 +48,10 @@ an offer accepted. Never route proposals through structural Apply.
 
 Use that same trusted pairing for [layers](map-layers.md#guard-each-change),
 [paint](terrain.md#commit-or-cancel), artwork eligibility and their reversals.
-Require current read and write rights plus appropriate asset permissions.
+Require current `state.read` on all inputs and `state.write` on the affected
+records. Require `media.write` for importing bytes and for painting, erasing
+or reversing a stroke, even when deduplication avoids a file write.
+Reordering existing artwork requires no upload. A media grant confers no eligibility or control.
 Use authorized, bounded GM data reads for private tiles. Ordinary lookup by
 digest, generic row edits, receipts and history calls cannot bypass these
 boundaries. Preserve the [ordinary live commands](map-edits.md).

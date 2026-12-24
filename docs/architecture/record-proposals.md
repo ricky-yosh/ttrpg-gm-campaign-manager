@@ -153,7 +153,9 @@ limits. Undo never revives offers. Neither history clear alters them.
 
 After a durable transition send a private hint. Refresh the authorized inbox on hints, attach,
 focus and the existing [head check](sync.md#subscribe-without-a-gap) even at unchanged revision.
-Bind pages to one list version, scope and connection. Restart on change. Ignore late replies.
+Bind pages to one authorized list version, scope and connection. Restart on
+visible change. A hidden offer cannot trigger hints, skip positions or
+invalidate another caller's page. Ignore late replies.
 On loss suspend decisions and clear reviews. Preserve drafts and input state. Reconcile
 receipts and catch up privately before fresh review. Data reconnect grants no control.
 
