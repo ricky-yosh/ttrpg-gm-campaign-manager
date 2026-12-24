@@ -1,0 +1,93 @@
+namespace gmpuzzle
+
+priv struct Fixture {
+    s: State = open(),
+    c: client.State,
+    calls: Vec<gmview.Effect> = [],
+}
+
+priv fn render(f: Fixture, mut v: ui.View<Msg>) {
+    draw(f.s, f.c, context(), mut v) { move message => message }
+}
+
+priv fn dispatch(mut f: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let effect = try update(mut f.s, mut f.c, context(), move msg)
+    assert effect.is_ok()
+    if effect is .Ok(result) && !(result is .None) { f.calls.push(move result) }
+    move cmds
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut f: Fixture, id: ui.Id) {
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 3.0
+    assert x > 0.0 && x < 640.0 && y > 0.0 && y < 720.0
+    scene.input_with(mut f, .Down { x, y }, render, dispatch)
+    scene.input_with(mut f, .Up { x, y }, render, dispatch)
+}
+
+test "Rune setup controls select a release, change its preset and type without saving until Command-S" {
+    let f = Fixture { c: connected()? }
+    refresh(mut f.s, f.c, context())
+    let scene = ui.Scene.open<Msg>(256, 640.0, 720.0)
+    defer scene.close()
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    let d = pairs()?
+    let library = ui.key("library")
+    assert scene.rect_of(library.child(puzzle.classic().digest).index(0).child("start")).is_some()
+    click(mut scene, mut f, library.child(d.digest).index(0).child("new"))
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    assert f.s.setup.editing && f.s.setting == 0 && f.s.definition.digest == d.digest
+    let editor = ui.key("setup")
+    click(mut scene, mut f, editor.child(d.digest).index(1).child("choose"))
+    assert f.s.setting == 1
+    scene.input_with(mut f, .Focus(editor.child("name")), render, dispatch)
+    scene.input_with(mut f, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, render, dispatch)
+    refresh(mut f.s, f.c, context())
+    scene.input_with(mut f, .Commit { text: "雪", composed: true }, render, dispatch)
+    scene.input_with(mut f, .Focus(editor.child("clue")), render, dispatch)
+    scene.input_with(mut f, .Commit { text: "Winter", composed: false }, render, dispatch)
+    scene.input_with(mut f, .Focus(editor.child("answer")), render, dispatch)
+    scene.input_with(mut f, .Commit { text: "Ice", composed: false }, render, dispatch)
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    assert f.calls.is_empty() && f.c.drafts.is_empty() && f.c.cache.cursor == 1
+    scene.input_with(mut f, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, render, dispatch)
+    assert f.calls.len() == 1
+    let .Save(edit) = f.calls[0] else { assert false; return }
+    let setup = std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?
+    assert setup.name == "雪" && setup.clue == "Winter" && setup.answer == "Ice"
+    assert setup.setting == 1 && setup.digest == d.digest
+}
+
+test "Rune library and glyphs route saved version and tile clicks without leaking secrets into the calls" {
+    let f = Fixture { c: connected()? }
+    install(mut f.c, gate()?, "1")
+    refresh(mut f.s, f.c, context())
+    let scene = ui.Scene.open<Msg>(256, 640.0, 720.0)
+    defer scene.close()
+    let window = ui.Window.headless(.Light)
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    let list = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert list.contains("Gate") && !list.contains("Private answer")
+    click(mut scene, mut f, ui.key("library").child("puzzlesetup:g").child("play"))
+    assert f.calls.len() == 1
+    let .Call { method, params, .. } = f.calls[0] else { assert false; return }
+    assert method == "puzzle.start" && params == std.json.encode(saved())
+    reply(mut f.s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+    scene.invalidate()
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    let first = ui.key("puzzle").index(0).child("cell-0").child("press")
+    click(mut scene, mut f, first)
+    assert f.calls.len() == 2
+    reply(mut f.s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
+    scene.invalidate()
+    let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
+    let board = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert board.contains("Gem") && board.contains("Private answer")
+    assert scene.slab.v.decl.paints.len() == 12
+    click(mut scene, mut f, first)
+    assert f.calls.len() == 3
+    let .Call { params: action, .. } = f.calls[2] else { assert false; return }
+    assert action == std.json.encode(puzzle.Move { session: "pairs", turn: 1, cell: 0 })
+}
