@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check repository-relative Markdown links and heading fragments.
+"""Check repository-relative Markdown links, headings and named row anchors.
 
 No network access, third-party parser, or campaign data is required.
 The checker covers maintained inline Markdown links and images, not external
@@ -13,6 +13,7 @@ from urllib.parse import unquote, urlsplit
 
 LINK = re.compile(r"\[[^\]\n]+\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
 HEADING = re.compile(r"^#{1,6}\s+(.+?)\s*#*\s*$")
+ROW_ANCHOR = re.compile(r'<a name="([a-z][a-z0-9-]*)"></a>')
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 
 
@@ -35,6 +36,8 @@ def headings(path):
     counts = Counter()
     anchors = set()
     for _, line in markdown_lines(path):
+        if line.startswith("|"):
+            anchors.update(ROW_ANCHOR.findall(line))
         match = HEADING.match(line)
         if not match:
             continue
@@ -63,7 +66,7 @@ def check(root, files):
                     if dest not in cache:
                         cache[dest] = headings(dest)
                     if unquote(url.fragment) not in cache[dest]:
-                        failures.append((path.relative_to(root), number, raw, "missing heading"))
+                        failures.append((path.relative_to(root), number, raw, "missing heading or row anchor"))
     return failures
 
 
@@ -82,7 +85,7 @@ def main():
         print(f"{path}:{line}: {reason}: {link}")
     if failures:
         return 1
-    print(f"Checked local Markdown links and heading fragments in {len(files)} documents.")
+    print(f"Checked local Markdown links and fragments in {len(files)} documents.")
     return 0
 
 

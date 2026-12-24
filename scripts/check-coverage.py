@@ -15,15 +15,6 @@ LINK = re.compile(r"\[([^\]]+)\]\(([^)]+)\)")
 SCOPE = {"accepted", "proposed", "candidate", "deferred"}
 STATE = {"manual", "pending", "active", "blocked", "implemented", "verified", "failed", "unsupported"}
 
-# These matrix checks have no journey ID of their own.
-OTHER_CHECKS = {
-    "Released runner and library": "runner-linux runner-mac",
-    "Input properties and differential checks": "wire-properties fog-properties",
-    "Presenter state space and implementation conformance": "model conform walks",
-    "Schedule exploration and recorded histories": "schedules histories",
-    "Confirmed save failure, private output and restart evidence": "fault-replay",
-}
-
 
 def require(ok, message):
     if not ok:
@@ -103,6 +94,32 @@ def compare(label, actual, expected):
             f"{label} missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
 
 
+def queue_title(name, cell):
+    key = name.lower()
+    anchor = f'<a name="{key}"></a>'
+    link = LINK.fullmatch(cell.removeprefix(anchor))
+    require(cell.startswith(anchor) and link and link[2] == f"../docs/architecture/matrix.md#{key}",
+            f"{name} must link to its matrix row")
+    return link[1]
+
+
+def check_row(name, scope, route, owner, surfaces):
+    key = name.lower()
+    expected = f'<a name="{key}"></a>[{name}](../../PROGRESS/queue.md#{key}) · {scope}'
+    require(route == expected, f"{name} expected queue link and scope: {expected}")
+    require(any(re.match(r"[a-z-]+\.md(?:#|$)", dest) for _, dest in LINK.findall(owner)),
+            f"{name} needs an owning architecture page")
+    if surfaces != "Test only":
+        parts = surfaces.split("<br>")
+        require(len(parts) == 3, f"{name} needs separate backend, CLI and GUI entries")
+        for label, part in zip(("Backend", "CLI", "GUI"), parts):
+            status = part.removeprefix(label + " ")
+            require(part.startswith(label + " ") and (
+                status in {"—", "blocked", "denied", "manual", "pending", "unsupported"}
+                or re.fullmatch(r"\[(code|partial|manual)\]\(\.\./\.\./(?:cmd|pkg|scripts)/[^)]+\)", status)),
+                f"{name} invalid {label} entry: {part}")
+
+
 def check():
     work, states, graph, requirements = {}, {}, {}, {}
     for name, title, scope, needs, state, evidence in rows(QUEUE, "ID", 6):
@@ -115,8 +132,9 @@ def check():
         if state == "unsupported" or (state == "blocked" and not graph[name]):
             require(evidence != "-", f"{name} needs a reason")
         if re.fullmatch(r"Q\d+", name):
+            title = queue_title(name, title)
             require(title not in requirements, f"Duplicate requirement {title}")
-            requirements[title] = name
+            requirements[title] = name, scope
 
     for name, needs in graph.items():
         require(needs <= graph.keys(), f"{name} unknown dependencies {sorted(needs - graph.keys())}")
@@ -142,18 +160,22 @@ def check():
         require(needs <= graph[gate], f"{gate} missing prerequisites {sorted(needs - graph[gate])}")
 
     matrix, covered = set(), set()
-    for title, _, checks, _ in rows(DOCS / "matrix.md", "Requirement", 4):
+    for first, owner, surfaces, checks, _ in rows(DOCS / "matrix.md", "Requirement", 5):
+        route, _, title = first.partition("<br>")
         require(title not in matrix, f"Duplicate matrix requirement {title}")
         matrix.add(title)
         require(title in requirements, f"Missing queue requirement {title}")
-        name = requirements[title]
+        name, scope = requirements[title]
+        check_row(name, scope, route, owner, surfaces)
         ids = matrix_cases(name, checks, locations)
         covered.update(ids)
-        ids.update(re.findall(r"\[([A-Z]) [^]]+\]\(gates\.md\)", checks))
-        ids.update(re.findall(r"\(([A-Z])\)$", title))
-        ids.update(OTHER_CHECKS.get(title, "").split())
+        for label, target in LINK.findall(checks):
+            for item in label.split(", "):
+                if item in gates:
+                    require(target == "gates.md", f"{name} misdirected gate {item}")
+                ids.add(item)
         require(ids, f"{name} needs an explicit verification mapping")
-        require(ids <= graph[name], f"{name} missing checks {sorted(ids - graph[name])}")
+        compare(f"{name} queue prerequisites", graph[name], ids)
     compare("Matrix requirements", requirements.keys(), matrix)
     compare("Matrix cases", covered, locations.keys())
     print(f"Covered {len(matrix)} requirements, {len(locations) - 1} explicit cases, "
