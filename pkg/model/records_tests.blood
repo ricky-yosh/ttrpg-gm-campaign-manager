@@ -32,3 +32,45 @@ test "participants containing private GM statistics cannot be shared as one fiel
     assert (try encounter(body.replace("GM", ""))).is_ok()
     assert (try encounter(body.replace(r#"["participants"]"#, r#"["turn"]"#))).is_ok()
 }
+
+test "puzzle setup fields are bounded and never carry visibility, links, code or play state" {
+    let setup = PuzzleSetup {
+        name: std.text.repeat("é", 64), packageId: std.text.repeat("a", 48), packageVersion: 1,
+        digest: std.text.repeat("f", 64), setting: 0,
+        clue: std.text.repeat("é", 1024), answer: std.text.repeat("é", 1024),
+    }
+    let body = std.json.encode(setup)
+    assert (try puzzle_setup(body)).is_ok()
+    for bad in [
+        PuzzleSetup { name: "", ..setup.clone() }, PuzzleSetup { name: " Padded", ..setup.clone() },
+        PuzzleSetup { name: "${setup.name}x", ..setup.clone() }, PuzzleSetup { packageVersion: 0, ..setup.clone() },
+        PuzzleSetup { packageVersion: 65536, ..setup.clone() }, PuzzleSetup { setting: 16, ..setup.clone() },
+        PuzzleSetup { clue: "${setup.clue}x", ..setup.clone() }, PuzzleSetup { answer: "${setup.answer}x", ..setup.clone() },
+    ] {
+        assert (try puzzle_setup(std.json.encode(bad))).is_err()
+    }
+    for value in ["", "1game", "-game", "A", "a_b", "a/b", "a東", "${setup.packageId}x"] {
+        assert (try puzzle_setup(body.replace(setup.packageId, value))).is_err()
+    }
+    for value in ["", std.text.repeat("f", 63), "${setup.digest}f", std.text.repeat("A", 64), std.text.repeat("g", 64)] {
+        assert (try puzzle_setup(body.replace(setup.digest, value))).is_err()
+    }
+    for field in [
+        r#""visibility":"shared""#, r#""shared":["answer"]"#, r#""links":["npc:n"]"#,
+        r#""publicLabel":"x""#, r#""publicDescription":"x""#, r#""script":"x""#, r#""path":"x""#, r#""board":0"#,
+    ] {
+        assert (try puzzle_setup(body.replace("{", "{$field,"))).is_err()
+    }
+    assert (try check_links(["puzzlesetup:gate"])).is_err()
+    assert (try read(contract.Row { id: "puzzle:gate", body })).is_err()
+}
+
+test "puzzle setup pins admit only bounded release numbers and preset indices" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let setup = PuzzleSetup {
+        name: "Gate", packageId: "g", packageVersion: rng.below(131072),
+        digest: std.text.repeat("a", 64), setting: rng.below(32),
+    }
+    let valid = setup.packageVersion >= 1 && setup.packageVersion < 65536 && setup.setting < 16
+    assert (try puzzle_setup(std.json.encode(setup))).is_ok() == valid
+}
