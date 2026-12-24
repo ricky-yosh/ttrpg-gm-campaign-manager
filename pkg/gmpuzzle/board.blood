@@ -1,0 +1,58 @@
+namespace gmpuzzle
+
+priv fn color(hex: str) -> ui.Color {
+    let rgb = std.text.from_hex(hex) ?? []
+    if rgb.len() != 3 { return ui.Color.clear() }
+    ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0)
+}
+
+/// A glyph is a decoration. Every tile keeps one native button and one
+/// accessible name, including tiles that differ by more than their color.
+priv fn glyph<M>(mut v: ui.View<M>, rows: Vec<str>, ink: ui.Color) {
+    let layer = v.open_stack("glyph", ui.Box.fill())
+    defer v.end(move layer)
+    for y in 0..rows.len() {
+        for x in 0..rows[y].len() {
+            if rows[y].byte(x) != '#' { continue }
+            let at = ui.Rect.new(x.to_f32() * 4.0 - 10.0, 10.0 + y.to_f32() * 4.0, 4.0, 4.0)
+            let _ = v.paint_rect(ui.PaintRect { at, pin_x: .Center, fill: ink })
+        }
+    }
+}
+
+priv fn board<M>(s: State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let d = s.definition
+    let playable = enabled && !s.game.solved && s.game.turn < puzzle.TURNS
+    v.label("Move ${s.game.turn} of ${puzzle.TURNS}")
+    for row in 0..d.rows {
+        let line = v.open_row_ix(row, ui.Box { w: .Fill, max_w: d.columns.to_f32() * 124.0, gap: 8.0 })
+        defer v.end(move line)
+        for col in 0..d.columns {
+            let cell = row * d.columns + col
+            let tile = puzzle.tile(d, s.game.lights, cell)
+            let ink = color(tile.ink)
+            let bg = color(tile.color)
+            let style = v.style(ui.Style {
+                bg: .Some(bg), color: .Some(ink), border_w: 2.0, border: .Some(bg), hover_border: .Some(ink),
+                radius: 10.0, font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
+                pad: ui.Insets { top: if tile.glyph.is_empty() { 0.0 } else { 32.0 } },
+            })
+            let group = v.open_stack("cell-$cell", ui.Box { w: .Fill, h: .Fixed(72.0) })
+            defer v.end(move group)
+            let action = puzzle.Move { session: s.game.session.clone(), turn: s.game.turn, cell }
+            v.button_box("press", "${cell + 1}  ${tile.label}", .Fill, .Fill, style, send(.Press(move action)))
+            v.describe(if playable { 0 } else { ui.DISABLED }, "${d.button} ${cell + 1}, ${tile.label}")
+            if !tile.glyph.is_empty() { glyph(mut v, tile.glyph, ink) }
+        }
+    }
+    if s.game.solved { v.label("Solved!") }
+    else if s.game.turn == puzzle.TURNS { v.label("Move limit reached.") }
+    v.button("finish", "Finish game", send(.Finish { session: s.game.session.clone(), turn: s.game.turn }))
+    if !enabled { v.describe(ui.DISABLED, "") }
+    if !s.setup.clue.value.is_empty() { v.label("Private clue · ${s.setup.clue.value}") }
+    if !s.setup.answer.value.is_empty() { v.label("Private answer · ${s.setup.answer.value}") }
+    if s.game.turn > 0 {
+        v.label("Use Stage puzzle still to preview just the board. Later moves leave Next and Live unchanged.")
+        v.label("Finishing clears this puzzle’s unpublished still. You can save a private note afterward.")
+    }
+}

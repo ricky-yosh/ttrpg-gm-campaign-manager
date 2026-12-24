@@ -1,0 +1,100 @@
+namespace gmpuzzle
+
+priv fn presets<M>(s: State, definitions: Vec<puzzle.Definition>, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    // The pinned catalog keeps the default puzzle first.
+    let classic = definitions[0].digest
+    for d in definitions {
+        let group = v.open_col(d.digest, ui.Box.col(6.0))
+        defer v.end(move group)
+        v.label_styled("${d.title} · v${d.version}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }))
+        if !s.setup.editing { v.label(d.instructions) }
+        for i in 0..d.settings.len() {
+            let row = v.open_row_ix(i, ui.Box.row(10.0))
+            defer v.end(move row)
+            let choice = puzzle.Launch { digest: d.digest.clone(), setting: i }
+            let name = d.settings[i].name
+            let label = "${d.title} v${d.version}, $name"
+            if s.setup.editing {
+                let current = d.digest == s.definition.digest && s.setting == i
+                v.button("choose", if current { "Selected · $name" } else { name.clone() }, send(.Choose(choice)))
+                v.describe(if enabled && !current { 0 } else { ui.DISABLED }, "Select $label")
+            } else {
+                let play = if d.digest == classic && i == 0 { Msg.Start } else { Msg.Launch(choice.clone()) }
+                v.button("start", "Start private game", send(play))
+                v.describe(if enabled { 0 } else { ui.DISABLED }, "Start $label")
+                v.button("new", "New setup", send(.NewSetup(choice)))
+                v.describe(if enabled { 0 } else { ui.DISABLED }, "New setup for $label")
+                v.label(name)
+            }
+        }
+    }
+}
+
+priv fn library<M>(s: State, c: client.State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let definitions = puzzle.definitions()
+    v.label("Play privately for up to 30 minutes or ${puzzle.TURNS} moves. Only you control what goes to the table.")
+    let found = false
+    for row in c.cache.rows.values_view() {
+        if !row.id.starts_with("puzzlesetup:") || row.body == "null" { continue }
+        let .Ok(setup) = try std.json.decode<model.PuzzleSetup>(row.body) else { continue }
+        if !found { v.label("Saved in this campaign"); found = true }
+        let group = v.open_row(row.id, ui.Box.row(10.0))
+        defer v.end(move group)
+        let release = ""
+        for d in definitions {
+            if matches(d, setup) { release = "${d.title} v${d.version} · ${d.settings[setup.setting].name}"; break }
+        }
+        if release.is_empty() {
+            v.label("${setup.name} · ${setup.packageId} v${setup.packageVersion} · Exact release or preset unavailable")
+            continue
+        }
+        let saved = puzzle.Saved { setup: row.id.clone(), version: row.version.clone() }
+        let flags: u8 = if enabled && client.ready(c) && !c.drafts.contains(row.id) { 0 } else { ui.DISABLED }
+        v.button("play", "Play", send(.Play(saved.clone())))
+        v.describe(flags, "Play ${setup.name}, $release")
+        v.button("edit", "Edit setup", send(.OpenSetup(saved)))
+        v.describe(flags, "Edit ${setup.name}, $release")
+        v.label("${setup.name} · $release")
+    }
+    v.label("Installed puzzles")
+    presets(s, definitions, enabled, mut v, send)
+}
+
+priv fn editor<M>(s: State, c: client.State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let setup = s.setup
+    v.label("${s.definition.title} v${s.definition.version} · ${s.definition.settings[s.setting].name}")
+    v.label("Setup name")
+    v.text_field("name", "Setup name", setup.name, ui.FieldSpec {}) { move change =>
+        send(.Change { field: .Name, change })
+    }
+    v.label("Private clue")
+    v.text_field("clue", "Private clue", setup.clue, ui.FieldSpec {}) { move change =>
+        send(.Change { field: .Clue, change })
+    }
+    v.label("Private answer")
+    v.text_field("answer", "Private answer", setup.answer, ui.FieldSpec {}) { move change =>
+        send(.Change { field: .Answer, change })
+    }
+    if !s.pending.is_empty() { v.label("Saving setup…"); return }
+    let name = setup.name.value.trim()
+    let valid = !name.is_empty() && name.len() <= 128 &&
+        setup.clue.value.len() <= 2048 && setup.answer.value.len() <= 2048
+    let changed = stale(s, c)
+    let unsaved = dirty(s)
+    let ready = enabled && client.ready(c) && c.editor.composition.is_empty() && !composing(setup)
+    if changed { v.label("This setup changed. Keep your edits in a new setup or discard them to see the latest version.") }
+    else if !valid { v.label("Enter a name up to 128 bytes. The clue and answer can each use up to 2,048 bytes.") }
+    v.row("actions", ui.Box.row(10.0)) { mut actions =>
+        if changed {
+            actions.button("copy", "Keep as new setup", send(.CopySetup))
+            if !ready { actions.describe(ui.DISABLED, "") }
+        } else {
+            actions.button("save", "Save setup", send(.SaveSetup))
+            if !ready || !unsaved || !valid { actions.describe(ui.DISABLED, "") }
+            else { actions.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.SaveSetup)) }
+        }
+        actions.button("discard", if unsaved { "Discard draft" } else { "Close" }, send(.DiscardSetup))
+    }
+    v.label("Choose a puzzle and preset")
+    presets(s, puzzle.definitions(), enabled, mut v, send)
+}
