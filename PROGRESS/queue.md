@@ -82,9 +82,10 @@ decision before adopting an alternative.
 
 ## Requirements
 
-Select a requirement to open its exact [matrix](../docs/architecture/matrix.md) row.
-Follow its contract, surface links and case IDs. `State` tracks the row as a
-whole. Check each dependency for outstanding work on the target you need.
+Select a title to open its [matrix](../docs/architecture/matrix.md) row, or run
+`python3 scripts/check-coverage.py --focus Q18` with your Q ID. Follow its contract,
+design links, code and case IDs. `State` tracks the row as a whole. Check each
+dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |

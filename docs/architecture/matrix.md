@@ -2,14 +2,17 @@
 
 [Architecture](README.md) · [Live queue](../../PROGRESS/queue.md#requirements) · [Run log](../../PROGRESS/log.md) · [Milestones](milestones.md) · [Evidence rules](#evidence-rules)
 
-Choose a requirement. Its **Q link opens the exact queue row** with dependencies,
-state and recorded evidence. Read the owning decision. Numbered design links open just the relevant
-[PNGs and clips](../design/README.md) and their limits. Follow the source
-and tests for the affected surface. The acceptance column lists
-**planned checks**. Follow the [UI completion procedure](verification.md#ui-completion)
-for visual comparisons and interaction tests. Use the [native trial index](../../tests/native/README.md)
-to run a test and [driver comparisons](../../PROGRESS/native-tests.md) to
-interpret earlier observations.
+**Working on one feature?** From the repository root run
+`python3 scripts/check-coverage.py --focus Q18`, replacing Q18 with your ID.
+It prints one row with repository-relative paths, media, planned checks,
+queue states and evidence links. It writes no files.
+
+Each **Q link** opens the exact queue row. Read the owning decision and
+follow the numbered [design references](../design/README.md) to their PNGs,
+clips and limits. Pick the relevant source and tests. The acceptance column
+lists **planned checks**. Use the [UI completion procedure](verification.md#ui-completion),
+[native trial index](../../tests/native/README.md) and [driver comparisons](../../PROGRESS/native-tests.md)
+for the kinds of evidence you need.
 
 - The scope beside the ID applies to the listed parts of that row. **Code**
   links to an existing implementation. **Partial** marks a narrower path.

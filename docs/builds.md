@@ -217,6 +217,12 @@ python3 scripts/check-doc-links.py
 python3 -B scripts/test-coverage.py
 ```
 
+The [coverage check](../scripts/check-coverage.py) compares requirement IDs,
+scope, acceptance links and queue dependencies. It checks both directions
+between the [matrix](architecture/matrix.md) and [catalog](design/README.md),
+including the PNG and MP4 inventory. Use `--focus Q18` with a requirement ID
+to print one feature after validation. These checks give no runtime credit.
+
 For focused app checks, start with a clean [development checkout](#development-checkout).
 After checking the compiler and preparing the SDK, verify both offline locks,
 run the tests and build both configurations before the smoke suite.

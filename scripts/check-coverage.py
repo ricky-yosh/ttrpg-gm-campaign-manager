@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check the progress graph, design catalog and local architecture contracts."""
 
+import argparse
 from graphlib import TopologicalSorter
 from pathlib import Path
 import re
@@ -182,12 +183,59 @@ def check_row(name, scope, route, owner, surfaces):
                 f"{name} invalid {label} entry: {part}")
 
 
-def check():
-    work, states, graph, requirements = {}, {}, {}, {}
+def relative_links(source, text):
+    """Make a focused Markdown view readable from the repository root."""
+    def local(match):
+        label, dest = match.groups()
+        if "://" in dest:
+            return match[0]
+        path, _, fragment = dest.partition("#")
+        target = (source.parent / path).resolve() if path else source
+        suffix = f"#{fragment}" if fragment else ""
+        return f"[{label}]({target.relative_to(ROOT)}{suffix})"
+
+    return LINK.sub(local, text).replace("<br>", "\n\n")
+
+
+def has_gui(surfaces):
+    return "<br>GUI " in surfaces and not surfaces.endswith("GUI —")
+
+
+def show_requirement(name, selected, queue, designs):
+    require(selected, f"Unknown matrix requirement {name}")
+    title, owner, surfaces, checks, tests = selected
+    _, scope, needs, state, evidence = queue[name]
+    matrix = DOCS / "matrix.md"
+    print(f"# {name} · {title}\n")
+    print(f"[Scope](docs/architecture/matrix.md#{name.lower()}) {scope} · "
+          f"[Queue](PROGRESS/queue.md#{name.lower()}) {state}")
+    print("\n## Contract and references\n\n" + relative_links(matrix, owner))
+    for key in sorted(design_ids(name, owner)):
+        stills, clip, limits = designs[key]
+        assets = " · ".join(cell for cell in (stills, clip) if cell != "—")
+        print(relative_links(DESIGN / "README.md", f"\n- {key} · {assets} — {limits}"))
+    if has_gui(surfaces):
+        print("\n[UI completion procedure](docs/architecture/verification.md#ui-completion)")
+    print("\n## Implementation and tests\n")
+    for part in surfaces.split("<br>"):
+        print("- " + relative_links(matrix, part))
+    print("\n" + relative_links(matrix, tests))
+    print("\n## Acceptance plan\n\n" + relative_links(matrix, checks) + "\n")
+    for dep in needs.split():
+        work, _, _, status, _ = queue[dep]
+        print(f"- {dep} ({status}) · {relative_links(QUEUE, work)}")
+    print("\n## Recorded evidence and limits\n\n" + relative_links(QUEUE, evidence))
+    print("\nCode and plans alone earn no runtime credit. Apply the "
+          "[evidence rules](docs/architecture/matrix.md#evidence-rules) per surface and target.")
+
+
+def check(focus=None):
+    queue, states, graph, requirements = {}, {}, {}, {}
     for name, title, scope, needs, state, evidence in rows(QUEUE, "ID", 6):
         require(name not in graph, f"Duplicate queue ID {name}")
         require(scope in SCOPE and state in STATE, f"{name} invalid scope or state")
-        work[name], states[name] = title, state
+        queue[name] = title, scope, needs, state, evidence
+        states[name] = state
         graph[name] = set() if needs == "-" else set(needs.split())
         if state in {"manual", "implemented", "verified", "failed"}:
             require(re.search(r"\[[^]]+\]\([^)]+\)", evidence), f"{name} needs linked evidence")
@@ -209,7 +257,7 @@ def check():
     compare("Queue cases", {k for k in graph if k.startswith("J")}, locations.keys() | steps)
     for name, target in locations.items():
         section = f"../docs/architecture/{target}"
-        require(f"]({section})" in work[name], f"{name} must link to {section}")
+        require(f"]({section})" in queue[name][0], f"{name} must link to {section}")
     compare("J3 steps", graph["J3"], steps)
 
     gates = {}
@@ -225,15 +273,18 @@ def check():
     designs, backlinks, media = design_catalog(DESIGN)
     routes = {("Explore", key) for key in exploratory_ids(matrix_path)}
     matrix, covered = set(), set()
-    for first, owner, surfaces, checks, _ in rows(matrix_path, "Requirement", 5):
+    selected = None
+    for first, owner, surfaces, checks, tests in rows(matrix_path, "Requirement", 5):
         route, _, title = first.partition("<br>")
         require(title not in matrix, f"Duplicate matrix requirement {title}")
         matrix.add(title)
         require(title in requirements, f"Missing queue requirement {title}")
         name, scope = requirements[title]
+        if name == focus:
+            selected = title, owner, surfaces, checks, tests
         check_row(name, scope, route, owner, surfaces)
         refs = design_ids(name, owner)
-        if "<br>GUI " in surfaces and not surfaces.endswith("GUI —"):
+        if has_gui(surfaces):
             require(bool(refs) != owner.endswith(("<br>No reference", "<br>No visual target")),
                     f"{name} must link designs or identify a reference gap")
         routes.update((name, key) for key in refs)
@@ -249,13 +300,18 @@ def check():
     compare("Matrix requirements", requirements.keys(), matrix)
     compare("Matrix cases", covered, locations.keys())
     compare("Matrix design routes", routes, backlinks)
+    if focus is not None:
+        show_requirement(focus, selected, queue, designs)
+        return
     print(f"Covered {len(matrix)} requirements, {len(locations) - 1} explicit cases, "
           f"J3 with {len(steps)} steps and {len(gates)} gates in {len(graph)} queue rows.")
     print(f"Matched {len(designs)} design IDs and {media} assets in both directions.")
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--focus", metavar="QNN", help="show one validated requirement as Markdown")
     try:
-        check()
+        check(parser.parse_args().focus)
     except (ValueError, OSError) as error:
         sys.exit(str(error))

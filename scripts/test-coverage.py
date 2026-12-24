@@ -1,5 +1,7 @@
 """Regression checks for the matrix, acceptance cases and design routes."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 import runpy
 import tempfile
@@ -128,6 +130,25 @@ class DesignCoverage(unittest.TestCase):
         coverage["compare"]("routes", routes, expected)
         with self.assertRaisesRegex(ValueError, "invalid"):
             design_ids("Q05", "[31](../design/README.md#d32)")
+
+
+class FocusedRequirement(unittest.TestCase):
+    def test_one_task_from_queue_to_evidence(self):
+        with redirect_stdout(StringIO()) as output:
+            coverage["check"]("Q18")
+        view = output.getvalue()
+        for expected in ("PROGRESS/queue.md#q18", "docs/architecture/matrix.md#q18",
+                         "docs/architecture/sync.md#protect-the-draft", "docs/design/README.md#d25",
+                         "25-editing-conflict.png", "25-preserve-a-conflicting-draft.mp4",
+                         "pkg/gmforms/conflicts.blood", "pkg/client/drafts_tests.blood",
+                         "J2.4", "PROGRESS/log.md#paired-mac-builds"):
+            self.assertIn(expected, view)
+        self.assertNotIn("../", view)
+        self.assertNotIn("01-campaign-launcher.png", view)
+
+    def test_unknown_requirement(self):
+        with self.assertRaisesRegex(ValueError, "Unknown matrix requirement"):
+            coverage["check"]("J2.4")
 
 
 if __name__ == "__main__":

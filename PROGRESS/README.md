@@ -5,7 +5,7 @@
 ## Where to resume
 
 1. Find the feature in the [dependency queue](queue.md#requirements). Read its scope, state, prerequisites and evidence by target. A missing qualification limits what you can claim. Independent beta work can continue.
-2. Find the same Q ID in the [matrix](../docs/architecture/matrix.md). Follow its owning contract and acceptance cases. For UI work, compare the [design references](../docs/design/README.md) with the GM workflow.
+2. Click the title to open its [matrix row](../docs/architecture/matrix.md), or run `python3 scripts/check-coverage.py --focus Q18` with that Q ID. Follow the owning contract, design references, implementation and tests to the acceptance cases. For UI work, use the [comparison procedure](../docs/architecture/verification.md#ui-completion).
 3. Choose a [focused check](../docs/architecture/verification.md) for the change. For a process boundary, use the [native trial index](../tests/native/README.md) with matching builds. Use disposable synthetic fixtures only.
 
 ## Find a run
