@@ -26,9 +26,9 @@ private account and avoid shared or synchronized storage.
    them together. A version conflict keeps the draft for comparison. Review
    the incoming version before choosing whether to keep, duplicate or discard
    your draft.
-4. Create an encounter and add participants. Assign tokens from its map,
-   update conditions and use **Next turn**. Save the encounter to commit
-   the new turn and conditions together.
+4. Create an encounter and add participants. Select a [map](#run-a-map)
+   to assign its tokens. Update conditions and use **Next turn**. Save the
+   encounter to commit the new turn and conditions together.
 
 **Undo** and **Redo** offer the newest edit whose [versions](architecture/history.md#which-reversal-does-the-gm-confirm)
 still match. Check the target before confirming. Closing the last client
@@ -103,9 +103,10 @@ including mirrored and extra displays, even during setup.
 4. **Pause** holds Live. Prepare a new Next, review it and **Resume with Next**.
    **Continue current** discards Next. If a source edit makes Next stale,
    stage and review a fresh copy.
-5. **Stop** blanks output. Loss of a trusted route, control or player can also
-   stop output during Pause. Check the displays and start blank again. Reopening
-   a campaign or reconnecting cannot restore a player picture.
+5. **Stop** blanks output. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
+   clears Live, Next and approvals, even during Pause. After a stop, reopening
+   or reconnecting leaves the player blank. Restore GM control if needed,
+   check the displays and repeat steps 1–3.
 
 ## Run a private puzzle
 
@@ -156,36 +157,9 @@ upload occurs. Review the text before sharing it.
 
 ## Building and checking changes
 
-Use the [pinned Blood wrapper](../scripts/blood). The build scripts put all
-dependencies and outputs inside the checkout. Linux x86-64 and ARM64 target
-headless work. Use an Apple Silicon Mac for the native windows and helper.
-The Mac build uses an ad hoc signature for local use. It requires no
-account key and has no Developer ID signature or notarization. The build
-verifies the assembled app and its nested executables before replacing the
-previous outputs. See [Apple's code signing note](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
-The embedded manifest identifies the build. `build/release/manifest.json`
-records the standalone binaries and the separately sealed app launcher.
-Keep that manifest for each distribution. The [workflow](../.github/workflows/campaign.yml)
-assigns a distinct number below 40000000 per run and attempt, shared by both platforms.
-For a manual distribution, set `CGM_BUILD_NUMBER` to an unused decimal number
-from 40000000 to 49999999 and reserve it against reuse. A local release without
-an assigned number gets a source and compiler fingerprint in 50000000–99999999.
-Those fingerprints can collide. Use assigned numbers for distribution.
-
-```sh
-scripts/test.sh pkg/presenter
-scripts/build.sh dev
-scripts/build.sh release
-scripts/test.sh --smoke
-```
-
-The development build adds the [Debug CLI and lab owner](architecture/debug.md).
-Keep them separate from release files. Choose a [focused process trial](../tests/native/README.md)
-after both builds. On a Mac, `scripts/test.sh --trial gm` exercises the hidden
-GM window. `scripts/test.sh --trial puzzle` checks the shipping helper and
-headless player. `scripts/test.sh --trial gate-h` probes isolation. Use
-`scripts/test.sh --integration` for the [full process suite](builds.md#reproduce-the-checks).
-These use disposable campaigns. Keep the [Mac comparisons](../tests/native/mac-comparison.md)
-until the results agree.
-See [manual QA](../PROGRESS/log.md#deferred-and-manual-checks) before drawing
-conclusions about physical output, power loss or performance.
+For source changes, [prepare a development checkout](builds.md#development-checkout).
+[Build dev and release](builds.md#build-and-run) before running a
+[process trial](../tests/native/README.md). The build guide covers
+[build numbers](builds.md#build-numbers) and [reproducing the checks](builds.md#reproduce-the-checks).
+Keep the [Mac comparisons](../tests/native/mac-comparison.md) until results agree.
+Physical output, power loss and performance still need [manual QA](../PROGRESS/log.md#deferred-and-manual-checks).
