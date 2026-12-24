@@ -80,7 +80,7 @@ priv fn trial_sources(suite: str) -> J needs { std.sys.Fs, std.sys.Env } {
         for release in sorted(lock.keys()) { paths.push("pkg/${lock.get(release).text("name")}") }
     }
     let adapter: Vec<str> = match suite {
-        "gm" => ["tests/gm/main.blood","tests/gm/window.blood","cmd/gm/package.blood"],
+        "gm" => ["tests/gm/main.blood","tests/gm/window.blood","tests/gm/route.m","cmd/gm/package.blood"],
         "player" => ["tests/player/hidden.blood","cmd/player/package.blood","cmd/player/receiver.blood"],
         "gate-r" => ["tests/rprobe"],
         "gate-h" => ["cmd/puzzleprobe","cmd/puzzlepreview"],

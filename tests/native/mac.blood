@@ -1,5 +1,36 @@
 namespace trial;
 
+// Capture the entire interval from the window's Start until its Stop.
+// Renewals can occur between deliveries. Every other frame must match.
+priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
+    assert events.len() >= 10 && barriers.len() == 2
+    let generation = events[0].get("value").text("generation")
+    assert generation.len() == 32 && lowercase_hex(generation)
+    let i: u64 = 0
+    let frame: u64 = 0
+    let reviewed: u64 = 0
+    let deadline: u64 = 0
+    while i + 1 < events.len() {
+        let packet = events[i].get("value")
+        if !packet.has("pixels") {
+            assert packet.num("deadline") > deadline
+            deadline = packet.num("deadline")
+            assert events[i] == wire(lease(generation,deadline))
+            if reviewed < 2 && deadline == barriers.at(reviewed).int() {
+                assert frame == reviewed
+                reviewed += 1
+            }
+            i += 1
+        } else {
+            assert frame < reviewed
+            frame += 1
+            let view = Plane { pixels: lantern_pixels(frame == 1), frame, width: 24, height: 24 }
+            i = check_delivery(events,generation,i,view)
+        }
+    }
+    assert frame == 2 && i+1 == events.len() && events[i] == blank_event()
+}
+
 // These cases need a real Mac. The GM adapter receives only explicit
 // checkpoints on FD 4. FD 3 and the private data proof stay in the window.
 priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -18,7 +49,10 @@ priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let final = t.snapshot()
     assert final.get("session:one").get("body").text("text") == "Unsent\nnote"
     assert final.get("pin:mill").get("body").only(["x","y"]) == point(180,120)
-    assert t.control.get("window.puzzle") == obj()
+    t.attach_receiver()
+    let barriers = t.control.get("window.puzzle")
+    window_boards(t.blank(),barriers)
+    event("window-review-leases",barriers)
     let first = t.snapshot()
     let setup = puzzle_config("nine-lanterns",0).s("name","Hidden name").s("packageId","nine-lanterns")
         .n("packageVersion",1).s("clue","Hidden clue").s("answer","Hidden answer")

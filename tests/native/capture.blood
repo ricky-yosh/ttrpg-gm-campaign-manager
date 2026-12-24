@@ -65,13 +65,8 @@ pub fn Trial.blank(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env }
     assert t.receiver.finish().code == 0
     seen
 }
-pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    let deadline = now()+4500
-    let status = t.control.call("presenter.start",obj().n("deadline",deadline))
-    if t.receiver.pid > 0 { assert t.blank() == [blank_event()] }
-    t.generation = status.text("generation")
-    t.deadline = deadline
-    assert !t.routes.is_empty()
+pub fn Trial.attach_receiver(mut t: Trial) needs { OS } {
+    assert t.receiver.pid <= 0 && !t.routes.is_empty()
     let route = t.routes[0]
     t.routes = t.routes.slice(1,t.routes.len())
     let (sink, child) = pair(true)
@@ -84,6 +79,14 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     t.sink = Stream { fd: sink }
     t.parts = ""
     t.started = []
+}
+pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let deadline = now()+4500
+    let status = t.control.call("presenter.start",obj().n("deadline",deadline))
+    if t.receiver.pid > 0 { assert t.blank() == [blank_event()] }
+    t.generation = status.text("generation")
+    t.deadline = deadline
+    t.attach_receiver()
     // Wait for Start before sending content. Include the unconsumed lease
     // in the first drain so a slow fork never eats the delivery ACK window.
     let initial = lease(t.generation,t.deadline)
@@ -115,6 +118,26 @@ priv fn chunk_at(data: str, index: u64) -> str {
     let end = std.num.min(data.len(),index+CHUNK)
     data[index..end].clone()
 }
+priv fn check_delivery(events: Vec<J>, generation: str, start: u64, view: Plane) -> u64 needs { OS } {
+    let i = start
+    assert view.frame > 0 && i < events.len()
+    let limit = events[i].get("value").num("deadline")
+    assert limit > 0 && limit <= now()+2000
+    let head = header(generation,view,limit)
+    let offset: u64 = 0
+    while offset < view.pixels.len() {
+        let packet = head.n("offset",offset).s("pixels",chunk_at(view.pixels,offset))
+        assert events[i] == wire(packet)
+        i += 1
+        offset += CHUNK
+    }
+    let swap = obj().s("kind","swap").n("width",view.width).n("height",view.height)
+        .s("pixels",view.pixels).put("redraw",flag(view.redraw))
+    assert events[i] == swap
+    let ack = head.only(["generation","frame","digest"])
+    assert events[i+1] == obj().s("kind","ack").s("raw","${ack.raw()}\n")
+    i+2
+}
 priv fn check_events(events: Vec<J>, generation: str, deadline: u64, initial: u64, view: Plane) needs { OS } {
     assert generation.len() == 32 && lowercase_hex(generation)
     let i: u64 = 0
@@ -123,23 +146,7 @@ priv fn check_events(events: Vec<J>, generation: str, deadline: u64, initial: u6
         i += 1
     }
     if !view.pixels.is_empty() {
-        assert view.frame > 0 && i < events.len()
-        let limit = events[i].get("value").num("deadline")
-        assert limit > 0 && limit <= now()+2000
-        let head = header(generation,view,limit)
-        let offset: u64 = 0
-        while offset < view.pixels.len() {
-            let packet = head.n("offset",offset).s("pixels",chunk_at(view.pixels,offset))
-            assert events[i] == wire(packet)
-            i += 1
-            offset += CHUNK
-        }
-        let swap = obj().s("kind","swap").n("width",view.width).n("height",view.height)
-            .s("pixels",view.pixels).put("redraw",flag(view.redraw))
-        assert events[i] == swap
-        let ack = head.only(["generation","frame","digest"])
-        assert events[i+1] == obj().s("kind","ack").s("raw","${ack.raw()}\n")
-        i += 2
+        i = check_delivery(events,generation,i,view)
     } else { assert view.frame == 0 }
     assert events.len() == i+1 && events[i] == wire(lease(generation,deadline))
 }

@@ -37,8 +37,10 @@ using `puzzlesetup:<slug>`. The body requires `name`, `packageId`, `packageVersi
 `digest` and the zero-based `setting`. Copy the exact release from the
 [lock](../../scripts/puzzles.lock.json). A trimmed name can use up to 128 UTF-8
 bytes. Optional `clue` and `answer` can use up to 2,048 UTF-8 bytes each.
-Search omits their contents. A setup cannot carry public fields, links or live
-progress. The ordinary CLI cannot start a game, stage a still or publish.
+Search omits their contents. JSON Schema `maxLength` counts characters, so
+check UTF-8 byte lengths separately for multibyte text. A setup cannot carry
+public fields, links or live progress. The ordinary CLI cannot start a game,
+stage a still or publish.
 
 ## Edit with version checks
 
