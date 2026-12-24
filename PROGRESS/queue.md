@@ -34,7 +34,7 @@ See the [integration log](log.md) for runs and limits by target.
 | reader | Qualify each selected legacy reader against a synthetic inventory | proposed | store formats | blocked | No admitted legacy dialect |
 | permission | Confirm a supported format, agree on the representative inventory and verify a backup | deferred | - | blocked | Separate GM authorization required before any representative campaign access |
 | authoring | Implement disposable Mill Lane fixtures and trusted Apply | proposed | cli gm | implemented | [Proposal workflow](../pkg/gmauthor/panel.blood) · [Desktop integration](log.md#native-desktop-and-authoring) |
-| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../tests/native/sandbox.blood). Full H open |
+| helper | Demonstrate a bounded offline Mac helper and compatible Blood bridge | proposed | B | implemented | [Native helper checks](native-puzzles.md) · [Confinement probe](../tests/native/sandbox.blood). Full H open |
 
 ## Stack gates
 
@@ -55,7 +55,7 @@ power interruption independently of process termination.
 | R | Exercise typed input, UI-thread updates, approved pixels and callback teardown on Mac | accepted | B | implemented | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) |
 | E | Reproduce the planted leak and pass a clean control on both targets | accepted | B T J3-T.1 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | D | Observe physical output and Follow routing, including loss and timing | accepted | B T R J3-D.1 J3-D.2 J3-D.3 J3-D.4 J3-D.5 J3-D.6 J2-L.7 timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | manual | [Helper launch and limits](log.md#beta-integration). Full confinement and cleanup QA open |
+| H | Qualify the Mac puzzle helper independently of player output | accepted | B J3-P.1 | manual | [Mac helper evidence and limits](native-puzzles.md). Repeat confinement and cleanup qualification per target |
 
 ## Open choices
 
@@ -117,8 +117,8 @@ the linked case descriptions below for execution details.
 | Q27 | Blood process driver qualification and leak replay (E) | accepted | J3-T.1 E | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q28 | Generated Presenter privacy runs | accepted | J3-T.2 | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q29 | Physical audience output and routing (D) | accepted | J3-D.1 J3-D.2 J3-D.3 D | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../tests/native/sandbox.blood). Full H open |
-| Q31 | GM-operated TypeScript puzzle, still lifetime and separate result edit | accepted | J3-P.2 | implemented | [Headless still and separate note](log.md#paired-mac-builds) · [Current trial](../tests/native/lanterns.blood). Confinement and physical D open |
+| Q30 | Puzzle confinement and cleanup (H) | accepted | J3-P.1 H | implemented | [Native helper checks](native-puzzles.md) · [Confinement probe](../tests/native/sandbox.blood). Full H open |
+| Q31 | GM-operated Blood puzzles, reusable private setups, still lifetime and separate result edit | accepted | J3-P.2 | implemented | [GM and Presenter checks](native-puzzles.md) · [Release reuse](../tests/native/puzzles.blood). Full H and physical D open |
 
 ### Live maps
 
@@ -329,8 +329,8 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 | J3-D.5 | [Reject flashes on reconnect and check blanking while paused](../docs/architecture/display.md#live-map-checks) | accepted | lab timing | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-D.6 | [Observe static views for 30 minutes and correlate lab counters](../docs/architecture/display.md#live-map-checks) | accepted | lab | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-D.7 | [Film private Mill Lane edits, display loss and blank recovery](../docs/architecture/display.md#live-map-checks) | proposed | D authoring | manual | Physical Mac, audience observer and projector required · [Deferred checks](log.md#deferred-and-manual-checks) |
-| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | implemented | [Asynchronous helper](log.md#beta-integration) · [Confinement checks](../tests/native/sandbox.blood). Full H open |
-| J3-P.2 | [Show only a reviewed still and persist a result by separate GM edit](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | implemented | [Headless still and separate note](log.md#paired-mac-builds) · [Current trial](../tests/native/lanterns.blood). Confinement and physical D open |
+| J3-P.1 | [Deny forbidden operations and confirm process and profile cleanup](../docs/architecture/puzzles.md#puzzle-checks) | accepted | helper | implemented | [Native helper checks](native-puzzles.md) · [Confinement probe](../tests/native/sandbox.blood). Full H open |
+| J3-P.2 | [Reuse private setups, show only a reviewed board and save a result separately](../docs/architecture/puzzles.md#puzzle-checks) | accepted | D H | implemented | [GM and Presenter checks](native-puzzles.md) · [Release reuse](../tests/native/puzzles.blood). Full H and physical D open |
 
 ## Blood verification
 

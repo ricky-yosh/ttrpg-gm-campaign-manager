@@ -77,6 +77,33 @@ test "linked prep round-trips as one guarded group with membership-only roster" 
     assert saved.get("note:x")? == note
 }
 
+test "private puzzle setups survive unavailable releases and require their own version" {
+    let id = "puzzlesetup:gate"
+    let body = r#"{"name":"Gate","packageId":"lost-game-2","packageVersion":65535,"digest":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","setting":15}"#
+    let create = batch([put(id, body)], [id.clone()], "0")
+    create.actor = "agent"
+    let cache = apply(Map.new(), create, "1")?
+    let row = cache.get(id)?
+    assert links(row)?.is_empty() && references(row)?.is_empty()
+    let setup = decode<PuzzleSetup>(row.body)?
+    assert setup.clue.is_empty() && setup.answer.is_empty()
+    setup.clue = "Under the bridge\n東"
+    setup.answer = "Private 🗝"
+    let change = batch([put(id, std.json.encode(setup))], [id.clone()], "1")
+    change.actor = "human"
+    assert guards(change.rows, cache)? == change.expected
+    let saved = apply(cache, change, "2")?
+    let reopened = std.json.decode<Map<str, contract.Row>>(std.json.encode(saved))?
+    validate(reopened)?
+    assert reopened.len() == 1 && reopened.get(id)?.body == std.json.encode(setup)
+    let .Err(conflict) = try apply(reopened, change, "3") else { assert false; return }
+    assert conflict.kind == "conflict.version" && conflict.current.get(id)? == "2"
+    let deletion = batch([put(id, "null")], [id.clone()], "2")
+    assert (try apply(reopened, deletion, "3")).is_err()
+    deletion.expected.insert("links${id}", "0")
+    assert apply(reopened, deletion, "3")?.get(id)?.body == "null"
+}
+
 test "rename reads only the NPC and preserves all other fields and row guards" {
     let cache = apply(Map.new(), seed(), "1")?
     let command = r#"{"campaign":"c","epoch":"e","key":"k","expected":{"npc:n":"1"},"patch":{"id":"npc:n","name":"Willow"}}"#

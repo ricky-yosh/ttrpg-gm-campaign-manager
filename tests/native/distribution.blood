@@ -12,7 +12,7 @@ priv fn shipped(root: str, path: str, digest: str) needs { OS, std.sys.Fs } {
     let markers: Vec<str> = ["campaign-debug","campaign-lab-owner","labowner","labtool","--receiver",
         "debug.arm","debug.binding","debug.status","save.before_commit","large-v1","clue-v1","presenter-v1",
         "host-v1","pkg/verify/","verify.ShrinkCursor","verification.advance","campaign-tear","test-inspector",
-        "cgm_test_","trial.main"]
+        "cgm_test_","trial.main","puzzleprobe","puzzlepreview","cgm_puzzle_check","JSEvaluateScript","JavaScriptCore"]
     for marker in markers {
         assert std.bytes.find(bytes,0,bytes.len(),marker) == bytes.len() && !linked.contains(marker) && !symbols.contains(marker)
     }

@@ -1,9 +1,11 @@
 """Check CLI pin catch-up, native note focus and a GM save in one fresh Trial.
 
 Run on macOS after prepare and building the ordinary CLI and lab owner.
-The disposable app uses a headless Metal host. It never arms a player.
+The disposable app uses a headless Metal host. Only the lab receiver gets the reviewed frames.
 """
 
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -13,7 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/lab"))
-from host import Trial
+from host import Trial, encode
 
 
 def build(work):
@@ -24,12 +26,47 @@ def build(work):
     shutil.copyfile(ROOT / "cmd/gm/package.blood", command / "package.blood")
     shutil.copyfile(ROOT / "tests/gm/main.blood", command / "main.blood")
     shutil.copyfile(ROOT / "tests/gm/window.blood", work / "pkg/desktop/smoke.blood")
+    shutil.copyfile(ROOT / "tests/gm/route.m", work / "pkg/routing/route.m")
     binary = work / "window"
     env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1", BLOOD_JOBS="1")
     env.pop("BLOOD_DB", None)
     subprocess.run([ROOT / "scripts/blood", "build", "--dev", "gm.main", "-o", binary],
                    check=True, cwd=work, env=env)
     return binary
+
+
+def check_boards(events, barriers):
+    """The lease after each Review must precede that board on the wire."""
+    assert len(barriers) == 2 and barriers[0] < barriers[1]
+    generation = events[0]["value"]["generation"]
+    stream = []
+    previous = 0
+    for event in events:
+        if event["kind"] == "wire":
+            packet = event["value"]
+            assert packet["generation"] == generation
+            if "pixels" not in packet:
+                lease = dict(generation=generation, deadline=packet["deadline"])
+                assert event["raw"] == encode(lease) + "\n"
+                assert packet["deadline"] > previous
+                previous = packet["deadline"]
+                if packet["deadline"] not in barriers:
+                    continue
+        stream.append(event)
+    assert [e["kind"] for e in stream] == ["wire", "wire", "swap", "ack"] * 2 + ["blank"]
+    for i, board in enumerate((186, 0)):
+        marker, wire, swap, ack = stream[i * 4:i * 4 + 4]
+        assert marker["value"]["deadline"] == barriers[i]
+        pixels = "".join("121d30" if x % 8 in (0, 7) or y % 8 in (0, 7)
+                         else "ffd681" if board >> (3 * (y // 8) + x // 8) & 1 else "314664"
+                         for y in range(24) for x in range(24))
+        digest = hashlib.sha256(("RGB8/24/24/" + pixels).encode()).hexdigest()
+        proof = dict(generation=generation, frame=i + 1, digest=digest)
+        packet = dict(generation=generation, frame=i + 1, deadline=wire["value"]["deadline"], digest=digest,
+                      width=24, height=24, offset=0, pixels=pixels)
+        assert wire["raw"] == encode(packet) + "\n"
+        assert swap == dict(kind="swap", width=24, height=24, pixels=pixels, redraw=True)
+        assert ack["raw"] == encode(proof) + "\n"
 
 
 def exercise(dev, release, binary):
@@ -46,7 +83,27 @@ def exercise(dev, release, binary):
         if (final["session:one"]["body"]["text"] != "Unsent\nnote" or
                 final["pin:mill"]["body"]["x"] != 180 or final["pin:mill"]["body"]["y"] != 120):
             raise AssertionError("The CLI and GM edits did not both persist.")
-    print("Passed hidden Map, note draft, CLI pin catch-up, quiet Follow cue, native focus and GM save.")
+        trial.attach_receiver()
+        barriers = trial.gm("window.puzzle")
+        check_boards(trial.blank(), barriers)
+        first = trial.snapshot()
+        setup, = first.keys() - final.keys()
+        pins = json.loads((ROOT / "scripts/puzzles.lock.json").read_bytes())
+        body = dict(name="Hidden name", clue="Hidden clue", answer="Hidden answer", packageId="nine-lanterns",
+                    packageVersion=1, digest=pins["nine-lanterns@1"]["digest"], setting=0)
+        assert setup.startswith("puzzlesetup:") and first[setup] == dict(id=setup, body=body, version="4")
+        body.update(setting=1, answer="Revised private answer")
+        trial.cli("campaign.edit", trial.mutation("setup", {setup: "4"}, rows=[dict(id=setup, body=body)]))
+        trial.gm("window.changed")
+        draft = trial.snapshot()
+        assert draft.keys() == first.keys() and draft[setup] == dict(id=setup, body=body, version="5")
+        trial.gm("window.result")
+        result = trial.snapshot()
+        note, = [key for key in result if key.startswith("note:")]
+        assert result[note]["version"] == "6" and result[note]["body"] == dict(
+            session="session:one", links=[], visibility="private", shared=[],
+            text="Nine Lanterns · Four Corners · Hidden name — Solved after 1 move.")
+    print("Passed hidden Map, note draft, CLI catch-up, focus, setup, Publish, Pause, Resume and explicit result save.")
 
 
 if __name__ == "__main__":

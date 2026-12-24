@@ -48,9 +48,16 @@ intent and ACK timing cannot establish physical output or power use.
 ## Mac comparisons
 
 Use [gm, player or gate-r](mac.blood) for hidden windows on a Mac with Metal.
-[incident](mac_incident.blood) needs an unprivileged user. [puzzle](lanterns.blood)
-drives J3-P.2. [gate-h](sandbox.blood) is the separate development probe using
-the fixed synthetic bundle, Node with TypeScript stripping and `sandbox-exec`.
+[incident](mac_incident.blood) needs an unprivileged user. Run `--trial puzzle`
+for [Nine Lanterns](lanterns.blood), [Rune Pairs and setup reuse](puzzles.blood),
+[loss and helper faults](puzzle_loss.blood) and [release protocol checks](puzzle_helper.blood).
+Run [gate-h](sandbox.blood) separately for development probes under the
+shipping `sandbox-exec` profile. The [hidden GM window](../gm/window.blood)
+uses [synthetic screen geometry](../gm/route.m) only in its disposable build.
+It clicks through setup, play, Stage, Review, Publish, Pause, Resume and Stop.
+The lab receiver must show only the amber cross and the dark board, each
+after the observed post-review lease, then blank. A concurrent CLI edit
+revokes play before a fresh game and a separate private note save.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 

@@ -12,7 +12,7 @@ priv fn map_record(k: str) -> bool {
 }
 
 priv fn ordinary(k: str) -> bool {
-    prep(k) || k == "affiliation" || k == "note" || k == "encounter" || map_record(k)
+    prep(k) || k == "affiliation" || k == "note" || k == "encounter" || k == "puzzlesetup" || map_record(k)
 }
 
 priv fn known(k: str) -> bool {
@@ -50,6 +50,8 @@ priv fn read(row: contract.Row) -> Record fails { contract.Problem } {
         result.body = std.json.encode(note)
         result.fields.insert("session", [note.session])
         result.fields.insert("links", note.links)
+    } else if k == "puzzlesetup" {
+        result.body = std.json.encode(puzzle_setup(row.body)?)
     } else if k == "affiliation" {
         let edge = affiliation(row.body)?
         result.body = std.json.encode(edge)

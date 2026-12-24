@@ -43,7 +43,7 @@ CLI edits, presentation and GM-operated puzzles. Keep the owner and both CLIs wo
 | Persistence | `pkg/lifecycle` (packages), `pkg/vault` (filesystem), `pkg/storage` (pure Blood bsqlite transactions) |
 | Native GM | `cmd/launcher`, `cmd/gm`, `pkg/desktop` and `pkg/gm*` (Rune views and tools), `pkg/gmdata`, `pkg/sync` and `pkg/client` (updates and drafts) |
 | Player | `pkg/artwork` (public pixels), `pkg/presenter` (approval and delivery), `pkg/routing` (displays), `cmd/player` (receiver window) |
-| Puzzles | `pkg/gmpuzzle` (GM actions), `pkg/puzzle` and `pkg/puzzlerun` (protocol and session), `cmd/puzzle` (Mac helper) |
+| Puzzles | `pkg/gmpuzzle` (GM), `pkg/puzzlekit` and `pkg/game*` (API and games), `pkg/puzzle` and `pkg/puzzlerun` (catalog, protocol and session), `pkg/puzzlehost` and `cmd/puzzle` (Mac helper) |
 | Development | `cmd/labtool` and `cmd/labowner` (Debug), [native process trials and fixtures](tests/native/README.md), `scripts/` (wrappers), `scripts/ci/` (packaging and download checks) |
 
 ## Invariants to preserve
@@ -104,9 +104,10 @@ Read the selected compiler's official `share/skill/SKILL.md`. Consult its `refer
 transfer. Use typed `needs` and `fails` for services and refinements for meaningful constraints.
 Reuse focused modules and preserve public contracts. Avoid speculative abstractions, extra dependencies and unrelated refactors.
 
-Edit [Nine Lanterns](docs/architecture/puzzles.md#beta-runtime) in `cmd/puzzle/lanterns.ts`.
-With Node 24 run `python3 cmd/puzzle/prepare.py`, review `cmd/puzzle/bundle.blood` and update
-`PIN` in `cmd/puzzle/main.blood` to the reviewed digest. Builds use the checked-in bundle.
+Follow the [Blood puzzle guide](docs/puzzle-authoring.md) for a reviewed source release.
+Keep old pins and namespaces intact. Run `python3 -I scripts/puzzles.py --check` and review
+the lock, display catalog and helper registry. On Mac run `scripts/test.sh --trial puzzle`,
+`scripts/test.sh --trial gate-h` and `scripts/test.sh --trial gm` on matching builds.
 
 ## Choosing checks
 

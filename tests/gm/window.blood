@@ -46,6 +46,172 @@ priv fn type_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract
     window.session.scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, render, handle)
 }
 
+priv fn puzzle_panel() -> ui.Id { ui.key("root").child("workspace").child("puzzles") }
+
+/// Wait for earlier requests and the mounted control. A click queues a new
+/// intent. The next step services it, so callers can check the state seen at click time.
+priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, revision: u64, id: ui.Id, click: bool)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms() + 8000
+    let reviewedAt: u64 = 0
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < deadline {
+        guard(mut s, mut link, mut channel)
+        if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
+        service(mut s, mut r, mut link, mut channel)
+        if !s.ctrl.trusted { fail issue("probe.control") }
+        if s.press.is_some() || s.table.current.pending { continue }
+        if !s.ready || s.c.cache.cursor != revision || !s.ctrl.method.is_empty() ||
+            s.privateCall.is_some() || s.ordinary.is_some() || s.writing { continue }
+        // Let a normal, content-free lease pass after Review and before
+        // clicking Publish or Resume. It bounds the receiver silence check.
+        if click && s.table.current.reviewed {
+            if reviewedAt == 0 { reviewedAt = s.table.renewAt }
+            if s.table.renewAt <= reviewedAt { continue }
+        }
+        let slot = r.take_slot(0)
+        let .Some(window) = move slot else { fail issue("probe.slot") }
+        defer r.restore_slot(0, move window)
+        let .Some(rect) = window.session.scene.rect_of(id) else { continue }
+        if s.tab == .Puzzle && s.table.route.is_some() && selected(s).is_empty() &&
+            window.session.scene.rect_of(ui.key("root").child("player").child("stage")).is_some() {
+            fail issue("probe.early-stage")
+        }
+        if click {
+            let x = rect.x + rect.w / 2.0
+            let y = rect.y + rect.h / 2.0
+            window.session.scene.input_with(mut s, .Down { x, y }, render, handle)
+            window.session.scene.input_with(mut s, .Up { x, y }, render, handle)
+        }
+        return
+    }
+    fail issue("probe.puzzle.timeout-$revision")
+}
+
+priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } fails { contract.Problem } {
+    if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
+    let v = ui.View.empty<Msg>(900.0, 640.0)
+    render(s, mut v)
+    for msg in v.msgs {
+        if msg is .Puzzle(.NewSetup(_)) {
+            if !r.send(mut s, 1, msg.clone(), on) { fail issue("probe.new") }
+            return
+        }
+    }
+    fail issue("probe.library")
+}
+
+/// Drive the same mounted controls, preview upload and trusted channel as
+/// the real window. Only the display facts and audience surface are synthetic.
+priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, center: ui.Id) -> Vec<u64>
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let bar = ui.key("root").child("player")
+    let display = ui.key("root").child("workspace").child("display")
+    let panels = display.child("previews")
+    let next = panels.child("next")
+    if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
+    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
+    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    let live = ""
+    let barriers: Vec<u64> = []
+    for frame in 1..=2 {
+        if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
+        puzzle_step(mut r, mut s, mut channel, mut link, 4, center, true)?
+        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
+        let .Some(press) = s.press else { fail issue("probe.stage") }
+        let .Stage(source) = press.action else { fail issue("probe.action") }
+        if source != gmpuzzle.selected(s.puzzle) || !source.ends_with("_$frame") { fail issue("probe.source") }
+        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child("review"), true)?
+        let preview = s.table.current.clone()
+        let expected = if frame == 1 { "running" } else { "paused" }
+        if s.press.is_none() || preview.reviewed || preview.mode != expected || preview.frame != frame - 1 ||
+            preview.live != live || preview.digest == live || s.table.next.id.is_none() { fail issue("probe.preview") }
+        let action = if frame == 1 { "publish" } else { "resume" }
+        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child(action), true)?
+        if s.press.is_none() || !s.table.current.reviewed || s.table.current.digest != preview.digest {
+            fail issue("probe.review")
+        }
+        barriers.push(s.table.renewAt - presenter.RENEW_MS + presenter.LEASE_MS)
+        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("pause"), frame == 1)?
+        live = s.table.current.live.clone()
+        if s.table.current.frame != frame || live != preview.digest || s.table.live.id.is_none() ||
+            !s.table.next.id.is_none() { fail issue("probe.delivery") }
+        if frame == 1 {
+            puzzle_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
+        }
+    }
+    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
+    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
+    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
+    if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
+    barriers
+}
+
+priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    fails { contract.Problem } {
+    let play = checkpoint(mut driver, "window.puzzle")?
+    new_setup(mut r, mut s)?
+    let panel = puzzle_panel()
+    let editor = panel.child("setup")
+    let save = editor.child("actions").child("save")
+    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, false)?
+    {
+        let slot = r.take_slot(0)
+        let .Some(window) = move slot else { fail issue("probe.slot") }
+        defer r.restore_slot(0, move window)
+        for field in ["name", "clue", "answer"] {
+            window.session.scene.input_with(mut s, .Focus(editor.child(field)), render, handle)
+            window.session.scene.input_with(mut s, .Commit { text: "Hidden $field", composed: false }, render, handle)
+        }
+    }
+    if !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.setup") }
+    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, true)?
+    puzzle_step(mut r, mut s, mut channel, mut link, 4, panel.child("library"), false)?
+    let id = ""
+    for row in s.c.cache.rows.values_view() {
+        if row.id.starts_with("puzzlesetup:") { id = row.id.clone() }
+    }
+    if id.is_empty() || dirty(s) { fail issue("probe.saved") }
+    let button = panel.child("library").child(id).child("play")
+    let board = panel.child("puzzle")
+    let center = board.index(1).child("cell-4").child("press")
+    let changed = ""
+    for revision in [4u64, 5u64] {
+        puzzle_step(mut r, mut s, mut channel, mut link, revision, button, true)?
+        puzzle_step(mut r, mut s, mut channel, mut link, revision, center, false)?
+        if !selected(s).is_empty() { fail issue("probe.stale") }
+        if revision == 4 {
+            let barriers = publish_puzzle(mut r, mut s, mut channel, mut link, center)?
+            ipc.write(mut driver, wire.result(play, std.json.encode(barriers))?, 1000)?
+            // A concurrent CLI edit must revoke this board before replay.
+            changed = checkpoint(mut driver, "window.changed")?
+            puzzle_step(mut r, mut s, mut channel, mut link, 5, button, false)?
+            if !selected(s).is_empty() || dirty(s) { fail issue("probe.revoke") }
+        } else {
+            puzzle_step(mut r, mut s, mut channel, mut link, revision, center, true)?
+            puzzle_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
+            if !selected(s).ends_with("_1") || !allowed_source(s, selected(s)) { fail issue("probe.move") }
+        }
+    }
+    puzzle_step(mut r, mut s, mut channel, mut link, 5, board.child("finish"), true)?
+    let note = panel.child("note").child("session:one").child("save")
+    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, false)?
+    if !selected(s).is_empty() || !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.result") }
+    ipc.write(mut driver, wire.result(changed, "{}")?, 1000)?
+    let result = checkpoint(mut driver, "window.result")?
+    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, true)?
+    puzzle_step(mut r, mut s, mut channel, mut link, 6, button, false)?
+    if dirty(s) || s.table.current != stopped() { fail issue("probe.result-save") }
+    ipc.write(mut driver, wire.result(result, "{}")?, 1000)?
+}
+
 priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
@@ -86,6 +252,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     settle(mut r, mut s, mut channel, mut link, 3)?
     if !s.c.drafts.is_empty() || !client.can_close(s.c) { fail issue("probe.receipt") }
     ipc.write(mut driver, wire.result(save, "{}")?, 1000)?
+    play_puzzle(mut driver, mut r, mut s, mut channel, mut link)?
 }
 
 pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,

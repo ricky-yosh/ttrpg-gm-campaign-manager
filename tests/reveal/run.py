@@ -73,7 +73,7 @@ def main():
     parser.add_argument("--case", choices=["J3-P.2"], default="J3-P.2")
     args = parser.parse_args()
     if sys.platform != "darwin":
-        parser.error("the confined TypeScript helper requires macOS")
+        parser.error("the confined Blood helper requires macOS")
     suite = {"J3-P.2": steps.lanterns}
     if not args.specification:
         args.specification = ROOT / "docs/architecture/puzzles.md"
@@ -84,8 +84,8 @@ def main():
                  args.release / "campaign-owner", Path(sys.executable), compiler, args.specification,
                  Path(host.__file__), *Path(__file__).parent.glob("*.py")]
     release = args.release / "manifest.json"
-    artifacts.extend([args.dev / "campaign-puzzle", ROOT / "cmd/puzzle/lanterns.ts",
-                          ROOT / "docs/architecture/puzzles.md"])
+    artifacts.extend([args.dev / "campaign-puzzle", ROOT / "scripts/puzzles.lock.json",
+                      ROOT / "docs/architecture/puzzles.md"])
     if release.exists():
         artifacts.append(release)
     hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in artifacts}

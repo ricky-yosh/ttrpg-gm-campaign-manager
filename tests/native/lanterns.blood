@@ -1,17 +1,20 @@
 namespace trial;
 
-// Darwin only. Keep the original Mac comparison until a native run verifies
-// the confined TypeScript helper and this hand-authored amber cross together.
+priv fn lantern_pixels(center: bool) -> str {
+    let dark = "121d30${repeat("314664",6)}121d30"
+    let lit = if center { "121d30${repeat("ffd681",6)}121d30" } else { dark.clone() }
+    let edge = repeat("121d30",24)
+    let side = "$edge${repeat("$dark$lit$dark",6)}$edge"
+    "$side$edge${repeat(lit,18)}$edge$side"
+}
+
+// Darwin only. Keep the original fast-start case and hand-authored amber cross.
 priv fn lanterns(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert mac()
     let _ = t.baseline()
     let head = t.data.get("state.head")
     t.data.deny("puzzle.start",obj(),"access.denied")
-    let dark = "121d30${repeat("314664",6)}121d30"
-    let lit = "121d30${repeat("ffd681",6)}121d30"
-    let edge = repeat("121d30",24)
-    let side = "$edge${repeat("$dark$lit$dark",6)}$edge"
-    let cross = "$side$edge${repeat(lit,18)}$edge$side"
+    let cross = lantern_pixels(true)
     let view = Plane { pixels: cross.clone(), frame: 2, width: 24, height: 24 }
     for i in 0..2 {
         let game = t.control.get("puzzle.start")

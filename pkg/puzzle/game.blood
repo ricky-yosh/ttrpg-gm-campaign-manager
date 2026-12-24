@@ -1,6 +1,7 @@
 namespace puzzle;
 
-/// Trial limits for the disposable nine-lantern puzzle, including the LF.
+/// Canonical frames include the LF. Only initialization carries a package digest.
+pub const INIT_FRAME: u64 = 96
 pub const FRAME: u64 = 48
 pub const TURNS: u64 = 256
 
@@ -11,6 +12,7 @@ pub struct Press {
     pub cell: u64,
 }
 
+/// Keep the original wire field for the packed public board.
 @derive(Copy, std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct Scene {
@@ -18,12 +20,13 @@ priv struct Scene {
     lights: u64,
 }
 
-/// Own one instance per dedicated helper channel. Never persist or reuse it.
+/// One instance per dedicated channel. Only the helper has the actual game state.
 pub struct Game {
-    priv active: bool,
-    priv pending: bool,
+    priv active: bool = true,
+    priv pending: bool = false,
+    priv definition: Definition,
+    priv setting: u64,
     priv scene: Scene,
-    priv _pin: std.Pinned = std.Pinned {},
 }
 
 pub struct Still {
@@ -32,27 +35,41 @@ pub struct Still {
     pub pixels: str,
 }
 
-pub fn start() -> Game {
-    Game { active: true, pending: false, scene: Scene { turn: 0, lights: 0 } }
+priv fn create(move definition: Definition, setting: u64) -> Game {
+    let scene = Scene { turn: 0, lights: definition.settings[setting].initial }
+    Game { definition, setting, scene }
+}
+
+pub fn start() -> Game { create(classic(), 0) }
+
+pub fn open(launch: Launch) -> Game fails { contract.Problem } {
+    let .Some(definition) = find(launch.digest) else { fail contract.Problem { kind: "puzzle.unavailable" } }
+    if launch.setting >= definition.settings.len() { fail contract.Problem { kind: "invalid.params" } }
+    create(move definition, launch.setting)
+}
+
+pub fn config(game: Game) -> puzzlekit.Config {
+    puzzlekit.Config { setting: game.setting, initial: game.definition.settings[game.setting].initial }
 }
 
 /// Call on EOF, timeout or crash. An owner must also revoke this game's unpublished Next.
 pub fn finish(mut game: Game) {
-    game = start()
     game.active = false
+    game.pending = false
+    game.scene = Scene { turn: 0, lights: 0 }
 }
 
 pub fn press(mut game: Game, cell: u64) -> str fails { contract.Problem } {
     if !game.active || game.pending { fail contract.Problem { kind: "puzzle.state" } }
-    if cell > 8 { fail contract.Problem { kind: "invalid.params" } }
+    if cell >= game.definition.columns * game.definition.rows { fail contract.Problem { kind: "invalid.params" } }
     if game.scene.turn == TURNS { fail contract.Problem { kind: "limit.exceeded" } }
     game.pending = true
     let request = Press { turn: game.scene.turn + 1, cell }
     "${std.json.encode(request)}\n"
 }
 
-priv fn decode<T: std.Json>(frame: str) -> T fails { contract.Problem } {
-    if frame.len() > FRAME { fail contract.Problem { kind: "limit.exceeded" } }
+priv fn decode<T: std.Json>(frame: str, limit: u64) -> T fails { contract.Problem } {
+    if frame.len() > limit { fail contract.Problem { kind: "limit.exceeded" } }
     let value = std.json.decode<T>(frame) catch {
         std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
     }
@@ -60,43 +77,54 @@ priv fn decode<T: std.Json>(frame: str) -> T fails { contract.Problem } {
     value
 }
 
-pub fn request(frame: str, turn: u64) -> Press fails { contract.Problem } {
-    let action = decode<Press>(frame)?
-    if action.cell > 8 || turn == 0 || turn > TURNS || action.turn != turn {
-        fail contract.Problem { kind: "invalid.params" }
-    }
+pub fn launch(frame: str) -> Launch fails { contract.Problem } {
+    decode<Launch>(frame, INIT_FRAME)?
+}
+
+pub fn request(mut game: Game, frame: str) -> Press fails { contract.Problem } {
+    errdefer finish(mut game)
+    let action = decode<Press>(frame, FRAME)?
+    if press(mut game, action.cell)? != frame { fail contract.Problem { kind: "invalid.params" } }
     action
+}
+
+pub fn reply(turn: u64, board: u64) -> str {
+    "${std.json.encode(Scene { turn, lights: board })}\n"
 }
 
 pub fn receive(mut game: Game, frame: str) fails { contract.Problem } {
     errdefer finish(mut game)
     if !game.active || !game.pending { fail contract.Problem { kind: "puzzle.state" } }
-    let scene = decode<Scene>(frame)?
-    if scene.turn != game.scene.turn + 1 || scene.lights > 511 {
+    let scene = decode<Scene>(frame, FRAME)?
+    if scene.turn != game.scene.turn + 1 || !valid_board(game.definition, scene.lights) {
         fail contract.Problem { kind: "invalid.params" }
     }
     game.scene = scene
     game.pending = false
 }
 
-/// Trusted RGB8 template. This creates a private copy and has no publication authority.
+/// Trusted RGB8 template. The helper cannot supply pixels, text, paths or draw commands.
 pub fn still(game: Game) -> Still fails { contract.Problem } {
     if !game.active || game.pending || game.scene.turn == 0 {
         fail contract.Problem { kind: "puzzle.state" }
     }
     let pixels = ""
-    for y in 0..24 {
-        for x in 0..24 {
-            let lamp = 3 * (y / 8) + (x / 8)
-            let edge = x % 8 == 0 || y % 8 == 0 || x % 8 == 7 || y % 8 == 7
-            if edge {
-                pixels.push("121d30")
-            } else if (game.scene.lights >> lamp) & 1 == 1 {
-                pixels.push("ffd681")
-            } else {
-                pixels.push("314664")
+    let d = game.definition
+    for row in 0..d.rows {
+        for y in 0..8 {
+            for col in 0..d.columns {
+                let art = tile(d, game.scene.lights, row * d.columns + col)
+                for x in 0..8 {
+                    if x == 0 || y == 0 || x == 7 || y == 7 {
+                        pixels.push("121d30")
+                    } else if !art.glyph.is_empty() && art.glyph[y - 1].byte(x - 1) == '#' {
+                        pixels.push(art.ink)
+                    } else {
+                        pixels.push(art.color)
+                    }
+                }
             }
         }
     }
-    Still { width: 24, height: 24, pixels }
+    Still { width: d.columns * 8, height: d.rows * 8, pixels }
 }

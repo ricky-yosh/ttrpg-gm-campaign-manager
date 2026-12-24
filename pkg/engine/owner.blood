@@ -17,6 +17,7 @@ pub linear struct Owner {
     priv liveMedia: Set<str> = Set.new(),
     priv display: presenter.Owner,
     priv game: puzzlerun.Session = puzzlerun.Session.new(),
+    priv puzzleSetup: Option<puzzle.Saved> = .None,
     priv plans: structure.Plans,
     priv uncertain: bool = false,
 }
@@ -66,7 +67,7 @@ pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Nat
     release_transfers(mut owner.transfers, session.id)
     let _ = owner.streams.remove(session.id)
     if session.role == "gm" && presenter.detach(mut owner.display, session.id) {
-        puzzlerun.close(mut owner.game)
+        end_puzzle(mut owner)
         structure.expire(mut owner.plans, 0, 0)
     }
 }
@@ -76,7 +77,7 @@ pub fn tick(mut owner: Owner, nowMs: u64) -> bool needs { puzzlerun.Native } {
     owner.streams.for_each_mut { _id, mut stream => sync.expire(mut stream, nowMs) }
     let stopped = presenter.tick(mut owner.display, nowMs)
     let window = presenter.control(owner.display)
-    if window == 0 { puzzlerun.close(mut owner.game) } else { sync_puzzle(mut owner) }
+    if stopped || window == 0 { end_puzzle(mut owner) } else { sync_puzzle(mut owner) }
     structure.expire(mut owner.plans, window, nowMs)
     stopped && window == 0
 }
@@ -85,7 +86,10 @@ pub fn take_output(mut owner: Owner) -> Vec<str> {
     presenter.take_output(mut owner.display)
 }
 
-pub fn player_lost(mut owner: Owner) { presenter.player_lost(mut owner.display) }
+pub fn player_lost(mut owner: Owner) needs { puzzlerun.Native } {
+    presenter.player_lost(mut owner.display)
+    end_puzzle(mut owner)
+}
 
 pub fn ack(mut owner: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
     presenter.ack(mut owner.display, frame, nowMs)?

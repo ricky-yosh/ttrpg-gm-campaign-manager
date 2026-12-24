@@ -8,6 +8,12 @@ Process-test links point to their current equivalents. See the
 See the [Linux comparison](native-tests.md) for the port. Earlier Mac
 results do not qualify the replacement drivers.
 
+## Native Blood puzzles
+
+See the [migration record](native-puzzles.md) for the pre-port baseline, source pins,
+helper and setup checks, GM workflow, Presenter observations and manual limits.
+The older helper entries below describe the versions tested at the time.
+
 ## Hosted beta checks
 
 [PR #20](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/20)
@@ -180,7 +186,7 @@ scripts/test.sh --smoke
   remains a proposed workflow. Apply stays with the GM.
 - `4a8c50a` added [Finder launch](../cmd/launcher/main.blood), the shared
   private browser, [Activity and Settings](../pkg/gmactivity/view.blood) and
-  [Nine Lanterns](../cmd/puzzle/lanterns.ts). The launcher passed a synthetic
+  [original Nine Lanterns](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/5849b663962047ef1a77facc5231fa55c234ba7f/cmd/puzzle/lanterns.ts). The launcher passed a synthetic
   Finder event check and an offscreen chooser check on the Mac. The initial
   puzzle smoke started a confined helper, played one turn and returned a
   24 by 24 RGB still. `332b57b` connects [game lifetime](../pkg/engine/puzzles.blood)

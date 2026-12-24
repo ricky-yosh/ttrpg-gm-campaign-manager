@@ -1,0 +1,54 @@
+namespace trial;
+
+// The optimized sibling itself, on a private pair like the owner's. This
+// supplements the separate resource-denial probe and the live owner trials.
+priv fn shipping_helper() needs { OS, std.sys.Fs, std.sys.Env } {
+    let file = "${release()}/campaign-puzzle"
+    let profile = sandbox_policy(read("${base()}/pkg/puzzlerun/process.c"))
+    let init = init_frame(puzzle_config("nine-lanterns",0).text("digest"),0)
+    let null = OS.devnull()
+    assert null >= 0
+    defer close(null)
+    let cases: Vec<(str,i32)> = [("unconfined",69),("environment",69),("descriptor",69),("unknown",65),
+        ("truncated",64),("extra",64),("oversize",64),("utf8",64),("replay",64),("partial",64),("normal",0)]
+    for (name,expected) in cases {
+        let (peer,child) = pair(true)
+        let args: Vec<str> = if name == "unconfined" { [file.clone()] }
+            else { ["/usr/bin/sandbox-exec","-D","HELPER=$file","-p",profile.clone(),file.clone()] }
+        let env: Vec<str> = if name == "environment" { ["CGM_CONTROL=synthetic"] } else { [] }
+        let fds: Vec<i32> = [child,child,null]
+        if name == "descriptor" { fds.push(null) }
+        let pid = OS.spawn(z("/"),packed(args),packed(env),fds,0,0,0,0)
+        close(child)
+        assert pid > 1
+        let deadline = now()+5000
+        let socket = Stream { fd: peer }
+        if name == "unknown" { send(peer,init_frame(repeat("0",64),0)) }
+        else if name == "truncated" { send(peer,init.trim()) }
+        else if expected != 69 {
+            send(peer,init)
+            assert socket.line_by(6,deadline) == "ready\n"
+            match name {
+                "extra" => send(peer,PRESS.replace("}",",\"x\":1}")),
+                "oversize" => send(peer,repeat("x",49)),
+                "utf8" => send(peer,[255,10]),
+                "partial" => send(peer,PRESS.trim()),
+                _ => {
+                    send(peer,PRESS)
+                    assert socket.line_by(48,deadline) == CROSS
+                    if name == "replay" { send(peer,PRESS) }
+                },
+            }
+        }
+        if expected != 69 { let _ = OS.shutdown(peer,1) }
+        assert socket.pending.is_empty() && chunk(peer,1,deadline).is_empty()
+        socket.close()
+        let code: i32 = -1
+        while OS.wait(pid,mut code) == 0 {
+            assert now() < deadline
+            OS.sleep(2)
+        }
+        event("shipping-helper",obj().s("case",name).put("exit",json("$code")))
+        assert code == expected && OS.gone(pid) == 1
+    }
+}

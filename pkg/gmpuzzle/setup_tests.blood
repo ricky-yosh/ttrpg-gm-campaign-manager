@@ -1,0 +1,206 @@
+namespace gmpuzzle
+
+priv fn pairs() -> puzzle.Definition fails { contract.Problem } {
+    for d in puzzle.definitions() {
+        if d.id == "rune-pairs" && d.version == 1 { return d.clone() }
+    }
+    fail contract.Problem { kind: "puzzle.unavailable" }
+}
+
+priv fn gate() -> model.PuzzleSetup fails { contract.Problem } {
+    let d = pairs()?
+    model.PuzzleSetup {
+        name: "Gate", packageId: d.id, packageVersion: d.version, digest: d.digest, setting: 1,
+        clue: "Private clue", answer: "Private answer",
+    }
+}
+
+priv fn install(mut c: client.State, setup: model.PuzzleSetup, version: str) {
+    c.cache.rows.insert("puzzlesetup:g", contract.Row {
+        id: "puzzlesetup:g", version: version.clone(), body: std.json.encode(setup),
+    })
+}
+
+priv fn saved() -> puzzle.Saved { puzzle.Saved { setup: "puzzlesetup:g", version: "1" } }
+
+priv fn type_text(field: Field, text: str) -> Msg {
+    .Change { field, change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection {}, text: text.clone() } }
+}
+
+test "editing a private setup saves just that setup and only a matching receipt clears it" {
+    let c = connected()?
+    let s = open()
+    client.edit(mut c, "note:other", "unrelated")?
+    let definition = pairs()?
+    let choice = puzzle.Launch { digest: definition.digest.clone(), setting: 0 }
+    assert update(mut s, mut c, context(), .NewSetup(choice))? is .None
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    assert (try update(mut s, mut c, context(), .Start)).is_err()
+    let _ = update(mut s, mut c, context(), type_text(.Name, " Gate "))?
+    let _ = update(mut s, mut c, context(), type_text(.Clue, "Private clue"))?
+    let _ = update(mut s, mut c, context(), type_text(.Answer, "Private answer"))?
+    let _ = update(mut s, mut c, context(), .Choose(puzzle.Launch { digest: definition.digest, setting: 1 }))?
+    assert dirty(s) && c.drafts.len() == 1 && selected(s).is_empty()
+    assert (try update(mut s, mut c, context(), .Save { session: "session:s", version: "1" })).is_err()
+    let .Save(edit) = update(mut s, mut c, context(), .SaveSetup)? else { assert false; return }
+    assert edit.rows.len() == 1 && edit.rows[0].id == "puzzlesetup:k1" && edit.actor == "human"
+    assert edit.expected.len() == 1 && edit.expected.get("puzzlesetup:k1")? == "0"
+    assert edit.rows[0].body == std.json.encode(gate()?)
+    assert model.edit(std.json.encode(edit), c.cache.rows)?.rows == edit.rows
+    assert c.cache.cursor == 1 && c.cache.rows.len() == 1
+    assert update(mut s, mut c, context(), .DiscardSetup)? is .None && dirty(s)
+    let receipt = contract.Receipt { key: edit.key.clone(), revision: "2", versions: Map.new(), undoable: true }
+    receipt.versions.insert("note:k1", "2")
+    assert (try reply(mut s, gmview.Reply { method: "campaign.edit", value: std.json.encode(receipt) })).is_err()
+    assert dirty(s)
+    let .Save(retry) = update(mut s, mut c, context(), .SaveSetup)? else { assert false; return }
+    client.submit(mut c, retry)?
+    receipt.versions.clear()
+    receipt.versions.insert("puzzlesetup:k1", "2")
+    reply(mut s, gmview.Reply { method: "campaign.edit", value: std.json.encode(receipt) })?
+    assert !dirty(s) && c.drafts.get("note:other")?.local == "unrelated"
+}
+
+test "a setup edit cannot overwrite a newer version and its draft can be saved separately" {
+    let c = connected()?
+    let s = open()
+    let setup = gate()?
+    setup.clue = "One\nTwo"
+    install(mut c, setup, "1")
+    assert update(mut s, mut c, context(), .OpenSetup(saved()))? is .None
+    let _ = update(mut s, mut c, context(), type_text(.Name, "New "))?
+    let .Save(edit) = update(mut s, mut c, context(), .SaveSetup)? else { assert false; return }
+    assert edit.expected.get("puzzlesetup:g")? == "1" && edit.rows.len() == 1
+    setup.name = "New Gate"
+    assert edit.rows[0].body == std.json.encode(setup)
+    reply(mut s, gmview.Reply { method: "campaign.edit", error: "conflict.version" })?
+    assert dirty(s)
+    install(mut c, gate()?, "2")
+    refresh(mut s, c, context())
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    assert update(mut s, mut c, context(), .CopySetup)? is .None
+    assert !c.drafts.contains("puzzlesetup:g")
+    let .Save(copy) = update(mut s, mut c, context(), .SaveSetup)? else { assert false; return }
+    assert copy.rows[0].body == std.json.encode(setup)
+    assert copy.rows[0].id == "puzzlesetup:k1" && copy.expected.get("puzzlesetup:k1")? == "0"
+}
+
+test "an unavailable release, wrong setting or changed setup cannot launch or replace a draft" {
+    let c = connected()?
+    let s = open()
+    let setup = gate()?
+    let bad = setup.clone()
+    bad.packageVersion += 1
+    let wrong = setup.clone()
+    wrong.packageId = "nine-lanterns"
+    let missing = setup.clone()
+    missing.digest = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    let unknown = setup.clone()
+    unknown.setting = 15
+    for item in [bad, wrong, missing, unknown] {
+        install(mut c, item, "1")
+        assert (try update(mut s, mut c, context(), .OpenSetup(saved()))).is_err()
+        assert (try update(mut s, mut c, context(), .Play(saved()))).is_err()
+        assert c.drafts.is_empty() && !dirty(s) && selected(s).is_empty()
+    }
+    install(mut c, setup, "2")
+    assert (try update(mut s, mut c, context(), .Play(saved()))).is_err()
+    assert (try update(mut s, mut c, context(), .OpenSetup(saved()))).is_err()
+    assert (try update(mut s, mut c, context(), .Launch(puzzle.Launch { digest: setup.digest, setting: 2 }))).is_err()
+    assert (try update(mut s, mut c, context(), .NewSetup(puzzle.Launch { digest: "missing", setting: 0 }))).is_err()
+}
+
+test "saved play keeps the GM clue and answer outside actions, still identity and result" {
+    let c = connected()?
+    let s = open()
+    install(mut c, gate()?, "1")
+    let .Call { method, params, .. } = update(mut s, mut c, context(), .Play(saved()))? else { assert false; return }
+    assert method == "puzzle.start" && params == std.json.encode(saved())
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+    let invalid = puzzle.Move { session: "pairs", turn: 0, cell: 8 }
+    assert (try update(mut s, mut c, context(), .Press(invalid))).is_err()
+    let v = ui.View.empty<Msg>(640.0, 520.0)
+    draw(s, c, context(), mut v) { move message => message }
+    let text = std.text.from_utf8_lossy(v.decl.bytes.view_of())
+    assert text.contains("Rune Pairs") && text.contains("Cavern") && text.contains("Gate")
+    assert text.contains("Private clue") && text.contains("Private answer")
+    assert v.msgs.len() == 9 && v.msgs[7] is .Press(puzzle.Move { cell: 7, .. })
+    let .Call { params: moveBody, .. } = update(mut s, mut c, context(), v.msgs[7].clone())? else { assert false; return }
+    assert moveBody == std.json.encode(puzzle.Move { session: "pairs", turn: 0, cell: 7 })
+    reply(mut s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 279936 }))?
+    assert selected(s) == "puzzle:pairs_1"
+    let _ = update(mut s, mut c, context(), .Finish { session: "pairs", turn: 1 })?
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert c.drafts.is_empty() && dirty(s) && selected(s).is_empty()
+    assert s.text.value == "Rune Pairs · Cavern · Gate — Unsolved after 1 move."
+    let .Save(note) = update(mut s, mut c, context(), .Save { session: "session:s", version: "1" })? else { assert false; return }
+    assert note.rows[0].id == "note:k1" && note.rows.len() == 1 && !note.rows[0].body.contains("Private")
+}
+
+test "changing the setup in flight discards the board and all late replies" {
+    let c = connected()?
+    for stage in 0..3 {
+        let s = open()
+        install(mut c, gate()?, "1")
+        let _ = update(mut s, mut c, context(), .Play(saved()))?
+        if stage >= 1 {
+            reply(mut s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+            let _ = update(mut s, mut c, context(), .Press(puzzle.Move { session: "pairs", turn: 0, cell: 0 }))?
+        }
+        if stage == 2 {
+            reply(mut s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
+            assert selected(s) == "puzzle:pairs_1"
+            let _ = update(mut s, mut c, context(), .Finish { session: "pairs", turn: 1 })?
+        }
+        install(mut c, gate()?, "2")
+        refresh(mut s, c, context())
+        reply(mut s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+        reply(mut s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
+        reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+        assert selected(s).is_empty() && s.game.session.is_empty() && !dirty(s) && c.drafts.is_empty()
+        assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", params: "{}", .. }
+    }
+}
+
+test "the selected definition controls initial board, bounds and winning goal" {
+    let c = connected()?
+    let s = open()
+    let start = puzzle.Launch { digest: puzzle.classic().digest, setting: 1 }
+    let .Call { method, params, .. } = update(mut s, mut c, context(), .Launch(start.clone()))? else { assert false; return }
+    assert method == "puzzle.start" && params == std.json.encode(start)
+    assert (try reply(mut s, response("puzzle.start", puzzle.Status { session: "x" }))).is_err()
+    let _ = update(mut s, mut c, context(), .Launch(start))?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "x", lights: 325, starting: true }))?
+    let _ = poll(mut s, 300)
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "x", lights: 325 }))?
+    let _ = update(mut s, mut c, context(), .Press(puzzle.Move { session: "x", turn: 0, cell: 0 }))?
+    assert (try reply(mut s, response("puzzle.press", puzzle.Status { session: "x", turn: 1, lights: 512 }))).is_err()
+    let _ = update(mut s, mut c, context(), .Launch(puzzle.Launch { digest: pairs()?.digest, setting: 0 }))?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "y" }))?
+    let _ = update(mut s, mut c, context(), .Press(puzzle.Move { session: "y", turn: 0, cell: 0 }))?
+    reply(mut s, response("puzzle.press", puzzle.Status { session: "y", turn: 1, lights: 1679615, solved: true }))?
+    assert selected(s) == "puzzle:y_1"
+    assert (try update(mut s, mut c, context(), .Press(puzzle.Move { session: "y", turn: 1, cell: 1 }))).is_err()
+}
+
+test "offline typing stays local and a restored epoch isolates the setup draft" {
+    let c = connected()?
+    let s = open()
+    install(mut c, gate()?, "1")
+    let _ = update(mut s, mut c, context(), .OpenSetup(saved()))?
+    assert !dirty(s)
+    let _ = update(mut s, mut c, context(), type_text(.Name, "New "))?
+    c.editor.composition = "あ"
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    c.editor.composition = ""
+    c.cache.stale = true
+    let _ = update(mut s, mut c, context(), type_text(.Answer, "Second "))?
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    c.cache.stale = false
+    let restored = context()
+    restored.epoch = "other"
+    assert (try update(mut s, mut c, restored, .SaveSetup)).is_err()
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    assert s.setup.answer.value == "Second Private answer" && s.setup.answer.read_only && dirty(s)
+    assert c.drafts.is_empty() && c.cache.rows.get("puzzlesetup:g")?.body == std.json.encode(gate()?)
+}

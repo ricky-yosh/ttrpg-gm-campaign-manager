@@ -1,0 +1,47 @@
+namespace puzzlehost
+
+priv fn init(name: str, setting: u64) -> str {
+    for d in puzzle.definitions() {
+        if d.id == name && d.version == 1 {
+            return "${std.json.encode(puzzle.Launch { digest: d.digest.clone(), setting })}\n"
+        }
+    }
+    ""
+}
+
+test "native helper preserves the canonical lantern reply and typed preset input" {
+    let .Some(a) = open(init("nine-lanterns", 0)) else { assert false; return }
+    let .Some(b) = open(init("nine-lanterns", 1)) else { assert false; return }
+    let input = "{\"turn\":1,\"cell\":4}\n"
+    assert turn(mut a, input) == .Some("{\"turn\":1,\"lights\":186}\n")
+    assert turn(mut b, input) == .Some("{\"turn\":1,\"lights\":511}\n")
+    assert turn(mut a, "{\"turn\":2,\"cell\":4}\n") == .Some("{\"turn\":2,\"lights\":0}\n")
+    assert turn(mut b, input).is_none()
+    assert turn(mut b, "{\"turn\":2,\"cell\":0}\n").is_none()
+}
+
+test "hidden pairs stay in the helper and a second instance starts independently" {
+    let .Some(a) = open(init("rune-pairs", 0)) else { assert false; return }
+    let .Some(b) = open(init("rune-pairs", 1)) else { assert false; return }
+    let first = "{\"turn\":1,\"cell\":0}\n"
+    assert turn(mut a, first) == .Some("{\"turn\":1,\"lights\":1}\n")
+    assert turn(mut b, first) == .Some("{\"turn\":1,\"lights\":3}\n")
+    assert turn(mut a, "{\"turn\":2,\"cell\":5}\n") == .Some("{\"turn\":2,\"lights\":38885}\n")
+    let .Some(c) = open(init("rune-pairs", 0)) else { assert false; return }
+    assert turn(mut c, first) == .Some("{\"turn\":1,\"lights\":1}\n")
+    assert turn(mut c, "{\"turn\":2,\"cell\":8}\n").is_none()
+}
+
+test "an exact installed digest and preset are the only initialization inputs" {
+    let launch = init("nine-lanterns", 0)
+    assert launch.len() <= puzzle.INIT_FRAME && launch.len() > puzzle.FRAME
+    for bad in [
+        "", "{}\n", init("nine-lanterns", 2), init("rune-pairs", std.u64.MAX),
+        launch.trim(), "$launch\n", launch.replace("0}", "0,\"a\":1}"),
+        launch.replace("0}", "0,\"setting\":1}"), launch.replace("0}", "0,\"answer\":\"x\"}"),
+        launch.replace(puzzle.classic().digest, "script"), "{\"method\":\"presenter.publish\"}\n",
+        launch.replace("digest", "di\\u0067est"),
+    ] {
+        assert open(bad).is_none()
+    }
+}

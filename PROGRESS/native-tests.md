@@ -6,6 +6,8 @@
 on disposable packages on Linux and [Apple Silicon](#apple-silicon-comparisons).
 The [manual gates](../docs/architecture/gates.md) remain open.
 
+See the [native puzzle migration](native-puzzles.md) for later Mac helper and GM coverage.
+
 ## Comparison
 
 The Python 3.12.14 suite at `ed7e25c` passed 17 commands including the subscriber

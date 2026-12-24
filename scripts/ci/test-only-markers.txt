@@ -18,3 +18,8 @@ campaign-tear
 test-inspector
 cgm_test_
 trial.main
+puzzleprobe
+puzzlepreview
+cgm_puzzle_check
+JSEvaluateScript
+JavaScriptCore

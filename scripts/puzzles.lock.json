@@ -1,0 +1,10 @@
+{
+  "nine-lanterns@1": {
+    "digest": "61dce2181976bccc5fb39c61a1a139e35eacf7e27731054290c717e370fefa70",
+    "name": "gamelanterns"
+  },
+  "rune-pairs@1": {
+    "digest": "695fcb2d50683bac07203e68b284e5a83cfc09a0fe10ea8f44737e51483f9cfc",
+    "name": "gamepairs"
+  }
+}

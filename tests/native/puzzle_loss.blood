@@ -1,0 +1,70 @@
+namespace trial;
+
+priv fn await_reaped(pid: i32) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert pid > 1
+    let deadline = now()+3000
+    while OS.gone(pid) != 1 {
+        assert now() < deadline
+        OS.sleep(5)
+    }
+    event("helper-reaped",number(pid.to_u64()))
+}
+
+// Exercise the actual confined sibling, both before Stage and after Review.
+priv fn puzzle_faults(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.baseline()
+    let paused = t.status()
+    let before = t.state()
+    let config = puzzle_config("rune-pairs",0)
+    let file = z("${dev()}/campaign-puzzle")
+    for reviewed in [false,true] {
+        for fault in ["finish","timeout","crash"] {
+            let session = ready_game(mut t,config,0)
+            play_move(mut t,session,0,0,1,false)
+            let source = "puzzle:${session}_1"
+            let proof = if reviewed { t.stage_plane(source,gem_plane(),true) } else { obj() }
+            let action: i32 = match fault { "finish" => 0, "timeout" => 1, _ => 2 }
+            let pid = OS.puzzle_child(t.owner.pid,file,action)
+            assert pid > 1
+            let started = now()
+            if fault == "finish" { finish_game(mut t,session) }
+            if fault == "timeout" {
+                let press = obj().s("session",session).n("turn",1).n("cell",5)
+                t.control.deny("puzzle.press",press,"puzzle.timeout")
+            }
+            await_reaped(pid)
+            event("helper-exit",obj().s("reason",fault).put("reviewed",flag(reviewed)).n("elapsedMs",now()-started))
+            assert t.control.get("puzzle.status") == puzzle_status("",0,0,false)
+            t.control.deny("presenter.stage",t.token().s("source",source),"conflict.version")
+            if reviewed { t.control.deny("presenter.resume",proof,"presenter.state") }
+            assert t.status() == paused && t.state() == before
+            t.quiet()
+        }
+    }
+    // A surviving owner starts a fresh game, with no late reply from the last child.
+    let fresh = ready_game(mut t,config,0)
+    play_move(mut t,fresh,0,0,1,false)
+    finish_game(mut t,fresh)
+    assert t.status() == paused && t.state() == before
+    t.quiet()
+}
+
+priv fn puzzle_loss(mut t: Trial, control: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let frames = t.baseline()
+    let head = t.data.get("state.head")
+    let session = ready_game(mut t,puzzle_config("rune-pairs",0),0)
+    play_move(mut t,session,0,0,1,false)
+    let _ = t.stage_plane("puzzle:${session}_1",gem_plane(),true)
+    let pid = OS.puzzle_child(t.owner.pid,z("${dev()}/campaign-puzzle"),0)
+    assert pid > 1
+    if control { t.control.close() } else { relay.disconnect() }
+    assert t.blank() == [blank_event()]
+    await_reaped(pid)
+    if control { relay.disconnect() }
+    else {
+        assert t.control.get("puzzle.status") == puzzle_status("",0,0,false)
+        rearm(mut t,frames,true)
+    }
+    assert t.data.get("state.head") == head
+}

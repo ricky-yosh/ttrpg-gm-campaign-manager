@@ -356,24 +356,27 @@ class Trial:
         return self.rpc("campaign.edit", self.mutation("clue-v1", dict.fromkeys(rows, "0"),
                         rows=[dict(id=k, body=v) for k, v in rows.items()]))
 
+    def attach_receiver(self, generation=""):
+        self.generation = generation
+        route = self.routes.pop(0)
+        sink, child = socket.socketpair()
+        with route, child:
+            self.receiver = self.spawn(self.lab, "--receiver", sockets=(route, child),
+                                       stdin=subprocess.DEVNULL)
+        self.sink = Channel(sink, "player", self.record)
+        self.started = []
+        self.parts = []
+
     def gm(self, method, params=None):
         status = self.control.call(method, params)
         if method == "presenter.start":
             if self.receiver is not None:
                 self.blank()
-            self.generation = status["generation"]
             self.deadline = params["deadline"]
-            route = self.routes.pop(0)
-            sink, child = socket.socketpair()
-            with route, child:
-                self.receiver = self.spawn(self.lab, "--receiver", sockets=(route, child),
-                                           stdin=subprocess.DEVNULL)
-            self.sink = Channel(sink, "player", self.record)
+            self.attach_receiver(status["generation"])
             # A slow process launch must not consume the first delivery's
             # short ACK interval. Wait for the validated Start lease, then
             # include it in the first observed interval.
-            self.started = []
-            self.parts = []
             self.started = self._capture(dict(generation=self.generation, deadline=self.deadline))
         if method == "presenter.renew":
             self.deadline = params["deadline"]
