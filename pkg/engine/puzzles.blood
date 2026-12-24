@@ -1,20 +1,54 @@
 namespace engine
 
+priv fn end_puzzle(mut owner: Owner) needs { puzzlerun.Native } {
+    puzzlerun.close(mut owner.game)
+    owner.puzzleSetup = .None
+}
+
+priv fn current_setup(owner: Owner, saved: puzzle.Saved) -> bool {
+    let .Some(row) = owner.state.rows.get_view(saved.setup) else { return false }
+    row.version == saved.version && row.body != "null"
+}
+
 priv fn sync_puzzle(mut owner: Owner) needs { puzzlerun.Native } {
+    if owner.puzzleSetup is .Some(saved) && !current_setup(owner, saved) {
+        end_puzzle(mut owner)
+    }
     let active = puzzlerun.current(mut owner.game)
+    if !puzzlerun.active(owner.game) { owner.puzzleSetup = .None }
     presenter.sync_puzzle(mut owner.display, active)
+}
+
+/// Never pass setup IDs, campaign fields or private answers to the child.
+priv fn resolve_setup(owner: Owner, saved: puzzle.Saved) -> puzzle.Launch fails { contract.Problem } {
+    if !saved.setup.starts_with("puzzlesetup:") || contract.version(saved.version)? == 0 {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    if !current_setup(owner, saved) { fail contract.Problem { kind: "conflict.version" } }
+    let .Some(row) = owner.state.rows.get_view(saved.setup) else { fail contract.Problem { kind: "conflict.version" } }
+    let setup = decode<model.PuzzleSetup>(row.body)?
+    let .Some(d) = puzzle.find(setup.digest) else { fail contract.Problem { kind: "puzzle.unavailable" } }
+    if d.id != setup.packageId || d.version != setup.packageVersion {
+        fail contract.Problem { kind: "puzzle.unavailable" }
+    }
+    puzzle.Launch { digest: setup.digest, setting: setup.setting }
 }
 
 priv fn puzzle_control(mut owner: Owner, method: str, params: str) -> str
     needs { vault.Native, puzzlerun.Native } fails { contract.Problem } {
     // Timeout, crash and failed validation can also end a session.
     defer sync_puzzle(mut owner)
-    let fresh = if method == "puzzle.start" { vault.nonce() } else { "" }
-    puzzlerun.handle(mut owner.game, method, params, fresh)?
+    if method != "puzzle.start" { return puzzlerun.handle(mut owner.game, method, params, "")? }
+    let saved = (try std.json.decode<puzzle.Saved>(params)).ok()
+    let request = if saved is .Some(ref) { std.json.encode(resolve_setup(owner, ref)?) } else { params.clone() }
+    let result = puzzlerun.handle(mut owner.game, method, request, vault.nonce())?
+    owner.puzzleSetup = saved
+    result
 }
 
 priv fn puzzle_candidate(mut owner: Owner, source: str) -> presenter.Candidate
     needs { puzzlerun.Native } fails { contract.Problem } {
+    sync_puzzle(mut owner)
     errdefer sync_puzzle(mut owner)
     // The private runner checks the exact turn and draws a typed scene.
     let still = puzzlerun.still(mut owner.game, source)?

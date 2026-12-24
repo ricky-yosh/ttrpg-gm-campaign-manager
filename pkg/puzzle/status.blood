@@ -31,7 +31,7 @@ pub fn status(game: Game, session: str) -> Status {
         session: session.clone(),
         turn: game.scene.turn,
         lights: game.scene.lights,
-        solved: game.scene.lights == 511,
+        solved: game.scene.lights == game.definition.settings[game.setting].goal,
     }
 }
 

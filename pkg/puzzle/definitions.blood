@@ -1,0 +1,75 @@
+namespace puzzle;
+
+/// Only reviewed display data is linked into the owner and GM. Rules run in puzzlehost.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Definition {
+    pub api: u64,
+    pub id: str,
+    pub version: u64,
+    pub digest: str,
+    pub title: str,
+    pub instructions: str,
+    pub button: str,
+    pub columns: u64,
+    pub rows: u64,
+    pub tiles: Vec<Tile>,
+    pub settings: Vec<Setting>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Tile {
+    pub label: str,
+    pub color: str,
+    pub ink: str,
+    pub glyph: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Setting {
+    pub name: str,
+    pub initial: u64,
+    pub goal: u64,
+}
+
+/// A saved setup reference is resolved by the owner. It never crosses the helper channel.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Saved {
+    pub setup: str,
+    pub version: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Launch {
+    pub digest: str,
+    pub setting: u64,
+}
+
+pub fn definitions() -> Vec<Definition> {
+    std.json.decode<Vec<Definition>>(CATALOG) ?? []
+}
+
+/// The pinned catalog always keeps Nine Lanterns v1 first for puzzle.start {}.
+pub fn classic() -> Definition { definitions()[0].clone() }
+
+pub fn find(digest: str) -> Option<Definition> {
+    for definition in move definitions() {
+        if definition.digest == digest { return .Some(definition) }
+    }
+    .None
+}
+
+/// The checked manifest limits the grid to 16 cells and the palette to 8 entries.
+pub fn valid_board(definition: Definition, board: u64) -> bool {
+    let rest = board
+    for _ in 0..definition.columns * definition.rows { rest /= definition.tiles.len() }
+    rest == 0
+}
+
+pub fn tile(definition: Definition, board: u64, cell: u64) -> Tile {
+    definition.tiles[puzzlekit.tile(board, definition.tiles.len(), cell)].clone()
+}

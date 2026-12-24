@@ -3,25 +3,23 @@
 #include <fcntl.h>
 #include <libproc.h>
 #include <signal.h>
-#include <stdlib.h>
-#include <string.h>
+#include <crt_externs.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
-// The only inputs are the dedicated socket pair and the embedded script.
+// The dedicated socket pair is the sole input to compiled games.
 // Refuse accidental direct invocation or a launcher missing the sandbox.
-int cgm_lantern_restrict(void) {
+int cgm_puzzle_restrict(void) {
     int fd = open("/usr/bin/true", O_RDONLY);
     if (fd >= 0) {
         close(fd);
         return 0;
     }
     if (errno != EACCES && errno != EPERM) return 0;
-    const char *jit = getenv("JSC_useJIT");
-    if (!jit || strcmp(jit, "false") || getenv("HOME") || getenv("PATH")) return 0;
+    if (**_NSGetEnviron()) return 0;
     for (int i = 0; i < 3; ++i) {
         struct stat st;
         if (fstat(i, &st) || fcntl(i, F_SETFD, FD_CLOEXEC)) return 0;
@@ -51,7 +49,7 @@ int cgm_lantern_restrict(void) {
     return 1;
 }
 
-int cgm_lantern_memory(void) {
+int cgm_puzzle_memory(void) {
     struct rusage usage;
     return !getrusage(RUSAGE_SELF, &usage) && usage.ru_maxrss <= 96L * 1024 * 1024;
 }

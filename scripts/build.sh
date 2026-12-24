@@ -27,6 +27,7 @@ for name in abi bsqlite image ui verify; do
     fi
 done
 
+python3 -I scripts/puzzles.py --check
 compiler=$(scripts/blood --version)
 revision=
 if [ "$mode" = release ] && [ -e .git ]; then
@@ -83,7 +84,7 @@ for dest in destinations:
 targets = {"campaign": "campaign", "campaign-owner": "owner"}
 if sys.platform == "darwin":
     targets.update({"campaign-launcher": "launcher", "campaign-gm": "gm",
-                    "campaign-player": "player", "campaign-puzzle": "lanterns"})
+                    "campaign-player": "player", "campaign-puzzle": "puzzlehelper"})
 if mode == "dev":
     targets.update({"campaign-lab-owner": "labowner", "campaign-debug": "labtool"})
 

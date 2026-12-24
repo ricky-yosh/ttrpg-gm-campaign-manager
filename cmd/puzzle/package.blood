@@ -1,17 +1,12 @@
 Package {
-    name: "lanterns",
+    name: "puzzlehelper",
     caps: [.Stdio],
-    deps: [Dep { name: "puzzle" }, Dep { name: "contract" }],
+    deps: [Dep { name: "puzzle" }, Dep { name: "puzzlehost" }],
     ffi: Ffi {
-        symbols: [
-            "cgm_lantern_restrict", "cgm_lantern_memory", "JSGlobalContextCreate", "JSGlobalContextRelease",
-            "JSStringCreateWithUTF8CString", "JSStringRelease", "JSEvaluateScript",
-            "JSValueIsString", "JSValueToStringCopy", "JSStringGetLength", "JSStringGetUTF8CString",
-        ],
+        symbols: ["cgm_puzzle_restrict", "cgm_puzzle_memory"],
         macos: Link {
             c_sources: ["darwin.c"],
             c_flags: ["-std=c11", "-Wall", "-Wextra"],
-            frameworks: ["JavaScriptCore"],
         },
     },
 }
