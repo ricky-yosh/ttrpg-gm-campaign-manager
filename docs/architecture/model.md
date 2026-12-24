@@ -17,6 +17,24 @@ Reject dangling links, cross-campaign IDs and implicit cascading deletion. Retur
 
 The [historical workflow inventory](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/product-readiness/README.md) motivates linked work. The [Tauri commands](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/ttrpg-gm-cm-app/src-tauri/src/campaign/commands.rs) passed whole campaigns for save and NPC updates. Replacing a snapshot from a stale editor can discard unrelated work. Choose intent commands over whole-document replacement. Full event sourcing offers reconstruction but requires replaying every historical command interpretation. Current rows plus a transaction journal suffice for reopen and bounded catch-up.
 
+### Check a link or offer an edit
+
+[Linked-record previews](link-previews.md) project authorized saved values
+from these same links. They create no stored summary. A
+[record proposal](record-proposals.md) persists separately from current
+records. Only acceptance runs a guarded record edit. Until then a proposal
+cannot supply a name, link, roster member, preview or player input.
+
+### Saved map artwork
+
+[Q54](map-layers.md#draw-in-a-reproducible-order) adds a map-local ordered
+tree and independent placements. [Q55](terrain.md#bound-the-work) adds
+versioned terrain tile references. Store accepted edits through the owner.
+Keep each [copy independent](map-assets.md#originals-and-placed-copies).
+Never fold the existing single fog raster per map or live markers into the
+artwork tree. Saved GM visibility, field sharing in history and explicit
+player eligibility are independent.
+
 ## Proposed editable map records
 
 The [same owner](owner.md) stores the following in the bsqlite database alongside the live map records. The package holds media by digest. A map may start empty, with a flat image or with both artwork and structured parts.
@@ -29,6 +47,6 @@ The [same owner](owner.md) stores the following in the bsqlite database alongsid
 | [Road run](map-roads.md) | Line, anchors, kit version, fitted pieces, protected edits and keep-clear areas. |
 | Connections | Stable endpoint IDs, level, intended uses and current passage constraints. The door, hall and shared fork each keep their own identity. |
 
-Version these records separately from map calibration. A road edit need not invalidate an unrelated token drag. Guard any placement constraint it actually changes. Search indexes and rendered tiles are derived. [Proposals](map-apply.md) and [player frames](presenter.md#editable-maps) are transient.
+Version these records separately from map calibration. A road edit need not invalidate an unrelated token drag. Guard any placement constraint it actually changes. Search indexes and cached composites are derived. [Structural proposals](map-apply.md) and [player frames](presenter.md#editable-maps) are transient.
 
 Next → [Map workflow](map-authoring.md) · [Atomic edits and undo](save.md) · [Guard checks](storage-checks.md#guarded-records)

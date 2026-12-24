@@ -52,6 +52,9 @@ and [process trials](tests/native/README.md). Maintainers can
 - Run encounters on [maps](docs/architecture/map-edits.md) with grids, pins,
   tokens and fog. Preview token drags locally and commit one undoable move
   on release. Send one batch of changed row spans per fog stroke.
+- [Planned native editing](docs/architecture/matrix.md#native-editing)
+  adds independent map layers, terrain painting, linked-record previews
+  and private proposals for GM review. These workflows await implementation.
 - Extend the same [Map tab](docs/architecture/map-authoring.md) so GMs and
   agents can build, revise and clean up maps. The [proposed design](docs/architecture/map-decision.md)
   keeps buildings editable, refits modular roads and separates accepting a

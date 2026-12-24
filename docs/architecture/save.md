@@ -25,7 +25,22 @@ has no effect. Independently validate campaign links and membership rules.
 
 The session lasts from [owner open to package close](owner.md). A client reconnect to the same owner preserves the stacks. Closing the campaign, restarting the owner or changing epoch empties both. A standalone CLI invocation that leaves no owner running therefore leaves no Undo. A retried receipt never recreates a reversal.
 
+Commit each confirmed [layer change](map-layers.md#guard-each-change) or
+changed [terrain stroke](terrain.md#commit-or-cancel) as one group. Guard
+the target again after preparing immutable media. Commit all changed tile
+references together. Exclude ongoing strokes from other saves. A reopened
+map needs the saved bytes and versions, never a replay of pointer events.
+
 For proposed [structural map edits](map-apply.md#apply-once), Save excludes unaccepted work. Apply installs any new immutable media before referencing it and commits the placement, changed links and dependent fixes together. A crash cannot leave a moved building with half its repairs. Reopen from accepted records without running a generator.
+
+### Ordinary record proposals
+
+The [private offer lifecycle](record-proposals.md#save-once) has its own
+idempotent transactions. It never advances the content revision by itself.
+Only explicit acceptance closes the offer and commits the reviewed edit
+in one transaction. Ordinary Save excludes pending offers. Keep pending
+payloads out of exported history and diagnostics. Apply the same exclusive
+recovery rules to both kinds of transaction.
 
 ## Failure semantics
 

@@ -6,6 +6,11 @@ Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link be
 
 An ID pairs related media. Subjects and states can differ. Letters distinguish stills for one interaction. A dash means no dedicated file.
 
+For [12](#d12), [13](#d13), [16](#d16) and [29](#d29), compare the
+approved behavior. The clips and stills use 1600 × 1000 pixels except the
+1585 × 992 still for 29. Record window size and display scale separately.
+Composition, decoration and control placement remain open.
+
 ## Campaign records
 
 | ID | UI still | UX walkthrough | Contract and limits |
@@ -27,32 +32,32 @@ Use 29 and 31a–b for *The Midnight Crossing* layout. The corresponding clips s
 | 06 | <a name="d06"></a>[Relationships](ui-images/navigation/06-relationships.png) | [Explore relationships](ux-videos/navigation/06-explore-relationships.mp4) | [Q05](../architecture/matrix.md#q05)<br>Affiliations only. Graph layout and zoom are exploratory. A role alone cannot put an NPC on a roster. |
 | 07 | <a name="d07"></a>[Session preparation](ui-images/navigation/07-session-preparation.png) | — | [Q05](../architecture/matrix.md#q05)<br>Private session prep and links. Scene blocks and checklist structure are exploratory. |
 | 08 | <a name="d08"></a>[Global search](ui-images/navigation/08-global-search.png) | [Command palette](ux-videos/navigation/08-command-palette.mp4) | [Q21](../architecture/matrix.md#q21)<br>Top search and keyboard access for Agent Activity. Global record results and quick creation are exploratory. |
-| 29 | <a name="d29"></a>[Session NPC hover preview](ui-images/navigation/29-session-npc-hover-preview.png) | [Hover over linked locations and threads](ux-videos/navigation/29-hover-linked-records.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Linked-record hover cards. Keep private content out of player output. |
+| 29 | <a name="d29"></a>[Session NPC hover preview](ui-images/navigation/29-session-npc-hover-preview.png) | [Hover over linked locations and threads](ux-videos/navigation/29-hover-linked-records.mp4) | [Q56](../architecture/matrix.md#q56) · [Q05](../architecture/matrix.md#q05)<br>**Accepted** private previews on record links, with keyboard and VoiceOver access. Compare Mara in the still, the mill at 0:03 and the thread at 0:06. Portraits and checklist details remain illustrative. |
 | 30 | <a name="d30"></a>— | [Follow a record link](ux-videos/navigation/30-follow-a-record-link.mp4) | [Q05](../architecture/matrix.md#q05)<br>Read linked records without losing a draft. A general navigation history is exploratory. |
 | 31 | <a name="d31"></a>[31a · Read session](ui-images/navigation/31a-session-reading.png) · [31b · Edit session](ui-images/navigation/31b-session-editing.png) | [Edit and save the prep checklist](ux-videos/navigation/31-edit-and-save-prep-checklist.mp4) | [Q05](../architecture/matrix.md#q05)<br>Read (31a), edit (31b) and explicitly save prep. Rich text and checklist controls are exploratory. |
 
 ## Map editor
 
-For proposed tools and live gestures, check [map proposals](../architecture/map-apply.md) and [live edits](../architecture/map-edits.md) before deciding when an edit commits.
+Layer operations and terrain strokes are accepted GM edits. Keep [structural proposals](../architecture/map-apply.md) and [live gestures](../architecture/map-edits.md) separate. No layer toggle, edit or Apply publishes.
 
 | ID | UI still | UX walkthrough | Contract and limits |
 | --- | --- | --- | --- |
 | 09 | <a name="d09"></a>[Asset library](ui-images/map-editor/09-asset-library.png) | [Place several assets](ux-videos/map-editor/09-place-several-assets.mp4) | [Q39](../architecture/matrix.md#q39) · [Q42](../architecture/matrix.md#q42)<br>**Proposed** local asset search and placement. No bundled library or interchange promise. |
 | 10 | <a name="d10"></a>[Modular roads](ui-images/map-editor/10-modular-roads.png) | [Connect and reshape roads](ux-videos/map-editor/10-connect-and-reshape-roads.mp4) | [Q40](../architecture/matrix.md#q40)<br>**Proposed** connected roads and refits. Handles and width controls are illustrative. |
 | 11 | <a name="d11"></a>[Building groups](ui-images/map-editor/11-building-groups.png) | [Edit one part of a group](ux-videos/map-editor/11-edit-one-part-of-a-group.mp4) | [Q39](../architecture/matrix.md#q39)<br>**Proposed** editable parts within a group. Resize and ungroup controls need review. |
-| 12 | <a name="d12"></a>[Layers](ui-images/map-editor/12-layers.png) | [Organize layers](ux-videos/map-editor/12-organize-layers.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Layer creation, ordering, locks and visibility. Layer visibility cannot grant publication. |
-| 13 | <a name="d13"></a>[Terrain painting](ui-images/map-editor/13-terrain-painting.png) | [Paint terrain](ux-videos/map-editor/13-paint-terrain.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Terrain texture, paint and softness. Fog edits have separate rules. |
-| 14 | <a name="d14"></a>[Map pin preview](ui-images/map-editor/14-map-pin-preview.png) | [Preview a map pin](ux-videos/map-editor/14-preview-a-map-pin.mp4) | [Q05](../architecture/matrix.md#q05) · [Q36](../architecture/matrix.md#q36)<br>Linked pin and location. The hover card is exploratory. Compare the notes state separately in 20. |
+| 12 | <a name="d12"></a>[Layers](ui-images/map-editor/12-layers.png) | [Organize layers](ux-videos/map-editor/12-organize-layers.mp4) | [Q54](../architecture/matrix.md#q54)<br>**Accepted** layers. Compare Buildings in the still, Watermill below Roads at 0:03, hidden at 0:05 and locked at 0:08. The Pins row is illustrative. Visibility grants no player access. |
+| 13 | <a name="d13"></a>[Terrain painting](ui-images/map-editor/13-terrain-painting.png) | [Paint terrain](ux-videos/map-editor/13-paint-terrain.mp4) | [Q55](../architecture/matrix.md#q55)<br>**Accepted** textured painting and edge softness. Compare the 144 → 72 px change at 0:06–0:09. Swatches, values and toolbar are illustrative. Fog stays independent. |
+| 14 | <a name="d14"></a>[Map pin preview](ui-images/map-editor/14-map-pin-preview.png) | [Preview a map pin](ux-videos/map-editor/14-preview-a-map-pin.mp4) | [Q05](../architecture/matrix.md#q05) · [Q36](../architecture/matrix.md#q36)<br>Linked pin and location. Hovering a map pin remains exploratory. [29](#d29) covers record links. Compare the notes state separately in 20. |
 | 32 | <a name="d32"></a>— | [Switch contextual tools](ux-videos/map-editor/32-switch-contextual-tools.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Contextual toolbar and tool switching. Individual tools retain their own scope. |
 
 ## Agent edits and history
 
-Distinguish proposed map review (15), exploratory record approval (16), committed feedback (35) and read-only replay (24). Preserve unrelated drafts during [sync](../architecture/sync.md#protect-the-draft). [Follow](../architecture/follow.md#follow-controls) starts off even though 27 shows it enabled.
+Distinguish proposed structural review (15), optional private record proposals (16), ordinary [guarded writes](../architecture/save.md#commit-protocol), committed feedback (35) and read-only replay (24). Preserve unrelated drafts during [sync](../architecture/sync.md#protect-the-draft). [Follow](../architecture/follow.md#follow-controls) starts off even though 27 shows it enabled.
 
 | ID | UI still | UX walkthrough | Contract and limits |
 | --- | --- | --- | --- |
 | 15 | <a name="d15"></a>[Map change review](ui-images/collaboration/15-map-change-review.png) | [Compare a map proposal](ux-videos/collaboration/15-compare-a-map-proposal.mp4) | [Q41](../architecture/matrix.md#q41) · [Q42](../architecture/matrix.md#q42) · [Q43](../architecture/matrix.md#q43)<br>**Proposed** private comparison and explicit GM Apply after revalidation. Apply never publishes. |
-| 16 | <a name="d16"></a>[Record proposal](ui-images/collaboration/16-record-proposal.png) | [Accept a field change](ux-videos/collaboration/16-accept-a-field-change.mp4) | [Explore](../architecture/matrix.md#references-awaiting-review)<br>Per-field approval before an ordinary record commit conflicts with [guarded writes](../architecture/sync.md#committed-changes). See 25 for an actual draft conflict. |
+| 16 | <a name="d16"></a>[Record proposal](ui-images/collaboration/16-record-proposal.png) | [Accept a field change](ux-videos/collaboration/16-accept-a-field-change.mp4) | [Q57](../architecture/matrix.md#q57)<br>**Accepted** comparison (0:02) and one explicit guarded acceptance (0:06). Field choices refine one decision. Occupation is illustrative. Refresh stale summaries. See 25 for a separate draft conflict. |
 | 24 | <a name="d24"></a>[Agent activity](ui-images/collaboration/24-agent-activity.png) | [Replay an agent edit](ux-videos/collaboration/24-replay-an-agent-edit.mp4) | [Q19](../architecture/matrix.md#q19) · [Q21](../architecture/matrix.md#q21) · [Q22](../architecture/matrix.md#q22) · [Q23](../architecture/matrix.md#q23)<br>Filter, pin and inspect privately. Explicit Show on Map replays history. Only the current marker stays selectable. |
 | 25 | <a name="d25"></a>[Editing conflict](ui-images/collaboration/25-editing-conflict.png) | [Preserve a conflicting draft](ux-videos/collaboration/25-preserve-a-conflicting-draft.mp4) | [Q18](../architecture/matrix.md#q18)<br>Unresolved overlap. The two values omit the base. Preserve all three versions and resolve explicitly before saving. |
 | 26 | <a name="d26"></a>[Undo and redo](ui-images/collaboration/26-undo-and-redo.png) | [Undo and redo](ux-videos/collaboration/26-undo-and-redo.mp4) | [Q10](../architecture/matrix.md#q10)<br>Guard and confirm the eligible session edit. No arbitrary rewind. Settings clears and replay are separate. |

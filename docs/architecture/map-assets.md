@@ -1,8 +1,19 @@
 # What travels with the inn?
 
-[Map workflow](map-authoring.md) · **Proposed, unverified.** Group the parts a GM would lift together. Give each independently editable thing its own identity. Use links for relationships that cross a group boundary.
+[Map workflow](map-authoring.md) · **Independent copies are required.** The detailed building, site repair and interchange workflows remain proposed.
 
 ## Originals and placed copies
+
+**Accepted ownership rule.** Each use has a campaign-local identity and
+independent editable state. The [layer](map-layers.md) and [paint](terrain.md)
+contracts apply this rule to image placements and texture use. A campaign
+can deduplicate immutable bytes by digest. Never share a mutable record,
+permission, history or live path back to a library or another campaign.
+Reimport or repair creates a new version. Adopting it elsewhere requires
+a separate explicit change to that copy. Keep prior versions while needed.
+Verify [same-map and cross-campaign isolation](map-art-checks.md#watermill-fixture).
+
+### Proposed building workflow
 
 On a blank map, draw walls, a door, steps and a roof. Group them, mark the entrance and attach the steps to the door. The GM can save that group for reuse or keep it unique.
 

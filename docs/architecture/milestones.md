@@ -43,6 +43,59 @@ connects it to the owner. Keep manual acceptance separate from implementation.
 
 Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
+### Native UI foundation
+
+[Q58](matrix.md#q58) is a requirement for the **next UI run**. Give the GM
+window semantic design tokens for color, typography, spacing, radii and
+motion. Let screens customize reusable primitives by role, content and state.
+Keep keyboard operation, accessible names, focus, contrast, non-color cues
+and reduced motion consistent under theming and local customization.
+Cover default, hover, focus, pressed, selected, disabled, pending, error
+and conflict states where applicable. Appearance changes must preserve
+drafts and permissions and leave reviewed player pixels alone.
+
+Use [theme contexts](https://www.designtokens.org/tr/2025.10/resolver/) and
+[Mac accessibility preferences](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor)
+as references. Choose values, component APIs, tooling and visual direction
+during that run. No catalog image specifies the foundation or promises a
+theme editor. [Compare two running workflows](journeys.md#j2-native-ui)
+before claiming reuse. This work leaves the current GUI and its gates intact.
+
+## Linked records and review
+
+These accepted workflows can proceed independently. Keep the existing
+[guarded CLI edits](service-checks.md#record-commands) and [draft checks](journeys.md#j2-observe-an-agent).
+
+- **[Q56](matrix.md#q56)** builds on Q05. Prove [filtered reads](record-checks.md#preview-a-saved-link)
+  with linked records and scoped callers. Then verify the running Records
+  window through keyboard use, navigation and interrupted editing.
+- **[Q57](matrix.md#q57)** starts with [offer persistence and atomic acceptance](record-checks.md#submit-and-decide)
+  using the CLI and trusted test GM. Test [access and competing edits](record-checks.md#authority-and-the-gm-window),
+  crash recovery and [player isolation](record-checks.md#player-isolation)
+  before comparing the Mac review flow. A live draft conflict and a
+  structural proposal keep their separate resolution paths.
+
+## Layers and terrain
+
+1. With the trusted test GM, prove [Q54](matrix.md#q54) on flat maps.
+   Verify [ordering, independent copies, rollback and recovery](map-art-checks.md#watermill-fixture).
+   Deny ordinary writes to layers and keep live map commands working.
+2. Build [Q55](matrix.md#q55) on those targets. Compare with the
+   [independent raster](map-art-checks.md#stroke-oracle), including
+   clipping, mixed textures, lost replies and offline reopen.
+3. For each workflow, check [public pixels](map-art-checks.md#player-pixels)
+   at the ordered sink before [Mac interaction and performance](map-art-checks.md#visible-map-editing).
+   Layers can qualify separately from paint. Neither depends on structural
+   authoring or a library.
+
+## Player checks for private editing
+
+Before a complete privacy claim, repeat the new map and record cases in
+[generated process trials](presenter-checks.md#qualification-and-replay)
+after E and [distribution projector trials](display.md#private-editing)
+after D. Record both separately from the direct owner and Mac interactions.
+Keep the original clue pilot, gate definitions and seven J3 steps intact.
+
 ## Map authoring
 
 Build on [structural edits](../../pkg/structure/editing.blood) and [road fitting](../../pkg/roads/fit.blood). Preserve the [live gesture checks](map-checks.md) throughout.

@@ -21,6 +21,22 @@ separate from file validation.
 
 The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md#L1895-L1911) describes `campaign.sqlite`, assets, possible WAL and v1–v30 readers. Try a synthetic v30 fixture first because the retired adapter wrote that version. No legacy dialect has qualified. [Format support](matrix.md#open-choices) remains open. Identify each legacy dialect explicitly. SQLite file compatibility alone cannot prove safe admission. Require a qualified reader for each admitted version.
 
+### Future native editing data
+
+[Saved layers and tiles](model.md#saved-map-artwork) and [durable offers](record-proposals.md#save-once)
+require explicit format and schema admission. The [current writer](../../pkg/storage/state.blood)
+checks exact tables. Fence out older writers before they can change a new
+package. Test wrong versions, unknown tables, broken offer and receipt links,
+invalid trees and damaged tile inventories on closed synthetic copies.
+Require refusal or quarantine without silently dropping unknown data.
+No upgrade path gains approval through these requirements.
+
+On ordinary reopen validate saved copy identities, order, lock and visibility,
+tile and source hashes and pending offers. Recheck grants separately.
+On restore or any future admitted upgrade, keep independent artwork and
+its restrictions. Explain the [new epoch](record-proposals.md#reconnect-and-recover)
+before selection. Never import pending authority, old reviews or display state.
+
 ## Copy, validate, select
 
 **Proposed.** Upgrade into a new sibling package. Keep the original and an independently verified backup.
@@ -33,6 +49,10 @@ The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-ma
 In-place schema changes save disk but cannot atomically cover external media and the manifest with a SQL rollback. Require space for copies and block if unavailable.
 
 ## Maps with flat artwork
+
+For [layers](map-layers.md) and [terrain](terrain.md), retain the original,
+private underlay and alignment. Existing flat maps need no inferred tree or
+changes to the image to reopen. Add independent artwork above it explicitly.
 
 For the proposed [editable model](model.md#proposed-editable-map-records), preserve an admitted flat map as a private underlay with its digest, calibration, pins, tokens and fog aligned. The GM can [add structure gradually](map-assets.md#start-with-a-flat-map). No automatic segmentation or interpretation of painted openings. For structured copies compare part IDs, asset versions, endpoint links, passage, overrides and patches on reopen. Missing required pieces fail validation. No working drafts or output approvals migrate.
 

@@ -220,6 +220,16 @@ No legacy dialect is admitted. The retired v30 format is a research candidate.
 An existing campaign needs prior permission, an agreed inventory and an
 independent backup. Development uses only disposable fixtures.
 
+### Native editing evidence gap
+
+The [accepted requirements Q54–Q58](queue.md#native-editing) have no runtime
+results. The [earlier beta](#beta-integration) and [driver comparisons](native-tests.md)
+do not exercise these contracts. Record first runs by surface and target
+using the [UI evidence procedure](../docs/architecture/verification.md#ui-completion).
+Keep [generated process runs](../docs/architecture/presenter-checks.md#qualification-and-replay)
+and [physical observations](../docs/architecture/display.md#private-editing)
+separate. Neither a catalog reference nor a documentation check supplies a pass.
+
 ## Beta integration
 
 - `18fdfc4` adds the [CLI record walkthrough](../cmd/campaign/README.md) and

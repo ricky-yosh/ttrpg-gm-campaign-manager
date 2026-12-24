@@ -22,6 +22,40 @@ The [inherited GM control channel](owner.md#lifetime-and-authority) uses the sam
 
 The ordinary [setup record](../../cmd/campaign/README.md#start-an-empty-campaign) uses the regular read, write and history grants. A full editor can read its private values. Setup discovery and edits grant no control methods. Start checks the campaign-local setup version and exact installed release. Press and Stage bind to the active game and turn. Finish names the active session.
 
+### Private editing access
+
+**Accepted, pending.** The current [catalog](../../pkg/catalog/catalog.blood)
+checks method grants. A complete local `state.read` grant covers current
+private records, including material that cannot be shown to players.
+It grants no access to the proposal store. A declared actor, a shared
+history field and a public label confer no permissions.
+
+For [link previews](link-previews.md#resolve-against-one-committed-state) and
+[ordinary proposals](record-proposals.md#who-may-act), derive effective access
+from the bound connection and the owner's current policy. Require each
+method's grants. For narrower access, require a versioned owner policy
+covering the operation, campaign, target, each field and referenced endpoint.
+Intersect with the recorded policy for retained values. Omit inaccessible
+optional context. Refuse a comparison or mutation if any required permission
+is missing or unverifiable. Never hand a partial reader a raw watch or row
+to filter locally. Revoke cached views, pages and reviews on scope change.
+The [local account boundary](owner.md#lifetime-and-authority) still applies.
+
+Reserve review decisions for the inherited GM channel with matching live
+GM data authority. Bind both connections to the same window, owner and epoch.
+An ordinary writer may still submit a direct guarded edit. It cannot mark
+an offer accepted. Never route proposals through structural Apply.
+
+Use that same trusted pairing for [layers](map-layers.md#guard-each-change),
+[paint](terrain.md#commit-or-cancel), artwork eligibility and their reversals.
+Require current `state.read` on all inputs and `state.write` on the affected
+records. Require `media.write` for importing bytes and for painting, erasing
+or reversing a stroke, even when deduplication avoids a file write.
+Reordering existing artwork requires no upload. A media grant confers no eligibility or control.
+Use authorized, bounded GM data reads for private tiles. Ordinary lookup by
+digest, generic row edits, receipts and history calls cannot bypass these
+boundaries. Preserve the [ordinary live commands](map-edits.md).
+
 ## Proposed map tools
 
 Describe the [site, asset search and proposal](map-tools.md) schemas in ordinary CLI help and machine discovery under their own capabilities. Map and CLI send the same typed intents. A proposal returns a private review reference and authorized effects, never a commit receipt. Check access on read, replacement and discard. Reject invented part IDs, arbitrary file paths, unbounded areas and raw record patches.
@@ -31,6 +65,10 @@ Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirma
 ## Private image replacement
 
 The [distribution failure trial](diagnostic-checks.md#offline-report) uses the ordinary [`map.replaceImage` operation](../../pkg/catalog/writes.blood). Require media-write and state read/write authority, map ID, expected image digest, new bounded content or a prior upload with matching digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
+
+Once layers are supported, reject ordinary replacement under a dependent
+stack. Preserve the existing path on independent flat maps. A replacement
+can never retarget another use of the old digest.
 
 ## Local CLI boundaries
 
