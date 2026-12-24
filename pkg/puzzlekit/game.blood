@@ -1,0 +1,29 @@
+namespace puzzlekit
+
+/// The host selects a checked preset and supplies its public starting board.
+@derive(Copy)
+pub struct Config {
+    pub setting: u64,
+    pub initial: u64,
+}
+
+@derive(Copy)
+pub struct Input {
+    pub turn: u64,
+    pub cell: u64,
+}
+
+/// Only visible tile indices belong here. Keep all other state in the game.
+@derive(Copy)
+pub struct Scene {
+    pub board: u64,
+}
+
+/// Cells are row-major, with the top left in the least significant digit.
+pub fn tile(board: u64, radix: u64, cell: u64) -> u64
+    requires radix >= 2 && radix <= 8 && cell < 16
+{
+    let rest = board
+    for _ in 0..cell { rest /= radix }
+    rest % radix
+}

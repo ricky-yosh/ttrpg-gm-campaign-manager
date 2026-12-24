@@ -1,0 +1,22 @@
+namespace gamelanterns
+
+@derive(Copy)
+pub struct State {
+    priv lights: u64,
+}
+
+pub fn start(config: puzzlekit.Config) -> State {
+    State { lights: config.initial }
+}
+
+pub fn play(mut state: State, input: puzzlekit.Input) -> Option<puzzlekit.Scene> {
+    let cell = input.cell
+    if cell >= 9 { return .None }
+    let lamp: u64 = 1 << cell
+    state.lights ^= lamp
+    if cell >= 3 { state.lights ^= lamp >> 3 }
+    if cell < 6 { state.lights ^= lamp << 3 }
+    if cell % 3 > 0 { state.lights ^= lamp >> 1 }
+    if cell % 3 < 2 { state.lights ^= lamp << 1 }
+    .Some(puzzlekit.Scene { board: state.lights })
+}

@@ -1,0 +1,45 @@
+namespace gamelanterns
+
+test "Classic and Four Corners solve independently and reject off-board presses" {
+    let classic = start(puzzlekit.Config { setting: 0, initial: 0 })
+    let corners = start(puzzlekit.Config { setting: 1, initial: 325 })
+    assert play(mut classic, puzzlekit.Input { turn: 1, cell: 9 }).is_none()
+    assert play(mut corners, puzzlekit.Input { turn: 1, cell: std.u64.MAX }).is_none()
+    let center = puzzlekit.Input { turn: 1, cell: 4 }
+    assert play(mut corners, center) is .Some(c) && c.board == 511
+    assert play(mut classic, center) is .Some(a) && a.board == 186
+    let rest: [u64; 4] = [0, 2, 6, 8]
+    for i in 0..4 {
+        let scene = play(mut classic, puzzlekit.Input { turn: i + 2, cell: rest[i] })
+        assert scene is .Some(s) && (s.board == 511) == (i == 3)
+    }
+}
+
+test "all 4608 one-step replies match the original Nine Lanterns bundle" {
+    // Original bundle SHA-256: 3f713d859fbfbf93cf4afd267dc825b5f8fabaece90b7248316244054d5943e0.
+    let replies = ""
+    for initial in 0..512 {
+        for cell in 0..9 {
+            let state = start(puzzlekit.Config { setting: 0, initial })
+            let .Some(scene) = play(mut state, puzzlekit.Input { turn: 1, cell }) else { assert false; return }
+            let lights = scene.board
+            replies.push("{\"turn\":1,\"lights\":$lights}\n")
+            let back = play(mut state, puzzlekit.Input { turn: 2, cell })
+            assert back is .Some(s) && s.board == initial
+        }
+    }
+    assert std.enc.hex_32(std.crypto.sha256(replies)) == "e637bb90d8e4a349007cff6ab98cfaf809d260a9340c44e1a6af36746a216a36"
+}
+
+test "generated games follow the nine neighboring-light masks for every turn" (seed: u64) {
+    let masks: [u64; 9] = [11, 23, 38, 89, 186, 308, 200, 464, 416]
+    let rng = std.rand.seeded(seed)
+    let expected = rng.below(512)
+    let state = start(puzzlekit.Config { setting: 0, initial: expected })
+    for turn in 1..=256 {
+        let cell = rng.below(9)
+        expected ^= masks[cell]
+        let scene = play(mut state, puzzlekit.Input { turn, cell })
+        assert scene is .Some(s) && s.board == expected
+    }
+}
