@@ -146,3 +146,43 @@ test "large private preview and ordered chunks swap only a complete image" {
     }
     assert !status(h.owner, h.rows).pending
 }
+
+test "the player hex alphabet is exact across block edges and the final short tail" {
+    let good = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdefa"
+    for count in [1u64, 31, 32, 33, 63, 64, 65] {
+        let frame = good[0..count]
+        assert hex(frame, count) && !hex(frame, count - 1) && !hex(frame, count + 1)
+        for i in 0..count {
+            for bad in ["/", ":", "@", "A", "F", "`", "g", "\n", " "] {
+                let invalid = "${frame[0..i]}$bad${frame[i+1..count]}"
+                assert invalid.len() == count && !hex(invalid, count)
+            }
+        }
+    }
+    let split = "${good[0..31]}é${good[33..65]}"
+    assert split.len() == 65 && !hex(split, 65)
+}
+
+test "noncanonical digits in a full chunk revoke even when they decode to the same bytes" {
+    let h = published()?
+    let c = candidate("")
+    c.width = 256
+    c.height = 128
+    c.pixels = std.enc.hex_str(Vec.filled<u8>(c.width * c.height * 3, 171))
+    let proof = stage_candidate(mut h, c)?
+    let _ = inspect(mut h, 0)?
+    let _ = call(mut h, "review", proof)?
+    let _ = call(mut h, "publish", proof)?
+    let wire = take_output(mut h.owner)[0]
+    assert c.pixels.len() == CHUNK
+    for i in [0u64, 31, 32, CHUNK-1] {
+        let upper = if i % 2 == 0 { "A" } else { "B" }
+        let corrupt = "${c.pixels[0..i]}$upper${c.pixels[i+1..CHUNK]}"
+        let bad = wire.replace(c.pixels, corrupt)
+        assert bad != wire
+        let receiver = h.receiver.clone()
+        assert (try receive(mut receiver, bad, 101, sha)).is_err()
+        assert expired(mut receiver, 101) && image(receiver).pixels.is_empty()
+        assert pending(receiver).ack.is_empty()
+    }
+}

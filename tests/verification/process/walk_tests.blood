@@ -12,3 +12,16 @@ test "process witness rejects a changed action, seed, width, trailing draw or su
     assert strict_walk([1,32],4).is_none() && strict_walk([1,0,0],4).is_none()
     assert strict_walk([1],4).is_none() && strict_walk([17],4).is_none()
 }
+
+test "seed selection covers every named path plus the real fog undo variant" {
+    let plan = coverage_plan()
+    assert plan == coverage_plan()
+    assert plan.num("scanned") <= SEARCH_BOUND && plan.num("filtered") < plan.num("scanned")
+    let fog: u64 = 0
+    for entry in plan.get("selected").list() {
+        let .Some(actions) = decode_walk(entry.get("walk")) else { assert false; return }
+        assert strings(entry.get("sites")) == eligible(actions)
+        if entry.text("variant") == "fog" { fog += 1; assert eligible(actions).contains("dependent") }
+    }
+    assert fog == 1
+}

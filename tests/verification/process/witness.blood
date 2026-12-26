@@ -39,15 +39,20 @@ priv fn decode_walk(saved: J) -> Option<Vec<verification.Action>> {
 }
 
 priv fn attempt(root: str, name: str, saved: J, planted: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    walk_attempt(root,name,saved,planted,false)
+}
+
+priv fn walk_attempt(root: str, name: str, saved: J, planted: bool, fog: bool) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
     let .Some(actions) = decode_walk(saved) else { assert false; return J {} }
-    event("process-walk",saved.s("attempt",name).put("planted",flag(planted)))
+    event("process-walk",saved.s("attempt",name).put("planted",flag(planted)).put("fog",flag(fog)))
     let t = prepare(nested(root,name),.Lab,false)
     t.lab = probe(if planted { "premature/campaign-lab-owner" } else { "control/campaign-lab-owner" })
     t.launch()
     assert t.clue().text("revision") == "1"
     t.begin_view()
     let _ = t.publish()
-    let result = play_clue(mut t,actions)
+    let result = play_clue(mut t,actions,fog)
     t.end_view()
     assert t.stop().is_empty()
     event("process-result",result.s("attempt",name))
@@ -108,7 +113,7 @@ priv fn qualify_leak(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
 
 // Replay only a completed local trial with identical inputs. Validate the
 // raw event digest and both tapes before launch. Compare normalized traces.
-priv fn replay_leak(root: str, run: str, inputs: J) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     assert run.starts_with("run-") && run.len() == 12 && !run.contains("/")
     let directory = "${base()}/build/evidence/native/$run"
     assert stat(directory).kind == .Dir && permissions(directory) == 448
@@ -117,15 +122,31 @@ priv fn replay_leak(root: str, run: str, inputs: J) needs { OS, std.sys.Fs, std.
     let manifest = json(read("$directory/manifest.json"))
     let events = read("$directory/events.jsonl")
     assert manifest == inputs.put("complete",flag(true)).put("passed",inputs.get("cases")).s("traceSha256",sha(events))
-    let saved = J {}
+    let archive = obj()
     for line in events.lines() {
         if line.is_empty() { continue }
         let record = json(line)
-        if record.text("kind") == "generated-witness" {
-            assert saved.value.is_null()
-            saved = record.get("value")
+        let kind = record.text("kind")
+        if kind == "generated-witness" || kind == "coverage-witness" {
+            assert !archive.has(kind)
+            archive = archive.put(kind,record.get("value"))
         }
     }
+    let cases = strings(inputs.get("cases"))
+    if cases.contains("stage-leak") { check_leak(archive.get("generated-witness")) }
+    if cases.contains("coverage") {
+        let traces = archive.get("coverage-witness").get("traces")
+        let selected = inputs.get("coverage").get("selected")
+        assert traces.len() == selected.len()
+        for i in 0..selected.len() {
+            assert traces.at(i).get("entry") == selected.at(i)
+            assert decode_walk(selected.at(i).get("walk")).is_some()
+        }
+    }
+    archive
+}
+
+priv fn check_leak(saved: J) {
     let original = saved.get("original")
     let reduced = saved.get("reduced")
     let tape = std.tape.fresh(WALK_SEED)
@@ -134,8 +155,12 @@ priv fn replay_leak(root: str, run: str, inputs: J) needs { OS, std.sys.Fs, std.
     assert reduced.num("seed") == WALK_SEED && decode_walk(reduced) == .Some([.StageB])
     let expected = saved.get("first")
     assert expected.get("failure") == locked_leak()
-    assert attempt(root,"original",original,true) == expected
-    assert reproduce(root,reduced,locked_leak()) == saved.get("normalized")
+}
+
+priv fn replay_leak(root: str, saved: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = saved.get("first")
+    assert attempt(root,"original",saved.get("original"),true) == expected
+    assert reproduce(root,saved.get("reduced"),locked_leak()) == saved.get("normalized")
     event("verified-replay",saved)
 }
 

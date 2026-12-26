@@ -125,7 +125,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let selected: Vec<str> = []
     let i: u64 = 1
     let replay = ""
-    if suite == "generated" && args.len() == 3 && args[1] == "--replay" {
+    if suite == "generated" && args.len() >= 3 && args[1] == "--replay" {
         if args[2].is_empty() { return 2 }
         replay = args[2].clone()
         i = 3

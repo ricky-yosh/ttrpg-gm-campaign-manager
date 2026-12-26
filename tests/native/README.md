@@ -144,7 +144,11 @@ the observation socket. The receiver appends
 `render-receiver` on ACK handoff and exit, with the last step, message and
 byte counts since the prior ACK. Counts include leases. `readMs` for the
 last packet, `observedMs`, `decodedMs`, `readyMs`, `swappedMs` and `ackMs` are
-absolute monotonic timestamps in milliseconds. Zero marks a missing step.
+absolute monotonic timestamps in milliseconds. `firstChunkMs` records the
+read of the first pixel packet. `wireTotalMs` and `decodeTotalMs` sum the
+successful read-to-observation and observation-to-decode intervals across
+all messages since the prior ACK. Zero marks a missing step or a duration
+below clock resolution.
 `deadlineMs` is the last verified absolute safety bound. `slowestWriteMs`
 is a duration in milliseconds for the longest successful wire observation,
 including encoding. It excludes other writes and failures. The receiver’s
