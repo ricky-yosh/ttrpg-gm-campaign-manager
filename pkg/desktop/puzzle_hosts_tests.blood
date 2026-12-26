@@ -1,0 +1,264 @@
+namespace desktop;
+
+priv fn puzzle_split() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.table.current.mode = "paused"
+    s.table.current.generation = "g"
+    s.table.current.frame = 7
+    s.table.current.live = "held"
+    s.table.current.stage = "unrelated"
+    s.table.current.reviewed = true
+    navigate(mut s, .Puzzle)
+    let area = layout_area(s)
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind: .Puzzle }, area)
+    materialize(mut s)
+    s
+}
+
+priv fn open_puzzle_setup(mut s: State) {
+    let v = ui.View.empty<Msg>(s.width, s.height)
+    draw(1, s, mut v)
+    for msg in v.msgs {
+        if msg is .Native(t, .Puzzle(.NewSetup(_))) && t.editor == s.active {
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, msg.clone(), mut cmds)
+            return
+        }
+    }
+    assert false
+}
+
+test "mounted puzzle fields route composition to the pane with focus and protect an unsent setup" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    open_puzzle_setup(mut s)
+    assert gmlayout.activate(mut s.layout, 4) && editor_activate(mut s, 4)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+    let field = puzzle_scope(editor).child("setup").child("name")
+    assert scene.rect_of(field).is_some() && scene.rect_of(puzzle_scope(4).child("library")).is_some()
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, command_view, command_input)
+    let host = s.hosts.entries[0]
+    let (changed, owner) = capture_editors(mut s, host, scene)
+    assert changed && owner == editor && s.active == editor && gmlayout.active(s.layout) == editor
+    assert client.input(s.c, editor).composition == "ゆき" && client.input(s.c, editor).focus == "puzzle/name"
+    assert !client.composing(s.c, 4) && !close_busy(s, 4) && close_busy(s, editor)
+    layout_close(mut s, editor, mut cmds)
+    assert s.askEditor == 0 && !editor_activate(mut s, 4)
+    refresh(mut s)
+    scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
+    let (ended, committed) = capture_editors(mut s, host, scene)
+    assert ended && committed == editor && !close_busy(s, editor)
+    assert editor_focus(s, editor) == field && client.input(s.c, editor).caret == 3
+    assert client.can_close(s.c) && layout_title(s, editor) == "Puzzles •" && layout_title(s, 4) == "Puzzles"
+    let original = ticket(s, 1, editor)
+    layout_close(mut s, editor, mut cmds)
+    assert s.askEditor == editor
+    on(mut s, .Cancel, mut cmds)
+    assert s.askEditor == 0 && editor_dirty(s, editor)
+    layout_close(mut s, editor, mut cmds)
+    on(mut s, .DiscardClose(editor), mut cmds)
+    assert !accepts(s, original) && !editor_dirty(s, editor) && !dirty(s)
+    on(mut s, .Native(original, .Puzzle(.SaveSetup)), mut cmds)
+    assert s.c.cache.cursor == 1 && s.c.drafts.is_empty() && s.ordinary.is_none() && s.privateCall.is_none()
+    assert s.table.current == held && s.press.is_none()
+}
+
+priv fn puzzle_side(s: State, mut v: ui.View<Msg>) { draw(2, s, mut v) }
+
+test "a detached puzzle owns its replies and result while a sibling keeps its unsent setup" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let stale = ticket(s, 1, editor)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    remount(mut s.hosts, editor)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    s.hosts.entries[1].info = ui.WindowInfo { w: 640.0, h: 680.0, focused: true }
+    materialize(mut s)
+    assert s.active == 4
+    let cmds = ui.Cmds.new<Msg>()
+    let side = ticket(s, 2, editor)
+    let main = ticket(s, 1, 4)
+    on(mut s, .Native(stale, .Puzzle(.Start)), mut cmds)
+    assert s.privateCall.is_none() && !gmpuzzle.busy(s.puzzle)
+    navigate(mut s, .Records)
+    on(mut s, .Native(main, .Puzzle(.Start)), mut cmds)
+    assert s.privateCall.is_none() && !gmpuzzle.busy(s.puzzle) && s.tab == .Records
+    navigate(mut s, .Puzzle)
+    on(mut s, .Native(side, .Puzzle(.Start)), mut cmds)
+    let .Some(start) = s.privateCall.take() else { assert false; return }
+    assert start.editor == editor && start.method == "puzzle.start" && start.params == "{}"
+    on(mut s, .Native(main, .Puzzle(.Start)), mut cmds)
+    assert s.active == 4 && s.privateCall.is_none()
+    let boot = gmview.Reply {
+        method: "puzzle.start", value: r#"{"session":"board","turn":0,"lights":0,"solved":false}"#,
+    }
+    editor_reply(mut s, 4, 1, .Puzzle, boot)
+    assert idle_call(mut s, 3000).is_none()
+    editor_reply(mut s, start.editor, start.space, start.port, boot)
+    open_puzzle_setup(mut s)
+    assert s.active == 4 && gmpuzzle.game_editor(s.puzzle) == editor
+    let scene = ui.Scene.open<Msg>(2048, 640.0, 680.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
+    let scope = puzzle_scope(editor)
+    let board = scope.child("puzzle")
+    let center = board.index(1).child("cell-4").child("press")
+    assert scene.rect_of(center).is_some()
+    scene.input_with(mut s, .Activate(center), puzzle_side, command_input)
+    let .Some(turn) = s.privateCall.take() else { assert false; return }
+    assert turn.editor == editor && turn.method == "puzzle.press"
+    assert editor_activate(mut s, 4)
+    editor_reply(mut s, turn.editor, turn.space, turn.port, gmview.Reply {
+        method: turn.method, value: r#"{"session":"board","turn":1,"lights":186,"solved":false}"#,
+    })
+    assert gmpuzzle.selected_for(s.puzzle, editor) == "puzzle:board_1" && selected(s).is_empty()
+    assert !allowed_source(s, "puzzle:board_1") && gmpuzzle.dirty_for(s.puzzle, 4)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
+    assert scene.rect_of(ui.key("root").child("player").child("stage")).is_none()
+    scene.input_with(mut s, .Activate(board.child("finish")), puzzle_side, command_input)
+    let .Some(finish) = s.privateCall.take() else { assert false; return }
+    assert finish.method == "puzzle.finish" && finish.editor == editor && editor_activate(mut s, 4)
+    editor_reply(mut s, finish.editor, finish.space, finish.port, gmview.Reply {
+        method: finish.method, value: r#"{"session":"","turn":0,"lights":0,"solved":false}"#,
+    })
+    assert s.active == 4 && !gmpuzzle.busy(s.puzzle) && gmpuzzle.dirty_for(s.puzzle, editor)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
+    let result = scope.child("note").child("result")
+    scene.input_with(mut s, .Focus(result), puzzle_side, command_input)
+    scene.input_with(mut s, .Commit { text: " 私", composed: false }, puzzle_side, command_input)
+    let host = s.hosts.entries[1]
+    let (_, owner) = capture_editors(mut s, host, scene)
+    assert owner == editor && editor_focus(s, editor) == result && client.input(s.c, editor).focus == "puzzle/result"
+    assert client.input(s.c, 4).focus.is_empty() && !gmpuzzle.can_save_close(s.puzzle, editor)
+    on(mut s, .Host(.Close(side)), mut cmds)
+    assert s.hosts.entries[1].phase == .Returning && !accepts(s, side)
+    assert gmlayout.restore(mut s.layout, editor, 1180.0, 760.0)
+    remount(mut s.hosts, editor)
+    s.hosts.entries[1].phase = .Retired
+    materialize(mut s)
+    on(mut s, .Native(side, .Puzzle(.Discard)), mut cmds)
+    assert gmpuzzle.dirty_for(s.puzzle, editor) && gmpuzzle.dirty_for(s.puzzle, 4)
+    assert s.ordinary.is_none() && s.privateCall.is_none() && s.c.drafts.is_empty()
+    let returned = ticket(s, 1, editor)
+    on(mut s, .Native(returned, .Puzzle(.Destination { session: "session:s", version: "1" })), mut cmds)
+    assert gmpuzzle.can_save_close(s.puzzle, editor) && s.ordinary.is_none()
+    layout_close(mut s, editor, mut cmds)
+    on(mut s, .SaveClose(editor), mut cmds)
+    let .Some(save) = s.ordinary else { assert false; return }
+    assert save.port == .Puzzle && save.editor == editor && save.method == "campaign.edit"
+    let .Save(edit) = save.effect else { assert false; return }
+    assert edit.rows.len() == 1 && edit.rows[0].id.starts_with("note:") && edit.expected.get("session:s")? == "1"
+    let note = std.json.decode<model.Note>(edit.rows[0].body)?
+    assert note.visibility == "private" && note.session == "session:s" && note.text.ends_with(" 私")
+    assert s.c.cache.cursor == 1 && client.draft_ids(s.c, 4).is_empty() && gmpuzzle.dirty_for(s.puzzle, 4)
+    assert s.table.current == held && s.press.is_none() && s.privateCall.is_none()
+}
+
+test "two headless Rune hosts transfer puzzle scroll, caret and native marked text on return" {
+    provide { ui.WindowHost } {
+        let s = puzzle_split()?
+        let held = s.table.current.clone()
+        let editor = s.active
+        open_puzzle_setup(mut s)
+        let panel = puzzle_scope(editor).child("setup")
+        let field = panel.child("answer")
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        let cmds = ui.Cmds.new<Msg>()
+        layout_detach(mut s, editor, mut cmds)
+        r.wake_now()
+        assert r.next(mut s, shell, draw, on)
+        assert r.is_open(1) && r.is_open(2)
+        {
+            let ix = r.find_slot(1) ?? fail issue("missing.main")
+            let slot = r.take_slot(ix)
+            let .Some(w) = move slot else { assert false; return }
+            defer r.restore_slot(ix, move w)
+            assert w.session.scene.rect_of(field).is_some()
+            w.session.scene.input_with(mut s, .Focus(field), command_view, command_input)
+            w.session.scene.input_with(mut s, .Commit { text: "Tea", composed: false }, command_view, command_input)
+            let _ = w.session.scene.eph.scroll_by(panel, 24.0, 24.0, r.now_ns())
+            let host = s.hosts.entries[0]
+            let (_, owner) = capture_editors(mut s, host, w.session.scene)
+            assert owner == editor && client.input(s.c, editor).caret == 3
+        }
+        assert move_editor(mut s, mut r, 1)
+        s.hosts.entries[1].phase = .Mounted
+        assert r.next(mut s, shell, draw, on)
+        let side = s.hosts.entries[1]
+        restore_input(mut s, mut r, side)
+        assert !s.hosts.focus.contains(editor)
+        {
+            let ix = r.find_slot(2) ?? fail issue("missing.private")
+            let slot = r.take_slot(ix)
+            let .Some(w) = move slot else { assert false; return }
+            defer r.restore_slot(ix, move w)
+            assert w.session.scene.focused() == field && w.session.scene.scroll_of(panel) == 24.0
+            w.session.scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 },
+                puzzle_side, command_input)
+            let (changed, owner) = capture_editors(mut s, side, w.session.scene)
+            assert changed && owner == editor && !client.composing(s.c, 4)
+        }
+        let detached = ticket(s, 2, editor)
+        on(mut s, .Host(.Close(detached)), mut cmds)
+        assert move_editor(mut s, mut r, 1)
+        s.hosts.entries[1].phase = .Retired
+        assert r.next(mut s, shell, draw, on)
+        let main = s.hosts.entries[0]
+        s.ctrl.trusted = false
+        restore_input(mut s, mut r, main)
+        assert s.hosts.focus.get_view(editor) is .Some(saved) && saved.field == field && saved.text == "ゆき"
+        {
+            let ix = r.find_slot(1) ?? fail issue("missing.main")
+            let slot = r.take_slot(ix)
+            let .Some(w) = move slot else { assert false; return }
+            defer r.restore_slot(ix, move w)
+            assert w.session.scene.eph.preedit.is_none()
+            let _ = capture_editors(mut s, main, w.session.scene)
+            assert client.input(s.c, editor).composition == "ゆき" && !client.composing(s.c, 4)
+        }
+        s.ctrl.trusted = true
+        restore_input(mut s, mut r, main)
+        assert !s.hosts.focus.contains(editor) && !accepts(s, detached)
+        {
+            let ix = r.find_slot(1) ?? fail issue("missing.main")
+            let slot = r.take_slot(ix)
+            let .Some(w) = move slot else { assert false; return }
+            defer r.restore_slot(ix, move w)
+            assert w.session.scene.focused() == field
+            assert w.session.scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
+            assert std.text.from_utf8_slice(w.session.scene.eph.preedit_text())? == "ゆき"
+            w.session.scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
+            let (changed, owner) = capture_editors(mut s, main, w.session.scene)
+            assert changed && owner == editor && !client.composing(s.c, editor)
+            assert client.input(s.c, editor).caret == 6
+        }
+        assert gmpuzzle.dirty_for(s.puzzle, editor) && s.c.drafts.is_empty() && s.c.cache.cursor == 1
+        // Permanent loss revokes the page even if its last scene is still mounted.
+        s.hosts.focus.insert(editor, Input { editor, field, text: "private" })
+        s.ctrl.trusted = false
+        gmpuzzle.lost(mut s.puzzle)
+        restore_input(mut s, mut r, main)
+        assert !s.hosts.focus.contains(editor)
+        let ix = r.find_slot(1) ?? fail issue("missing.main")
+        let slot = r.take_slot(ix)
+        let .Some(w) = move slot else { assert false; return }
+        defer r.restore_slot(ix, move w)
+        assert w.session.scene.eph.preedit.is_none()
+        assert s.table.current == held && s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+    }
+}
