@@ -94,12 +94,20 @@ priv fn unchanged(mut t: Trial, before: J, req: J) needs { OS, std.sys.Fs, std.s
     assert t.state() == before
     assert t.gm_data("receipt.get",req.only(["key"])) == obj().put("receipt",J {})
 }
-priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body: J, history: J)
+@derive(Copy)
+priv enum Writer { Gm, Cli }
+priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body: J, history: J, writer: Writer)
     -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let after = t.state()
     let revision = "${decimal(before.get("head").text("revision"))+1}"
     let expected = receipt_expected(key,revision,[id.clone()])
-    assert t.gm_data("receipt.get",by_key(key)) == obj().put("receipt",expected)
+    let receipt = if writer is .Cli {
+        // A linked GM editor and an ordinary CLI have distinct receipt
+        // authority even when they can both read the resulting journal.
+        t.editor.deny("receipt.get",by_key(key),"access.denied")
+        t.cli("receipt.get",by_key(key))
+    } else { t.gm_data("receipt.get",by_key(key)) }
+    assert receipt == obj().put("receipt",expected)
     assert after.get("head") == before.get("head").s("revision",revision) && after.get("stacks") == history
     let changed = row(id,body).s("version",revision)
     assert after.get("rows") == before.get("rows").put(id,changed)
@@ -108,6 +116,7 @@ priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body:
     assert array(groups.slice(0,n)) == before.get("activity").get("groups")
     let last = groups[n]
     assert last.text("revision") == revision && last.text("key") == key && last.text("method") == method
+    assert last.text("origin") == (if writer is .Cli { "cli" } else { "gm" })
     assert last.get("changes").len() == 1
     let change = last.get("changes").at(0)
     assert change.get("before") == before.get("rows").get(id) && change.get("after") == changed
@@ -124,7 +133,7 @@ priv fn saved_motion(mut t: Trial, before: J, req: J) -> J needs { OS, std.sys.F
     let body = if moveToken { prior.n("x",3) } else { prior.s("cells","fe20") }
     let key = req.text("key")
     let history = stacks(["bridge",key.clone()],[])
-    one_group(mut t,before,key,if moveToken { "token.move" } else { "fog.edit" },id,body,history)
+    one_group(mut t,before,key,if moveToken { "token.move" } else { "fog.edit" },id,body,history,.Gm)
 }
 priv fn motion_sample(mut t: Trial, req: J, pattern: str, frame: u64, redraw: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let method = if req.num("number") == 0 { "presenter.live.begin" } else { "presenter.live.sample" }
@@ -180,7 +189,7 @@ priv fn motion_history(mut t: Trial, saved: J, req: J, frame: u64) needs { OS, s
         lose_motion_reply(mut t.control,method,request)
         let history = if undo { stacks(["bridge"],["undo"]) } else { stacks(["bridge","redo"],[]) }
         let expected = previous.get("rows").get("fog:f").get("body").s("cells",cells)
-        let after = one_group(mut t,previous,key,method,"fog:f",expected,history)
+        let after = one_group(mut t,previous,key,method,"fog:f",expected,history,.Gm)
         let receipt = t.gm_data("receipt.get",by_key(key)).get("receipt")
         assert t.control.call(method,request) == receipt && t.state() == after
         previous = after
@@ -430,8 +439,10 @@ priv fn private_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         .s("id","fog:f").s("map","map:m").n("value",1).s("actor","agent").put("runs",json("[[1,1,2]]"))
     let _ = t.cli("fog.edit",reveal)
     let fog = moved.get("rows").get("fog:f").get("body").s("cells","fc00")
-    let history = stacks(["clue-v1","bridge","private-move","private-reveal"],[])
-    let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history)
+    // Eligibility setup is deliberately not reversible. The first two
+    // entries are the same guarded entries checked by saved_motion above.
+    let history = stacks(["bridge","private-move","private-reveal"],[])
+    let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history,.Cli)
     t.quiet()
     check_live(mut t,BRIDGE,1)
     let stale = motion_input(t,"move","stale")
@@ -458,7 +469,8 @@ priv fn motion_race(mut t: Trial, subject: str) needs { OS, std.sys.Fs, std.sys.
         let _ = t.change("hide",obj().put("token:t",token),guards(["token:t","map:m"],"2"),false)
     } else {
         let map = t.body("map:m").n("originX",1)
-        let _ = t.change("geometry",obj().put("map:m",map),guards(["map:m"],"2"),false)
+        let dependencies = guards(["map:m","linksmap:m","fog:f","token:t","token:trap"],"2")
+        let _ = t.change("geometry",obj().put("map:m",map),dependencies,false)
     }
     expect_revert(mut t,3,true)
     assert t.status().text("liveScope").is_empty()
