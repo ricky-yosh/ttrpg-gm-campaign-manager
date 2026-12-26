@@ -138,7 +138,11 @@ campaign --package "$package" edit "$request"
 
 After an uncertain write, check `receipt remove-oak` in the original campaign
 and epoch. For an exact retry, reuse the saved JSON unchanged. The owner
-checks all guards and permissions at submission.
+checks all guards and permissions at submission. A standalone `put` that
+created a record with `--expect 0` and no other guards can also be repeated
+unchanged. The owner checks the exact command, caller and epoch before
+returning its receipt. A new key still conflicts with the existing record.
+For edits with dependencies, retain the original prepared JSON.
 
 ## Offer a private record change
 
