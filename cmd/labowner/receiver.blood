@@ -14,6 +14,22 @@ priv fn packet(mut sink: ipc.Client, kind: str, raw: str) needs { ipc.Native } f
     ipc.write(mut sink, "{\"kind\":\"$kind\",\"raw\":${std.json.encode(raw)}}\n", 500)?
 }
 
+// The driver already captured each original chunk. Hash the decoded bytes
+// for a multi-chunk plane without allocating a second full hex encoding.
+priv fn swap_record(width: u64, height: u64, rgb: [u8], redraw: bool) -> Swap needs { vault.Native } {
+    let display = Swap { width, height, redraw }
+    if rgb.len() > presenter.CHUNK / 2 {
+        display.rgbHash = vault.digest(rgb)
+    } else {
+        display.pixels = std.enc.hex_str(rgb)
+    }
+    display
+}
+
+priv fn timely(mut receiver: presenter.Receiver, limit: u64, now: u64) -> bool {
+    !presenter.expired(mut receiver, now) && now < limit
+}
+
 /// One synthetic route per generation. Keep the production receiver,
 /// deadlines, image decoder and ACK bytes in the path. The capture stream
 /// is the test display. A failed handoff must never acknowledge a swap.
@@ -38,21 +54,16 @@ priv fn capture() needs { ipc.Native, vault.Native } fails { contract.Problem } 
         packet(mut sink, "wire", frame)?
         let delivery = presenter.receive(mut receiver, frame, ipc.now_ms()) { s => vault.digest(s) }?
         if !delivery.ack.is_empty() {
-            let image = presenter.image(receiver)
-            let display = Swap { width: image.width, height: image.height, redraw: delivery.redraw }
-            // For a multi-chunk plane the original pixels already crossed
-            // the capture stream. Bind them to the decoded receiver bytes
-            // without trying to send the entire plane in one IPC message.
-            if image.pixels.len() > presenter.CHUNK {
-                display.rgbHash = vault.digest(presenter.rgb(receiver))
-            } else {
-                display.pixels = image.pixels
-            }
+            // expired() consumes the frame deadline after a complete decode.
+            // Retain the earlier bound through the simulated display handoff.
+            let limit = presenter.deadline(receiver)
+            let (width, height) = presenter.size(receiver)
+            let display = swap_record(width, height, presenter.rgb(receiver), delivery.redraw)
             let swap = std.json.encode(display)
-            if presenter.expired(mut receiver, ipc.now_ms()) { return }
+            if !timely(mut receiver, limit, ipc.now_ms()) { return }
             ipc.write(mut sink, "$swap\n", 500)?
-            if presenter.expired(mut receiver, ipc.now_ms()) { return }
-            ipc.write(mut player, delivery.ack, 500)?
+            if !timely(mut receiver, limit, ipc.now_ms()) { return }
+            ipc.write(mut player, delivery.ack, 0)?
             packet(mut sink, "ack", delivery.ack)?
         }
         ipc.write(mut sink, "{\"kind\":\"done\"}\n", 500)?
