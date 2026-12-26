@@ -429,6 +429,10 @@ priv fn map_art_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert copy.call(["get","placement:red"]).get("body") == saved.get("placement:red")
     let old = art_request(t,versions,"old",on_mill("layer:roads").s("name","Bridge"),[])
     copy.deny(["layer","rename",old.raw()],"binding.mismatch")
+    // The owner independently rejects a direct RPC using the old epoch.
+    copy.deny(["rpc","layer.rename",old.raw()],"access.denied")
+    assert copy.call(["head"]) == fresh
+    assert copy.call(["get","layer:roads"]).get("body") == saved.get("layer:roads")
     t.launch()
     t.ensure_editor()
     assert t.data.get("state.head") == head && t.data.get("history.status") == empty_history()

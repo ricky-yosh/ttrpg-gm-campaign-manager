@@ -85,6 +85,9 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
     if call.method == "hello" && wire.canonical(call.params)? != "{}" { fail invalid() }
     let session = connect(opts)?
     defer remote.close(move session)
+    if words[0] == "layer" || words[0] == "placement" || words[0] == "terrain" || words[0] == "source" {
+        art_binding(call, session.hello)?
+    }
     let value = if call.method == "hello" {
         let hello = session.hello.clone()
         if opts.proofStdin { hello.proof = "" }

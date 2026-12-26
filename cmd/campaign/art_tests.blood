@@ -15,6 +15,23 @@ test "each granted map art command preserves its request and advertises only tha
         words.push(raw.clone())
         let call = request(words)?
         assert call.method == method && call.params == raw
+        let value = std.json.Cursor.new(raw)
+        let hello = wire.Hello {
+            packageId: "package", nonce: "nonce", capabilities: catalog.requirements(method),
+            campaign: value.field("campaign")?.as_str()?, epoch: value.field("epoch")?.as_str()?,
+        }
+        art_binding(call, hello)?
+        let foreign = hello.clone()
+        foreign.epoch = "other"
+        let .Err(epoch) = try art_binding(call, foreign) else { assert false; return }
+        assert epoch.kind == "binding.mismatch"
+        foreign.epoch = hello.epoch.clone()
+        foreign.campaign = "another"
+        let .Err(other) = try art_binding(call, foreign) else { assert false; return }
+        assert other.kind == "binding.mismatch"
+        foreign.capabilities.clear()
+        let .Err(limited) = try art_binding(call, foreign) else { assert false; return }
+        assert limited.kind == "access.denied"
         let connected = std.json.decode<Help>(help(opts, [method.clone()]))?
         assert connected.methods == [method.clone()]
         for other in actions {
