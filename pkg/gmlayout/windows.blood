@@ -1,0 +1,123 @@
+namespace gmlayout;
+
+pub fn placement(s: State, host: u64) -> Placement {
+    if host == 1 { return s.tree.main.clone() }
+    for d in s.tree.detached { if d.host == host { return d.placement.clone() } }
+    Placement {}
+}
+
+pub fn place(mut s: State, host: u64, move position: Placement) {
+    if !valid_position(position) || placement(s, host) == position { return }
+    if host == 1 { s.tree.main = move position; s.changed = true; return }
+    for d in mut s.tree.detached {
+        if d.host == host { d.placement = move position; s.changed = true; return }
+    }
+}
+
+priv fn origin(t: Tree, editor: u64, host: u64) -> Option<Detached> {
+    for p in t.panes {
+        for i in 0..p.tabs.len() {
+            if p.tabs[i].editor != editor { continue }
+            let d = Detached {
+                host, tab: p.tabs[i].clone(), space: t.current, origin: p.id, index: i, selected: p.active,
+                before: if i == 0 { 0 } else { p.tabs[i - 1].editor },
+                after: if i + 1 == p.tabs.len() { 0 } else { p.tabs[i + 1].editor },
+            }
+            let child = p.id
+            while parent(t, child) is .Some(b) {
+                d.ancestors.push(b)
+                child = b.id
+            }
+            return .Some(move d)
+        }
+    }
+    .None
+}
+
+/// Caller waits for the hidden native destination to become trusted first.
+pub fn detach(mut s: State, editor: u64, host: u64) -> bool {
+    if host <= 1 || editor == 0 || editor != active(s) { return false }
+    let .Some(d) = origin(s.tree, editor, host) else { return false }
+    let t = s.tree.clone()
+    let _ = extract(mut t, editor)
+    prune(mut t, d.origin)
+    t.detached.push(move d)
+    if !commit(mut s, move t) { return false }
+    s.maximized = 0
+    true
+}
+
+priv fn slot(p: Pane, d: Detached) -> Option<u64> {
+    if p.tabs.is_empty() { return .Some(0) }
+    let left: Option<u64> = .None
+    let right: Option<u64> = .None
+    for i in 0..p.tabs.len() {
+        if p.tabs[i].editor == d.before { left = .Some(i) }
+        if p.tabs[i].editor == d.after { right = .Some(i) }
+    }
+    if right is .Some(i) {
+        if left is .Some(j) && j + 1 != i { return .None }
+        return .Some(p.tabs[i].editor)
+    }
+    if left is .Some(j) {
+        if j + 1 == p.tabs.len() { return .Some(0) }
+        return .Some(p.tabs[j + 1].editor)
+    }
+    .None
+}
+
+priv fn return_tab(s: State, mut t: Tree, d: Detached) -> bool {
+    for p in s.tree.panes {
+        if p.id != d.origin { continue }
+        if home(s, p.id) != d.space { return false }
+        let .Some(before) = slot(p, d) else { return false }
+        return insert_tab(mut t, p.id, d.tab.clone(), before)
+    }
+    // Rebuild only the removed parent, around the original surviving sibling.
+    // A changed path cannot be resolved by silently replaying the old tree.
+    if d.ancestors.is_empty() || d.before != 0 || d.after != 0 { return false }
+    let b = d.ancestors[0]
+    let sibling = if b.first == d.origin { b.second } else { b.first }
+    if home(s, sibling) != d.space { return false }
+    let child = sibling
+    for i in 1..d.ancestors.len() {
+        let prior = d.ancestors[i]
+        let .Some(now) = parent(t, child) else { return false }
+        if now.id != prior.id || now.across != prior.across ||
+            (now.first == child) != (prior.first == d.ancestors[i - 1].id) { return false }
+        child = now.id
+    }
+    if parent(t, child).is_some() { return false }
+    replace_node(mut t, sibling, b.id)
+    t.splits.push(b)
+    t.panes.push(Pane { id: d.origin, active: d.selected, tabs: [d.tab.clone()] })
+    true
+}
+
+pub fn restore(mut s: State, editor: u64, w: f32, h: f32) -> bool {
+    for d in s.tree.detached {
+        if d.tab.editor != editor { continue }
+        let t = s.tree.clone()
+        if !return_tab(s, mut t, d) { return false }
+        select(mut t, d.space, d.origin)
+        t.detached = t.detached.filter { item => item.tab.editor != editor }
+        if !valid(t) || !fits(t, d.space, Rect { w, h }) { return false }
+        return commit(mut s, move t)
+    }
+    false
+}
+
+/// Only the explicit dock action overrides the original return path.
+pub fn dock(mut s: State, editor: u64, target: u64) -> bool {
+    let space = home(s, target)
+    if space == 0 { return false }
+    for d in s.tree.detached {
+        if d.tab.editor != editor { continue }
+        let t = s.tree.clone()
+        if !insert_tab(mut t, target, d.tab.clone(), 0) { return false }
+        select(mut t, space, target)
+        t.detached = t.detached.filter { item => item.tab.editor != editor }
+        return commit(mut s, move t)
+    }
+    false
+}

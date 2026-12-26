@@ -1,0 +1,110 @@
+namespace gmlayout;
+
+priv fn valid_target(b: Binding) -> bool {
+    if b.target.is_empty() { return true }
+    if b.target.len() > 129 { return false }
+    let parts = b.target.split(":")
+    if parts.len() != 2 || parts[1].is_empty() || parts[1].len() > 64 { return false }
+    for i in 0..parts[1].len() {
+        let c = parts[1].byte(i)
+        if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') &&
+            (c < '0' || c > '9') && c != '-' && c != '_' { return false }
+    }
+    match b.kind {
+        .Map => parts[0] == "map"
+        .Puzzle => parts[0] == "puzzle"
+        .Table | .Settings => false
+        .Records => match parts[0] {
+            "npc" | "faction" | "location" | "item" | "thread" | "session" | "note" |
+            "affiliation" | "encounter" | "pin" | "map" | "token" => true
+            _ => false
+        }
+    }
+}
+
+priv fn valid_name(name: str) -> bool {
+    if name.len() > 192 || name.trim().is_empty() { return false }
+    for c in name.chars() { if c < 32 || (c >= 127 && c <= 159) { return false } }
+    true
+}
+
+priv fn unique(mut seen: Set<u64>, id: u64, next: u64) -> bool {
+    id > 0 && id < next && seen.insert(id)
+}
+
+priv fn valid_tab(mut seen: Set<u64>, tab: Tab, next: u64) -> bool {
+    unique(mut seen, tab.id, next) && unique(mut seen, tab.editor, next) && valid_target(tab.binding)
+}
+
+priv fn branch(b: Split, next: u64) -> bool {
+    b.first > 0 && b.first < next && b.second > 0 && b.second < next && b.first != b.second &&
+        b.id > 0 && b.id < next && b.first != b.id && b.second != b.id && b.ratio > 0 && b.ratio < 10000
+}
+
+priv fn visit(t: Tree, node: u64, depth: u64, mut used: Set<u64>) -> bool {
+    if depth > 24 || !used.insert(node) { return false }
+    for p in t.panes { if p.id == node { return depth == 0 || !p.tabs.is_empty() } }
+    for b in t.splits {
+        if b.id == node {
+            return visit(t, b.first, depth + 1, mut used) && visit(t, b.second, depth + 1, mut used)
+        }
+    }
+    false
+}
+
+/// Validate all ownership, reachability and return paths before swapping trees.
+/// Detached origins may refer to retired nodes, but never confer access to them.
+pub fn valid(t: Tree) -> bool {
+    if t.next > 1_000_000_000 || t.spaces.is_empty() || t.spaces.len() > 64 ||
+        t.panes.len() > 256 || t.splits.len() > 255 || t.detached.len() > 64 ||
+        !valid_position(t.main) { return false }
+    let ids: Set<u64> = Set.new()
+    let leaves: Set<u64> = Set.new()
+    for p in t.panes {
+        if !unique(mut ids, p.id, t.next) || p.tabs.len() > 128 { return false }
+        let _ = leaves.insert(p.id)
+        let active = p.tabs.is_empty() && p.active == 0
+        for tab in p.tabs {
+            if !valid_tab(mut ids, tab, t.next) { return false }
+            if p.active == tab.editor { active = true }
+        }
+        if !active { return false }
+    }
+    for b in t.splits { if !branch(b, t.next) || !unique(mut ids, b.id, t.next) { return false } }
+    let used: Set<u64> = Set.new()
+    let spaces: Set<u64> = Set.new()
+    for ws in t.spaces {
+        if !unique(mut ids, ws.id, t.next) || !valid_name(ws.name) || !leaves.contains(ws.active) ||
+            used.contains(ws.active) || !visit(t, ws.root, 0, mut used) || !used.contains(ws.active) { return false }
+        let _ = spaces.insert(ws.id)
+    }
+    if !spaces.contains(t.current) || used.len() != t.panes.len() + t.splits.len() { return false }
+    let hosts: Set<u64> = Set.new()
+    for d in t.detached {
+        if d.host <= 1 || !hosts.insert(d.host) || !valid_position(d.placement) ||
+            !valid_tab(mut ids, d.tab, t.next) || !spaces.contains(d.space) ||
+            d.index >= 128 || d.origin == 0 || d.origin >= t.next || d.ancestors.len() > 24 ||
+            d.selected != d.tab.editor || d.before >= t.next || d.after >= t.next { return false }
+        let child = d.origin
+        let ancestors: Set<u64> = Set.new()
+        for b in d.ancestors {
+            if !branch(b, t.next) || (b.first != child && b.second != child) ||
+                b.id == d.origin || !ancestors.insert(b.id) { return false }
+            child = b.id
+        }
+    }
+    true
+}
+
+priv fn valid_position(p: Placement) -> bool {
+    if p.screen.is_empty() { return p == Placement {} }
+    if p.screen.len() != 36 || p.width < 1 || p.height < 1 || p.width > 65536 || p.height > 65536 ||
+        p.x < -262144 || p.y < -262144 || p.x > 262144 || p.y > 262144 { return false }
+    for i in 0..p.screen.len() {
+        let c = p.screen.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != '-' { return false }
+        } else if (c < '0' || c > '9') && (c < 'a' || c > 'f') && (c < 'A' || c > 'F') { return false }
+    }
+    true
+}

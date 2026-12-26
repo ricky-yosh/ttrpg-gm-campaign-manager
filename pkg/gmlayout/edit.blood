@@ -1,0 +1,222 @@
+namespace gmlayout;
+
+priv fn allocate(mut t: Tree) -> u64 {
+    let id = t.next
+    t.next += 1
+    id
+}
+
+priv fn commit(mut s: State, move t: Tree) -> bool {
+    if !valid(t) { return false }
+    s.tree = move t
+    if s.maximized != current_pane(s) { s.maximized = 0 }
+    touch(mut s)
+    true
+}
+
+priv fn select(mut t: Tree, space: u64, leaf: u64) {
+    for ws in mut t.spaces { if ws.id == space { ws.active = leaf } }
+}
+
+priv fn new_tab(mut t: Tree, move binding: Binding) -> Tab {
+    let id = allocate(mut t)
+    Tab { id, editor: allocate(mut t), binding: move binding }
+}
+
+pub fn create(mut s: State, name: str, icon: Icon) -> bool {
+    if !valid_name(name) { return false }
+    let t = s.tree.clone()
+    let id = allocate(mut t)
+    let root = allocate(mut t)
+    let tab = new_tab(mut t, Binding {})
+    t.spaces.push(Space { id, name: name.trim(), icon, root, active: root })
+    t.panes.push(Pane { id: root, active: tab.editor, tabs: [move tab] })
+    t.current = id
+    commit(mut s, move t)
+}
+
+priv fn insert_tab(mut t: Tree, id: u64, move tab: Tab, before: u64) -> bool {
+    for p in mut t.panes {
+        if p.id != id { continue }
+        p.active = tab.editor
+        if before == 0 { p.tabs.push(move tab); return true }
+        for i in 0..p.tabs.len() {
+            if p.tabs[i].editor != before { continue }
+            let tabs = p.tabs.slice(0, i)
+            tabs.push(move tab)
+            for j in i..p.tabs.len() { tabs.push(p.tabs[j].clone()) }
+            p.tabs = move tabs
+            return true
+        }
+    }
+    false
+}
+
+pub fn add(mut s: State, id: u64, move binding: Binding) -> bool {
+    let space = home(s, id)
+    if space != s.tree.current { return false }
+    let t = s.tree.clone()
+    let tab = new_tab(mut t, move binding)
+    if !insert_tab(mut t, id, move tab, 0) { return false }
+    select(mut t, space, id)
+    commit(mut s, move t)
+}
+
+priv fn replace_node(mut t: Tree, old: u64, next: u64) {
+    for ws in mut t.spaces { if ws.root == old { ws.root = next; return } }
+    for b in mut t.splits {
+        if b.first == old { b.first = next; return }
+        if b.second == old { b.second = next; return }
+    }
+}
+
+priv fn attach(mut t: Tree, id: u64, target: u64, edge: Edge) {
+    let before = edge == .Left || edge == .Top
+    let branch = allocate(mut t)
+    replace_node(mut t, target, branch)
+    t.splits.push(Split {
+        id: branch, across: edge == .Left || edge == .Right,
+        first: if before { id } else { target }, second: if before { target } else { id },
+    })
+}
+
+pub fn split(mut s: State, target: u64, edge: Edge, move binding: Binding, area: Rect) -> bool {
+    if s.maximized != 0 || home(s, target) != s.tree.current ||
+        !can_split(s.tree, target, edge, area) { return false }
+    let t = s.tree.clone()
+    let id = allocate(mut t)
+    let tab = new_tab(mut t, move binding)
+    t.panes.push(Pane { id, active: tab.editor, tabs: [move tab] })
+    attach(mut t, id, target, edge)
+    let current = t.current
+    select(mut t, current, id)
+    if !valid(t) || !fits(t, current, area) { return false }
+    commit(mut s, move t)
+}
+
+priv fn first_leaf(t: Tree, node: u64) -> u64 {
+    for b in t.splits { if b.id == node { return first_leaf(t, b.first) } }
+    node
+}
+
+/// Excise exactly one leaf and its parent. A workspace never disappears
+/// implicitly. Moving its final pane leaves a new empty root there.
+priv fn remove_leaf(mut t: Tree, id: u64, moving: bool) {
+    let next: u64 = 0
+    if parent(t, id) is .Some(b) {
+        let other = if b.first == id { b.second } else { b.first }
+        replace_node(mut t, b.id, other)
+        t.splits = t.splits.filter { item => item.id != b.id }
+        next = first_leaf(t, other)
+    } else {
+        if !moving { return }
+        next = allocate(mut t)
+        t.panes.push(Pane { id: next })
+        replace_node(mut t, id, next)
+    }
+    for ws in mut t.spaces { if ws.active == id { ws.active = next } }
+    t.panes = t.panes.filter { p => p.id != id }
+}
+
+priv fn remove_tab(mut p: Pane, editor: u64) -> Option<Tab> {
+    for i in 0..p.tabs.len() {
+        if p.tabs[i].editor != editor { continue }
+        let tabs = std.mem.replace(mut p.tabs, [])
+        let tab = tabs[i].clone()
+        p.tabs = tabs.filter { item => item.editor != editor }
+        if p.active == editor {
+            p.active = if p.tabs.is_empty() { 0 } else { p.tabs[std.num.min(i, p.tabs.len() - 1)].editor }
+        }
+        return .Some(move tab)
+    }
+    .None
+}
+
+priv fn extract(mut t: Tree, editor: u64) -> Option<Tab> {
+    for p in mut t.panes {
+        if remove_tab(mut p, editor) is .Some(tab) { return .Some(move tab) }
+    }
+    .None
+}
+
+priv fn prune(mut t: Tree, id: u64) {
+    for p in t.panes {
+        if p.id == id && p.tabs.is_empty() { remove_leaf(mut t, id, false); return }
+    }
+}
+
+/// The caller has already handled Save, Discard or Cancel for this instance.
+pub fn close(mut s: State, editor: u64) -> bool {
+    let id = pane(s, editor)
+    if id == 0 { return false }
+    let t = s.tree.clone()
+    if extract(mut t, editor).is_none() { return false }
+    prune(mut t, id)
+    commit(mut s, move t)
+}
+
+/// Drop a tab before an existing editor (0 appends), or split at an edge.
+/// Centering a whole pane exchanges its slot with the destination pane.
+@derive(Copy, std.Eq)
+pub struct Move {
+    pub generation: u64,
+    pub editor: u64,
+    pub target: u64,
+    pub before: u64 = 0,
+    pub whole: bool = false,
+    pub edge: Option<Edge> = .None,
+}
+
+priv fn move_pane(mut t: Tree, m: Move, source: u64, area: Rect) -> bool {
+    if m.target == source { return false }
+    let empty = t.panes.any { p => p.id == m.target && p.tabs.is_empty() }
+    if m.edge.is_some() || empty {
+        let .Some(p) = t.panes.find { p => p.id == source } else { return false }
+        let carried = p.clone()
+        remove_leaf(mut t, source, true)
+        t.panes.push(move carried)
+        if empty {
+            replace_node(mut t, m.target, source)
+            t.panes = t.panes.filter { p => p.id != m.target }
+        } else if m.edge is .Some(edge) {
+            if !can_split(t, m.target, edge, area) { return false }
+            attach(mut t, source, m.target, edge)
+        }
+    } else {
+        replace_node(mut t, source, 0)
+        replace_node(mut t, m.target, source)
+        replace_node(mut t, 0, m.target)
+        for ws in mut t.spaces { if ws.active == source { ws.active = m.target } }
+    }
+    true
+}
+
+priv fn move_tab(mut t: Tree, m: Move, source: u64, area: Rect) -> u64 {
+    let .Some(tab) = extract(mut t, m.editor) else { return 0 }
+    if source != m.target { prune(mut t, source) }
+    if m.edge is .Some(edge) {
+        if !can_split(t, m.target, edge, area) { return 0 }
+        let id = allocate(mut t)
+        t.panes.push(Pane { id, active: m.editor, tabs: [move tab] })
+        attach(mut t, id, m.target, edge)
+        return id
+    }
+    if insert_tab(mut t, m.target, move tab, m.before) { m.target } else { 0 }
+}
+
+pub fn relocate(mut s: State, m: Move, area: Rect) -> bool {
+    let source = pane(s, m.editor)
+    let dest = home(s, m.target)
+    if m.generation != s.generation || s.maximized != 0 || source == 0 || home(s, source) != s.tree.current ||
+        dest == 0 || !(s.tree.panes.any { p => p.id == m.target }) { return false }
+    let t = s.tree.clone()
+    let id = if m.whole {
+        if !move_pane(mut t, m, source, area) { return false }
+        source
+    } else { move_tab(mut t, m, source, area) }
+    if id == 0 { return false }
+    t.current = dest
+    select(mut t, dest, id)
+    if !valid(t) || !fits(t, dest, area) { return false }
+    commit(mut s, move t)
+}
