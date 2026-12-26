@@ -9,6 +9,46 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Linux toolchain and race controls
+
+**Local observations, 2026-12-26 UTC.** Debian 13 x86-64-v3, glibc 2.41,
+Clang and LLD 19.1.7, OpenSSL 3.5.7 and Python 3.12.14.
+The [missing pin](#audit-baseline-after-pr-28) was an unprepared checkout.
+The [project bootstrap](../docs/research/blood-linux.md#observed-on-2026-12-26)
+and `scripts/prepare.sh` succeeded from upstream and from verified archive
+cache. No dependency changes. At `c372a696` and `a44048f9` both offline locks
+remained empty and byte-identical. The five package trees matched the SDK,
+including all 18 [verification pins](../tests/verification/verify.sha256).
+
+| Blood 0.0.23 input | SHA-256 |
+| --- | --- |
+| [Linux x86-64 release](../scripts/bootstrap-blood.sh) | `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` |
+| Compiler `304e45c1`, store `ce5d0f30` | `94a976eface5c6d2aa6e47ecc67791e0efbd041c6cc01b56c430428855e3d654` |
+| [SDK f3fc22cb](../scripts/blood-sources.sh) | `c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9` |
+
+The run used one worker and disabled verdict caching. The runner and child
+probes used the disposable examples from `c372a696`.
+
+- [Runner](../docs/research/blood-verification.md#reproduce-the-release-checks)
+  passed 299/299 in each of default, native and release, plus native pipe 1/1.
+  The seed 0 pagination fault and exact replays exited 1 as expected.
+  Original `525 < 535`, reduced `0 < 1` twice. The seed filter excluded only
+  the unrelated greeting. The linked commands retain both tokens.
+- [Child](../docs/research/blood-process.md) passed 1/1 native and 1/1 release.
+  Each replayed `bt1_4_echo_0_2_1_2` twice. A runner tape parameter plus
+  process effects was refused in both modes (exit 2), as documented.
+  This runner constraint leaves [generated app replay](../docs/architecture/gates.md) separate.
+- For the [schedule control](../docs/audit/concurrency.md) at `a44048f9`,
+  we injected a duplicate B on `s.pending && a is .CliDependency` in disposable copies.
+  Old focused tests at `c372a696` passed 3/3 despite the fault. The new
+  forward event check failed as required (2/3 passed). On unmodified inputs
+  `scripts/verify-models.sh --focused` passed 3/3 and the full script passed 7/7.
+  This recovers independent event expectations for two pairs only.
+
+Local logs are retained outside the checkout under `gm-blood23-evidence/log`
+(`environment`, `lib`, `pins`, `races`). [Matching CI](../docs/architecture/verification.md#what-counts),
+recorded histories and physical output remain open.
+
 ## Blood v0.0.23
 
 Local upgrade from `fee80628` on 2026-12-26 UTC, macOS 27.3.1 arm64,
@@ -71,8 +111,8 @@ stopped before either platform suite on the design inventory. Local links passed
 coverage rejected 267 unindexed paths and the two focus tests failed out of 13.
 The earlier 69 count above describes the earlier working set. The [race audit](../docs/audit/concurrency.md)
 compares `b6cb04b` and `11a7071` by source. The Mac totals above belong to the
-reported build. This checkout lacks its reports, the v0.0.23 compiler and SDK.
-`scripts/blood --version` stopped at that missing pin. No older release was used.
+reported build. At that time the audit checkout lacked its reports, the v0.0.23 compiler and SDK.
+`scripts/blood --version` stopped at that missing pin. [Subsequent Linux setup](#linux-toolchain-and-race-controls) used the required release.
 `python3 -I scripts/puzzles.py --check` and 28 Python checks under `scripts/ci`
 passed on the baseline. Neither exercises the application.
 The isolated audit follows the merged v0.0.23 pin. Do not reuse an older

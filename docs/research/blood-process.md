@@ -7,7 +7,7 @@ still needs [Gate E](../architecture/presenter-checks.md#qualification-and-repla
 ## Why use a local tape?
 
 For an ordinary test with a tape parameter, [engine selection](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/compiler/runner/selected_test_exec.blood#L171-L190)
-requires the VM. Host effects require native execution. On the [same Mac](blood-macos.md)
+requires the VM. Host effects require native execution. On [Mac arm64](blood-macos.md) and [Linux x86-64](blood-linux.md#observed-on-2026-12-26)
 a `test "echo" (seed: u64, mut t: std.Tape)` calling
 `std.sys.Process.run` through `std.sys.Host` was refused under
 `blood test -k echo --engine native --seed 0` with exit 2 and
@@ -73,7 +73,7 @@ test "external" {
 }
 ```
 
-In `child` on 2026-12-26 UTC with Blood v0.0.23,
+In `child` on both hosts on 2026-12-26 UTC with Blood v0.0.23,
 `BLOOD_NO_VERDICT_CACHE=1 blood test -k external --engine native`
 passed 1/1. Repeating with `--release` in place of `--engine native` also
 passed 1/1. `blood check` passed and `blood lint` had zero findings.

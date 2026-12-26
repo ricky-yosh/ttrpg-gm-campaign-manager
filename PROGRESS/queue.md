@@ -175,10 +175,10 @@ dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q50 | <a name="q50"></a>[Released runner and library](../docs/architecture/matrix.md#q50) | accepted | runner-mac runner-linux | manual | [Blood v0.0.23](log.md#blood-v0023) · [Mac runner](../docs/research/blood-verification.md). Full Linux runner qualification deferred |
+| Q50 | <a name="q50"></a>[Released runner and library](../docs/architecture/matrix.md#q50) | accepted | runner-mac runner-linux | manual | [Mac arm64](log.md#blood-v0023) · [Linux x86-64](log.md#linux-toolchain-and-race-controls) local probes passed. Matching CI open |
 | Q51 | <a name="q51"></a>[Input properties and differential checks](../docs/architecture/matrix.md#q51) | proposed | wire-properties fog-properties | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
 | Q52 | <a name="q52"></a>[Presenter state space and implementation conformance](../docs/architecture/matrix.md#q52) | proposed | model conform walks | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
-| Q53 | <a name="q53"></a>[Schedule exploration and recorded histories](../docs/architecture/matrix.md#q53) | proposed | schedules histories | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q53 | <a name="q53"></a>[Schedule exploration and recorded histories](../docs/architecture/matrix.md#q53) | proposed | schedules histories | manual | [Two-order controls](log.md#linux-toolchain-and-race-controls) · [History analysis deferred](log.md#deferred-and-manual-checks) |
 
 ### Native editing
 
@@ -437,11 +437,11 @@ Keep exhaustive, sampled and incomplete observations separate.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | runner-mac | Qualify the released runner, library and child probe on macOS arm64 | accepted | - | verified | [Runner and replay](../docs/research/blood-verification.md#reproduce-the-release-checks) and [child process](../docs/research/blood-process.md#reproduce-the-positive-control) only |
-| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | manual | [Headless application](log.md#linux-arm64-beta) ran on ARM64. Full verification runner and replay deferred |
+| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | implemented | [Debian x86-64 runner and replay](log.md#linux-toolchain-and-race-controls) passed locally. Matching CI open |
 | model | Explore finite Presenter states, including denial replies, silence and progress | proposed | - | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | conform | Compare observed replies and complete output intervals after reset | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | walks | Exercise alternate model histories and mandatory generated paths | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | wire-properties | Compare frame and cursor properties to explicit protocol rules | proposed | - | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
 | fog-properties | Compare generated strokes against an independent cell grid | proposed | - | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
-| schedules | Check both race orders against independent expected events and replay mutants | proposed | model | implemented | [Two pure pairs](../docs/audit/concurrency.md) · [Mac checks](log.md#blood-v0023). No general explorer or OS scheduling claim |
+| schedules | Check both race orders against independent expected events and replay mutants | proposed | model | implemented | [Two pure pairs](../docs/audit/concurrency.md) · [Mac migration](log.md#blood-v0023) · [Linux event assertions and fault control](log.md#linux-toolchain-and-race-controls). No general explorer or OS scheduling claim |
 | histories | Test recorded owner races for a legal serial order and reconcile uncertain calls | proposed | cli | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |

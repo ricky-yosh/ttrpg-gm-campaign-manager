@@ -80,7 +80,7 @@ and `scripts/blood --version`. Use Python 3 and **Blood v0.0.23**.
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
   with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
 - **Linux headless** — On x86-64-v3 or ARM64, use Clang, OpenSSL headers
-  and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-22).
+  and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-26).
   [Ubuntu 24.04 CI](../.github/workflows/campaign.yml) uses Clang 18, LLD 18,
   `libssl-dev` and `/usr/lib/llvm-18/bin` first on PATH.
 

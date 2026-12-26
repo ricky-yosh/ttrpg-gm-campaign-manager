@@ -1,6 +1,6 @@
 # How do I check Blood on Linux?
 
-[Stack probes](../architecture/gates.md) · **The earlier v0.0.19 starter passed on Linux x86-64. The current pin needs a fresh Linux run.** See the separate [Campaign GM trials](../../PROGRESS/log.md#continuous-build-trials) for owner and IPC results.
+[Stack probes](../architecture/gates.md) · **Blood v0.0.23 runs on this Debian 13 x86-64-v3 host.** The audit checkout needed its project-local compiler and SDK. [Runner probes](blood-verification.md#reproduce-the-release-checks) and [application results](../../PROGRESS/README.md#find-a-run) have different scopes.
 
 ## Set up the toolchain
 
@@ -64,6 +64,28 @@ The commands create and clean up a disposable package outside the checkout.
   readelf -p .comment hello-native
 )
 ```
+
+## Observed on 2026-12-26
+
+At `c372a696` the [wrapper](../../scripts/blood) found neither
+`build/blood/blood` nor its fallback `~/.blood/toolchains/v0.0.23/blood`.
+That failure occurred before any compiler ran. The existing shared install
+was older. Leave it alone. Use the [project bootstrap and preparation](../builds.md#development-checkout)
+in an unprepared checkout with no stale `BLOOD_BIN`. Repeat from verified
+archive cache on a fresh checkout. If the home cache is read-only, Blood
+can fall back to temporary storage. A private writable `XDG_CACHE_HOME`
+also worked here.
+
+The [upstream sums](https://github.com/anomalyco/blood/releases/download/v0.0.23/SHA256SUMS.txt)
+matched all three pinned host digests. Only the Linux x86-64 archive ran.
+The [compiler](../../scripts/bootstrap-blood.sh) and [SDK source](../../scripts/blood-sources.sh)
+passed their separate SHA-256 checks. Keep the binary and its standard store
+together. See the [exact hashes and runner results](../../PROGRESS/log.md#linux-toolchain-and-race-controls).
+
+Debian 13, glibc 2.41, Clang and LLD 19.1.7. The [starter](../../scripts/check-blood.sh)
+passed dev and release tests (1/1 each), both runs, check, lint and the
+standalone build and run. A separate starter’s `readelf -p .comment`
+confirmed Debian LLD 19.1.7. No linker change was needed.
 
 ## Observed on 2026-12-22
 
