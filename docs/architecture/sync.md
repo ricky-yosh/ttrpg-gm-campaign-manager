@@ -56,6 +56,8 @@ After Apply or reversal, install the complete group with its changed parts, road
 
 At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. For this live change and for same-epoch catch-up, including full snapshot replacement, preserve S’s bytes, base version, input composition, focus, caret, selection, scroll and route. Keep the camera for unchanged geometry. Restore no stale overlays.
 
+Apply a committed change once to the shared cache and refresh every authorized [editor instance](workspaces.md#keep-identities-through-a-layout-change). Index draft, submitted value and return point by editor and campaign identity. Never overwrite a sibling draft for the same row. On access loss close comparisons, revoke preview handles and shield affected buffers from display or submission pending reauthorization. A layout restore cannot replay commands.
+
 Track submitted text and operation key separately. On matching receipt advance the draft base to the committed version, preserving later keystrokes as dirty. Reconcile any intervening external changes against that base.
 
 On a dirty record keep base, local text and incoming version separately, even on deletion. Mark conflict, show comparison and require explicit discard, save as new or rebase against the new version. Never auto-apply. Neither inspection nor cache replacement stages or publishes anything.

@@ -18,7 +18,7 @@ A [history query](audit.md) alone grants no access to raw changes, subscriptions
 
 ### Trusted GM calls
 
-The [inherited GM control channel](owner.md#lifetime-and-authority) uses the same bounded JSON-RPC framing with a [separate method list](../../pkg/runtime/policy.blood). Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [puzzle controls](puzzles.md#private-play), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its window, owner nonce, package and epoch on every call. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
+The [inherited GM control channel](owner.md#lifetime-and-authority) uses the same bounded JSON-RPC framing with a [separate method list](../../pkg/runtime/policy.blood). Only that channel carries [Presenter controls](presenter.md#serialized-transitions), [puzzle controls](puzzles.md#private-play), [Settings clears](history.md#settings--campaign--history) and proposed structural confirmations. Check its trusted GM instance, owner nonce, package and epoch on every call. Bind interactive requests to the current [private host lifetime](windows.md#window-lifetime-and-restart). Neither a reported window ID nor focus proves trust. Ordinary discovery omits these methods and direct requests fail even from campaign editors. Neither a role field nor a data reconnect upgrades a caller. Player acknowledgements grant no campaign access.
 
 The ordinary [setup record](../../cmd/campaign/README.md#start-an-empty-campaign) uses the regular read, write and history grants. A full editor can read its private values. Setup discovery and edits grant no control methods. Start checks the campaign-local setup version and exact installed release. Press and Stage bind to the active game and turn. Finish names the active session.
 
@@ -42,7 +42,7 @@ to filter locally. Revoke cached views, pages and reviews on scope change.
 The [local account boundary](owner.md#lifetime-and-authority) still applies.
 
 Reserve review decisions for the inherited GM channel with matching live
-GM data authority. Bind both connections to the same window, owner and epoch.
+GM data authority. Bind both connections to the same trusted GM client, owner and epoch.
 An ordinary writer may still submit a direct guarded edit. It cannot mark
 an offer accepted. Never route proposals through structural Apply.
 

@@ -45,21 +45,9 @@ Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evid
 
 ### Native UI foundation
 
-[Q58](matrix.md#q58) is a requirement for the **next UI run**. Give the GM
-window semantic design tokens for color, typography, spacing, radii and
-motion. Let screens customize reusable primitives by role, content and state.
-Keep keyboard operation, accessible names, focus, contrast, non-color cues
-and reduced motion consistent under theming and local customization.
-Cover default, hover, focus, pressed, selected, disabled, pending, error
-and conflict states where applicable. Appearance changes must preserve
-drafts and permissions and leave reviewed player pixels alone.
-
-Use [theme contexts](https://www.designtokens.org/tr/2025.10/resolver/) and
-[Mac accessibility preferences](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor)
-as references. Choose values, component APIs, tooling and visual direction
-during that run. No catalog image specifies the foundation or promises a
-theme editor. [Compare two running workflows](journeys.md#j2-native-ui)
-before claiming reuse. This work leaves the current GUI and its gates intact.
+1. Preserve the [existing source paths](../audit/README.md). Before detaching, replace the fixed window binding with a [private host registry](windows.md), prove safe placement while hidden and exercise [R](gates.md) with late callbacks. Never loosen the two-screen limit on its own.
+2. Apply [shared primitives and accessible roles](visuals.md) across Records and Map for [Q58](matrix.md#q58). Run [J2-U.1](journeys.md#j2-native-ui) before claiming reuse. Connect stable editor identities and the shared client before allowing independent drafts on one row.
+3. Exercise [Q59 workspaces](workspaces.md) and [Q03 native hosts](windows.md) in [J2-U.2–8](workspace-checks.md). The [host registry](../../PROGRESS/queue.md#prerequisites) and J2-U.6 precede detach. Q03 and Q59 share the resulting witnesses. A single-window split can proceed independently. Repeat command search, conflict review, replay and private editing with hidden and detached siblings. Keep the [physical display gate](display.md) separate.
 
 ## Linked records and review
 

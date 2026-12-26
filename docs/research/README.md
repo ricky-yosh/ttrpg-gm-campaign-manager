@@ -9,7 +9,7 @@ Follow the linked contracts for beta behavior and the [progress guide](../../PRO
 
 | Question | Studies and limits | Owning contract |
 | --- | --- | --- |
-| Which workspace preferences should persist? | [Panel recall, Zoom and Follow trials](workspace.md) | [Follow](../architecture/follow.md#follow-controls) |
+| Which workspace preferences should persist? | [Preset and pin recall trials](workspace.md) | [Workspaces](../architecture/workspaces.md) · [Follow](../architecture/follow.md#follow-controls) |
 | Should failure recording start enabled? | [Recording tradeoffs and fixture options](debug-and-diagnostics.md) | [Local log](../architecture/diagnostics.md#bound-the-local-log) |
 | Could a browser host puzzles? | [Browser alternatives](../architecture/puzzles.md#candidate-runtime) require a new isolation decision. | [Native helper](../architecture/puzzles.md#beta-runtime) |
 | Would a binary protocol help? | [Codec options](rpc-codecs.md) · [Wire experiments](codec-wire.md) · [Linux byte counts](codec-bytes.md) | [JSON-RPC](../architecture/rpc.md#wire-contract) |

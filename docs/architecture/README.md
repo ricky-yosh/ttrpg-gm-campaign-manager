@@ -9,6 +9,7 @@ Read the [source audit](../audit/README.md) for current paths and gaps. Choose a
 | Workflow | Owning contracts | Acceptance checks |
 | --- | --- | --- |
 | Save and reopen | [Owner](owner.md) → [Model](model.md) → [Save](save.md) · [History](history.md) · [Migration](migration.md) | [J1](journeys.md#j1-save-and-reopen) · [Mac editing](journeys.md#j1-mac-editing) · [Storage](storage-checks.md) |
+| Arrange private work | [Visual language](visuals.md) → [Workspaces](workspaces.md) → [Native hosts](windows.md) | [UI](journeys.md#j2-native-ui) · [Workspace checks](workspace-checks.md) |
 | Make and observe an edit | [JSON-RPC](rpc.md) → [Catch-up](sync.md) → [Follow](follow.md) · [Query history](audit.md) | [Service](service-checks.md) · [J2](journeys.md#j2-observe-an-agent) |
 | Preview a link or review a suggestion | [Linked-record cards](link-previews.md) · [Ordinary proposals](record-proposals.md) | [Ferry fixture](record-checks.md) |
 | Reproduce or explain a failure | [Dev-only Debug](debug.md) · [Offline diagnostics and Copy](diagnostics.md) | [Distribution and privacy](diagnostic-checks.md) |

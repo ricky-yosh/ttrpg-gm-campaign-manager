@@ -110,10 +110,10 @@ owner-validated candidate. Show the exact result and list every excluded unit un
 commits the candidate once and rejects the remainder in the same decision. No unit
 saves separately. Disable acceptance for empty, invalid or incomplete results.
 
-Bind a temporary review to the window, control and data generations, owner, package,
+Bind a temporary review to the [host and editor lifetimes](windows.md), control and data generations, owner, package,
 campaign, epoch, offer ID and version, guards, policy, selection, exclusions and digest of
 exact effects. Closing, new choices and changed scope void the review. Block acceptance
-while an overlapping draft is dirty, saving or uncertain. Resolve the [draft](sync.md#protect-the-draft)
+while an overlapping draft is dirty, saving or uncertain in **any** tab, including hidden and detached editors. Recheck immediately before submission. Resolve the [draft](sync.md#protect-the-draft)
 separately and review again. Never merge drafts into offers.
 
 A changed guard makes the offer stale, even after an identical rewrite. Unrelated edits
