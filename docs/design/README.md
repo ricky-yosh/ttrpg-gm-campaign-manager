@@ -1,5 +1,11 @@
 # Campaign GM design references
 
+**Original designs 01–37 are below.** Numbered interactions use different IDs.
+Choose [workspaces and panes](ux-workspaces.md), [native windows](ux-windows.md),
+[adaptive editors](ux-editors.md), [agent activity](ux-activity.md) or
+[Live Play and NPCs](ux-live.md). Read [revision precedence](revisions.md)
+before comparing older states. [Inventory and recovery](inventory.md) covers all imports.
+
 Start at a [matrix requirement](../architecture/matrix.md) or follow a Q link below to its owner, implementation and [acceptance plan](../architecture/journeys.md). Use the PNG for layout and visible state, the MP4 for interactions and feedback. Capture the running Mac app with synthetic data under the [UI completion procedure](../architecture/verification.md#ui-completion).
 
 **Compare only the stated behavior within the linked scope.** A design does not approve features or prove implementation. **Proposed** and **deferred** work retain their matrix status. **Explore** means the concept has no approved contract. Flag conflicts for review and follow the owning decision.
@@ -20,7 +26,7 @@ Composition, decoration and control placement remain open.
 | 03 | <a name="d03"></a>[Location detail](ui-images/records/03-location-detail.png) | — | [Q05](../architecture/matrix.md#q05)<br>Location text and links. Dedicated resident and scene tabs are exploratory. |
 | 04 | <a name="d04"></a>[Item detail](ui-images/records/04-item-detail.png) | — | [Q05](../architecture/matrix.md#q05)<br>Item and linked records. Custom item fields and artwork are exploratory. |
 | 36 | <a name="d36"></a>[Faction detail · Millers’ Guild](ui-images/records/36-faction-detail-millers-guild.png) | — | [Q05](../architecture/matrix.md#q05)<br>Faction detail and membership-derived roster. Other affiliations cannot add members. |
-| 37 | <a name="d37"></a>[NPC detail · Mara Venn](ui-images/records/37-npc-detail-mara-venn.png) | — | [Q05](../architecture/matrix.md#q05) · [Q17](../architecture/matrix.md#q17)<br>NPC name, text and links. Portraits and bespoke fields are exploratory. No concurrent rename is shown. |
+| 37 | <a name="d37"></a>[NPC detail · Mara Venn](ui-images/records/37-npc-detail-mara-venn.png) | — | [Q05](../architecture/matrix.md#q05) · [Q17](../architecture/matrix.md#q17)<br>NPC name, text and links. Bespoke fields are exploratory. See [portrait view](ux-editors.md#ux26) and [optional projection](ux-live.md#ux81). No concurrent rename is shown. |
 
 ## Planning and navigation
 
@@ -38,7 +44,7 @@ Use 29 and 31a–b for *The Midnight Crossing* layout. The corresponding clips s
 
 ## Map editor
 
-Layer operations and terrain strokes are accepted GM edits. Keep [structural proposals](../architecture/map-apply.md) and [live gestures](../architecture/map-edits.md) separate. No layer toggle, edit or Apply publishes.
+Layers and terrain strokes are accepted private edits. Keep [structural proposals](../architecture/map-apply.md) and [live gestures](../architecture/map-edits.md) separate. No layer toggle, edit or Apply publishes.
 
 | ID | UI still | UX walkthrough | Contract and limits |
 | --- | --- | --- | --- |
@@ -58,7 +64,7 @@ Distinguish proposed structural review (15), optional private record proposals (
 | --- | --- | --- | --- |
 | 15 | <a name="d15"></a>[Map change review](ui-images/collaboration/15-map-change-review.png) | [Compare a map proposal](ux-videos/collaboration/15-compare-a-map-proposal.mp4) | [Q41](../architecture/matrix.md#q41) · [Q42](../architecture/matrix.md#q42) · [Q43](../architecture/matrix.md#q43)<br>**Proposed** private comparison and explicit GM Apply after revalidation. Apply never publishes. |
 | 16 | <a name="d16"></a>[Record proposal](ui-images/collaboration/16-record-proposal.png) | [Accept a field change](ux-videos/collaboration/16-accept-a-field-change.mp4) | [Q57](../architecture/matrix.md#q57)<br>**Accepted** comparison (0:02) and one explicit guarded acceptance (0:06). Field choices refine one decision. Occupation is illustrative. Refresh stale summaries. See 25 for a separate draft conflict. |
-| 24 | <a name="d24"></a>[Agent activity](ui-images/collaboration/24-agent-activity.png) | [Replay an agent edit](ux-videos/collaboration/24-replay-an-agent-edit.mp4) | [Q19](../architecture/matrix.md#q19) · [Q21](../architecture/matrix.md#q21) · [Q22](../architecture/matrix.md#q22) · [Q23](../architecture/matrix.md#q23)<br>Filter, pin and inspect privately. Explicit Show on Map replays history. Only the current marker stays selectable. |
+| 24 | <a name="d24"></a>[Agent activity](ui-images/collaboration/24-agent-activity.png) | [Replay an agent edit](ux-videos/collaboration/24-replay-an-agent-edit.mp4) | [Q19](../architecture/matrix.md#q19) · [Q21](../architecture/matrix.md#q21) · [Q22](../architecture/matrix.md#q22) · [Q23](../architecture/matrix.md#q23)<br>Filter and inspect privately. Keep Activity beside work in this workspace only. Explicit Show on Map replays history. Only the current marker stays selectable. |
 | 25 | <a name="d25"></a>[Editing conflict](ui-images/collaboration/25-editing-conflict.png) | [Preserve a conflicting draft](ux-videos/collaboration/25-preserve-a-conflicting-draft.mp4) | [Q18](../architecture/matrix.md#q18)<br>Unresolved overlap. The two values omit the base. Preserve all three versions and resolve explicitly before saving. |
 | 26 | <a name="d26"></a>[Undo and redo](ui-images/collaboration/26-undo-and-redo.png) | [Undo and redo](ux-videos/collaboration/26-undo-and-redo.mp4) | [Q10](../architecture/matrix.md#q10)<br>Guard and confirm the eligible session edit. No arbitrary rewind. Settings clears and replay are separate. |
 | 33 | <a name="d33"></a>— | [Follow a batch edit as a grove fills in](ux-videos/collaboration/33-follow-a-batch-edit.mp4) | [Q19](../architecture/matrix.md#q19) · [Q20](../architecture/matrix.md#q20)<br>Feedback on committed changes only. Coalesce cues for one target. Keep each retained change. Progressive partial commits and work banners are unapproved. |
@@ -97,10 +103,15 @@ Distinguish proposed structural review (15), optional private record proposals (
 
 ## Maintain a reference
 
-Keep the numeric ID stable across filenames and the row anchor. Follow 31 for
+Use the four columns on this page for originals and the matching topic page
+for UX studies. Keep the numeric ID stable across filenames and the row anchor.
+Keep original anchors (d01–d37), UX anchors (ux01–ux81) and editions distinct.
+Record every source, alias and disposition in [the mapping](sources.tsv).
+Use explicit audience labels, including a deliberate blank. A dash records a missing
+dedicated state. Require an explicit scope for shared bytes. Follow 31 for
 multiple stills. Link the row to each relevant Q and link back from the
 matrix’s owning contract cell. If no requirement owns the concept, mark the
 row [Explore](../architecture/matrix.md#references-awaiting-review) and list
-its numeric link under **References awaiting review** in the matrix.
+its ID link under **References awaiting review** in the matrix.
 Describe the limits here. Keep criteria in the owning decision or case and
 results in the [run log](../../PROGRESS/log.md). Run the [documentation checks](../builds.md#reproduce-the-checks).
