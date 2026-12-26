@@ -1,0 +1,14 @@
+namespace trial;
+
+priv const DRIVER: str = "generated-trial"
+
+priv fn generated_cases() -> Vec<str> { ["stage-leak"] }
+
+priv fn generated_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
+    pilot_inputs(inputs,hashes)
+}
+
+priv fn generated_trial(root: str, name: str, replay: str, record: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert name == "stage-leak"
+    if replay.is_empty() { qualify_leak(root) } else { replay_leak(root,replay,record) }
+}

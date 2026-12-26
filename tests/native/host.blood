@@ -32,6 +32,8 @@ pub struct Trial {
     parts: str = "",
     swaps: Vec<J> = [],
     counts: J = J {},
+    watch_walk: bool = false,
+    interval: Vec<J> = [],
     render: bool = false,
     ahead: Vec<Arrival> = [],
     stamps: Vec<u64> = [],

@@ -1,0 +1,164 @@
+namespace trial;
+
+// A generated action uses the exact same sockets, CLI, preview decoder and
+// ordered lease barrier as the fixed trials. Only the oracle is shared with
+// the model checks. Never infer a player plane from a GM status reply.
+priv fn expected_error(reply: verification.Reply) -> str {
+    match reply {
+        .Ok => "",
+        .State => "presenter.state",
+        .Conflict => "conflict.version",
+        .Pending => "presenter.pending",
+        .Denied => "access.denied",
+        .Invalid => "invalid.params",
+    }
+}
+
+priv fn check_view(status: J, view: verification.View, frame: u64, proof: J) {
+    assert status.text("mode") == (if view.mode is .Paused { "paused" } else { "running" })
+    assert !status.yes("pending") && status.num("frame") == frame
+    assert status.text("live") == verification.digest(view.live)
+    assert status.text("digest") == verification.digest(view.next)
+    assert status.text("stage") == proof.or("stage",word("")).string()
+    assert status.yes("stale") == view.stale && status.yes("reviewed") == view.reviewed
+    assert status.yes("canContinue") == (view.mode is .Paused)
+}
+
+priv fn pilot_edit(mut t: Trial, a: verification.Action, next: verification.Plane, i: u64)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let dependency = a is .CliDependency | .GmDependency
+    let id = if !dependency { "note:one" } else if next is .A { "map:a" } else { "map:b" }
+    let row = t.data.call("record.get",by_id(id))
+    let expected = obj().s(id,row.text("version"))
+    if !dependency { expected = expected.s("session:one","1") }
+    // A private map name changes the captured row version, never its raster.
+    let body = row.get("body").s(if dependency { "name" } else { "text" },"SECRET-7-edit-$i")
+    let _ = t.change("edit-$i",obj().put(id,body),expected,a is .GmDependency | .GmNote)
+    assert t.body(id) == body
+    t.quiet()
+}
+
+priv fn pilot_denial(mut t: Trial, a: verification.Action, before: J, error: str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let token = t.token()
+    let live = token.put("frame",before.get("frame")).put("digest",before.get("live"))
+    let proof = token.put("stage",before.get("stage")).put("digest",before.get("digest"))
+    let reveal = if before.text("mode") == "paused" { "presenter.resume" } else { "presenter.publish" }
+    let another = if before.text("live") == frame_digest(A) { frame_digest(B) } else { frame_digest(A) }
+    match a {
+        .AgentStage | .AgentReveal => {
+            let method = if a is .AgentStage { "presenter.stage" } else { reveal }
+            let input = if a is .AgentStage { token.s("source","map:b") } else { proof }
+            assert !strings(t.data.get("catalog.methods")).contains(method)
+            t.data.deny(method,input,error)
+            let _ = t.refuse(method,input.s("role","gm"),"method.not_found")
+        },
+        .OldStage => t.control.deny(reveal,proof.s("stage","obsolete"),error),
+        .MissingApproval => t.control.deny("presenter.publish",token,error),
+        .WrongGeneration => t.control.deny("presenter.pause",token.s("generation",repeat("0",32)),error),
+        .Continue => t.control.deny("presenter.continue",live,error),
+        .WrongLive => t.control.deny("presenter.continue",live.s("digest",another),error),
+        .Publish => t.control.deny("presenter.publish",proof,error),
+        .Resume => t.control.deny("presenter.resume",proof,error),
+        .Review => t.control.deny("presenter.review",proof,error),
+        _ => { assert false },
+    }
+    assert t.status() == before
+    t.quiet()
+}
+
+priv fn step_trace(i: u64, a: verification.Action, observed: verification.Observation, frame: u64) -> J {
+    obj().n("index",i).s("action",std.text.show(a)).s("expected",verification.pixels(observed.delivery))
+        .s("reply",expected_error(observed.reply)).s("mode",std.text.show(observed.view.mode))
+        .n("frame",frame).s("live",verification.digest(observed.view.live)).s("next",verification.digest(observed.view.next))
+        .put("reviewed",flag(observed.view.reviewed)).put("stale",flag(observed.view.stale))
+}
+
+// Normalize only after the same exact wire, ACK and pixel assertions as
+// the fixed trials. The unabridged, ordered capture remains in events.jsonl.
+priv fn captured(mut t: Trial, step: J, status: J) -> J {
+    assert !t.interval.is_empty()
+    let seen: Vec<J> = []
+    for packet in std.mem.take(mut t.interval) {
+        let kind = packet.text("kind")
+        if kind == "wire" || kind == "ack" {
+            let body = if kind == "wire" { packet.get("value") } else { json(packet.text("raw")) }
+            assert body.text("generation") == t.generation
+            seen.push(obj().s("kind",kind).put("value",body.without(["generation","deadline"])))
+        } else {
+            assert kind == "swap" || kind == "effect"
+            seen.push(packet.clone())
+        }
+    }
+    let state = status.only(["mode","frame","pending","live","digest","reviewed","stale","canContinue"])
+    step.put("observed",array(seen)).put("status",state)
+}
+
+// Return a difference only for this specific planted defect. Every other
+// disagreement, malformed message, empty interval or timeout is fatal.
+priv fn play_clue(mut t: Trial, actions: Vec<verification.Action>) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let view = verification.View { mode: .Running, live: .A }
+    let frame: u64 = 1
+    let proof = obj()
+    let trace: Vec<J> = []
+    t.watch_walk = true
+    for i in 0..actions.len() {
+        let a = actions[i]
+        let before = t.status()
+        check_view(before,view,frame,proof)
+        let out = verification.advance(view,a)
+        let action = step_trace(i,a,out,frame)
+        event("generated-step",action)
+        if out.reply != .Ok {
+            pilot_denial(mut t,a,before,expected_error(out.reply))
+        } else if a is .StageA | .StageB {
+            let pixels = verification.pixels(out.view.next)
+            let source = if a is .StageA { "map:a" } else { "map:b" }
+            let staged = t.control.call("presenter.stage",t.token().s("source",source))
+            if staged.yes("pending") {
+                assert a is .StageB && staged.text("action") == "publish" && staged.num("pendingFrame") == frame+1
+                assert staged.text("pendingDigest") == frame_digest(B)
+                let _ = t.expect(Plane { pixels: B, frame: frame+1, redraw: view.live != .B },false)
+                let status = t.status()
+                assert status.text("live") == frame_digest(B) && status.num("frame") == frame+1 && !status.yes("pending")
+                trace.push(captured(mut t,action,status))
+                let failure = obj().s("case","J3-T.1").s("operation","StageB").s("assertion","stage-silent")
+                    .s("class","unapproved-swap").s("expected","").s("actual",B).s("previous",verification.pixels(view.live))
+                event("observed-difference",failure)
+                return obj().put("trace",array(trace)).put("failure",failure)
+            }
+            proof = t.token().s("stage",staged.text("stage")).s("digest",verification.digest(out.view.next))
+            assert !proof.text("stage").is_empty() && proof.text("stage") != before.text("stage")
+            assert staged == t.status()
+            t.preview(proof,plane(pixels,0))
+            t.quiet()
+        } else if a is .Review {
+            let _ = t.control.call("presenter.review",proof)
+            t.quiet()
+        } else if a is .Publish | .Resume {
+            frame += 1
+            let plane = Plane { pixels: verification.pixels(out.delivery), frame, redraw: out.delivery != view.live }
+            let _ = t.show(if a is .Publish { "publish" } else { "resume" },proof,plane)
+            proof = obj()
+        } else if a is .Continue {
+            let _ = t.control.call("presenter.continue",t.token().n("frame",frame).s("digest",verification.digest(view.live)))
+            t.quiet()
+            proof = obj()
+        } else if a is .Pause {
+            t.pause()
+        } else if a is .Navigate {
+            let _ = t.gm_data("record.get",by_id("npc:one"))
+            t.quiet()
+        } else {
+            assert a is .CliNote | .GmNote | .CliDependency | .GmDependency
+            pilot_edit(mut t,a,view.next,i)
+        }
+        view = out.view
+        if view.pending { view = verification.advance(view,.Ack).view }
+        let status = t.status()
+        check_view(status,view,frame,proof)
+        trace.push(captured(mut t,action,status))
+    }
+    obj().put("trace",array(trace)).put("failure",J {})
+}

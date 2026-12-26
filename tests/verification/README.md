@@ -17,6 +17,23 @@ of every copied upstream file, disables verdict caches and runs a temporary
 workspace. Production manifests have no dependency on the tests or
 `pkg/verify`. Retain its output with the commit under test.
 
+## Process witness
+
+Run `scripts/test.sh --trial generated` after building both variants.
+Full integration includes it. The [driver profile](process/profile.blood)
+combines the fixed socket adapter and this model only in a disposable
+workspace. The fixed trials still build without the generator.
+
+The [probe](probe.py) builds paired laboratory owners, planting one
+premature Stage delivery in the second copy. The [walk](process/pilot.blood)
+compares owner state and receiver bytes after each action. The
+[witness](process/witness.blood) saves the first mismatch, original and
+reduced tapes, actions and replay tokens alongside the native run.
+Use `scripts/test.sh --trial generated --replay run-XXXXXXXX` with the
+original local run name, matching builds and unchanged inputs. Keep
+`build/trials` with the [native evidence](../native/README.md). A single
+counterexample qualifies neither general exploration nor physical output.
+
 ## Evidence boundary
 
 The finite still model does not cover public drag or reveal samples, deliberate
@@ -54,7 +71,7 @@ and [check physical output](../../docs/architecture/display.md) independently.
 
 Save failing graph paths, schedule choices and events, or the exact
 `bt1_` token, action list and observed difference. Replay walk tokens with
-the [local decoder](walk.blood) for this suite and seed. The Blood runner's
+the [local decoder](core/walk.blood) for this suite and seed. The Blood runner's
 `--replay` flag applies to runner-generated properties.
 
 See the [verification plan](../../docs/architecture/verification.md) for

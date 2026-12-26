@@ -62,6 +62,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","map-art","preview"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
+        "generated" => generated_cases(),
         "puzzle" => if mac() { ["J3-P.2","J3-P.2-pairs","J3-P.2-setups","J3-P.2-rejections",
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits"],
@@ -123,6 +124,12 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if suite == "render" && args.len() == 2 && args[1] == "--large" { options = ["lanes","fog-large","cards-delivery"] }
     let selected: Vec<str> = []
     let i: u64 = 1
+    let replay = ""
+    if suite == "generated" && args.len() == 3 && args[1] == "--replay" {
+        if args[2].is_empty() { return 2 }
+        replay = args[2].clone()
+        i = 3
+    }
     if suite == "render" && options.contains("fog-large") { i = 2 }
     while i < args.len() {
         if args[i] != "--case" || i + 1 == args.len() { return 2 }
@@ -144,7 +151,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     assert output.starts_with("/")
     let inputs = obj().s("suite", suite).put("cases", words(selected)).s("compiler", env("TRIAL_BLOOD"))
         .s("platform", env("TRIAL_PLATFORM")).s("revision", env("TRIAL_REVISION"))
-        .s("driverSha256", file_sha(probe("trial")))
+        .s("driverSha256", file_sha(probe(DRIVER)))
         .put("devOverride",flag(!env("TRIAL_DEV").is_empty()))
         .put("releaseOverride",flag(!env("TRIAL_RELEASE").is_empty()))
     let sources = contents("${base()}/tests/native")
@@ -174,11 +181,15 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
             paths.push("release/campaign-puzzle")
         }
     }
+    if suite == "generated" {
+        assert inputs.has("release")
+        paths.append_cloned(["trials/control/campaign-lab-owner","trials/premature/campaign-lab-owner","trials/premature/sources.json"])
+    }
     for path in paths {
         let file = artifact_path(path)
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
-    if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
+    if suite == "reveal" || suite == "puzzle" || suite == "generated" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
     if suite == "render" {
         let journeys: Vec<str> = []
         if selected != ["portraits"] { journeys.append_cloned(["J3-M.1","J3-M.2"]) }
@@ -187,6 +198,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
             .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",
                 "real window exposure","draws and presents","energy","other operating systems"]))
     }
+    if suite == "generated" { inputs = generated_inputs(inputs,hashes) }
     let record = inputs.put("artifacts", hashes).put("complete", flag(false))
     let passed: Vec<str> = []
     write("$output/inputs.json", record.raw())
@@ -196,17 +208,19 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         log_line("RUN $suite $name")
         write("$output/manifest.json", record.s("running", name).put("passed", words(passed)).raw())
         event("begin", word(name))
-        exercise(suite, name, root)
+        if suite == "generated" {
+            generated_trial(root,name,replay,record)
+        } else { exercise(suite,name,root) }
         event("pass", word(name))
         passed.push(name.clone())
         log_line("PASS $suite $name")
     }
     assert passed == selected
-    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
+    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe(DRIVER))
     assert inputs.get("adapterSources") == trial_sources(suite,selected)
     for path in hashes.keys() { assert hashes.text(path) == file_sha(artifact_path(path)) }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
-    if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
+    if suite == "reveal" || suite == "puzzle" || suite == "generated" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
     write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
         .s("traceSha256", file_sha("$output/events.jsonl")).raw())
     0
@@ -232,7 +246,7 @@ pub fn main() -> u8 {
         if args.is_empty() || args[0] != env("TRIAL_SUITE") { return 2 }
         let scratch = env("TRIAL_DIR")
         let output = env("TRIAL_LOG")
-        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" || args[0] == "proposals" {
+        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "generated" || args[0] == "runtime" || args[0] == "proposals" {
             "/tmp"
         } else { "${base()}/build" }
         if !fresh_dir(scratch,"$location/cgm-test-") || !fresh_dir(output,"${base()}/build/evidence/native/run-") { return 2 }

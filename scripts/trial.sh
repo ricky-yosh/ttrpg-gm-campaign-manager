@@ -34,7 +34,7 @@ esac
 # always inspect this checkout's own builds.
 unset TRIAL_DEV TRIAL_RELEASE
 case ${1:-} in
-    history|media|service|audit|proposals|reveal|render|gm|gm-visible|puzzle|campaign|recovery|incident|cli|runtime)
+    history|media|service|audit|proposals|reveal|generated|render|gm|gm-visible|puzzle|campaign|recovery|incident|cli|runtime)
         suite=$1
         shift
         while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
@@ -68,17 +68,29 @@ if [ -e .git ]; then
 fi
 export TRIAL_COMPILER TRIAL_PRESENTER_BLOB TRIAL_PUZZLE_BLOB
 export TRIAL_BLOOD TRIAL_PLATFORM TRIAL_REVISION
-(
-    cd tests
-    ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
-)
+if [ "${1:-}" != generated ]; then
+    (
+        cd tests
+        ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
+    )
+fi
 
 # Build the driver once per invocation. Each suite gets a fresh private
 # root, supervisor, case list and evidence directory.
 mode=${1:-}
 run_trial() (
+    driver="$TRIAL_BIN/trial"
     case ${1:-} in
         storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        generated)
+            driver="$TRIAL_BIN/generated-trial"
+            if [ "${2:-}" = --replay ]; then
+                test -x "$driver"
+                python3 -I tests/verification/probe.py --verify "$TRIAL_BIN"
+            else
+                scripts/trial-probe.sh generated-driver
+                scripts/trial-probe.sh generated
+            fi ;;
         gate-h)
             test -x /usr/bin/sandbox-exec
             python3 -B scripts/puzzles.py --check
@@ -88,7 +100,7 @@ run_trial() (
     scratch="$TRIAL_BASE/build"
     # The private observation sockets must fit sockaddr_un even under a long
     # Actions checkout. Keep storage trials on the checkout's filesystem.
-    case "${1:-}" in runtime|reveal|proposals) scratch=/tmp ;; esac
+    case "${1:-}" in runtime|reveal|generated|proposals) scratch=/tmp ;; esac
     if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
     TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
     export TRIAL_DIR
@@ -102,7 +114,7 @@ run_trial() (
     cancelled=0
     trap 'cancelled=1' HUP INT TERM
     result=0
-    "$TRIAL_BIN/trial" "$@" || result=$?
+    "$driver" "$@" || result=$?
     if [ "$result" = 125 ]; then
         trap - EXIT
         echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
@@ -121,6 +133,7 @@ if [ "$mode" = integration ]; then
     done
     # The larger run adds card delivery and 2048² fog correctness.
     run_trial render --large
+    run_trial generated
     scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
     # The ordinary app selection skips the cold reopen of eight 4096² fog masks.
     scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120
