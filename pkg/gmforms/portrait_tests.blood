@@ -130,7 +130,7 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
     scene.invalidate()
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let scroll = scene.scroll_of(body)
-    let .Some(anchor) = scene.rect_of(field_id("npc:ash", "text", 0)) else { fail invalid() }
+    let .Some(anchor) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
     let photo = root.child("portrait")
     let .Some(before) = scene.rect_of(photo.child("picture")) else { fail invalid() }
     for action in ["size", "size", "edit"] {
@@ -142,7 +142,7 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
         let .Some(after) = scene.rect_of(photo.child("picture")) else { fail invalid() }
         if a.s.form.expanded || a.s.form.editPortrait { assert after.h > before.h }
         else { assert after.h == before.h }
-        let .Some(at) = scene.rect_of(field_id("npc:ash", "text", 0)) else { fail invalid() }
+        let .Some(at) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
         assert at.y == anchor.y && at.x == anchor.x && scroll > 0.0 && scene.scroll_of(body) == scroll
         assert a.c.editor == old && a.c.drafts == pending && a.c.cache.cursor == 2 && !a.sent
         assert value(a.s.form, "text") == "Private notes"

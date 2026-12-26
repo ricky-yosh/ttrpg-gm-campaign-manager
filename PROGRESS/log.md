@@ -41,6 +41,12 @@ passed. These are source checks. Luna reviewed individual changes,
 including the redo permission, proposal overlay, layout and frame handoff.
 The combined revision still needs independent code, acceptance and UX review.
 
+A subsequent unfiltered `scripts/blood check` caught two obsolete portrait
+test calls and a capability diagnostic in the SDK guide. The portrait
+fixture now passes its editor state and `scripts/blood check pkg/gmforms`
+passed. The [test wrapper](../scripts/test.sh) excludes the SDK's own
+guide. Its full integrated run is still pending.
+
 | Work | Last evidence and next check |
 | --- | --- |
 | Q09, Q14, Q54–55 | Joined v2 admission and copy-only restore, scoped editing, PNG alpha, layers, painting and reversal. An intermediate owner run passed 151/152. Reimport failed with a direct fixture write. The updated case uses the multipart owner upload and needs a rerun. Recheck media retention, cross-editor cache pressure, CLI grants, retries, and the [watermill fixture](../docs/architecture/map-art-checks.md#watermill-fixture). |
