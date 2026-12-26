@@ -47,6 +47,29 @@ in this checkout. Repeat the [Linux runs](linux-native.md) and
 The original large-fog failure remains open. A later successful frame alone
 cannot explain the earlier refusal.
 
+### First local increments
+
+The [baseline](#mac-baseline) toolchain and synthetic data rules apply.
+All commands used `scripts/test.sh` with the native engine. Logs below
+are relative to `/private/tmp/cgm26-runs`. The `base` directory also
+holds `focus-index.log`, `coverage.log`, `links.log` and
+`coverage-tests.log`. The individual reports are in `focus/Q*.md`.
+
+| Revision and cases | Fixture and command arguments | Expected and observed |
+| --- | --- | --- |
+| `85c9d655` integrating `cf498532` and `60d7c1b4` · Q09, Q54, Q55, Q58 · J1-S.10, J1-M.14, J2-U.1 | Canonical P6 and PNG fixtures, one translucent red pixel over blue, malformed input and local Rune controls. `pkg/imageimport pkg/artwork pkg/engine/chunks_tests.blood pkg/gmmap/media_tests.blood pkg/gmstyle` | 39/39 passed. Unchanged P6, transparent pixels with zero hidden RGB, bounded chunks, linear compositing and scoped focus/selection. See `base/first-integration.log`. |
+| `7a18a246` integrating `c2f9898c` · Q21 · J2-L.9 | Command-K, Return and Space on a synthetic desktop scene at 1180, 1380 and 1700 pt. `pkg/desktop/window_tests.blood` | The first helper skipped the redraw required for a newly mounted focus target. With actual key events the Notes and Plans arrangement still missed focus at 1380 pt, 11/12. Targeting the mounted panel passed 12/12. See `shell/activity.log`, `shell/activity3-unfixed.log` and `base/activity-integrated.log`. |
+| `6b71f49d` integrating `580edc14` · Q59 · J2-U.2–6 | Synthetic nested layouts and placements. `pkg/gmlayout` | 8/8 passed, including invalid saved trees, return, stable placement and compact geometry. See `base/layout-integrated.log`. |
+
+Luna reviewed these source increments independently. After review, the
+unchecked sampler became private, controls gained selection and focus
+semantics, the Activity route was corrected, and validation rejected an
+active pane from another workspace. All merged paths matched their reviewed
+sources. These focused checks do not establish a running app comparison,
+a real scoped CLI round trip, VoiceOver, a projector result or a new
+Linux pass. Recheck the affected cases with the complete owner, desktop
+and driver. The [physical trials](../docs/architecture/display.md) remain open.
+
 ## Linux toolchain and race controls
 
 **Local observations, 2026-12-26 UTC.** Debian 13 x86-64-v3, glibc 2.41,
