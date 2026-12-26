@@ -16,7 +16,7 @@ priv fn cancel(mut s: State) {
 }
 
 priv fn search(s: State) -> str {
-    let q = std.text.lower(s.query.value)
+    let q = std.text.lower(s.query.value.trim())
     if q.is_empty() { return "" }
     for name in ["Agent Activity", "Records", "Map", "Review map proposals", "Puzzles", "Presenter", "Settings"] {
         if std.text.lower(name).contains(q) { return name.clone() }
@@ -24,11 +24,14 @@ priv fn search(s: State) -> str {
     ""
 }
 
-priv fn run_search(mut s: State) {
+priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let name = search(s)
     if name.is_empty() { s.notice = "No matching command"; return }
     if client.command(mut s.c, name) {
         if plans(s) && s.width < 1280.0 { s.authoring = false }
+        let parent = ui.key("root").child("workspace")
+        let host = if stack_notes(s) && !plans(s) { parent.child("forms") } else { parent.child("history") }
+        cmds.focus(host.child("activity").child("pin"))
     } else if name == "Review map proposals" {
         s.authoring = true
         s.offersAt = 0
@@ -61,11 +64,11 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
     match move msg {
         .Open(pane) => navigate(mut s, pane)
         .Find => cmds.focus(query_id())
-        .Recent => { s.query.set("Agent Activity"); cmds.focus(query_id()) }
+        .Recent => { if s.query.value.is_empty() { s.query.set("Agent Activity") }; cmds.focus(query_id()) }
         .Review(direction) => review(mut s, direction)?
         .Reverse(seen) => reverse(mut s, seen)?
         .Query(change) => { let _ = s.query.apply_change(change) }
-        .Run => run_search(mut s)
+        .Run => run_search(mut s, mut cmds)
         .Notes => {
             gmmap.cancel(mut s.board)
             s.notes = !s.notes

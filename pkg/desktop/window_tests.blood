@@ -211,7 +211,8 @@ test "a quiet Follow cue leaves a matched search command usable" {
     assert command_label(command, false) == "Agent Activity"
     assert command_label(command, true) == "Changed · Agent Activity"
     assert s.query.value == "Agent Act" && s.query.selection.anchor == 1 && s.query.selection.caret == 4
-    run_search(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    run_search(mut s, mut cmds)
     assert s.c.panel.open && s.press.is_none()
 }
 
@@ -301,4 +302,70 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     assert s.ctx.map == "map:b" && s.notice == "The original map changed or is unavailable."
     assert s.c.drafts == drafts && s.c.editor == editor && s.c.cache.cursor == 3
     assert s.table.current == live && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+priv fn command_view(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn command_input(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "keyboard search focuses Activity on first mount and reuses the pinned filter" {
+    let scene = ui.Scene.open<Msg>(2048, 1180.0, 760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let s = initial("/", "test")
+    s.c.editor.caret = 7
+    s.c.editor.anchor = 3
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    for pass in 0..2 {
+        scene.input_with(mut s, .Key { key: .Char { ch: 107 }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == query_id()
+        for ch in "  agENT activity ".chars() {
+            scene.input_with(mut s, .Key { key: .Char { ch } }, command_view, command_input)
+        }
+        assert search(s) == "Agent Activity"
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let pin = ui.key("root").child("workspace").child("history").child("activity").child("pin")
+        assert s.query.value.is_empty() && s.c.panel.open
+        assert scene.focused() == pin
+        if pass == 0 {
+            scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+            s.c.panel.actor = "agent"
+        }
+        assert s.c.panel.pinned && s.c.panel.actor == "agent"
+        assert s.c.editor.caret == 7 && s.c.editor.anchor == 3
+        assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+    }
+    s.query.set("unmatched")
+    s.query.select(2, 5)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Recent, mut cmds)?
+    assert s.query.value == "unmatched" && s.query.selection.anchor == 2 && s.query.selection.caret == 5
+}
+
+test "Activity takes keyboard focus beside Notes with and without a stacked Plan" {
+    for width in [1180.0f32, 1380.0f32, 1700.0f32] {
+        let scene = ui.Scene.open<Msg>(2048, width, 760.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let s = initial("/", "test")
+        s.width = width
+        s.tab = .Map
+        s.notes = true
+        s.authoring = true
+        s.query.set("Agent Activity")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Key { key: .Char { ch: 107 }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let side = if width < 1280.0 { "forms" } else { "history" }
+        let pin = ui.key("root").child("workspace").child(side).child("activity").child("pin")
+        assert s.notes && s.authoring == (width >= 1280.0)
+        assert s.c.panel.open && scene.focused() == pin
+    }
 }
