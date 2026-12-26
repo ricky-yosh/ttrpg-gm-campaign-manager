@@ -25,3 +25,37 @@ test "seed selection covers every named path plus the real fog undo variant" {
     }
     assert fog == 1
 }
+
+test "ferry replay binds the enabled order, fixture, branch, seed, spans and full draw stream" {
+    let plan = ferry_plan()
+    assert plan == ferry_plan()
+    let sites: Vec<str> = []
+    for item in plan.get("selected").list() {
+        let saved = item.get("walk")
+        let .Some(actions) = decode_ferry(saved) else { assert false; return }
+        for required in [PrivateStep.Preview,.Missing,.Deny,.Reveal] { assert actions.contains(required) }
+        if item.text("site").ends_with("reader") {
+            for required in [PrivateStep.Readers,.Unlink,.StaleLink,.Grant,.Inspect,.DeniedCard,.Revoke,.RetryReader] {
+                assert actions.contains(required)
+            }
+            assert !actions.contains(.Submit) && !actions.contains(.Accept) && !actions.contains(.Reject)
+        } else {
+            for required in [PrivateStep.Unrelated,.Submit,.Replace,.StaleDecision,.Reverse,.StalePublication] {
+                assert actions.contains(required)
+            }
+            assert actions.contains(.Direct) == actions.contains(.Reject)
+            assert actions.contains(.Accept) != actions.contains(.Reject)
+        }
+        assert actions.contains(.Pause) == item.text("site").starts_with("paused")
+        assert actions.contains(.Accept) == item.text("site").ends_with("accept")
+        assert !sites.contains(item.text("site"))
+        sites.push(item.text("site"))
+        assert decode_ferry(saved.n("seed",saved.num("seed")+1)).is_none()
+        assert decode_ferry(saved.put("actions",array([]))).is_none()
+        let token = std.tape.decode_token(saved.text("token"))?
+        token.draws.push(0)
+        assert decode_ferry(saved.s("token",std.tape.replay_token(FERRY_SUITE,token.seed,token.draws))).is_none()
+        assert decode_walk(saved).is_none()
+    }
+    assert sites.len() == 6
+}

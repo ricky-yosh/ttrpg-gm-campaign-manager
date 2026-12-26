@@ -40,9 +40,18 @@ Each selected seed runs to completion on a clean owner. A map variant
 repeats the dependent path with a private fog edit and guarded Undo.
 Count only checked traces. Keep filtered seeds separate from failed trials
 and expected RPC denials. A skipped site or mismatch fails the run.
-Filter with `--case coverage` or `--case stage-leak`. On replay repeat the
-same selection after `--replay run-XXXXXXXX`. These still-scene walks leave
-artwork, proposals and transient motion to [separate variants](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+
+The [Ferry variant](process/ferry.blood) pins its own [action tape](process/private_walk.blood).
+It requires six checked traces. In each output mode, generate replacement
+and stale decisions followed by acceptance or rejection. Check the direct
+write after rejection and the reversal after each changed record. Separately
+[remove a link and revoke a reader](process/reader.blood). The private card
+and scoped field read use different grants. Retry both. Drain the receiver
+after each step and compare the final publication with the hand-authored plane.
+
+Filter with `--case coverage`, `--case stage-leak` or `--case ferry`. Repeat
+the same selection after `--replay run-XXXXXXXX`. Watermill and Live Play
+need [separate variants](../../docs/architecture/presenter-checks.md#qualification-and-replay).
 
 ## Evidence boundary
 
