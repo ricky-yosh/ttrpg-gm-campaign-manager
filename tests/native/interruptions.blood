@@ -72,8 +72,21 @@ priv fn wal_failure(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, s
 }
 priv fn orphan(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let prior = seed_recovery(root,path,2)
-    let wal = "$path/campaign.db-wal"
+    // A clean last close retires the WAL. Grow a valid one on a detached
+    // copy without changing campaign data. Admission must be able to copy
+    // the whole main file before the limit interrupts the next WAL frame.
+    let db = "$path/campaign.db"
+    let wal = "$db-wal"
+    let writer = "$root/producer.db"
+    copy(db,writer)
+    sql_open(writer)
+    let _ = sql("PRAGMA wal_autocheckpoint=0")
+    let pages = stat(db).len / scalar("PRAGMA page_size").int()
+    for _ in 0..pages+1 { let _ = sql("PRAGMA user_version=1") }
+    copy("$writer-wal",wal)
+    sql_close()
     let size = stat(wal).len
+    assert size > stat(db).len && independent(root,path) == prior
     let limit = size+1024
     let t = live_limit(root,path,limit,true)
     let request = replacement(t.head,prior,2)

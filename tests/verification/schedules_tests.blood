@@ -1,16 +1,24 @@
 namespace verification;
 
-// Two one-shot actors share one owner queue. Even a canceled ACK runs its
-// guard and exits. Both steps conflict, neither blocks, and both must finish.
-// The scheduler controls no OS threads or wall clocks.
-priv fn race(prefix: Vec<u16>, loss: bool, mutant: bool) -> verify.ConcRunResult {
-    let first: u16 = if !prefix.is_empty() && prefix[0] == 1 { 1 } else { 0 }
-    let second: u16 = 1 - first
-    let order: Vec<u16> = [first, second]
-    let events: Vec<verify.ConcEvent> = []
+// Both one-shot actors are enabled initially. Neither blocks, and even a
+// canceled ACK finishes its guard. The second actor is therefore forced.
+@derive(Copy, Eq, Show)
+priv struct Event { priv actor: u64, priv action: Action, priv canceled: bool, priv after: View }
+
+@derive(Eq, Show)
+priv struct Schedule { priv enabled_at: Vec<Vec<u64>>, priv events: Vec<Event>, priv failure: str }
+
+priv fn race(first: u64, loss: bool, mutant: bool) -> Schedule {
+    let enabled: Vec<u64> = [0, 1]
+    let enabled_at: Vec<Vec<u64>> = []
+    let events: Vec<Event> = []
     let view = View { mode: .Paused, live: .A, next: .B, reviewed: true }
     if loss { view = advance(view, .Resume).view }
-    for actor in order {
+    while !enabled.is_empty() {
+        enabled_at.push(enabled.clone())
+        let actor = if events.is_empty() { first } else { enabled[0] }
+        assert enabled.contains(actor)
+        enabled.retain { other => other != actor }
         let a: Action = if loss {
             if actor == 0 { .Ack } else { .Loss }
         } else {
@@ -26,10 +34,7 @@ priv fn race(prefix: Vec<u16>, loss: bool, mutant: bool) -> verify.ConcRunResult
             }
         }
         if !canceled || mutant { view = advance(view, a).view }
-        events.push(verify.ConcEvent {
-            actor, obj: 1, access: .Write, site: actor.to_u32(),
-            value: if canceled { 0 } else { 1 }, progress: events.len() + 1,
-        })
+        events.push(Event { actor, action: a, canceled, after: view })
     }
     let expected = if loss {
         View {}
@@ -38,32 +43,60 @@ priv fn race(prefix: Vec<u16>, loss: bool, mutant: bool) -> verify.ConcRunResult
     } else {
         View { mode: .Paused, live: .A, next: .B, stale: true }
     }
-    let end: verify.ConcRunEnd = if view == expected {
-        .Ok
-    } else {
-        .Failed { tag: if loss { "loss.revived" } else { "stale.resumed" }, message: "got $view expected $expected" }
+    let failure = if view == expected { "" } else if loss { "loss.revived" } else { "stale.resumed" }
+    Schedule { enabled_at, events, failure }
+}
+
+// Backtrack only when the observed operations conflict on the owner queue.
+// For these two pairs no equivalent ordering can be pruned.
+priv fn reduced_orders(loss: bool, mutant: bool) -> Vec<Schedule> {
+    let runs: Vec<Schedule> = [race(0, loss, mutant)]
+    let a = runs[0].events[0]
+    let b = runs[0].events[1]
+    if (a.action is .Resume && b.action is .CliDependency) || (a.action is .Ack && b.action is .Loss) {
+        runs.push(race(b.actor, loss, mutant))
     }
-    verify.ConcRunResult { events, choices: order, enabled_at: [[0, 1], [second]], end }
+    runs
+}
+
+@derive(Copy)
+priv struct RaceJudge { priv loss: bool }
+
+impl verify.Judge for RaceJudge {
+    fn run(j: Self, mut tr: verify.Trial) -> verify.Check {
+        let first: u64 = 0
+        for i in 0..tr.planned() {
+            let start = tr.cursor()
+            let actor = tr.pick(2)
+            if i == 0 { first = actor } else if actor == first { return .Reject }
+            tr.record_span(start, tr.cursor(), "actor")
+        }
+        let run = race(first, j.loss, true)
+        if run.failure.is_empty() { return .Pass }
+        verify.Check.fail("queue", .Custom(run.failure), "enabled=${run.enabled_at} events=${run.events}")
+    }
 }
 
 test "Both serialization orders preserve privacy with and without schedule reduction" {
-    let cfg = verify.ConcConfig { max_actors: 2, max_steps: 2, max_preemptions: 0, max_schedules: 3 }
     for loss in [false, true] {
-        let dfs = verify.explore_dfs(cfg) { prefix => race(prefix, loss, false) }
-        assert dfs is .Proved { schedules: 2, steps: 4 }
-        assert dfs == verify.explore_dpor(cfg) { prefix => race(prefix, loss, false) }
-        let broken = verify.explore_dfs(cfg) { prefix => race(prefix, loss, true) }
-        assert broken == verify.explore_dpor(cfg) { prefix => race(prefix, loss, true) }
-        let .Failed { failure } = broken else { assert false; return }
         let tag = if loss { "loss.revived" } else { "stale.resumed" }
-        assert failure.tag == tag
-        assert failure.choices == [1, 0]
-        let reduced = verify.shrink_choices(failure) { prefix => race(prefix, loss, true) }
-        for f in [failure, reduced] {
-            let replay = race(f.choices, loss, true)
-            assert replay.choices == f.choices && replay.events == f.events
-            assert replay.enabled_at == [[0, 1], [0]]
-            assert replay.end is .Failed { tag: actual, .. } && actual == tag
+        for mutant in [false, true] {
+            let full: Vec<Schedule> = [race(0, loss, mutant), race(1, loss, mutant)]
+            assert full == reduced_orders(loss, mutant)
+            assert full[0].enabled_at == [[0, 1], [1]]
+            assert full[1].enabled_at == [[0, 1], [0]]
+            assert full[0].failure.is_empty()
+            assert full[1].events[1].canceled == loss
+            if !mutant {
+                assert full[1].failure.is_empty()
+                continue
+            }
+            assert full[1].failure == tag
+            // Count followed by actor choices. Drop the forced second choice.
+            let lock = verify.FailureId.in_suite("presenter", "queue", .Custom(tag.clone()))
+            let shrunk = verify.shrink(RaceJudge { loss }, lock, 2, 32, [2, 1, 0])
+            assert !shrunk.stopped && shrunk.draws == [1, 1]
+            assert race(shrunk.draws[1], loss, true) == full[1]
         }
     }
 }

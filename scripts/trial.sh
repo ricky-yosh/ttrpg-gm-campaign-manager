@@ -54,7 +54,8 @@ case ${1:-} in
 esac
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
-export TRIAL_COMPILER="${BLOOD_BIN:-$HOME/.blood/toolchains/v0.0.19/blood}"
+TRIAL_COMPILER=$(scripts/blood --compiler-path)
+export TRIAL_COMPILER
 export TRIAL_PRESENTER_BLOB="$(git hash-object docs/architecture/presenter-checks.md)"
 export TRIAL_PUZZLE_BLOB="$(git hash-object docs/architecture/puzzles.md)"
 export TRIAL_BLOOD="$(scripts/blood --version)"

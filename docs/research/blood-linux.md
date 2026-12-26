@@ -1,6 +1,6 @@
 # How do I check Blood on Linux?
 
-[Stack probes](../architecture/gates.md) · **The generated starter passed on Linux x86-64.** See the separate [Campaign GM trials](../../PROGRESS/log.md#continuous-build-trials) for owner and IPC results.
+[Stack probes](../architecture/gates.md) · **The earlier v0.0.19 starter passed on Linux x86-64. The current pin needs a fresh Linux run.** See the separate [Campaign GM trials](../../PROGRESS/log.md#continuous-build-trials) for owner and IPC results.
 
 ## Set up the toolchain
 
@@ -8,7 +8,7 @@ For Campaign GM, use the [project bootstrap](../../scripts/bootstrap-blood.sh)
 and [Linux build instructions](../builds.md#development-checkout). The steps
 below reproduce the standalone compiler probe.
 
-Use the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.19) on an [x86-64-v3 host with glibc 2.27+ and Clang 16+](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/README.md#get-started).
+Use the [v0.0.23 release](https://github.com/anomalyco/blood/releases/tag/v0.0.23) on an [x86-64-v3 host with glibc 2.27+ and Clang 16+](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/README.md#get-started).
 
 - For the tested setup put **Clang and LLD 19.1.7** on `PATH`. With Debian 13’s `clang-19` and `lld-19` packages, use `export PATH="/usr/lib/llvm-19/bin:$PATH"`.
 - Have the native C development files (`libc6-dev` and `libgcc-14-dev` here), `curl`, `sha256sum`, `tar` and `gzip` available. The final linker check uses `readelf` from `binutils`.
@@ -16,7 +16,7 @@ Use the [v0.0.19 release](https://github.com/anomalyco/blood/releases/tag/v0.0.1
 <details>
 <summary>Original upstream installer, which changes the user default</summary>
 
-Read the [Blood skill](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/skills/blood/SKILL.md) and inspect the [installer](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/tools/install/install.sh). It checks the release archive against `SHA256SUMS.txt`, installs the compiler and standard library under `~/.blood` and selects this version as the user default. Skip installation if already set up.
+Read the [Blood skill](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/skills/blood/SKILL.md) and inspect the [installer](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/tools/install/install.sh). It checks the release archive against `SHA256SUMS.txt`, installs the compiler and standard library under `~/.blood` and selects this version as the user default. Skip installation if already set up.
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"
@@ -25,10 +25,10 @@ export PATH="$HOME/.blood/bin:$PATH"
   work=$(mktemp -d /tmp/blood-install.XXXXXXXX)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
-  rev=2d107f137191b2c89b36998034017627a48fbf34
+  rev=f3fc22cb0beab5bef698feaf274a7d472deb61af
   curl -q -fsSL --proto '=https' "https://raw.githubusercontent.com/anomalyco/blood/$rev/tools/install/install.sh" -o install.sh
-  echo '2e2c0e901fda87443130bc45e69678974c581a466e645b441b3dc0d0dfe44ab8  install.sh' | sha256sum -c -
-  sh install.sh --repo anomalyco/blood --version 0.0.19 --root "$HOME/.blood"
+  echo 'efcfc001edd1fe2ca77705a0efbed7b780ce7efc7516ed6d64ec13699e1c6fc3  install.sh' | sha256sum -c -
+  sh install.sh --repo anomalyco/blood --version 0.0.23 --root "$HOME/.blood"
 )
 ```
 
@@ -36,15 +36,19 @@ export PATH="$HOME/.blood/bin:$PATH"
 
 ## Run the starter
 
-The commands create and clean up a disposable package outside the checkout. In a fresh shell, repeat the PATH exports if needed. The bundled skill is at `~/.blood/default/share/skill/SKILL.md`.
+From a prepared checkout, select the project compiler for this shell with
+`export PATH="$(dirname "$(scripts/blood --compiler-path)"):$PATH"`.
+For a standalone upstream install use `export PATH="$HOME/.blood/bin:$PATH"`.
+The commands create and clean up a disposable package outside the checkout.
 
 ```sh
 (
   set -eu
+  export BLOOD_TOOLCHAIN=local
   work=$(mktemp -d /tmp/blood-check.XXXXXXXX)
   trap 'rm -rf -- "$work"' EXIT
   cd "$work"
-  blood --version
+  blood --version | grep '^blood 0[.]0[.]23 '
   clang --version
   ld.lld --version
   blood new hello

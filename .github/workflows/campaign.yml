@@ -139,7 +139,7 @@ jobs:
         id: downloads
         with:
           path: ${{ env.CI_DOWNLOAD_CACHE }}
-          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.19-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
+          key: ${{ runner.os == 'macOS' && needs.plan.outputs.macos || 'ubuntu-24.04' }}-${{ runner.arch }}-blood-0.0.23-${{ hashFiles('scripts/blood*', 'scripts/bootstrap-blood.sh', 'scripts/verified-archive.sh', 'scripts/prepare.sh', 'workspace.blood', 'package.lock', 'cmd/*/package.blood', 'pkg/*/package.blood', 'tests/workspace.blood', 'tests/package.lock', 'tests/native/package.blood', '.github/workflows/campaign.yml', 'scripts/ci/scan-linux.sh') }}
       - name: Verify Blood and the native toolchain
         run: |
           clang --version

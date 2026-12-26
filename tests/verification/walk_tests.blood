@@ -86,7 +86,7 @@ test "Strict shrinking reproduces the same premature Stage B interval on fresh i
     assert all == [.Pause, .WrongGeneration, .Navigate, .WrongLive, .StageB,
         .Navigate, .StageA, .Review, .Resume, .StageB]
     assert replay(token, seed, all) && premature(all)
-    let cursor = verify.ShrinkCursor.new(move original, 128)
+    let cursor = std.tape.ShrinkCursor.new(move original, 128)
     while cursor.next_candidate() is .Some(candidate) {
         let t = candidate
         if generate(mut t) is .Some(actions) && premature(actions) {

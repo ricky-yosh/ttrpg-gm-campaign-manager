@@ -17,16 +17,8 @@ else
 fi
 root=$(cd "$(dirname "$0")/.." && pwd)
 blood="$root/scripts/blood"
-source=${BLOOD_SRC:?Set BLOOD_SRC to the unpacked Blood v0.0.19 source}
-BLOOD_BIN=${BLOOD_BIN:-"$HOME/.blood/toolchains/v0.0.19/blood"}
-case "$BLOOD_BIN" in
-    */*) ;;
-    *) BLOOD_BIN=$(command -v "$BLOOD_BIN") ;;
-esac
-case "$BLOOD_BIN" in
-    /*) ;;
-    *) BLOOD_BIN="$PWD/$BLOOD_BIN" ;;
-esac
+source=${BLOOD_SRC:-"$root/build/blood-src"}
+BLOOD_BIN=$("$blood" --compiler-path)
 export BLOOD_BIN
 if command -v sha256sum >/dev/null; then
     checksum() { sha256sum "$@"; }

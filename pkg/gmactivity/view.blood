@@ -164,7 +164,8 @@ priv fn artwork<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.Vie
 priv fn reports<M>(r: Reports, mut v: ui.View<M>, send: |move Msg| -> M) {
     heading(mut v, "Copy Diagnostics")
     if !r.safe { return }
-    if r.preview is .Some(value) {
+    if r.preview is .Some(preview) {
+        let value = preview.clone()
         v.label("Review this report before copying. Nothing is uploaded.")
         v.text_box("report", diagnostics.visible(mut value, true), .Fill, .Hug, ui.StyleId.none())
         v.row("decision", ui.Box.row(8.0)) { mut row =>

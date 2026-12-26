@@ -104,12 +104,14 @@ priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Samp
         return .None
     }
     if !client.ready(c) || ctx.key.is_empty() { fail contract.Problem { kind: "conflict.version" } }
-    if g.brush is .Some(b) {
+    if g.brush is .Some(brush) {
+        let b = brush
         let .Some(cmd) = b.release(binding(ctx), c.cache.rows, ctx.key, p)? else { return .None }
         return .Call { method: "fog.edit", params: std.json.encode(cmd), key: ctx.key.clone() }
     }
     let at = maps.Sample { x: p.x + g.grab.x, y: p.y + g.grab.y }
-    if g.drag is .Some(d) {
+    if g.drag is .Some(drag) {
+        let d = drag
         let .Some(cmd) = d.release(binding(ctx), c.cache.rows, ctx.key, at) else { return .None }
         return move_call(cmd)
     }

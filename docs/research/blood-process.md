@@ -6,9 +6,8 @@ still needs [Gate E](../architecture/presenter-checks.md#qualification-and-repla
 
 ## Why use a local tape?
 
-The [test schema](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/compiler/query/close/test_schema.blood#L149-L151)
-requires the VM for a tape parameter. [Engine selection](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/compiler/runner/selected_test_exec.blood#L167-L191)
-requires native execution for host effects. On the [same Mac](blood-macos.md)
+For an ordinary test with a tape parameter, [engine selection](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/compiler/runner/selected_test_exec.blood#L171-L190)
+requires the VM. Host effects require native execution. On the [same Mac](blood-macos.md)
 a `test "echo" (seed: u64, mut t: std.Tape)` calling
 `std.sys.Process.run` through `std.sys.Host` was refused under
 `blood test -k echo --engine native --seed 0` with exit 2 and
@@ -16,18 +15,11 @@ a `test "echo" (seed: u64, mut t: std.Tape)` calling
 
 ## Reproduce the positive control
 
-In the disposable `probe` directory from the [release checks](blood-verification.md#reproduce-the-release-checks),
-run `blood new child` and add the package to the workspace.
-
-```sh
-echo 'Workspace { members: ["pkg/verify", "child"] }' > workspace.blood
-```
-
-Add these fields inside `child/package.blood` using the [test dependency](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/csv/package.blood)
-pattern. Keep process access in tests.
+In the temporary directory from the [release checks](blood-verification.md#reproduce-the-release-checks),
+run `blood new child`. Add this field inside `child/package.blood`.
+The cursor ships in the standard library. Only tests need process access.
 
 ```blood
-    test_deps: [Dep { name: "verify" }]
     test_caps: [.Process]
 ```
 
@@ -39,7 +31,7 @@ specifies the length of the argument list, with each argument drawn from
 test "external" {
     provide { std.sys.Host } {
         let original = std.Tape.replaying_strict([4, 0, 1, 2, 0])
-        let c = verify.ShrinkCursor.new(original, 192)
+        let c = std.tape.ShrinkCursor.new(original, 192)
         loop {
             let .Some(t) = c.next_candidate() else { break () }
             t.spans.clear()
@@ -81,11 +73,12 @@ test "external" {
 }
 ```
 
-On 2026-12-22, `BLOOD_NO_VERDICT_CACHE=1 blood test child -k external --engine native`
+In `child` on 2026-12-26 UTC with Blood v0.0.23,
+`BLOOD_NO_VERDICT_CACHE=1 blood test -k external --engine native`
 passed 1/1. Repeating with `--release` in place of `--engine native` also
-passed 1/1. `blood check child` passed and `blood lint child` had zero findings.
+passed 1/1. `blood check` passed and `blood lint` had zero findings.
 The test reduced `0 1 2 0` to `1 2` and decoded the
-[driver token](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/std/tape.blood#L451-L484)
+[driver token](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/std/tape.blood#L490-L521)
 twice. Both fresh children returned `1 2`. The test itself consumed the token.
 `blood test --replay` expects a matching runner test.
 

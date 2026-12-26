@@ -14,7 +14,7 @@ esac
 native_checks() {
     scripts/blood check "$@"
     scripts/blood lint "$@"
-    # A package selection can include the SDK's own ui.app tests in v0.0.19.
+    # Keep the SDK's own ui.app tests outside the application suite.
     # Check all application code above, then select the project's test files.
     for target do
         shift

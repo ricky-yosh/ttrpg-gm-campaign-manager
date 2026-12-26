@@ -2,23 +2,42 @@
 set -eu
 
 # Use the standard library shipped with the selected compiler.
-unset BLOOD_STD_STORE
+unset BLOOD_STD_STORE CDPATH
+# Never let an ambient toolchain override switch compilers after validation.
+export BLOOD_TOOLCHAIN=local
 
-# The v0.0.19 release has a different compiler build for each tested host.
+# The v0.0.23 release has a different compiler build for each tested host.
 host=$(uname -sm)
 case "$host" in
-    'Darwin arm64') build=54f5e63e ;;
-    'Linux aarch64') build=834b4810 ;;
-    'Linux x86_64') build=5e13f0cd ;;
+    'Darwin arm64') build=d1b78d0b ;;
+    'Linux aarch64') build=2104e071 ;;
+    'Linux x86_64') build=304e45c1 ;;
     *) echo "No verified Blood build for $host" >&2; exit 1 ;;
 esac
 
-compiler=${BLOOD_BIN:-"$HOME/.blood/toolchains/v0.0.19/blood"}
-expected="blood 0.0.19 (#$build, store vintage #c0ae8ad1)"
+root=$(cd "$(dirname "$0")/.." && pwd)
+compiler=${BLOOD_BIN:-"$root/build/blood/blood"}
+if [ -z "${BLOOD_BIN:-}" ] && [ ! -e "$compiler" ]; then
+    compiler="$HOME/.blood/toolchains/v0.0.23/blood"
+fi
+case "$compiler" in
+    */*) ;;
+    *) compiler=$(command -v "$compiler") ;;
+esac
+case "$compiler" in
+    /*) ;;
+    *) compiler="$PWD/$compiler" ;;
+esac
+expected="blood 0.0.23 (#$build, store vintage #ce5d0f30)"
 actual=$("$compiler" --version)
 if [ "$actual" != "$expected" ]; then
     printf 'Expected %s for %s, got %s\n' "$expected" "$host" "$actual" >&2
     exit 1
 fi
 
+# Trials must fingerprint the same executable this wrapper runs.
+if [ "$#" -eq 1 ] && [ "$1" = --compiler-path ]; then
+    printf '%s\n' "$compiler"
+    exit 0
+fi
 exec "$compiler" "$@"

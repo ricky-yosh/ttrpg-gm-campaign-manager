@@ -9,6 +9,61 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Blood v0.0.23
+
+Local upgrade from `fee80628` on 2026-12-26 UTC, macOS 27.3.1 arm64,
+Xcode SDK 27.3, Apple Clang 21.0.0 and ld-27200. The [release](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+and [SDK](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af)
+were pinned together. The project wrapper reported `0.0.23 (#d1b78d0b, store vintage #ce5d0f30)`
+and rejected the previous compiler. Fresh and repeated offline bootstrap
+and preparation passed. Both workspace locks were unchanged.
+`scripts/check-blood.sh` passed dev and release starter tests, execution,
+check, lint and standalone compilation. The [runner](../docs/research/blood-verification.md#reproduce-the-release-checks)
+and [child process](../docs/research/blood-process.md#reproduce-the-positive-control) probes used synthetic inputs only.
+The Linux x86-64 and ARM64 release archives matched the published checksums.
+Neither Linux compiler ran here. Older results below apply to their recorded builds.
+
+The [local checks](../docs/builds.md#reproduce-the-checks) used disposable
+fixtures, one build worker and disabled verdict caching. `scripts/build.sh dev`
+and `scripts/build.sh release` built eight and six binaries. Local ad hoc Mac
+build `98745495` has source SHA-256
+`446b0fcbba61862b6052fcc23e12263b6fd769f25725ae4a11669a7eb06e4e37`.
+The bundle passed strict signature and [distribution checks](../tests/native/distribution.blood).
+
+- `scripts/test.sh` passed 390/390 native app and 6/6 driver tests with Metal
+  available. The application had 14 lint advisories. The sandbox hid Metal
+  on the first run. Clean last close also removed the WAL before the old
+  [replacement fixture](../pkg/storage/admission_tests.blood) could inspect it.
+  Snapshotting committed frames while the synthetic writer was open restored
+  both main-file and WAL replacement checks.
+- `scripts/verify-models.sh --focused` passed 3/3 and the full selection
+  passed 7/7. The [two races](../tests/verification/schedules_tests.blood)
+  checked both orders, enabled actors, failure identity, shrinking and replay.
+  The released library no longer includes the general schedule explorers.
+- `scripts/test.sh --integration` verified 180/180 cases across 24 native
+  runs, including both render sizes, 34 recovery cases, restricted puzzle
+  helpers and hidden GM and player windows. All nine [Mac comparisons](../scripts/ci/integration.py)
+  passed, including ordered updates during composition and blanking on
+  loss in both dev and release. Storage trials used APFS,
+  [WAL, synchronous FULL and fullfsync](../pkg/storage/sql.blood) with SQLite
+  3.54.0 as the independent reader. The extended commit crash simulation
+  passed. In [J1.3](../tests/native/interruptions.blood), a 1 KiB
+  cap initially interrupted admission. A detached writer produced a valid
+  45,352-byte WAL with unchanged campaign state. The next append stopped
+  at 46,376 bytes. The old state survived and an identical retry committed
+  once. The Presenter and puzzle specification blobs were `d092c8a8` and
+  `9a155e33`. Local evidence is indexed in
+  `build/evidence/blood-0.0.23-98745495/native-reports.json`.
+- `python3 -I scripts/ci/smoke.py "build/Campaign GM.app/Contents/MacOS"`
+  passed launcher startup, save, reopen and permission denials in a
+  temporary home. No physical display or power-loss qualification.
+
+The link check passed. The coverage validator and two of its tests failed
+both here and on the unchanged base. The design catalog omits 69 tracked
+media files. A disposable copy containing just the 61 catalogued assets
+passed the validator and all 13 tests. The original media and validator
+were unchanged.
+
 ## Native Blood puzzles
 
 See the [migration record](native-puzzles.md) for the pre-port baseline, source pins,
@@ -31,7 +86,7 @@ hashes predate the squash.
 
 ## Tested tools and targets
 
-Pinned release v0.0.19, standard library vintage `c0ae8ad1`, package source
+Historical baseline for the runs below, Blood v0.0.19, standard library vintage `c0ae8ad1`, package source
 `2d107f137191b2c89b36998034017627a48fbf34`. The [bootstrap](../scripts/bootstrap-blood.sh)
 checks platform archives. [Preparation](../scripts/prepare.sh) verifies sources
 and stages `bsqlite`, `verify`, `abi`, `image` and `ui` under ignored package paths.
