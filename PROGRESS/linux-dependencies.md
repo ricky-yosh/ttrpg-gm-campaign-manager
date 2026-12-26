@@ -10,6 +10,8 @@ by host. Neither scan can assess Blood source packages.
 
 On 2026-12-26 UTC, an isolated x86-64 container ran the unmodified
 `bash scripts/ci/scan-linux.sh` on the clean `9649e4d9` release.
+This result covers the linked libraries. The [process run](render-observer.md#what-failed)
+at that revision failed during large fog delivery.
 Use the [workflow dependencies](../.github/workflows/campaign.yml) and
 Clang/LLD 18.1.3. The official Ubuntu image digest was
 `sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.

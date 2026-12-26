@@ -10,6 +10,10 @@ Clang and LLD 19.1.7. This extra selection sits outside the default Linux
 [suite](../scripts/test.sh). It gives no credit for visible Mac windows,
 callback lifetime, routing or physical display safety.
 
+The revised sources at `12313ff6` passed the same
+73/73 in a separate workspace. See `gm-blood23-evidence/log/verified/logic`,
+`logic-status` and `logic-revision`.
+
 ## Reproduce
 
 From a [prepared checkout](../docs/builds.md#development-checkout) with

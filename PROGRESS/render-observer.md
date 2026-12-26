@@ -13,8 +13,10 @@ At `c372a696`, `scripts/test.sh --integration` exited 101 in
 [Trial.capture](../tests/native/capture.blood) during the first Publish in
 `fog-large`. Only `lanes` passed in the large run. The separate
 `scripts/test.sh --trial render --large` repeat also failed. The same
-pre-fix path passed at `9649e4d9` on another run. Both original runs
-failed on a blank before the expected barrier. Neither trace recorded a cause.
+pre-fix path passed on Debian at `9649e4d9`. In the [Ubuntu container](linux-dependencies.md#ubuntu-2404)
+at that same revision the full run exited 101 on `fog-large` with only
+`lanes` passed. All three failures caught a blank before the expected
+barrier. None recorded a cause.
 
 In a disposable instrumented copy of `5f567a55`, time only the final wire
 handoff, verified decode, re-encoding, decoded-plane hash and original
@@ -42,6 +44,10 @@ It does not identify every earlier timeout.
 Local evidence is outside the checkout under `gm-blood23-evidence`.
 See `base/build/evidence/native/run-PSMFz8xF` and `run-M84qJUu3`,
 `diagnose-render/build/evidence/native/run-6jLetvK6` and
-`log/render/receiver-recheck.diff`. Timing probes carry no qualification
+`log/render/receiver-recheck.diff`. The Ubuntu failure is in
+`log/ubuntu/retained/evidence/native/run-JL3a4GEI` and `log/ubuntu/full`.
+The [evidence verifier](../scripts/ci/integration.py) rejected this incomplete
+report with exit 1. See `log/ubuntu/incomplete-control`.
+Timing probes carry no qualification
 credit. Keep [Mac and physical timing](../docs/architecture/display.md#physical-checks)
 open even after clean [Linux runs](README.md#find-a-run).
