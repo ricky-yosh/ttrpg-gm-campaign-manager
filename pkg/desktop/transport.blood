@@ -162,6 +162,44 @@ priv fn eligibility_method(method: str) -> bool {
     method == "record.eligibility" || method == "art.eligibility"
 }
 
+/// Native Close enters Returning before the editor moves. A busy control
+/// channel may also defer this request past the actual remount.
+priv fn puzzle_moved(s: State, origin: Ticket, req: Request) -> bool {
+    if req.port != .Puzzle || origin.host == 0 || origin.editor == 0 || origin.editor != req.editor ||
+        !s.safe || !s.ctrl.trusted || s.ctx.generation == 0 || s.c.shielded || s.c.isolated ||
+        s.c.cache.stale || s.c.cache.blocked {
+        return false
+    }
+    let host = gmlayout.host(s.layout, req.editor)
+    let .Some(h) = host_at(s.hosts, host) else { return false }
+    if host != 1 && h.editor != req.editor { return false }
+    let mount = s.hosts.mounts.get(req.editor) ?? 0
+    if mount > origin.mount { return h.phase == .Mounted || h.phase == .Returning }
+    mount == origin.mount && host == origin.host && h.generation == origin.generation &&
+        h.editor == req.editor && h.phase == .Returning
+}
+
+priv fn take_private(mut s: State, available: bool) -> Option<Request> fails { contract.Problem } {
+    let .Some(req) = s.privateCall.take() else { return .None }
+    let origin = std.mem.replace(mut s.hosts.control, Ticket {})
+    if req.port == .Puzzle { gmpuzzle.refresh(mut s.puzzle, s.c, s.ctx) }
+    if !available {
+        if puzzle_moved(s, origin, req) && gmpuzzle.cancel_unsent(mut s.puzzle, req.editor, req.method) {
+            s.changed = true
+        } else { reject_request(mut s, req, "access.denied") }
+        return .None
+    }
+    if !privileged(req.port, req.method) { fail issue("access.denied") }
+    // A startup poll or campaign refresh can retire the action on a
+    // still valid mount. Clear only an unsent action the page still owns.
+    if req.port == .Puzzle && !gmpuzzle.dispatchable(s.puzzle, req.editor, req.method) {
+        let _ = gmpuzzle.cancel_unsent(mut s.puzzle, req.editor, req.method)
+        s.changed = true
+        return .None
+    }
+    .Some(move req)
+}
+
 priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, now: u64)
     needs { ipc.Native, routing.Native } fails { contract.Problem } {
     if !s.ctrl.trusted { return }
@@ -236,13 +274,9 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
         transmit(mut s, mut channel, move req, now)?
         return
     }
-    if s.privateCall.take() is .Some(req) {
-        let origin = std.mem.replace(mut s.hosts.control, Ticket {})
-        if origin.host != 0 && !origin_available(s, origin) {
-            reject_request(mut s, req, "access.denied")
-            return
-        }
-        if !privileged(req.port, req.method) { fail issue("access.denied") }
+    if s.privateCall.is_some() {
+        let available = s.hosts.control.host == 0 || origin_available(s, s.hosts.control)
+        let .Some(req) = take_private(mut s, available)? else { return }
         if (req.port == .Activity || req.port == .History) &&
             (req.space != s.space || req.editor != s.active) {
             reject_request(mut s, req, "conflict.version")
