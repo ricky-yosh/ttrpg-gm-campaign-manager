@@ -33,7 +33,7 @@ with a different command.
 
 ### Which reversal does the GM confirm?
 
-`history.status` lists retained keys in order. The [desktop](../../pkg/desktop/history.blood) requests `eligibleOnly: true` so the [owner](../../pkg/history/history.blood) skips stale version guards in either direction. A newer version with identical content still conflicts. Confirm one explicit key at the reviewed head and owner generation. Recheck all guards and constraints on submission. Reject a stale selection without substituting another target. [J1-H.1](journeys.md#j1-history-controls) covers the sequence.
+`history.status` lists retained keys in order. The [desktop](../../pkg/desktop/history.blood) requests `eligibleOnly: true` so the [owner](../../pkg/history/history.blood) skips stale version guards in either direction. A newer version with identical content still conflicts. Confirm one explicit key at the reviewed head and owner generation. Recheck all guards and constraints on submission. Reject a stale selection without substituting another target. Bind every GM entry point to this rule, including [Plans reversals](../audit/settings.md#reversal). [J1-H.1](journeys.md#j1-history-controls) covers the sequence.
 
 For layers and terrain require the same [trusted GM authority](rpc.md#trusted-gm-calls)
 in either direction. Recheck locks, target identity, membership, media and

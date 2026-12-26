@@ -4,7 +4,7 @@
 
 The [native GM window](../../pkg/desktop/window.blood) and [ordinary CLI](../../cmd/campaign/main.blood) share one [Blood owner](../../cmd/owner/main.blood). Only the owner writes the campaign through pure Blood `pkg/bsqlite`. On Mac, only the GM can publish to the read-only [player process](../../cmd/player/main.blood). A separate [helper](../../cmd/puzzle/main.blood) runs private puzzles. Linux runs headless. The [Debug CLI](../../cmd/labtool/main.blood) uses a development-only owner.
 
-Choose a workflow or follow a [queue ID](../../PROGRESS/queue.md#requirements) to its [matrix row](matrix.md) for code and checks. See [run evidence](../../PROGRESS/README.md#find-a-run) for results and limits.
+Read the [source audit](../audit/README.md) for current paths and gaps. Choose a workflow or follow a [queue ID](../../PROGRESS/queue.md#requirements) to its [matrix row](matrix.md) for code and checks. See [run evidence](../../PROGRESS/README.md#find-a-run) for results and limits.
 
 | Workflow | Owning contracts | Acceptance checks |
 | --- | --- | --- |
