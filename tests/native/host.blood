@@ -32,7 +32,7 @@ pub struct Trial {
     swaps: Vec<J> = [],
     counts: J = J {},
     render: bool = false,
-    observations: Vec<J> = [],
+    ahead: Vec<Arrival> = [],
     stamps: Vec<u64> = [],
 }
 
