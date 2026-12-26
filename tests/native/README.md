@@ -89,7 +89,11 @@ It checks the original frame and lease limit across the simulated swap.
 chunk pairs in render trials. It checks every line in order, reconstructs
 the pixels and independently verifies the hash. A blank while waiting for
 delivery still fails. Timestamps mark reads on the observation channel.
-They cannot establish physical display latency or a hardware ACK.
+`ackCaptureNs` starts just before Publish or Resume, after preparing the
+expected plane, and ends when the driver reads the ACK. A mismatched
+Presenter reply records a timestamp and allowlisted method and error kind
+before the assertion. Unknown values stay private. These observations
+cannot establish physical display latency or a hardware ACK.
 
 ## Evidence
 

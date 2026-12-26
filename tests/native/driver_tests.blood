@@ -69,6 +69,12 @@ test "probe loads exactly the sandbox policy bytes embedded in the launcher" {
     assert sandbox_policy(sample) == r#"(version 1)(deny default)(import "dyld-support.sb")"#
 }
 
+test "render failures retain only known presenter methods and error kinds" {
+    assert render_failure("presenter.renew","presenter.state") == obj().s("method","presenter.renew").s("error","presenter.state")
+    assert render_failure("presenter.NEVER-LOG","presenter.state-NEVER-LOG") == obj().s("method","unknown").s("error","unknown")
+    assert render_failure("presenter.stage","") == obj().s("method","presenter.stage").s("error","none")
+}
+
 test "read ahead preserves the render wire, stops at a short line and never consumes past blank" {
     provide { OS } {
         let full = wire(obj().s("generation",repeat("a",32)).s("pixels",repeat("0",CHUNK)))
