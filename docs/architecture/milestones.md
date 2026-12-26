@@ -26,11 +26,12 @@ the Mac window checks below.
 
 **Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and [Pause and Blank fences](presenter.md#serialized-transitions). Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and then qualify [image-only portraits, opt-in captions and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
 
-**Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
-ordered sink are ready, qualify E with the planted leak on both targets.
-After E require [generated paths](presenter-checks.md#qualification-and-replay)
-and the separate [small fault trial](presenter-checks.md#using-debug-for-setup)
-with Debug. Keep these off the critical path for direct J3, the Blood GUI and D.
+**Generated qualification.** After B/T, exercise the owner, CLI, trusted GM
+and ordered sink. Qualify E with the planted leak on both targets. The
+[Linux replay](../../PROGRESS/dev-linux.md#generated-checks) covers only the
+named build and fixture. After E require [generated paths](presenter-checks.md#qualification-and-replay)
+including J3-T.4–5. The [small Debug fault trial](presenter-checks.md#using-debug-for-setup)
+remains proposed. Neither exercise gates direct J3, the Blood GUI or D.
 
 ## GUI and the table
 

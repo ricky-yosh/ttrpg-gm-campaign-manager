@@ -1,5 +1,7 @@
 # Which process trial should I run?
 
+[Linux runs and open failures](../../PROGRESS/dev-linux.md)
+
 [Build both configurations](../../docs/builds.md#build-and-run) · [Verification](../../docs/architecture/verification.md)
 
 **Run one suite for the boundary you changed.** Use a prepared checkout

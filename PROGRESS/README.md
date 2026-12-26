@@ -4,6 +4,9 @@
 
 ## Where to resume
 
+Check the [recovered dev workspaces](dev-linux.md) for the joined tree,
+remaining failures and limits of each target.
+
 1. Find the feature in the [dependency queue](queue.md#requirements). Read its scope, state, prerequisites and evidence by target. A missing qualification limits what you can claim. Independent beta work can continue.
 2. Click the title to open its [matrix row](../docs/architecture/matrix.md), or run `python3 scripts/check-coverage.py --focus Q18` with that Q ID. Follow the owning contract, design references, implementation and tests to the acceptance cases. For UI work, use the [comparison procedure](../docs/architecture/verification.md#ui-completion).
 3. Read the [source walk](../docs/audit/README.md) and [edition decisions](../docs/design/revisions.md) before copying a layout or changing an old test. For example, [Q33](queue.md#q33) is still private. [Q60](queue.md#q60) adds a distinct public path.
