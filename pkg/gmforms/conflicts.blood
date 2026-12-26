@@ -70,7 +70,10 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
         }, send(.Save))
         if s.shortcuts && reason.is_empty() { v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.Save)) }
         let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
-        gmstyle.action(mut v, t, "compare", compare, gmstyle.Control { w }, send(.Compare))
+        gmstyle.action(mut v, t, "compare", compare, gmstyle.Control {
+            role: if s.comparing { .Command } else { .Button }, w,
+        }, send(.Compare))
+        if s.comparing { v.describe(ui.EXPANDED, "") }
         gmstyle.action(mut v, t, "discard", "Discard draft", gmstyle.Control {
             role: .Danger, w, disabled: waiting || composing, name: if composing { "Finish entering text" } else if waiting { "Wait for confirmation" } else { "" },
         }, send(.Discard))
