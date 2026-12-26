@@ -29,7 +29,7 @@ priv fn run_search(mut s: State, mut cmds: ui.Cmds<Msg>) {
     let name = search(s)
     if name.is_empty() { s.notice = "No matching command"; return }
     if client.command(mut s.c, name) {
-        cmds.focus(gmactivity.focus_id(activity_parent()))
+        cmds.focus(gmactivity.focus_id(activity_parent(s.space)))
     } else if name == "Review map proposals" {
         s.authoring = true
         s.offersAt = 0
@@ -141,7 +141,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Map, move effect, mut cmds)?
         }
         .Plan(m) => plan_action(mut s, move m, mut cmds)?
-        .Activity(m) => {
+        .Panel(_, m) | .Activity(m) => {
             if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&
                 (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }

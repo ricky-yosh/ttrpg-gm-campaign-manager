@@ -2,7 +2,7 @@ namespace gmactivity;
 
 /// A stable switch keeps the same native focus target before and after Pin.
 pub fn focus_id(parent: ui.Id) -> ui.Id {
-    parent.child("activity").child("actions").child("pin")
+    parent.child("header").child("actions").child("pin")
 }
 
 priv fn feedback<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -95,13 +95,19 @@ priv fn row_text(c: client.State, ctx: gmview.Context, entry: client.Entry) -> s
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
     if !c.panel.open { return }
     let t = s.theme
-    let box = ui.Box.fill().with_gap(t.gap).with_pad_all(t.gap).with_style(gmstyle.style(mut v, t, .Panel))
+    // Keep the command's focus target reachable even when the history
+    // is scrolled. Reopening Activity must not jump to the newest edit.
+    let panelStyle = gmstyle.style(mut v, t, .Panel)
+    v.col("header", ui.Box.col(t.gap).with_pad_all(t.gap).with_style(panelStyle)) { mut head =>
+        gmstyle.text(mut head, t, "title", "Agent Activity", .Title)
+        let actions = if s.width >= 230.0 * t.scale { head.open_row("actions", ui.Box.row(t.gap)) }
+            else { head.open_col("actions", ui.Box.col(t.gap)) }
+        gmstyle.toggle(mut head, t, "pin", "Pin Activity", c.panel.pinned) { value => send(.Pin(value)) }
+        gmstyle.button(mut head, t, "close", "Close", send(.Close))
+        head.end(move actions)
+    }
+    let box = ui.Box.fill().with_gap(t.gap).with_pad_all(t.gap).with_style(panelStyle)
     v.scroll("activity", box) { mut panel =>
-        gmstyle.text(mut panel, t, "title", "Agent Activity", .Title)
-        panel.row("actions", ui.Box.row(t.gap)) { mut row =>
-            gmstyle.toggle(mut row, t, "pin", "Pin Activity", c.panel.pinned) { value => send(.Pin(value)) }
-            gmstyle.button(mut row, t, "close", "Close", send(.Close))
-        }
         let filters = if s.width >= 254.0 * t.scale { panel.open_row("actors", ui.Box.row(4.0)) }
             else { panel.open_col("actors", ui.Box.col(4.0)) }
         for actor in ["", "agent", "human"] {
