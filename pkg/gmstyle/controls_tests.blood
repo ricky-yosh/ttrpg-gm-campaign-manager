@@ -1,0 +1,134 @@
+namespace gmstyle;
+
+priv struct Sample {
+    theme: Theme,
+    overrideRole: Role = .Confirm,
+    selected: bool = false,
+    hits: Vec<u64> = [],
+}
+
+priv fn draw(s: Sample, mut v: ui.View<u64>) {
+    let stack = v.open_col("root", ui.Box.fill().with_gap(s.theme.gap))
+    defer v.end(move stack)
+    let t = s.theme
+    text(mut v, t, "title", "Briar Glen", .Title)
+    button(mut v, t, "first", "First", 1)
+    action(mut v, t, "confirm", "Save", Control { role: s.overrideRole }, 2)
+    button(mut v, t, "last", "Last", 3)
+    action(mut v, t, "off", "Unavailable", Control { disabled: true, name: "Waiting for the owner" }, 4)
+    action(mut v, t, "tab", "Notes", Control { role: .Tab, selected: true }, 5)
+    action(mut v, t, "row", "Millers’ Guild · Briar Glen · faction:oak", Control { role: .List, w: .Fill, selected: s.selected }, 6)
+    icon(mut v, t, "world", "map", "World map", true, 32.0, 7)
+    toggle(mut v, t, "grid", "Show grid", true) { _ => 8 }
+    field(mut v, t, "filter", "Find a record", ui.TextField {}) { move _change => 9 }
+}
+
+priv fn record(mut s: Sample, move hit: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> {
+    s.hits.push(hit)
+    cmds
+}
+
+priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
+
+priv fn assert_contrast(fg: Option<ui.Color>, bg: Option<ui.Color>) {
+    let .Some(ink) = fg else { assert false; return }
+    let .Some(fill) = bg else { assert false; return }
+    let a = luminance(ink)
+    let b = luminance(fill)
+    assert (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) >= 4.5
+}
+
+test "Sea Glass resolves contrast, hover, focus and reduced motion in both private themes" {
+    let regular = sea_glass(Preferences {})
+    let contrast = sea_glass(Preferences { scale: 1.5, contrast: true, reduced: true })
+    assert regular.bank.len() == 1 && contrast.bank.len() == 1
+    assert appearance(regular, .Chrome).bg != appearance(regular, .Panel).bg
+    for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled] {
+        let a = appearance(regular, role)
+        let b = appearance(contrast, role)
+        assert a.font.size_pt < b.font.size_pt && b.transition is .Snap && b.snap_children
+        assert a.bg != b.bg || a.color != b.color
+        for st in [a, b] {
+            assert st.pressed_border.is_some() && st.hover_border.is_some()
+            assert_contrast(st.color, st.bg)
+            assert_contrast(st.color, st.hover_bg)
+            assert_contrast(st.pressed_color, st.pressed_bg)
+        }
+    }
+    for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title] {
+        assert_contrast(appearance(regular, role).color, appearance(regular, .Chrome).bg)
+        assert_contrast(appearance(contrast, role).color, appearance(contrast, .Chrome).bg)
+    }
+}
+
+test "one local override leaves siblings, hit targets, VoiceOver actions and keyboard focus intact" {
+    let s = Sample { theme: sea_glass(Preferences {}) }
+    let scene = ui.Scene.open<u64>(80, 240.0, 540.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let first = root.child("first")
+    let save = root.child("confirm")
+    let last = root.child("last")
+    let off = root.child("off")
+    let rail = root.child("world")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    let .Some(i) = scene.slab.shown.find(first) else { assert false; return }
+    let .Some(j) = scene.slab.shown.find(save) else { assert false; return }
+    let .Some(k) = scene.slab.shown.find(last) else { assert false; return }
+    let original = scene.slab.shown.style[i]
+    assert original.with_focus_for(last) == scene.slab.shown.style[k] && original.bg != scene.slab.shown.style[j].bg
+    let .Some(rect) = scene.rect_of(first) else { assert false; return }
+    scene.input_with(mut s, .Down { x: rect.x + 4.0, y: rect.y + 4.0 }, draw, record)
+    scene.input_with(mut s, .Up { x: rect.x + 4.0, y: rect.y + 4.0 }, draw, record)
+    scene.input_with(mut s, .Activate(save), draw, record)
+    scene.input_with(mut s, .Activate(off), draw, record)
+    scene.input_with(mut s, .Focus(last), draw, record)
+    scene.input_with(mut s, .Key { key: .Space }, draw, record)
+    assert s.hits == [1, 2, 3]
+    s.overrideRole = .Danger
+    s.theme = sea_glass(Preferences { contrast: true, reduced: true })
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.focused() == last && scene.rect_of(first) == .Some(rect)
+    assert scene.slab.shown.style[i].bg != original.bg
+    assert scene.slab.shown.style[i].with_focus_for(last) == scene.slab.shown.style[k]
+    assert scene.slab.shown.style[j] == appearance(s.theme, .Danger).with_focus_for(save)
+    assert scene.a11y.speak(off).contains("Unavailable")
+    assert scene.a11y.speak(off).contains("Waiting for the owner")
+    assert scene.a11y.speak(rail.child("action")).contains("World map")
+    assert scene.a11y.node(rail.child("glyph")).is_none() && scene.a11y.node(rail.child("mark")).is_none()
+    let .Some(tab) = scene.a11y.node(root.child("tab")) else { assert false; return }
+    let .Some(row) = scene.a11y.node(root.child("row")) else { assert false; return }
+    let .Some(grid) = scene.a11y.node(root.child("grid")) else { assert false; return }
+    let .Some(filter) = scene.a11y.node(root.child("filter")) else { assert false; return }
+    assert tab.role is .Button && (tab.flags & ui.SELECTED) != 0
+    assert row.role is .Button && filter.role is .TextField && grid.role is .Switch && (grid.flags & ui.CHECKED) != 0
+    assert (row.flags & ui.SELECTABLE) != 0 && (row.flags & ui.SELECTED) == 0
+    scene.input_with(mut s, .Activate(root.child("row")), draw, record)
+    scene.input_with(mut s, .Activate(rail.child("action")), draw, record)
+    scene.input_with(mut s, .Activate(root.child("grid")), draw, record)
+    assert s.hits == [1, 2, 3, 6, 7, 8]
+}
+
+test "largest text wraps selected lists with a visible keyboard anchor on every enabled control" {
+    let s = Sample { theme: sea_glass(Preferences { scale: 2.0, contrast: true, reduced: true }), selected: true }
+    let scene = ui.Scene.open<u64>(80, 222.0, 1280.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let row = root.child("row")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    let .Some(item) = scene.a11y.node(row) else { assert false; return }
+    assert (item.flags & ui.SELECTABLE) != 0 && (item.flags & ui.SELECTED) != 0
+    let .Some(rect) = scene.rect_of(row) else { assert false; return }
+    assert rect.w <= 222.0 && rect.h > s.theme.control
+    assert scene.a11y.speak(row).contains("faction:oak")
+    for id in [root.child("first"), row, root.child("world").child("action"), root.child("grid"), root.child("filter")] {
+        scene.input_with(mut s, .Focus(id), draw, record)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+        let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
+        assert scene.focused() == id && scene.slab.shown.style[i].focus_for == id
+        assert scene.slab.shown.focus_anchor.to_u64() == i
+    }
+}

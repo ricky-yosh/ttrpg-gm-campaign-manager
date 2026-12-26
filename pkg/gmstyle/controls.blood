@@ -1,0 +1,92 @@
+namespace gmstyle;
+
+pub struct Control {
+    pub role: Role = .Button,
+    pub w: ui.Sizing = .Hug,
+    pub h: ui.Sizing = .Hug,
+    pub selected: bool = false,
+    pub disabled: bool = false,
+    pub name: str = "",
+}
+
+/// A disabled action has no message route, including through accessibility
+/// activation. A wide list cell uses a wrapping text target for long names.
+pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Control, move msg: M) {
+    let role = if spec.disabled { Role.Disabled } else if spec.selected { Role.Active } else { spec.role }
+    let st = appearance(t, role)
+    if spec.role == .List { st.text_align = .Some(.Left) }
+    if !spec.disabled { st.focus_for = v.scope_id().child(key) }
+    let id = v.style(st)
+    let text = if spec.selected { "✓ $label" } else { label.clone() }
+    let flags: u8 = if spec.selected { ui.SELECTABLE | ui.SELECTED } else if spec.role is .Tab | .List { ui.SELECTABLE } else { 0 }
+    if spec.disabled {
+        v.text_box(key, text, spec.w, spec.h, id)
+        v.describe(flags | ui.DISABLED, spec.name)
+        return
+    }
+    if spec.w is .Fill && spec.h is .Hug {
+        v.text_box(key, text, spec.w, spec.h, id)
+        v.on_click(move msg)
+    } else {
+        v.button_box(key, text, spec.w, spec.h, id, move msg)
+    }
+    if flags != 0 || !spec.name.is_empty() { v.describe(flags, spec.name) }
+}
+
+pub fn button<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, move msg: M) {
+    action(mut v, t, key, label, Control {}, move msg)
+}
+
+pub fn toggle<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, checked: bool, send: |bool| -> M) {
+    check(mut v, t, key, label, checked, send(!checked))
+}
+
+pub fn check<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, checked: bool, move msg: M) {
+    let st = appearance(t, if checked { .Active } else { .Button }).with_focus_for(v.scope_id().child(key))
+    let mark = if checked { "✓" } else { "○" }
+    v.button_box(key, "$mark $label", .Fill, .Fixed { pt: t.control }, v.style(st), move msg)
+    v.describe_switch(checked)
+}
+
+pub fn field<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, f: ui.TextField, send: |move ui.FieldChange| -> M) {
+    let spec = field_spec(mut v, t, key)
+    v.text_field(key, label, f, spec, send)
+}
+
+pub fn field_spec<M>(mut v: ui.View<M>, t: Theme, key: str) -> ui.FieldSpec {
+    let st = appearance(t, .Field).with_focus_for(v.scope_id().child(key))
+    ui.FieldSpec { style: v.style(st), font: .Some(st.font), h: .Fixed { pt: t.control + 4.0 } }
+}
+
+pub fn text<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, role: Role) {
+    let id = style(mut v, t, role)
+    v.text_box(key, label, .Fill, .Hug, id)
+    if role == .Title { v.describe_heading() }
+}
+
+/// Only the named button owns a hit target and VoiceOver action. The
+/// decorative system symbol and selected indicator never enter traversal.
+pub fn icon<M>(mut v: ui.View<M>, t: Theme, key: str, symbol: str, name: str, selected: bool, size: f32, move msg: M) {
+    let stack = v.open_stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } })
+    defer v.end(move stack)
+    let st = appearance(t, if selected { .Active } else { .Tab })
+    let ink = st.color ?? ui.Color.clear()
+    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    st.pad = ui.Insets.zero()
+    st.focus_for = v.scope_id().child("action")
+    st.pressed_bg = st.hover_bg
+    v.button_box("action", name, .Fill, .Fill, v.style(st), move msg)
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    let side = size * 0.55
+    v.col("glyph", ui.Box { h: .Fill, pad: ui.Insets.all((size - side) / 2.0) }) { mut v =>
+        v.decorative()
+        v.system_symbol("icon", symbol, side, side * 0.9, ui.FACE_MEDIUM, .Color { color: ink })
+    }
+    if selected {
+        let line = v.style(ui.Style { bg: .Some(ink) })
+        v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
+            v.decorative()
+            v.rect("selection", ui.Box { style: line, w: .Fixed { pt: 2.0 }, h: .Fill })
+        }
+    }
+}
