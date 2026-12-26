@@ -30,29 +30,73 @@ priv fn timely(mut receiver: presenter.Receiver, limit: u64, now: u64) -> bool {
     !presenter.expired(mut receiver, now) && now < limit
 }
 
+// Render trials keep this independent of the observation socket. Only
+// monotonic times, byte counts and fixed step names reach the trace.
+@derive(std.Json)
+priv struct Handoff {
+    messages: u64 = 0,
+    bytes: u64 = 0,
+    readMs: u64 = 0,
+    observedMs: u64 = 0,
+    slowestWriteMs: u64 = 0,
+    decodedMs: u64 = 0,
+    deadlineMs: u64 = 0,
+    readyMs: u64 = 0,
+    swappedMs: u64 = 0,
+    ackMs: u64 = 0,
+}
+
+priv fn timing(step: str, handoff: Handoff, now: u64) -> str {
+    "{\"timeNs\":${now*1000000},\"kind\":\"render-receiver\",\"value\":{\"step\":${std.json.encode(step)},\"handoff\":${std.json.encode(handoff)}}}\n"
+}
+
+priv fn report(step: str, handoff: Handoff) needs { ipc.Native, std.sys.Stdio } {
+    assert (try std.sys.Stdio.write_out(timing(step, handoff, ipc.now_ms()))).is_ok()
+}
+
 /// One synthetic route per generation. Keep the production receiver,
 /// deadlines, image decoder and ACK bytes in the path. The capture stream
 /// is the test display. A failed handoff must never acknowledge a swap.
-priv fn capture() needs { ipc.Native, vault.Native } fails { contract.Problem } {
+priv fn capture(trace: bool) needs { ipc.Native, vault.Native, std.sys.Stdio } fails { contract.Problem } {
     let player = ipc.channel(3)?
     defer { ipc.close(move player) }
     let sink = ipc.channel(4)?
     defer { ipc.close(move sink) }
     let receiver = presenter.Receiver.new()
+    let handoff = Handoff {}
+    let step = "expired"
     defer {
         presenter.blank(mut receiver)
         let _ = try ipc.write(mut sink, "{\"kind\":\"blank\"}\n", 500)
+        if trace { report(step, handoff) }
     }
     while !presenter.expired(mut receiver, ipc.now_ms()) {
         let frame = ipc.read(mut player, 25) catch {
             e => {
                 if e.kind == "ipc.timeout" { continue }
-                if e.kind == "ipc.closed" { return }
+                if e.kind == "ipc.closed" { step = "closed"; return }
+                step = "read"
                 fail e
             }
         }
-        packet(mut sink, "wire", frame)?
+        step = "wire"
+        handoff.messages += 1
+        handoff.bytes += frame.len()
+        handoff.readMs = ipc.now_ms()
+        handoff.observedMs = 0
+        handoff.decodedMs = 0
+        packet(mut sink, "wire", frame) catch {
+            e => {
+                if e.kind == "ipc.timeout" { step = "wire-timeout" }
+                fail e
+            }
+        }
+        handoff.observedMs = ipc.now_ms()
+        handoff.slowestWriteMs = std.num.max(handoff.slowestWriteMs, handoff.observedMs-handoff.readMs)
+        step = "decode"
         let delivery = presenter.receive(mut receiver, frame, ipc.now_ms()) { s => vault.digest(s) }?
+        handoff.decodedMs = ipc.now_ms()
+        handoff.deadlineMs = presenter.deadline(receiver)
         if !delivery.ack.is_empty() {
             // expired() consumes the frame deadline after a complete decode.
             // Retain the earlier bound through the simulated display handoff.
@@ -60,12 +104,24 @@ priv fn capture() needs { ipc.Native, vault.Native } fails { contract.Problem } 
             let (width, height) = presenter.size(receiver)
             let display = swap_record(width, height, presenter.rgb(receiver), delivery.redraw)
             let swap = std.json.encode(display)
-            if !timely(mut receiver, limit, ipc.now_ms()) { return }
+            step = "before-swap"
+            handoff.readyMs = ipc.now_ms()
+            if !timely(mut receiver, limit, handoff.readyMs) { return }
+            step = "swap"
             ipc.write(mut sink, "$swap\n", 500)?
-            if !timely(mut receiver, limit, ipc.now_ms()) { return }
+            step = "before-ack"
+            handoff.swappedMs = ipc.now_ms()
+            if !timely(mut receiver, limit, handoff.swappedMs) { return }
+            step = "ack"
             ipc.write(mut player, delivery.ack, 0)?
+            handoff.ackMs = ipc.now_ms()
+            step = "observe-ack"
             packet(mut sink, "ack", delivery.ack)?
+            if trace { report("sent", handoff) }
+            handoff = Handoff {}
         }
+        step = "done"
         ipc.write(mut sink, "{\"kind\":\"done\"}\n", 500)?
+        step = "expired"
     }
 }

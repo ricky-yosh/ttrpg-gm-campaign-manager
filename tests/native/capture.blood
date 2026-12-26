@@ -9,7 +9,10 @@ priv fn blank_event() -> J { obj().s("kind","blank") }
 priv fn wire(packet: J) -> J { obj().s("kind","wire").s("raw","${packet.raw()}\n").put("value",packet) }
 priv fn lowercase_hex(s: str) -> bool {
     if s.is_empty() { return false }
-    for c in s.chars() { if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false } }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
     true
 }
 priv fn fingerprint(pixels: str, width: u64, height: u64) -> str {
@@ -26,7 +29,7 @@ pub fn Trial.status(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } { t
 @derive(std.Default)
 priv struct Arrival { raw: str, at: u64 }
 priv fn arrival(mut sink: Stream) -> Arrival needs { OS } {
-    let raw = sink.line()
+    let raw = sink.line_or_eof(MAX_FRAME,now()+30000)
     Arrival { raw, at: OS.ns() }
 }
 priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
@@ -54,13 +57,15 @@ priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
 pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     let seen = std.mem.take(mut t.started)
     let matched = false
-    let batch: Vec<Arrival> = if t.render { render_arrivals(mut t.sink) } else { [] }
+    let batch = std.mem.take(mut t.ahead)
+    if t.render && batch.is_empty() { batch = render_arrivals(mut t.sink) }
     let pos: u64 = 0
     while true {
         let item = if pos < batch.len() {
             pos += 1
             std.mem.take(mut batch[pos-1])
         } else { arrival(mut t.sink) }
+        assert !item.raw.is_empty()
         let observation = decode(item.raw,MAX_FRAME)
         let kind = observation.text("kind")
         if kind == "done" {
@@ -88,12 +93,15 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             }
             t.parts = ""
         }
-        if t.render {
-            t.stamps.push(item.at)
-            t.observations.push(observation.clone())
-        } else { t.record_player(observation) }
+        if t.render { t.stamps.push(item.at) } else { t.record_player(observation) }
         seen.push(observation)
-        if kind == "blank" { assert barrier.value.is_null(); break }
+        if kind == "blank" {
+            if t.render && !barrier.value.is_null() {
+                event("render-interrupted",obj().n("observations",seen.len()).n("partialDigits",t.parts.len()).n("blankNs",item.at))
+            }
+            assert barrier.value.is_null()
+            break
+        }
     }
     assert pos == batch.len()
     seen
@@ -106,14 +114,22 @@ pub fn Trial.blank(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env }
     assert t.receiver.finish().code == 0
     seen
 }
-pub fn Trial.attach_receiver(mut t: Trial) needs { OS } {
+pub fn Trial.attach_receiver(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.receiver.pid <= 0 && !t.routes.is_empty()
     let route = t.routes[0]
     t.routes = t.routes.slice(1,t.routes.len())
     let (sink, child) = pair(true)
     let cmd = command(t.root,[t.lab.clone(),"--receiver"])
     cmd.pass = [route,child]
-    t.receiver = cmd.start()
+    if t.render {
+        // Retain receiver timing even if a blocked observation fails before
+        // its first complete line. The child receives only an open log handle.
+        let .Ok(log) = try std.sys.Fs.open("${env("TRIAL_LOG")}/events.jsonl",.Append) else { assert false; return }
+        cmd.args[1] = "--render-receiver"
+        cmd.bridge = log.borrow().raw_fd()
+        t.receiver = cmd.start()
+        assert (try std.sys.Fs.close(move log)).is_ok()
+    } else { t.receiver = cmd.start() }
     t.receiver.close_in()
     close(route)
     close(child)
@@ -134,10 +150,45 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     t.started = t.capture(initial)
     status
 }
+// A readable control socket can still contain only part of a reply. Leave
+// all control bytes in its stream for the normal bounded RPC decoder.
+priv fn observed_first(sink: Stream, mut control: Stream) -> bool needs { OS } {
+    let end = now()+30000
+    let scanned: u64 = 0
+    while true {
+        let n = control.pending.len()
+        if n > MAX_FRAME || std.bytes.find_byte(control.pending,scanned,n,10) < n { return false }
+        if !sink.pending.is_empty() { return true }
+        let start = now()
+        assert start < end
+        let ready = OS.poll([control.fd,sink.fd],(end-start).to_i32())
+        if ready == 2 { return true }
+        assert ready == 1
+        let bytes = chunk(control.fd,65536,end)
+        assert !bytes.is_empty()
+        scanned = n
+        control.pending.push_bytes(bytes)
+    }
+    false
+}
+pub fn Trial.observe_call(mut t: Trial, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = t.control.send_request(method,params,"")
+    // Read ahead once across promotion and its lease barrier. Keep every
+    // arrival and original timestamp until both replies have been checked.
+    if t.render && t.ahead.is_empty() && observed_first(t.sink,mut t.control.reader) {
+        t.ahead = render_arrivals(mut t.sink)
+        // Keep a truncated observation fatal, but record a rejected renewal
+        // too. An aborted write can close the sink before the reply arrives.
+        if t.ahead[t.ahead.len()-1].raw.is_empty() {
+            event("render-truncated",obj().n("lines",t.ahead.len()-1).n("partialBytes",t.sink.pending.len()))
+        }
+    }
+    t.control.response(request,"")
+}
 pub fn Trial.drain(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     t.deadline = std.num.max(now()+4500,t.deadline+1)
     let marker = lease(t.generation,t.deadline)
-    let _ = t.control.call("presenter.renew",marker)
+    let _ = t.observe_call("presenter.renew",marker)
     let result = t.capture(marker)
     while t.status().yes("pending") { assert now() < t.deadline }
     result

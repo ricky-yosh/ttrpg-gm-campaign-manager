@@ -25,8 +25,8 @@ pub fn main() -> u8 {
         try {
             if args.is_empty() {
                 provide { puzzlerun.Native } { launch()? }
-            } else if args.len() == 1 && args[0] == "--receiver" {
-                capture()?
+            } else if args.len() == 1 && (args[0] == "--receiver" || args[0] == "--render-receiver") {
+                capture(args[0] == "--render-receiver")?
             } else {
                 return 2
             }

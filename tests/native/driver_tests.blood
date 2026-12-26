@@ -115,3 +115,36 @@ test "read ahead preserves the render wire, stops at a short line and never cons
         assert partial.len() == 2 && partial[1].raw == blank && utf8(stop.pending) == done
     }
 }
+
+test "observer progress can precede a control reply without consuming or reordering either stream" {
+    provide { OS } {
+        let (reader,writer) = pair(true)
+        let (gm,owner) = pair(true)
+        defer { close(reader); close(writer); close(gm); close(owner) }
+        let sink = Stream { fd: reader }
+        let control = Stream { fd: gm }
+        send(writer,"first\nsecond\n")
+        assert observed_first(sink,mut control)
+        assert sink.line() == "first\n"
+        assert observed_first(sink,mut control)
+        assert sink.line() == "second\n"
+        send(owner,"partial")
+        send(writer,"while-waiting\n")
+        assert observed_first(sink,mut control)
+        assert sink.line() == "while-waiting\n"
+        send(owner," reply\n")
+        assert !observed_first(sink,mut control)
+        assert control.line() == "partial reply\n"
+        control.pending.push_bytes("earlier\n")
+        sink.pending.push_bytes("third\n")
+        assert !observed_first(sink,mut control) && control.line() == "earlier\n"
+        assert observed_first(sink,mut control) && sink.line() == "third\n"
+        send(writer,"truncated")
+        assert OS.shutdown(writer,1) == 0
+        assert observed_first(sink,mut control)
+        let cut = render_arrivals(mut sink)
+        assert cut.len() == 1 && cut[0].raw.is_empty() && utf8(sink.pending) == "truncated"
+        send(owner,"denied\n")
+        assert control.line() == "denied\n"
+    }
+}

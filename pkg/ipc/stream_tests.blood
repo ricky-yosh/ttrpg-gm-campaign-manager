@@ -22,6 +22,24 @@ test "single trailing LF and inclusive frame boundary" {
     assert !framed("b$frame")
 }
 
+test "a partial scan at a nonzero offset stops at the exact limit before any later LF" {
+    let payload = Vec.filled<u8>(FRAME_LIMIT - 1, 'x')
+    for tail in ["\n", "y\n"] {
+        let q = Queue {}
+        assert queue_append(mut q, "first\n")
+        assert queue_append(mut q, payload)
+        assert queue_ready(mut q) && queue_line(mut q)? == "first\n"
+        assert !queue_ready(mut q)
+        assert queue_append(mut q, "x") && !queue_ready(mut q)
+        assert queue_append(mut q, "${tail}next\n")
+        assert queue_ready(mut q) && q.scan == q.start + FRAME_LIMIT
+        if tail == "\n" {
+            assert queue_line(mut q)?.len() == FRAME_LIMIT + 1
+            assert queue_ready(mut q) && queue_line(mut q)? == "next\n"
+        } else { assert (try queue_line(mut q)).is_err() }
+    }
+}
+
 test "fragmented UTF-8 and multiple frames preserve exact ordered bytes" (seed: u64) {
     let first = "{\"name\":\"樹🌳\"}\n"
     let second = "{\"text\":\"a\\nb\"}\n"

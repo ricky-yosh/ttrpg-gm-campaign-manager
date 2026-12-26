@@ -122,6 +122,13 @@ pub fn Stream.line_limit(mut s: Stream, cap: u64) -> str needs { OS } {
     s.line_by(cap,now()+30000)
 }
 pub fn Stream.line_by(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
+    let raw = s.line_or_eof(cap,end)
+    assert !raw.is_empty()
+    raw
+}
+// Every line includes LF. An empty result marks EOF, leaving any partial
+// bytes in pending. Only the observer may defer that failure until RPC read.
+pub fn Stream.line_or_eof(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
     let start: u64 = 0
     while true {
         let n = s.pending.len()
@@ -134,7 +141,7 @@ pub fn Stream.line_by(mut s: Stream, cap: u64, end: u64) -> str needs { OS } {
         }
         assert n <= cap
         let more = chunk(s.fd, 65536, end)
-        assert !more.is_empty()
+        if more.is_empty() { return "" }
         start = n
         s.pending.push_bytes(more)
     }
