@@ -142,6 +142,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Plan(m) => plan_action(mut s, move m, mut cmds)?
         .Panel(_, m) | .Activity(m) => {
+            if m is .Back { replay_back(mut s, mut cmds); return }
+            if m is .Replay { .. } && !replay_ready(s) { return }
             if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&
                 (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }

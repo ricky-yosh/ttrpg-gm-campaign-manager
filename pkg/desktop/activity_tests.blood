@@ -1,11 +1,15 @@
 namespace desktop;
 
 priv fn activity_desk(width: f32) -> State fails { contract.Problem } {
+    activity_document(width, 13)?
+}
+
+priv fn activity_document(width: f32, count: u64) -> State fails { contract.Problem } {
     let s = arranged()?
     s.width = width
     s.hosts.entries[0].phase = .Mounted
     s.hosts.entries[0].info.focused = true
-    let lines = std.text.repeat("At the mill\n", 13)
+    let lines = std.text.repeat("At the mill\n", count)
     s.c.cache.rows.insert("session:s", contract.Row { id:"session:s", version:"1",
         body: std.json.encode(model.Prep { name:"Inn", text: lines }) })
     s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1",
@@ -20,16 +24,22 @@ priv fn activity_desk(width: f32) -> State fails { contract.Problem } {
 
 /// A committed CLI edit, delivered via the ordinary incremental data path.
 priv fn activity_move(mut s: State, actor: str, x: u64, y: u64) fails { contract.Problem } {
+    let pin = maps.Pin { map:"map:m", label:"Mill", x, y }
+    activity_change(mut s, actor, "pin.move", "pin:p", std.json.encode(pin), "1")?
+}
+
+priv fn activity_change(mut s: State, actor: str, method: str, id: str, body: str, geometry: str)
+    fails { contract.Problem } {
     let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
     let revision = s.c.cache.cursor + 1
-    let after = contract.Row { id:"pin:p", version:"$revision",
-        body: std.json.encode(maps.Pin { map:"map:m", label:"Mill", x, y }) }
-    let access = audit.classify(after, maps.links(after)?, s.c.cache.rows)?
-    let .Some(before) = s.c.cache.rows.lookup("pin:p") else { fail mismatch() }
+    let after = contract.Row { id:id.clone(), version:"$revision", body:body.clone() }
+    let .Some(before) = s.c.cache.rows.lookup(id) else { fail mismatch() }
+    let oldAccess = audit.classify(before, maps.links(before)?, s.c.cache.rows)?
+    let newAccess = audit.classify(after, maps.links(after)?, s.c.cache.rows)?
     let group = contract.Group {
         campaign:"c", epoch:"e", revision:"$revision", key:"move-$revision", actor:actor.clone(),
-        origin:"cli", method:"pin.move",
-        changes:[contract.Change { before, after, oldAccess:access.clone(), newAccess:access, geometry:"1" }],
+        origin:"cli", method:method.clone(),
+        changes:[contract.Change { before, after, oldAccess, newAccess, geometry:geometry.clone() }],
     }
     let stream = sync.stream()
     let request = sync.Request { binding:b.clone(), allowed:true, nowMs:revision+100 }

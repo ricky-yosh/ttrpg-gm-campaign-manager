@@ -1,0 +1,454 @@
+namespace desktop;
+
+priv fn replay_fixture() -> State fails { contract.Problem } {
+    let s = activity_document(1760.0, 30)?
+    s.height = 1120.0
+    s.c.cache.rows.insert("map:a", contract.Row { id:"map:a", version:"1",
+        body:std.json.encode(maps.MapRecord { name:"Village", width:64, height:64 }) })
+    for id in ["pin:a", "pin:b"] {
+        let x: u64 = if id == "pin:a" { 24 } else { 40 }
+        s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(), version:"1",
+            body:std.json.encode(maps.Pin { map:"map:a", label:id.clone(), x, y:28 }) })
+    }
+    s.c.cache.rows.insert("location:f", contract.Row { id:"location:f", version:"1", body:r#"{"name":"Ferry"}"# })
+    activity_move(mut s, "agent", 5, 5)?
+    activity_change(mut s, "unknown", "campaign.edit", "location:f", r#"{"name":"North Bridge"}"#, "")?
+    activity_move(mut s, "human", 6, 6)?
+    assert client.command(mut s.c, "Agent Activity")
+    client.pin(mut s.c, true)
+    let rows = client.entries(s.c)
+    assert rows.len() == 3 && rows[0].actor == "human" && rows[1].actor == "unknown" && rows[2].actor == "agent"
+    client.filter(mut s.c, "human")?
+    assert client.entries(s.c).len() == 1 && client.entries(s.c)[0].revision == 4
+    client.filter(mut s.c, "agent")?
+    assert client.entries(s.c).len() == 1 && client.entries(s.c)[0].revision == 2
+    resize(mut s)
+    s
+}
+
+priv fn replay_count(s: State) -> u64 {
+    let count: u64 = 0
+    for pane in s.layout.tree.panes {
+        if gmlayout.home(s.layout, pane.id) == s.space {
+            for tab in pane.tabs { if tab.binding.kind == .Map { count += 1 } }
+        }
+    }
+    count
+}
+
+// Rune's ASCII speak() helper replaces every non-ASCII byte with '?'.
+// Check the full UTF-8 text that the mounted accessibility node owns.
+priv fn replay_label(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(label) = scene.a11y.node(id) else { return "" }
+    let start = label.label_at.to_u64()
+    let end = start + label.label_len.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..end]) ?? ""
+}
+
+priv fn replay_view(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell,
+                     mut runner: ui.app.Runner<u64, Msg>) {
+    redraw(mut s, mut runner, 150)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+}
+
+test "J2-L.8 Show on Map reuses one destination, preserves another workspace and returns to a scrolled session" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        for route in ["closed", "nested", "notes"] {
+            let nested = route == "nested"
+            let notes = route == "notes"
+            let s = replay_fixture()?
+            let origin = s.active
+            let area = layout_area(s)
+            assert gmlayout.create(mut s.layout, "Prep", .Book)
+            let second = gmlayout.active(s.layout)
+            gmlayout.bind(mut s.layout, second, .Map, "map:m")
+            materialize(mut s)
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s, .Board(.Zoom(true)), mut cmds)?
+            update(mut s, .Board(.Zoom(true)), mut cmds)?
+            client.edit_for(mut s.c, second, "session:s", r#"{"name":"Inn","text":"Different notes in Prep"}"#)?
+            let untouched = gmmap.bookmark(s.board)
+            assert gmlayout.switch_to(mut s.layout, 1)
+            materialize(mut s)
+            assert s.active == origin && panel(s)
+            let destination: u64 = 0
+            let camera = gmmap.bookmark(s.board)
+            if nested {
+                assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind:.Map, target:"map:a" }, area)
+                destination = gmlayout.active(s.layout)
+                materialize(mut s)
+            } else if notes {
+                destination = origin
+                s.notes = true
+                gmmap.select(mut s.board, s.c, "map:a")?
+                navigate(mut s, .Map)
+                refresh(mut s)
+            }
+            if nested || notes {
+                update(mut s, .Board(.Marker(true)), mut cmds)?
+                update(mut s, .Board(.Zoom(true)), mut cmds)?
+                update(mut s, .Board(.Choose(.Pan)), mut cmds)?
+                update(mut s, .Board(.More), mut cmds)?
+                let zoomed = gmmap.bookmark(s.board)
+                update(mut s, .Board(.Adjust(.Left)), mut cmds)?
+                camera = gmmap.bookmark(s.board)
+                assert camera != zoomed
+            }
+            if nested {
+                assert gmlayout.split(mut s.layout, 2, .Bottom, gmlayout.Binding { kind:.Records, target:"session:s" }, area)
+                assert gmlayout.activate(mut s.layout, origin)
+                materialize(mut s)
+            }
+            let original = s.layout.tree.clone()
+            let h = hold_display(mut s)?
+            let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let host = ui.FakeShell {}
+            replay_view(mut s, mut scene, mut host, mut runner)
+            let body = layout_parent(origin).child("workspace").child("forms").child("records").child("session:s").child("body")
+            let field = activity_type(mut s, mut scene, mut host, body)?
+            let before = scene.rect_of(field)
+            let scroll = scene.scroll_of(body)
+            let input = client.input(s.c, origin)
+            let drafts = s.c.drafts.clone()
+            let group = activity_parent(s.space).child("activity").child("group").index(2)
+            activity_click(mut s, mut scene, group.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            assert s.c.panel.selected == 2 && s.back.is_none()
+            assert s.ctx.detail is .Some(detail) && !detail.overlay && detail.movement.is_some()
+            assert replay_label(scene, group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+            activity_click(mut s, mut scene, group.child("dismiss"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            assert s.c.panel.open && s.c.panel.pinned && s.c.panel.selected == 0 && s.ctx.detail.is_none()
+            assert s.active == origin && s.layout.tree == original && client.input(s.c, origin) == input
+            activity_click(mut s, mut scene, group.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            for pass in 0..2 {
+                activity_click(mut s, mut scene, group.child("show"))?
+                replay_view(mut s, mut scene, mut host, mut runner)
+                if route == "closed" && pass == 0 { destination = s.active }
+                assert s.active == destination && (destination == origin) == notes && gmlayout.active(s.layout) == destination
+                assert s.tab == .Map && s.ctx.map == "map:m" && s.back.is_some() && replay_count(s) == 1
+                assert client.input(s.c, origin) == input && s.c.drafts == drafts
+                let board = layout_parent(destination).child("workspace").child("map").child("panel").child("canvas")
+                let ghost = board.child("comparison-pin:p")
+                assert s.ctx.detail is .Some(replay) && replay.overlay && replay.revision == 2
+                assert scene.rect_of(ghost.child("before").child("label")).is_some()
+                assert scene.rect_of(ghost.child("after").child("label")).is_some()
+                assert scene.control(ghost).is_none() && scene.control(ghost.child("before")).is_none()
+                assert scene.rect_of(board.child("figures").child("pin:p")).is_some()
+                assert s.editors.get_view(second) is .Some(other) && gmmap.bookmark(other.board) == untouched
+                assert_held(s, mut h)
+            }
+            activity_click(mut s, mut scene, group.child("back"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            assert s.active == origin && gmlayout.active(s.layout) == origin
+            assert s.tab == (if notes { Pane.Map } else { Pane.Records })
+            assert scene.focused() == field && scene.scroll_of(body) == scroll && scene.rect_of(field) == before
+            assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+            assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+            assert client.input(s.c, origin) == input && s.c.drafts == drafts && s.c.cache.cursor == 4
+            assert s.c.panel.pinned && s.c.panel.selected == 0 && s.ctx.detail.is_none() && replay_count(s) == 1
+            if nested || notes { assert s.layout.tree == original }
+            if nested {
+                assert s.editors.get_view(destination) is .Some(previous) && gmmap.bookmark(previous.board) == camera
+            }
+            if notes { assert gmmap.bookmark(s.board) == camera && s.ctx.map == "map:a" }
+            assert s.editors.get_view(second) is .Some(other) && gmmap.bookmark(other.board) == untouched
+            assert client.draft(s.c, second, "session:s") is .Some(draft) && draft.local.contains("Different notes in Prep")
+            assert_held(s, mut h)
+            scene.input_with(mut s, .Commit { text:"Y", composed:false }, command_view, command_input)
+            assert client.draft(s.c, origin, "session:s") is .Some(d) && d.local.contains("At the mill雪Y")
+        }
+    }
+}
+
+priv fn replay_show(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    on(mut s, .Native(ticket(s, 1, 0), .Panel(s.space, .Replay { revision:2, id:"pin:p" })), mut cmds)
+}
+
+test "J2-L.8 marked text, lost selection and stale host tickets cannot navigate the editor" {
+    let s = replay_fixture()?
+    let h = hold_display(mut s)?
+    let origin = s.active
+    let original = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let body = layout_parent(origin).child("workspace").child("forms").child("records").child("session:s").child("body")
+    let field = activity_type(mut s, mut scene, mut host, body)?
+    scene.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 }, command_view, command_input)
+    assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let composing = client.input(s.c, origin)
+    let drafts = s.c.drafts.clone()
+    let group = activity_parent(s.space).child("activity").child("group").index(2)
+    assert composing.composition == "はる" && scene.control(group.child("show")).is_some()
+    scene.input_with(mut s, .Activate(group.child("show")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.active == origin && s.layout.tree == original && s.back.is_none() && scene.focused() == field
+    assert scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_start == 0 && mark.cursor_end == 6
+    assert s.c.drafts == drafts && client.input(s.c, origin) == composing && s.c.panel.selected == 2
+    assert scene.control(group.child("back")).is_none()
+    scene.input_with(mut s, .Commit { text:"春", composed:true }, command_view, command_input)
+    assert gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let input = client.input(s.c, origin)
+    assert !client.composing(s.c, origin)
+    assert client.draft(s.c, origin, "session:s") is .Some(d) && d.local.contains("At the mill雪春")
+    let stale = ticket(s, 1, 0)
+    s.hosts.entries[0].phase = .Returning
+    replay_show(mut s, mut cmds)
+    assert s.active == origin && s.layout.tree == original && s.back.is_none() && s.c.panel.selected == 2
+    s.hosts.entries[0].generation += 1
+    s.hosts.entries[0].phase = .Mounted
+    on(mut s, .Native(stale, .Panel(s.space, .Replay { revision:2, id:"pin:p" })), mut cmds)
+    assert s.active == origin && s.layout.tree == original && s.back.is_none() && s.c.panel.selected == 2
+    update(mut s, .Activity(.Dismiss), mut cmds)?
+    replay_show(mut s, mut cmds)
+    assert s.active == origin && s.layout.tree == original && s.back.is_none() && s.c.panel.selected == 0
+    update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+    replay_show(mut s, mut cmds)
+    assert s.active != origin && s.back.is_some() && s.ctx.map == "map:m"
+    assert client.input(s.c, origin) == input && s.c.cache.cursor == 4
+    assert_held(s, mut h)
+}
+
+test "J2-L.8 ambiguous restored Maps need a choice and subsequent replays reuse only that editor" {
+    let s = replay_fixture()?
+    let origin = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    assert gmlayout.add(mut s.layout, 2, gmlayout.Binding { kind:.Map, target:"map:m" })
+    let first = gmlayout.active(s.layout)
+    assert gmlayout.add(mut s.layout, 2, gmlayout.Binding { kind:.Map, target:"map:a" })
+    let chosen = gmlayout.active(s.layout)
+    assert gmlayout.activate(mut s.layout, origin)
+    materialize(mut s)
+    let h = hold_display(mut s)?
+    let original = s.layout.tree.clone()
+    let .Some(other) = s.editors.get_view(first) else { fail mismatch() }
+    let framing = gmmap.bookmark(other.board)
+    update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+    replay_show(mut s, mut cmds)
+    assert s.active == origin && s.layout.tree == original && s.back.is_none()
+    assert s.c.panel.selected == 2 && s.notice.contains("Map tab")
+    assert gmlayout.activate(mut s.layout, chosen)
+    materialize(mut s)
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    let mark = gmmap.bookmark(s.board)
+    assert gmlayout.activate(mut s.layout, origin)
+    materialize(mut s)
+    replay_show(mut s, mut cmds)
+    assert s.active == chosen && s.back.is_some() && replay_count(s) == 2 && s.ctx.map == "map:m"
+    assert s.editors.get_view(first) is .Some(peer) && gmmap.bookmark(peer.board) == framing
+    update(mut s, .Back, mut cmds)?
+    assert s.active == origin && s.layout.tree == original && s.c.panel.selected == 0
+    assert s.editors.get_view(chosen) is .Some(old) && gmmap.bookmark(old.board) == mark
+    assert_held(s, mut h)
+}
+
+test "J2-L.8 losing a replay destination, source or board cannot target another editor" {
+    for loss in ["destination", "source", "board"] {
+        let s = replay_fixture()?
+        let origin = s.active
+        let cmds = ui.Cmds.new<Msg>()
+        let h = hold_display(mut s)?
+        update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+        replay_show(mut s, mut cmds)
+        let destination = s.active
+        assert destination != origin && s.back.is_some()
+        if loss == "destination" {
+            finish_close(mut s, destination, false)
+            assert gmlayout.host(s.layout, destination) == 0
+            assert s.active == origin && s.tab == .Records && s.c.panel.selected == 0
+            let serial = s.serial
+            replay_show(mut s, mut cmds)
+            on(mut s, .Native(ticket(s, 1, 0), .Panel(s.space, .Back)), mut cmds)
+            assert s.serial == serial
+            assert s.active == origin && s.tab == .Records && s.back.is_none() && replay_count(s) == 0
+        } else if loss == "source" {
+            finish_close(mut s, origin, false)
+            assert gmlayout.host(s.layout, origin) == 0
+            update(mut s, .Back, mut cmds)?
+            assert s.active == destination && s.tab == .Map && s.back.is_none() && replay_count(s) == 1
+            assert s.notice.contains("unavailable") && cmds.is_empty()
+        } else {
+            s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"5", body:"null" })
+            refresh(mut s)
+            editor_refresh(mut s)
+            assert s.ctx.map == "map:a"
+            let old = h.status
+            h.status = presenter.status(h.owner, s.c.cache.rows)
+            assert h.status.stale && !h.status.reviewed && h.status.frame == old.frame && h.status.live == old.live
+            status_update(mut s.table, "presenter.status", h.status)?
+            replay_show(mut s, mut cmds)
+            assert s.active == destination && s.ctx.map == "map:a" && replay_count(s) == 1
+            update(mut s, .Back, mut cmds)?
+            assert s.active == origin && s.tab == .Records && s.back.is_none()
+            assert s.editors.get_view(destination) is .Some(e) && gmmap.selected(e.board) == "map:a"
+        }
+        assert_held(s, mut h)
+    }
+}
+
+test "J2-L.8 Back restores measured scroll and directional selection after native scroll eviction" {
+    provide { ui.WindowHost } {
+        let s = replay_fixture()?
+        s.width = 1180.0
+        s.height = 760.0
+        resize(mut s)
+        let h = hold_display(mut s)?
+        let source = s.active
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, on)
+        let .Some(index) = runner.find_slot(1) else { fail mismatch() }
+        let body = layout_parent(source).child("workspace").child("forms").child("records").child("session:s").child("body")
+        let field = body.child("text").child("line/5")
+        let host = ui.FakeShell {}
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        w.session.scene.prefer(.Instant)
+        let typed = activity_type(mut s, mut w.session.scene, mut host, body)?
+        assert typed == field
+        let scroll = w.session.scene.scroll_of(body)
+        let input = client.input(s.c, source)
+        let drafts = s.c.drafts.clone()
+        runner.restore_slot(index, move w)
+        let t = ticket(s, 1, 0)
+        assert runner.send(mut s, 1, .Native(t, .Panel(s.space, .Inspect { revision:2, id:"pin:p" })), on)
+        assert runner.send(mut s, 1, .Native(t, .Panel(s.space, .Replay { revision:2, id:"pin:p" })), on)
+        redraw(mut s, mut runner, 150)
+        assert runner.next(mut s, shell, draw, on)
+        assert s.active != source && s.tab == .Map && s.back.is_some()
+        let hidden = runner.take_slot(index)
+        let .Some(window) = move hidden else { fail mismatch() }
+        assert window.session.scene.rect_of(body).is_none()
+        // Fill the finite Rune scroll cache while the record is hidden.
+        // The app must recover from captured input, not a retained widget.
+        for i in 0..window.session.scene.eph.scroll_cap {
+            let key = ui.key("transient").index(i)
+            let _ = window.session.scene.eph.scroll_by(key, 1.0, 1.0, runner.now_ns())
+        }
+        assert window.session.scene.scroll_of(body) == 0.0
+        runner.restore_slot(index, move window)
+        assert runner.send(mut s, 1, .Native(t, .Panel(s.space, .Back)), on)
+        redraw(mut s, mut runner, 160)
+        assert runner.next(mut s, shell, draw, on)
+        let main = s.hosts.entries[0]
+        restore_input(mut s, mut runner, main)
+        assert runner.next(mut s, shell, draw, on)
+        let shown = runner.take_slot(index)
+        let .Some(returned) = move shown else { fail mismatch() }
+        defer runner.restore_slot(index, move returned)
+        let scene = returned.session.scene
+        assert s.active == source && s.tab == .Records && !s.hosts.focus.contains(source)
+        assert scene.scroll_of(body) == scroll && scene.focused() == field
+        let .Some(view) = scene.rect_of(body) else { fail mismatch() }
+        let .Some(line) = scene.rect_of(field) else { fail mismatch() }
+        assert line.y >= view.y && line.bottom() <= view.bottom()
+        assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+        assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+        assert client.input(s.c, source) == input && s.c.drafts == drafts
+        assert_held(s, mut h)
+    }
+}
+
+test "J2-L.8 moving the source off-workspace retires the return point without switching to it" {
+    let s = replay_fixture()?
+    let origin = s.active
+    let h = hold_display(mut s)?
+    let cmds = ui.Cmds.new<Msg>()
+    assert gmlayout.create(mut s.layout, "Prep", .Book)
+    let prep = s.layout.tree.current
+    let pane = gmlayout.current_pane(s.layout)
+    materialize(mut s)
+    assert gmlayout.switch_to(mut s.layout, 1)
+    materialize(mut s)
+    update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+    replay_show(mut s, mut cmds)
+    let destination = s.active
+    let bound = ticket(s, 1, destination)
+    assert destination != origin && s.back.is_some()
+    let area = layout_area(s)
+    let change = gmlayout.Move { generation:s.layout.generation, editor:origin, target:pane }
+    assert gmlayout.relocate(mut s.layout, change, area)
+    materialize(mut s)
+    assert s.space == prep && s.active == origin && !s.c.panel.open
+    let serial = s.serial
+    on(mut s, .Native(bound, .Back), mut cmds)
+    on(mut s, .Native(ticket(s, 1, 0), .Panel(1, .Back)), mut cmds)
+    assert s.serial == serial && s.space == prep && s.active == origin && s.back.is_none()
+    assert gmlayout.switch_to(mut s.layout, 1)
+    materialize(mut s)
+    assert s.active == destination && s.back.is_some()
+    on(mut s, .Native(bound, .Back), mut cmds)
+    assert s.active == destination && s.space == 1 && s.tab == .Map && s.back.is_none()
+    assert s.notice.contains("unavailable") && cmds.is_empty()
+    assert gmlayout.home(s.layout, gmlayout.pane(s.layout, origin)) == prep
+    assert_held(s, mut h)
+}
+
+test "J2-L.8 a detached link and Back stay local while the primary Map and Activity stay put" {
+    let s = replay_fixture()?
+    let origin = s.active
+    gmforms.select(mut s.forms, s.c, "pin:p")?
+    navigate(mut s, .Records)
+    let area = layout_area(s)
+    let cmds = ui.Cmds.new<Msg>()
+    let h = hold_display(mut s)?
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind:.Map, target:"map:a" }, area)
+    let main = gmlayout.active(s.layout)
+    materialize(mut s)
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    assert gmlayout.activate(mut s.layout, origin)
+    materialize(mut s)
+    assert gmlayout.detach(mut s.layout, origin, 2)
+    declare(mut s.hosts, 2, origin, .Mounted)
+    remount(mut s.hosts, origin)
+    s.hosts.entries[1].info.w = 640.0
+    s.hosts.entries[1].info.h = 680.0
+    materialize(mut s)
+    update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+    assert s.active == main && s.ctx.map == "map:a"
+    // Detaching changes the available area. Compare against the camera at
+    // the start of the private link action, after the primary host resizes.
+    let camera = gmmap.bookmark(s.board)
+    let side = ticket(s, 2, origin)
+    let serial = s.serial
+    on(mut s, .Native(side, .Panel(1, .Replay { revision:2, id:"pin:p" })), mut cmds)
+    assert s.serial == serial && s.active == main && gmmap.bookmark(s.board) == camera
+    let local = ui.Scene.open<Msg>(2048, 640.0, 680.0)
+    defer local.close()
+    let host = ui.FakeShell {}
+    let _ = local.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    let show = layout_parent(origin).child("workspace").child("forms").child("records")
+        .child("pin:p").child("body").child("open-map")
+    assert local.a11y.speak(show).contains("Show on Map") && local.control(show).is_some()
+    local.input_with(mut s, .Activate(show), replay_side, command_input)
+    assert s.active == origin && s.tab == .Map && s.back.is_some() && s.ctx.map == "map:m"
+    assert gmlayout.active(s.layout) == main && gmlayout.host(s.layout, origin) == 2
+    assert s.c.panel.selected == 2 && s.c.panel.pinned && replay_count(s) == 1
+    let _ = local.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    let back = ui.key("root").child("navigation").child("back")
+    assert local.a11y.speak(back).contains("Back") && local.control(back).is_some()
+    let primary = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer primary.close()
+    let _ = primary.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert primary.control(ui.key("root").child("status").child("back")).is_none()
+    local.input_with(mut s, .Activate(back), replay_side, command_input)
+    assert s.active == origin && s.tab == .Records && s.back.is_none() && gmforms.selected(s.forms) == "pin:p"
+    assert s.c.panel.selected == 2 && s.c.panel.pinned && gmlayout.active(s.layout) == main
+    assert s.editors.get_view(main) is .Some(other) && gmmap.bookmark(other.board) == camera
+    assert_held(s, mut h)
+}
+
+priv fn replay_side(s: State, mut v: ui.View<Msg>) { draw(2, s, mut v) }

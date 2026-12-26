@@ -215,6 +215,11 @@ priv fn install(mut s: State, move next: Board) {
     settle_art(mut s)
 }
 
+/// Validate a requested Map before the shell changes the active tab.
+pub fn available(c: client.State, id: str) -> bool {
+    !c.shielded && !c.isolated && !c.cache.stale && (try project(c, id)).is_ok()
+}
+
 pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
     if c.shielded || c.isolated { fail contract.Problem { kind: "access.denied" } }
     let next = project(c, id)?

@@ -4,6 +4,11 @@ namespace desktop;
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
 priv struct ReturnTo {
+    origin: Ticket,
+    destination: Ticket,
+    space: u64,
+    previousTab: u64,
+    binding: gmlayout.Binding,
     pane: Pane,
     focus: ui.Id,
     board: gmmap.Bookmark,
@@ -59,6 +64,7 @@ priv struct State {
     active: u64 = 4,
     space: u64 = 1,
     panels: Map<u64, Activity> = Map.new(),
+    lastMap: Map<u64, u64> = Map.new(),
     pendingEditor: u64 = 0,
     askEditor: u64 = 0,
     saveEditor: u64 = 0,
@@ -338,24 +344,7 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             gmforms.select(mut s.forms, s.c, id)?
             navigate(mut s, .Records)
         }
-        .ShowMap(id) => {
-            let original = gmmap.bookmark(s.board)
-            gmmap.select(mut s.board, s.c, id) catch {
-                e => {
-                    if s.back.is_none() {
-                        client.back_for(mut s.c, s.active)
-                        s.c.mapOpen = s.tab == .Map
-                    }
-                    fail e
-                }
-            }
-            if s.back.is_none() {
-                let focus = if s.lastField.is_none() { s.focus } else { s.lastField }
-                s.back = .Some(ReturnTo { pane: s.tab, focus, board: original })
-            }
-            navigate(mut s, .Map)
-            refresh(mut s)
-        }
+        .ShowMap(id) => show_map(mut s, port, id)?
         .Back => back(mut s, mut cmds)
         .Copy(text) => {
             if port != .Activity || s.tab != .Settings { fail issue("access.denied") }
@@ -370,17 +359,5 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             navigate(mut s, .Import)
         }
         .ImportImage(_) | .Thumbnail(_) => fail issue("access.denied")
-    }
-}
-
-priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    client.back_for(mut s.c, s.active)
-    if s.back.take() is .Some(previous) {
-        navigate(mut s, previous.pane)
-        if !gmmap.restore(mut s.board, s.c, previous.board) {
-            s.notice = "The original map changed or is unavailable."
-        }
-        refresh(mut s)
-        if !previous.focus.is_none() { cmds.focus(previous.focus) }
     }
 }
