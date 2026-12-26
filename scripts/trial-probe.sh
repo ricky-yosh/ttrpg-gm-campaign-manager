@@ -73,7 +73,7 @@ EOF
         "$blood" lint
         ;;
     service)
-        packages contract client maps sync audit history
+        packages contract client maps sync audit history model structure roads
         mkdir cmd/subscriber
         cp "$root/tests/service/"*.blood cmd/subscriber/
         "$blood" check cmd/subscriber
