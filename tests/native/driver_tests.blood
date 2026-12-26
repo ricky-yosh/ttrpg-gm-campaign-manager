@@ -68,3 +68,44 @@ test "probe loads exactly the sandbox policy bytes embedded in the launcher" {
     let sample = "static const char profile[] =\n  \"(version 1)(deny default)\"\n  \"(import \\\"dyld-support.sb\\\")\";\n"
     assert sandbox_policy(sample) == r#"(version 1)(deny default)(import "dyld-support.sb")"#
 }
+
+test "read ahead preserves the render wire, stops at a short line and never consumes past blank" {
+    provide { OS } {
+        let full = wire(obj().s("generation",repeat("a",32)).s("pixels",repeat("0",CHUNK)))
+        let raw = full.without(["value"]).raw()
+        let done = "{\"kind\":\"done\"}\n"
+        let blank = "{\"kind\":\"blank\"}\n"
+        let short = wire(obj().s("generation",repeat("a",32)).s("pixels","0000ff")).without(["value"]).raw()
+        let s = Stream {}
+        s.pending.push_bytes("$raw\n$done$short\n$done")
+        let rows = render_arrivals(mut s)
+        assert rows.len() == 3 && rows[0].raw == "$raw\n" && rows[1].raw == done && rows[2].raw == "$short\n"
+        assert rows[0].at <= rows[1].at && rows[1].at <= rows[2].at && utf8(s.pending) == done
+        for other in [repeat("x",CHUNK),raw.replace("wire","oops")] {
+            let bad = Stream {}
+            bad.pending.push_bytes("$other\n$blank")
+            let first = render_arrivals(mut bad)
+            assert first.len() == 1 && first[0].raw == "$other\n" && utf8(bad.pending) == blank
+        }
+        // The receiver writes swap and ACK before the final done. They
+        // must stay separate and in order, including a lost ACK.
+        let swap = "{\"kind\":\"swap\",\"redraw\":true}\n"
+        let ack = "{\"kind\":\"ack\"}\n"
+        for last in [ack.clone(),blank.clone()] {
+            let sent = Stream {}
+            sent.pending.push_bytes("$raw\n$swap$last$done")
+            let seen = render_arrivals(mut sent)
+            assert seen.len() == 3 && seen[1].raw == swap && seen[2].raw == last
+            assert seen[1].at <= seen[2].at && utf8(sent.pending) == done
+        }
+        // An out-of-order ACK must reach validation unchanged.
+        let reordered = Stream {}
+        reordered.pending.push_bytes("$raw\n$ack$swap")
+        let wrong = render_arrivals(mut reordered)
+        assert wrong.len() == 2 && wrong[1].raw == ack && utf8(reordered.pending) == swap
+        let stop = Stream {}
+        stop.pending.push_bytes("$raw\n$blank$done")
+        let partial = render_arrivals(mut stop)
+        assert partial.len() == 2 && partial[1].raw == blank && utf8(stop.pending) == done
+    }
+}

@@ -20,11 +20,48 @@ priv fn frame_digest(pixels: str) -> str { fingerprint(pixels,2,2) }
 pub fn Trial.token(t: Trial) -> J { obj().s("generation",t.generation) }
 pub fn Trial.status(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } { t.control.get("presenter.status") }
 
+// Keep the observation socket draining while the lab receiver delivers a
+// full-size frame. Read ahead at most one 8 MP frame of full chunk/done
+// pairs. Even an unexpected line goes through the normal ordered checks.
+@derive(std.Default)
+priv struct Arrival { raw: str, at: u64 }
+priv fn arrival(mut sink: Stream) -> Arrival needs { OS } {
+    let raw = sink.line()
+    Arrival { raw, at: OS.ns() }
+}
+priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
+    let batch: Vec<Arrival> = []
+    for _ in 0..(8388608*6/CHUNK) {
+        let chunk = arrival(mut sink)
+        // Treat this only as a hint. Never consume past an unexpected
+        // control line, short final chunk or differently encoded envelope.
+        let full = chunk.raw.len() >= CHUNK && chunk.raw.len() <= CHUNK+1024 &&
+            chunk.raw.starts_with(r#"{"kind":"wire","raw":"{\"generation\":"#) &&
+            chunk.raw.contains(r#"\"pixels\":\""#)
+        batch.push(chunk)
+        if !full { break }
+        let end = arrival(mut sink)
+        let done = end.raw == "{\"kind\":\"done\"}\n"
+        let swapped = end.raw.starts_with(r#"{"kind":"swap","#)
+        batch.push(end)
+        // Timestamp the ACK (or a safety blank) before replaying the batch.
+        if swapped { batch.push(arrival(mut sink)) }
+        if !done { break }
+    }
+    batch
+}
+
 pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     let seen = std.mem.take(mut t.started)
     let matched = false
+    let batch: Vec<Arrival> = if t.render { render_arrivals(mut t.sink) } else { [] }
+    let pos: u64 = 0
     while true {
-        let observation = decode(t.sink.line(),MAX_FRAME)
+        let item = if pos < batch.len() {
+            pos += 1
+            std.mem.take(mut batch[pos-1])
+        } else { arrival(mut t.sink) }
+        let observation = decode(item.raw,MAX_FRAME)
         let kind = observation.text("kind")
         if kind == "done" {
             assert observation == obj().s("kind","done")
@@ -51,10 +88,14 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             }
             t.parts = ""
         }
-        t.record_player(observation)
+        if t.render {
+            t.stamps.push(item.at)
+            t.observations.push(observation.clone())
+        } else { t.record_player(observation) }
         seen.push(observation)
         if kind == "blank" { assert barrier.value.is_null(); break }
     }
+    assert pos == batch.len()
     seen
 }
 pub fn Trial.blank(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {

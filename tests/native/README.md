@@ -80,6 +80,17 @@ Preserve the seven still steps and their historical capture format.
 Pin the new protocol, fixture, driver and build separately.
 No existing manifest proves those additions.
 
+## Large render captures
+
+[The lab receiver](../../cmd/labowner/receiver.blood) emits inline pixels
+through one chunk. Above that threshold it hashes the decoded RGB bytes.
+It checks the original frame and lease limit across the simulated swap.
+[The driver](capture.blood) reads ahead at most one bounded frame of full
+chunk pairs in render trials. It checks every line in order, reconstructs
+the pixels and independently verifies the hash. A blank while waiting for
+delivery still fails. Timestamps mark reads on the observation channel.
+They cannot establish physical display latency or a hardware ACK.
+
 ## Evidence
 
 The driver wrapper stops if it cannot fingerprint either specification, the compiler or the host. In a Git checkout it must also establish the revision and whether the source is dirty. A source archive is labeled `archive`.
