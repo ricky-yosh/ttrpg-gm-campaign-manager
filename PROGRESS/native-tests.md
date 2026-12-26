@@ -6,8 +6,8 @@
 on disposable packages on Linux and [Apple Silicon](#apple-silicon-comparisons).
 The [manual gates](../docs/architecture/gates.md) remain open.
 
-Later runs cover the [large Linux frame](render-observer.md) and the
-[Mac puzzle helper and GM](native-puzzles.md).
+Later runs cover the [Blood 0.0.23 Linux suite](linux-native.md),
+[large frame failures](render-observer.md) and [Mac puzzle helper and GM](native-puzzles.md).
 
 ## Comparison
 

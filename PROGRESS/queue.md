@@ -8,7 +8,8 @@ no evidence yet. The linked specifications contain every required trial,
 including negative paths. Headless acceptance uses Linux and macOS, GUI
 checks use macOS, and audience checks require the physical setup.
 Record evidence for each target separately. Use synthetic disposable fixtures.
-See the [Linux process results](native-tests.md) and [Mac comparisons](native-tests.md#apple-silicon-comparisons).
+See [Linux 0.0.23](linux-native.md), [earlier process results](native-tests.md)
+and [Mac comparisons](native-tests.md#apple-silicon-comparisons).
 An implemented row identifies code for the workflow or an executable acceptance
 case. It carries no claim that all its checks passed. Manual rows remain open.
 See the [integration log](log.md) for runs and limits by target.
@@ -29,9 +30,9 @@ when adding [public motion](../docs/architecture/live-checks.md).
 | gm | Prove trusted inherited control and deny ordinary clients | accepted | owner | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | cli | Run the regular CLI against the real owner via JSON-RPC | accepted | store | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | caller | Demonstrate caller continuity, revocation and scoped history access | proposed | cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
-| debug | Isolate the dev-only Debug CLI and test owner | accepted | cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
-| dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | implemented | [Mac bundle, direct denial and fault](log.md#paired-mac-builds) · [Linux ARM64 denial](log.md#linux-arm64-beta). Full isolation gate open |
-| sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
+| debug | Isolate the dev-only Debug CLI and test owner | accepted | cli | implemented | [Debug and denials on Linux x86-64](linux-native.md#checks-per-target) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| dist | Build and inspect the distribution owner and ordinary CLI | accepted | cli | implemented | [Extracted package on Linux x86-64](linux-native.md#checks-per-target) · [Mac bundle, direct denial and fault](log.md#paired-mac-builds) · [Linux ARM64 denial](log.md#linux-arm64-beta). Full isolation gate open |
+| sink | Capture ordered deliveries, acknowledgements, blanks and silence with real validation | accepted | gm cli | implemented | [Driver and sink on Linux x86-64](linux-native.md#journey-limits) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | return-policy | Hold the last publication on Pause and require fresh review and Publish after Blank | accepted | sink | pending | [Decision](log.md#approved-player-controls) · [Receiver fences](../docs/architecture/presenter.md#serialized-transitions) |
 | name-default | Start each NPC reveal image-only and bind opt-in to the reviewed caption | accepted | gm | pending | [Decision](log.md#approved-player-controls) · [Portraits](../docs/architecture/npc-projection.md) |
 | gui | Integrate the Mac GM editor and separate player process | accepted | R cli debug J3 | implemented | [GM shell and worker](log.md#beta-integration) |
@@ -52,10 +53,10 @@ power interruption independently of process termination.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | implemented | [ARM64 launch and IPC](log.md#linux-arm64-beta) · [Mac owner](log.md#cli-and-owner-integration). Full gate open |
+| B-linux | Race starters, authenticate, exchange frames, cancel and recover on Linux | accepted | - | implemented | [Launch and IPC on Linux x86-64](linux-native.md#checks-per-target) · [ARM64 launch and IPC](log.md#linux-arm64-beta) · [Mac owner](log.md#cli-and-owner-integration). Full gate open |
 | B-mac | Repeat the complete ownership and IPC probe on macOS | accepted | - | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | B | Blood launch, IPC and cancellation | accepted | B-linux B-mac | implemented | [ARM64 launch and IPC](log.md#linux-arm64-beta) · [Mac owner](log.md#cli-and-owner-integration). Full gate open |
-| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | implemented | [ARM64 crash and reopen](log.md#cli-and-owner-integration). Additional fault and durability checks open |
+| T-linux | Bind, roll back, kill and reopen exact tuples and sidecars on Linux | accepted | B | implemented | [Recovery and storage on Linux x86-64](linux-native.md#checks-per-target) · [ARM64 crash and reopen](log.md#cli-and-owner-integration). Additional fault and durability checks open |
 | T-mac | Repeat parameter binding, commit and crash cases on macOS | accepted | B | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
 | T-flush | Inject flush faults on both targets | accepted | B | manual | Cross-target fault sweeps remain open · [Deferred checks](log.md#deferred-and-manual-checks) |
 | T-power | Observe interruption of power on both targets | accepted | B | manual | Controlled interruption on dedicated storage · [Deferred checks](log.md#deferred-and-manual-checks) |
@@ -98,8 +99,8 @@ dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q01 | <a name="q01"></a>[Blood launch, IPC and cancellation](../docs/architecture/matrix.md#q01) | accepted | B | implemented | [IPC on Linux ARM64](log.md#linux-arm64-beta) · [Mac owner and CLI](log.md#cli-and-owner-integration) |
-| Q02 | <a name="q02"></a>[Native bsqlite storage and durability](../docs/architecture/matrix.md#q02) | accepted | T | implemented | [Storage and lifecycle](log.md#native-package-and-owner) |
+| Q01 | <a name="q01"></a>[Blood launch, IPC and cancellation](../docs/architecture/matrix.md#q01) | accepted | B | implemented | [Runtime and IPC on Linux x86-64](linux-native.md#checks-per-target) · [IPC on Linux ARM64](log.md#linux-arm64-beta) · [Mac owner and CLI](log.md#cli-and-owner-integration) |
+| Q02 | <a name="q02"></a>[Native bsqlite storage and durability](../docs/architecture/matrix.md#q02) | accepted | T | implemented | [Recovery and storage on Linux x86-64](linux-native.md#checks-per-target) · [Storage and lifecycle](log.md#native-package-and-owner) |
 | Q03 | <a name="q03"></a>[Native Blood UI windows and callback lifetime](../docs/architecture/matrix.md#q03) | accepted | R J2-U.4 J2-U.5 J2-U.6 | pending | [Hidden UI](log.md#separate-evidence-streams) · [Desktop integration](log.md#native-desktop-and-authoring) · [Linux offscreen](rune-linux.md) · [Multi-editor checks open](../docs/architecture/workspace-checks.md) |
 | Q04 | <a name="q04"></a>[One writer, stable lock and endpoint identity, shutdown and standalone CLI reopen](../docs/architecture/matrix.md#q04) | accepted | J1-S.1 J1-S.2 | implemented | [Owner and CLI](log.md#cli-and-owner-integration) |
 | Q05 | <a name="q05"></a>[Linked prep, membership-only roster, map and atomic encounter edits](../docs/architecture/matrix.md#q05) | accepted | J1.1 J1-S.3 J1-S.4 J1-G.2 J1-G.3 J1-G.4 J2-U.7 J2-U.8 | pending | [Forms and maps](log.md#native-desktop-and-authoring) · [GM editing, sync and comparisons](log.md#beta-integration) · [Native regression](log.md#paired-mac-builds) · [Multi-editor checks open](../docs/architecture/workspace-checks.md) |
@@ -177,7 +178,7 @@ dependency for outstanding work on the target you need.
 | --- | --- | --- | --- | --- | --- |
 | Q50 | <a name="q50"></a>[Released runner and library](../docs/architecture/matrix.md#q50) | accepted | runner-mac runner-linux | manual | [Mac arm64](log.md#blood-v0023) · [Linux x86-64](log.md#linux-toolchain-and-race-controls) local probes passed. Matching CI open |
 | Q51 | <a name="q51"></a>[Input properties and differential checks](../docs/architecture/matrix.md#q51) | proposed | wire-properties fog-properties | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
-| Q52 | <a name="q52"></a>[Presenter state space and implementation conformance](../docs/architecture/matrix.md#q52) | proposed | model conform walks | manual | Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
+| Q52 | <a name="q52"></a>[Presenter state space and implementation conformance](../docs/architecture/matrix.md#q52) | proposed | model conform walks | manual | [Still fixture on Linux x86-64](linux-native.md#checks-per-target) · Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q53 | <a name="q53"></a>[Schedule exploration and recorded histories](../docs/architecture/matrix.md#q53) | proposed | schedules histories | manual | [Two-order controls](log.md#linux-toolchain-and-race-controls) · [History analysis deferred](log.md#deferred-and-manual-checks) |
 
 ### Native editing
@@ -211,7 +212,7 @@ dependency for outstanding work on the target you need.
 | J1-S.3 | [Derive rosters, preserve links and reject unsafe deletion](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | implemented | [Campaign journeys](../tests/native/campaign.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J1-S.4 | [Guard encounter groups through reversal and reopen](../docs/architecture/storage-checks.md#guarded-records) | accepted | store | implemented | [Campaign journeys](../tests/native/campaign.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J1-S.5 | [Refuse unsafe packages and race exclusive creation](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/native/recovery.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| J1-S.6 | [Quarantine damage and restore into a fresh epoch](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [Recovery checks](../tests/native/recovery.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
+| J1-S.6 | [Quarantine damage and restore into a fresh epoch](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | store | implemented | [J1 recovery on Linux x86-64](linux-native.md#journey-limits) · [Recovery checks](../tests/native/recovery.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | media-holds | Test reader and backup references before a Presenter is available | accepted | store | implemented | [Media trials](../tests/native/media.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J1-S.7 | [Release assets only after all holds, including staged frames](../docs/architecture/storage-checks.md#recovery-and-media) | accepted | media-holds sink | implemented | [Package lifecycle](log.md#native-package-and-owner) · [GM collection and retention](log.md#integration-review) |
 | J1-S.10 | [Import, attach, export and restore private artwork by CLI](../docs/architecture/storage-checks.md#cli-artwork-and-backup) | accepted | cli J1-S.5 J1-S.6 | pending | [Transfer and conversion results](log.md#cli-and-owner-integration). Full round trip open · [White conversion in beta](../docs/audit/maps.md#where-transparency-disappears). Alpha representation, transfer and reopen untested |
@@ -252,7 +253,7 @@ dependency for outstanding work on the target you need.
 | --- | --- | --- | --- | --- | --- |
 | J2-S.1 | [Compare discovery, replies, compatibility and Settings denial](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli gm | implemented | [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J2-S.2 | [Reject malformed input and prove retry identity](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | implemented | [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| J2-S.3 | [Interrupt bounded transfers and recover a consistent snapshot](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | implemented | [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) · [Two-page watch](beta-audit.md) |
+| J2-S.3 | [Interrupt bounded transfers and recover a consistent snapshot](../docs/architecture/service-checks.md#contract-and-delivery) | accepted | cli | implemented | [Service reconnect on Linux x86-64](linux-native.md#journey-limits) · [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) · [Two-page watch](beta-audit.md) |
 | J2-S.4 | [Deny scope escalation and separate attribution from authority](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli caller | implemented | [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J2-S.5 | [Recover a missed cutoff without losing the journal](../docs/architecture/service-checks.md#scope-and-visibility) | accepted | cli gm | implemented | [Service trials](../tests/native/service.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
 | J2-S.10 | [Discover and browse records and submit a prepared change](../docs/architecture/service-checks.md#record-commands) | accepted | cli J2-S.1 | pending | [CLI trials](../tests/native/cli.blood) · [Earlier checks](log.md#beta-integration). Full comparison open |
@@ -381,7 +382,7 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 | J3/5 | Stop safely on loss, stale frames, timeouts and expired leases | accepted | sink | implemented | [J3.5-paused](log.md#paired-mac-builds) · [Earlier variants](log.md#cli-and-owner-integration) |
 | J3/6 | Hold A on data loss and require fresh Publish after player loss | accepted | sink | implemented | [J3.6-snapshot](log.md#paired-mac-builds) · [Earlier variants](log.md#cli-and-owner-integration) |
 | J3/7 | Keep control alive without data clients and shut down safely | accepted | sink | implemented | [Headless reveal](../tests/native/reveal.blood) · [Owner and CLI](log.md#cli-and-owner-integration) |
-| J3 | [Complete the deterministic clue procedure](../docs/architecture/journeys.md#j3-reveal-a-clue) | accepted | J3/1 J3/2 J3/3 J3/4 J3/5 J3/6 J3/7 | implemented | [Headless cases](log.md#cli-and-owner-integration) · [Paired smoke and limits](log.md#paired-mac-builds) |
+| J3 | [Complete the deterministic clue procedure](../docs/architecture/journeys.md#j3-reveal-a-clue) | accepted | J3/1 J3/2 J3/3 J3/4 J3/5 J3/6 J3/7 | implemented | [28 fixed cases on Linux x86-64](linux-native.md#journey-limits) · [Headless cases](log.md#cli-and-owner-integration) · [Paired smoke and limits](log.md#paired-mac-builds) |
 | J3-V.1 | [Move with distance, cancel or commit once](../docs/architecture/live-checks.md#approved-motion) | accepted | sink J1-M.1 J1-M.3 | pending | [Still-only delivery](../docs/audit/presentation.md). New owner, receiver and ordered observations needed |
 | J3-V.2 | [Reveal only reviewed cells progressively and undo the stroke](../docs/architecture/live-checks.md#approved-motion) | accepted | sink J1-M.2 J1-M.4 J1-M.1 J1-M.3 | pending | [Still-only delivery](../docs/audit/presentation.md). New owner, receiver and ordered observations needed |
 | J3-V.3 | [Reject private inputs, revoked rights and unapproved paths](../docs/architecture/live-checks.md#ordering-and-loss) | accepted | J3-V.1 J3-V.2 J2-S.1 | pending | [Still-only delivery](../docs/audit/presentation.md). New owner, receiver and ordered observations needed |
@@ -395,7 +396,7 @@ Use the real CLI, trusted test GM, owner and ordered sink without Debug or gener
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | manual | [Fixed process oracle](../tests/native/capture.blood) exists. Generated replay deferred |
+| driver | Pin the native driver, fresh fixture, manifest and ordered oracle | accepted | sink model | manual | [Fixed cases on Linux x86-64](linux-native.md#journey-limits) · [Fixed process oracle](../tests/native/capture.blood) exists. Generated replay deferred |
 | leak-linux | Detect a planted Stage leak, shrink and replay twice on Linux, then pass clean | accepted | driver runner-linux | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | leak-mac | Repeat the planted leak and clean control on macOS | accepted | driver runner-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |
 | J3-T.1 | [Reject drift, compare manifests and qualify both targets](../docs/architecture/presenter-checks.md#qualification-and-replay) | accepted | leak-linux leak-mac | manual | Generated external process replay · [Deferred checks](log.md#deferred-and-manual-checks) |

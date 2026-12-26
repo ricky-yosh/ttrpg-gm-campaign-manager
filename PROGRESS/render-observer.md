@@ -50,4 +50,4 @@ The [evidence verifier](../scripts/ci/integration.py) rejected this incomplete
 report with exit 1. See `log/ubuntu/incomplete-control`.
 Timing probes carry no qualification
 credit. Keep [Mac and physical timing](../docs/architecture/display.md#physical-checks)
-open even after clean [Linux runs](README.md#find-a-run).
+open even after clean [Linux runs](linux-native.md).

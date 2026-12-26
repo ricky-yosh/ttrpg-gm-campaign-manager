@@ -2,7 +2,7 @@
 
 [Architecture](../architecture/README.md) · [Requirements](../architecture/matrix.md) · [Design authority](../design/revisions.md) · [Progress](../../PROGRESS/README.md)
 
-**Preserve the owner and permission boundaries while replacing the single private shell.** This source walk follows [the pre-UI baseline](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/tree/11a70719fb1ae37f2b573441db28fd0af06e0599) with Blood 0.0.23. Links name code and tests to revisit. Only the [run log](../../PROGRESS/log.md#blood-v0023) establishes what ran on a particular target.
+**Preserve the owner and permission boundaries while replacing the single private shell.** This source walk follows [the pre-UI baseline](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/tree/11a70719fb1ae37f2b573441db28fd0af06e0599) with Blood 0.0.23. Links name code and tests to revisit. Only the [run index](../../PROGRESS/README.md#find-a-run) establishes what ran on a particular target.
 
 1. Start at [launch and command search](shell.md). Inspect [Rune windows and controls](native.md) before changing layout, placement, focus or lifecycle.
 2. Follow [records, encounters and notes](records.md) through [owner services](services.md), [draft conflicts and Activity](collaboration.md) and [Undo, Settings and Copy](settings.md).

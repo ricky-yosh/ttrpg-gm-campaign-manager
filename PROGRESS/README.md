@@ -14,6 +14,7 @@
 | Question | Evidence |
 | --- | --- |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
+| What passed on both x86-64 Linux targets? | [Native tests, process trials, archives and limits](linux-native.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
 | Which extra Rune tests ran offscreen? | [Linux prerequisites, first failures and rerun](rune-linux.md) |

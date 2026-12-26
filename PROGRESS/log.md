@@ -45,6 +45,10 @@ probes used the disposable examples from `c372a696`.
   `scripts/verify-models.sh --focused` passed 3/3 and the full script passed 7/7.
   This recovers independent event expectations for two pairs only.
 
+The [full local runs](linux-native.md) cover the Linux application, both CLIs,
+fixed Presenter cases and extracted packages. See the [large frame failure](render-observer.md)
+and [linked libraries](linux-dependencies.md) before reusing these results.
+
 Local logs are retained outside the checkout under `gm-blood23-evidence/log`
 (`environment`, `lib`, `pins`, `races`). [Matching CI](../docs/architecture/verification.md#what-counts),
 recorded histories and physical output remain open.

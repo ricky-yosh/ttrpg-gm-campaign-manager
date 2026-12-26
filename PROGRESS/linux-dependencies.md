@@ -11,7 +11,10 @@ by host. Neither scan can assess Blood source packages.
 On 2026-12-26 UTC, an isolated x86-64 container ran the unmodified
 `bash scripts/ci/scan-linux.sh` on the clean `9649e4d9` release.
 This result covers the linked libraries. The [process run](render-observer.md#what-failed)
-at that revision failed during large fog delivery.
+at that revision failed during large fog delivery. At `12313ff6` and
+[`b39c7f31`](linux-native.md), the same scan passed with the same linked
+providers and advisory rows. See `infra/ubuntu-12313-scan` and
+`infra/ubuntu-b39c-scan` in the local logs.
 Use the [workflow dependencies](../.github/workflows/campaign.yml) and
 Clang/LLD 18.1.3. The official Ubuntu image digest was
 `sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09`.
@@ -36,7 +39,10 @@ used the database updated 2026-12-26 at 01:21 UTC.
 Separately, a disposable root with the actual Debian release identifiers
 and dpkg metadata matched all four linked providers for the release pair.
 Trivy reported **four fixable high findings**. Treat these as host maintenance
-before distributing those binaries. No host packages were changed.
+before distributing those binaries. At `12313ff6` and [`b39c7f31`](linux-native.md)
+the library list and installed provider metadata still matched those scan
+inputs (`infra/debian/comparison-12313` and `comparison-b39c`). No host
+packages were changed.
 
 | Provider | Installed | Fix reported by the feed | Findings |
 | --- | --- | --- | --- |

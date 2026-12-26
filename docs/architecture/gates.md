@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Qualification pending.** These gates govern evidence claims. Continue beta implementation with [focused checks](verification.md). Deferred manual QA, hardware trials and extended qualification carry no passing credit.
 
-Use the [v0.0.23 baseline](../../PROGRESS/log.md#audit-baseline-after-pr-28) for new work. Older checks below retain their original limits.
+Use the [v0.0.23 baseline](../../PROGRESS/log.md#audit-baseline-after-pr-28) and [local Linux results](../../PROGRESS/linux-native.md) for new work. Older checks below retain their original limits.
 
 The [Blood owner](../../pkg/runtime/owner.blood), [storage adapter](../../pkg/storage/write.blood), [native desktop](../../pkg/desktop/window.blood), [puzzle bridge](../../pkg/puzzlerun/session.blood) and [fixed J3 tests](../../tests/native/reveal.blood) are integrated. See [the log](../../PROGRESS/log.md#beta-integration) and [Apple Silicon driver comparisons](../../PROGRESS/native-tests.md#apple-silicon-comparisons) for specific checks and limits.
 

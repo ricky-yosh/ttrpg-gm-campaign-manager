@@ -47,4 +47,4 @@ Under `gm-blood23-evidence/log`, see `ubuntu-final/full` and
 [verifier](../scripts/ci/integration.py) outcomes in `verify-records`.
 It rejected each incomplete report. Instrumented results give no release credit.
 
-Next → [Stack gates](../docs/architecture/gates.md) · [Physical timing](../docs/architecture/display.md#loss-and-timing)
+Next → [Later clean runs](linux-native.md) · [Stack gates](../docs/architecture/gates.md) · [Physical timing](../docs/architecture/display.md#loss-and-timing)
