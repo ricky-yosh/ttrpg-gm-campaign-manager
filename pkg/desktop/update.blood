@@ -150,7 +150,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Activity, move effect, mut cmds)?
         }
         .Puzzle(m) => {
-            if s.active != gmpuzzle.bound_editor(s.puzzle) { fail issue("access.denied") }
+            if !puzzle_editor(s, s.active) || s.active != gmpuzzle.bound_editor(s.puzzle) { fail issue("access.denied") }
             let effect = gmpuzzle.update(mut s.puzzle, mut s.c, s.ctx, move m)?
             act(mut s, .Puzzle, move effect, mut cmds)?
         }

@@ -1,24 +1,37 @@
 namespace desktop;
 
-priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+// Each visible pane owns its own field and marked text. Identify the owner
+// before the host's generic field fallback can copy input into a sibling.
+priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool, u64) {
     let refreshNeeded = false
     let focused: u64 = 0
     for editor in gmlayout.editors(s.layout) {
         if gmlayout.host(s.layout, editor) != host.id || s.hosts.focus.contains(editor) { continue }
-        if editor == s.active {
+        if puzzle_editor(s, editor) {
+            let scope = puzzle_scope(editor)
+            if gmpuzzle.capture_input(mut s.puzzle, mut s.c, editor, scope, scene) { refreshNeeded = true }
+            if gmpuzzle.owns_focus(s.puzzle, editor, scope, scene.focused()) { focused = editor }
+        } else if editor == s.active {
             if gmforms.capture_input(mut s.forms, mut s.c, scene) { refreshNeeded = true }
         } else if s.editors.remove(editor) is .Some(e) {
             if gmforms.capture_input(mut e.forms, mut s.c, scene) { refreshNeeded = true }
-            if host.info.focused && gmforms.owns_focus(e.forms, s.c, scene.focused()) { focused = editor }
+            if gmforms.owns_focus(e.forms, s.c, scene.focused()) { focused = editor }
             s.editors.insert(editor, move e)
         }
     }
-    if focused != 0 && accepts(s, ticket(s, host.id, focused)) && editor_activate(mut s, focused) {
+    if focused != 0 && focused != s.active && host.info.focused &&
+        accepts(s, ticket(s, host.id, focused)) && editor_activate(mut s, focused) {
         if host.id == 1 { let _ = gmlayout.activate(mut s.layout, focused) }
         s.changed = true
     }
+    (refreshNeeded, focused)
+}
+
+priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+    let (refreshNeeded, focused) = capture_editors(mut s, host, scene)
     preview_feedback(mut s, scene, host.handle, host.id, host.generation, now)
-    if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) { return refreshNeeded }
+    if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) ||
+        (focused != 0 && focused != s.active) { return refreshNeeded }
     s.focus = scene.focused()
     s.typing = false
     for field in scene.slab.v.fields {
@@ -27,7 +40,7 @@ priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64)
         if (s.tab == .Records || notes(s)) && s.focus != query_id() { s.lastField = s.focus }
         break
     }
-    if !gmforms.owns_focus(s.forms, s.c, s.focus) {
+    if focused == 0 && !gmforms.owns_focus(s.forms, s.c, s.focus) {
         let input = client.input(s.c, s.active)
         let composing = !input.composition.is_empty()
         input.composition = if scene.eph.preedit is .Some(mark) && mark.field == s.focus {

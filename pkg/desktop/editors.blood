@@ -160,13 +160,23 @@ priv fn layout_access(s: State, editor: u64) -> bool {
     s.c.cache.rows.get_view(target) is .Some(row) && row.body != "null"
 }
 
+priv fn puzzle_scope(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("puzzles")
+}
+
+priv fn puzzle_editor(s: State, editor: u64) -> bool {
+    if editor == 0 { return false }
+    if editor == s.active { return s.tab == .Puzzle && !s.unavailable }
+    s.editors.get_view(editor) is .Some(e) && e.tab == .Puzzle && !e.unavailable
+}
+
 priv fn layout_title(s: State, editor: u64) -> str {
     let binding = gmlayout.binding(s.layout, editor)
     let name = layout_kind_name(binding.kind)
     if editor == s.active {
         if s.unavailable { return "Unavailable" }
     } else if s.editors.get_view(editor) is .Some(e) && e.unavailable { return "Unavailable" }
-    if !client.can_close_editor(s.c, editor) { return "$name •" }
+    if !client.can_close_editor(s.c, editor) || gmpuzzle.dirty_for(s.puzzle, editor) { return "$name •" }
     name
 }
 

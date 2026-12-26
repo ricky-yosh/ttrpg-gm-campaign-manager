@@ -133,6 +133,7 @@ priv fn save_position(mut s: State, h: Host) needs { routing.Native } {
 }
 
 priv fn editor_focus(s: State, editor: u64) -> ui.Id {
+    if puzzle_editor(s, editor) { return gmpuzzle.focused(s.puzzle, editor, puzzle_scope(editor)) }
     if editor == s.active {
         let id = gmforms.focused(s.forms, s.c)
         if !id.is_none() { return id }
@@ -153,7 +154,11 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
     if move slot is .Some(w) {
         defer r.restore_slot(index, move w)
         let scene = w.session.scene
-        if s.active == editor && s.focus == scene.focused() && s.focus != query_id() {
+        if puzzle_editor(s, editor) {
+            if gmpuzzle.owns_focus(s.puzzle, editor, puzzle_scope(editor), scene.focused()) {
+                saved.field = scene.focused()
+            }
+        } else if s.active == editor && s.focus == scene.focused() && s.focus != query_id() {
             for field in scene.slab.v.fields {
                 if field.id == scene.focused() { saved.field = field.id; break }
             }
@@ -170,16 +175,28 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
 priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
     needs { ui.WindowHost } {
     let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
+    let .Some(pending) = s.hosts.focus.get_view(editor) else { return }
+    let field = pending.field
+    if puzzle_editor(s, editor) {
+        // A revoked page or a replaced field can never receive this preedit.
+        // A temporary guard must leave the transfer pending for its owner.
+        if !field.is_none() && !gmpuzzle.owns_focus(s.puzzle, editor, puzzle_scope(editor), field) {
+            let _ = s.hosts.focus.remove(editor)
+            return
+        }
+        if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
+    }
+    let .Some(index) = r.find_slot(host.id) else { return }
     let .Some(saved) = s.hosts.focus.remove(editor) else { return }
-    let .Some(index) = r.find_slot(host.id) else { s.hosts.focus.insert(editor, move saved); return }
     // The two shells share layout_parent(editor). Restore only the exact
     // field captured at transfer, never a subsequently selected target.
-    let field = saved.field
     let slot = r.take_slot(index)
     if move slot is .Some(w) {
         defer r.restore_slot(index, move w)
         let now = r.now_ns()
-        let scrolled = if editor == s.active {
+        let scrolled = if puzzle_editor(s, editor) {
+            gmpuzzle.restore_scroll(s.puzzle, editor, puzzle_scope(editor), mut w.session.scene, now)
+        } else if editor == s.active {
             gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, now)
         } else if s.editors.get_view(editor) is .Some(e) {
             gmforms.restore_scroll(e.forms, s.c, mut w.session.scene, now)

@@ -78,7 +78,7 @@ priv struct State {
     links: LinkHost = LinkHost {},
     author: gmauthor.State = gmauthor.open(),
     activity: gmactivity.State = gmactivity.open(),
-    puzzle: gmpuzzle.State = gmpuzzle.open(),
+    puzzle: gmpuzzle.State = gmpuzzle.open_for(4),
     files: launchpad.Browser,
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
@@ -276,10 +276,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
             display_plan(mut s)
         }
         .Activity => gmactivity.reply(mut s.activity, result)?
-        .Puzzle => {
-            if result.method == "campaign.edit" { gmpuzzle.reply_for(mut s.puzzle, s.active, result)? }
-            else { gmpuzzle.reply(mut s.puzzle, result)? }
-        }
+        .Puzzle => gmpuzzle.reply_for(mut s.puzzle, s.active, result)?
         .Table | .Proposals => fail issue("access.denied")
     }
 }
