@@ -316,6 +316,7 @@ remain separate from automated results.
   and the Ubuntu packages providing the linked Linux libraries. The runner
   explicitly updates glibc and OpenSSL before building and scanning. The native
   scan reports findings and blocks high or critical issues with available fixes.
+  See the [local Ubuntu and Debian results](../PROGRESS/linux-dependencies.md).
 - Blood packages and vendored native code have no comprehensive advisory
   coverage here. Apple system frameworks and a user's installed Linux libraries
   are outside the hosted scan. Review upstream changes and OS security updates

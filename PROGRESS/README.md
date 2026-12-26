@@ -15,6 +15,7 @@
 | --- | --- |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction and test fixes](render-observer.md) |
+| What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
 | Which extra Rune tests ran offscreen? | [Linux prerequisites, first failures and rerun](rune-linux.md) |
 | What did the UI audit establish? | [Source and design checks](log.md#pre-implementation-ui-audit) · [Blood migration limits](../docs/audit/concurrency.md) |
 | Which regressions did the beta audit reproduce? | [Linux fixes, checks and an unexplained refusal](beta-audit.md) |
