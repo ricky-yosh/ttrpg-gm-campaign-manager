@@ -24,9 +24,17 @@ priv fn origin_available(s: State, t: Ticket) -> bool needs { routing.Native } {
     mounted(s, t) && routing.available(h.handle, t.generation)
 }
 
+/// A preference notification can be the only event this turn. Update the
+/// mounted editors and their input bounds before the shell redraws.
+priv fn appearance_changed(mut s: State, preferences: routing.Preferences) {
+    if preferences == s.hosts.preferences { return }
+    s.hosts.preferences = preferences
+    resize(mut s)
+    s.changed = true
+}
+
 priv fn display_service(mut s: State) needs { routing.Native } {
-    let preferences = routing.preferences()
-    if preferences != s.hosts.preferences { s.hosts.preferences = preferences; s.changed = true }
+    appearance_changed(mut s, routing.preferences())
     if s.hosts.choice is .Some(confirmed) && confirmed.confirmed {
         if s.table.route.is_some() || !s.ctrl.trusted || !origin_available(s, confirmed.origin) ||
             !routing.assign(confirmed.display, confirmed.role) {

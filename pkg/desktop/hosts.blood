@@ -48,6 +48,7 @@ priv struct Hosts {
     displays: Vec<routing.Display> = [],
     choice: Option<DisplayChoice> = .None,
     preferences: routing.Preferences = routing.Preferences {},
+    theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     mounts: Map<u64, u64> = Map.new(),
     focus: Map<u64, Input> = Map.new(),
     quit: bool = false,

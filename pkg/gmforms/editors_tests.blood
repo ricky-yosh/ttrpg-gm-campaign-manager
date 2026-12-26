@@ -110,6 +110,60 @@ test "J2-U.3 Rune keeps independent scoped field identities and transfers scroll
     assert a.c.cache.cursor == 1 && client.draft_ids(a.c, 9) == ["session:s"]
 }
 
+test "J2-U.1 a directional caret survives a scene transfer and IME while a sibling keeps its own selection" {
+    let a = fixture()?
+    a.s = open_for(4)
+    refresh(mut a.s, a.c, context())
+    local(mut a, .Open("session:s"))?
+    let sibling = open_for(9)
+    select(mut sibling, a.c, "session:s")?
+    let _ = update(mut sibling, mut a.c, context(), type_text("text", "Other"))?
+    r#scope(mut sibling, ui.key("other").child("forms"))
+    let inactive = client.input(a.c, 9)
+    let first = ui.Scene.open<Msg>(256, 600.0, 540.0)
+    defer first.close()
+    let host = ui.FakeShell {}
+    let _ = first.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let text = field_id(a.s, "session:s", "text", 0)
+    first.input_with(mut a, .Focus(text), scene_draw, scene_update)
+    first.input_with(mut a, .Commit { text: "A雪C", composed: false }, scene_draw, scene_update)
+    let _ = first.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let drafts = a.c.drafts.clone()
+    first.input_with(mut a, .Key { key: .Left, mods: ui.Mods { shift: true } }, scene_draw, scene_update)
+    assert !capture_input(mut a.s, mut a.c, first)
+    assert !capture_input(mut sibling, mut a.c, first)
+    let point = client.input(a.c, 4)
+    assert point.anchor == 5 && point.caret == 4
+    let retained = a.s.form.fields.get("text")?[0]
+    assert retained.selection.anchor == 5 && retained.selection.caret == 4
+    let second = ui.Scene.open<Msg>(256, 600.0, 540.0)
+    defer second.close()
+    let next = ui.FakeShell {}
+    let _ = second.step_with(a, mut next, ui.OutlineText {}, scene_draw)
+    second.input_with(mut a, .Focus(focused(a.s, a.c)), scene_draw, scene_update)
+    second.input_with(mut a, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scene_draw, scene_update)
+    assert !capture_input(mut a.s, mut a.c, second)
+    second.invalidate()
+    let _ = second.step_with(a, mut next, ui.OutlineText {}, scene_draw)
+    assert client.input(a.c, 4).composition == "ゆき" && client.input(a.c, 9) == inactive
+    assert second.eph.preedit is .Some(p) && p.field == text && p.cursor_start == 0 && p.cursor_end == 6
+    assert a.c.drafts == drafts && !client.can_close(a.c)
+    second.input_with(mut a, .Commit { text: "花", composed: true }, scene_draw, scene_update)
+    assert capture_input(mut a.s, mut a.c, second)
+    assert !client.composing(a.c, 4) && value(a.s.form, "text") == "A雪花"
+    assert client.input(a.c, 9) == inactive && value(sibling.form, "text") == "Other"
+    let newer = a.s.form.fields.get("text")?[0]
+    assert newer.rev > retained.rev && gmstyle.field_selection(first, text, newer).is_none()
+    let _ = second.step_with(a, mut next, ui.OutlineText {}, scene_draw)
+    // A caret-only move can repaint without rebuilding the field declaration.
+    for offset in [4u64, 1u64] {
+        second.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
+        assert !capture_input(mut a.s, mut a.c, second)
+        assert client.input(a.c, 4).anchor == offset && client.input(a.c, 4).caret == offset
+    }
+    assert a.c.cache.cursor == 1 && client.input(a.c, 9) == inactive
+}
+
 test "J2-U.6 scoped IME capture isolates hidden and sibling editors and Cmd-S follows the active editor" {
     let a = fixture()?
     a.s = open_for(4)
@@ -192,21 +246,25 @@ test "a clean editor retains directional selections across sibling edits and ign
 }
 
 test "saving a map draft as new copies the private image without transferring its approval" {
-    let a = fixture()?
-    a.s = open_for(9)
-    let id = "map:mill"
-    let source = maps.MapRecord {
-        name: "Mill", width: 64, height: 64, image: std.text.repeat("a", 64), publicImage: true,
+    for publicImage in [true, false] {
+        let a = fixture()?
+        a.s = open_for(9)
+        let id = "map:mill"
+        let source = maps.MapRecord {
+            name: "Mill", width: 64, height: 64, image: std.text.repeat("a", 64), publicImage,
+        }
+        feed(mut a, id, std.json.encode(source))?
+        local(mut a, .Open(id.clone()))?
+        local(mut a, type_text("name", "New "))?
+        local(mut a, .SaveAs)?
+        assert !a.s.form.publicImage && a.s.form.image == source.image
+        let copy = command(mut a, .Save)?
+        let map = decode<maps.MapRecord>(copy.rows[0].body)?
+        assert copy.rows[0].id != id && map.name == "New Mill"
+        assert !map.publicImage && map.image == source.image
+        assert !client.eligibility(a.c, copy)? && row(a.c, id).body == std.json.encode(source)
+        local(mut a, .PublicImage(true))?
+        let requested = command(mut a, .Save)?
+        assert client.eligibility(a.c, requested)?
     }
-    feed(mut a, id, std.json.encode(source))?
-    local(mut a, .Open(id.clone()))?
-    local(mut a, type_text("name", "New "))?
-    local(mut a, .SaveAs)?
-    let copy = command(mut a, .Save)?
-    let map = decode<maps.MapRecord>(copy.rows[0].body)?
-    assert copy.rows[0].id != id && !map.publicImage && map.image == source.image
-    assert !client.eligibility(a.c, copy)? && row(a.c, id).body == std.json.encode(source)
-    local(mut a, .PublicImage(true))?
-    let requested = command(mut a, .Save)?
-    assert client.eligibility(a.c, requested)?
 }

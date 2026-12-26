@@ -1,0 +1,14 @@
+namespace trial;
+
+test "process witness rejects a changed action, seed, width, trailing draw or suite" {
+    let .Some((tape,actions)) = strict_walk([1,0],4) else { assert false; return }
+    let saved = walk_record(4,tape,actions)
+    assert saved.text("token") == "bt1_12_presenter-v1_4_1_0"
+    assert decode_walk(saved) == .Some([.StageB])
+    assert decode_walk(saved.put("actions",array([]))).is_none()
+    assert decode_walk(saved.n("seed",5)).is_none()
+    assert decode_walk(saved.put("draws",json("[1,1]"))).is_none()
+    assert decode_walk(saved.s("token","bt1_12_presenter-v2_4_1_0")).is_none()
+    assert strict_walk([1,32],4).is_none() && strict_walk([1,0,0],4).is_none()
+    assert strict_walk([1],4).is_none() && strict_walk([17],4).is_none()
+}

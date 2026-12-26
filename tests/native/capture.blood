@@ -196,6 +196,7 @@ pub fn Trial.drain(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env }
     let marker = lease(t.generation,t.deadline)
     let _ = t.observe_call("presenter.renew",marker)
     let result = t.capture(marker)
+    if t.watch_walk { t.interval.append_cloned(result) }
     while t.status().yes("pending") { assert now() < t.deadline }
     result
 }

@@ -31,6 +31,32 @@ faults() {
 }
 
 case "$1" in
+    generated-driver)
+        cp -R "$root/tests/native" pkg/
+        cp -R "$root/tests/verification/core" pkg/verification
+        cp "$root/tests/verification/process/"*.blood pkg/native/
+        cp "$root/tests/package.lock" .
+        file=pkg/native/package.blood
+        test "$(grep -c 'name: "trial"' "$file")" -eq 1
+        sed '/name: "trial"/a\
+    deps: [Dep { name: "verification" }],
+' "$file" >staged.blood
+        mv staged.blood "$file"
+        "$blood" check pkg/native
+        "$blood" lint pkg/native
+        "$blood" test --engine native pkg/native/walk_tests.blood
+        "$blood" build --dev trial.main -o "$target/generated-trial"
+        exit
+        ;;
+    generated)
+        # One test-only counterexample. The inherited GM, real transport,
+        # decoder and acknowledgements are unchanged. Never patch the checkout.
+        cp "$root/workspace.blood" "$root/package.lock" .
+        cp -R "$root/pkg/." pkg/
+        cp -R "$root/cmd/." cmd/
+        python3 -I "$root/tests/verification/probe.py" --build "$target"
+        exit
+        ;;
     diagnostics)
         packages contract diagnostics
         mkdir cmd/probe

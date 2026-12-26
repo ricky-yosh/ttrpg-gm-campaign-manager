@@ -3,7 +3,7 @@ set -eu
 
 # Keep both the model and Blood's matching pkg/verify outside production.
 unset CDPATH BLOOD_DB
-export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=${BLOOD_JOBS:-2}
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-2}"
 if [ "$#" -eq 0 ]; then
     count=7
 elif [ "$#" -eq 1 ] && [ "$1" = --focused ]; then
@@ -41,7 +41,10 @@ for dep in contract presenter; do
         cp "$file" "$work/pkg/$dep/"
     done
 done
+# The process driver uses these same transitions, rasters and tape decoder
+# without linking the verifier or any application package.
 cp "$root"/tests/verification/*.blood "$work/pkg/verification/"
+cp "$root"/tests/verification/core/still.blood "$root"/tests/verification/core/walk.blood "$work/pkg/verification/"
 cd "$work"
 echo 'Workspace { members: ["pkg/*"] }' > workspace.blood
 uname -sm

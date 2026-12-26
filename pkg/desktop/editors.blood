@@ -60,8 +60,8 @@ priv fn make_editor(s: State, id: u64) -> Editor {
     if !binding.target.is_empty() {
         if !layout_access(s, id) { e.unavailable = true; return e }
         match binding.kind {
-            .Records => gmforms.select(mut e.forms, s.c, binding.target) catch { _ => e.unavailable = true }
-            .Map => gmmap.select(mut e.board, s.c, binding.target) catch { _ => e.unavailable = true }
+            .Records => gmforms.select(mut e.forms, s.c, binding.target) catch { contract.Problem { .. } => e.unavailable = true }
+            .Map => gmmap.select(mut e.board, s.c, binding.target) catch { contract.Problem { .. } => e.unavailable = true }
             .Puzzle => {}
             _ => e.unavailable = true
         }
@@ -170,11 +170,16 @@ priv fn layout_title(s: State, editor: u64) -> str {
     name
 }
 
-priv fn layout_theme(s: State) -> gmstyle.Theme {
-    let p = s.hosts.preferences
-    gmstyle.sea_glass(gmstyle.Preferences {
-        scale: p.scale, contrast: p.contrast || p.differentiate, reduced: p.reduced || s.c.reduced,
-    })
+/// Use the same semantic source for measurements, editor configuration
+/// and painting. Bake the private token bank only when its inputs change.
+priv fn layout_theme(s: State) -> view gmstyle.Theme { s.hosts.theme }
+
+priv fn resolve_theme(mut hosts: Hosts, reduced: bool) {
+    let p = hosts.preferences
+    let prefs = gmstyle.Preferences {
+        scale: p.scale, contrast: p.contrast || p.differentiate, reduced: p.reduced || reduced,
+    }
+    if prefs != hosts.theme.prefs { hosts.theme = gmstyle.sea_glass(prefs) }
 }
 
 priv fn switch_activity(mut s: State) {

@@ -95,6 +95,8 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
         "diagnostics" => ["tests/diagnostics/driver.blood"],
         "vault" => ["tests/vault/probe.blood","tests/vault/faults.c"],
         "collection" => ["cmd/labowner","tests/vault/faults.c"],
+        "generated" => ["tests/verification/probe.py","tests/verification/core","tests/verification/process","tests/package.lock","package.lock","pkg/bsqlite","pkg/storage",
+            "pkg/presenter","cmd/labowner","scripts/blood-sources.sh","scripts/build.sh"],
         "service" => ["tests/service/package.blood","tests/service/subscriber.blood"],
         _ => [],
     }

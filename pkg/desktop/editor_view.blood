@@ -52,7 +52,8 @@ priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
 /// Recompute geometry from the actual pane on each host. The editor ID
 /// stays stable if a divider, tab or private window changes.
 priv fn resize(mut s: State) {
-    let t = layout_theme(s)
+    resolve_theme(mut s.hosts, s.c.reduced)
+    let t = s.hosts.theme
     for id in gmlayout.editors(s.layout) {
         let .Some(area) = editor_area(s, id) else { continue }
         if id == s.active {
@@ -92,7 +93,11 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
     forms: gmforms.State, board: gmmap.State, author: gmauthor.State, files: launchpad.Browser, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
     let box = ui.Box.fill().with_gap(bounds.gap)
-    let root = if bounds.below { v.open_col("workspace", box) } else { v.open_row("workspace", box) }
+    // Records reserves a row above its form for proposals. Match the
+    // width and height passed to gmforms.configure at every pane size.
+    let root = if pane == .Records { v.open_col("workspace", ui.Box.fill()) }
+        else if bounds.below { v.open_col("workspace", box) }
+        else { v.open_row("workspace", box) }
     defer v.end(move root)
     match pane {
         .Records => proposal_records(s, id, forms, ctx, bounds.w, mut v)
