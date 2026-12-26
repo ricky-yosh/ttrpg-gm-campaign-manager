@@ -446,3 +446,103 @@ test "terrain rights require all contributing textures, tile revisions and opera
         assert (try terrain_access(owner, peer, "history.undo", inverse)).is_err()
     }
 }
+
+test "terrain reversal verifies the contributing texture before either direction commits" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-inverse-")?
+        defer tmp.close()?
+        let path = tmp.join("brush.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        let texture = "P6\n1 1\n255\nabc"
+        let bytes: Vec<u8> = []
+        bytes.push_str(texture)
+        let hash = vault.digest(bytes)
+        setup_field(mut owner, peer, 256, 128, bytes, 1, 1)?
+        let brush = paint_command(owner, "paint")?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+        let tile = first_tile(owner)?
+        for undo in [true, false] {
+            let method = if undo { "history.undo" } else { "history.redo" }
+            let target = if undo { "paint" } else { "undo" }
+            let key = if undo { "undo" } else { "redo" }
+            let head = revision(owner)
+            let before = owner.state.rows.clone()
+            let keys = status_keys(mut owner, peer, "{}")?
+            std.sys.write_text("$path/assets/$hash", "corrupt")?
+            let attempt = try reverse_key(mut owner, peer, method, key, target)
+            assert attempt.is_err()
+            let .Err(problem) = attempt else { fail denied() }
+            assert problem.kind == "storage.corrupt"
+            assert revision(owner) == head && owner.state.rows == before
+            assert storage.lookup(mut owner.db, key)?.is_none() && take_output(mut owner).is_empty()
+            std.sys.write_text("$path/assets/$hash", texture)?
+            let after = status_keys(mut owner, peer, "{}")?
+            assert after.undo == keys.undo && after.redo == keys.redo
+            let saved = reverse_key(mut owner, peer, method, key, target)?
+            assert saved.undoable && revision(owner) == head + 1
+            if undo { assert owner.state.rows.get("tile:ground_0_0")?.body == "null" }
+            else { assert std.json.encode(first_tile(owner)?) == std.json.encode(tile) }
+            assert take_output(mut owner).is_empty()
+        }
+    }
+}
+
+test "terrain reversal keeps the full journal group or refuses before Undo and Redo" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-journal-")?
+        defer tmp.close()?
+        let undoBytes: u64 = 0
+        let undoKey = "undo-a-longer-operation-key-for-the-inverse"
+        let redoKey = "redo-an-even-longer-operation-key-for-the-inverse-after-reversing"
+        // Measure a real Undo, then put the cap one byte below and exactly
+        // on its encoded size. The next Redo has a longer key again.
+        for fixture in ["measure", "short", "exact"] {
+            let path = tmp.join("$fixture.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = paint_client(owner)
+            setup_paint(mut owner, peer)?
+            if fixture != "measure" {
+                let cap = if fixture == "short" { undoBytes - 1 } else { undoBytes }
+                owner.stack = history.open(owner.state.journal, history.Limits { journalBytes: cap })?
+            }
+            let brush = paint_command(owner, "paint")?
+            let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+            if fixture != "short" {
+                let undo = reverse_key(mut owner, peer, "history.undo", undoKey, "paint")?
+                assert undo.undoable && !owner.state.journal.is_empty()
+                let group = owner.state.journal[owner.state.journal.len() - 1]
+                assert group.key == undoKey
+                if fixture == "measure" {
+                    undoBytes = std.json.encode(group).len()
+                    let _ = reverse_key(mut owner, peer, "history.redo", redoKey, undoKey)?
+                    assert std.json.encode(owner.state.journal[owner.state.journal.len() - 1]).len() > undoBytes
+                    continue
+                }
+                assert std.json.encode(group).len() == undoBytes
+            }
+            let undo = fixture == "short"
+            let method = if undo { "history.undo" } else { "history.redo" }
+            let target = if undo { "paint" } else { undoKey }
+            let key = if undo { undoKey } else { redoKey }
+            let head = revision(owner)
+            let rows = owner.state.rows.clone()
+            let attempt = try reverse_key(mut owner, peer, method, key, target)
+            assert attempt.is_err()
+            let .Err(problem) = attempt else { fail denied() }
+            assert problem.kind == "limit.exceeded"
+            assert revision(owner) == head && rows == owner.state.rows
+            assert storage.lookup(mut owner.db, key)?.is_none() && take_output(mut owner).is_empty()
+            let saved = reverse_key(mut owner, peer, method, "ok", target)?
+            assert saved.undoable && revision(owner) == head + 1
+        }
+    }
+}
