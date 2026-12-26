@@ -126,8 +126,7 @@ and contract. Toolchain checks alone earn no app credit.
 
 ## Native editing
 
-**Accepted, pending implementation.** Source and test links here identify
-where to start. Each surface still needs its own evidence. The broader
+**Accepted targets with implementation gaps.** Source and test links distinguish the current subset from the remaining work. Each surface still needs its own evidence. The broader
 player privacy claim also needs [generated replay](#q28) and [physical checks](#q29).
 
 | Requirement | Owning contract | Implementation by surface | Acceptance plan | Tests and gaps |

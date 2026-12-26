@@ -13,6 +13,11 @@ An implemented row identifies code for the workflow or an executable acceptance
 case. It carries no claim that all its checks passed. Manual rows remain open.
 See the [integration log](log.md) for runs and limits by target.
 
+The [UI source review](../docs/audit/README.md) covers code at the
+[post-merge baseline](log.md#audit-baseline-after-pr-28). It gives no
+runtime credit. Keep the [private gesture checks](../docs/architecture/map-checks.md#gm-gestures)
+when adding [public motion](../docs/architecture/live-checks.md).
+
 ## Prerequisites
 
 [Delivery order](../docs/architecture/milestones.md) · [Owner](../docs/architecture/owner.md) · [Test channels](../docs/architecture/presenter-checks.md#test-channels)

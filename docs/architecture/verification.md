@@ -19,6 +19,14 @@ by ID and timestamp where available. List exploratory ideas and unsupported
 controls separately. If a reference is missing, flag the gap, leave that
 comparison open and still test the approved behavior.
 
+For every affected state, record expected initial, intermediate and final
+observations. Include a failing or denied path and recovery. Vary pointer and
+keyboard input, width, scale, reduced motion and permission during use.
+Check focus, drafts, caret, selection and camera. For durable changes add
+reopen, lost reply, Undo and Redo. Explain inapplicable checks. Capture
+private and audience states separately. No screenshot proves silence between
+frames. Use the [delivery oracle](live-checks.md) for active public input.
+
 1. **Compare screenshots.** Capture the running Mac app in each approved
    state. Match each reference’s exact state at a comparable viewport.
    Record the build, OS, viewport dimensions, scale, disposable synthetic
@@ -95,6 +103,7 @@ Keep them independent of app transitions, serializers and sanitizers.
   Track mandatory paths before generation and check hits after observation.
   A pure walk establishes model reachability. Only generated trials on the
   real system count for [J3-T.2–5](presenter-checks.md#qualification-and-replay).
+  Keep the proposed structural case separate from the accepted ones.
 
 ## Concurrency
 

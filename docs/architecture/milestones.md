@@ -24,7 +24,7 @@ and [artwork, backup and restore](storage-checks.md#cli-artwork-and-backup)
 in regular CLI acceptance on both targets. Keep these results separate from
 the Mac window checks below.
 
-**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and receiver fences. Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and independently qualify [portrait reveal and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
+**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and receiver fences. Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and then qualify [portrait reveal and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
 
 **Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.
@@ -47,7 +47,7 @@ Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evid
 
 ### Native UI foundation
 
-1. Preserve the [existing source paths](../audit/README.md). Before detaching, replace the fixed window binding with a [private host registry](windows.md), prove safe placement while hidden and exercise [R](gates.md) with late callbacks. Never loosen the two-screen limit on its own.
+1. Preserve the [existing source paths](../audit/README.md). Probe [R](gates.md) with two hosts and late callbacks before integration. Before detaching replace the fixed window binding with a [private host registry](windows.md) and prove safe placement while hidden. Never loosen the two-screen limit on its own.
 2. Apply [shared primitives and accessible roles](visuals.md) across Records and Map for [Q58](matrix.md#q58). Run [J2-U.1](journeys.md#j2-native-ui) before claiming reuse. Connect stable editor identities and the shared client before allowing independent drafts on one row.
 3. Exercise [Q59 workspaces](workspaces.md) and [Q03 native hosts](windows.md) in [J2-U.2–8](workspace-checks.md). The [host registry](../../PROGRESS/queue.md#prerequisites) and J2-U.6 precede detach. Q03 and Q59 share the resulting witnesses. A single-window split can proceed independently. Repeat command search, conflict review, replay and private editing with hidden and detached siblings. Keep the [physical display gate](display.md) separate.
 

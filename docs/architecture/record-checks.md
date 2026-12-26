@@ -3,8 +3,7 @@
 [Linked-record cards](link-previews.md) · [Record proposals](record-proposals.md) · [Matrix](matrix.md#native-editing)
 
 These are **acceptance plans**. Use disposable data and reset before each
-case. Check the owner on Linux and macOS with the [real CLI and trusted test
-GM](presenter-checks.md#test-channels). Run window cases in the visible Mac
+case. Check the owner on Linux and macOS with the [real CLI and trusted test GM](presenter-checks.md#test-channels). Run window cases in the visible Mac
 app. Record [comparable screenshots, interaction traces and assertions](verification.md#ui-completion)
 including failures. Keep results by build and target in the [log](../../PROGRESS/log.md).
 

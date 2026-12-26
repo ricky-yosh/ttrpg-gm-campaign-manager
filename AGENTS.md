@@ -1,12 +1,12 @@
 # Campaign GM agent guide
 
-Campaign GM is an offline Mac app. The GM works privately. Players see only explicitly published images on a separate read-only display. Linux is headless.
+Campaign GM is an offline Mac app. The GM works privately. Players see only approved output on a separate read-only display. Linux is headless.
 
 ## Start one feature
 
 1. Run `git status -sb`, `git rev-parse HEAD` and `git worktree list`. Preserve unrelated changes.
 2. Choose a Q ID in the [live queue](PROGRESS/queue.md#requirements). Click its title or run `python3 scripts/check-coverage.py --focus Q18` with your ID.
-3. Read that [matrix row](docs/architecture/matrix.md), its owning contract and the linked [design references](docs/design/README.md). Follow the affected backend, CLI or GUI paths to tests, acceptance cases and [run evidence](PROGRESS/log.md).
+3. Read the [matrix](docs/architecture/matrix.md), owning contract, [design authority](docs/design/revisions.md) and [source audit](docs/audit/README.md). Follow each surface to its code, tests and [run evidence](PROGRESS/log.md). Original designs and UX studies have separate IDs.
 4. Check [delivery order](docs/architecture/milestones.md) when prerequisites matter. Use the [beta guide](docs/beta.md) for the GM workflow and the [architecture index](docs/architecture/README.md) for adjacent contracts. A prototype cannot settle [open choices](docs/architecture/matrix.md#open-choices).
 
 ## Work locally
@@ -21,13 +21,14 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only expl
 - Only the [owner](docs/architecture/owner.md) opens the live database or writes the package. Bind callers and [check permissions](docs/architecture/rpc.md#catalog-boundaries) on discovery, reads, writes and retries. Keep inherited GM control separate. Labels and keys grant no authority.
 - [Save atomically](docs/architecture/save.md). Guard versions. Commit rows, revision, journal and receipt together. On unknown storage outcome stop and recover exclusively with sidecars intact. Reconcile lost replies by receipt. Never replay across epochs.
 - [Sync privately](docs/architecture/sync.md). Apply commits in order. Suspend stale submissions, preserve drafts and input state, surface conflicts and isolate old epochs. Data reconnect cannot grant control or change Live.
-- [Stage public inputs, review exact pixels and explicitly Publish or Resume](docs/architecture/presenter.md). Recheck dependencies. Pause freezes Live. Continue current discards Next without delivery. Edits and [puzzle play](docs/architecture/puzzles.md) never publish. Send only approved flattened frames.
+- [Review exact pixels and explicitly Publish or Resume](docs/architecture/presenter.md). Private input, [map edits](docs/architecture/map-access.md) and puzzle play never publish. Only intentional [Live gestures](docs/architecture/live-play.md) on an approved basis may show intermediate results. Pause holds the last visible frame.
+- Keep [private windows](docs/architecture/windows.md) off the [audience route](docs/architecture/audience-route.md). Preserve focus, drafts and independent editors. No layout operation may write campaign data.
 - [Safety stops](docs/architecture/presenter.md#idle-and-reconnect) override Pause and delivery. Blank independently, revoke the generation, discard Live, Next and approvals. Reconnect stays blank until trusted Start, fresh staging, review and Publish.
 - Deny [Debug](docs/architecture/debug.md) on ordinary endpoints. Exclude lab tools, hooks, fixtures, models and verification tools from distribution.
 
 ## Verify and hand off
 
-- Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
+- Use Blood v0.0.23 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
 - For UI work, [compare running screenshots and test interactions](docs/architecture/verification.md#ui-completion). Keep the [Mac comparisons](tests/native/mac-comparison.md) until agreement is documented.
 - Keep stable IDs, one contract per decision and the [matrix](docs/architecture/matrix.md), [journeys](docs/architecture/journeys.md), milestones and queue in sync. [Record evidence](PROGRESS/README.md#updating-a-result) per target. Reopen affected dependents. Separate scope, implementation and verification.
 - Run `python3 scripts/check-coverage.py`, `python3 scripts/check-doc-links.py` and `python3 -B scripts/test-coverage.py`. These give no runtime credit.

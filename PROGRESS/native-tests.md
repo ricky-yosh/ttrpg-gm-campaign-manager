@@ -75,6 +75,10 @@ keep their own evidence requirements.
 
 ## Apple Silicon comparisons
 
+These are the original driver comparisons. For the subsequent v0.0.23
+rerun see [the upgrade record](log.md#blood-v0023). Neither run exercises
+[authorized motion](../docs/architecture/live-checks.md) or proves physical safety.
+
 On macOS 27.3.1 arm64 with Metal, Blood v0.0.19 `54f5e63e`, one job and
 verdict caching off, the [paired trials](../tests/native/mac-comparison.md)
 used the same dev and release binaries throughout. Local build `71401435`

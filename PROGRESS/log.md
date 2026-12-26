@@ -75,6 +75,32 @@ reported build. This checkout lacks its reports, the v0.0.23 compiler and SDK.
 `scripts/blood --version` stopped at that missing pin. No older release was used.
 `python3 -I scripts/puzzles.py --check` and 28 Python checks under `scripts/ci`
 passed on the baseline. Neither exercises the application.
+The isolated audit follows the merged v0.0.23 pin. Do not reuse an older
+worktree’s v0.0.19 wrapper, prepared SDK or verdicts.
+
+## Pre-implementation UI audit
+
+**2026-12-26 UTC, Linux x86-64.** [Application source](../docs/audit/README.md)
+at `11a7071`. The [concurrency comparison](../docs/audit/concurrency.md),
+[catalog](../docs/design/inventory.md), private layout, presentation and
+map contracts through `fcd77c11` change documentation and its checks only.
+
+- Compared all 328 input paths to their tracked bytes and the separate
+  recovery copy. [Full decode](../docs/design/inventory.md#review-beyond-hashes)
+  with Pillow 13.0.0 and FFmpeg/ffprobe 7.1.5 found 240 distinct readable
+  files. [Disposition and provenance](../docs/design/sources.tsv) preserve
+  all inputs, including the 88 aliases. No product archive was built.
+- Python 3.12.14, Git 2.56.1. The [three documentation checks](../docs/builds.md#reproduce-the-checks)
+  passed at `fcd77c11` with 61 requirements, 125 explicit cases, seven
+  clue steps, six gates, 260 queue rows, 118 design IDs, 240 media files,
+  105 Markdown files and 20 validator tests. This resolves the two local
+  validator regressions recorded above. It says nothing about a new CI run.
+- [Private workspace checks](../docs/architecture/workspace-checks.md),
+  [authorized public movement and portrait tests](../docs/architecture/live-checks.md),
+  [scoped map editing](../docs/architecture/map-access.md#scoped-map-checks) and
+  [alpha tests](../docs/architecture/source-art.md#transparent-import-checks)
+  are plans. No new app execution, physical projector, battery, VoiceOver or
+  distribution result. Preserve earlier evidence only at its original scope.
 
 ## Native Blood puzzles
 

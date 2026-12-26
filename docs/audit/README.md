@@ -9,6 +9,12 @@
 3. Compare [maps, painting and artwork](maps.md) and [private puzzles](puzzles.md) with [the actual reveal path](presentation.md). Examine [display safety](routing.md) separately from the [modeled races](concurrency.md).
 4. Pick the affected Q in the [queue](../../PROGRESS/queue.md#requirements). Run `python3 scripts/check-coverage.py --focus Q26` with that ID to see the contract, comparisons, surface gaps and acceptance route together.
 
+## What to change first
+
+- Keep the [owner, CLI and ordered sink](services.md) running on a matched Blood build. Reproduce the fixed cases before expanding caller policy or delivery.
+- Probe native routing and callback safety before moving a real editor. Consolidate [controls and layout](native.md) on one data client. Preserve input, stable targets and drafts before adding more views.
+- In parallel prove [map rights and alpha](maps.md) and [public scene eligibility and fences](presentation.md) headlessly. Repeat through the GM controls. [Milestones](../architecture/milestones.md) order the remaining UI work and physical checks.
+
 ## Read evidence narrowly
 
 The bundled paths start in [launcher](../../cmd/launcher/main.blood), [GM](../../cmd/gm/main.blood), [player](../../cmd/player/main.blood), [CLI](../../cmd/campaign/main.blood), [owner](../../cmd/owner/main.blood) and [puzzle helper](../../cmd/puzzle/main.blood). A declared command, test driver or drawing does not make a workflow reachable. Check the distinction in each path.
