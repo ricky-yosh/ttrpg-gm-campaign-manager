@@ -24,6 +24,57 @@ the full coverage walk, 110-file documentation scan and 20 coverage
 tests passed on this baseline. The walk includes 125 cases, seven J3
 steps and six gates. It confers no runtime credit.
 
+### Resuming the dev checkpoint
+
+**Work in progress, 2026-12-26 UTC.** The merged code at `c9cd6b1e`
+(jj `uovwroqr`) includes the owner and CLI, native workspaces and tests.
+It follows the frame handoff change `ea6bbb66` integrated at `8bba8f00`.
+The [queue](queue.md#requirements) keeps its previous dispositions.
+None of the 49 accepted requirements has fresh end-to-end qualification.
+The 21 implemented, 22 pending and six manual rows describe the starting
+point. Some pending rows now have code. Use synthetic fixtures only.
+
+The [Mac baseline](#mac-baseline) toolchain applies. At the join,
+`scripts/blood check pkg/desktop`, `(cd tests && ../scripts/blood check native)`,
+coverage, Markdown links, the 20 coverage tests and whitespace checks
+passed. These are source checks. Luna reviewed individual changes,
+including the redo permission, proposal overlay, layout and frame handoff.
+The combined revision still needs independent code, acceptance and UX review.
+
+| Work | Last evidence and next check |
+| --- | --- |
+| Q09, Q14, Q54–55 | Joined v2 admission and copy-only restore, scoped editing, PNG alpha, layers, painting and reversal. An intermediate owner run passed 151/152. Reimport failed with a direct fixture write. The updated case uses the multipart owner upload and needs a rerun. Recheck media retention, cross-editor cache pressure, CLI grants, retries, and the [watermill fixture](../docs/architecture/map-art-checks.md#watermill-fixture). |
+| Q05, Q10, Q21, Q56–59 | Joined editor-specific state, Records and Map, Activity, linked previews, proposal review and receipts, reusable controls and private hosts. Recheck mounted control IDs, accessibility, focus, composition, detached return and draft recovery. Validate scoped previews and approval once across restart. Run the shared-token and local-override comparison with dirty input, paused Live and reviewed Next. |
+| Q26, Q35, Q38, Q60–61 | Joined ordered delivery, intentional movement, ruler and fog, private portraits and explicit return. Check the last private inspection and Stage changes, dependency loss, Blank and cancellation against actual player pixels. [Live trials](../tests/native/README.md#future-live-trials) still need paired builds. A dev-only motion attempt stopped at lab attachment before gestures. |
+| Q27–28, Q30–31, Q48 and other accepted rows | Generated process/replay qualification, shared puzzle input across hosts, launcher recovery, distribution exclusions and diagnostics need follow-through. Keep the existing [gates](../docs/architecture/gates.md) and all earlier pending rows open. |
+
+**Failure evidence.** Matching dev and release builds of `ffb2755a` passed
+on this Mac. The baseline `scripts/test.sh --integration` passed driver,
+CLI, creators and future-WAL cases, then stopped in `J1-S.6-restore` at
+`trial.Stream.line_by` in `native/process.blood:137`. Reproduce first with
+the same deadlines. The original logs are local under
+`/private/tmp/cgm26-runs/base`. They are disposable and excluded from Git.
+
+**Frame evidence.** On the isolated Q26/Q38 change, a split control reply
+delayed by 625 ms reproduced an observer timeout at 501 ms. With bounded
+read-ahead the ACK arrived 284 ms before the reply. Build `66674233`
+and driver `c4c0ad35c7b682aa` passed 28 fixed reveal cases and both render
+sets, 3/3 each. The large case matched both 128-chunk RGB planes with ACK
+capture at 342 and 372 ms. A separate 4,750 ms startup delay reproduced
+EOF after lease expiry. It does not identify the original startup or Linux
+failure. See local `/private/tmp/cgm26-runs/fog.md` and `fog/evidence`.
+Neither timing control changed shipping deadlines.
+
+**Next run.** Follow [development setup](../docs/builds.md#development-checkout)
+with Blood 0.0.23. Run `scripts/test.sh`, `scripts/verify-models.sh`,
+`BLOOD_JOBS=1 scripts/build.sh dev`, `BLOOD_JOBS=1 scripts/build.sh release`
+and `scripts/test.sh --integration` in order. Run the opt-in
+[visible trial](../tests/native/README.md#visible-private-editing)
+separately on an awake Mac. The hidden two-window probe ran in development
+only. The optimized probe refused the sleeping built-in panel. No running
+visual comparison, VoiceOver, independent projector, physical puzzle
+hardware, Linux or release qualification transfers to this checkpoint.
+
 ### Mac baseline
 
 macOS 27.3.1 (26C91), arm64, Xcode SDK 27.3, Blood 0.0.23

@@ -2,6 +2,10 @@
 
 [Progress and evidence rules](README.md#updating-a-result) · [Matrix rows](#requirements) · [Acceptance cases](#save-and-reopen) · [Verification](#blood-verification) · [Open choices](#open-choices)
 
+See the [dev checkpoint](log.md#resuming-the-dev-checkpoint) for partial
+implementation, failed trials and the next checks. No gate was closed by
+the integration alone.
+
 Read each row from left to right. `Needs` lists direct prerequisites by ID.
 Follow these to assess full verification. Beta implementation can proceed independently. A dash means no listed dependency or
 no evidence yet. The linked specifications contain every required trial,
