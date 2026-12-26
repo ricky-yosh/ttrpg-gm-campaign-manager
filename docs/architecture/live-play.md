@@ -13,6 +13,7 @@
 | Explicit public gesture while running | Only authorized transient pixels. No database write, watch revision, receipt, Activity entry or Undo item per sample. |
 | Changed release | One [guarded edit](map-edits.md#commit-and-reverse) and one Undo unit. Only the separate live authorization may settle its public representation. |
 | New or replacement scene, clue, still or [portrait](npc-projection.md) | Deliberate Stage, exact review and Publish or paused Resume. |
+| [Pause or deliberate Blank](presenter.md#serialized-transitions) | Hold the last publication or hide it while staying armed. Neither retains a transient sample. |
 | Lost safety or display trust | [Revoke and blank](presenter.md#idle-and-reconnect) even during a hold or a write. |
 
 ## Approve a bounded scene

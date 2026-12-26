@@ -78,6 +78,19 @@ passed on the baseline. Neither exercises the application.
 The isolated audit follows the merged v0.0.23 pin. Do not reuse an older
 worktree’s v0.0.19 wrapper, prepared SDK or verdicts.
 
+## Approved player controls
+
+**GM decision, 2026-12-26 UTC.** [Pause](../docs/architecture/presenter.md#serialized-transitions)
+holds the last publication. Deliberate Blank hides it without ending the
+session. Fresh review and explicit Publish are required to show content again.
+[NPC portraits](../docs/architecture/npc-projection.md) start image-only.
+A public name or alias requires separate opt-in and approval with the image.
+
+This resolves `return-policy` and `name-default` for [Q26](queue.md#q26),
+[Q60](queue.md#q60) and [Q61](queue.md#q61). [J3-V.4–6](../docs/architecture/live-checks.md#ordering-and-loss)
+and [J3-D.10–11](../docs/architecture/display.md#live-map-checks) remain
+pending. Existing still-scene tests cannot verify these additions.
+
 ## Pre-implementation UI audit
 
 **2026-12-26 UTC, Linux x86-64.** [Application source](../docs/audit/README.md)

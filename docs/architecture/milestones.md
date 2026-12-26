@@ -24,7 +24,7 @@ and [artwork, backup and restore](storage-checks.md#cli-artwork-and-backup)
 in regular CLI acceptance on both targets. Keep these results separate from
 the Mac window checks below.
 
-**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and receiver fences. Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and then qualify [portrait reveal and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
+**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and [Pause and Blank fences](presenter.md#serialized-transitions). Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and then qualify [image-only portraits, opt-in captions and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
 
 **Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.

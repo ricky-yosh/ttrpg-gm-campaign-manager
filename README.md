@@ -67,13 +67,16 @@ and [process trials](tests/native/README.md). Maintainers can
   without moving focus, losing drafts or publishing. [Follow](docs/architecture/follow.md)
   controls feedback.
 - Keep GM data private by default. [Pause](docs/architecture/presenter.md)
-  holds Live while the GM stages Next. Resume reveals only the reviewed frame.
+  holds the last published frame while the GM stages Next. Resume reveals
+  only the reviewed frame.
   An unchanged player frame requires no app redraws. Safety stops override Pause.
   After unsafe routing or restart, stay blank until the GM re-arms and publishes.
 - The [Live Play target](docs/architecture/live-play.md) adds deliberate
   public motion, measurement and progressive reveal on a reviewed scene.
-  [NPC projection](docs/architecture/npc-projection.md) is a separate reveal.
-  These and [two private displays plus a projector](docs/architecture/audience-route.md)
+  Deliberate Blank keeps the session open and requires fresh review and Publish.
+  [NPC portraits](docs/architecture/npc-projection.md) start image-only. A public
+  name or alias requires explicit approval.
+  These controls and [two private displays plus a projector](docs/architecture/audience-route.md)
   are pending. The beta publishes stills.
 - Play [Nine Lanterns or Rune Pairs](docs/beta.md#run-a-private-puzzle)
   privately. Reuse a [Blood puzzle package](docs/puzzle-authoring.md) with

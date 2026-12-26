@@ -110,7 +110,7 @@ cannot confirm physical black or shield a private desktop under the player.
 4. In this beta **Pause** holds the last acknowledged image. Prepare a new Next, review it and **Resume with Next**.
    **Continue current** discards Next. If a source edit makes Next stale,
    stage and review a fresh copy.
-5. **Stop** ends output. A separate deliberate **Blank** control is pending. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
+5. **Stop** ends output. The planned [**Blank** control](architecture/presenter.md#serialized-transitions) will keep the session open and require fresh review and Publish. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
    clears Live, Next and approvals, even during Pause. After a stop, reopening
    or reconnecting leaves the player blank. Restore GM control if needed,
    check the displays and repeat steps 1–3.

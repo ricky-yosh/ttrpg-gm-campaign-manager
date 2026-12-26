@@ -117,7 +117,7 @@ Use the [clue fixture and test channels](presenter-checks.md#test-channels) inde
 
 Run the [puzzle checks](puzzles.md#puzzle-checks) alongside this journey. J3-P.1 exercises the Mac helper and its denials. J3-P.2 reuses one release across local setups and campaigns, stages only a board and saves a private result separately. Repeat with a changed setup, a failed game and lost control or player. Verify that reinstall, refresh and play never deliver or edit the campaign.
 
-Record these seven still-scene steps separately. Exercise [approved motion, controls and portrait return](live-checks.md) with their own fixtures. Apply the same prohibition on ordinary calls to all new methods. Compare with the [Blood model and schedule checks](verification.md), [generated replay](presenter-checks.md#qualification-and-replay) and separate [physical display checks](display.md).
+Record these seven still-scene steps separately. Exercise [Pause during motion, fresh publication after Blank and image-only portrait defaults](live-checks.md) with their own fixtures. Apply the same prohibition on ordinary calls to all new methods. Compare with the [Blood model and schedule checks](verification.md), [generated replay](presenter-checks.md#qualification-and-replay) and separate [physical display checks](display.md).
 
 Check [a reviewed record during proposal acceptance](record-checks.md#player-isolation)
 separately. Changing private text on a captured record invalidates approval

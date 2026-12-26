@@ -12,9 +12,9 @@
 
 ## What the studies add
 
-- [Private preview](../design/ux-live.md#ux48) with output off needs a separate private path. Current staging requires an armed generation. [Blank](../design/ux-live.md#ux51) has no deliberate action distinct from Stop. Local `blank` clears the table. There is no confirmed-frame history or Show last action.
+- [Private preview](../design/ux-live.md#ux48) with output off needs a separate private path. Current staging requires an armed generation. [Blank](../design/ux-live.md#ux51) has no deliberate action distinct from Stop. Local `blank` clears the table. The approved [Blank policy](../architecture/presenter.md#serialized-transitions) excludes the study’s Show last shortcut.
 - [Pre-drop movement](../design/ux-live.md#ux73), [cancel](../design/ux-live.md#ux74), [Pause](../design/ux-live.md#ux75) and [continuous reveal](../design/ux-live.md#ux77) exceed [local gesture previews](../../pkg/gmmap/gesture.blood) and one guarded release. After delivery the owner retains a Live digest. It lacks the reviewed scene data, audience camera and authority to send transient positions or safe measurements. Bind any such updates to the approved inputs and active route. Test cancellation, stale or refused release, pending ACK and Pause without promoting a private frame. Never stream the GM canvas or infer consent from a CLI edit.
-- [NPC reveal](../design/ux-live.md#ux81) needs approved portrait media, optional public naming and an explicit return to the prior view. [Prep](../../pkg/model/records.blood) has no portrait and the card renderer cannot provide one.
+- [NPC reveal](../design/ux-live.md#ux81) needs approved portrait media, [image-only defaults and explicit caption approval](../architecture/npc-projection.md), and an explicit return to the prior view. [Prep](../../pkg/model/records.blood) has no portrait and the card renderer cannot provide one.
 
 ## Evidence boundary
 

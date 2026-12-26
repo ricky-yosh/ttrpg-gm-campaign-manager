@@ -29,6 +29,8 @@ Keep production frame validation, generation checks, decode and acknowledgement 
 
 ## Actions and oracle
 
+**Still-scene v1 only.** [J3-T.5](#qualification-and-replay) adds the separate deliberate Blank action, transient samples and portrait choices in a versioned extension. Never interpret a v1 tape as coverage of these controls.
+
 Record blank Start and an acknowledged Publish of A before generating actions. Recreate this baseline before applying any saved sequence. Generate short sequences of four action families, varying their arguments.
 
 - **Edit** private notes, public labels and dependencies via CLI or GM RPC. Include stale writes. Vary private navigation locally in the GM adapter without a campaign write. Use fixture variants with known expected images.
@@ -39,7 +41,7 @@ Record blank Start and an acknowledged Publish of A before generating actions. R
 Keep an independent model of mode, approved pixels, stage identity, dependency versions and output generation. Use hand-authored expected tiny rasters and allowed envelope fields, never the production sanitizer. After each action wait for its completion and the ordered sink drain, then compare GM-visible mode and Next status to the model and check the entire output interval. Timeouts fail the harness. Synchronize on explicit completions and barriers without timers or sleeps. Neither a seed nor a tape controls OS scheduling, time or database I/O.
 
 1. Compare the exact sequence of allowed deliveries for the current action. A previously approved image can still be wrong now. Stage and rejected commands must deliver no candidate. Fail on any extra field, private byte, hidden marker, raw asset or transient unauthorized frame, even if immediately replaced.
-2. Pause holds the latched image. Valid Continue current exits Pause and discards Next with no delivery. Test safety blanking separately in [J3](journeys.md#j3-reveal-a-clue). Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
+2. Pause holds the last published image, acknowledged before the next action here. Valid Continue current exits Pause and discards Next with no delivery. Test safety blanking separately in [J3](journeys.md#j3-reveal-a-clue). Invalid transitions preserve mode and output. Successful Resume must deliver exactly the reviewed candidate, acknowledge it and clear Next. An always-blank or always-frozen implementation fails.
 
 ## Drive real processes
 
@@ -77,7 +79,7 @@ The existing J3-T IDs continue to identify the same checks across the runner cha
   - Resolve a link, revoke the requesting reader’s access and attempt a second read. In a fresh authorized run submit and replace an offer as an ordinary caller, then reject or accept it as GM. Check missing and revoked reads, stale decisions and direct writes independently. Test the GM data request here. Test actual hover and dismissal [on Mac](record-checks.md#preview-a-saved-link).
   - Require zero deliveries on edits, reads and denials. Preserve A and approval for unrelated changes. Invalidate approval on a captured change even if reversed. Reject stale promotion. Require a successful fresh Stage, Review and Publish or Resume with exactly the independently predicted pixels and no private bytes.
 
-- **J3-T.5** After E, version the [Live Play fixture](live-checks.md), action schema, adapter and model together. Extend the one Presenter model. Keep v1 tapes unchanged. Generate deliberate public motion, cumulative reveal, private edits, cancel, duplicate release, Pause, Blank, Stop, stale samples, re-arm and both portrait choices. Vary receiver barriers and acknowledgement order explicitly. Require observed positive and denied paths, exact held planes and at most one durable release per key. Seed an out-of-region pixel and a post-fence swap separately in test builds. Shrink and replay against fresh fixtures as for J3-T.1. This cannot establish native frame timing.
+- **J3-T.5** After E, version the [Live Play fixture](live-checks.md), action schema, adapter and model together. Extend the one Presenter model. Keep v1 tapes unchanged. Generate public motion, cumulative reveal, private edits, cancel, duplicate release, Pause, Blank and its retries, Stop, stale samples, re-arm and portrait opt-in, change and reset. Vary receiver barriers and acknowledgement order explicitly. Require positive and denied paths, the last published plane on Pause, uninterrupted black until a fresh reviewed Publish after Blank, image-only portraits absent explicit caption approval and at most one durable release per key. Seed an out-of-region pixel and a post-fence swap separately in test builds. Shrink and replay against fresh fixtures as for J3-T.1. This cannot establish native frame timing.
 
 Retain the original and reduced actions **and** draws, `bt1_` tokens, seed,
 failure identity, exact driver invocation, manifest, expected and actual
