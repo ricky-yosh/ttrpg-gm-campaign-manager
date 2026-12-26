@@ -92,8 +92,19 @@ priv fn reveal_dependency(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.s
     match kind {
         "private" | "transform" => {
             let patch = if kind == "private" { obj().s("name","Secret map name") } else { obj().n("originX",1) }
-            let body = t.body("map:b").merge(patch)
-            let _ = t.change("metadata",obj().put("map:b",body),guards(["map:b"],"1"),true)
+            let previous = t.body("map:b")
+            let rows = obj().put("map:b",previous.merge(patch))
+            let expected = guards(["map:b"],"1")
+            if kind == "transform" {
+                // Recalibration guards the map's incoming links and every
+                // referencing row. A partial request must preserve the review.
+                let held = t.status()
+                t.editor.deny("campaign.edit",edit(t.binding,"incomplete",expected,rows),"invalid.params")
+                assert t.status() == held && t.body("map:b") == previous
+                t.quiet()
+                expected = expected.merge(guards(["linksmap:b","token:b","fog:b"],"1"))
+            }
+            let _ = t.change("metadata",rows,expected,true)
         },
         "reference" => {
             let request = mutation(t.binding,"npc-name",guards(["npc:one"],"1")).put("patch",by_id("npc:one").s("name","New name"))
