@@ -95,7 +95,7 @@ test "closed schemas, grants and canonical bounds reject unsafe transfers before
         invalid.offset = std.u64.MAX
         assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "invalid.params"
         invalid.offset = 0
-        invalid.size = 25165851
+        invalid.size = 33554449
         assert part_error(try put_part(mut t, path, 1, invalid, 0)) == "limit.exceeded"
         invalid.size = 262145
         invalid.hex = std.enc.hex_str(Vec.filled<u8>(262145, 0))
@@ -119,7 +119,7 @@ test "closed schemas, grants and canonical bounds reject unsafe transfers before
 test "incomplete uploads share a bounded reservation and expire after thirty idle seconds" {
     provide { vault.Native } {
         let t = Transfers {}
-        let part = MediaPart { digest: vault.digest("fixture"), offset: 0, size: 25165850, hex: "50" }
+        let part = MediaPart { digest: vault.digest("fixture"), offset: 0, size: 33554448, hex: "50" }
         let _ = put_part(mut t, "", 1, part, 0)?
         let _ = put_part(mut t, "", 2, part, 1)?
         let _ = put_part(mut t, "", 2, part, 2)?
@@ -165,5 +165,31 @@ test "failed rotation and unrelated release preserve the reader, verified restar
         assert part_error(try get_part(mut t, path, 1, next)) == "storage.corrupt"
         release_transfers(mut t, 1)
         assert transfer_pins(t).is_empty()
+    }
+}
+
+test "malformed transparent artwork with correct digest cannot install or replace a completed upload" {
+    provide { std.sys.Host, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-alpha-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("trial.campaign")?, "trial")?
+        let t = Transfers {}
+        let hex = "43474d5247424131000000030000000100000000ff000080080604ff"
+        let hash = "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"
+        let part = MediaPart { digest: hash.clone(), offset: 0, size: 28, hex: hex.clone() }
+        let _ = put_part(mut t, path, 1, part, 0)?
+        let read = ReadPart { digest: hash.clone(), offset: 0 }
+        assert get_part(mut t, path, 1, read)? == std.json.encode(part)
+        for bad in [
+            hex.replace("4131", "4132"), hex.replace("00000000ff00", "ff000000ff00"),
+            hex.replace("00000003", "00000002"), "${hex}00", "89504e470d0a1a0a",
+        ] {
+            let digest = vault.digest(std.text.from_hex(bad)?)
+            let attempt = MediaPart { digest: digest.clone(), offset: 0, size: bad.len() / 2, hex: bad.clone() }
+            assert part_error(try put_part(mut t, path, 1, attempt, 1)) == "invalid.params"
+            assert (try vault.fetch(path, digest)).is_err()
+        }
+        assert t.uploads.is_empty() && t.installed.get(1)? == hash
+        assert vault.collect(path, transfer_pins(t))? == 0
     }
 }

@@ -95,8 +95,8 @@ priv fn gesture(method: str) -> Spec {
 priv const DIGEST: str = r#"{"type":"string","pattern":"^[0-9a-f]{64}$"}"#
 priv const HEX: str = r#"{"type":"string","pattern":"^([0-9a-f]{2})+$"}"#
 
-pub const MEDIA_BYTES: u64 = 25165850
-pub const PART_BYTES: u64 = 262144
+pub const MEDIA_BYTES: u64 = contract.MEDIA_BYTES
+pub const PART_BYTES: u64 = contract.MEDIA_PART_BYTES
 
 priv fn media_part(upload: bool) -> Spec {
     let offset = "{\"type\":\"integer\",\"minimum\":0,\"maximum\":${MEDIA_BYTES - 1}}"
@@ -108,7 +108,7 @@ priv fn media_part(upload: bool) -> Spec {
             params: params([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex)]),
             result: result([field("digest", DIGEST), field("next", size), field("complete", BOOLEAN)]),
             guards: "Keep the digest and total size fixed. Send the next byte offset in order. Offset 0 restarts the upload.",
-            effects: "Install verified P6 PPM artwork and hold the last completed upload until replacement, release or disconnect. Drop incomplete uploads on disconnect or after 30 seconds idle.",
+            effects: "Install verified CGMRGBA1 or P6 PPM artwork and hold the last completed upload until replacement, release or disconnect. Drop incomplete uploads on disconnect or after 30 seconds idle.",
             limits: "$limits One upload per connection, 1 to $PART_BYTES bytes per part. Unfinished uploads reserve at most ${MEDIA_BYTES * 2} bytes in total across all connections.",
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","offset":0,"size":14,"hex":"50360a3120310a3235350affffff"}"#,
         }
@@ -143,7 +143,7 @@ priv fn media(method: str) -> Spec fails { contract.Problem } {
         "media.put" => Spec {
             params: params([digest.clone(), hex]), result: result([digest]),
             effects: "Install private immutable artwork by SHA-256 digest without referencing a campaign record.",
-            limits: "Canonical P6 PPM with RGB8 pixels, bounded by the request frame.",
+            limits: "CGMRGBA1 with straight RGBA8 pixels or canonical P6 PPM with RGB8 pixels, bounded by the request frame.",
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,
         }
         "map.replaceImage" => Spec {

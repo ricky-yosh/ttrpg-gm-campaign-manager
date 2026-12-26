@@ -61,7 +61,7 @@ priv fn media_chunks(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let invalid: Vec<J> = [first.s("hex",""),first.s("hex","F0"),first.s("hex","0"),first.s("digest",std.text.upper(key)),
         first.put("offset",json("-1")),first.put("offset",flag(true)),first.put("size",json("1.5")),first.s("path","outside")]
     for row in invalid { t.data.deny("media.putPart",row,"invalid.params") }
-    t.data.deny("media.putPart",first.n("size",25165851),"limit.exceeded")
+    t.data.deny("media.putPart",first.n("size",33554449),"limit.exceeded")
     t.data.deny("media.putPart",first.s("hex",repeat("ab",PART+1)),"limit.exceeded")
     t.data.deny("media.putPart",first.n("size",1),"invalid.params")
     t.data.deny("media.putPart",first.s("digest",sha("P")).n("size",1),"invalid.params")
@@ -218,7 +218,88 @@ priv fn media_backup(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert inventory(dest) == original
     event("backup",json(r#"{"backupBlockedOwner":true,"ownerBlockedBackup":true,"copyPreserved":true}"#))
 }
+// Independent synthetic bytes. The PNG contains hidden RGB, half-red and
+// an opaque sample. The JPEG is a baseline single-component black block.
+priv fn media_sample(name: str) -> (Vec<u8>, Vec<u8>, u64) {
+    if name == "png" {
+        return (
+            unhex("89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b4000000154944415478da6310e56565f8cfc0d0c0c1c6f21f000d7b02b83023218c0000000049454e44ae426082"),
+            unhex("43474d5247424131000000030000000100000000ff000080080604ff"), 3,
+        )
+    }
+    if name == "jpeg" {
+        return (
+            unhex("ffd8ffdb00430008080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808ffc0000b080001000101011100ffc40026000100000000000000000000000000000008100100000000000000000000000000000000ffda0008010100003f003fbfffd9"),
+            unhex("50360a3120310a3235350a000000"), 1,
+        )
+    }
+    assert name == "ppm"
+    let ppm = std.bytes.of_str("P6\n1 1\n255\nabc")
+    (ppm.clone(), ppm, 1)
+}
+
+priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (source, canonical, width) = media_sample(name)
+    let digest = sha(canonical)
+    let info = obj().s("digest",digest).n("size",canonical.len()).n("width",width).n("height",1)
+    let input = "$root/drawing.$name"
+    let output = if name == "png" { "$root/export.png" } else { "$root/export.ppm" }
+    let t = start_trial(root,.Release,false)
+    let cli = Cli { root: root.clone(), path: t.path.clone() }
+    write(input,"unsupported image")
+    cli.deny(["media","import",input.clone()],"media.import_failed")
+    assert inventory(t.path) == obj()
+    write_bytes(input,source)
+    assert cli.call(["media","import",input.clone()]) == info
+    assert read_bytes("${t.path}/assets/$digest") == canonical
+    let map = obj().s("name","Harbor").n("width",width).n("height",1).s("image",digest)
+    let create: Vec<str> = ["put",HARBOR,map.raw(),"--campaign",t.binding.text("campaign"),
+        "--epoch",t.binding.text("epoch"),"--key","attach","--expect","0"]
+    let receipt = cli.call(create)
+    assert receipt.text("revision") == "1" && cli.call(create) == receipt
+    let saved = cli.call(["get",HARBOR])
+    assert saved.get("body").text("image") == digest
+    let export_args: Vec<str> = ["media","export",digest.clone(),output.clone()]
+    let file = cli.call(export_args)
+    assert file.text("digest") == digest && file.num("size") == stat(output).len && permissions(output) == 384
+    let original = read_bytes(output)
+    if name == "png" {
+        assert file.text("format") == "png" && hex(original.view_of()[0..8]) == "89504e470d0a1a0a"
+        assert cli.call(["media","import",output.clone()]) == info
+    } else { assert original == canonical }
+    cli.deny(export_args,"media.destination_exists")
+    assert read_bytes(output) == original && read_bytes(input) == source
+    assert inventory(t.path) == obj().n(digest,canonical.len())
+    t.restart()
+    assert cli.call(["get",HARBOR]) == saved && read_bytes("${t.path}/assets/$digest") == canonical
+    assert t.stop().is_empty()
+
+    let before = snapshot_files(t.path)
+    let backup = "$root/backup.campaign"
+    let restored = "$root/restored.campaign"
+    offline(root,"backup",[t.path.clone(),backup.clone()],"")
+    let copy = snapshot_files(backup)
+    separate_copy(before,copy)
+    offline(root,"restore",[backup.clone(),restored.clone()],"")
+    let owner = live(root,restored)
+    assert owner.head.text("campaign") == t.binding.text("campaign") && owner.head.text("epoch") != t.binding.text("epoch")
+    let fresh = Cli { root: root.clone(), path: restored.clone() }
+    assert fresh.call(["get",HARBOR]) == saved
+    fresh.deny(create,"binding.mismatch")
+    assert owner.rpc.get("state.head") == owner.head
+    let dest = if name == "png" { "$root/restored-export.png" } else { "$root/restored-export.ppm" }
+    assert fresh.call(["media","export",digest.clone(),dest.clone()]) == file
+    assert read_bytes(dest) == original && read_bytes("$restored/assets/$digest") == canonical
+    owner.stop()
+    assert snapshot_files(backup) == copy && snapshot_files(t.path) == before
+    event("artwork-roundtrip",info.s("input",name).s("exportSHA256",sha(original)).put("newEpoch",flag(true)))
+}
+
 priv fn media_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "png" || name == "jpeg" || name == "ppm" {
+        media_roundtrip(root,name)
+        return
+    }
     let t = start_trial(root,if name == "transfer" { .Auto } else { .Lab },false)
     match name {
         "transfer" => media_chunks(mut t),

@@ -1,7 +1,7 @@
 namespace engine
 
-priv const PART_BYTES: u64 = 262144
-priv const IMAGE_BYTES: u64 = 25165850
+priv const PART_BYTES: u64 = contract.MEDIA_PART_BYTES
+priv const IMAGE_BYTES: u64 = contract.MEDIA_BYTES
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
@@ -95,7 +95,7 @@ priv fn put_part(mut transfers: Transfers, path: str, id: u64, part: MediaPart, 
     if next == part.size {
         let .Some(upload) = transfers.uploads.remove(id) else { fail contract.Problem { kind: "invalid.params" } }
         if vault.digest(upload.bytes) != part.digest { fail contract.Problem { kind: "invalid.params" } }
-        let _ = artwork.decode(upload.bytes)?
+        let _ = artwork.inspect(upload.bytes)?
         transfers.installed.insert(id, vault.put(path, upload.bytes)?)
     }
     std.json.encode(PartReceipt { digest: part.digest.clone(), next, complete: next == part.size })

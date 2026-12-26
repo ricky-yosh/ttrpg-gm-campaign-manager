@@ -88,29 +88,36 @@ campaign --package "$package" media import "North Gate.png" --json
 ```
 
 The result gives the stored `digest`, `width`, `height` and byte `size`.
-Use the returned dimensions and digest in the map body. For a 384 × 256 image
-the commands below create the map and export a separate copy.
+For the 384 × 256 PNG above, use its returned dimensions and digest to
+create the map and export a separate PNG copy.
 
 ```sh
-digest=your_64_character_digest
+digest=the_64_character_digest_of_the_imported_png
 body=$(printf '{"name":"North Gate","width":384,"height":256,"image":"%s"}' "$digest")
 campaign --package "$package" put map:gate "$body" \
   --campaign "$C" --epoch "$E" --expect 0 --key add-gate
-campaign --package "$package" media export "$digest" "North Gate.ppm"
+campaign --package "$package" media export "$digest" "North Gate.png"
 ```
 
 - Import requires `media.write`. Choose a regular PNG, JPEG or canonical P6
   file up to 64 MiB, 4,096 pixels on either axis and 8,388,608 pixels in total.
-  This beta flattens PNG transparency onto white. JPEG keeps its stored orientation.
-  Both convert locally to RGB8 P6. Canonical P6 bytes stay unchanged.
+  Static PNGs with up to 8 bits per sample retain their alpha. Import strips
+  metadata and zeros the color at fully transparent pixels. JPEG keeps its
+  stored orientation and converts locally to RGB8 P6. Canonical P6 bytes
+  stay unchanged.
 - Import stores private artwork. Unreferenced artwork can be collected after
   import. For an existing private map, check `describe map.replaceImage --json`
   and omit `hex` to use a previously uploaded digest.
 - Export requires `state.read`. Choose a new filename outside campaign folders
   on a local filesystem that supports hard links. The CLI verifies the bytes
-  and creates an owner-only P6 PPM. Existing entries remain untouched.
+  and creates an owner-only file. PNG sources export losslessly as PNG.
+  JPEG and P6 sources export as P6 PPM. Choose a `.png` suffix for a PNG
+  import and `.ppm` for a JPEG or P6 import. Changing the filename does
+  not convert the file. The JSON result reports the stored digest and exported file
+  size. PNG results also include `"format":"png"`. Existing entries remain untouched.
 
-Save the original PNG if you need alpha. [Transparent source support](../../docs/architecture/source-art.md) is pending. Previously flattened P6 cannot recover the missing channel.
+A [previously flattened P6](../../docs/architecture/source-art.md) stays opaque.
+To recover alpha, import the original PNG and explicitly replace each intended use.
 
 Paths stay in the CLI. Each command transfers all parts on one connection.
 For raw [JSON-RPC](../../docs/architecture/rpc.md), use one

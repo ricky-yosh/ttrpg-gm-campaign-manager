@@ -2,17 +2,17 @@
 
 [Architecture](README.md) · [Q09](matrix.md#q09) · [Q54](matrix.md#q54) · [Q55](matrix.md#q55) · [Scoped access](map-access.md) · [Source audit](../audit/maps.md)
 
-**Accepted, pending.** Keep PNG alpha through private import, placement,
-painting, storage and reopen. The [beta importer](../../pkg/imageimport/load.blood)
-flattens PNG onto white. Existing canonical P6 stays opaque and byte-identical,
+**Accepted, qualification pending.** Keep PNG alpha through private import,
+placement, painting, storage and reopen. The [importer](../../pkg/imageimport/load.blood)
+preserves straight RGBA8 for supported PNGs. Existing canonical P6 stays opaque and byte-identical,
 including previously flattened imports. Lost transparency requires explicit
 reimport from the original, followed by explicit adoption per use.
 
 ## One immutable source
 
-**Proposed representation.** Alpha preservation, sanitized pixels and old
+**Trial representation.** Alpha preservation, sanitized pixels and old
 P6 compatibility are required. Qualify the following byte format and
-[compositing rules](map-layers.md#draw-in-a-reproducible-order) before adoption.
+[compositing rules](map-layers.md#draw-in-a-reproducible-order) on both targets.
 
 1. Only the importing client opens a selected local file. Apply the same
    bounded decode and normalization in CLI and GUI. Preserve stored
@@ -25,8 +25,9 @@ P6 compatibility are required. Qualify the following byte format and
    the opaque JPEG-to-P6 and canonical P6 paths.
 2. Hash canonical bytes with SHA-256. For RGBA include an unambiguous format
    and version tag, dimensions and tightly packed top-to-bottom RGBA rows
-   in the identity. Pin the exact encoding and conversion vectors before
-   implementation. The owner independently verifies type, dimensions,
+   in the identity. [CGMRGBA1](../../pkg/artwork/raster.blood) starts with the eight
+   ASCII bytes `CGMRGBA1`, followed by width then height as unsigned 32-bit
+   big-endian integers. Pixel bytes begin at byte offset 16. The owner independently verifies type, dimensions,
    checked length, zeroed hidden color and digest before durable installation.
    Reject malformed canonical uploads. Never accept an arbitrary PNG as
    already normalized or infer the format from the filename.
@@ -44,10 +45,14 @@ P6 compatibility are required. Qualify the following byte format and
 
 Keep the beta input bound of 64 MiB, 4096 pixels per side and 8,388,608
 pixels. At that area RGBA8 needs 33,554,432 bytes **before** the header.
-The [beta transfer limit](../../pkg/catalog/writes.blood) is 25,165,850.
-Version and test limits across client, schema, chunks, reservations, storage,
-backup and caches together. Refuse excess work before allocation or mutation.
-The exact wire and package encoding and measured budgets remain open.
+The [shared limit](../../pkg/contract/media.blood) is 33,554,448 bytes in
+parts of up to 262,144 bytes, with up to 67,108,896 bytes reserved by pending
+uploads across all connections. The [owner](../../pkg/engine/chunks.blood)
+checks the complete digest and canonical pixels before installation.
+Refuse excess work before allocation or mutation.
+[Export](../../pkg/imageimport/export.blood) returns a metadata-free PNG for
+CGMRGBA1 or the original P6 bytes. Validate package and wire admission,
+backup, caches and measured budgets on both targets before qualification.
 
 ## Where alpha ends
 
@@ -67,7 +72,11 @@ can use only its pinned approved material. Imports and edits never update it.
 
 - **J1-M.14** Pending. Reuse the [three-pixel PNG](../../pkg/imageimport/load_tests.blood)
   with RGBA samples `(21,13,5,0)`, `(255,0,0,128)`, `(8,6,4,255)`.
-  Expect canonical pixel bytes `00000000 ff000080 080604ff`. Compare
+  Expect canonical pixel bytes `00000000 ff000080 080604ff`. With the
+  `CGMRGBA1` header the SHA-256 is
+  `33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1`.
+  Check [all transfer entries](../../pkg/artwork/linear_tests.blood) against
+  the direct sRGB equations rounded at 60 decimal digits. Compare
   independent encoding, digest and reopened bytes with CLI import on Linux
   and Mac and visible GM import on Mac. Vary metadata, compression and
   zero-alpha RGB. Require the same stored bytes with independent versions.

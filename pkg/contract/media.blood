@@ -1,0 +1,8 @@
+namespace contract
+
+/// CGMRGBA1 has a fixed 16-byte header. Canonical P6 fits the same envelope.
+pub const RGBA_TAG: str = "CGMRGBA1"
+pub const MEDIA_SIDE: u64 = 4096
+pub const MEDIA_PIXELS: u64 = 8388608
+pub const MEDIA_BYTES: u64 = 16 + 4 * MEDIA_PIXELS
+pub const MEDIA_PART_BYTES: u64 = 262144

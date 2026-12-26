@@ -1,0 +1,18 @@
+namespace imageimport
+
+pub struct Export {
+    pub png: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// Choose the lossless encoding from the validated content, never the filename.
+pub fn encode(move bytes: Vec<u8>) -> Export fails { contract.Problem } {
+    let source = artwork.inspect(bytes)?
+    if source.channels == 3 { return Export { png: false, bytes: move bytes } }
+    let drawing = image.Image {
+        w: source.width.to_u32(), h: source.height.to_u32(),
+        pixels: bytes.slice(source.offset, bytes.len()),
+    }
+    let png = image.png_encode(drawing) catch { _ => fail contract.Problem { kind: "media.export_failed" } }
+    Export { png: true, bytes: move png }
+}

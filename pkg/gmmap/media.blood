@@ -60,26 +60,16 @@ pub fn media(mut s: State, c: client.State) -> gmview.Effect {
 
 priv fn append(mut a: Art, raw: str, m: maps.MapRecord) fails { contract.Problem } {
     let part = decode<Chunk>(raw)?
-    if part.digest != a.digest || part.offset != a.bytes.len() || part.size > 25165850 ||
+    if part.digest != a.digest || part.offset != a.bytes.len() || part.size > contract.MEDIA_BYTES ||
         part.size <= part.offset || (part.offset > 0 && part.size != a.size) ||
-        part.hex.len() != 2 * std.num.min(262144, part.size - part.offset) { fail invalid() }
+        part.hex.len() != 2 * std.num.min(contract.MEDIA_PART_BYTES, part.size - part.offset) { fail invalid() }
     let bytes = std.text.from_hex(part.hex) catch { std.Malformed { .. } => fail invalid() }
+    if part.offset == 0 { a.bytes = Vec.with_capacity(part.size) }
     a.size = part.size
-    for byte in bytes { a.bytes.push(byte) }
+    a.bytes.push_bytes(bytes)
     if a.bytes.len() != a.size { return }
     if std.enc.hex_32(std.crypto.sha256(a.bytes)) != a.digest { fail invalid() }
-    artwork.validate(a.bytes, m.width, m.height)?
-    let count = m.width * m.height
-    let start = a.bytes.len() - count * 3
-    let pixels: Vec<u8> = Vec.with_capacity(4 * count)
-    for i in 0..count {
-        let o = start + i * 3
-        pixels.push(a.bytes[o])
-        pixels.push(a.bytes[o + 1])
-        pixels.push(a.bytes[o + 2])
-        pixels.push(255)
-    }
-    a.pixels = move pixels
+    a.pixels = artwork.preview(a.bytes, m.width, m.height, MAP_GROUND)?
     a.dirty = true
     a.release = a.digest.clone()
     reset_reader(mut a)

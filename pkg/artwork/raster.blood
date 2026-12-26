@@ -7,22 +7,22 @@ pub struct Raster {
     pub rgb: Vec<u8>,
 }
 
+/// Header of a fully validated source. Borrow the same bytes for sampling.
+@derive(Copy)
+pub struct Source {
+    pub width: u64,
+    pub height: u64,
+    pub offset: u64,
+    pub channels: u64,
+}
+
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
 priv fn limit() -> contract.Problem { contract.Problem { kind: "limit.exceeded" } }
 
 priv fn dimensions(width: u64, height: u64) fails { contract.Problem } {
     if width == 0 || height == 0 { fail invalid() }
-    if width > 4096 || height > 4096 || width * height > 8388608 { fail limit() }
-}
-
-/// Canonical binary P6 only. No comments, alpha, concatenated images, or optional fields.
-/// Replacement checks compare both dimensions before allocating any pixel storage.
-pub fn validate(bytes: [u8], width: u64, height: u64) fails { contract.Problem } {
-    dimensions(width, height)?
-    let header = "P6\n$width $height\n255\n"
-    if bytes.len() != header.len() + 3 * width * height { fail invalid() }
-    for i in 0..header.len() {
-        if bytes[i] != header.byte(i) { fail invalid() }
+    if width > contract.MEDIA_SIDE || height > contract.MEDIA_SIDE || width * height > contract.MEDIA_PIXELS {
+        fail limit()
     }
 }
 
@@ -31,25 +31,100 @@ priv fn dimension(bytes: [u8], mut at: u64) -> u64 fails { contract.Problem } {
     while at < bytes.len() && std.text.is_ascii_digit(bytes[at]) {
         n = 10 * n + (bytes[at] - '0').to_u64()
         if n == 0 { fail invalid() }
-        if n > 4096 { fail limit() }
+        if n > contract.MEDIA_SIDE { fail limit() }
         at += 1
     }
     if n == 0 { fail invalid() }
     n
 }
 
-pub fn decode(bytes: [u8]) -> Raster fails { contract.Problem } {
+/// Accept only canonical RGB8 P6 or straight RGBA8 with two big-endian
+/// uint32 dimensions. Reject hidden color even when the digest is correct.
+pub fn inspect(bytes: [u8]) -> Source fails { contract.Problem } {
+    if bytes.len() > contract.MEDIA_BYTES { fail limit() }
+    if bytes.len() >= 16 && std.bytes.eq(bytes[0..8], contract.RGBA_TAG) {
+        let width = std.bytes.load_u32_be(bytes, 8).to_u64()
+        let height = std.bytes.load_u32_be(bytes, 12).to_u64()
+        dimensions(width, height)?
+        if bytes.len() != 16 + 4 * width * height { fail invalid() }
+        for i in 0..width * height {
+            let at = 16 + 4 * i
+            if bytes[at + 3] == 0 && (bytes[at] != 0 || bytes[at + 1] != 0 || bytes[at + 2] != 0) {
+                fail invalid()
+            }
+        }
+        return Source { width, height, offset: 16, channels: 4 }
+    }
+    if bytes.len() < 3 || !std.bytes.eq(bytes[0..3], "P6\n") { fail invalid() }
     let at: u64 = 3
     let width = dimension(bytes, mut at)?
     at += 1
     let height = dimension(bytes, mut at)?
-    validate(bytes, width, height)?
-    unpack(bytes, width, height)
+    dimensions(width, height)?
+    let header = "P6\n$width $height\n255\n"
+    if bytes.len() != header.len() + 3 * width * height || !std.bytes.eq(bytes[0..header.len()], header) {
+        fail invalid()
+    }
+    Source { width, height, offset: header.len(), channels: 3 }
 }
 
-priv fn unpack(bytes: [u8], width: u64, height: u64) -> Raster {
-    let count = width * height * 3
-    let rgb: Vec<u8> = Vec.filled(count, 0)
-    rgb.copy_from_slice(0, bytes, bytes.len() - count, count)
-    Raster { width, height, rgb: move rgb }
+priv fn matching(bytes: [u8], width: u64, height: u64) -> Source fails { contract.Problem } {
+    let source = inspect(bytes)?
+    if source.width != width || source.height != height { fail invalid() }
+    source
+}
+
+pub fn validate(bytes: [u8], width: u64, height: u64) fails { contract.Problem } {
+    let _ = matching(bytes, width, height)?
+}
+
+/// Internal loops only. Use an in-bounds, row-major index and the same
+/// immutable bytes that passed inspect or matching.
+priv fn sample(source: Source, bytes: [u8], pixel: u64) -> Linear {
+    let i = source.offset + source.channels * pixel
+    let a: u8 = if source.channels == 3 { 255 } else { bytes[i + 3] }
+    rgba(bytes[i], bytes[i + 1], bytes[i + 2], a)
+}
+
+/// Composite at native scale before display filtering. Only texture uploads
+/// need a fourth (opaque) byte. Public output contains exactly RGB.
+priv fn flat(source: Source, bytes: [u8], ground: [u8; 3], texture: bool) -> Vec<u8> {
+    let count = source.width * source.height
+    if source.channels == 3 && !texture {
+        let rgb: Vec<u8> = Vec.filled(3 * count, 0)
+        rgb.copy_from_slice(0, bytes, source.offset, 3 * count)
+        return rgb
+    }
+    let background = rgba(ground[0], ground[1], ground[2], 255)
+    let channels: u64 = if texture { 4 } else { 3 }
+    let pixels: Vec<u8> = Vec.with_capacity(channels * count)
+    for i in 0..count {
+        let at = source.offset + i * source.channels
+        if source.channels == 3 || bytes[at + 3] == 255 {
+            pixels.push(bytes[at])
+            pixels.push(bytes[at + 1])
+            pixels.push(bytes[at + 2])
+        } else {
+            let p = over(sample(source, bytes, i), background)
+            pixels.push(srgb(p.r))
+            pixels.push(srgb(p.g))
+            pixels.push(srgb(p.b))
+        }
+        if texture { pixels.push(255) }
+    }
+    pixels
+}
+
+pub fn preview(bytes: [u8], width: u64, height: u64, ground: [u8; 3]) -> Vec<u8> fails { contract.Problem } {
+    flat(matching(bytes, width, height)?, bytes, ground, true)
+}
+
+/// Render a selected underlay over the same safe black ground as a blank map.
+pub fn decode(bytes: [u8]) -> Raster fails { contract.Problem } {
+    let source = inspect(bytes)?
+    unpack(source, bytes)
+}
+
+priv fn unpack(source: Source, bytes: [u8]) -> Raster {
+    Raster { width: source.width, height: source.height, rgb: flat(source, bytes, [0, 0, 0], false) }
 }

@@ -9,18 +9,52 @@ pub struct Asset {
 
 priv const MAX_INPUT: u64 = 64 * 1024 * 1024
 
+/// inspect has checked the IHDR. The decoder would otherwise strip 16-bit
+/// samples, skip ancillary CRCs and present just one frame of an animation.
+priv fn check_png(raw: [u8], caps: image.Caps) fails { image.Error } {
+    if raw[24] > 8 { fail .Unsupported }
+    let at: u64 = 33
+    let count: u64 = 1
+    while at < raw.len() {
+        count += 1
+        if count > caps.max_chunks { fail .Malformed }
+        let chunk = image.png_chunk(raw, at)?
+        let name = raw[at + 4..at + 8]
+        if name.eq(b"acTL") || name.eq(b"fcTL") || name.eq(b"fdAT") { fail .Unsupported }
+        if name[0] & 0x20 != 0 { chunk.check_crc(raw)? }
+        at += 12 + std.bytes.load_u32_be(raw, at).to_u64()
+    }
+}
+
+priv fn drawing(raw: [u8], caps: image.Caps) -> Vec<u8> fails { image.Error } {
+    check_png(raw, caps)?
+    let source = image.png_decode(raw, caps, .Libpng)?
+    for i in 0..source.pixels.len() / 4 {
+        let at = 4 * i
+        if source.pixels[at + 3] == 0 {
+            source.pixels[at] = 0
+            source.pixels[at + 1] = 0
+            source.pixels[at + 2] = 0
+        }
+    }
+    let bytes = std.bytes.Bytes.with_capacity(16 + source.pixels.len())
+    bytes.push_str(contract.RGBA_TAG)
+    bytes.push_u32_be(source.w)
+    bytes.push_u32_be(source.h)
+    bytes.push_bytes(source.pixels)
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
 priv fn convert(move raw: Vec<u8>) -> Asset fails { image.Error } {
-    let caps = image.Caps { max_pixels: 8388608 }
+    let caps = image.Caps { max_pixels: contract.MEDIA_PIXELS }
     let header = image.inspect(raw, caps)?
-    if header.w > 4096 || header.h > 4096 { fail .PixelLimit { w: header.w, h: header.h } }
+    if header.w.to_u64() > contract.MEDIA_SIDE || header.h.to_u64() > contract.MEDIA_SIDE {
+        fail .PixelLimit { w: header.w, h: header.h }
+    }
     let width = header.w.to_u64()
     let height = header.h.to_u64()
     let bytes = match header.format {
-        .Png => {
-            // PPM discards alpha. Composite first to remove hidden color channels.
-            let source = image.png_decode(raw, caps, .Libpng)?
-            image.ppm_encode(image.flatten_rgba(source, 0xffffff)?)?
-        }
+        .Png => drawing(raw, caps)?
         .Jpeg => image.ppm_encode(image.jpeg_decode_with(raw, caps, image.JpegOptions {})?)?
         .Ppm => {
             let prefix = "P6\n$width $height\n255\n"
@@ -34,7 +68,7 @@ priv fn convert(move raw: Vec<u8>) -> Asset fails { image.Error } {
     Asset { digest: std.enc.hex_32(std.crypto.sha256(bytes)), width, height, bytes: move bytes }
 }
 
-/// Only the importing client opens a local path. The owner receives canonical RGB8.
+/// Only the importing client opens a local path. The owner receives canonical P6 or RGBA8.
 /// Keep stored dimensions and orientation. The decoder omits EXIF rotation and ICC color transforms.
 pub fn load(path: str) -> Asset needs { std.sys.Fs } fails { contract.Problem } {
     let stat = std.sys.Fs.stat(path) catch { _ => fail contract.Problem { kind: "invalid.params" } }

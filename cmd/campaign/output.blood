@@ -39,7 +39,7 @@ priv fn help(opts: Options, methods: Vec<str>) -> str {
         usage.push("  history --target ID [--related] [--limit 1..50] [--since REV | --cursor TOKEN | --checkpoint TOKEN]")
     }
     if methods.contains("media.putPart") { usage.push("  media import FILE  (PNG, JPEG or binary P6 PPM)") }
-    if methods.contains("media.getPart") { usage.push("  media export DIGEST NEW.ppm  (never overwrites)") }
+    if methods.contains("media.getPart") { usage.push("  media export DIGEST NEW.ppm|NEW.png  (P6 for opaque P6 sources, PNG for RGBA, never overwrites)") }
     if methods.contains("media.get") { usage.push("  media get JSON") }
     if methods.contains("media.getPart") { usage.push("  media get-part JSON") }
     if methods.contains("media.release") { usage.push("  media release JSON") }

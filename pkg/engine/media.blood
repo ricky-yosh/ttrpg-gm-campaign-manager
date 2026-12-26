@@ -45,7 +45,7 @@ priv fn media_get(owner: Owner, raw: str) -> str needs { vault.Native } fails { 
 priv fn media_put(owner: Owner, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
     let request = decode<Upload>(raw)?
     let data = content(request.digest, request.hex)?
-    let _ = artwork.decode(data)?
+    let _ = artwork.inspect(data)?
     std.json.encode(Asset { digest: vault.put(owner.path, data)? })
 }
 

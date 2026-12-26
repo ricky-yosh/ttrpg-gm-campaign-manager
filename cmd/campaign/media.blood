@@ -4,6 +4,7 @@ namespace campaign;
 priv struct Image {
     digest: str,
     size: u64,
+    @std.Json(omit_empty: true) format: Option<str> = .None,
     @std.Json(omit_empty: true) width: Option<u64> = .None,
     @std.Json(omit_empty: true) height: Option<u64> = .None,
 }
@@ -85,8 +86,13 @@ priv fn local_media(opts: Options) -> str
         return "Imported ${asset.width} × ${asset.height} pixels (${asset.bytes.len()} bytes).\nImage digest  ${asset.digest}"
     }
     let digest = words[2]
-    let bytes = remote.download(mut session, digest)?
-    write_new(path, bytes)?
-    if opts.json { return std.json.encode(Image { digest: digest.clone(), size: bytes.len() }) }
-    "Exported ${bytes.len()} bytes as P6 PPM.\nImage digest  $digest"
+    let file = imageimport.encode(remote.download(mut session, digest)?)?
+    write_new(path, file.bytes)?
+    if opts.json {
+        return std.json.encode(Image {
+            digest: digest.clone(), size: file.bytes.len(), format: if file.png { .Some("png") } else { .None },
+        })
+    }
+    let format = if file.png { "PNG" } else { "P6 PPM" }
+    "Exported ${file.bytes.len()} bytes as $format.\nImage digest  $digest"
 }
