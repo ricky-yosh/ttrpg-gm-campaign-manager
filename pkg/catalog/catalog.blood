@@ -190,7 +190,7 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
                 field("key", KEY), field("target", KEY), optional("actor", ACTOR),
             ]),
             result: receipt(),
-            guards: "Fresh operation key. Target a retained key in this owner session. Redo targets the undo key.",
+            guards: "Fresh operation key. Target a retained key in this owner session. Redo targets the Undo key. Layer and placement reversals require the original rights on affected rows. Undo also requires the paired action when applicable, such as layer.unlock to reverse layer.lock.",
             effects: "Reverse a retained command with a guarded commit and new versions.",
             example: r#"{"campaign":"c","epoch":"e","key":"k2","target":"k1"}"#,
         }

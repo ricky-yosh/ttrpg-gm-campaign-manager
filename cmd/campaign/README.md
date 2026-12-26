@@ -266,7 +266,11 @@ campaign --package "$package" placement place \
 - After a lost response use `receipt KEY` before retrying the identical
   request in its original campaign and epoch. Keep the same file for a
   file-based retry. `undo KEY` takes a fresh key. `redo` targets that Undo
-  key. Both require the original rights, their own direction and a running
-  owner that still retains the change.
+  key. Both require the original rights, their own history permission and a
+  running owner that still retains the change. Undo also needs the paired
+  layer or placement action on each affected row. For example, reversing
+  `layer lock` requires `layer.unlock` as well as `layer.lock`. Reversing a
+  placement or duplicate requires `placement.detach`, and restoring a
+  detached drawing requires `placement.place`.
 
 Only the GM can clear art for the player display. These commands never publish.

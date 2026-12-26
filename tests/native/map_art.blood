@@ -37,6 +37,14 @@ priv fn art_requirements(method: str) -> Vec<str> {
     caps
 }
 
+// Parentage is stored on the group. Each child's virtual parent field
+// still requires permission even though that child's row does not change.
+priv fn grouped_children(method: str, params: J, before: J) -> Vec<str> {
+    if method == "layer.group" { return strings(params.get("children")) }
+    if method == "layer.ungroup" { return strings(before.get(params.text("id")).get("children")) }
+    []
+}
+
 // No state feed, raw history, other edits or inherited roles. Include read
 // access to the sibling IDs carried by the old and new children lists.
 priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
@@ -47,15 +55,17 @@ priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
     let guards = params.get("expected")
     let target = if params.has("leaf") { params.text("leaf") } else { params.text("id") }
     let reads = guards.keys()
+    let children = grouped_children(method,params,before)
     for id in guards.keys() {
         if before.has(id) && before.get(id).has("children") {
             for child in strings(before.get(id).get("children")) {
                 if !reads.contains(child) { reads.push(child.clone()) }
             }
         }
-        for op in [method.clone(),"receipt.get","history.undo","history.redo"] {
-            rules.push(access_rule(op,id))
-        }
+        let action = access_rule(method,id)
+        if children.contains(id) { action = action.s("field","parent") }
+        rules.push(action)
+        for op in ["receipt.get","history.undo","history.redo"] { rules.push(access_rule(op,id)) }
         if id.starts_with("source:") && id != target {
             for op in ["media.use","media.read"] {
                 if caps.contains(op) { rules.push(access_rule(op,id).s("version",guards.text(id))) }
@@ -80,6 +90,16 @@ priv fn art_alias(method: str, params: J, root: str) -> Vec<str> {
     args
 }
 
+priv fn deny_missing_child(mut t: Trial, requested: J, operation: str, child: str, args: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let rules = requested.get("rules").list()
+    rules.retain { rule => rule.text("operation") != operation || rule.text("target") != child }
+    let grant = t.control.call("access.grant",requested.put("rules",array(rules)))
+    let binding = grant.get("binding")
+    let _ = audit_cli(t,args,binding.raw(),strings(binding.get("capabilities")),"access.denied")
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+}
+
 priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
     // Keep the advertised action but withhold the target or destination.
     let target = if method.starts_with("terrain.") {
@@ -91,6 +111,10 @@ priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs {
         "stack:mill"
     } else { params.text("id") }
     let scope = art_grant(method,params,before,"")
+    let children = grouped_children(method,params,before)
+    if !children.is_empty() {
+        deny_missing_child(mut t,scope,method,children[0],art_alias(method,params,t.root))
+    }
     let rules = scope.get("rules").list()
     for rule in mut rules {
         if rule.text("operation") == method && rule.text("target") == target {
@@ -133,6 +157,55 @@ priv fn art_reversal(t: Trial, mut p: Peer, binding: J, direction: str, target: 
     assert p.call("history.$direction",request) == saved
     assert p.call("receipt.get",by_key(key)).get("receipt") == saved
     saved
+}
+
+// Keep the forward caller narrow. A separate delegate can reverse a
+// paired action only with both grants, including each reparented child.
+priv fn undo_art(mut t: Trial, mut p: Peer, binding: J, method: str, params: J, before: J, receipt: J) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = receipt.text("key")
+    let inverse = match method {
+        "layer.lock" => "layer.unlock"
+        "layer.unlock" => "layer.lock"
+        "layer.hide" => "layer.show"
+        "layer.show" => "layer.hide"
+        "layer.group" => "layer.ungroup"
+        "layer.ungroup" => "layer.group"
+        "layer.create" => "layer.remove"
+        "layer.remove" => "layer.create"
+        "placement.place" | "placement.duplicate" => "placement.detach"
+        "placement.detach" => "placement.place"
+        _ => return art_reversal(t,mut p,binding,"undo",key)
+    }
+    denied(mut p,"history.undo",reversal(t,"undo-$key",key))
+    let requested = art_grant(method,params,before,"")
+    let caps = strings(requested.get("capabilities"))
+    caps.push(inverse.clone())
+    let rules = requested.get("rules").list()
+    for id in receipt.get("versions").keys() {
+        if !id.starts_with("links") { rules.push(access_rule(inverse,id)) }
+    }
+    let children = grouped_children(method,params,before)
+    for id in children {
+        assert !receipt.get("versions").has(id)
+        rules.push(access_rule(inverse,id).s("field","parent"))
+    }
+    let scope = obj().put("capabilities",words(caps)).put("rules",array(rules))
+    if !children.is_empty() {
+        let args: Vec<str> = ["undo",key.clone(),"--campaign",binding.text("campaign"),
+            "--epoch",binding.text("epoch"),"--key","undo-$key"]
+        deny_missing_child(mut t,scope,inverse,children[0],args)
+    }
+    let grant = t.control.call("access.grant",scope)
+    let peer = t.ordinary()
+    let proof = grant.get("binding")
+    let _ = peer.call("hello",proof)
+    let undo = art_reversal(t,mut peer,proof,"undo",key)
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(peer,"\n")
+    peer.close()
+    denied(mut p,"receipt.get",by_key(undo.text("key")))
+    undo
 }
 
 priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, refs: Vec<str>)
@@ -188,7 +261,7 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
         blocked.close()
         let _ = t.control.call("access.revoke",limited.only(["caller"]))
     }
-    let undo = art_reversal(t,mut p,binding,"undo",key)
+    let undo = undo_art(mut t,mut p,binding,method,params,before,receipt)
     assert undo.text("revision") == "${head+2}" && art_rows(mut t) == before
     let redo = art_reversal(t,mut p,binding,"redo",undo.text("key"))
     assert redo.text("revision") == "${head+3}" && art_rows(mut t) == after
