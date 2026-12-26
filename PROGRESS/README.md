@@ -14,6 +14,7 @@
 | Question | Evidence |
 | --- | --- |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
+| Which extra Rune tests ran offscreen? | [Linux prerequisites, first failures and rerun](rune-linux.md) |
 | What did the UI audit establish? | [Source and design checks](log.md#pre-implementation-ui-audit) · [Blood migration limits](../docs/audit/concurrency.md) |
 | Which regressions did the beta audit reproduce? | [Linux fixes, checks and an unexplained refusal](beta-audit.md) |
 | Did the native process drivers reproduce earlier observations? | [Linux trials](native-tests.md) · [Apple Silicon comparisons](native-tests.md#apple-silicon-comparisons) |

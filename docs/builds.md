@@ -70,7 +70,8 @@ The pinned [Rune package](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
-puzzle delivery are unsupported. The headless tests give no desktop evidence.
+puzzle delivery are unsupported. The [optional offscreen tests](../PROGRESS/rune-linux.md)
+exercise GM logic and the chooser. They give no desktop qualification.
 
 ## Development checkout
 
