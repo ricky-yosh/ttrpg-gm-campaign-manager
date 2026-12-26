@@ -1,0 +1,47 @@
+namespace gmdata;
+
+/// Keep previews separate from Save receipts and panel destination routing.
+/// The worker handles just one request. A superseded read can only produce
+/// its original ticket. Detaching drops both the request and its reply.
+pub struct PreviewRead {
+    pub ticket: str,
+    pub request: contract.PreviewRequest,
+    pub result: contract.Preview = contract.Preview {},
+}
+
+pub fn preview(mut link: Link, c: client.State, ticket: str, request: contract.PreviewRequest) -> bool {
+    if !ready(link, c) || c.isolated || link.state.preview.is_some() || ticket.is_empty() { return false }
+    if (try enqueue(mut link, "record.preview", std.json.encode(request))).is_err() { return false }
+    link.state.preview = .Some(PreviewRead { ticket: ticket.clone(), request: request.clone() })
+    true
+}
+
+priv fn finish_preview(mut link: Link, mut c: client.State, event: Event) -> bool fails { contract.Problem } {
+    let .Some(read) = link.state.preview.take() else { fail problem("invalid.response") }
+    let latest = c.cache.latest
+    if event.error == "access.denied" { fail problem("access.denied") }
+    if event.error.is_empty() && client.ready(c) && !c.isolated {
+        let value = decode<contract.Preview>(event.value)?
+        // Scoped summaries have no global revision. A full GM editor must
+        // never mix them into its raw watch, or tear down a healthy session
+        // just because a scoped reply cannot be correlated.
+        if value.validity is .Some(v) && !v.revision.is_empty() {
+            let revision = contract.version(v.revision)?
+            if revision > c.cache.cursor {
+                // Do not install future bytes, or mistake a feed gap for a denial.
+                c.cache.latest = std.num.max(c.cache.latest, revision)
+                link.state.needHead = true
+            }
+            if revision == c.cache.cursor && value.summary.len() <= 512 && v.token.len() == 64 {
+                read.result = value
+            }
+        }
+    }
+    link.state.preview = .Some(read)
+    c.cache.latest != latest
+}
+
+pub fn take_preview(mut link: Link) -> Option<PreviewRead> {
+    if link.state.waiting == "record.preview" { return .None }
+    link.state.preview.take()
+}

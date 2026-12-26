@@ -77,5 +77,6 @@ pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     for image in recipe.at(1).list() {
         let _ = t.data.call("media.put",obj().put("digest",image.at(0)).put("hex",image.at(1)))
     }
-    t.data.call("campaign.edit",seed_edit(t.binding,"clue-v1",recipe.at(0)))
+    if !t.window_probe { t.ensure_editor() }
+    t.control.call("record.eligibility",seed_edit(t.binding,"clue-v1",recipe.at(0)))
 }

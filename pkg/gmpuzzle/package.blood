@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "client" }
         Dep { name: "contract" }
+        Dep { name: "gmstyle", allow_ffi: true }
         Dep { name: "gmview" }
         Dep { name: "model" }
         Dep { name: "puzzle" }

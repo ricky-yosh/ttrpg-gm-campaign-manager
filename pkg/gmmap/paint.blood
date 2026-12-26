@@ -131,12 +131,20 @@ priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movem
 
 priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
     let m = s.board.map
-    let t = transform(s.camera, m)
+    let camera = s.camera
+    if s.sheet.preview.isolated { fit(mut camera) }
+    let t = transform(camera, m)
     let at = box(t, 0.0, 0.0, m.width.to_f64(), m.height.to_f64())
     fill(mut v, at, ui.Color.srgb(MAP_GROUND[0], MAP_GROUND[1], MAP_GROUND[2], 1.0))
-    if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
+    if !s.sheet.preview.isolated {
+        if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
+        v.stack("repairs", ui.Box.fill()) { mut v =>
+            if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
+        }
+    }
+    draw_regions(mut v, s, t)
+    if s.sheet.preview.isolated { return }
     let terrain = v.open_stack("terrain", ui.Box.fill())
-    if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
     let shade = ui.Color.srgb(24, 36, 65, 0.56)
     if !s.board.fog.is_empty() && s.board.cells.cells.is_empty() { fill(mut v, at, shade) }
     if !s.fog.dirty { runs(mut v, m, t, s.fog.runs, shade) }
@@ -156,6 +164,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
         caption(mut v, s.camera, box(t, p.x, p.y, 0.0, 0.0), a.id, short(a.name, 14), style)
     }
     v.end(move figures)
+    draw_brush(mut v, s, t, at)
     if ctx.detail is .Some(detail) {
         if detail.overlay && detail.movement is .Some(path) { history(mut v, s, t, path, detail.id, 1.0, style) }
     } else {

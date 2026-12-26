@@ -1,0 +1,274 @@
+namespace gmmap;
+
+/// Only the private map view owns this selection. A cleared target stays
+/// empty, even if a row at the same position has the same display name.
+@derive(Copy, std.Eq)
+pub enum ArtPane { Closed, Stack, Drawing, Brush, Sources }
+@derive(Copy, std.Eq)
+pub enum Drop { Above, Below, Inside, Front }
+
+pub enum ArtMsg {
+    Pane(ArtPane)
+    Select(str)
+    SelectCopy(str)
+    SelectSource(str)
+    Fold(str)
+    Drag { pub id: str, pub event: ui.InputEvent }
+    Toggle { pub id: str, pub lock: bool }
+    Shift { pub id: str, pub up: bool }
+    Create(str)
+    Rename
+    Group
+    Extend(bool)
+    Move
+    Destination { pub id: str, pub at: Drop }
+    Remove
+    Ungroup
+    Import(bool)
+    Place
+    MoveCopy
+    Duplicate
+    Adopt
+    Transfer
+    Detach
+    Clearance(str)
+    Field { pub id: str, pub change: ui.FieldChange }
+    Preview
+    Confirm
+    Cancel
+    Points
+    Point
+    Finish
+    Size(u64)
+    Retry
+}
+
+priv struct ArtBoard {
+    tree: maps.Tree = maps.Tree { root: maps.Stack { map: "", children: [] } },
+    rows: Map<str, contract.Row> = Map.new(),
+    sources: Map<str, maps.Source> = Map.new(),
+    sourceIds: Vec<str> = [],
+    tiles: Map<str, maps.Tile> = Map.new(),
+}
+
+priv struct Organizing {
+    id: str = "",
+    over: str = "",
+    below: bool = false,
+    valid: bool = false,
+}
+
+priv struct Form {
+    method: str = "",
+    id: str = "",
+    kind: str = "",
+    destination: str = "",
+    position: Drop = .Front,
+    count: u64 = 1,
+    eligible: bool = false,
+    previewed: bool = false,
+}
+
+priv struct Selection {
+    pane: ArtPane = .Closed,
+    layer: str = "",
+    copy: str = "",
+    source: str = "",
+    collapsed: Set<str> = Set.new(),
+    fields: Map<str, ui.TextField> = Map.new(),
+    form: Form = Form {},
+    drag: Organizing = Organizing {},
+    points: bool = false,
+    hover: Option<maps.Sample> = .None,
+}
+
+priv struct PendingArt {
+    method: str = "",
+    key: str = "",
+    id: str = "",
+    map: str = "",
+    revision: u64 = 0,
+}
+
+priv fn layer_board(rows: Map<str, contract.Row>, map: str) -> ArtBoard fails { contract.Problem } {
+    let art = ArtBoard { tree: maps.tree(rows, map)? }
+    let root = maps.stack_id(map)
+    for row in rows.values_view() {
+        let key = row.id
+        if key.starts_with("source:") && row.body != "null" {
+            art.sources.insert(key.clone(), decode<maps.Source>(row.body)?)
+            art.sourceIds.push(key.clone())
+        } else if key.starts_with("tile:") {
+            if row.body != "null" {
+                let tile = decode<maps.Tile>(row.body)?
+                if tile.map != map { continue }
+                art.tiles.insert(key.clone(), move tile)
+            }
+        } else if key != map && key != root && !art.tree.parents.contains(key) {
+            continue
+        }
+        art.rows.insert(key.clone(), row.clone())
+    }
+    art.sourceIds.sort()
+    art
+}
+
+priv fn siblings(tree: maps.Tree, parent: str) -> Vec<str> {
+    if parent.is_empty() { return tree.root.children.clone() }
+    if tree.layers.get_view(parent) is .Some(layer) { return layer.children.clone() }
+    []
+}
+
+priv fn offset(ids: Vec<str>, id: str) -> u64 {
+    for i in 0..ids.len() {
+        if ids[i] == id { return i }
+    }
+    ids.len()
+}
+
+priv fn full_name(tree: maps.Tree, id: str) -> str {
+    let name = ""
+    let node = id.clone()
+    while tree.layers.get_view(node) is .Some(layer) {
+        let parent = tree.parents.get(node) ?? ""
+        let position = offset(siblings(tree, parent), node) + 1
+        name = "$position. ${layer.name}$name"
+        node = parent
+        if !node.is_empty() { name = " / $name" }
+    }
+    name
+}
+
+priv fn controlling(tree: maps.Tree, id: str, lock: bool) -> str {
+    let node = id.clone()
+    while tree.layers.get_view(node) is .Some(layer) {
+        if (lock && layer.locked) || (!lock && !layer.shown) { return node }
+        node = tree.parents.get(node) ?? ""
+    }
+    ""
+}
+
+priv fn blocked(tree: maps.Tree, id: str) -> str {
+    let locked = controlling(tree, id, true)
+    if !locked.is_empty() { return "Locked by ${full_name(tree, locked)}. Unlock that row to edit." }
+    let hidden = controlling(tree, id, false)
+    if !hidden.is_empty() { return "Hidden by ${full_name(tree, hidden)}. Show that row to edit." }
+    ""
+}
+
+priv fn visible_rows(s: State) -> Vec<str> {
+    let result: Vec<str> = []
+    for id in s.board.art.tree.order {
+        let node = s.board.art.tree.parents.get(id) ?? ""
+        while !node.is_empty() && !s.layers.collapsed.contains(node) {
+            node = s.board.art.tree.parents.get(node) ?? ""
+        }
+        if node.is_empty() { result.push(id.clone()) }
+    }
+    result
+}
+
+priv fn pick_layer(mut s: State, id: str) {
+    cancel(mut s)
+    s.layers.layer = id.clone()
+    s.layers.copy = ""
+    if s.board.art.tree.layers.get_view(id) is .Some(layer) {
+        if layer.kind == "artwork" { s.tool = .Artwork }
+        if layer.kind == "terrain" { s.tool = .Paint }
+        let ancestor = s.board.art.tree.parents.get(id) ?? ""
+        while !ancestor.is_empty() {
+            let _ = s.layers.collapsed.remove(ancestor)
+            ancestor = s.board.art.tree.parents.get(ancestor) ?? ""
+        }
+    }
+    s.status = blocked(s.board.art.tree, id)
+}
+
+priv fn pick_copy(mut s: State, id: str) {
+    let .Some(item) = s.board.art.tree.placements.get_view(id) else { return }
+    if (s.board.art.tree.parents.get(id) ?? "") != s.layers.layer { return }
+    s.layers.copy = id.clone()
+    input_value(mut s.layers, "Left", "${item.x}")
+    input_value(mut s.layers, "Top", "${item.y}")
+}
+
+/// A receipt can precede or follow a catch-up frame. Never open a newly
+/// allocated identity from a matching watch row alone.
+priv fn settle_art(mut s: State) {
+    if s.pending.revision == 0 || s.board.revision < s.pending.revision { return }
+    if s.pending.map != s.board.id {
+        s.pending = PendingArt {}
+        return
+    }
+    let id = s.pending.id.clone()
+    let method = s.pending.method.clone()
+    s.pending = PendingArt {}
+    if method == "layer.create" || method == "layer.group" || method == "layer.reorder" || method == "layer.reparent" {
+        if !s.board.art.tree.layers.contains(id) { return }
+        pick_layer(mut s, id)
+    } else if method == "placement.place" || method == "placement.duplicate" || method == "placement.transfer" {
+        let .Some(parent) = s.board.art.tree.parents.lookup(id) else { return }
+        pick_layer(mut s, parent)
+        pick_copy(mut s, id)
+    } else if method == "source.import" || method == "source.reimport" {
+        if !s.board.art.sources.contains(id) { return }
+        s.layers.source = id
+        discard_import(mut s)
+        if s.layers.pane == .Closed { art_pane(mut s, .Sources) }
+    }
+}
+
+priv fn art_result(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if s.pending.method != result.method { return }
+    if !result.error.is_empty() {
+        s.pending = PendingArt {}
+        s.status = art_reason(result.error)
+        return
+    }
+    let receipt = decode<contract.Receipt>(result.value)?
+    if s.pending.key != receipt.key { fail invalid() }
+    s.pending.revision = contract.version(receipt.revision)?
+    s.status = ""
+    settle_art(mut s)
+}
+
+priv fn art_reason(kind: str) -> str {
+    match kind {
+        "conflict.version" => "The drawing changed. Check the saved layer and start again."
+        "access.denied" => "Check locks, visibility, content and access before editing."
+        "limit.exceeded" => "Map artwork limit reached. Use a smaller image, brush or stroke."
+        "record.missing" => "Wait for the visible artwork and chosen source to load."
+        "owner.busy" => "Waiting for the previous map edit."
+        "invalid.params" => "Check the name, destination and map bounds. Nothing has changed."
+        _ => "Map edit was not confirmed. $kind"
+    }
+}
+
+priv fn map_tool(t: Tool) -> bool { t is .Artwork | .Paint | .Erase }
+
+priv fn art_install(mut s: State, next: Board) {
+    if s.board.id != next.id {
+        s.layers = Selection {}
+        if map_tool(s.tool) { s.tool = .Move }
+        let width = s.width
+        let height = s.height
+        resize(mut s, width, height)
+        clear_sheet(mut s)
+        return
+    }
+    if s.board.art.rows == next.art.rows && s.board.parts == next.parts { return }
+    if (s.gesture.active && map_tool(s.tool)) || !s.layers.drag.id.is_empty() || !s.layers.form.method.is_empty() {
+        cancel(mut s)
+        s.status = "Map artwork changed. Check the current version before editing."
+    }
+    if !next.art.tree.layers.contains(s.layers.layer) {
+        s.layers.layer = ""
+        s.layers.copy = ""
+    } else if (next.art.tree.parents.get(s.layers.copy) ?? "") != s.layers.layer {
+        s.layers.copy = ""
+    }
+    if !next.art.sources.contains(s.layers.source) { s.layers.source = "" }
+    if s.board.parts != next.parts || s.board.map.image != next.map.image { retire_regions(mut s.sheet) }
+    s.sheet.rebuild = true
+    interrupt_layers(mut s)
+}

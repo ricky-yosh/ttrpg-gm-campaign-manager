@@ -1,0 +1,78 @@
+namespace catalog;
+
+pub fn proposal_write(method: str) -> bool {
+    method == "proposal.submit" || method == "proposal.replace" || method == "proposal.withdraw"
+}
+
+priv fn offer_shape(kinds: str, units: Vec<Field>) -> str {
+    let changes = object(units, true, r#","minProperties":1"#)
+    result([field("target", typed_id(kinds)), field("changes", changes)])
+}
+
+priv fn proposal(method: str) -> Spec {
+    let status: Vec<Field> = [
+        field("offer", TOKEN), field("version", VERSION), field("target", ID),
+        field("outcome", r#"{"enum":["pending","withdrawn","rejected","accepted"]}"#),
+    ]
+    let offer = field("offer", TOKEN)
+    let version = field("version", VERSION)
+    let key = field("key", KEY)
+    if method == "proposal.get" {
+        return Spec {
+            params: params([offer]), result: result(status),
+            guards: "The current status of your own offer, within the original campaign and epoch.",
+            example: r#"{"offer":"0123456789abcdef0123456789abcdef"}"#,
+        }
+    }
+    status.push(field("key", REQUIRED_TEXT))
+    if method == "proposal.receipt" {
+        return Spec {
+            params: params([key]), result: nullable(result(status)),
+            guards: "Look up your original lifecycle command in this epoch. Only null confirms absence. Use proposal.get for current status.",
+            example: r#"{"key":"p1"}"#,
+        }
+    }
+    if method == "proposal.withdraw" {
+        return Spec {
+            params: params([field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT), key, offer, version]),
+            result: result(status),
+            guards: "Your exact pending offer and version. Fresh lifecycle key.",
+            effects: "Close this offer without editing campaign records.",
+            example: r#"{"campaign":"c","epoch":"e","key":"p3","offer":"0123456789abcdef0123456789abcdef","version":"2"}"#,
+        }
+    }
+    let tie = params([
+        field("npc", typed_id("npc")), field("faction", typed_id("faction")),
+        field("kind", r#"{"enum":["membership","friendly","enemy","unclassified"]}"#), field("role", TEXT),
+    ])
+    let links = optional("links", list(typed_id("npc|faction|location|item|thread|session|note|encounter"), 0, 64))
+    let choices: Vec<str> = [
+        offer_shape("npc|faction|location|item|thread|session", [
+            optional("name", REQUIRED_TEXT), optional("text", TEXT), links.clone(),
+        ]),
+        offer_shape("note", [optional("text", TEXT), optional("session", typed_id("session")), links]),
+        offer_shape("affiliation", [field("affiliation", tie)]),
+    ]
+    let fields: Vec<Field> = [
+        field("campaign", REQUIRED_TEXT), field("epoch", REQUIRED_TEXT), key,
+        optional("actor", ACTOR), field("expected", versions()), field("target", ID),
+        field("changes", r#"{"type":"object"}"#),
+    ]
+    let replace = method == "proposal.replace"
+    if replace {
+        fields.push(offer)
+        fields.push(version)
+    }
+    Spec {
+        params: object(fields, true, r#","oneOf":[OPTIONS]"#.replace("OPTIONS", std.text.join(choices, ","))),
+        result: result(status),
+        guards: "Fresh lifecycle key. Supply versions for target, retained and new references, changed links<id> and members:<slug> collections (0 for absence). Replace requires the pending version and same target.",
+        effects: "Offer a private change without editing content. Replace name, text or all links on prep records, text, session or all links on notes, or the entire affiliation. Omitted fields stay intact.",
+        limits: "One existing record. 64 referenced records, 262144 encoded bytes. Up to 16 pending per author and 64 per campaign, 8 MiB combined.",
+        example: if replace {
+            r#"{"campaign":"c","epoch":"e","key":"p2","offer":"0123456789abcdef0123456789abcdef","version":"1","target":"npc:mara","expected":{"npc:mara":"1"},"changes":{"text":"Miller and baker"}}"#
+        } else {
+            r#"{"campaign":"c","epoch":"e","key":"p1","actor":"agent","target":"npc:mara","expected":{"npc:mara":"1"},"changes":{"text":"Head miller"}}"#
+        },
+    }
+}

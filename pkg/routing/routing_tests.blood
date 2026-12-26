@@ -3,8 +3,10 @@ namespace routing;
 priv fn fixture() -> Route {
     Route {
         revision: 1,
-        gm: Screen { id: 1, width: 1920, height: 1080, scale: 2, flags: 3 },
-        player: Screen { id: 2, x: 1920, width: 1280, height: 720, scale: 1, flags: 2 },
+        gm: Screen { id: 1, width: 1920, height: 1080, scale: 2, flags: 3, pixelWidth: 3840, pixelHeight: 2160,
+            session: 1, a: 1, b: 2, c: 3, d: 4, role: 1 },
+        player: Screen { id: 2, x: 1920, width: 1280, height: 720, scale: 1, flags: 2,
+            pixelWidth: 1280, pixelHeight: 720, session: 1, a: 5, b: 6, c: 7, d: 8, role: 2 },
     }
 }
 
@@ -15,7 +17,7 @@ test "exactly one active, awake and nonmirrored screen for each role" {
     for flags in 0..32i32 {
         route = fixture()
         route.gm.flags = flags
-        assert safe(route, true) == (flags == 3)
+        assert safe(route, true) == (flags == 3 || flags == 19)
         route = fixture()
         route.player.flags = flags
         assert safe(route, true) == (flags == 2)
@@ -50,13 +52,13 @@ test "reject a one-point intersection on every side" {
 
 test "native configuration revision invalidates identical replacement geometry" {
     let r = fixture()
-    let changed = r
+    let changed = r.clone()
     changed.revision += 1
     assert r != changed
-    changed = r
+    changed = r.clone()
     changed.player.scale = 2
     assert r != changed
-    changed = r
+    changed = r.clone()
     changed.player.id += 1
     assert r != changed
 }
@@ -64,4 +66,126 @@ test "native configuration revision invalidates identical replacement geometry" 
 test "opaque RGBA retains channel order without accepting partial triplets" {
     assert rgba([1, 2, 3, 0, 0, 255]) == [1, 2, 3, 255, 0, 0, 255, 255]
     assert rgba([1, 2]).is_empty()
+}
+
+priv fn extended() -> Topology {
+    let r = fixture()
+    Topology {
+        revision: 3, one: r.gm, two: r.player,
+        three: Screen { id: 3, x: -1440, width: 1440, height: 900, scale: 2, flags: 2,
+            pixelWidth: 2880, pixelHeight: 1800, session: 1, a: 9, b: 10, c: 11, d: 12, role: 1 },
+    }
+}
+
+test "unknown third display cannot authorize presentation or replace the player" {
+    let t = extended()
+    let .Some(r) = assigned(t) else { assert false; return }
+    assert r.extra.id == 3 && r.player.id == 2 && safe(r, true)
+    assert identity(r.gm) == "00000001-0000-0002-0000-000300000004"
+    assert choice(fixture()) == "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
+    for role in [0i32, 2i32, 7i32] {
+        t.three.role = role
+        assert assigned(t).is_none()
+    }
+    t = extended()
+    t.two.role = 0
+    assert assigned(t).is_none()
+    t.two.role = 1
+    assert assigned(t).is_none()
+    t = extended()
+    t.two.role = 1
+    t.three.role = 2
+    let .Some(swapped) = assigned(t) else { assert false; return }
+    assert swapped.player.id == 3 && swapped.extra.id == 2
+    assert choice(swapped) != choice(r)
+}
+
+test "receiver independently compares the local topology without trusting screen order" {
+    let t = extended()
+    let .Some(r) = assigned(t) else { assert false; return }
+    let expected = choice(r)
+    t.one.role = 0
+    t.two.role = 0
+    t.three.role = 0
+    t.revision = 81
+    let other = t.three
+    t.three = t.two
+    t.two = other
+    let .Some(checked) = match_target(t, expected) else { assert false; return }
+    assert checked.player.id == 2 && checked.revision == 81
+    assert match_target(t, "").is_none() && match_target(t, choice(fixture())).is_none()
+    t.three.rotation = 180
+    assert match_target(t, expected).is_none()
+    t.three.rotation = 0
+    t.three.a += 1000
+    assert match_target(t, expected).is_none()
+    t.three.a -= 1000
+    t.three.session = 4
+    assert match_target(t, expected).is_none()
+}
+
+test "all private hosts require unique identity, independent bounds and intact backing scale" {
+    let t = extended()
+    t.three.x = -1439
+    assert !valid(t)
+    t = extended()
+    t.three.pixelWidth -= 1
+    assert !valid(t)
+    t = extended()
+    t.three.flags = 6
+    assert !valid(t)
+    t = extended()
+    t.three.rotation = 22
+    assert !valid(t)
+    t = extended()
+    t.three.id = t.one.id
+    assert !valid(t)
+    t = extended()
+    t.three.a = t.two.a
+    t.three.b = t.two.b
+    t.three.c = t.two.c
+    t.three.d = t.two.d
+    assert !valid(t)
+    t = extended()
+    t.two = Screen {}
+    assert !valid(t)
+    t = extended()
+    t.three.x = std.i32.MAX
+    assert valid(t)
+    t.three.x = std.i32.MIN
+    assert valid(t)
+}
+
+test "saved bounds choose only currently confirmed private screens" {
+    let t = extended()
+    let p = Placement { screen: identity(t.three), x: -1200, width: 600, height: 500 }
+    assert confirmed(t, p) == 3
+    t.three.role = 0
+    assert confirmed(t, p) == 1
+    p.screen = identity(t.two)
+    p.x = t.two.x
+    assert confirmed(t, p) == 1
+    t.one.role = 0
+    assert confirmed(t, p) == 0
+    t.one.role = 1
+    t.three.role = 1
+    t.three.a += 1
+    assert confirmed(t, p) == 1
+}
+
+test "an external primary is eligible only by role and cannot replace either trusted host" {
+    let t = extended()
+    t.one.x = -1920
+    t.one.flags = 18
+    t.two.x = 0
+    t.two.flags = 3
+    t.three.x = 1280
+    let .Some(route) = assigned(t) else { assert false; return }
+    assert route.gm.id == 1 && route.extra.id == 3 && route.player.id == 2
+    let expected = choice(route)
+    t.three.session += 1
+    assert !valid(t) && match_target(t, expected).is_none()
+    t.three.session -= 1
+    t.two.flags = 19
+    assert assigned(t).is_none() && match_target(t, expected).is_none()
 }

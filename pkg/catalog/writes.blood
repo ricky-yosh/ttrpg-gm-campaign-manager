@@ -21,18 +21,30 @@ priv fn marker(kind: str) -> str {
     record(kind, fields)
 }
 
-priv fn edit() -> Spec {
+priv fn edit(method: str) -> Spec {
     let raster = r#"{"type":"integer","minimum":1,"maximum":4096}"#
     let private_text = r#"{"type":"string","maxLength":2048,"default":"","description":"Private. At most 2048 UTF-8 bytes."}"#
     let participant = params([
         field("actor", typed_id("npc")), optional("token", TEXT), optional("conditions", array(TEXT)), optional("stats", TEXT),
     ])
-    let rows: Vec<str> = [
-        record("npc|faction|location|item|thread|session", [
-            field("name", REQUIRED_TEXT), optional("text", TEXT), optional("links", array(ID)),
-            optional("publicLabel", TEXT), optional("publicDescription", TEXT),
-        ]),
+    let prep: Vec<Field> = [
+        field("name", REQUIRED_TEXT), optional("text", TEXT), optional("links", array(ID)),
+        optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+    ]
+    let npc = prep.clone()
+    npc.push(optional("portrait", DIGEST))
+    npc.push(optional("publicPortrait", DIGEST))
+    npc.push(optional("publicAlias", TEXT))
+    let linked: Vec<str> = [
+        record("npc", npc),
+        record("faction|location|item|thread|session", prep),
         record("note", [field("session", typed_id("session")), field("text", TEXT), optional("links", array(ID))]),
+        record("encounter", [
+            field("name", REQUIRED_TEXT), optional("map", TEXT),
+            field("participants", array(participant)), field("turn", NUMBER),
+        ]),
+    ]
+    let rows: Vec<str> = [
         typed_row("puzzlesetup", [
             field("name", r#"{"type":"string","minLength":1,"maxLength":128,"description":"Private. Trimmed, at most 128 UTF-8 bytes."}"#),
             field("packageId", r#"{"type":"string","pattern":"^[a-z][a-z0-9-]{0,47}$"}"#),
@@ -44,42 +56,66 @@ priv fn edit() -> Spec {
             field("npc", typed_id("npc")), field("faction", typed_id("faction")),
             field("kind", r#"{"enum":["membership","friendly","enemy","unclassified"]}"#), optional("role", TEXT),
         ]),
-        record("encounter", [
-            field("name", REQUIRED_TEXT), optional("map", TEXT),
-            field("participants", array(participant)), field("turn", NUMBER),
-        ]),
-        record("map", [
-            field("name", REQUIRED_TEXT), field("width", DIMENSION), field("height", DIMENSION),
-            optional("image", TEXT), optional("publicImage", BOOLEAN), optional("originX", NUMBER), optional("originY", NUMBER),
-            optional("gridSize", DIMENSION), optional("snap", BOOLEAN), optional("fogWidth", raster),
-            optional("fogHeight", raster), optional("publicLabel", TEXT), optional("publicDescription", TEXT),
-        ]),
-        marker("pin"), marker("token"),
-        record("fog", [field("map", typed_id("map")), optional("cells", TEXT)]),
     ]
+    let map = record("map", [
+        field("name", REQUIRED_TEXT), field("width", DIMENSION), field("height", DIMENSION),
+        optional("image", TEXT), optional("publicImage", BOOLEAN), optional("originX", NUMBER), optional("originY", NUMBER),
+        optional("gridSize", DIMENSION), optional("snap", BOOLEAN), optional("fogWidth", raster),
+        optional("fogHeight", raster), optional("publicLabel", TEXT), optional("publicDescription", TEXT),
+    ])
+    let fog = record("fog", [field("map", typed_id("map")), optional("cells", TEXT)])
+    if method != "campaign.edit" {
+        let kind = method.split(".")[0].clone()
+        let matching: Vec<str> = if method == "map.link" || method == "map.unlink" {
+            linked.clone()
+        } else if kind == "map" { [map.clone()] } else if kind == "fog" { [fog.clone()] } else { [marker(kind)] }
+        let example = if method == "map.link" || method == "map.unlink" {
+            r#"{"campaign":"c","epoch":"e","key":"k","expected":{"note:n":"2","session:s":"1","map:m":"1"},"rows":[{"id":"note:n","body":{"session":"session:s","text":"","links":["map:m"]}}]}"#
+        } else {
+            let item = if method.ends_with(".delete") { "null" }
+                else if kind == "map" { r#"{"name":"Town","width":128,"height":64}"# }
+                else if kind == "fog" { r#"{"map":"map:m"}"# }
+                else { r#"{"map":"map:m","x":3,"y":1}"# }
+            "{\"campaign\":\"c\",\"epoch\":\"e\",\"key\":\"k\",\"expected\":{\"$kind:a\":\"1\"},\"rows\":[{\"id\":\"$kind:a\",\"body\":$item}]}"
+        }
+        let choices = std.text.join(matching, ",")
+        let list = "{\"type\":\"array\",\"minItems\":1,\"maxItems\":1,\"items\":{\"oneOf\":[$choices]}}"
+        return Spec {
+            params: guarded([field("rows", list)]), result: receipt(),
+            guards: "Exactly $method. Guard the target, old and new links and map geometry. Guard links<id> on deletion or recalibration and all dependents on recalibration. Never change image eligibility.",
+            effects: "One guarded private change. Reuse a key only for an identical request in this epoch.",
+            limits: "One typed record. Coordinates use map pixels. Attachments require authorized use of that exact source.",
+            example,
+        }
+    }
+    rows.append_cloned(linked)
+    rows.append_cloned([map, marker("pin"), marker("token"), fog])
     let choices = std.text.join(rows, ",")
     let list = "{\"type\":\"array\",\"minItems\":1,\"items\":{\"oneOf\":[$choices]}}"
     Spec {
         params: guarded([field("rows", list)]), result: receipt(),
         guards: "Expected versions for all writes (0 if absent), old and new references, links<id> for deletions, members:<faction slug> for affiliation changes.",
-        effects: "Replace typed records atomically. A null body deletes. Reuse a key only for the identical request in this epoch.",
+        effects: "Replace typed records atomically. A null body deletes. Require each changed field and map action independently. Only a trusted GM can change publicPortrait, the approved portrait digest. Reuse a key only for the identical request in this epoch.",
         example: r#"{"campaign":"c","epoch":"e","key":"k","expected":{"npc:n7":"0"},"rows":[{"id":"npc:n7","body":{"name":"Willow"}}]}"#,
     }
 }
 
 priv fn gesture(method: str) -> Spec {
-    let stroke = method == "fog.edit"
+    let stroke = method.starts_with("fog.")
     let kind = if stroke { "fog" } else if method == "pin.move" { "pin" } else { "token" }
     let fields: Vec<Field> = [field("id", typed_id(kind)), field("map", typed_id("map"))]
     if stroke {
-        fields.push(field("value", r#"{"enum":[0,1]}"#))
+        let direction = if method == "fog.reveal" { r#"{"enum":[1]}"# }
+            else if method == "fog.conceal" { r#"{"enum":[0]}"# } else { r#"{"enum":[0,1]}"# }
+        fields.push(field("value", direction))
         fields.push(field("runs", r#"{"type":"array","minItems":1,"maxItems":4096,"items":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0}}}"#))
     } else {
         fields.push(field("x", NUMBER))
         fields.push(field("y", NUMBER))
     }
     let example = match method {
-        "fog.edit" => r#"{"campaign":"c","epoch":"e","key":"f","expected":{"fog:f":"1","map:m":"1"},"id":"fog:f","map":"map:m","value":1,"runs":[[1,1,3]]}"#
+        "fog.conceal" => r#"{"campaign":"c","epoch":"e","key":"f","expected":{"fog:f":"1","map:m":"1"},"id":"fog:f","map":"map:m","value":0,"runs":[[1,1,3]]}"#
+        "fog.edit" | "fog.reveal" => r#"{"campaign":"c","epoch":"e","key":"f","expected":{"fog:f":"1","map:m":"1"},"id":"fog:f","map":"map:m","value":1,"runs":[[1,1,3]]}"#
         "token.move" => r#"{"campaign":"c","epoch":"e","key":"m","expected":{"token:t":"2","map:m":"1"},"id":"token:t","map":"map:m","x":3,"y":7}"#
         _ => r#"{"campaign":"c","epoch":"e","key":"m","expected":{"pin:p":"2","map:m":"1"},"id":"pin:p","map":"map:m","x":3,"y":7}"#
     }
@@ -105,18 +141,18 @@ priv fn media_part(upload: bool) -> Spec {
     let limits = "Up to $MEDIA_BYTES bytes per file. Use one stdio connection, starting at byte offset 0."
     if upload {
         return Spec {
-            params: params([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex)]),
+            params: params([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex), optional("id", ID), optional("version", VERSION)]),
             result: result([field("digest", DIGEST), field("next", size), field("complete", BOOLEAN)]),
-            guards: "Keep the digest and total size fixed. Send the next byte offset in order. Offset 0 restarts the upload.",
+            guards: "For scoped writes give the authorized destination id and version on every part. Keep the digest and total size fixed. Send the next byte offset in order. Offset 0 restarts the upload.",
             effects: "Install verified CGMRGBA1 or P6 PPM artwork and hold the last completed upload until replacement, release or disconnect. Drop incomplete uploads on disconnect or after 30 seconds idle.",
             limits: "$limits One upload per connection, 1 to $PART_BYTES bytes per part. Unfinished uploads reserve at most ${MEDIA_BYTES * 2} bytes in total across all connections.",
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","offset":0,"size":14,"hex":"50360a3120310a3235350affffff"}"#,
         }
     }
     Spec {
-        params: params([field("digest", DIGEST), field("offset", offset)]),
+        params: params([field("digest", DIGEST), field("offset", offset), optional("id", ID), optional("version", VERSION)]),
         result: result([field("digest", DIGEST), field("offset", offset), field("size", size), field("hex", hex)]),
-        guards: "Use consecutive byte offsets for the same digest. Offset 0 starts or replaces the reader.",
+        guards: "For scoped reads give the exact source id and version on every part. Use consecutive byte offsets for the same digest. Offset 0 starts or replaces the reader.",
         effects: "Pin verified artwork until media.release, replacement or disconnect.",
         limits: "$limits Each read returns exactly $PART_BYTES bytes or all remaining bytes, whichever is smaller.",
         example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","offset":0}"#,
@@ -127,8 +163,16 @@ priv fn media(method: str) -> Spec fails { contract.Problem } {
     let digest = field("digest", DIGEST)
     let hex = field("hex", HEX)
     match method {
+        "media.metadata" => Spec {
+            params: params([field("id", ID), field("version", VERSION)]),
+            result: result([field("id", ID), field("version", VERSION), digest, field("size", "{\"type\":\"integer\",\"minimum\":1,\"maximum\":$MEDIA_BYTES}"),
+                field("width", DIMENSION), field("height", DIMENSION)]),
+            guards: "Give the exact authorized source ID and version. Metadata grants neither pixel reads nor export.",
+            limits: "Digest, byte length, and dimensions in pixels for one recorded source.",
+            example: r#"{"id":"map:m","version":"1"}"#,
+        }
         "media.putPart" => media_part(true)
-        "media.getPart" => media_part(false)
+        "media.getPart" | "media.exportPart" => media_part(false)
         "media.release" => Spec {
             params: params([digest]), result: result([]),
             guards: "Use the same connection and digest as the reader or completed upload.",
@@ -136,12 +180,14 @@ priv fn media(method: str) -> Spec fails { contract.Problem } {
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3"}"#,
         }
         "media.get" => Spec {
-            params: params([digest.clone()]), result: result([digest, hex]),
+            params: params([digest.clone(), optional("id", ID), optional("version", VERSION)]), result: result([digest, hex]),
+            guards: "Scoped reads require the authorized source id, field and exact version.",
             limits: "At most 524000 bytes encoded as lowercase hexadecimal.",
             example: r#"{"digest":"3ff6c5463ace13c0f26a735ac1af2bb96ab8a9ba1cb4398359cf2466f63a4d1b"}"#,
         }
         "media.put" => Spec {
-            params: params([digest.clone(), hex]), result: result([digest]),
+            params: params([digest.clone(), hex, optional("id", ID), optional("version", VERSION)]), result: result([digest]),
+            guards: "Scoped uploads require authorized destination id and version. Upload on the same connection before attachment.",
             effects: "Install private immutable artwork by SHA-256 digest without referencing a campaign record.",
             limits: "CGMRGBA1 with straight RGBA8 pixels or canonical P6 PPM with RGB8 pixels, bounded by the request frame.",
             example: r#"{"digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","hex":"50360a3120310a3235350affffff"}"#,

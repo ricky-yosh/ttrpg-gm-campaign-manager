@@ -2,8 +2,10 @@ namespace gmdata;
 
 pub struct Update {
     pub changed: bool = false,
+    pub proposals: bool = false,
     pub binding: sync.Binding,
     pub ready: bool = false,
+    pub editor: u64 = 0,
     pub reply: Option<gmview.Reply> = .None,
     pub error: str = "",
 }
@@ -23,6 +25,7 @@ priv struct Data {
     panel: bool = false,
     selected: u64 = 0,
     pages: Pages = Pages {},
+    preview: Option<PreviewRead> = .None,
     pending: Pending = Pending {},
     reply: Option<gmview.Reply> = .None,
 }
@@ -63,6 +66,7 @@ priv fn start(mut link: Link) {
 pub fn lost_control(mut link: Link) {
     if link.owner.proof.is_empty() { return }
     link.owner.proof = ""
+    link.state.pending.controlled = false
     link.state.reset = true
 }
 
@@ -77,12 +81,15 @@ priv fn detach(mut link: Link, mut c: client.State, nowMs: u64, reason: str) {
         if detached.is_err() && !c.cache.stale { link.state.stopped = true }
     }
     if reason == "binding.mismatch" || reason == "ipc.identity" { c.isolated = true }
-    if reason == "access.denied" { link.owner.proof = "" }
+    if reason == "access.denied" {
+        link.owner.proof = ""
+        c.shielded = true
+    }
     let pending = link.state.pending.clone()
     let reply = link.state.reply.take()
     if !pending.method.is_empty() && pending.key.is_empty() {
         reply = .Some(gmview.Reply { method: pending.method.clone(), error: reason.clone() })
-        pending = Pending {}
+        pending = Pending { editor: pending.editor }
     }
     link.state = Data {
         binding, pending, reply, retryAt: nowMs.saturating_add(500),
@@ -110,6 +117,7 @@ priv fn receive(mut link: Link, mut c: client.State, event: Event, nowMs: u64) -
     if event.method == link.state.pending.method || event.method == "receipt.get" {
         return resolve(mut link, mut c, event)?
     }
+    if event.method == "record.preview" { return finish_preview(mut link, mut c, event)? }
     if event.method == "activity.list" { return activity(mut link, mut c, event)? }
     if !event.error.is_empty() { fail problem(event.error) }
     if event.method == "hello" {
@@ -159,7 +167,8 @@ priv fn schedule(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) f
     if !link.state.continuation.is_empty() {
         let token = sync.Continue { continuation: std.mem.take(mut link.state.continuation) }
         enqueue(mut link, "state.continue", std.json.encode(token))?
-    } else if link.state.reply.is_none() && !link.state.pending.key.is_empty() && link.state.pending.revision == 0 {
+    } else if !link.owner.proof.is_empty() && !link.state.pending.controlled && link.state.reply.is_none() &&
+        !link.state.pending.key.is_empty() && link.state.pending.revision == 0 {
         let lookup = Lookup { key: link.state.pending.key.clone() }
         enqueue(mut link, "receipt.get", std.json.encode(lookup))?
     } else if link.state.needHead {
@@ -177,15 +186,20 @@ priv fn schedule(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) f
 /// Never wait on the foreground thread. Drain at most one bounded mailbox,
 /// then issue one command. A delayed prior generation cannot update the UI.
 pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Update {
-    if link.output.is_closed() {
-        link.state.stopped = true
-        return Update { binding: link.state.binding.clone(), error: "ipc.unavailable" }
-    }
     let changed = link.state.reset
     if link.state.reset { detach(mut link, mut c, nowMs, "access.denied") }
+    if link.output.is_closed() {
+        changed = changed || !link.state.stopped
+        link.state.stopped = true
+        if link.state.active { detach(mut link, mut c, nowMs, "ipc.unavailable") }
+        return Update { changed, binding: link.state.binding.clone(), error: "ipc.unavailable" }
+    }
     let error = ""
+    let proposals = false
     for _ in 0..4 {
         let .Ok(event) = link.output.try_recv() else { break }
+        let hint = link.state.active && event.generation == link.state.binding.connection &&
+            (event.method == "state.changed" || event.method == "state.head")
         if receive(mut link, mut c, event, nowMs) catch {
             e => {
                 error = e.kind
@@ -194,6 +208,8 @@ pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Upd
                 break
             }
         } { changed = true }
+        // Offers can change without moving the campaign cursor or cutoff.
+        if hint { proposals = true }
     }
     schedule(mut link, mut c, nowMs, focus) catch {
         e => {
@@ -202,10 +218,12 @@ pub fn pump(mut link: Link, mut c: client.State, nowMs: u64, focus: bool) -> Upd
             detach(mut link, mut c, nowMs, error)
         }
     }
+    let editor = link.state.pending.editor
     let reply = deliver(mut link.state, c)
+    if reply.is_some() { changed = true }
     if error.is_empty() { error = std.mem.take(mut link.state.notice) }
     Update {
         changed, binding: link.state.binding.clone(), ready: ready(link, c),
-        reply, error,
+        proposals: proposals && !c.cache.stale && !c.shielded, editor, reply, error,
     }
 }

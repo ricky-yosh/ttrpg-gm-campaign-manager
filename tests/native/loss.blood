@@ -3,7 +3,8 @@ namespace trial;
 priv fn hold_ack(mut t: Trial, mut relay: Relay, proof: J) -> str needs { OS, std.sys.Fs, std.sys.Env } {
     relay.command("ack\n")
     let result = t.control.call("presenter.resume",proof)
-    assert result.yes("pending") && result.num("frame") == 2 && result.text("live") == frame_digest(B)
+    assert result.yes("pending") && result.num("pendingFrame") == 2 && result.text("pendingDigest") == frame_digest(B)
+    assert result.num("frame") == 1 && result.text("live") == frame_digest(A)
     let held = relay.take()
     let expected = t.token().n("frame",2).s("digest",frame_digest(B))
     assert held == "${expected.raw()}\n" && t.status() == result
@@ -28,8 +29,7 @@ priv fn reveal_race(mut t: Trial, winner: str) needs { OS, std.sys.Fs, std.sys.E
         let held = hold_ack(mut t,mut relay,clue)
         conceal(t)
         assert t.status().yes("pending")
-        let token = t.token()
-        t.control.deny("presenter.pause",token,"presenter.pending")
+        t.control.deny("presenter.resume",clue,"presenter.pending")
         relay.inject(true,held)
         let _ = t.expect(plane(B,2),false)
         assert t.status().text("live") == frame_digest(B)

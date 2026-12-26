@@ -1,0 +1,108 @@
+namespace engine;
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Inspect { id: str, fields: Vec<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Kind { kind: str }
+
+@derive(std.Json)
+priv struct Version { id: str, version: str }
+
+priv fn id_access(session: wire.Session, method: str, id: str, version: str) -> bool {
+    wire.allows(session, method, id, "", version) && wire.allows(session, "record.read", id, "id", version)
+}
+
+priv fn list_rows(owner: Owner, session: wire.Session, raw: str) -> str fails { contract.Problem } {
+    let kind = decode<Kind>(raw)?.kind
+    if kind != "map" && kind != "pin" && kind != "token" && kind != "fog" &&
+        kind != "stack" && kind != "layer" && kind != "placement" && kind != "source" && kind != "tile" {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let output: Vec<Version> = []
+    for row in owner.state.rows.values_view() {
+        if row.body == "null" || !row.id.starts_with("$kind:") ||
+            !id_access(session, "record.list", row.id, row.version) { continue }
+        if output.len() >= 1024 { fail contract.Problem { kind: "limit.exceeded" } }
+        output.push(Version { id: row.id.clone(), version: row.version.clone() })
+    }
+    std.json.encode(output)
+}
+
+priv fn row_version(owner: Owner, session: wire.Session, raw: str) -> str fails { contract.Problem } {
+    let id = decode<Lookup>(raw)?.id
+    let version = version_of(owner.state.rows, id)
+    if !id_access(session, "record.version", id, version) { fail denied() }
+    let _ = model.kind(id)?
+    std.json.encode(Version { id, version })
+}
+
+priv fn field_metadata(session: wire.Session, row: contract.Row, field: str) fails { contract.Problem } {
+    let name = if row.id.starts_with("map:") { "image" } else if row.id.starts_with("npc:") { "portrait" }
+        else if row.id.starts_with("source:") || row.id.starts_with("tile:") { "digest" } else { return }
+    if !field.is_empty() && field != name && field != "publicPortrait" { return }
+    if row.id.starts_with("tile:") || !source_digest(row).is_empty() {
+        wire.require_access(session, "media.metadata", row.id, name, row.version)?
+    }
+}
+
+priv fn inspect_fields(owner: Owner, session: wire.Session, raw: str) -> str fails { contract.Problem } {
+    let request = decode<Inspect>(raw)?
+    if request.fields.is_empty() || request.fields.len() > 64 { fail contract.Problem { kind: "invalid.params" } }
+    let .Some(row) = owner.state.rows.get_view(request.id) else { fail denied() }
+    if row.body == "null" { fail denied() }
+    let source = values(row)?
+    let selected: Map<str, std.json.Value> = Map.new()
+    for name in request.fields {
+        if name.is_empty() || selected.contains(name) { fail contract.Problem { kind: "invalid.params" } }
+        wire.require_access(session, "record.inspect", row.id, name, row.version)?
+        check_read(session, owner.state.rows, row.id, name)?
+        check_links(session, owner.state.rows, row, name)?
+        field_metadata(session, row, name)?
+        let .Some(value) = source.lookup(name) else { fail denied() }
+        selected.insert(name.clone(), value)
+    }
+    let result = std.json.encode(contract.Row {
+        id: request.id, version: row.version.clone(), body: std.json.encode(selected),
+    })
+    if result.len() > PAGE_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
+    result
+}
+
+priv fn visible_stack(owner: Owner, session: wire.Session, eligible: bool, redo: bool) -> Vec<str> {
+    let keys = if eligible { history.eligible(owner.stack, owner.state.rows, redo) } else { history.keys(owner.stack, redo) }
+    keys.retain { key => retained_access(owner, session, key, "history.status") }
+    keys
+}
+
+priv fn reconcile(mut owner: Owner, session: wire.Session, raw: str) -> str
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    let key = decode<ReceiptKey>(raw)?.key
+    let found = storage.lookup(mut owner.db, key)?
+    if found is .Some(item) {
+        if item.authority != receipt_authority(session) { fail denied() }
+        for id in item.receipt.versions.keys_view() {
+            let target = endpoint(id)
+            let version = version_of(owner.state.rows, target)
+            wire.require_access(session, "receipt.get", target, "", version)?
+            check_read(session, owner.state.rows, id, "")?
+        }
+        return std.json.encode(LookupResult { receipt: .Some(item.receipt) })
+    }
+    // No caller may distinguish a missing key from another caller's
+    // operation by probing the restricted lookup endpoint.
+    if !wire.full(session) { fail denied() }
+    std.json.encode(LookupResult { receipt: .None })
+}
+
+priv fn limit_history(mut current: Map<str, contract.Access>, session: wire.Session) {
+    if wire.full(session) { return }
+    current.retain { id, _ => wire.allows(session, "history.query", id, "", "") &&
+        wire.allows(session, "record.read", id, "id", "") }
+    current.for_each_mut { id, mut access =>
+        access.fields.retain { field, _ => wire.allows(session, "record.read", id, field, "") &&
+            (field != "image" && field != "portrait" && field != "digest" && field != "publicPortrait") }
+    }
+}

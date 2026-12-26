@@ -1,0 +1,521 @@
+namespace desktop;
+
+priv fn frame_test() -> presenter.Status {
+    let x = stopped()
+    x.mode = "running"
+    x.generation = "abc"
+    x.live = "1111111111111111111111111111111111111111111111111111111111111111"
+    x.frame = 1
+    x.sequence = 4
+    x.liveKind = "map"
+    x
+}
+
+priv fn observed(t: Table, move action: Action) -> Press {
+    Press { action: move action, seen: t.current.clone() }
+}
+
+priv fn tested_picture(id: u32) -> Picture {
+    Picture { id: ui.ImageId { raw: id }, width: 2, height: 2 }
+}
+
+priv fn status_update(mut t: Table, method: str, x: presenter.Status) fails { contract.Problem } {
+    apply_status(mut t, gmview.Reply { method: method.clone(), value: std.json.encode(x) }, 10)?
+}
+
+test "public and exposed images are independent gates, with blank Publish separate from Review" {
+    let t = Table { current: stopped(), renewAt: 2000 }
+    t.current.mode = "blank"
+    t.current.generation = "abc"
+    t.current.sequence = 8
+    t.current.stage = "n4"
+    t.current.digest = "initial"
+    t.current.scopeDigest = "basis"
+    t.current.scope = std.json.encode(presenter.LiveScope { map: "map:m", reveal: true })
+    t.current.exposedDigest = "exposed"
+    t.next = tested_picture(3)
+    let review = observed(t, .Review)
+    assert (try command(t, review, 1)).is_err()
+    let .Some(load) = upkeep(t, 3) else { fail mismatch() }
+    assert load.method == "presenter.preview" && std.json.decode<presenter.Read>(load.params)?.exposed
+    t.exposed = tested_picture(4)
+    assert (try command(t, review, 4)).is_err()
+    t.approvedPixels = true
+    let approve = command(t, review, 5)?
+    let decision = std.json.decode<presenter.Approval>(approve.params)?
+    assert approve.method == "presenter.review" && decision.sequence == 9
+    assert decision.digest == "initial" && decision.scopeDigest == "basis" && decision.stage == "n4"
+    assert (try command(t, observed(t, .Publish), 6)).is_err()
+    t.current.reviewed = true
+    t.current.sequence = 9
+    assert command(t, observed(t, .Publish), 7)?.method == "presenter.publish"
+    assert (try command(t, observed(t, .Resume), 8)).is_err()
+    let stale = observed(t, .Publish)
+    t.current.stage = "next"
+    assert (try command(t, stale, 9)).is_err()
+}
+
+test "publish, pause and both possible ACK orders never label unconfirmed pixels Live" {
+    for won in [false, true] {
+        let t = Table { current: frame_test(), next: tested_picture(2), live: tested_picture(1) }
+        t.current.stage = "7"
+        t.current.digest = "2222222222222222222222222222222222222222222222222222222222222222"
+        t.current.width = 2
+        t.current.height = 2
+        t.current.reviewed = true
+        let pending = frame_test()
+        pending.sequence = 5
+        pending.mode = "pending"
+        pending.action = "publish"
+        pending.pending = true
+        pending.pendingFrame = 2
+        pending.pendingDigest = t.current.digest.clone()
+        status_update(mut t, "presenter.publish", pending)?
+        assert t.next.id.is_none() && t.sent.id.raw == 2 && t.live.id.raw == 1
+        assert t.current.frame == 1 && player_label(t).contains("Publishing")
+        let pause = command(t, observed(t, .Pause), 10)?
+        assert std.json.decode<presenter.Control>(pause.params)?.sequence == 6
+        pending.action = "pause"
+        pending.sequence = 6
+        status_update(mut t, "presenter.pause", pending)?
+        assert t.live.id.raw == 1 && t.sent.id.raw == 2
+        assert (try command(t, observed(t, .Continue), 10)).is_err()
+        assert command(t, observed(t, .Blank), 10)?.method == "presenter.blank"
+        let held = frame_test()
+        held.mode = "paused"
+        held.sequence = 6
+        if won {
+            held.live = pending.pendingDigest.clone()
+            held.frame = 2
+        }
+        status_update(mut t, "presenter.status", held)?
+        assert t.sent.id.is_none() && t.live.id.raw.to_u64() == held.frame
+        assert t.retired.len() == 1 && t.retired[0].raw.to_u64() != held.frame
+        assert (try command(t, observed(t, .Continue), 10)).is_err()
+        t.current.canContinue = true
+        let confirm = command(t, observed(t, .Continue), 10)?
+        let value = std.json.decode<presenter.Confirm>(confirm.params)?
+        assert value.frame == held.frame && value.digest == held.live && value.sequence == 7
+    }
+}
+
+test "Blank clears all pictures without reviving earlier controls, return requires empty Next" {
+    let t = Table { current: frame_test(), next: tested_picture(2), exposed: tested_picture(3), live: tested_picture(1) }
+    t.current.liveKind = "portrait"
+    t.current.canReturn = true
+    assert command(t, observed(t, .Return), 9)?.method == "presenter.return"
+    t.current.stage = "one"
+    assert (try command(t, observed(t, .Return), 9)).is_err()
+    let old = observed(t, .Blank)
+    let hide = command(t, old, 10)?
+    assert std.json.decode<presenter.Control>(hide.params)?.sequence == 5
+    let x = stopped()
+    x.mode = "pending"
+    x.pending = true
+    x.generation = "abc"
+    x.action = "blank"
+    x.sequence = 5
+    status_update(mut t, "presenter.blank", x)?
+    assert t.live.id.is_none() && t.exposed.id.is_none() && t.next.id.is_none()
+    assert !t.current.canReturn && t.retired.len() == 3
+    x.mode = "blank"
+    x.pending = false
+    x.action = ""
+    status_update(mut t, "presenter.status", x)?
+    assert t.current.generation == "abc" && (try command(t, old, 12)).is_err()
+    assert (try command(t, observed(t, .Resume), 14)).is_err()
+    assert (try command(t, observed(t, .Start), 14)).is_err()
+    assert (try command(t, observed(t, .Continue), 14)).is_err()
+}
+
+test "private preview off has no approval or Next, dismissal releases only inspected pixels" {
+    let t = Table { current: stopped() }
+    let pick = presenter.Stage { generation: "", source: "npc:one", portrait: "image", version: "1" }
+    t.inspect = .Some(Inspection { source: pick.clone() })
+    let inspect = command(t, observed(t, .Inspect(move pick)), 1)?
+    assert inspect.method == "presenter.inspect"
+    let x = stopped()
+    x.stage = "i1"
+    x.digest = "4444444444444444444444444444444444444444444444444444444444444444"
+    x.width = 1
+    x.height = 1
+    status_update(mut t, "presenter.inspect", x)?
+    assert t.current == stopped() && t.next.id.is_none()
+    let .Some(req) = upkeep(t, 2) else { fail mismatch() }
+    assert req.method == "presenter.inspectPart"
+    let read = std.json.decode<presenter.Read>(req.params)?
+    assert read.stage == "i1" && read.offset == 0 && !read.exposed
+    assert (try command(t, observed(t, .Review), 2)).is_err()
+    let .Some(i) = t.inspect.take() else { fail mismatch() }
+    i.picture = tested_picture(7)
+    t.inspect = .Some(move i)
+    dismiss(mut t)
+    let .Some(close) = upkeep(t, 3) else { fail mismatch() }
+    assert close.method == "presenter.dismiss" && t.retired.len() == 1 && t.retired[0].raw == 7
+    assert t.current == stopped() && t.inspect.is_none()
+}
+
+test "ordinary panels never acquire Presenter callbacks by spelling a method" {
+    for port in [Port.Map, Port.History, Port.Records, Port.Activity, Port.Puzzle, Port.Author] {
+        for method in ["presenter.inspect", "presenter.return", "presenter.live", "presenter.pause", "presenter.blank",
+            "presenter.live.begin", "presenter.live.sample", "presenter.live.release", "presenter.live.cancel"] {
+            assert !privileged(port, method)
+        }
+    }
+}
+
+priv fn test_display(s: State, mut v: ui.View<Msg>) {
+    let root = v.open_col("root", ui.Box.fill())
+    defer v.end(move root)
+    v.stack("arrangement", ui.Box.fill()) { mut body =>
+        if s.tab == .Table {
+            body.col("presenter", ui.Box.fill()) { mut panel =>
+                show(s, s.width, s.height - 36.0, mut panel)
+            }
+        }
+        preview_overlay(s, mut body)
+    }
+    table_bar(s, mut v)
+}
+
+priv fn test_action(mut s: State, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move m, mut cmds) catch { e => s.notice = e.kind }
+    move cmds
+}
+
+test "mounted controls require distinct keyboard review, keep safety reachable over preview and restore Escape focus" {
+    let s = connected()?
+    s.safe = true
+    s.width = 940.0
+    s.height = 600.0
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    s.tab = .Table
+    s.table.current = frame_test()
+    s.table.current.stage = "stage1"
+    s.table.current.digest = "next"
+    s.table.next = tested_picture(6)
+    s.table.live = tested_picture(2)
+    let uiTest = ui.Scene.open<Msg>(1024, s.width, s.height)
+    defer uiTest.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let panel = root.child("arrangement").child("presenter").child("previews").child("next")
+    let _ = uiTest.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert uiTest.rect_of(panel.child("publish")).is_none()
+    assert uiTest.rect_of(panel.child("review")).is_some()
+    uiTest.input_with(mut s, .Focus { id: panel.child("review") }, test_display, test_action)
+    uiTest.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, test_display, test_action)
+    assert s.press.is_some()
+    let .Some(decision) = s.press.take() else { fail mismatch() }
+    assert decision.action is .Review && !s.table.current.reviewed
+    s.tab = .Import
+    s.table.check = true
+    s.table.returnFocus = root.child("player").child("check")
+    uiTest.invalidate()
+    let _ = uiTest.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert uiTest.rect_of(preview_id()).is_some()
+    let .Some(card) = uiTest.rect_of(preview_id()) else { fail mismatch() }
+    for key in ["pause", "blank", "stop"] {
+        assert uiTest.rect_of(root.child("player").child(key)).is_some()
+        let .Some(rect) = uiTest.rect_of(root.child("player").child(key)) else { fail mismatch() }
+        assert rect.y >= card.bottom() && rect.right() <= s.width && rect.w > 0.0
+    }
+    let .Some(hide) = uiTest.rect_of(root.child("player").child("blank")) else { fail mismatch() }
+    let x = hide.x + hide.w / 2.0
+    let y = hide.y + hide.h / 2.0
+    uiTest.input_with(mut s, .Down { x, y }, test_display, test_action)
+    uiTest.input_with(mut s, .Up { x, y }, test_display, test_action)
+    assert s.press.is_some()
+    let .Some(decision) = s.press.take() else { fail mismatch() }
+    assert decision.action is .Blank && !s.table.check
+    s.table.check = true
+    s.table.returnFocus = root.child("player").child("check")
+    let cmds = ui.Cmds.new<Msg>()
+    assert cancel_presenter(mut s, mut cmds)
+    let focus = cmds.pop()
+    assert focus is .Some(.Focus { .. })
+    let .Some(.Focus { key }) = focus else { fail mismatch() }
+    assert key == root.child("player").child("check") && !s.table.check && s.press.is_none()
+}
+
+test "new portraits always start with the saved image and opt-in name never falls back to the private title" {
+    let s = connected()?
+    s.safe = true
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    let npc = model.Prep {
+        name: "Private title", publicLabel: "Mara", publicAlias: "The Miller",
+        portrait: "pinned", publicPortrait: "pinned",
+    }
+    let id = "npc:mara"
+    s.c.cache.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "3", body: std.json.encode(npc) })
+    gmforms.select(mut s.forms, s.c, id)?
+    let cmds = ui.Cmds.new<Msg>()
+    for _ in 0..2 {
+        show_portrait(mut s, id, mut cmds)?
+        let .Some(press) = s.press.take() else { fail mismatch() }
+        let .Inspect(choice) = press.action else { fail mismatch() }
+        assert choice.portrait == "image" && choice.version == "3"
+        assert caption(s, choice)? == "Image only"
+        choice.portrait = "name"
+        assert caption(s, choice)? == "Public name · Mara"
+        choice.portrait = "alias"
+        assert caption(s, choice)? == "Public alias · The Miller"
+        assert cancel_presenter(mut s, mut cmds)
+    }
+    npc.publicLabel = ""
+    npc.publicAlias = ""
+    s.c.cache.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "4", body: std.json.encode(npc) })
+    let pick = selection(s, id)
+    pick.portrait = "name"
+    assert (try caption(s, pick)).is_err()
+    pick.portrait = "alias"
+    assert (try caption(s, pick)).is_err()
+    npc.publicPortrait = ""
+    s.c.cache.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "5", body: std.json.encode(npc) })
+    show_portrait(mut s, id, mut cmds)?
+    let .Some(privatePress) = s.press.take() else { fail mismatch() }
+    let .Inspect(privateChoice) = privatePress.action else { fail mismatch() }
+    assert privateChoice.portrait == "image" && private_portrait(s, privateChoice)
+    assert s.table.current == stopped() && s.press.is_none()
+}
+
+priv fn test_motion(x: presenter.Status) -> Motion {
+    let packet = presenter.Gesture {
+        generation: x.generation.clone(), gesture: x.sequence + 1, host: "1.2.3.4",
+        frame: x.frame, digest: x.live.clone(), tool: "move", number: 0, x: 1.0, y: 1.0, key: "drag1",
+    }
+    Motion {
+        tool: "move", token: "token:t", board: "map:m", data: 1, host: packet.host.clone(),
+        packet: .Some(move packet), queue: [
+            Point { x: 3.0, y: 1.0, end: false }, Point { x: 3.0, y: 3.0, end: false },
+            Point { x: 5.0, y: 3.0, end: true },
+        ], ending: true,
+    }
+}
+
+test "each ordered motion retains its original packet identity until one release or cancellation" {
+    let s = connected()?
+    s.table.current = frame_test()
+    s.table.motion = test_motion(s.table.current)
+    let methods = ["begin", "sample", "sample", "release"]
+    let xs: Vec<f64> = [1.0, 3.0, 3.0, 5.0]
+    let ys: Vec<f64> = [1.0, 1.0, 3.0, 3.0]
+    for n in 0..methods.len() {
+        let .Some(req) = next_motion(mut s) else { fail mismatch() }
+        assert req.method == "presenter.live.${methods[n]}" && req.port == .Table
+        let packet = std.json.decode<presenter.Gesture>(req.params)?
+        assert packet.gesture == 5 && packet.frame == 1 && packet.host == "1.2.3.4"
+        assert packet.number == n && packet.key == "drag1" && packet.digest == s.table.current.live
+        assert packet.x == xs[n] && packet.y == ys[n]
+        s.table.current.sequence = 5
+        s.table.current.gesture = 5
+    }
+    assert s.table.motion.tool.is_empty() && next_motion(mut s).is_none()
+    assert s.privateCall.is_none() && s.ordinary.is_none()
+    s.table.current = frame_test()
+    s.table.motion = test_motion(s.table.current)
+    s.table.current.frame = 2
+    assert next_motion(mut s).is_none() && s.table.motion.tool.is_empty()
+    s.table.motion = test_motion(s.table.current)
+    assert next_motion(mut s).is_some()
+    s.table.current.gesture = 5
+    s.table.current.sequence = 5
+    s.table.motion.editor = s.active + 1
+    assert !same_map(s)
+    cancel_motion(mut s)
+    let .Some(cancel) = next_motion(mut s) else { fail mismatch() }
+    assert cancel.method == "presenter.live.cancel" && next_motion(mut s).is_none()
+    assert s.table.motion.tool.is_empty()
+}
+
+test "a queued safety action supersedes a private stage, and Blank wins over Pause" {
+    let s = connected()?
+    s.safe = true
+    let cmds = ui.Cmds.new<Msg>()
+    s.table.current = frame_test()
+    s.press = .Some(observed(s.table, .Stage("map:m")))
+    let pause = observed(s.table, .Pause)
+    let hide = observed(s.table, .Blank)
+    present(mut s, pause.clone(), mut cmds)?
+    assert s.press is .Some(intent) && intent.action is .Pause
+    present(mut s, hide.clone(), mut cmds)?
+    present(mut s, pause, mut cmds)?
+    assert s.press is .Some(intent) && intent.action is .Blank
+    stop_presenting(mut s)
+    assert s.press.is_none()
+    s.table.current.generation = "different"
+    assert (try present(mut s, hide, mut cmds)).is_err()
+    assert s.press.is_none()
+}
+
+test "full-size inspection visits the right and bottom of large images without changing authority" {
+    let s = connected()?
+    s.safe = true
+    s.width = 940.0
+    s.height = 600.0
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    s.tab = .Table
+    s.table.current = frame_test()
+    s.table.current.stage = "s1"
+    s.table.current.digest = "next"
+    s.table.next = Picture { id: ui.ImageId { raw: 8 }, width: 1000, height: 640 }
+    let scene = ui.Scene.open<Msg>(1024, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let next = ui.key("root").child("arrangement").child("presenter").child("previews").child("next")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(next.child("detail")).is_some()
+    let cmds = ui.Cmds.new<Msg>()
+    let last = observed(s.table, .Detail(4))
+    present(mut s, last, mut cmds)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(next.child("area")).is_some()
+    assert scene.rect_of(next.child("area").child("source").child("raster")).is_some()
+    let .Some(area) = scene.rect_of(next.child("area")) else { fail mismatch() }
+    let .Some(image) = scene.rect_of(next.child("area").child("source").child("raster")) else { fail mismatch() }
+    assert image.w == 1000.0 && image.h == 640.0
+    assert image.x < area.x && image.y < area.y
+    assert image.right() <= area.right() && image.bottom() <= area.bottom()
+    assert s.press.is_none() && !s.table.current.reviewed
+}
+
+test "a Cancel fence still permits Pause and a pending Stop cannot arm a new session" {
+    let s = connected()?
+    s.safe = true
+    s.hosts.dispatch = Ticket { host: 1 }
+    s.table.current = frame_test()
+    s.table.current.pending = true
+    s.table.current.action = "cancel"
+    s.table.current.mode = "pending"
+    assert command(s.table, observed(s.table, .Pause), 10)?.method == "presenter.pause"
+    blank(mut s.table)
+    s.ctrl.method = "presenter.stop"
+    let cmds = ui.Cmds.new<Msg>()
+    let start = observed(s.table, .Start)
+    assert (try present(mut s, start, mut cmds)).is_err() && s.press.is_none()
+}
+
+priv fn scaled_safety(s: State, mut v: ui.View<Msg>) {
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true })
+    v.row("player", ui.Box.fill().with_gap(6.0)) { mut row =>
+        emergency(s, theme, mut row)
+    }
+}
+
+test "maximum text size keeps all three emergency actions accessible in a narrow private host" {
+    let s = connected()?
+    s.safe = true
+    s.table.current = frame_test()
+    let scene = ui.Scene.open<Msg>(256, 368.0, 36.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, scaled_safety)
+    for key in ["pause", "blank", "stop"] {
+        let id = ui.key("player").child(key).child("action")
+        assert scene.rect_of(id).is_some()
+        let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+        assert rect.x >= 0.0 && rect.right() <= 368.0 && rect.y >= 0.0 && rect.bottom() <= 36.0
+    }
+    let blank = ui.key("player").child("blank").child("action")
+    scene.input_with(mut s, .Focus { id: blank }, scaled_safety, test_action)
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, scaled_safety, test_action)
+    assert s.press is .Some(request) && request.action is .Blank
+}
+
+test "reconnection suspends submitted reviews while Pause and Blank remain available" {
+    let s = connected()?
+    s.safe = true
+    s.hosts.dispatch = Ticket { host: 1 }
+    s.tab = .Table
+    s.table.current = frame_test()
+    let cmds = ui.Cmds.new<Msg>()
+    s.table.current.stage = "n1"
+    s.table.current.digest = "candidate"
+    s.table.next = tested_picture(9)
+    let request = observed(s.table, .Review)
+    present(mut s, request, mut cmds)?
+    let .Some(review) = s.press.take() else { fail mismatch() }
+    assert current_press(s, review)
+    s.c.cache.stale = true
+    assert !current_press(s, review)
+    assert current_press(s, observed(s.table, .Pause)) && current_press(s, observed(s.table, .Blank))
+    s.c.cache.stale = false
+    s.ctx.generation += 1
+    assert !current_press(s, review)
+}
+
+test "main safety bar stays in bounds alongside a map with every supported public action" {
+    let s = connected()?
+    s.safe = true
+    s.focused = true
+    s.width = 940.0
+    s.height = 600.0
+    s.tab = .Map
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1",
+        body: r#"{"name":"Moat","width":8,"height":8,"gridSize":2,"snap":true,"fogWidth":4,"fogHeight":4}"# })
+    s.c.cache.rows.insert("token:t", contract.Row { id: "token:t", version: "1",
+        body: r#"{"map":"map:m","x":1,"y":1,"label":"Hero","hidden":false}"# })
+    s.c.cache.rows.insert("fog:f", contract.Row { id: "fog:f", version: "1", body: r#"{"map":"map:m","cells":"ffff"}"# })
+    gmmap.refresh(mut s.board, s.c, s.ctx)
+    s.c.cache.rows.insert("scene:m", contract.Row { id: "scene:m", version: "1", body: "{}" })
+    s.table.current = frame_test()
+    s.table.current.liveScope = std.json.encode(presenter.LiveScope { map: "map:m", token: "token:t", reveal: true })
+    assert available(s, "move") && available(s, "reveal")
+    let scene = ui.Scene.open<Msg>(1024, 908.0, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    let row = ui.key("root").child("player")
+    for key in ["check", "move", "reveal", "preview", "trace", "stage", "pause", "blank", "stop"] {
+        assert scene.rect_of(row.child(key)).is_some()
+        let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
+        assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
+    }
+    s.c.cache.stale = true
+    assert !available(s, "move") && !available(s, "reveal")
+}
+
+test "unknown exposure rules cannot be shown as an ordinary still" {
+    let t = Table { current: frame_test() }
+    let x = frame_test()
+    x.liveScope = r#"{"map":"map:m","reveal":true,"publishOthers":true}"#
+    assert (try status_update(mut t, "presenter.status", x)).is_err()
+    assert t.current.liveScope.is_empty()
+    x.liveScope = ""
+    x.scope = r#"{"map":"map:m"}"#
+    assert (try status_update(mut t, "presenter.status", x)).is_err()
+}
+
+test "a refused Cancel reconciles owner-side invalidation without replay or loss of GM control" {
+    for kind in ["conflict.version", "access.denied", "presenter.delivery"] {
+        let s = connected()?
+        s.ctrl.port = .Table
+        s.table.current = frame_test()
+        s.table.current.sequence = 5
+        s.table.current.gesture = 5
+        s.table.live = tested_picture(2)
+        s.table.renewAt = 2000
+        response(mut s, gmview.Reply { method: "presenter.live.cancel", error: kind.clone() }, 30)?
+        assert s.ctrl.trusted && s.table.motion.tool.is_empty()
+        if kind == "presenter.delivery" {
+            assert s.table.current == stopped() && s.table.live.id.is_none()
+            continue
+        }
+        assert s.table.recheck && !s.table.stop
+        let .Some(req) = upkeep(s.table, 30) else { fail mismatch() }
+        assert req.method == "presenter.status"
+        let owner = s.table.current.clone()
+        if kind == "conflict.version" { owner.gesture = 0 }
+        response(mut s, gmview.Reply { method: req.method, value: std.json.encode(owner) }, 31)?
+        assert !s.table.recheck && s.ctrl.trusted && s.press.is_none()
+        if owner.gesture == 0 {
+            assert settled(s.table.current) && s.table.live.id.raw == 2 && !s.table.stop
+            assert upkeep(s.table, 32).is_none()
+        } else {
+            assert s.table.stop
+            let .Some(stop) = upkeep(s.table, 32) else { fail mismatch() }
+            assert stop.method == "presenter.stop"
+        }
+    }
+}

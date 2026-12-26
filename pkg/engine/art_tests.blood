@@ -1,0 +1,452 @@
+namespace engine
+
+priv fn art_peer(owner: Owner) -> wire.Session {
+    let peer = test_client(owner)
+    for grant in ["record.read", "record.write", "media.use", "media.read", "media.upload", "media.attach",
+        "map.create", "layer.create", "layer.rename", "layer.lock", "layer.hide", "source.import",
+        "source.reimport", "placement.place", "placement.move", "placement.detach", "history.undo", "history.redo"] {
+        if !peer.capabilities.contains(grant) { peer.capabilities.push(grant.clone()) }
+    }
+    peer
+}
+
+priv fn mill_cmd(peer: wire.Session, key: str, id: str) -> maps.ArtEdit {
+    maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(), key: key.clone(),
+        map: "map:m", id: id.clone() }
+}
+
+priv fn save_art(mut owner: Owner, peer: wire.Session, method: str, cmd: maps.ArtEdit) -> contract.Receipt
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let draft = cmd.clone()
+    draft.expected = maps.art_guards(method, draft, owner.state.rows)?
+    let raw = route(mut owner, peer, method, std.json.encode(draft), 1) { _key => .None }?
+    decode<contract.Receipt>(raw)?
+}
+
+priv fn mill_map(mut owner: Owner, peer: wire.Session)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let map = maps.MapRecord { name: "Town", width: 256, height: 128 }
+    let _ = submit(mut owner, peer, test_edit(peer, "start", [contract.Put { id: "map:m", body: std.json.encode(map) }]))?
+}
+
+test "J1-M.11 rollback, exact retry, missing action, stale inverse and map protection keep one atomic tree" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-layer-owner-")?
+        defer tmp.close()?
+        let path = tmp.join("watermill.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = art_peer(owner)
+        mill_map(mut owner, peer)?
+        let create = mill_cmd(peer, "mill", "layer:mill")
+        create.name = "Watermill"
+        create.kind = "artwork"
+        create.expected = maps.art_guards("layer.create", create, owner.state.rows)?
+        let raw = std.json.encode(create)
+        let missing = peer.clone()
+        missing.capabilities.retain { grant => grant != "layer.create" }
+        assert (try route(mut owner, missing, "layer.create", raw, 1, { _key => .None })).is_err()
+        let rejected = try route(mut owner, peer, "layer.create", raw, 1) { _key =>
+            .Some(contract.Problem { kind: "storage.write_failed" })
+        }
+        assert rejected.is_err() && revision(owner) == 1 && storage.lookup(mut owner.db, "mill")?.is_none()
+        assert owner.state.rows.get_view("stack:m").is_none() && owner.state.rows.get_view("layer:mill").is_none()
+        let mutation = prepare(owner, peer, "layer.create", raw, 1)?
+        let candidate = plan(owner, peer, "layer.create", mutation)?
+        let guards = create.expected.clone()
+        for change in candidate.group.changes { guards.insert(change.after.id.clone(), change.after.version.clone()) }
+        let cost = std.json.encode(candidate.group).len() + std.json.encode(guards).len() +
+            r#"{"group":,"expected":,"media":{},"structural":false}"#.len()
+        owner.stack = history.open(owner.state.journal, history.Limits { reversalBytes: cost - 1 })?
+        assert (try route(mut owner, peer, "layer.create", raw, 1, { _key => .None })).is_err()
+        assert revision(owner) == 1 && storage.lookup(mut owner.db, "mill")?.is_none()
+        owner.stack = history.open(owner.state.journal, history.Limits { reversalBytes: cost })?
+        assert plan(owner, peer, "layer.create", mutation)?.receipt.undoable
+        // An inverse stores its original operation too. Use the normal
+        // limit for that independent save after checking the boundary.
+        owner.stack = history.open(owner.state.journal, history.Limits {})?
+        let saved = route(mut owner, peer, "layer.create", raw, 1) { _key => .None }?
+        assert route(mut owner, peer, "layer.create", raw, 1, { _key => .None })? == saved
+        assert decode<contract.Receipt>(saved)?.undoable && revision(owner) == 2
+        assert owner.state.rows.get("map:m")?.version == "1" && owner.state.rows.get("stack:m")?.version == "2"
+        create.name = "Other"
+        assert (try route(mut owner, peer, "layer.create", std.json.encode(create), 1, { _key => .None })).is_err()
+        let generic = test_edit(peer, "bypass", [contract.Put { id: "layer:mill", body: "null" }])
+        generic.expected.insert("layer:mill", "2")
+        assert (try submit(mut owner, peer, generic)).is_err()
+        let resize = test_edit(peer, "resize", [contract.Put {
+            id: "map:m", body: std.json.encode(maps.MapRecord { name: "Town", width: 128, height: 128 }),
+        }])
+        resize.expected.insert("map:m", "1")
+        assert (try submit(mut owner, peer, resize)).is_err()
+        assert (try reverse_key(mut owner, missing, "history.undo", "no", "mill")).is_err()
+        assert reverse_key(mut owner, peer, "history.undo", "undo", "mill")?.revision == "3"
+        assert owner.state.rows.get("stack:m")?.body == "null"
+        assert reverse_key(mut owner, peer, "history.redo", "redo", "undo")?.revision == "4"
+        let _ = save_art(mut owner, peer, "layer.lock", mill_cmd(peer, "lock", "layer:mill"))?
+        assert (try reverse_key(mut owner, peer, "history.undo", "stale", "redo")).is_err()
+        let narrow = peer.clone()
+        narrow.scope.restricted = true
+        for id in ["layer:mill", "layer:missing"] {
+            let probe = mill_cmd(narrow, "probe", id)
+            probe.name = "Target"
+            let .Err(hidden) = try prepare(owner, narrow, "layer.rename", std.json.encode(probe), 1) else { assert false; return }
+            assert hidden.kind == "access.denied"
+        }
+        assert revision(owner) == 5 && take_output(mut owner).is_empty()
+    }
+}
+
+test "J1-M.10 admission, retained media, offline restore and placement Undo preserve independent native copies" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-layers-copy-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        let backup = tmp.join("backup.campaign")?
+        let restored = tmp.join("restored.campaign")?
+        lifecycle.create(path)?
+        let bytes = "P6\n1 1\n255\nabc"
+        let hash = vault.digest(bytes)
+        let saved = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = art_peer(owner)
+            mill_map(mut owner, peer)?
+            let admit = maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+                key: "source", id: "source:mill", digest: hash.clone(), width: 1, height: 1 }
+            let missing = peer.clone()
+            missing.capabilities.retain { grant => grant != "media.upload" }
+            let .Err(denied) = try save_art(mut owner, missing, "source.import", admit) else { assert false; return }
+            assert denied.kind == "access.denied"
+            let .Err(required) = try save_art(mut owner, peer, "source.import", admit) else { assert false; return }
+            assert required.kind == "media.upload_required"
+            let part = MediaPart { id: admit.id.clone(), version: "0", offset: 0, size: bytes.len(),
+                digest: hash.clone(), hex: std.enc.hex_str(bytes) }
+            let _ = route(mut owner, peer, "media.putPart", std.json.encode(part), 1, { _key => .None })?
+            admit.expected = maps.art_guards("source.import", admit, owner.state.rows)?
+            let admission = route(mut owner, peer, "source.import", std.json.encode(admit), 1, { _key => .None })?
+            release_transfers(mut owner.transfers, peer.id)
+            assert route(mut owner, peer, "source.import", std.json.encode(admit), 1, { _key => .None })? == admission
+            let create = mill_cmd(peer, "layer", "layer:mill")
+            create.name = "Watermill"
+            create.kind = "artwork"
+            let _ = save_art(mut owner, peer, "layer.create", create)?
+            let place = mill_cmd(peer, "first", "placement:first")
+            place.source = admit.id.clone()
+            place.parent = create.id.clone()
+            let _ = save_art(mut owner, peer, "placement.place", place)?
+            place.key = "second"
+            place.id = "placement:second"
+            let _ = save_art(mut owner, peer, "placement.place", place)?
+            assert !history.eligible(owner.stack, owner.state.rows, false).contains("source")
+            let first = owner.state.rows.get("placement:first")?
+            let movement = mill_cmd(peer, "move", "placement:second")
+            movement.x = 12
+            movement.expected = maps.art_guards("placement.move", movement, owner.state.rows)?
+            let mutation = prepare(owner, peer, "placement.move", std.json.encode(movement), 1)?
+            let scoped = peer.clone()
+            scoped.scope.restricted = true
+            for id in movement.expected.keys_view() {
+                scoped.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone(), version: movement.expected.get(id)? })
+            }
+            scoped.scope.rules.push(wire.Rule { operation: "placement.move", target: place.id.clone(), field: "x" })
+            assert (try authorize_art(owner, scoped, "placement.move", mutation)).is_err()
+            scoped.scope.rules.push(wire.Rule { operation: "media.use", target: admit.id.clone(),
+                field: "digest", version: movement.expected.get(admit.id)? })
+            authorize_art(owner, scoped, "placement.move", mutation)?
+            scoped.scope.rules[scoped.scope.rules.len() - 1].version = "0"
+            assert (try authorize_art(owner, scoped, "placement.move", mutation)).is_err()
+            let restricted = peer.clone()
+            restricted.capabilities.retain { grant => grant != "media.use" }
+            assert (try save_art(mut owner, restricted, "placement.move", movement)).is_err()
+            let _ = save_art(mut owner, peer, "placement.move", movement)?
+            assert (try reverse_key(mut owner, restricted, "history.undo", "denied", "move")).is_err()
+            let _ = reverse_key(mut owner, peer, "history.undo", "undo", "move")?
+            assert maps.tree(owner.state.rows, "map:m")?.placements.get(place.id)?.x == 0
+            let _ = reverse_key(mut owner, peer, "history.redo", "redo", "undo")?
+            assert maps.tree(owner.state.rows, "map:m")?.placements.get(place.id)?.x == 12
+            let _ = save_art(mut owner, peer, "placement.detach", mill_cmd(peer, "detach", place.id))?
+            let _ = collect(owner)?
+            let head = revision(owner)
+            std.sys.write_text("$path/assets/$hash", "corrupt")?
+            assert (try reverse_key(mut owner, peer, "history.undo", "restore", "detach")).is_err()
+            assert revision(owner) == head && storage.lookup(mut owner.db, "restore")?.is_none()
+            assert owner.state.rows.get(place.id)?.body == "null"
+            std.sys.write_text("$path/assets/$hash", bytes)?
+            let _ = reverse_key(mut owner, peer, "history.undo", "restore", "detach")?
+            assert owner.state.rows.get("placement:first")? == first
+            assert take_output(mut owner).is_empty()
+            owner.state.rows.clone()
+        }
+        lifecycle.backup(path, backup)?
+        lifecycle.restore(backup, restored)?
+        for target in [path, restored] {
+            let lock = ipc.acquire(target)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            assert owner.state.rows == saved && history.keys(owner.stack, false).is_empty()
+            assert vault.digest(vault.read(target, hash)?) == hash
+            let _ = collect(owner)?
+            assert vault.digest(vault.read(target, hash)?) == hash
+            let peer = art_peer(owner)
+            let movement = mill_cmd(peer, "reopened", "placement:first")
+            movement.y = 37
+            let _ = save_art(mut owner, peer, "placement.move", movement)?
+            assert maps.tree(owner.state.rows, "map:m")?.placements.get("placement:second")?.x == 12
+        }
+    }
+}
+
+test "a retained artwork journal protects removed bytes after Undo clear until its last group is pruned" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-art-journal-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = art_peer(owner)
+        let bytes = "P6\n1 1\n255\nabc"
+        let digest = vault.digest(bytes)
+        let admit = maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+            key: "source", id: "source:mill", digest: digest.clone(), width: 1, height: 1 }
+        let part = MediaPart { id: admit.id.clone(), version: "0", offset: 0, size: bytes.len(),
+            digest: digest.clone(), hex: std.enc.hex_str(bytes) }
+        let _ = route(mut owner, peer, "media.putPart", std.json.encode(part), 1, { _key => .None })?
+        let _ = save_art(mut owner, peer, "source.import", admit)?
+        release_transfers(mut owner.transfers, peer.id)
+        let _ = reverse_key(mut owner, peer, "history.undo", "retire", "source")?
+        history.clear(mut owner.stack)
+        assert owner.state.rows.get(admit.id)?.body == "null"
+        assert decode<Collection>(collect(owner)?)?.removed == 0
+        assert vault.digest(vault.read(path, digest)?) == digest
+        owner.stack = history.open(owner.state.journal, history.Limits { journalCount: 1 })?
+        mill_map(mut owner, peer)?
+        assert owner.state.journal.len() == 1
+        assert decode<Collection>(collect(owner)?)?.removed == 1
+        assert (try vault.read(path, digest)).is_err()
+    }
+}
+
+priv fn art_inventory(owner: Owner) -> Map<str, str> {
+    let values: Map<str, str> = Map.new()
+    for row in owner.state.rows.values_view() {
+        if row.body != "null" && !row.id.starts_with("links") { values.insert(row.id.clone(), row.body.clone()) }
+    }
+    values
+}
+
+priv fn reversible_art(mut owner: Owner, peer: wire.Session, method: str, cmd: maps.ArtEdit)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let old = art_inventory(owner)
+    let head = revision(owner)
+    let receipt = save_art(mut owner, peer, method, cmd)?
+    let changed = art_inventory(owner)
+    assert receipt.undoable && receipt.revision == "${head + 1}" && old != changed
+    let undo = "undo-${cmd.key}"
+    let undone = reverse_key(mut owner, peer, "history.undo", undo, cmd.key)?
+    assert undone.revision == "${head + 2}" && art_inventory(owner) == old
+    let redone = reverse_key(mut owner, peer, "history.redo", "redo-${cmd.key}", undo)?
+    assert redone.revision == "${head + 3}" && art_inventory(owner) == changed
+    assert take_output(mut owner).is_empty()
+}
+
+test "J1-M.11 each named art command restores exact logical rows once in each direction" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-art-inverses-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = art_peer(owner)
+        peer.capabilities.append_cloned(["layer.reorder", "layer.reparent", "layer.group", "layer.ungroup",
+            "layer.remove", "layer.unlock", "layer.show", "placement.duplicate", "placement.adopt", "placement.transfer"])
+        mill_map(mut owner, peer)?
+        let bytes = "P6\n1 1\n255\nabc"
+        let digest = vault.digest(bytes)
+        for method in ["source.import", "source.reimport"] {
+            let first = method == "source.import"
+            let admit = maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+                key: method.clone(), id: if first { "source:first" } else { "source:next" },
+                source: if first { "" } else { "source:first" }, digest: digest.clone(), width: 1, height: 1 }
+            let part = MediaPart { id: admit.id.clone(), version: "0", offset: 0, size: bytes.len(),
+                digest: digest.clone(), hex: std.enc.hex_str(bytes) }
+            let _ = route(mut owner, peer, "media.putPart", std.json.encode(part), 1, { _key => .None })?
+            reversible_art(mut owner, peer, method, admit)?
+        }
+        for id in ["layer:mill", "layer:roads", "layer:spare"] {
+            let create = mill_cmd(peer, id, id)
+            create.name = "Same"
+            create.kind = "artwork"
+            reversible_art(mut owner, peer, "layer.create", create)?
+        }
+        let rename = mill_cmd(peer, "rename", "layer:mill")
+        rename.name = "Watermill"
+        reversible_art(mut owner, peer, "layer.rename", rename)?
+        for method in ["layer.lock", "layer.hide", "layer.show", "layer.unlock"] {
+            reversible_art(mut owner, peer, method, mill_cmd(peer, method, "layer:mill"))?
+        }
+        let group = mill_cmd(peer, "group", "layer:g")
+        group.name = "Village"
+        group.children = ["layer:roads", "layer:mill"]
+        reversible_art(mut owner, peer, "layer.group", group)?
+        let reorder = mill_cmd(peer, "reorder", "layer:spare")
+        reorder.after = "layer:g"
+        reversible_art(mut owner, peer, "layer.reorder", reorder)?
+        let nest = mill_cmd(peer, "reparent", "layer:spare")
+        nest.parent = "layer:g"
+        nest.after = "layer:mill"
+        reversible_art(mut owner, peer, "layer.reparent", nest)?
+        reversible_art(mut owner, peer, "layer.ungroup", mill_cmd(peer, "ungroup", group.id))?
+        reversible_art(mut owner, peer, "layer.remove", mill_cmd(peer, "remove", nest.id))?
+        let place = mill_cmd(peer, "place", "placement:first")
+        place.parent = "layer:mill"
+        place.source = "source:first"
+        reversible_art(mut owner, peer, "placement.place", place)?
+        let copy = mill_cmd(peer, "copy", "placement:peer")
+        copy.parent = place.parent.clone()
+        copy.source = place.id.clone()
+        reversible_art(mut owner, peer, "placement.duplicate", copy)?
+        let movement = mill_cmd(peer, "move", place.id)
+        movement.x = 12
+        reversible_art(mut owner, peer, "placement.move", movement)?
+        let transfer = mill_cmd(peer, "transfer", place.id)
+        transfer.parent = "layer:roads"
+        reversible_art(mut owner, peer, "placement.transfer", transfer)?
+        let adopt = mill_cmd(peer, "adopt", place.id)
+        adopt.source = "source:next"
+        reversible_art(mut owner, peer, "placement.adopt", adopt)?
+        reversible_art(mut owner, peer, "placement.detach", mill_cmd(peer, "detach", place.id))?
+        assert maps.tree(owner.state.rows, "map:m")?.placements.get(copy.id)?.source == "source:first"
+    }
+}
+
+test "art eligibility requires trusted linked GM data and movement cannot recover an old clearance by Undo" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-art-clearance-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = art_peer(owner)
+        mill_map(mut owner, peer)?
+        let bytes = "P6\n1 1\n255\nabc"
+        let digest = vault.digest(bytes)
+        let admit = maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+            key: "source", id: "source:mill", digest: digest.clone(), width: 1, height: 1 }
+        let part = MediaPart { id: admit.id.clone(), version: "0", offset: 0, size: bytes.len(),
+            digest: digest.clone(), hex: std.enc.hex_str(bytes) }
+        let _ = route(mut owner, peer, "media.putPart", std.json.encode(part), 1, { _key => .None })?
+        let _ = save_art(mut owner, peer, "source.import", admit)?
+        let create = mill_cmd(peer, "layer", "layer:mill")
+        create.name = "Mill"
+        create.kind = "artwork"
+        let _ = save_art(mut owner, peer, "layer.create", create)?
+        let place = mill_cmd(peer, "place", "placement:mill")
+        place.parent = create.id.clone()
+        place.source = admit.id.clone()
+        let _ = save_art(mut owner, peer, "placement.place", place)?
+        let decision = mill_cmd(peer, "approve", place.id)
+        decision.eligible = true
+        assert (try save_art(mut owner, peer, "art.eligibility", decision)).is_err()
+        let control = peer.clone()
+        control.id = 2
+        control.role = "gm"
+        control.caller = "gm-2"
+        connected(mut owner, control)?
+        assert (try save_art(mut owner, control, "art.eligibility", decision)).is_err()
+        let data = control.clone()
+        data.id = 3
+        data.role = "gm-data"
+        connected(mut owner, data)?
+        assert !save_art(mut owner, control, "art.eligibility", decision)?.undoable
+        assert !history.keys(owner.stack, false).contains(decision.key)
+        assert maps.tree(owner.state.rows, "map:m")?.placements.get(place.id)?.eligible
+        let movement = mill_cmd(peer, "move", place.id)
+        movement.x = 42
+        let _ = save_art(mut owner, peer, "placement.move", movement)?
+        let _ = reverse_key(mut owner, peer, "history.undo", "undo", movement.key)?
+        let restored = maps.tree(owner.state.rows, "map:m")?.placements.get(place.id)?
+        assert restored.x == 0 && !restored.eligible && take_output(mut owner).is_empty()
+        disconnect(mut owner, data)
+        decision.key = "lost"
+        assert (try save_art(mut owner, control, "art.eligibility", decision)).is_err()
+    }
+}
+
+test "J1-M.10 identical drawings and row IDs on two maps in each of two campaigns remain independent" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-layer-isolation-")?
+        defer tmp.close()?
+        let a = tmp.join("a.campaign")?
+        let b = tmp.join("b.campaign")?
+        let bytes = "P6\n1 1\n255\nabc"
+        let hash = vault.digest(bytes)
+        let first = ""
+        for path in [a.clone(), b.clone()] {
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = art_peer(owner)
+            if path == a { first = campaign(owner) } else { assert first != campaign(owner) }
+            let admit = maps.ArtEdit { campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+                key: "source", id: "source:mill", digest: hash.clone(), width: 1, height: 1 }
+            let part = MediaPart { id: admit.id.clone(), version: "0", offset: 0, size: bytes.len(),
+                digest: hash.clone(), hex: std.enc.hex_str(bytes) }
+            let _ = route(mut owner, peer, "media.putPart", std.json.encode(part), 1, { _key => .None })?
+            let _ = save_art(mut owner, peer, "source.import", admit)?
+            for name in ["town", "coast"] {
+                let map = "map:$name"
+                let body = maps.MapRecord { name: name.clone(), width: 256, height: 128 }
+                let _ = submit(mut owner, peer, test_edit(peer, map, [contract.Put { id: map.clone(), body: std.json.encode(body) }]))?
+                let create = mill_cmd(peer, "layer-$name", "layer:$name")
+                create.map = map.clone()
+                create.name = "Watermill"
+                create.kind = "artwork"
+                let _ = save_art(mut owner, peer, "layer.create", create)?
+                let place = mill_cmd(peer, "place-$name", "placement:$name")
+                place.map = map.clone()
+                place.parent = create.id.clone()
+                place.source = admit.id.clone()
+                let _ = save_art(mut owner, peer, "placement.place", place)?
+            }
+        }
+        let checks = [a.clone(), b.clone(), a.clone()]
+        for index in 0..checks.len() {
+            let path = checks[index]
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            if index == 0 {
+                let peer = art_peer(owner)
+                let cmd = mill_cmd(peer, "town-move", "placement:town")
+                cmd.map = "map:town"
+                cmd.x = 42
+                let _ = save_art(mut owner, peer, "placement.move", cmd)?
+            }
+            let town = maps.tree(owner.state.rows, "map:town")?.placements.get("placement:town")?
+            let coast = maps.tree(owner.state.rows, "map:coast")?.placements.get("placement:coast")?
+            assert town.x == (if path == a { 42 } else { 0 }) && coast.x == 0
+            assert town.source == "source:mill" && coast.source == town.source
+            let _ = collect(owner)?
+            assert vault.digest(vault.read(path, hash)?) == hash && take_output(mut owner).is_empty()
+        }
+    }
+}

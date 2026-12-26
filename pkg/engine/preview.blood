@@ -1,0 +1,201 @@
+namespace engine;
+
+priv fn readable(session: wire.Session, row: contract.Row, field: str) -> bool {
+    row.body != "null" && wire.allows(session, "record.read", row.id, field, row.version)
+}
+
+priv fn saved_name(rows: Map<str, contract.Row>, session: wire.Session, id: str) -> str {
+    let .Some(row) = rows.get_view(id) else { return "" }
+    if !readable(session, row, "id") || !readable(session, row, "name") { return "" }
+    std.json.Cursor.new(row.body).str_or("name", "") ?? ""
+}
+
+priv fn contains_link(session: wire.Session, row: contract.Row, id: str, inverse: bool) -> bool {
+    let links = model.links(row) ?? Map.new()
+    for field in links.keys_view() {
+        if (inverse || field == "links") && readable(session, row, field) &&
+            links.get_view(field) is .Some(ids) && ids.contains(id) { return true }
+    }
+    false
+}
+
+priv fn membership_edge(session: wire.Session, row: contract.Row) -> Option<model.Affiliation> {
+    if !row.id.starts_with("affiliation:") || !readable(session, row, "id") ||
+        !readable(session, row, "npc") || !readable(session, row, "faction") || !readable(session, row, "kind") {
+        return .None
+    }
+    let .Ok(edge) = try decode<model.Affiliation>(row.body) else { return .None }
+    if edge.kind == "membership" { .Some(edge) } else { .None }
+}
+
+priv fn saved_edge(rows: Map<str, contract.Row>, session: wire.Session, req: contract.PreviewRequest,
+                   target: contract.Row) -> bool {
+    if req.source.is_empty() { return req.relation.is_empty() && req.expected.is_empty() }
+    let .Some(source) = rows.get_view(req.source) else { return false }
+    if source.version != req.expected || !readable(session, source, "id") { return false }
+    match req.relation {
+        "links" => contains_link(session, source, req.target, false)
+        "incoming" => contains_link(session, target, req.source, true)
+        "member" => {
+            for row in rows.values_view() {
+                if membership_edge(session, row) is .Some(edge) &&
+                    edge.faction == req.source && edge.npc == req.target { return true }
+            }
+            false
+        }
+        _ => false
+    }
+}
+
+priv struct Related {
+    id: str,
+    label: str,
+}
+
+// Derived relationships use stable endpoint order. Retain only the first
+// two visible names regardless of the number of hidden edges or members.
+priv fn retain_name(mut visible: Vec<Related>, id: str, label: str) {
+    if label.is_empty() { return }
+    let next = Related { id: id.clone(), label: label.clone() }
+    if visible.is_empty() { visible.push(next); return }
+    if visible[0].id == id { return }
+    if id < visible[0].id { next = std.mem.replace(mut visible[0], move next) }
+    if visible.len() == 1 { visible.push(next) }
+    else if next.id < visible[1].id { visible[1] = next }
+}
+
+priv fn affiliation_names(rows: Map<str, contract.Row>, session: wire.Session, id: str) -> Vec<Related> {
+    let visible: Vec<Related> = []
+    for row in rows.values_view() {
+        let .Some(edge) = membership_edge(session, row) else { continue }
+        if edge.faction == id {
+            retain_name(mut visible, edge.npc, saved_name(rows, session, edge.npc))
+        } else if edge.npc == id {
+            let name = saved_name(rows, session, edge.faction)
+            if name.is_empty() { continue }
+            if !edge.role.is_empty() && readable(session, row, "role") { name.push(" · ${edge.role}") }
+            retain_name(mut visible, edge.faction, name)
+        }
+    }
+    visible
+}
+
+priv fn prep_context(rows: Map<str, contract.Row>, session: wire.Session, target: contract.Row, prep: model.Prep) -> Vec<str> {
+    let names: Vec<str> = []
+    let npc = target.id.starts_with("npc:")
+    let faction = target.id.starts_with("faction:")
+    let location = target.id.starts_with("location:")
+    let links = readable(session, target, "links")
+    if !faction && links {
+        for id in prep.links {
+            if npc && !id.starts_with("location:") || location && !id.starts_with("npc:") { continue }
+            let name = saved_name(rows, session, id)
+            if name.is_empty() { continue }
+            names.push(name)
+            if npc || names.len() == 2 { break }
+        }
+    }
+    // The ferry fixture stores a direct link from Mara to the mill. Keep
+    // explicit location order first, then authorized incoming NPC links.
+    if location && names.len() < 2 {
+        let incoming: Vec<Related> = []
+        for person in rows.values_view() {
+            if !person.id.starts_with("npc:") || (links && prep.links.contains(person.id)) ||
+                !readable(session, person, "id") || !readable(session, person, "links") ||
+                !contains_link(session, person, target.id, false) { continue }
+            retain_name(mut incoming, person.id, saved_name(rows, session, person.id))
+        }
+        for person in incoming {
+            names.push(person.label.clone())
+            if names.len() == 2 { break }
+        }
+    }
+    if npc || faction {
+        for item in affiliation_names(rows, session, target.id) {
+            names.push(item.label.clone())
+            if npc { break }
+        }
+    }
+    names
+}
+
+priv fn saved_summary(rows: Map<str, contract.Row>, session: wire.Session, row: contract.Row) -> str
+    fails { contract.Problem } {
+    let kind = contract.preview_kind(row.id)
+    if kind.is_empty() { return "" }
+    let text = ""
+    let names: Vec<str> = []
+    let summary = "GM only · $kind"
+    if row.id.starts_with("note:") {
+        let note = decode<model.Note>(row.body)?
+        if readable(session, row, "session") {
+            let parent = saved_name(rows, session, note.session)
+            if !parent.is_empty() { names.push(parent) }
+        }
+        if readable(session, row, "text") { text = note.text }
+    } else {
+        let name = saved_name(rows, session, row.id)
+        if name.is_empty() { return "" }
+        summary.push("\n$name")
+        if row.id.starts_with("encounter:") {
+            if readable(session, row, "turn") && readable(session, row, "participants") {
+                let fight = decode<model.Encounter>(row.body)?
+                if fight.turn < fight.participants.len() {
+                    let actor = saved_name(rows, session, fight.participants[fight.turn].actor)
+                    if !actor.is_empty() { names.push("Turn · $actor") }
+                }
+            }
+        } else {
+            let prep = decode<model.Prep>(row.body)?
+            names = prep_context(rows, session, row, prep)
+            if readable(session, row, "text") { text = prep.text }
+        }
+    }
+    for name in names { summary.push("\n$name") }
+    if !text.trim().is_empty() { summary.push("\n$text") }
+    contract.excerpt(summary, 512)
+}
+
+// The sole owner resolves at one queue barrier. The committed revision
+// covers every row and collection guard, including absent relationships.
+// Any change invalidates the handle. A handle never serves as read authority.
+priv fn resolve_preview(rows: Map<str, contract.Row>, head: u64, session: wire.Session,
+                        req: contract.PreviewRequest) -> contract.Preview needs { vault.Native } {
+    let .Some(target) = rows.get_view(req.target) else { return contract.Preview {} }
+    if !wire.allows(session, "record.preview", target.id, "", target.version) ||
+        !readable(session, target, "id") || !saved_edge(rows, session, req, target) { return contract.Preview {} }
+    let summary = saved_summary(rows, session, target) ?? ""
+    if summary.is_empty() { return contract.Preview {} }
+    let identity: Vec<str> = [
+        session.packageId.clone(), session.campaign.clone(), session.epoch.clone(), session.nonce.clone(),
+        session.generation.clone(), "${session.id}", session.scope.policy.clone(), "$head", std.json.encode(req),
+    ]
+    let token = vault.digest(std.json.encode(identity))
+    let revision = if wire.full(session) { "$head" } else { "" }
+    contract.Preview { summary, validity: .Some(contract.PreviewValidity { token, revision }) }
+}
+
+priv fn parse_preview(raw: str) -> contract.PreviewRequest fails { contract.Problem } {
+    let req = decode<contract.PreviewRequest>(raw)?
+    let fields = std.json.Cursor.new(raw)
+    let saved = try {
+        fields.get_field("source")?.is_some() || fields.get_field("relation")?.is_some() ||
+            fields.get_field("expected")?.is_some()
+    } catch { std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" } }
+    if saved && (req.source.is_empty() || req.relation.is_empty() || req.expected.is_empty()) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    req
+}
+
+priv fn preview(owner: Owner, session: wire.Session, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
+    if session.role != "gm-data" || !session.capabilities.contains("record.preview") ||
+        !session.capabilities.contains("state.read") || !session.capabilities.contains("record.read") {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    if raw.len() > 1024 { fail contract.Problem { kind: "limit.exceeded" } }
+    let req = parse_preview(raw)?
+    let value = resolve_preview(owner.state.rows, owner.state.head, session, req)
+    bound(owner, session)?
+    std.json.encode(value)
+}

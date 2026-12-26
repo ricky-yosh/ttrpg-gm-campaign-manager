@@ -1,0 +1,284 @@
+namespace artwork;
+
+/// An opaque destination needs only three linear channels. At the maximum
+/// canvas size this scratch plane is 48 MiB. Retain no decoded source cache.
+priv struct Plane {
+    width: u64,
+    height: u64,
+    rgb: Vec<u16>,
+    left: u64 = 0,
+    top: u64 = 0,
+    visits: u64 = 0,
+    cached: bool = false,
+}
+
+priv fn art_plane(image: Raster) -> Plane fails { contract.Problem } {
+    dimensions(image.width, image.height)?
+    if image.rgb.len() != 3 * image.width * image.height { fail invalid() }
+    let rgb: Vec<u16> = Vec.with_capacity(image.rgb.len())
+    for channel in image.rgb { rgb.push(linear(channel).to_u16()) }
+    Plane { width: image.width, height: image.height, rgb }
+}
+
+priv fn art_rgb(plane: Plane, mut image: Raster) {
+    for i in 0..plane.rgb.len() { image.rgb[i] = srgb(plane.rgb[i].to_u64()) }
+}
+
+priv fn blend(mut plane: Plane, pixel: u64, front: Linear) {
+    if front.a == 0 { return }
+    let i = 3 * pixel
+    let value = over(front, Linear {
+        r: plane.rgb[i].to_u64(), g: plane.rgb[i + 1].to_u64(), b: plane.rgb[i + 2].to_u64(), a: 65535,
+    })
+    plane.rgb[i] = value.r.to_u16()
+    plane.rgb[i + 1] = value.g.to_u16()
+    plane.rgb[i + 2] = value.b.to_u16()
+}
+
+priv fn intersection(plane: Plane, x: u64, y: u64, width: u64, height: u64) -> structure.Rect fails { contract.Problem } {
+    dimensions(width, height)?
+    if x >= 4096 || y >= 4096 { fail invalid() }
+    let left = std.num.max(plane.left, x)
+    let top = std.num.max(plane.top, y)
+    let right = std.num.min(plane.left + plane.width, x + width)
+    let bottom = std.num.min(plane.top + plane.height, y + height)
+    structure.Rect { x: left, y: top, width: std.num.max(left, right) - left, height: std.num.max(top, bottom) - top }
+}
+
+/// Canonical cache installation validates the digest and every alpha
+/// sample. Recheck the exact layout here without rescanning a map-sized
+/// source for each viewport tile. Public construction always uses matching.
+priv fn cached_source(bytes: [u8], width: u64, height: u64) -> Source fails { contract.Problem } {
+    if bytes.len() < 16 || !std.bytes.eq(bytes[0..8], contract.RGBA_TAG) { return matching(bytes, width, height)? }
+    dimensions(width, height)?
+    if std.bytes.load_u32_be(bytes, 8).to_u64() != width || std.bytes.load_u32_be(bytes, 12).to_u64() != height ||
+        bytes.len() != 16 + width * height * 4 { fail invalid() }
+    Source { width, height, offset: 16, channels: 4 }
+}
+
+priv fn draw_pixels(mut plane: Plane, bytes: [u8], x: u64, y: u64, width: u64, height: u64,
+    tile: Option<maps.Tile>) fails { contract.Problem } {
+    let clip = intersection(plane, x, y, width, height)?
+    plane.visits += clip.width * clip.height
+    if plane.visits > 33554432 { fail limit() }
+    if tile is .Some(record) {
+        maps.validate_tile(record, bytes)?
+        for row in clip.y..clip.y + clip.height {
+            let start = (row - plane.top) * plane.width + (clip.x - plane.left)
+            let from = (row - y) * width + (clip.x - x)
+            for col in 0..clip.width { blend(mut plane, start + col, tile_pixel(bytes, from + col)) }
+        }
+        return
+    }
+    let source = if plane.cached { cached_source(bytes, width, height)? } else { matching(bytes, width, height)? }
+    for row in clip.y..clip.y + clip.height {
+        let start = (row - plane.top) * plane.width + (clip.x - plane.left)
+        let from = (row - y) * width + (clip.x - x)
+        for col in 0..clip.width { blend(mut plane, start + col, sample(source, bytes, from + col)) }
+    }
+}
+
+priv fn draw_asset(mut plane: Plane, source: maps.Source, x: u64, y: u64, tile: Option<maps.Tile>,
+    cache: Map<str, Vec<u8>>, read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
+    let clip = intersection(plane, x, y, source.width, source.height)?
+    if clip.width == 0 || clip.height == 0 { return }
+    if cache.get_view(source.digest) is .Some(data) {
+        draw_pixels(mut plane, data.view_of(), x, y, source.width, source.height, tile)?
+        return
+    }
+    let bytes = match read(source.digest) {
+        .Ok(data) => data
+        .Err(problem) => fail problem
+    }
+    draw_pixels(mut plane, bytes, x, y, source.width, source.height, tile)?
+}
+
+priv fn source_record(rows: Map<str, contract.Row>, id: str) -> maps.Source fails { contract.Problem } {
+    let .Some(row) = rows.get_view(id) else { fail invalid() }
+    if !id.starts_with("source:") { fail invalid() }
+    parse<maps.Source>(row.body)?
+}
+
+priv fn region_tiles(rows: Map<str, contract.Row>, plane: Plane, leaf: str) -> Vec<maps.Tile> fails { contract.Problem } {
+    let result: Vec<maps.Tile> = []
+    for y in plane.top / maps.TILE_SIDE..=(plane.top + plane.height - 1) / maps.TILE_SIDE {
+        for x in plane.left / maps.TILE_SIDE..=(plane.left + plane.width - 1) / maps.TILE_SIDE {
+            if rows.get_view(maps.tile_id(leaf, x, y)) is .Some(row) && row.body != "null" {
+                let tile = parse<maps.Tile>(row.body)?
+                if tile.x != x || tile.y != y || tile.leaf != leaf { fail invalid() }
+                result.push(move tile)
+            }
+        }
+    }
+    result
+}
+
+priv fn draw_terrain(rows: Map<str, contract.Row>, map: str, leaf: str, public: bool,
+    mut plane: Plane, mut deps: Map<str, str>, cache: Map<str, Vec<u8>>,
+    read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
+    let tiles = if public { maps.tiles(rows, leaf)? } else { region_tiles(rows, plane, leaf)? }
+    if public && tiles.is_empty() { fail denied() }
+    for tile in tiles {
+        maps.check_extent(tile)?
+        if tile.map != map || tile.sources.is_empty() { fail invalid() }
+        if public {
+            guard(rows, maps.tile_id(leaf, tile.x, tile.y), mut deps, false)?
+            for id in tile.sources {
+                guard(rows, id, mut deps, false)?
+                if !source_record(rows, id)?.eligible { fail denied() }
+            }
+        }
+        let left = tile.x * maps.TILE_SIDE
+        let top = tile.y * maps.TILE_SIDE
+        let source = maps.Source { digest: tile.digest.clone(), width: tile.width, height: tile.height }
+        draw_asset(mut plane, source, left, top, .Some(tile.clone()), cache, read)?
+    }
+}
+
+priv fn include_layer(rows: Map<str, contract.Row>, stack: maps.Tree, id: str, public: bool,
+    mut deps: Map<str, str>) -> bool fails { contract.Problem } {
+    let cursor = id.clone()
+    let depth: u64 = 0
+    while !cursor.is_empty() {
+        depth += 1
+        if depth > 8 { fail invalid() }
+        let .Some(item) = stack.layers.get_view(cursor) else { fail invalid() }
+        if public { guard(rows, cursor, mut deps, false)? }
+        else if !item.shown { return false }
+        cursor = stack.parents.get(cursor) catch { NotFound {} => fail invalid() }
+    }
+    true
+}
+
+/// Reversing the front-first preorder finishes the entire back subtree
+/// before the next sibling. No grouping boundary rounds or flattens pixels.
+priv fn draw_stack(rows: Map<str, contract.Row>, stack: maps.Tree, selected: Vec<str>, public: bool,
+    mut plane: Plane, mut deps: Map<str, str>, cache: Map<str, Vec<u8>>,
+    read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
+    let map = stack.root.map
+    let .Some(row) = rows.get_view(map) else { fail invalid() }
+    let bounds = parse<maps.MapRecord>(row.body)?
+    if plane.left >= bounds.width || plane.top >= bounds.height ||
+        plane.width > bounds.width - plane.left || plane.height > bounds.height - plane.top { fail invalid() }
+    if public && (bounds.width != plane.width || bounds.height != plane.height) { fail invalid() }
+    let include: Set<str> = Set.new()
+    if public {
+        if selected.len() > 640 { fail limit() }
+        guard(rows, maps.stack_id(map), mut deps, false)?
+        for id in selected {
+            if !include.insert(id.clone()) { fail invalid() }
+            if stack.placements.get_view(id) is .Some(placed) {
+                if !placed.eligible { fail denied() }
+            } else {
+                let .Some(item) = stack.layers.get_view(id) else { fail denied() }
+                if item.kind != "terrain" || !item.eligible { fail denied() }
+            }
+        }
+    }
+    for index in 0..stack.order.len() {
+        let id = stack.order[stack.order.len() - index - 1]
+        let .Some(layer) = stack.layers.get_view(id) else { fail invalid() }
+        if layer.kind == "terrain" {
+            if public && !include.contains(id) { continue }
+            if !include_layer(rows, stack, id, public, mut deps)? { continue }
+            draw_terrain(rows, map, id, public, mut plane, mut deps, cache, read)?
+        } else if layer.kind == "artwork" {
+            for i in 0..layer.children.len() {
+                let copy = layer.children[layer.children.len() - i - 1].clone()
+                if public && !include.contains(copy) { continue }
+                if !include_layer(rows, stack, id, public, mut deps)? { continue }
+                let .Some(placed) = stack.placements.get_view(copy) else { fail invalid() }
+                if public {
+                    guard(rows, copy, mut deps, false)?
+                    guard(rows, placed.source.clone(), mut deps, false)?
+                }
+                let source = source_record(rows, placed.source)?
+                draw_asset(mut plane, source, placed.x, placed.y, .None, cache, read)?
+            }
+        }
+    }
+}
+
+/// A private GM overlay never depends on eligibility or changes it.
+pub fn composite(rows: Map<str, contract.Row>, id: str, mut image: Raster,
+    read: str -> Result<Vec<u8>, contract.Problem>) fails { contract.Problem } {
+    let plane = art_plane(image)?
+    let deps: Map<str, str> = Map.new()
+    draw_stack(rows, maps.tree(rows, id)?, [], false, mut plane, mut deps, Map.new(), read)?
+    art_rgb(plane, mut image)
+}
+
+/// A private viewport reuses the tree and verified canonical bytes from
+/// one installed revision. Missing visible media leaves its old image intact.
+pub fn composite_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,
+    mut image: Raster, assets: Map<str, Vec<u8>>) fails { contract.Problem } {
+    private_region(rows, stack, left, top, mut image, assets, [], [])?
+}
+
+priv fn draw_parts(mut plane: Plane, m: maps.MapRecord, parts: Vec<structure.Part>) fails { contract.Problem } {
+    let area: u64 = 0
+    for p in parts {
+        if p.x >= m.width || p.y >= m.height || p.width > m.width - p.x || p.height > m.height - p.y ||
+            p.color.len() != 6 { fail invalid() }
+        let clip = intersection(plane, p.x, p.y, p.width, p.height)?
+        area += p.width * p.height
+        if area > 33554432 { fail limit() }
+        if clip.width == 0 || clip.height == 0 { continue }
+        let color = std.text.from_hex(p.color) catch { std.Malformed { .. } => fail invalid() }
+        let pixel = rgba(color[0], color[1], color[2], 255)
+        for y in clip.y..clip.y + clip.height {
+            let start = (y - plane.top) * plane.width + (clip.x - plane.left)
+            for col in 0..clip.width { blend(mut plane, start + col, pixel) }
+        }
+    }
+}
+
+/// The GM may supply a neutral backing color, verified underlay and saved
+/// repairs for a native-pixel viewport. Convert back to sRGB only once.
+pub fn private_region(rows: Map<str, contract.Row>, stack: maps.Tree, left: u64, top: u64,
+    mut image: Raster, assets: Map<str, Vec<u8>>, underlay: [u8], parts: Vec<structure.Part>)
+    fails { contract.Problem } {
+    let .Some(row) = rows.get_view(stack.root.map) else { fail invalid() }
+    let m = parse<maps.MapRecord>(row.body)?
+    dimensions(m.width, m.height)?
+    if left >= m.width || top >= m.height || image.width > m.width - left || image.height > m.height - top {
+        fail invalid()
+    }
+    let plane = art_plane(image)?
+    plane.left = left
+    plane.top = top
+    plane.cached = true
+    if !underlay.is_empty() { draw_pixels(mut plane, underlay, 0, 0, m.width, m.height, .None)? }
+    draw_parts(mut plane, m, parts)?
+    let deps: Map<str, str> = Map.new()
+    draw_stack(rows, stack, [], false, mut plane, mut deps, assets) { _hash =>
+        .Err(contract.Problem { kind: "record.missing" })
+    }?
+    art_rgb(plane, mut image)
+}
+
+/// Preserve the underlay's linear precision beneath transparent uses.
+/// Structural repairs are opaque at native scale and remain below the tree.
+priv fn layered_base(rows: Map<str, contract.Row>, id: str, m: maps.MapRecord, omitImage: bool,
+    selected: Vec<str>, parts: Vec<structure.Part>, mut deps: Map<str, str>,
+    read: str -> Result<Vec<u8>, contract.Problem>) -> Raster fails { contract.Problem } {
+    if selected.is_empty() {
+        let image = base(m, omitImage, read)?
+        paint(mut image, parts)?
+        return image
+    }
+    if !omitImage && !m.image.is_empty() && !m.publicImage { fail denied() }
+    let image = base(m, true, read)?
+    let plane = art_plane(image)?
+    if !omitImage && !m.image.is_empty() {
+        let bytes = match read(m.image) {
+            .Ok(data) => data
+            .Err(problem) => fail problem
+        }
+        draw_pixels(mut plane, bytes, 0, 0, m.width, m.height, .None)?
+    }
+    draw_parts(mut plane, m, parts)?
+    draw_stack(rows, maps.tree(rows, id)?, selected, true, mut plane, mut deps, Map.new(), read)?
+    art_rgb(plane, mut image)
+    image
+}

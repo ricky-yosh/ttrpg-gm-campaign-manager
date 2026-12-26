@@ -1,0 +1,107 @@
+namespace engine;
+
+/// Every expected tile is uniform. The constants are independently rounded
+/// sRGB values for codes 0..31, the only red and green codes in this image.
+priv fn field_tile(x: u64, y: u64) -> Vec<u8> {
+    let channel: Vec<u16> = [
+        0, 20, 40, 60, 80, 99, 119, 139, 159, 179, 199, 219, 241, 264, 288, 313,
+        340, 367, 396, 427, 458, 491, 526, 562, 599, 637, 677, 718, 761, 805, 851, 898,
+    ]
+    let bytes: Vec<u8> = Vec.with_capacity(131082)
+    bytes.push_str("CGMTILE1")
+    bytes.push(128)
+    bytes.push(128)
+    for _i in 0..16384 {
+        bytes.push_u16_be(channel[x])
+        bytes.push_u16_be(channel[y])
+        bytes.push_u32_be(0xffffffff)
+    }
+    bytes
+}
+
+priv fn field_texture() -> Vec<u8> {
+    let image: Vec<u8> = Vec.with_capacity(25165850)
+    image.push_str("P6\n4096 2048\n255\n")
+    for row in 0..2048 {
+        for column in 0..4096 {
+            image.push((column / 128).to_u8())
+            image.push((row / 128).to_u8())
+            image.push(255)
+        }
+    }
+    image
+}
+
+@tag("extended")
+test "full terrain leaf retains 512 exact tiles across a cold watch and owner reopen" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-full-")?
+        defer tmp.close()?
+        let path = tmp.join("full.campaign")?
+        lifecycle.create(path)?
+        let before = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = paint_client(owner)
+            setup_field(mut owner, peer, 4096, 2048, field_texture(), 4096, 2048)?
+            for line in 0..16 {
+                let y = (line * 128 + 64) * 256
+                for block in 0..4 {
+                    let x = block * 1024 * 256
+                    let brush = maps.PaintStroke {
+                        campaign: campaign(owner), epoch: epoch(owner), key: "stroke-$line-$block",
+                        expected: Map.new(), map: "map:m", leaf: "layer:ground", source: "source:grass",
+                        diameter: 128, softness: 0, points: [
+                            maps.PaintPoint { x: x + 128, y }, maps.PaintPoint { x: x + 1024 * 256 - 128, y },
+                        ],
+                    }
+                    brush.expected = maps.brush_guards(owner.state.rows, brush)?
+                    let raw = std.json.encode(brush)
+                    let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
+                    paint_result(mut owner, .Some(render_paint(move job)))
+                    let saved = paint_send(mut owner, peer, "terrain.paint", raw)?
+                    paint_result(mut owner, .None)
+                    assert decode<contract.Receipt>(saved)?.undoable
+                }
+            }
+            assert revision(owner) == 67 && maps.tile_pixels(owner.state.rows, "map:m")? == 8388608
+            assert take_output(mut owner).is_empty()
+            owner.state.rows.clone()
+        }
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let reader = open(lock)?
+        defer close(move reader)?
+        let peer = paint_client(reader)
+        let binding = sync.Binding {
+            identity: peer.packageId.clone(), nonce: peer.nonce.clone(), connection: peer.id,
+            campaign: peer.campaign.clone(), epoch: peer.epoch.clone(),
+        }
+        reader.streamLimits.frame = 8192
+        let cache = sync.cache()
+        let watch = sync.attach(mut cache, binding)?
+        let part = stream_part(mut reader, peer, "state.watch", std.json.encode(watch), 100)?
+        assert part.resyncRequired && part.count > 1 && part.pages <= 2
+        loop {
+            let update = sync.accept(mut cache, binding, part, 100, reader.streamLimits)?
+            if update.done { break }
+            assert cache.cursor == 0 && cache.rows.is_empty()
+            let next = std.json.encode(sync.Continue { continuation: part.continuation })
+            part = stream_part(mut reader, peer, "state.continue", next, 100)?
+        }
+        assert cache.cursor == 67 && cache.rows == before && reader.state.rows == before
+        assert maps.tiles(cache.rows, "layer:ground")?.len() == 512
+        for y in 0..16 {
+            for x in 0..32 {
+                let row = cache.rows.get("tile:ground_${x}_$y")?
+                let tile = decode<maps.Tile>(row.body)?
+                let expected = field_tile(x, y)
+                assert tile.sources == ["source:grass"] && tile.digest == vault.digest(expected)
+                assert vault.read(path, tile.digest)? == expected
+            }
+        }
+        assert take_output(mut reader).is_empty()
+    }
+}

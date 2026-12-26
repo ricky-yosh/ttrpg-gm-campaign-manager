@@ -1,0 +1,163 @@
+namespace gmforms
+
+priv struct PortraitEdit {
+    id: str,
+    version: str,
+    digest: str,
+    generation: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Imported {
+    digest: str,
+    width: u64,
+    height: u64,
+}
+
+/// Only the primary host owns the Presenter inspection and its return focus.
+pub fn primary(mut s: State, enabled: bool) { s.primary = enabled }
+
+pub fn picking(s: State) -> bool {
+    if s.importing is .Some(target) { return target.id == s.form.base.id && target.version == s.form.base.version }
+    false
+}
+
+/// The browser never owns a draft. A delayed reply may only attach to the
+/// initiating editor at the same saved version, preserving later typed text.
+pub fn imported(mut s: State, mut c: client.State, ctx: gmview.Context, result: gmview.Reply) fails { contract.Problem } {
+    if result.method != "image.import" { fail invalid() }
+    let .Some(target) = s.importing.take() else { fail invalid() }
+    if !result.error.is_empty() { return }
+    if !client.ready(c) || ctx.generation != target.generation || !s.form.editPortrait || s.form.deleting ||
+        target.id != s.form.base.id || target.version != s.form.base.version || target.digest != s.form.portrait ||
+        row(c, target.id).version != target.version { fail conflict() }
+    let asset = decode<Imported>(result.value)?
+    if asset.width == 0 || asset.height == 0 || asset.width > contract.MEDIA_SIDE || asset.height > contract.MEDIA_SIDE ||
+        asset.width * asset.height > contract.MEDIA_PIXELS || asset.digest.len() != 64 || !std.enc.is_lower_hex(asset.digest) {
+        fail invalid()
+    }
+    if asset.digest == target.digest { return }
+    s.form.portrait = asset.digest
+    s.form.publicPortrait = ""
+    remember(mut s, mut c)?
+}
+
+priv struct Thumbnail {
+    digest: str = "",
+    generation: u64 = 0,
+    width: u64 = 0,
+    height: u64 = 0,
+    texture: ui.ImageId = ui.ImageId.none(),
+    pixels: Vec<u8> = [],
+    dirty: bool = false,
+    failed: bool = false,
+}
+
+pub fn media(mut s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect {
+    let digest = s.form.portrait
+    if digest.is_empty() || s.form.deleting || !client.ready(c) ||
+        (s.thumb.digest == digest && s.thumb.generation == ctx.generation) { return .None }
+    s.thumb = Thumbnail { digest: digest.clone(), generation: ctx.generation, texture: s.thumb.texture, dirty: true }
+    .Thumbnail(digest.clone())
+}
+
+priv fn receive_thumbnail(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if s.thumb.digest != s.form.portrait || s.thumb.digest.is_empty() { return }
+    s.thumb.failed = true
+    if !result.error.is_empty() { return }
+    let preview = decode<gmview.Thumbnail>(result.value)?
+    if preview.digest != s.thumb.digest || preview.width == 0 || preview.height == 0 ||
+        preview.width > 256 || preview.height > 256 || preview.pixels.len() != 6 * preview.width * preview.height {
+        fail invalid()
+    }
+    let rgb = std.enc.hex_decode_vec(preview.pixels) catch { _ => fail invalid() }
+    let rgba: Vec<u8> = Vec.with_capacity(4 * preview.width * preview.height)
+    for i in 0..preview.width * preview.height {
+        for ch in 0..3 { rgba.push(rgb[3 * i + ch]) }
+        rgba.push(255)
+    }
+    s.thumb.width = preview.width
+    s.thumb.height = preview.height
+    s.thumb.pixels = move rgba
+    s.thumb.dirty = true
+    s.thumb.failed = false
+}
+
+pub fn close(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    w.release_image(s.thumb.texture)
+    s.thumb = Thumbnail {}
+}
+
+pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    if s.thumb.digest != s.form.portrait || s.form.deleting { close(mut s, mut w); return }
+    if !s.thumb.dirty { return }
+    w.release_image(s.thumb.texture)
+    s.thumb.texture = ui.ImageId.none()
+    if !s.thumb.pixels.is_empty() {
+        s.thumb.texture = w.upload_image(s.thumb.pixels, s.thumb.width, s.thumb.height)
+        s.thumb.failed = s.thumb.texture.is_none()
+        s.thumb.pixels = []
+    }
+    s.thumb.dirty = false
+}
+
+/// Keep the strip separate from the scrollable fields. Resizing the image
+/// or entering Edit never moves the line the GM was reading.
+priv fn portrait_fields<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let f = s.form
+    let t = s.theme
+    let has = !f.portrait.is_empty()
+    let loaded = has && f.portrait == s.thumb.digest && !s.thumb.dirty && !s.thumb.texture.is_none()
+    let height = if has { 3.0 * t.control + 2.0 * t.gap } else { t.control + t.gap }
+    let pane = v.open_row("portrait", ui.Box { h: .Fixed { pt: height }, gap: t.gap, align: .Center })
+    defer v.end(move pane)
+    if loaded {
+        let available = std.f32.min(height, detail_width(s) * 0.36)
+        let side = if f.expanded || f.editPortrait { available } else { available * 0.5 }
+        let scale = side / std.num.max(s.thumb.width, s.thumb.height).to_f32()
+        v.image("picture", ui.Size { w: scale * s.thumb.width.to_f32(), h: scale * s.thumb.height.to_f32() }, s.thumb.texture)
+        v.describe(0, "NPC portrait")
+    }
+    let bar = v.open_scroll("actions", ui.Box { h: .Fill, gap: t.gap })
+    defer v.end(move bar)
+    if s.importing.is_some() { gmstyle.text(mut v, t, "loading", "Loading portrait…", .Pending); return }
+    if has && !loaded {
+        if s.thumb.failed { gmstyle.text(mut v, t, "missing", "Portrait unavailable", .Error) }
+        else { gmstyle.text(mut v, t, "loading", "Loading portrait…", .Pending) }
+    }
+    if f.editPortrait {
+        let group = if has && narrow(s) { v.open_col("edit", ui.Box { gap: t.gap }) }
+            else { v.open_row("edit", ui.Box { gap: t.gap }) }
+        if s.trusted && client.ready(c) {
+            gmstyle.button(mut v, t, "select", if has { "Replace" } else { "Choose image" }, send(.PickPortrait))
+        }
+        if has {
+            gmstyle.action(mut v, t, "remove", "Remove", gmstyle.Control { role: .Danger, name: "Remove portrait" },
+                send(.RemovePortrait))
+        }
+        gmstyle.button(mut v, t, "done", "Done", send(.EditPortrait))
+        v.end(move group)
+        if loaded && s.trusted {
+            gmstyle.toggle(mut v, t, "eligible", "Allow review", f.publicPortrait == f.portrait) { checked =>
+                send(.PublicPortrait(checked))
+            }
+        }
+    } else {
+        if loaded {
+            gmstyle.button(mut v, t, "size", if f.expanded { "Compact" } else { "Expand" }, send(.ExpandPortrait))
+            v.describe(if f.expanded { ui.EXPANDED } else { 0 }, if f.expanded { "Compact portrait" } else { "Expand portrait" })
+        }
+        gmstyle.action(mut v, t, "edit", if has { "Edit portrait" } else { "Add portrait" },
+            gmstyle.Control { disabled: !has && (!s.trusted || !client.ready(c)) }, send(.EditPortrait))
+        if loaded && s.primary && s.trusted {
+            if client.ready(c) && !c.drafts.contains(f.base.id) {
+                let focus = v.scope_id().child("show")
+                let eligible = f.publicPortrait == f.portrait
+                gmstyle.action(mut v, t, "show", if eligible { "Show portrait" } else { "Private preview" },
+                    gmstyle.Control { role: .Command, name: if eligible { "Show portrait" } else { "Show portrait privately" } },
+                    send(.Portrait { id: f.base.id.clone(), focus }))
+            } else { gmstyle.text(mut v, t, "save", "Save to preview", .Status) }
+        } else if loaded && f.publicPortrait.is_empty() { gmstyle.text(mut v, t, "private", "GM only", .Status) }
+    }
+}

@@ -1,16 +1,17 @@
 namespace gmactivity;
 
-priv fn heading<M>(mut v: ui.View<M>, text: str) {
-    v.label_styled(text, v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }))
+/// A stable switch keeps the same native focus target before and after Pin.
+pub fn focus_id(parent: ui.Id) -> ui.Id {
+    parent.child("activity").child("actions").child("pin")
 }
 
-priv fn feedback<M>(c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    v.row("feedback", ui.Box.row(6.0)) { mut row =>
-        row.button("follow", if c.follow { "Follow on" } else { "Follow off" }, send(.Follow(!c.follow)))
-        row.describe_switch(c.follow)
-        row.button("motion", if c.reduced { "Motion reduced" } else { "Reduce motion" }, send(.Reduced(!c.reduced)))
-        row.describe_switch(c.reduced)
-    }
+priv fn feedback<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let line = if s.width >= 275.0 * t.scale { v.open_row("feedback", ui.Box.row(t.gap)) }
+        else { v.open_col("feedback", ui.Box.col(t.gap)) }
+    defer v.end(move line)
+    gmstyle.toggle(mut v, t, "follow", "Follow", c.follow) { value => send(.Follow(value)) }
+    gmstyle.toggle(mut v, t, "motion", "Reduce motion", c.reduced) { value => send(.Reduced(value)) }
 }
 
 priv fn position(path: client.Movement) -> str {
@@ -26,87 +27,110 @@ priv fn field_value(value: Option<std.json.Value>) -> str {
 priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
     mut v: ui.View<M>, send: |move Msg| -> M)
 {
+    let t = s.theme
     let revision = selected.revision
-    heading(mut v, "Revision $revision")
-    v.label(selected.id)
-    if selected.removed { v.label("Removed") }
+    if s.replay { gmstyle.button(mut v, t, "back", "Back", send(.Back)) }
+    gmstyle.button(mut v, t, "dismiss", "Dismiss comparison", send(.Dismiss))
     if entry.targets.len() > 1 {
         for index in 0..entry.targets.len() {
             if entry.targets[index] != selected.id { continue }
+            gmstyle.text(mut v, t, "record", "${index + 1} of ${entry.targets.len()} · ${selected.id}", .Text)
             v.row("siblings", ui.Box.row(4.0)) { mut row =>
                 if index > 0 {
-                    row.button("previous", "Previous", send(.Inspect { revision, id: entry.targets[index - 1].clone() }))
+                    gmstyle.button(mut row, t, "previous", "Previous", send(.Inspect { revision, id: entry.targets[index - 1].clone() }))
                 }
-                row.label("${index + 1} of ${entry.targets.len()}")
                 if index + 1 < entry.targets.len() {
-                    row.button("next", "Next", send(.Inspect { revision, id: entry.targets[index + 1].clone() }))
+                    gmstyle.button(mut row, t, "next", "Next", send(.Inspect { revision, id: entry.targets[index + 1].clone() }))
                 }
             }
         }
     }
+    if selected.removed { gmstyle.text(mut v, t, "removed", "Removed", .Status) }
     if selected.movement is .Some(path) {
-        v.label(position(path))
-        if s.replay && !selected.overlay { v.label("Outside this view or geometry changed.") }
-        v.button("show", "Show on Map", send(.Replay { revision, id: selected.id.clone() }))
+        gmstyle.text(mut v, t, "coordinates", position(path), .Text)
+        if s.replay && !selected.overlay {
+            gmstyle.text(mut v, t, "outside", "Outside this view or map geometry changed.", .Status)
+        }
+        gmstyle.action(mut v, t, "show", "Show on Map", gmstyle.Control { role: .Command },
+            send(.Replay { revision, id: selected.id.clone() }))
     }
     for field in selected.fields {
         if selected.movement.is_some() && (field.name == "x" || field.name == "y") { continue }
-        v.label(field.name)
-        v.text_box("before/${field.name}", "Before · ${field_value(field.before)}", .Fill, .Hug, ui.StyleId.none())
-        v.text_box("after/${field.name}", "After · ${field_value(field.after)}", .Fill, .Hug, ui.StyleId.none())
+        gmstyle.text(mut v, t, "field/${field.name}", field.name, .Status)
+        gmstyle.text(mut v, t, "before/${field.name}", "Before · ${field_value(field.before)}", .Text)
+        gmstyle.text(mut v, t, "after/${field.name}", "After · ${field_value(field.after)}", .Text)
     }
+}
+
+/// The newest row has one reserved line. Skip it in narrow or stacked panes.
+/// Follow may replace its text, never insert controls or change the layout.
+pub fn frame(s: State, mut c: client.State, mut view: client.View, visible: bool, nowMs: u64) -> client.Frame {
+    // Suppress feedback until both the control reply and the cutoff arrive.
+    // The cache prunes covered cues, leaving later commits intact.
+    if waiting(s, c) { return client.Frame { animated: false } }
+    if visible && c.follow && c.panel.open && c.panel.pinned &&
+        s.width >= 300.0 * s.theme.scale && s.height >= 340.0 * s.theme.scale {
+        view.reserved.push(c.cache.cursor)
+    }
+    client.frame(mut c, view, nowMs)
+}
+
+priv fn row_text(c: client.State, ctx: gmview.Context, entry: client.Entry) -> str {
+    let actor = match entry.actor { "human" => "Human", "agent" => "Agent", _ => "Unknown" }
+    let origin = if entry.origin == "cli" { "CLI" } else { "GM" }
+    let target = entry.targets[0]
+    let extra = if entry.targets.len() > 1 { " + ${entry.targets.len() - 1}" } else { "" }
+    let title = "${entry.action} $target$extra · $actor · $origin"
+    let info = "Revision ${entry.revision}"
+    if c.follow && c.panel.pinned && ctx.frame.inlineRows.contains(entry.revision) &&
+        ctx.view.reserved.contains(entry.revision) {
+        if client.detail_for(c, entry.revision, target, ctx.view) is .Some(d) && d.movement is .Some(path) {
+            let comparison = "#${entry.revision} · ${position(path)}"
+            if comparison.len() <= 38 { info = comparison }
+        }
+    }
+    "$title\n$info"
 }
 
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
     if !c.panel.open { return }
-    v.col("activity", ui.Box.fill().with_gap(8.0).with_pad_all(8.0)) { mut panel =>
-        panel.row("header", ui.Box.row(6.0)) { mut row =>
-            heading(mut row, "Agent Activity")
-            row.space()
-            row.button("close", "Close", send(.Close))
+    let t = s.theme
+    let box = ui.Box.fill().with_gap(t.gap).with_pad_all(t.gap).with_style(gmstyle.style(mut v, t, .Panel))
+    v.scroll("activity", box) { mut panel =>
+        gmstyle.text(mut panel, t, "title", "Agent Activity", .Title)
+        panel.row("actions", ui.Box.row(t.gap)) { mut row =>
+            gmstyle.toggle(mut row, t, "pin", "Pin Activity", c.panel.pinned) { value => send(.Pin(value)) }
+            gmstyle.button(mut row, t, "close", "Close", send(.Close))
         }
-        panel.button("pin", if c.panel.pinned { "Unpin Activity" } else { "Pin Activity" }, send(.Pin(!c.panel.pinned)))
-        panel.describe_switch(c.panel.pinned)
-        feedback(c, mut panel, send)
-        panel.row("actors", ui.Box.row(4.0)) { mut row =>
-            for actor in ["", "human", "agent"] {
-                let name = if actor.is_empty() { "All" } else if actor == "agent" { "Agents" } else { "Humans" }
-                row.button(name, if actor == c.panel.actor { "✓ $name" } else { name.clone() }, send(.Filter(actor.clone())))
-            }
+        let filters = if s.width >= 254.0 * t.scale { panel.open_row("actors", ui.Box.row(4.0)) }
+            else { panel.open_col("actors", ui.Box.col(4.0)) }
+        for actor in ["", "agent", "human"] {
+            let name = if actor.is_empty() { "All" } else if actor == "agent" { "Agent" } else { "Human" }
+            gmstyle.action(mut panel, t, name, name, gmstyle.Control {
+                role: .Tab, selected: actor == c.panel.actor, w: .Fill, h: .Fixed { pt: t.control },
+            }, send(.Filter(actor.clone())))
         }
+        panel.end(move filters)
+        feedback(s, c, mut panel, send)
         if c.cache.stale || waiting(s, c) {
-            panel.label("Waiting for current Activity.")
+            gmstyle.text(mut panel, t, "waiting", "Waiting for current Activity.", .Pending)
             return
         }
         let entries = client.entries(c)
-        if detail(s, c, ctx.view) is .Some(selected) {
-            panel.row("actions", ui.Box.row(6.0)) { mut row =>
-                if s.replay { row.button("back", "Back", send(.Back)) }
-                row.button("dismiss", "Dismiss comparison", send(.Dismiss))
-            }
-            panel.scroll("comparison", ui.Box.fill().with_gap(5.0)) { mut body =>
-                for entry in entries {
-                    if entry.revision == selected.revision { comparison(s, selected, entry, mut body, send) }
+        if entries.is_empty() { gmstyle.text(mut panel, t, "empty", "No retained changes match this filter.", .Status) }
+        let selected = detail(s, c, ctx.view)
+        for entry in entries {
+            let revision = entry.revision
+            panel.col_at("group", revision, ui.Box.col(t.gap)) { mut group =>
+                let label = row_text(c, ctx, entry)
+                gmstyle.action(mut group, t, "inspect", label, gmstyle.Control {
+                    role: .List, w: .Fill, selected: revision == c.panel.selected,
+                }, send(.Inspect { revision, id: entry.targets[0].clone() }))
+                if !entry.removed.is_empty() && entry.targets.len() > 1 {
+                    gmstyle.text(mut group, t, "removed-list", "Removed · ${std.text.join(entry.removed, ", ")}", .Status)
                 }
-            }
-        }
-        panel.scroll("changes", ui.Box.fill().with_gap(6.0)) { mut body =>
-            if entries.is_empty() { body.label("No retained changes match this filter.") }
-            for entry in entries {
-                let revision = entry.revision
-                body.col_at("group", revision, ui.Box.col(3.0)) { mut group =>
-                    let count = entry.targets.len()
-                    let target = entry.targets[0]
-                    let extra = if count > 1 { " + ${count - 1}" } else { "" }
-                    group.button_box("inspect", "#$revision · ${entry.actor} · ${entry.origin}", .Fill, .Hug,
-                        ui.StyleId.none(), send(.Inspect { revision, id: target.clone() }))
-                    group.label("$target$extra")
-                    if !entry.removed.is_empty() { group.label("Removed · ${std.text.join(entry.removed, ", ")}") }
-                    if ctx.frame.inlineRows.contains(revision) && ctx.view.reserved.contains(revision) {
-                        if client.detail_for(c, revision, target, ctx.view) is .Some(current) {
-                            if current.movement is .Some(path) { group.label(position(path)) }
-                        }
-                    }
+                if selected is .Some(item) && item.revision == revision {
+                    comparison(s, item, entry, mut group, send)
                 }
             }
         }
@@ -114,102 +138,107 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
 }
 
 priv fn history<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    heading(mut v, "Campaign · History")
+    gmstyle.text(mut v, s.theme, "history-title", "Campaign · History", .Title)
     if (s.confirm is .Some(ask) && ask.which == .Artwork) || (s.active is .Some(job) && job.which == .Artwork) {
-        v.label("Removing unused artwork leaves Activity, Undo and Redo unchanged.")
+        gmstyle.text(mut v, s.theme, "separate", "Removing unused artwork leaves Activity, Undo and Redo unchanged.", .Status)
     } else if s.active.is_some() || waiting(s, c) {
-        v.label("Waiting for the campaign owner.")
+        gmstyle.text(mut v, s.theme, "pending", "Waiting for the campaign owner.", .Pending)
     } else if !controls(c, ctx) {
-        v.label("History controls need a current campaign connection.")
+        gmstyle.text(mut v, s.theme, "offline", "History controls need a current campaign connection.", .Status)
     } else if s.confirm is .Some(request) {
         let activity = request.which == .Activity
         if activity {
-            v.label("Hide all current Activity for this campaign? This keeps Undo and Redo. Journal data and backups may remain.")
+            gmstyle.text(mut v, s.theme, "warning", "Hide all current Activity for this campaign? Undo and Redo stay available. This cannot securely erase journal data, backups or other copies.", .Conflict)
         } else {
-            v.label("Discard this session’s Undo and Redo stacks? Activity and campaign content stay unchanged.")
+            gmstyle.text(mut v, s.theme, "warning", "Discard this session’s Undo and Redo stacks? Activity and campaign content stay unchanged.", .Conflict)
         }
-        v.row("decision", ui.Box.row(8.0)) { mut row =>
-            row.button("cancel", "Cancel", send(.Cancel))
-            row.button(method(request.which), if activity { "Confirm Clear Activity" } else { "Confirm Clear Undo/Redo" },
-                send(.Confirm(request.which)))
-        }
+        gmstyle.button(mut v, s.theme, "cancel", "Cancel", send(.Cancel))
+        gmstyle.action(mut v, s.theme, method(request.which),
+            if activity { "Confirm Clear Activity" } else { "Confirm Clear Undo/Redo" },
+            gmstyle.Control { role: .Danger, w: .Fill }, send(.Confirm(request.which)))
     } else {
-        v.row("history", ui.Box.row(8.0)) { mut row =>
-            if available(s, c, ctx, .Activity) {
-                row.button("activity", "Clear Activity", send(.Ask(.Activity)))
-            } else { row.label("No Activity to clear.") }
-            row.button("undo", "Clear Undo/Redo", send(.Ask(.Undo)))
-        }
+        if available(s, c, ctx, .Activity) {
+            gmstyle.button(mut v, s.theme, "activity", "Clear Activity", send(.Ask(.Activity)))
+        } else { gmstyle.text(mut v, s.theme, "empty", "No Activity to clear.", .Status) }
+        gmstyle.button(mut v, s.theme, "undo", "Clear Undo/Redo", send(.Ask(.Undo)))
     }
 }
 
 priv fn artwork<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    heading(mut v, "Campaign · Artwork")
+    gmstyle.text(mut v, s.theme, "artwork-title", "Campaign · Artwork", .Title)
     if s.active is .Some(request) && request.which == .Artwork {
-        v.label("Removing unused artwork…")
+        gmstyle.text(mut v, s.theme, "removing", "Removing unused artwork…", .Pending)
     } else if s.confirm is .Some(request) && request.which == .Artwork {
-        v.label("Permanently remove unused artwork, including unattached uploads?")
-        v.label("Save uploads to a map first. You can’t undo this removal.")
-        v.row("artwork-confirm", ui.Box.row(8.0)) { mut row =>
-            row.button("cancel", "Cancel", send(.Cancel))
-            row.button("remove", "Permanently remove artwork", send(.Confirm(.Artwork)))
+        gmstyle.text(mut v, s.theme, "ask", "Permanently remove unused artwork, including unattached uploads?", .Conflict)
+        gmstyle.text(mut v, s.theme, "advice", "Save uploads to a map first. You can’t undo this removal.", .Text)
+        v.col("artwork-confirm", ui.Box.col(s.theme.gap)) { mut row =>
+            gmstyle.button(mut row, s.theme, "cancel", "Cancel", send(.Cancel))
+            gmstyle.action(mut row, s.theme, "remove", "Permanently remove artwork",
+                gmstyle.Control { role: .Danger, w: .Fill }, send(.Confirm(.Artwork)))
         }
     } else if s.confirm.is_none() && available(s, c, ctx, .Artwork) {
-        v.button("artwork", "Remove unused artwork", send(.Ask(.Artwork)))
+        gmstyle.button(mut v, s.theme, "artwork", "Remove unused artwork", send(.Ask(.Artwork)))
     } else {
-        v.label("Removal needs a current GM connection with no pending changes.")
+        gmstyle.text(mut v, s.theme, "locked", "Removal needs a current GM connection with no pending changes.", .Status)
     }
 }
 
-priv fn reports<M>(r: Reports, mut v: ui.View<M>, send: |move Msg| -> M) {
-    heading(mut v, "Copy Diagnostics")
+priv fn reports<M>(r: Reports, theme: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    gmstyle.text(mut v, theme, "reports-title", "Copy Diagnostics", .Title)
     if !r.safe { return }
     if r.preview is .Some(preview) {
         let value = preview.clone()
-        v.label("Review this report before copying. Nothing is uploaded.")
-        v.text_box("report", diagnostics.visible(mut value, true), .Fill, .Hug, ui.StyleId.none())
-        v.row("decision", ui.Box.row(8.0)) { mut row =>
-            row.button("cancel", "Cancel", send(.CancelPreview))
-            row.button("copy", "Copy", send(.Copy(r.selected.clone())))
+        gmstyle.text(mut v, theme, "review", "Review this report before copying. Nothing is uploaded.", .Text)
+        gmstyle.text(mut v, theme, "report", diagnostics.visible(mut value, true), .Text)
+        v.row("decision", ui.Box.row(theme.gap)) { mut row =>
+            gmstyle.button(mut row, theme, "cancel", "Cancel", send(.CancelPreview))
+            gmstyle.button(mut row, theme, "copy", "Copy", send(.Copy(r.selected.clone())))
         }
         return
     }
-    v.row("actions", ui.Box.row(8.0)) { mut row =>
-        row.button("back", "Back to Settings", send(.CloseReports))
-        row.button("refresh", "Refresh reports", send(.Reports))
+    v.col("actions", ui.Box.col(theme.gap)) { mut row =>
+        gmstyle.button(mut row, theme, "back", "Back to Settings", send(.CloseReports))
+        gmstyle.button(mut row, theme, "refresh", "Refresh reports", send(.Reports))
     }
-    if r.error { v.label("Diagnostics unavailable. Refresh to try again.") }
-    v.label("Keep up to 32 local failure reports for seven days. Reports include platform and operation details. Nothing is uploaded.")
+    if r.error { gmstyle.text(mut v, theme, "error", "Diagnostics unavailable. Refresh to try again.", .Error) }
+    gmstyle.text(mut v, theme, "info", "Keep up to 32 local failure reports for seven days. Reports include platform and operation details. Nothing is uploaded.", .Status)
     if r.recording is .Some(pref) {
         let label = if pref.enabled { "Local recording on" } else { "Local recording off" }
         if pref.overridden {
-            v.label("$label · controlled by the launch environment")
+            gmstyle.text(mut v, theme, "override", "$label · controlled by the launch environment", .Status)
         } else {
-            v.button("record", label, send(.Recording(!pref.enabled)))
-            v.describe_switch(pref.enabled)
+            gmstyle.check(mut v, theme, "record", label, pref.enabled, send(.Recording(!pref.enabled)))
         }
     }
-    if r.listing.gap { v.label("Some reports are unavailable.") }
-    if r.listing.incidents.is_empty() && !r.error { v.label("No recent incidents.") }
+    if r.listing.gap { gmstyle.text(mut v, theme, "gap", "Some reports are unavailable.", .Status) }
+    if r.listing.incidents.is_empty() && !r.error { gmstyle.text(mut v, theme, "empty", "No recent incidents.", .Status) }
     for item in r.listing.incidents {
         let stamp = std.time.format_rfc3339(std.time.Timestamp { ns: item.hour.to_i64() * 3_600_000_000_000 })
-        v.button(item.reference, "Preview · $stamp · ${item.kind} · ${item.reference[0..8]}", send(.Preview(item.reference.clone())))
+        gmstyle.action(mut v, theme, item.reference, "Preview · $stamp · ${item.kind} · ${item.reference[0..8]}",
+            gmstyle.Control { role: .List, w: .Fill }, send(.Preview(item.reference.clone())))
     }
 }
 
 pub fn settings<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    v.scroll(if s.reports.open { "reports" } else { "settings" }, ui.Box.fill().with_gap(12.0).with_pad_all(12.0)) { mut body =>
-        if s.reports.open {
-            reports(s.reports, mut body, send)
+    let box = ui.Box.fill().with_gap(12.0).with_pad_all(12.0).with_style(gmstyle.style(mut v, s.theme, .Panel))
+    v.scroll(if s.access.open { "access" } else if s.reports.open { "reports" } else { "settings" }, box) { mut body =>
+        if s.access.open {
+            access_view(s.access, s.theme, mut body, send)
+        } else if s.reports.open {
+            reports(s.reports, s.theme, mut body, send)
         } else {
-            if !s.notice.is_empty() { body.label(s.notice) }
+            if !s.notice.is_empty() { gmstyle.text(mut body, s.theme, "notice", s.notice, .Status) }
             history(s, c, ctx, mut body, send)
             artwork(s, c, ctx, mut body, send)
-            heading(mut body, "Activity feedback")
-            feedback(c, mut body, send)
-            body.label("Follow highlights visible changes. Your edits keep syncing when Follow is off.")
-            heading(mut body, "Private diagnostics")
-            body.button("diagnostics", "Copy Diagnostics", send(.Reports))
+            gmstyle.text(mut body, s.theme, "feedback-title", "Activity feedback", .Title)
+            feedback(s, c, mut body, send)
+            gmstyle.text(mut body, s.theme, "follow-info", "Follow highlights visible changes. Your edits keep syncing when Follow is off.", .Status)
+            gmstyle.text(mut body, s.theme, "access-title", "Private CLI access", .Title)
+            gmstyle.text(mut body, s.theme, "access-info", "Review which local tools can read or edit this campaign.", .Status)
+            gmstyle.action(mut body, s.theme, "access", "Manage CLI access",
+                gmstyle.Control { disabled: !controls(c, ctx) || s.active.is_some() }, send(.Access(.Open)))
+            gmstyle.text(mut body, s.theme, "diagnostics-title", "Private diagnostics", .Title)
+            gmstyle.button(mut body, s.theme, "diagnostics", "Copy Diagnostics", send(.Reports))
         }
     }
 }

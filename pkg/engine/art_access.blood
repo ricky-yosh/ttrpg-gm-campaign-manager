@@ -1,0 +1,109 @@
+namespace engine
+
+priv fn art_denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+
+/// An incomplete guard list cannot be used to probe whether an
+/// unadvertised ancestor exists, is locked, or has reached a limit.
+priv fn prepare_art(session: wire.Session, method: str, raw: str, rows: Map<str, contract.Row>)
+    -> contract.Edit fails { contract.Problem } {
+    match try maps.art_edit(method, raw, rows) {
+        .Ok(edit) => edit
+        .Err(problem) => {
+            if !wire.full(session) {
+                if problem.kind != "conflict.version" { fail art_denied() }
+                for id in problem.current.keys_view() {
+                    let .Some(version) = problem.current.get_view(id) else { fail art_denied() }
+                    wire.require_access(session, "record.read", id, "", version)?
+                }
+            }
+            fail problem
+        }
+    }
+}
+
+/// Authorization follows both the retained and current change, including
+/// source versions no longer referenced by a moved or detached placement.
+priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation: Mutation)
+    fails { contract.Problem } {
+    let original = if mutation.target.is_empty() { method.clone() } else { history.operation(owner.stack, mutation.target) }
+    if !maps.art_method(original) { return }
+    let approval = original == "art.eligibility"
+    if approval && (method != original || !context(owner, session).trusted) { fail art_denied() }
+    let data = if session.role == "gm" { linked_data(owner, session)? } else { session.clone() }
+    if !data.editor || !data.capabilities.contains("state.read") || !data.capabilities.contains("state.write") ||
+        (!approval && !data.capabilities.contains(original)) { fail art_denied() }
+    let admission = original == "source.import" || original == "source.reimport"
+    if admission && !data.capabilities.contains("media.write") { fail art_denied() }
+    let edit = mutation.edit
+    for id in edit.expected.keys_view() {
+        if id.starts_with("links") { continue }
+        let .Some(version) = edit.expected.get_view(id) else { fail art_denied() }
+        wire.require_access(data, "record.read", id, "", version)?
+        if !id.starts_with("source:") || version == "0" { continue }
+        if admission {
+            let changed = false
+            for put in edit.rows {
+                if put.id == id { changed = true }
+            }
+            if changed { continue }
+        }
+        wire.require_access(data, "media.use", id, "digest", version)?
+        if approval { wire.require_access(data, "media.read", id, "digest", version)? }
+    }
+    for put in edit.rows {
+        let .Some(version) = edit.expected.get_view(put.id) else { fail art_denied() }
+        if approval { continue }
+        let old = owner.state.rows.lookup(put.id) ?? contract.Row { id: put.id.clone() }
+        if put.body == "null" || old.body == "null" {
+            wire.require_access(data, original, put.id, "", version)?
+            if original == "layer.group" || original == "layer.ungroup" {
+                let body = if put.body == "null" { old.body.clone() } else { put.body.clone() }
+                let group = decode<maps.Layer>(body)?
+                for child in group.children {
+                    let .Some(base) = edit.expected.get_view(child) else { fail art_denied() }
+                    wire.require_access(data, original, child, "parent", base)?
+                }
+            }
+        } else if put.id.starts_with("placement:") && original == "placement.move" {
+            let a = decode<maps.Placement>(old.body)?
+            let b = decode<maps.Placement>(put.body)?
+            if a.x != b.x { wire.require_access(data, original, put.id, "x", version)? }
+            if a.y != b.y { wire.require_access(data, original, put.id, "y", version)? }
+        } else {
+            let field = if put.id.starts_with("placement:") {
+                if original == "placement.adopt" { "source" } else { "parent" }
+            } else if put.body == old.body {
+                "parent"
+            } else {
+                match original {
+                    "layer.rename" => "name"
+                    "layer.show" | "layer.hide" => "shown"
+                    "layer.lock" | "layer.unlock" => "locked"
+                    _ => "children"
+                }
+            }
+            wire.require_access(data, original, put.id, field, version)?
+        }
+    }
+    if admission && mutation.target.is_empty() {
+        // An exact retry can recover its receipt without reopening a file
+        // or installing bytes. Only an authorized new request needs upload.
+        let put = edit.rows[0]
+        wire.require_access(data, "media.upload", put.id, "", "0")?
+        let source = decode<maps.Source>(put.body)?
+        if owner.transfers.installed.lookup(data.id) != .Some(source.digest.clone()) ||
+            (!wire.full(data) && (try require_upload(owner.transfers, data.id, put.id, "0", source.digest)).is_err()) {
+            fail contract.Problem { kind: "media.upload_required" }
+        }
+    }
+}
+
+priv fn art_media(owner: Owner, edit: contract.Edit, mut media: Map<str, u64>)
+    needs { vault.Native } fails { contract.Problem } {
+    for id in edit.expected.keys_view() {
+        if !id.starts_with("source:") && !id.starts_with("tile:") { continue }
+        if owner.state.rows.get_view(id) is .Some(row) && row.body != "null" {
+            lifecycle.media(owner.path, row, mut media)?
+        }
+    }
+}

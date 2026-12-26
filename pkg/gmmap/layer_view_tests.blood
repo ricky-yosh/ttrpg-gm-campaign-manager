@@ -1,0 +1,103 @@
+namespace gmmap;
+
+test "J2-M.7 private map UI opens Layers and routes a named row and one keyboard reorder" {
+    let f = watermill()?
+    let scene = ui.Scene.open<Msg>(2048, 820.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    resize(mut f.s, 820.0, 720.0)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("options")
+    let layers = options.child("picker").child("layers")
+    event(mut scene, mut f, .Activate(layers))
+    assert f.s.layers.pane == .Stack
+    let row = options.child("layers").child("rows").child("layer:mill")
+    let button = row.child("row")
+    reveal(mut scene, mut f, options, button)?
+    event(mut scene, mut f, .Activate(button))
+    assert f.s.layers.layer == "layer:mill" && f.s.tool == .Artwork
+    assert scene.a11y.speak(button).contains("Watermill") && scene.a11y.speak(button).contains("unlocked")
+    let grip = row.child("drag")
+    reveal(mut scene, mut f, options, grip)?
+    event(mut scene, mut f, .Focus(grip))
+    event(mut scene, mut f, .Key { key: .Down })
+    assert f.calls.len() == 1 && f.errors.is_empty()
+    let command = f.calls.pop() catch { NotFound {} => fail invalid() }
+    let .Call { method, params, .. } = command else { fail invalid() }
+    assert method == "layer.reorder" && decode<maps.ArtEdit>(params)?.after == "layer:road"
+    committed(mut f, command)?
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert f.s.layers.layer == "layer:mill"
+    let .Some(road) = scene.rect_of(options.child("layers").child("rows").child("layer:road")) else { fail invalid() }
+    let .Some(mill) = scene.rect_of(row) else { fail invalid() }
+    assert mill.y > road.y
+    reveal(mut scene, mut f, options, row.child("locked").child("action"))?
+    event(mut scene, mut f, .Activate(row.child("locked").child("action")))
+    assert f.calls.len() == 1
+    let .Call { method: lock, .. } = f.calls[0] else { fail invalid() }
+    assert lock == "layer.lock"
+}
+
+test "J2-M.8 the native canvas preserves the same subpixel samples at two zooms and cancels a lost capture" {
+    for zoomed in [false, true] {
+        let f = meadow()?
+        resize(mut f.s, 512.0, 376.0)
+        if zoomed {
+            zoom(mut f.s, true)
+            pan(mut f.s.camera, f.s.board.map, 0.0, 128.0)
+        }
+        let scene = ui.Scene.open<Msg>(2048, 512.0, 376.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(canvas) = scene.rect_of(ui.key("panel").child("canvas")) else { fail invalid() }
+        let t = transform(f.s.camera, f.s.board.map)
+        let y = canvas.y + (t.y + t.scale * 10.0).to_f32()
+        let x = canvas.x + (t.x + t.scale * 125.5).to_f32()
+        let end = x + 6.0 * t.scale.to_f32()
+        event(mut scene, mut f, .Down { x, y })
+        event(mut scene, mut f, .Move { x: end, y })
+        assert f.s.gesture.active && f.calls.is_empty() && preview_sample(f.s.sheet, 126, 8, 3)? == 32768
+        event(mut scene, mut f, .Cancel)
+        event(mut scene, mut f, .Up { x: end, y })
+        assert !f.s.gesture.active && f.calls.is_empty()
+        event(mut scene, mut f, .Down { x, y })
+        event(mut scene, mut f, .Up { x: end, y })
+        assert f.errors.is_empty() && f.calls.len() == 1
+        let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
+        let brush = decode<maps.PaintStroke>(params)?
+        assert method == "terrain.paint" && brush.points == [
+            maps.PaintPoint { x: 32128, y: 2560 }, maps.PaintPoint { x: 33664, y: 2560 },
+        ]
+    }
+}
+
+test "J2-M.8 large high-contrast text retains numeric fields, source selection and brush changes" {
+    let f = meadow()?
+    let scene = ui.Scene.open<Msg>(2048, 320.0, 540.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true, contrast: true, scale: 2.0 })
+    configure(mut f.s, theme, 320.0, 540.0)
+    art_pane(mut f.s, .Brush)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("options")
+    let panel = options.child("layers")
+    for key in ["Diameter", "Softness"] {
+        reveal(mut scene, mut f, options, panel.child(key))?
+        let .Some(field) = scene.rect_of(panel.child(key)) else { fail invalid() }
+        assert field.w > 0.0 && field.right() <= 320.0
+    }
+    for size in ["144", "72"] {
+        let button = panel.child("sizes").child(size)
+        reveal(mut scene, mut f, options, button)?
+        event(mut scene, mut f, .Activate(button))
+        assert input_text(f.s.layers, "Diameter") == size
+    }
+    assert f.s.layers.source == "source:rgb" && f.s.layers.layer == "layer:paint"
+    assert f.calls.is_empty() && f.errors.is_empty()
+}

@@ -13,13 +13,18 @@ pub linear struct Owner {
     priv streams: Map<u64, sync.Stream> = Map.new(),
     priv streamLimits: sync.Limits = sync.Limits {},
     priv transfers: Transfers = Transfers {},
-    priv stagedMedia: Set<str> = Set.new(),
-    priv liveMedia: Set<str> = Set.new(),
     priv display: presenter.Owner,
+    priv motion: Motion = Motion {},
     priv game: puzzlerun.Session = puzzlerun.Session.new(),
     priv puzzleSetup: Option<puzzle.Saved> = .None,
     priv plans: structure.Plans,
+    priv proposals: ProposalState = ProposalState {},
     priv uncertain: bool = false,
+    priv installation: str = "",
+    priv grants: Vec<str> = [],
+    priv authors: Map<str, wire.Session> = Map.new(),
+    priv gmData: Map<u64, wire.Session> = Map.new(),
+    priv painted: Option<Painted> = .None,
 }
 
 pub fn open(server: ipc.Server) -> Owner
@@ -29,7 +34,7 @@ pub fn open(server: ipc.Server) -> Owner
     let db = storage.open("$path/campaign.db", inspected.campaign, inspected.epoch)?
     errdefer { let _ = try storage.close(move db) }
     let state = storage.load(mut db)?
-    if state.head != inspected.head || state.rows != inspected.rows || state.cutoff != inspected.cutoff {
+    if state != inspected {
         fail contract.Problem { kind: "storage.corrupt" }
     }
     let stack = history.open(state.journal, history.Limits {})?
@@ -60,10 +65,31 @@ priv fn bound(owner: Owner, session: wire.Session) fails { contract.Problem } {
 
 pub fn connected(mut owner: Owner, session: wire.Session) fails { contract.Problem } {
     bound(owner, session)?
-    if session.role == "gm" { presenter.attach(mut owner.display, session.id)? }
+    if session.role == "gm" {
+        presenter.attach(mut owner.display, session.id)?
+    } else if session.role == "gm-data" {
+        if session.caller != "gm-${presenter.control(owner.display)}" || presenter.control(owner.display) == 0 {
+            fail denied()
+        }
+        owner.gmData.insert(session.id, session.clone())
+    } else if session.role == "data" && session.caller != "local" && session.caller != "launch" {
+        owner.authors.insert(session.caller.clone(), session.clone())
+    }
 }
 
 pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Native } {
+    let _ = owner.gmData.remove(session.id)
+    if session.role == "gm" {
+        for id in owner.gmData.keys_view() {
+            release_transfers(mut owner.transfers, id)
+            let _ = owner.streams.remove(id)
+        }
+        owner.gmData.clear()
+    }
+    if session.role == "gm" || session.role == "gm-data" {
+        owner.proposals.reviews.clear()
+        owner.proposals.cursors.clear()
+    }
     release_transfers(mut owner.transfers, session.id)
     let _ = owner.streams.remove(session.id)
     if session.role == "gm" && presenter.detach(mut owner.display, session.id) {
@@ -72,15 +98,31 @@ pub fn disconnect(mut owner: Owner, session: wire.Session) needs { puzzlerun.Nat
     }
 }
 
+// A dropped data link or a committed edit can invalidate an active
+// gesture. A non-gesture Live or held publication survives data reconnect.
+priv fn reconcile_motion(mut owner: Owner, nowMs: u64) {
+    let gesture = presenter.active(owner.display)
+    if gesture != 0 && (!owner.gmData.contains(owner.motion.data) ||
+        presenter.invalidated(owner.display, owner.state.rows)) {
+        if (try presenter.cancel(mut owner.display, gesture, nowMs)).is_err() {
+            presenter.player_lost(mut owner.display)
+        }
+    }
+    if presenter.active(owner.display) == 0 { owner.motion = Motion {} }
+}
+
 pub fn tick(mut owner: Owner, nowMs: u64) -> bool needs { puzzlerun.Native } {
     sweep_transfers(mut owner.transfers, nowMs)
     owner.streams.for_each_mut { _id, mut stream => sync.expire(mut stream, nowMs) }
     let stopped = presenter.tick(mut owner.display, nowMs)
+    reconcile_motion(mut owner, nowMs)
     let window = presenter.control(owner.display)
     if stopped || window == 0 { end_puzzle(mut owner) } else { sync_puzzle(mut owner) }
     structure.expire(mut owner.plans, window, nowMs)
     stopped && window == 0
 }
+
+pub fn supersedes(owner: Owner) -> bool { presenter.supersedes(owner.display) }
 
 pub fn take_output(mut owner: Owner) -> Vec<str> {
     presenter.take_output(mut owner.display)
@@ -88,6 +130,7 @@ pub fn take_output(mut owner: Owner) -> Vec<str> {
 
 pub fn player_lost(mut owner: Owner) needs { puzzlerun.Native } {
     presenter.player_lost(mut owner.display)
+    owner.motion = Motion {}
     end_puzzle(mut owner)
 }
 
@@ -108,8 +151,11 @@ priv fn context(owner: Owner, session: wire.Session) -> structure.Context {
 priv fn query_scope(session: wire.Session) -> audit.Scope {
     audit.Scope {
         caller: session.caller.clone(), generation: session.generation.clone(),
-        campaign: session.campaign.clone(), epoch: session.epoch.clone(), editor: session.editor,
-        allowed: session.capabilities.contains("history.query"),
+        campaign: session.campaign.clone(), epoch: session.epoch.clone(),
+        editor: wire.full(session) && session.editor && session.capabilities.contains("history.raw") &&
+            session.capabilities.contains("record.read") && session.capabilities.contains("media.metadata"),
+        allowed: session.capabilities.contains("history.query") && (wire.full(session) ||
+            (session.capabilities.contains("state.read") && session.capabilities.contains("record.read"))),
     }
 }
 

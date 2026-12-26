@@ -10,7 +10,12 @@ Never supply a campaign. Run one build at a time in the same checkout.
 ```sh
 scripts/test.sh pkg/presenter
 scripts/test.sh --trial reveal --case J3.1 --case J3.5-paused
+scripts/test.sh --trial reveal --case J3-V.4
+scripts/test.sh --trial render --case portraits
+scripts/test.sh --trial proposals --case recovery
 scripts/test.sh --trial service --case fog-pages
+scripts/test.sh --trial service --case map-art
+scripts/test.sh --trial service --case preview
 scripts/test-debug.sh --case one-write
 scripts/test.sh --smoke
 ```
@@ -22,9 +27,10 @@ against existing binaries. `--trial SUITE` builds the driver and any necessary
 See [case names](main.blood) and the linked sources below. For a
 [full integration run](../../docs/builds.md#reproduce-the-checks), use
 `scripts/test.sh --integration`. It runs the smoke cases within the full suites. It also runs the extended
-[storage crash simulation](../../pkg/storage/write_tests.blood) and
+[storage crash simulation](../../pkg/storage/write_tests.blood),
+[terrain fill](../../pkg/engine/terrain_fill_tests.blood) and
 [cold fog reopen](../../pkg/engine/stream_tests.blood) separately from
-the process cases. For just the latter use the [original timeout](../../PROGRESS/beta-audit.md)
+the process cases. For just the fog run use the [original timeout](../../PROGRESS/beta-audit.md)
 with `BLOOD_NO_VERDICT_CACHE=1 scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120`.
 
 For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
@@ -39,7 +45,8 @@ smoke and distribution checks to this checkout’s own builds.
 | [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
 | [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
-| [service](service.blood) | Schemas, reconnects and a separate [GM cache process](subscriber.blood) |
+| [proposals](proposals.blood) | Ordinary record offers, trusted field decisions, owner restart, rollback and lost replies |
+| [service](service.blood) | Schemas, reconnects, [access](access.blood), [guarded map art and terrain](map_art.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
 | [reveal](reveal.blood), [render](render.blood) | Ordered [receiver](capture.blood) events and public pixels |
@@ -68,32 +75,85 @@ revokes play before a fresh game and a separate private note save.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
+### Visible private editing
+
+On an isolated Mac with one private built-in display and no audience, run
+`scripts/test.sh --trial gm-visible` explicitly. It opens and resizes the
+synthetic GM window. Leave that window alone until the trial exits. The trial
+does not run in smoke, integration or the [hidden comparison](mac-comparison.md).
+It needs the matching dev and release builds.
+
+The [driver](visible.blood) makes a fresh Briar Glen campaign and a private
+map. The [probe](../gm/visible.blood) uses the regular Mac window, display
+guard, inherited GM channel and data worker. It posts pointer, key, text,
+accessibility and close events only to that window. The driver edits Mill
+and Mara through the ordinary CLI. Check draft and caret preservation during
+resize and 125% UI zoom, Follow hold and expiry, filtered Activity, repeated Show on Map
+and Back, three-way conflict, explicit resolution, Save, canceled close and
+reopen. Compare [UX-29](../../docs/design/ux-editors.md#ux29),
+[UX-40/41](../../docs/design/ux-activity.md#ux40),
+[UX-45](../../docs/design/ux-activity.md#ux45) and
+[25](../../docs/design/README.md#d25) against each applicable state.
+
+Inspect `gm-interaction` events in `events.jsonl` and the corresponding
+PNG files in the printed private evidence directory. The trace includes
+monotonic sample times, accessibility names and focus IDs, viewport and
+pixel sizes, editor state, revisions and SHA-256 for each required frame.
+Rune replays the window’s last Metal submission for each PNG. This observes
+content inside the app, excluding other apps and the desktop. The event
+trace and key frames do not establish animation timing, hardware input,
+VoiceOver speech, player delivery or physical routing. Follow the separate
+[UI completion](../../docs/architecture/verification.md#ui-completion)
+procedure. Keep these captures out of distribution and diagnostics.
+
 ## Future Live trials
 
-Keep the existing [clue cases](reveal.blood), [lease](lease.blood),
-[card and map pixels](render.blood) and [hidden puzzle sequence](mac.blood)
-as controls. The [ordered receiver](screen.blood) and [capture](capture.blood)
-need independent observations of black readiness, sample sequence,
-applied holds, cancellation and ambiguous swaps before
-[J3-V.1–6](../../docs/architecture/live-checks.md) can run.
-Preserve the seven still steps and their historical capture format.
-Pin the new protocol, fixture, driver and build separately.
-No existing manifest proves those additions.
+Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
+pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
+Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)
+and [delivery races](fences.blood) by journey. The [ordered receiver](capture.blood)
+checks each update against expected public pixels. The regular `render`
+suite also checks [portraits](portrait.blood) against matched private variants.
+Its capture and the four original captures must each match their recorded hash.
+The [manifest](repro.blood) binds the Live contracts when these cases run.
+
+Keep [J3-V.1–6](../../docs/architecture/live-checks.md) open for any missing
+receiver cases, GM interactions and visible comparisons. Headless delivery
+cannot establish physical display behavior.
 
 ## Large render captures
 
 [The lab receiver](../../cmd/labowner/receiver.blood) emits inline pixels
 through one chunk. Above that threshold it hashes the decoded RGB bytes.
-It checks the original frame and lease limit across the simulated swap.
-[The driver](capture.blood) reads ahead at most one bounded frame of full
-chunk pairs in render trials. It checks every line in order, reconstructs
-the pixels and independently verifies the hash. A blank while waiting for
-delivery still fails. Timestamps mark reads on the observation channel.
-`ackCaptureNs` starts just before Publish or Resume, after preparing the
-expected plane, and ends when the driver reads the ACK. A mismatched
-Presenter reply records a timestamp and allowlisted method and error kind
-before the assertion. Unknown values stay private. These observations
-cannot establish physical display latency or a hardware ACK.
+It checks the earlier frame and lease limit across the simulated swap.
+The [driver](capture.blood) drains the observer while awaiting a Publish,
+Resume or renewal reply, including a split control line. It reads ahead
+at most one bounded frame of full chunk pairs. It checks every line in
+order, reconstructs the pixels and independently verifies the decoded
+hash. An unexpected blank, lost acknowledgement or missing barrier fails.
+
+The [screen](screen.blood) starts a delivery timer just before the GM call,
+after preparing the expected plane. `promotionReplyNs` ends when the driver
+has checked the reply. `ackCaptureNs` ends when it reads the observer’s
+ACK, which can happen first. Capture timestamps mark channel reads.
+
+The lab receiver samples the clock in both modes. For render trials
+only, the driver gives it an append-only log handle separate from
+the observation socket. The receiver appends
+`render-receiver` on ACK handoff and exit, with the last step, message and
+byte counts since the prior ACK. Counts include leases. `readMs` for the
+last packet, `observedMs`, `decodedMs`, `readyMs`, `swappedMs` and `ackMs` are
+absolute monotonic timestamps in milliseconds. Zero marks a missing step.
+`deadlineMs` is the last verified absolute safety bound. `slowestWriteMs`
+is a duration in milliseconds for the longest successful wire observation,
+including encoding. It excludes other writes and failures. The receiver’s
+`timeNs` has millisecond precision. The driver’s `render-delivery.leaseMs` is an absolute
+monotonic deadline.
+The mismatch [recorder](rpc.blood) keeps only known Presenter methods and
+error kinds. A short observation at EOF still fails the trial. `render-truncated`
+records only line and byte counts while awaiting the GM reply. A partial trace
+gives no passing credit. No observation here can establish physical display
+latency or a hardware ACK.
 
 ## Evidence
 

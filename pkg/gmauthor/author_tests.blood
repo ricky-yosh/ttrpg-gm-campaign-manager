@@ -90,8 +90,22 @@ test "a captured rectangle stays private until exact review and explicit GM Appl
     let receipt = contract.Receipt { key: "admit", revision: "2", versions: Map.new(), undoable: true }
     reply(mut s, gmview.Reply { method: "map.apply", value: std.json.encode(receipt) })?
     assert !dirty(s) && preview(s).is_none()
-    let undo = request(mut s, mut c, .Undo, "history.undo")?
-    assert decode<history.Request>(undo)?.target == "admit"
+    assert can_reverse(s, context(), "admit", false)
+    assert !can_reverse(s, context(), "other", false) && !can_reverse(s, context(), "admit", true)
+    assert (try update(mut s, mut c, context(), .Undo("admit"))).is_err() && s.pending.is_none()
+    let away = context()
+    away.map = "map:other"
+    refresh(mut s, c, away)
+    assert !can_reverse(s, away, "admit", false)
+    let undo = contract.Receipt { key: "undo", revision: "3", versions: Map.new(), undoable: true }
+    reversed(mut s, "admit", undo)
+    refresh(mut s, c, context())
+    assert can_reverse(s, context(), "undo", true) && !can_reverse(s, context(), "admit", false)
+    assert (try update(mut s, mut c, context(), .Redo("undo"))).is_err() && s.pending.is_none()
+    refresh(mut s, c, away)
+    clear_reversals(mut s)
+    refresh(mut s, c, context())
+    assert !can_reverse(s, context(), "undo", true) && !dirty(s)
 }
 
 test "withdrawal, scene conflict and reconnect withhold the overlay and keep unsent work" {

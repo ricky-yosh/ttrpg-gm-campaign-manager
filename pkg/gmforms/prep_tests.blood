@@ -1,0 +1,253 @@
+namespace gmforms;
+
+test "J1-G.2 Save checks only the selected links and names the missing draft without losing input" {
+    let a = fixture()?
+    local(mut a, .New("item"))?
+    local(mut a, type_text("name", "Brass key"))?
+    let item = selected(a.s)
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Use the key at dusk."))?
+    pick(mut a, .Link, item)?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .SaveGroup) else { fail invalid() }
+    assert problem.affected == [item.clone(), "session:s"]
+    assert value(a.s.form, "text") == "Use the key at dusk." && a.c.cache.cursor == 1
+    local(mut a, .Open(item.clone()))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.expected.get(item)? == "0"
+    assert decode<model.Prep>(edit.rows[0].body)?.links == ["npc:ash", item]
+}
+
+test "J1-G.2 unlink and deletion must be in one group even if both drafts exist" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Unlink("npc:ash"))?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, .Delete)?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .Save) else { fail invalid() }
+    assert problem.affected == ["npc:ash", "session:s"]
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.rows[0].body == "null"
+    assert edit.expected.get("linksnpc:ash")? == "0" && edit.expected.get("session:s")? == "1"
+    assert decode<model.Prep>(edit.rows[1].body)?.links.is_empty()
+    assert row(a.c, "npc:ash").body != "null"
+}
+
+test "J1-G.3 Map Notes can reopen a new parked note with the same text and caret" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Private ferry notes"))?
+    let id = selected(a.s)
+    local(mut a, .Open("npc:fern"))?
+    let scene = ui.Scene.open<Msg>(512, 410.0, 520.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    let notes = ui.key("map").child("records")
+    let button = notes.child("other").child(id)
+    assert scene.a11y.speak(button).contains("Draft")
+    scene.input_with(mut a, .Activate(button), map_notes, scene_update)
+    assert selected(a.s) == id && value(a.s.form, "text") == "Private ferry notes"
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    let input = notes.child(id).child("body").child("text").child("line/0")
+    scene.input_with(mut a, .Focus(input), map_notes, scene_update)
+    scene.input_with(mut a, .Key { key: .Left }, map_notes, scene_update)
+    scene.input_with(mut a, .Commit { text: "!", composed: false }, map_notes, scene_update)
+    assert value(a.s.form, "text") == "Private ferry note!s"
+    assert !a.sent && row(a.c, id).body == "null"
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Open(id.clone()))?
+    assert decode<model.Note>(command(mut a, .Save)?.rows[0].body)?.text == "Private ferry note!s"
+}
+
+test "D31 Session reading and editing preserve private links, the original selection and the unsent draft" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Ferry\n雪"))?
+    let scene = ui.Scene.open<Msg>(512, 760.0, 590.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let body = records_root().child("session:s").child("body")
+    let mode = body.child("mode")
+    let text = body.child("text").child("line/0")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut a, .Focus(text), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
+    let draft = a.c.drafts.clone()
+    let previous = a.s.form.fields.get("text")?[0].selection
+    scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(mode).contains("Edit session") && scene.rect_of(text).is_none()
+    assert scene.a11y.speak(body.child("notes")).contains("Ferry")
+    assert scene.rect_of(body.child("link/npc:ash").child("record")).is_some()
+    scene.input_with(mut a, .Focus(mode), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(text).is_some() && !a.sent && a.c.drafts == draft
+    let selection = a.s.form.fields.get("text")?[0].selection
+    assert selection.anchor == previous.anchor && selection.caret == previous.caret
+    assert decode<model.Prep>(command(mut a, .Save)?.rows[0].body)?.text == "Ferry\n雪"
+}
+
+test "J1-G.4 compact initiative advances once and keeps pending conditions with the original actor" {
+    let a = fixture()?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Ferry ambush"))?
+    pick(mut a, .Actor, "npc:ash")?
+    pick(mut a, .Actor, "npc:fern")?
+    local(mut a, type_text("stats/npc:ash", "Private statistic"))?
+    let scene = ui.Scene.open<Msg>(512, 314.0, 610.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 314.0, 610.0)
+    let body = records_root().child(selected(a.s)).child("body")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(body.child("current")).contains("Ash")
+    assert scene.rect_of(body.child("stats/npc:ash")).is_none()
+    let add = body.child("add/npc:ash")
+    reveal(mut scene, mut a, body, add)?
+    scene.input_with(mut a, .Activate(add), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == body.child("condition/1").child("line/0")
+    scene.input_with(mut a, .Commit { text: "Slowed", composed: false }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    reveal(mut scene, mut a, body, body.child("next"))?
+    scene.input_with(mut a, .Activate(body.child("next")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(body.child("actor/npc:ash")).contains("Slowed")
+    assert scene.a11y.speak(body.child("current")).contains("npc:fern")
+    assert !a.sent && a.c.cache.cursor == 1
+    let edit = command(mut a, .Save)?
+    let fight = decode<model.Encounter>(edit.rows[0].body)?
+    assert edit.rows.len() == 1 && fight.turn == 1
+    assert fight.participants[0].conditions == ["Slowed"] && fight.participants[1].conditions.is_empty()
+    assert fight.participants[0].stats == "Private statistic" && fight.shared.is_empty()
+    feed(mut a, "npc:fern", std.json.encode(model.Prep { name: "Fern" }))?
+    assert (try command(mut a, .Save)).is_err()
+    assert a.s.form.turn == 1 && value(a.s.form, "condition/1") == "Slowed"
+}
+
+test "J1-G.4 an excluded token repair cannot authorize a conflicting encounter assignment" {
+    let a = fixture()?
+    feed(mut a, "map:ferry", std.json.encode(maps.MapRecord { name: "Ferry", width: 96, height: 96 }))?
+    feed(mut a, "map:gate", std.json.encode(maps.MapRecord { name: "Gate", width: 96, height: 96 }))?
+    feed(mut a, "token:one", std.json.encode(maps.Token { map: "map:ferry", target: "npc:ash", x: 8, y: 8 }))?
+    local(mut a, .Open("token:one"))?
+    pick(mut a, .MarkerTarget, "npc:fern")?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Pursuit"))?
+    pick(mut a, .Actor, "npc:fern")?
+    pick(mut a, .Map, "map:gate")?
+    assert (try pick(mut a, .Token("npc:fern"), "token:one")).is_err()
+    pick(mut a, .Map, "map:ferry")?
+    pick(mut a, .Token("npc:fern"), "token:one")?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .SaveGroup) else { fail invalid() }
+    assert problem.affected == [selected(a.s), "token:one"]
+    assert a.s.saveIssue.contains("token:one")
+    local(mut a, .Open("token:one"))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.expected.get("token:one")? == "4"
+    assert edit.expected.get("npc:ash")? == "1" && edit.expected.get("npc:fern")? == "1"
+}
+
+test "Q19 a compact directory or picker cannot claim a hidden name highlight" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences {}), 315.0, 440.0)
+    assert view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Directory)?
+    assert !view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Directory)?
+    local(mut a, .Pick(.Link))?
+    assert !view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Browse)?
+    assert view(a.s, a.c).fields.contains("npc:ash") && !a.sent
+}
+
+test "J1-G.2 link a complete prep group with membership and a private note while excluding another draft" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Unrelated"))?
+    let unrelated = selected(a.s)
+    let links: Vec<str> = ["faction:oak"]
+    for k in ["location", "item", "thread"] {
+        local(mut a, .New(k.clone()))?
+        local(mut a, type_text("name", "Ferry $k"))?
+        links.push(selected(a.s))
+        local(mut a, .Include)?
+    }
+    local(mut a, .Open("session:s"))?
+    for id in links { pick(mut a, .Link, id)? }
+    local(mut a, .Include)?
+    local(mut a, .New("affiliation"))?
+    pick(mut a, .Npc, "npc:ash")?
+    pick(mut a, .Faction, "faction:oak")?
+    local(mut a, .Relation("membership"))?
+    local(mut a, .Include)?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Only the GM knows."))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 6 && !edit.expected.contains(unrelated)
+    assert edit.expected.get("members:oak")? == "0" && edit.expected.get("npc:ash")? == "1"
+    let prospective = a.c.cache.rows.clone()
+    for r in edit.rows {
+        prospective.insert(r.id.clone(), contract.Row { id: r.id.clone(), body: r.body.clone(), version: "2" })
+    }
+    model.validate(prospective)?
+    assert model.roster(prospective, "faction:oak")? == ["npc:ash"]
+    let session = decode<model.Prep>(edit.rows[3].body)?
+    assert session.links == ["npc:ash", "faction:oak", "location:gm1", "item:gm1", "thread:gm1"]
+    let note = decode<model.Note>(edit.rows[5].body)?
+    assert note.session == "session:s" && note.text == "Only the GM knows." && note.visibility == "private"
+    assert a.c.cache.cursor == 1 && a.c.drafts.len() == 7
+}
+
+test "A renamed NPC updates saved affiliation labels without admitting a nonmember or displacing a draft" {
+    let a = fixture()?
+    feed(mut a, "affiliation:tie", std.json.encode(model.Affiliation {
+        npc: "npc:ash", faction: "faction:oak", kind: "friendly", role: "Captain",
+    }))?
+    local(mut a, .Open("faction:oak"))?
+    local(mut a, type_text("name", "Draft "))?
+    assert !entry_label(a.s, a.c, "affiliation:tie", "ash").is_empty()
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+    let tie = entry_label(a.s, a.c, "affiliation:tie", "willow")
+    assert tie.contains("Willow") && tie.contains("friendly") && tie.contains("faction:oak")
+    assert a.s.members.is_empty() && value(a.s.form, "name") == "Draft faction:oak"
+    assert entry_label(a.s, a.c, "faction:oak", "draft faction").contains("Saved as")
+    assert entry_label(a.s, a.c, "faction:oak", "group").is_empty()
+}
+
+test "Q18 compose in one editor without exposing a parked note or losing text to a mode switch" {
+    let a = fixture()?
+    let other = open_for(11)
+    refresh(mut other, a.c, context())
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Local note"))?
+    let id = selected(a.s)
+    assert directory_ids(a.s, a.c).contains(id) && !directory_ids(other, a.c).contains(id)
+    assert (try select(mut other, a.c, id)).is_err()
+    local(mut a, .Open("session:s"))?
+    client.set_input(mut a.c, 0, client.Editor { composition: "雪", focus: "session:s/text/0" })
+    assert (try local(mut a, .Document)).is_err()
+    assert !a.s.form.reading.contains("document") && client.composing(a.c, 0)
+    select(mut other, a.c, "session:s")?
+    assert update(mut other, mut a.c, context(), .Document)? is .None
+    assert other.form.reading.contains("document") && !a.s.form.reading.contains("document")
+    assert client.composing(a.c, 0) && !a.sent
+}

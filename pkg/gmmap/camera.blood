@@ -1,6 +1,5 @@
 namespace gmmap;
 
-priv const CONTROLS: f32 = 120.0
 priv const RADIUS: f64 = 11.0
 
 @derive(Copy, std.Eq)
@@ -19,9 +18,32 @@ priv struct Transform {
     scale: f64,
 }
 
+pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
+    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    resize(mut s, width, height)
+}
+
+pub fn accessible(mut s: State, trusted: bool) {
+    if !trusted && s.trusted {
+        cancel(mut s)
+        clear_sheet(mut s)
+        reset_art(mut s.art, s.board.map.image)
+    }
+    s.trusted = trusted
+}
+
+/// Tools and hit testing use the same rectangle. Changing axis or scale
+/// cancels a captured preview before a pointer can land in a new basis.
 pub fn resize(mut s: State, w: f32, h: f32) {
-    let width = std.f32.max(1.0, w)
-    let height = std.f32.max(1.0, h - CONTROLS)
+    s.width = std.f32.max(1.0, w)
+    s.height = std.f32.max(1.0, h)
+    let editing = s.layers.pane != .Closed
+    let controls = if editing { std.f32.min(h * 0.5, s.theme.control * 11.0) }
+        else { std.f32.clamp(h * 0.42, s.theme.control * 2.0, s.theme.control * 4.0) }
+    let rail = if editing { std.f32.min(w * 0.54, 318.0 * s.theme.scale) }
+        else { std.f32.min(w * 0.4, 148.0 * s.theme.scale) }
+    let width = if s.vertical { std.f32.max(1.0, w - rail) } else { s.width }
+    let height = if s.vertical { s.height } else { std.f32.max(1.0, h - controls) }
     if s.camera.w == width && s.camera.h == height { return }
     cancel(mut s)
     s.camera.w = width
@@ -94,15 +116,15 @@ priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
 }
 
 pub fn view(s: State, c: client.State) -> client.View {
-    if s.board.id.is_empty() || c.cache.stale { return client.View {} }
+    if s.board.id.is_empty() || c.cache.stale || c.shielded { return client.View { editor: s.editor } }
     let m = s.board.map
     let t = transform(s.camera, m)
     let lo = sample(t, 0.0, 0.0)
     let hi = sample(t, s.camera.w, s.camera.h)
     client.View {
-        map: s.board.id.clone(), geometry: s.board.version.clone(),
+        editor: s.editor, map: s.board.id.clone(), geometry: s.board.version.clone(),
         left: std.f64.max(0.0, lo.x.ceil()).to_u64(), top: std.f64.max(0.0, lo.y.ceil()).to_u64(),
         right: std.num.min(m.width, hi.x.to_u64()), bottom: std.num.min(m.height, hi.y.to_u64()),
-        radius: (RADIUS / t.scale).ceil().to_u64(), typing: !c.editor.composition.is_empty(),
+        radius: (RADIUS / t.scale).ceil().to_u64(), typing: client.composing(c, s.editor),
     }
 }

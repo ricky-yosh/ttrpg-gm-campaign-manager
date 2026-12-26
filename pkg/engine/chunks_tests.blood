@@ -2,7 +2,8 @@ namespace engine
 
 priv fn media_peer(id: u64) -> wire.Session {
     wire.Session {
-        id, role: "data", caller: "local", generation: "1", editor: true, capabilities: ["state.read", "media.write"],
+        id, role: "data", caller: "local", generation: "1", editor: true,
+        capabilities: ["state.read", "media.write", "media.upload", "media.read", "media.release"],
         packageId: "fixture", campaign: "trial", epoch: "1", nonce: "owner",
     }
 }

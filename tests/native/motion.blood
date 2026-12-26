@@ -1,0 +1,611 @@
+namespace trial;
+
+// Row-major public planes for the 4x4 bridge. These checks do not import
+// the projector, the presenter or the movement and fog implementations.
+priv const BRIDGE: str = "TOOOOFFFFFFFFFFF"
+priv const EXPOSED: str = "OOOOOOOFFFOFFFFF"
+priv const MOVED: str = "OOOTOFFFFFFFFFFF"
+priv const REVEALED: str = "TOOOOOOFFFOFFFFF"
+priv fn bridge(pattern: str, frame: u64, redraw: bool) -> Plane {
+    assert pattern.len() == 16
+    let pixels = pattern.replace("O","000000").replace("T","00665e").replace("F","112c2d").replace("W","ffffff")
+    Plane { width: 4, height: 4, pixels, frame, redraw }
+}
+priv fn bridge_scope() -> str {
+    obj().s("map","map:m").s("token","token:t").put("reveal",flag(true))
+        .put("bounds",json("[[0,0,4],[1,0,3],[2,2,3]]")).raw()
+}
+
+priv fn bridge_fixture(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let needle = if twin { "NEEDLE-B" } else { "NEEDLE-A" }
+    let records = obj()
+        .put("map:m",obj().s("name",needle).n("width",4).n("height",4).n("fogWidth",4).n("fogHeight",4))
+        .put("fog:f",obj().s("map","map:m").s("cells","f800"))
+        .put("npc:needle",obj().s("name",needle))
+        .put("note:needle",obj().s("session","session:one").s("text",needle))
+        .put("token:t",obj().s("map","map:m").put("hidden",flag(false)).n("x",0).n("y",0).s("label",needle))
+        .put("token:trap",obj().s("map","map:m").put("hidden",flag(true)).n("x",1).n("y",1).s("label",needle).s("target","npc:needle"))
+    let saved = t.change("bridge",records,guards(records.keys(),"0").s("session:one","1"),true)
+    assert saved.text("revision") == "2"
+    event("motion-fixture",obj().n("width",4).n("height",4).put("twin",flag(twin)))
+}
+priv fn motion_point(req: J, n: u64, x: u64, y: u64) -> J {
+    req.n("number",n).put("x",json("${x}.5")).put("y",json("${y}.5"))
+}
+priv fn motion_input(t: Trial, tool: str, key: str) -> J {
+    let req = t.token().n("gesture",t.control.decision+1).s("host","1.1.7.0")
+        .n("frame",1).s("digest",bridge_digest(bridge(BRIDGE,1,true))).s("tool",tool).s("key",key)
+    motion_point(req,0,0,if tool == "move" { 0 } else { 1 })
+}
+
+priv fn bridge_digest(view: Plane) -> str { fingerprint(view.pixels,4,4) }
+priv fn approved_bridge(mut t: Trial, pattern: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    approved_selection(mut t,pattern,[])
+}
+priv fn approved_selection(mut t: Trial, pattern: str, art: Vec<str>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let stage = t.token().s("source","map:m").s("scope",bridge_scope())
+    if !art.is_empty() { stage = stage.put("art",words(art)) }
+    let staged = t.control.call("presenter.stage",stage)
+    let image = bridge(pattern,1,true)
+    let ground = bridge(EXPOSED,1,true)
+    assert staged.text("scope") == bridge_scope() && !staged.yes("reviewed")
+    assert staged.text("digest") == bridge_digest(image) && staged.text("exposedDigest") == bridge_digest(ground)
+    let proof = staged.only(["generation","stage","digest","scopeDigest"])
+    assert proof.text("scopeDigest").len() == 64 && !proof.text("stage").is_empty()
+    t.preview(proof.without(["scopeDigest"]),image)
+    t.control.deny("presenter.review",proof,"presenter.state")
+    let read = proof.only(["generation","stage"]).n("offset",0)
+    let exposed = t.control.call("presenter.preview",read.put("exposed",flag(true)))
+    assert exposed == read.n("width",4).n("height",4).s("pixels",ground.pixels).s("digest",bridge_digest(ground))
+    t.control.deny("presenter.review",proof.s("scopeDigest",bridge_digest(image)),"conflict.version")
+    let reviewed = t.control.call("presenter.review",proof)
+    assert reviewed == staged.n("sequence",staged.num("sequence")+1).put("reviewed",flag(true))
+    t.quiet()
+    proof
+}
+priv fn check_live(mut t: Trial, pattern: str, frame: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let current = t.status()
+    let image = bridge(pattern,frame,true)
+    assert current.text("live") == bridge_digest(image) && current.num("frame") == frame
+    let read = t.token().s("stage","$frame").n("offset",0)
+    let plane = t.control.call("presenter.live",read)
+    assert plane == read.n("width",4).n("height",4).s("pixels",image.pixels).s("digest",bridge_digest(image))
+}
+priv fn publish_bridge(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    bridge_fixture(mut t,twin)
+    t.begin_view()
+    let proof = approved_bridge(mut t,BRIDGE)
+    let pending = t.control.call("presenter.publish",proof)
+    assert pending.yes("pending") && pending.num("pendingFrame") == 1 && pending.text("live").is_empty()
+    let _ = t.expect(bridge(BRIDGE,1,true),false)
+    let current = t.status()
+    assert current.text("mode") == "running" && current.text("liveScope") == bridge_scope()
+    assert !current.yes("reviewed") && current.text("stage").is_empty() && !current.yes("pending")
+    check_live(mut t,BRIDGE,1)
+}
+priv fn moving(req: J, pattern: str, frame: u64, terminal: bool, redraw: bool) -> Plane {
+    let view = bridge(pattern,frame,redraw)
+    view.motion = obj().n("basis",req.num("frame")).n("gesture",req.num("gesture"))
+        .n("number",req.num("number")+1).put("terminal",flag(terminal))
+    view
+}
+
+priv fn unchanged(mut t: Trial, before: J, req: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.state() == before
+    assert t.gm_data("receipt.get",req.only(["key"])) == obj().put("receipt",J {})
+}
+priv fn one_group(mut t: Trial, before: J, key: str, method: str, id: str, body: J, history: J)
+    -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let after = t.state()
+    let revision = "${decimal(before.get("head").text("revision"))+1}"
+    let expected = receipt_expected(key,revision,[id.clone()])
+    assert t.gm_data("receipt.get",by_key(key)) == obj().put("receipt",expected)
+    assert after.get("head") == before.get("head").s("revision",revision) && after.get("stacks") == history
+    let changed = row(id,body).s("version",revision)
+    assert after.get("rows") == before.get("rows").put(id,changed)
+    let groups = after.get("activity").get("groups").list()
+    let n = groups.len()-1
+    assert array(groups.slice(0,n)) == before.get("activity").get("groups")
+    let last = groups[n]
+    assert last.text("revision") == revision && last.text("key") == key && last.text("method") == method
+    assert last.get("changes").len() == 1
+    let change = last.get("changes").at(0)
+    assert change.get("before") == before.get("rows").get(id) && change.get("after") == changed
+    let cursor = t.binding.only(["epoch"]).s("after",before.get("head").text("revision"))
+    let page = t.gm_data("state.watch",cursor)
+    assert page.text("revision") == revision && json(page.text("data")).get("groups") == array([last.clone()])
+    event("motion-commit",expected.s("method",method))
+    after
+}
+priv fn saved_motion(mut t: Trial, before: J, req: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let moveToken = req.text("tool") == "move"
+    let id = if moveToken { "token:t" } else { "fog:f" }
+    let prior = before.get("rows").get(id).get("body")
+    let body = if moveToken { prior.n("x",3) } else { prior.s("cells","fe20") }
+    let key = req.text("key")
+    let history = stacks(["bridge",key.clone()],[])
+    one_group(mut t,before,key,if moveToken { "token.move" } else { "fog.edit" },id,body,history)
+}
+priv fn motion_sample(mut t: Trial, req: J, pattern: str, frame: u64, redraw: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let method = if req.num("number") == 0 { "presenter.live.begin" } else { "presenter.live.sample" }
+    let pending = t.control.call(method,req)
+    assert pending.num("gesture") == req.num("gesture") && pending.num("frame") == 1
+    let _ = t.expect(moving(req,pattern,frame,false,redraw),false)
+    check_live(mut t,BRIDGE,1)
+}
+priv fn begin_move(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let start = motion_input(t,"move","live-move")
+    let motion = t.control.call("presenter.live.begin",start)
+    assert motion.num("gesture") == start.num("gesture") && !motion.yes("pending")
+    t.quiet()
+    start
+}
+priv fn restored_bridge(effect: J) {
+    let expected = bridge(BRIDGE,1,true)
+    assert effect.num("width") == 4 && effect.num("height") == 4
+    assert effect.text("rgbHash") == sha(unhex(expected.pixels))
+}
+priv fn expect_revert(mut t: Trial, through: u64, redraw: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let events = t.drain()
+    t.fence += 1
+    let receipt = fence_reply(t.generation,"cancel",t.fence,1,bridge_digest(bridge(BRIDGE,1,true)))
+    let end = check_fence(events,0,through,receipt,redraw)
+    if redraw { restored_bridge(events[1]) }
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let current = t.status()
+    assert current.text("mode") == "running" && current.num("gesture") == 0
+    check_live(mut t,BRIDGE,1)
+}
+
+// Read and discard the reply without updating the caller's sequence, cached
+// state or receipt. Only the recorded key can reconcile the outcome.
+priv fn lose_motion_reply(mut peer: Peer, method: str, req: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let id = peer.send_request(method,req,"")
+    let response = peer.read()
+    while !response.has("id") {
+        assert response.text("method") == "state.changed"
+        response = peer.read()
+    }
+    assert response.text("id") == id && response.has("result")
+    event("motion-reply-lost",obj().s("method",method).s("rpcId",id))
+}
+priv fn motion_history(mut t: Trial, saved: J, req: J, frame: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let previous = saved.clone()
+    for undo in [true,false] {
+        let (key,target,pattern,cells) = if undo {
+            ("undo",req.text("key"),BRIDGE,"f800")
+        } else { ("redo","undo",REVEALED,"fe20") }
+        let request = reversal(t,key,target).s("reviewedHead",previous.get("head").text("revision"))
+        let method = "history.$key"
+        lose_motion_reply(mut t.control,method,request)
+        let history = if undo { stacks(["bridge"],["undo"]) } else { stacks(["bridge","redo"],[]) }
+        let expected = previous.get("rows").get("fog:f").get("body").s("cells",cells)
+        let after = one_group(mut t,previous,key,method,"fog:f",expected,history)
+        let receipt = t.gm_data("receipt.get",by_key(key)).get("receipt")
+        assert t.control.call(method,request) == receipt && t.state() == after
+        previous = after
+        t.quiet()
+        let _ = approved_bridge(mut t,pattern)
+        check_live(mut t,REVEALED,frame)
+    }
+}
+priv fn approved_motion(mut t: Trial, reveal: bool, cancel: bool, lost: bool, twin: bool)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,twin)
+    let before = t.state()
+    let start = if reveal { motion_input(t,"reveal","live-reveal") } else { begin_move(mut t) }
+    let frame: u64 = if reveal { 6 } else { 4 }
+    let (finish,pattern) = if reveal {
+        motion_sample(mut t,start,BRIDGE,2,false)
+        motion_sample(mut t,motion_point(start,1,1,1),"TOOOOOFFFFFFFFFF",3,true)
+        motion_sample(mut t,motion_point(start,2,2,1),"TOOOOOOFFFFFFFFF",4,true)
+        motion_sample(mut t,motion_point(start,3,2,2),REVEALED,5,true)
+        (motion_point(start,4,2,1),REVEALED)
+    } else {
+        motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
+        motion_sample(mut t,motion_point(start,2,2,0),"WWTOOFFFFFFFFFFF",3,true)
+        (motion_point(start,3,3,0),MOVED)
+    }
+    unchanged(mut t,before,start)
+    if cancel {
+        assert t.control.call("presenter.live.cancel",finish).text("action") == "cancel"
+        expect_revert(mut t,frame-1,true)
+        t.control.deny("presenter.live.release",finish,"conflict.version")
+        unchanged(mut t,before,start)
+        t.quiet()
+        return
+    }
+    if lost { lose_motion_reply(mut t.control,"presenter.live.release",finish) }
+    else {
+        let result = t.control.call("presenter.live.release",finish)
+        assert result.text("action") == "release" && result.num("gesture") == 0 && result.num("frame") == 1
+    }
+    let _ = t.expect(moving(finish,pattern,frame,true,!reveal),false)
+    check_live(mut t,pattern,frame)
+    let saved = saved_motion(mut t,before,start)
+    t.control.deny("presenter.live.release",finish,"conflict.version")
+    t.control.deny("presenter.live.cancel",finish,"conflict.version")
+    t.quiet()
+    assert t.state() == saved
+    if reveal { motion_history(mut t,saved,start,frame) }
+}
+
+priv fn held_motion(generation: str, view: Plane) -> J {
+    header(generation,view,0).only(["generation","frame","digest"]).put("motion",view.motion)
+}
+priv fn saturated_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let start = begin_move(mut t)
+    relay.command("ack\n")
+    let first = motion_point(start,1,1,0)
+    let sample = moving(first,"WTOOOFFFFFFFFFFF",2,false,true)
+    assert t.control.call("presenter.live.sample",first).yes("pending")
+    let visible = relay.take()
+    assert visible == "${held_motion(t.generation,sample).raw()}\n"
+    for n in 2..=32 {
+        let req = motion_point(start,n,if n%2 == 0 { 2 } else { 1 },0)
+        let result = t.control.call("presenter.live.sample",req)
+        assert result.yes("pending") && result.num("frame") == 1
+    }
+    let finish = motion_point(start,33,3,0)
+    let terminal = moving(finish,MOVED,3,true,true)
+    assert t.control.call("presenter.live.release",finish).yes("pending")
+    t.control.deny("presenter.live.sample",motion_point(start,34,2,0),"conflict.version")
+    relay.inject(true,visible)
+    let final = relay.take()
+    assert final == "${held_motion(t.generation,terminal).raw()}\n"
+    relay.inject(true,final)
+    let events = t.drain()
+    let middle = check_delivery(events,t.generation,0,sample)
+    let end = check_delivery(events,t.generation,middle,terminal)
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    check_live(mut t,MOVED,3)
+    let _ = saved_motion(mut t,before,start)
+    relay.inject(true,visible)
+    relay.inject(true,final)
+    t.quiet()
+    t.end_view()
+    relay.disconnect()
+}
+
+// Fence the release at each distinct ordering point. "applied" withholds
+// the ACK after the receiver swap. "unswapped" withholds the actual frame.
+priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let start = begin_move(mut t)
+    motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
+    let finish = motion_point(start,2,3,0)
+    let terminal = moving(finish,MOVED,3,true,true)
+    let submitted = order != "before"
+    let applied = order == "applied"
+    let packet = ""
+    let lookup = ""
+    if submitted {
+        relay.command(if applied { "ack\n" } else { "image\n" })
+        lose_motion_reply(mut t.control,"presenter.live.release",finish)
+        packet = relay.take()
+        let expected = if applied { held_motion(t.generation,terminal) } else {
+            let deadline = json(packet).num("deadline")
+            assert deadline > 0 && deadline <= now()+2000
+            header(t.generation,terminal,deadline).n("offset",0).s("pixels",terminal.pixels).put("motion",terminal.motion)
+        }
+        assert packet == "${expected.raw()}\n"
+        lookup = t.editor.send_request("receipt.get",start.only(["key"]),"")
+    }
+    let blank = action == "blank"
+    let control = t.token().n("sequence",start.num("gesture")+1)
+    let pending = t.control.call("presenter.$action",control)
+    assert pending.yes("pending") && pending.text("action") == action && pending.num("gesture") == 0
+    let heldFrame: u64 = if blank { 0 } else if applied { 3 } else { 1 }
+    let heldDigest = if blank { "" } else if applied { bridge_digest(terminal) } else { start.text("digest") }
+    let receipt = fence_reply(t.generation,action,1,heldFrame,heldDigest)
+    if applied {
+        let sealed = relay.take()
+        assert sealed == "${receipt.raw()}\n"
+        relay.inject(true,sealed)
+    }
+    let events = t.drain()
+    let i = if applied { check_delivery(events,t.generation,0,terminal) } else { 0 }
+    let end = check_fence(events,i,if submitted { 3 } else { 2 },receipt,blank || !applied)
+    if !blank && !applied { restored_bridge(events[i+1]) }
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let held = t.status()
+    assert held.text("mode") == if blank { "blank" } else { "paused" }
+    assert held.text("live") == heldDigest && held.num("frame") == heldFrame
+    assert held.yes("canContinue") == (!blank && (!submitted || applied))
+    if submitted {
+        // No receipt is consumed before the confirmed audience fence.
+        let saved = t.editor.response(lookup,"")
+        assert saved == obj().put("receipt",receipt_expected(start.text("key"),"3",["token:t"]))
+        let _ = saved_motion(mut t,before,start)
+        relay.inject(applied,packet)
+        if applied { t.quiet() } else {
+            let late = t.drain()
+            assert late == [wire(json(packet)),wire(lease(t.generation,t.deadline))]
+        }
+    } else { unchanged(mut t,before,start) }
+    t.control.deny("presenter.live.release",finish,"conflict.version")
+    t.control.deny("presenter.live.cancel",finish,"conflict.version")
+    assert t.control.call("presenter.$action",control) == held
+    t.quiet()
+    assert t.status() == held
+    if !blank { check_live(mut t,if applied { MOVED } else { BRIDGE },heldFrame) }
+    t.end_view()
+    relay.disconnect()
+}
+
+priv fn motion_denials(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let pristine = t.status()
+    let req = motion_input(t,"move","live-move")
+    for method in strings(t.cli("catalog.methods",obj())) { assert !method.starts_with("presenter.") }
+    for action in ["begin","sample","release","cancel"] {
+        let method = "presenter.live.$action"
+        t.data.deny(method,req,"access.denied")
+        t.editor.deny(method,req,"access.denied")
+        let _ = t.refuse(method,req,"method.not_found")
+    }
+    let hidden = t.token().s("source","map:m").s("scope",bridge_scope().replace("token:t","token:trap"))
+    t.control.deny("presenter.stage",hidden,"access.denied")
+    t.control.deny("presenter.live.begin",req.s("host","another"),"invalid.params")
+    t.control.deny("presenter.live.begin",req.n("distance",99),"invalid.params")
+    t.control.deny("presenter.live.begin",req.s("generation",repeat("a",32)),"conflict.version")
+    t.control.deny("presenter.live.begin",req.s("digest",repeat("b",64)),"conflict.version")
+    assert t.status() == pristine
+    t.quiet()
+    let start = begin_move(mut t)
+    let sample = motion_point(start,1,1,0)
+    let invalid = motion_point(start,2,2,2)
+    t.control.deny("presenter.live.sample",sample.s("host","1.1.7.1"),"access.denied")
+    t.control.deny("presenter.live.sample",sample.s("tool","reveal"),"access.denied")
+    t.control.deny("presenter.live.cancel",sample.s("key","forged"),"access.denied")
+    t.quiet()
+    motion_sample(mut t,sample,"WTOOOFFFFFFFFFFF",2,true)
+    t.control.deny("presenter.live.sample",sample,"conflict.version")
+    t.control.deny("presenter.live.release",invalid,"access.denied")
+    expect_revert(mut t,2,true)
+    unchanged(mut t,before,start)
+    let retry = begin_move(mut t)
+    t.control.deny("presenter.live.sample",motion_point(retry,2,1,0),"conflict.version")
+    expect_revert(mut t,2,false)
+    let instant = begin_move(mut t)
+    t.control.deny("presenter.live.release",motion_point(instant,1,3,3),"access.denied")
+    expect_revert(mut t,2,false)
+    unchanged(mut t,before,start)
+}
+priv fn motion_modes(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let token = t.token()
+    assert t.control.call("presenter.pause",token).yes("pending")
+    let _ = t.expect_hold(1,bridge_digest(bridge(BRIDGE,1,true)))
+    let held = motion_input(t,"move","paused")
+    t.control.deny("presenter.live.begin",held,"presenter.state")
+    t.quiet()
+    assert t.control.call("presenter.blank",token).yes("pending")
+    let events = t.drain()
+    let end = check_fence(events,0,1,fence_reply(t.generation,"blank",2,0,""),true)
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let black = motion_input(t,"move","blank")
+    t.control.deny("presenter.live.begin",black,"access.denied")
+    t.quiet()
+    t.end_view()
+    t.control.deny("presenter.live.begin",black,"conflict.version")
+    t.begin_view()
+    t.control.deny("presenter.live.begin",black,"conflict.version")
+    unchanged(mut t,before,black)
+    t.quiet()
+}
+priv fn motion_disconnect(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let start = begin_move(mut t)
+    motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
+    let release = motion_point(start,2,3,0)
+    t.editor.close()
+    t.control.deny("presenter.live.release",release,"conflict.version")
+    let read = t.token().s("stage","1").n("offset",0)
+    t.control.deny("presenter.live",read,"access.denied")
+    t.ensure_editor()
+    expect_revert(mut t,2,true)
+    unchanged(mut t,before,start)
+    t.control.deny("presenter.live.release",release,"conflict.version")
+    t.quiet()
+}
+
+priv fn private_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let private = mutation(t.binding,"private-move",guards(["map:m","token:t"],"2"))
+        .s("id","token:t").s("map","map:m").n("x",3).n("y",0).s("actor","human")
+    let _ = t.gm_data("token.move",private)
+    let moved = saved_motion(mut t,before,private.s("tool","move"))
+    t.quiet()
+    let reveal = mutation(t.binding,"private-reveal",guards(["map:m","fog:f"],"2"))
+        .s("id","fog:f").s("map","map:m").n("value",1).s("actor","agent").put("runs",json("[[1,1,2]]"))
+    let _ = t.cli("fog.edit",reveal)
+    let fog = moved.get("rows").get("fog:f").get("body").s("cells","fc00")
+    let history = stacks(["clue-v1","bridge","private-move","private-reveal"],[])
+    let _ = one_group(mut t,moved,"private-reveal","fog.edit","fog:f",fog,history)
+    t.quiet()
+    check_live(mut t,BRIDGE,1)
+    let stale = motion_input(t,"move","stale")
+    t.control.deny("presenter.live.begin",stale,"conflict.version")
+    let _ = approved_bridge(mut t,"OOOTOOFFFFFFFFFF")
+    assert t.status().text("liveScope").is_empty()
+    check_live(mut t,BRIDGE,1)
+}
+priv fn motion_race(mut t: Trial, subject: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    publish_bridge(mut t,false)
+    let start = begin_move(mut t)
+    motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
+    let text = t.body("note:one").s("text","typed privately")
+    let _ = t.change("typing",obj().put("note:one",text),guards(["note:one","session:one"],"1"),false)
+    assert t.status().num("gesture") == start.num("gesture")
+    t.quiet()
+    motion_sample(mut t,motion_point(start,2,2,0),"WWTOOFFFFFFFFFFF",3,true)
+    if subject == "fog" {
+        let request = mutation(t.binding,"change-fog",guards(["map:m","fog:f"],"2"))
+            .s("id","fog:f").s("map","map:m").n("value",0).put("runs",json("[[0,1,2]]"))
+        let _ = t.cli("fog.edit",request)
+    } else if subject == "token" {
+        let token = t.body("token:t").put("hidden",flag(true))
+        let _ = t.change("hide",obj().put("token:t",token),guards(["token:t","map:m"],"2"),false)
+    } else {
+        let map = t.body("map:m").n("originX",1)
+        let _ = t.change("geometry",obj().put("map:m",map),guards(["map:m"],"2"),false)
+    }
+    expect_revert(mut t,3,true)
+    assert t.status().text("liveScope").is_empty()
+    t.control.deny("presenter.live.release",motion_point(start,3,3,0),"conflict.version")
+    assert t.data.get("state.head").text("revision") == "4"
+    assert t.gm_data("receipt.get",start.only(["key"])).get("receipt").value.is_null()
+    t.quiet()
+}
+
+priv fn motion_loss(mut t: Trial, kind: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    publish_bridge(mut t,false)
+    let before = t.state()
+    let start = begin_move(mut t)
+    motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
+    let finish = motion_point(start,2,3,0)
+    if kind == "terminal" {
+        relay.command("ack\n")
+        let terminal = moving(finish,MOVED,3,true,true)
+        assert t.control.call("presenter.live.release",finish).yes("pending")
+        assert relay.take() == "${held_motion(t.generation,terminal).raw()}\n"
+        let events = t.blank()
+        let end = check_delivery(events,t.generation,0,terminal)
+        assert end+1 == events.len() && events[end] == blank_event()
+        assert now() >= events[0].get("value").num("deadline") && now() < t.deadline
+        let _ = saved_motion(mut t,before,start)
+    } else if kind == "owner" {
+        // Close the CLI bridge first, then prevent a data-disconnect
+        // callback from rolling back the gesture before the simulated crash.
+        t.data.close()
+        assert t.bridge.finish().code == 0
+        t.owner.suspend()
+        assert t.kill() == [blank_event()]
+        t.launch()
+    } else {
+        if kind == "control" { assert OS.shutdown(t.control.fd(),1) == 0 }
+        if kind == "display" { relay.disconnect() }
+        if kind == "lease" { t.owner.suspend() }
+        assert t.blank() == [blank_event()]
+        if kind == "lease" {
+            assert now() >= t.deadline
+            let renewal = t.token().n("deadline",now()+4500)
+            send(t.control.fd(),"${frame("late","presenter.renew",renewal).raw()}\n")
+            t.owner.resume()
+        }
+        if kind == "control" || kind == "lease" {
+            assert ready(t.control.fd(),30000)
+            t.editor.close()
+            reattach(mut t)
+        }
+    }
+    if kind != "display" { relay.disconnect() }
+    expect_stopped(mut t)
+    let saved = kind == "terminal"
+    let receipt = t.gm_data("receipt.get",start.only(["key"])).get("receipt")
+    if saved { assert receipt == receipt_expected(start.text("key"),"3",["token:t"]) }
+    else {
+        assert receipt.value.is_null() && t.data.get("state.head").text("revision") == "2"
+        assert t.snapshot() == before.get("rows")
+    }
+    t.begin_view()
+    t.control.deny("presenter.live.release",finish,"conflict.version")
+    t.quiet()
+    let pattern = if saved { MOVED } else { BRIDGE }
+    let proof = approved_bridge(mut t,pattern)
+    assert t.control.call("presenter.publish",proof).yes("pending")
+    let _ = t.expect(bridge(pattern,1,true),false)
+    check_live(mut t,pattern,1)
+}
+
+// The GM selects a fully transparent copy over a contrasting private
+// layer. Neither the unselected source nor its coordinates are approved.
+priv fn bridge_art(mut t: Trial, method: str, key: str, params: J, guards: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = t.snapshot()
+    let versions = obj()
+    for id in guards {
+        versions = versions.s(id,if rows.has(id) { rows.get(id).text("version") } else { "0" })
+    }
+    let request = mutation(t.binding,key,versions).merge(params)
+    let receipt = if method == "art.eligibility" { t.control.call(method,request) } else { t.gm_data(method,request) }
+    assert receipt.text("key") == key
+}
+priv fn placement_guards(name: str) -> Vec<str> {
+    ["map:m","stack:m","layer:$name","source:$name","placement:$name"]
+}
+priv fn place_art(mut t: Trial, name: str, pixels: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let source = "source:$name"
+    let bytes = unhex("43474d52474241310000000100000001$pixels")
+    let hash = sha(bytes)
+    let data = by_id(source).s("version","0").s("digest",hash).n("size",bytes.len()).n("offset",0)
+        .s("hex",std.text.to_hex(bytes))
+    assert t.gm_data("media.putPart",data).yes("complete")
+    let image = by_id(source).s("digest",hash).n("width",1).n("height",1)
+    bridge_art(mut t,"source.import","source-$name",image,[source.clone()])
+    let layer = by_id("layer:$name").s("map","map:m").s("name","$name private label").s("kind","artwork")
+    bridge_art(mut t,"layer.create","layer-$name",layer,["map:m","stack:m","layer:$name"])
+    let place = by_id("placement:$name").s("map","map:m").s("parent","layer:$name").s("source",source).n("x",1).n("y",1)
+    bridge_art(mut t,"placement.place","place-$name",place,placement_guards(name))
+}
+priv fn clear_paint(mut t: Trial, key: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let permit = by_id("placement:paint").s("map","map:m").put("eligible",flag(true))
+    bridge_art(mut t,"art.eligibility",key,permit,placement_guards("paint"))
+}
+priv fn move_copy(mut t: Trial, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = by_id("placement:$name").s("map","map:m").n("x",2).n("y",1)
+    bridge_art(mut t,"placement.move","move-$name",request,placement_guards(name))
+}
+priv fn motion_art(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    bridge_fixture(mut t,twin)
+    let private = if twin { "ff0066" } else { "66ff00" }
+    let header = "43474d52474241310000000100000001"
+    // Reject hidden channel data and trailers at admission. The canonical
+    // transparent paint used below contains no private byte.
+    for invalid in ["$header${private}00","${header}00000000$private"] {
+        t.data.deny("media.put",image_data(unhex(invalid)),"invalid.params")
+    }
+    place_art(mut t,"under","${private}ff")
+    place_art(mut t,"paint","00000000")
+    clear_paint(mut t,"approve-first")
+    t.begin_view()
+    let selected: Vec<str> = ["placement:paint"]
+    let hidden = t.token().s("source","map:m").s("scope",bridge_scope()).put("art",words(["placement:under"]))
+    t.control.deny("presenter.stage",hidden,"access.denied")
+    let first = approved_selection(mut t,BRIDGE,selected)
+    move_copy(mut t,"under")
+    let retained = t.status()
+    assert retained.yes("reviewed") && !retained.yes("stale")
+    t.quiet()
+    assert t.control.call("presenter.publish",first).yes("pending")
+    let _ = t.expect(bridge(BRIDGE,1,true),false)
+    let reveal = motion_point(motion_input(t,"reveal","under"),0,1,1)
+    motion_sample(mut t,reveal,"TOOOOOFFFFFFFFFF",2,true)
+    let moved = motion_point(reveal,1,2,1)
+    motion_sample(mut t,moved,"TOOOOOOFFFFFFFFF",3,true)
+    let _ = t.control.call("presenter.live.cancel",moved)
+    expect_revert(mut t,3,true)
+    let old = approved_selection(mut t,BRIDGE,selected)
+    move_copy(mut t,"paint")
+    let stale = t.status()
+    assert stale.yes("stale") && !stale.yes("reviewed") && stale.text("liveScope").is_empty()
+    t.control.deny("presenter.publish",old,"conflict.version")
+    t.control.deny("presenter.stage",hidden.put("art",words(selected)),"access.denied")
+    t.quiet()
+    clear_paint(mut t,"approve-fresh")
+    let fresh = approved_selection(mut t,BRIDGE,selected)
+    assert fresh.text("stage") != old.text("stage")
+    assert t.control.call("presenter.publish",fresh).yes("pending")
+    let _ = t.expect(bridge(BRIDGE,4,false),false)
+    check_live(mut t,BRIDGE,4)
+}

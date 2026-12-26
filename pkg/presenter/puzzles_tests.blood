@@ -4,7 +4,7 @@ priv const GAME: str = "ffab1234567890ab1234567890ab1234"
 
 priv fn review_puzzle(mut h: Trial) -> str fails { contract.Problem } {
     let clue = Candidate { width: 2, height: 2, pixels: B, puzzleSession: GAME }
-    let request = std.json.encode(Stage { generation: G1, source: "puzzle:${GAME}_1" })
+    let request = std.json.encode(Stage { generation: G1, sequence: h.owner.sequence+1, source: "puzzle:${GAME}_1" })
     let _ = handle(mut h.owner, 7, 100, "presenter.stage", request, "", clue, h.rows, sha)?
     let s = status(h.owner, h.rows)
     let proof = std.json.encode(Approval { generation: G1, stage: s.stage, digest: s.digest })

@@ -22,7 +22,7 @@ priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> 
         cancel(mut s)
         return .None
     }
-    if s.gesture.active && !s.gesture.keyboard { return .None }
+    if !s.layers.form.method.is_empty() || (s.gesture.active && !s.gesture.keyboard) { return .None }
     if k == .Home {
         cancel(mut s)
         fit(mut s.camera)
@@ -46,6 +46,7 @@ priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> 
     let m = s.board.map
     if !s.gesture.active {
         let p = sample(transform(s.camera, m), s.camera.w / 2.0, s.camera.h / 2.0)
+        if map_tool(s.tool) { p = art_focus(s)? }
         if s.tool == .Move {
             let .Some(i) = find(s.board, s.marker) else { return .None }
             p = center(m, s.marker.starts_with("token:"), s.board.markers[i].point)
@@ -58,14 +59,26 @@ priv fn key(mut s: State, c: client.State, ctx: gmview.Context, k: ui.KeyIn) -> 
     let step = if s.tool == .Move && s.marker.starts_with("token:") && m.snap { m.gridSize.to_f64() } else { 1.0 }
     p.x += dx * (if fog { m.width.to_f64() / m.fogWidth.to_f64() } else { step })
     p.y += dy * (if fog { m.height.to_f64() / m.fogHeight.to_f64() } else { step })
-    if inside(m, p) { preview(mut s.gesture, p, s.tool)? }
+    if inside(m, p) {
+        if map_tool(s.tool) { sample_art(mut s, p)? }
+        else { preview(mut s.gesture, p, s.tool)? }
+    }
     .None
 }
 
 priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputEvent) -> gmview.Effect fails { contract.Problem } {
+    if !s.layers.form.method.is_empty() {
+        if e.kind is .Key { key: .Escape, .. } | .Cancel { cancel(mut s) }
+        return .None
+    }
     let t = transform(s.camera, s.board.map)
     let p = sample(t, e.x, e.y)
     match e.kind {
+        .Move if !s.gesture.active && (s.tool is .Paint | .Erase) => {
+            s.layers.hover = if inside(s.board.map, p) { .Some(p) } else { .None }
+        }
+        .Leave => s.layers.hover = .None
+        .Down { button: .Left, .. } if point_mode(s) => add_point(mut s, c, ctx, p)?
         .Down { button: .Left, .. } => begin(mut s, c, ctx, p, false)?
         .Move if s.gesture.active && !s.gesture.keyboard => {
             if s.tool == .Pan {
@@ -73,6 +86,8 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
                 let dy = (p.y - s.gesture.origin.y) * t.scale
                 pan(mut s.camera, s.board.map, dx, dy)
                 s.gesture.origin = sample(transform(s.camera, s.board.map), e.x, e.y)
+            } else if map_tool(s.tool) {
+                sample_art(mut s, p)?
             } else if s.tool != .Author || inside(s.board.map, p) {
                 preview(mut s.gesture, p, s.tool)?
             }
@@ -86,6 +101,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         }
         .Wheel { dx, dy, .. } if !s.gesture.active => pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
         .Key { key: k, .. } => return key(mut s, c, ctx, k)?
+        .Blur if point_mode(s) => ()
         .Cancel | .Blur => cancel(mut s)
         _ => ()
     }
@@ -93,7 +109,43 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
 }
 
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
+    if (!s.trusted || c.isolated || c.shielded) && (msg is .Input(_) | .Art(_) | .Adjust(_) | .Pick | .Create | .Replace | .AddFog) {
+        cancel(mut s)
+        fail contract.Problem { kind: "access.denied" }
+    }
     match move msg {
+        .Art(action) => return art_update(mut s, c, ctx, move action) catch {
+            e => {
+                if s.gesture.active || s.layers.form.method.is_empty() { cancel(mut s) }
+                s.status = art_reason(e.kind)
+                .None
+            }
+        }
+        .Orientation => {
+            cancel(mut s)
+            s.vertical = !s.vertical
+            s.more = false
+            let width = s.width
+            let height = s.height
+            resize(mut s, width, height)
+        }
+        .More => {
+            s.more = !s.more
+            if !s.more { cancel(mut s) }
+        }
+        .Adjust(k) => {
+            if !s.more || !client.ready(c) || s.board.id.is_empty() ||
+                !(k is .Left | .Right | .Up | .Down || (s.gesture.keyboard && (k is .Enter | .Escape))) {
+                cancel(mut s)
+                return .None
+            }
+            return key(mut s, c, ctx, k) catch {
+                contract.Problem { kind, .. } => {
+                    cancel(mut s)
+                    fail contract.Problem { kind }
+                }
+            }
+        }
         .Pick => {
             cancel(mut s)
             discard_import(mut s)
@@ -108,6 +160,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Input(e) => return pointer(mut s, c, ctx, e) catch {
             contract.Problem { kind, .. } => {
                 cancel(mut s)
+                if map_tool(s.tool) {
+                    s.status = art_reason(kind)
+                    return .None
+                }
                 if kind == "limit.exceeded" { s.status = "Try a smaller brush or a shorter stroke." }
                 fail contract.Problem { kind }
             }

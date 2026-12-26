@@ -1,0 +1,166 @@
+namespace desktop;
+
+/// Exercise the real Plans selection, comparison and receipt path. The
+/// selected map change is intentionally not the most recent eligible key.
+priv fn with_plan() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.authoring = true
+    let body = std.json.encode(maps.MapRecord { name: "Town", width: 64, height: 64 })
+    s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1", body })
+    navigate(mut s, .Map)
+    refresh(mut s)
+    let offer = r#"{"id":"offer","version":"1","digest":"d","map":"map:m","expiresMs":100,"affected":["asset:a"]}"#
+    let asset = r#"{"id":"asset:a","name":"Inn","version":"1","origin":"gm","kind":"house","width":8,"height":8,"parts":[]}"#
+    let value = "{\"offers\":[$offer]}"
+    reply(mut s, .Author, gmview.Reply { method: "map.offers", value })?
+    let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Page("Review"))?
+    let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Review { id: "offer", version: "1" })?
+    let comparison = "{\"offer\":$offer,\"expected\":{\"map:m\":\"1\",\"scene:m\":\"0\"},\"before\":[],\"after\":[{\"id\":\"asset:a\",\"body\":$asset}]}"
+    reply(mut s, .Author, gmview.Reply { method: "map.review", value: comparison })?
+    let _ = gmauthor.update(mut s.author, mut s.c, s.ctx, .Apply { id: "offer", version: "1", digest: "d" })?
+    let receipt = contract.Receipt { key: "k1", revision: "2", versions: Map.new(), undoable: true }
+    reply(mut s, .Author, gmview.Reply { method: "map.apply", value: std.json.encode(receipt) })?
+    s.c.cache.cursor = 3
+    s.c.cache.latest = 3
+    s
+}
+
+priv fn displayed_reversal(s: State, redo: bool) -> gmauthor.Msg fails { contract.Problem } {
+    let panel = ui.View.empty<gmauthor.Msg>(320.0, 560.0)
+    gmauthor.draw(s.author, s.c, s.ctx, mut panel) { move msg => move msg }
+    for msg in panel.msgs {
+        if (redo && msg is .Redo(_)) || (!redo && msg is .Undo(_)) { return msg.clone() }
+    }
+    fail mismatch()
+}
+
+priv fn plan_review(mut s: State, move msg: gmauthor.Msg, keys: Keys) -> Reversal fails { contract.Problem } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Plan(move msg), mut cmds)?
+    let .Some(read) = s.ordinary.take() else { fail mismatch() }
+    assert read.method == "history.status" && read.port == .History && s.privateCall.is_none()
+    let .Call { params, .. } = read.effect else { fail mismatch() }
+    assert params == r#"{"eligibleOnly":true}"#
+    reply(mut s, read.port, gmview.Reply { method: read.method, value: std.json.encode(keys) })?
+    assert s.privateCall.is_none() && cmds.is_empty()
+    s.reverse.clone() ?? fail mismatch()
+}
+
+test "Plans Undo and Redo require fresh confirmation of exactly the displayed receipt" {
+    let s = with_plan()?
+    let cmds = ui.Cmds.new<Msg>()
+    client.edit(mut s.c, "note:private", "keep this draft")?
+    let drafts = s.c.drafts.clone()
+    s.table.current.mode = "paused"
+    s.table.current.frame = 4
+    s.table.current.live = "approved"
+    let live = s.table.current.clone()
+    let target = "k1"
+    for redo in [false, true] {
+        let keys = if redo { Keys { undo: [], redo: [target.clone(), "later"] } }
+            else { Keys { undo: [target.clone(), "later"], redo: [] } }
+        let msg = displayed_reversal(s, redo)?
+        let seen = plan_review(mut s, msg.clone(), keys)?
+        assert seen.target == target && reversal_prompt(s, seen).contains("this map change")
+        update(mut s, .Cancel, mut cmds)?
+        assert s.reverse.is_none() && s.privateCall.is_none()
+        let current = plan_review(mut s, msg.clone(), keys)?
+        assert (try update(mut s, .Reverse(seen), mut cmds)).is_err() && s.privateCall.is_none()
+        update(mut s, .Reverse(current.clone()), mut cmds)?
+        let .Some(req) = s.privateCall.take() else { assert false; return }
+        assert req.port == .History && req.method == (if redo { "history.redo" } else { "history.undo" })
+        let params = std.json.decode<history.Request>(req.params)?
+        assert params.target == target && params.reviewedHead == "${s.c.cache.cursor}"
+        assert history_ready(s, req)
+        s.ctx.generation += 1
+        assert !history_ready(s, req)
+        s.ctx.generation -= 1
+        assert (try update(mut s, .Reverse(current), mut cmds)).is_err() && s.privateCall.is_none()
+        s.c.cache.cursor += 1
+        s.c.cache.latest += 1
+        let receipt = contract.Receipt { key: params.key.clone(), revision: "${s.c.cache.cursor}", versions: Map.new(), undoable: true }
+        reply(mut s, .History, gmview.Reply { method: req.method, value: std.json.encode(receipt) })?
+        assert (try update(mut s, .Plan(move msg), mut cmds)).is_err()
+        assert s.reverse.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+        target = params.key
+    }
+    assert s.table.current == live && s.press.is_none() && s.c.drafts == drafts
+}
+
+test "stale, cleared and forged Plans requests cannot submit or silently choose another target" {
+    let s = with_plan()?
+    let cmds = ui.Cmds.new<Msg>()
+    for method in ["history.undo", "history.redo"] {
+        assert !privileged(.Author, method)
+        assert (try act(mut s, .Author, .Call { method: method.clone(), params: "{}" }, mut cmds)).is_err()
+    }
+    assert (try update(mut s, .Plan(.Undo("")), mut cmds)).is_err()
+    let changed = Keys { undo: ["other"], redo: [] }
+    assert (try plan_review(mut s, .Undo("k1"), changed)).is_err()
+    assert s.reverse.is_none() && s.privateCall.is_none()
+    let keys = Keys { undo: ["k1", "other"], redo: [] }
+    let queued = plan_review(mut s, .Undo("k1"), keys)?
+    update(mut s, .Reverse(queued), mut cmds)?
+    assert s.privateCall.is_some()
+    update(mut s, .Authoring, mut cmds)?
+    assert s.privateCall.is_none() && s.reverse.is_none()
+    update(mut s, .Authoring, mut cmds)?
+    let stale = plan_review(mut s, .Undo("k1"), keys)?
+    s.c.cache.cursor += 1
+    assert (try update(mut s, .Reverse(stale), mut cmds)).is_err() && s.privateCall.is_none()
+    let before = plan_review(mut s, .Undo("k1"), keys)?
+    navigate(mut s, .Settings)
+    update(mut s, .Activity(.Ask(.Undo)), mut cmds)?
+    update(mut s, .Activity(.Confirm(.Undo)), mut cmds)?
+    let .Some(clear) = s.privateCall.take() else { assert false; return }
+    assert clear.method == "history.clearUndo"
+    reply(mut s, clear.port, gmview.Reply { method: clear.method, value: "{}" })?
+    navigate(mut s, .Map)
+    assert (try update(mut s, .Reverse(before), mut cmds)).is_err()
+    assert (try update(mut s, .Plan(.Undo("k1")), mut cmds)).is_err()
+    assert s.reverse.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "a cancelled read cannot deliver keys into another review" {
+    let s = connected()?
+    s.safe = true
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Review(.Undo), mut cmds)?
+    let _ = s.ordinary.take()
+    update(mut s, .Cancel, mut cmds)?
+    assert (try update(mut s, .Review(.Redo), mut cmds)).is_err()
+    let delayed = gmview.Reply { method: "history.status", value: r#"{"undo":["old"],"redo":["stale"]}"# }
+    reply(mut s, .History, delayed)?
+    assert s.reverse.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+    update(mut s, .Review(.Redo), mut cmds)?
+    let _ = s.ordinary.take()
+    reply(mut s, .History, gmview.Reply { method: "history.status", value: r#"{"undo":[],"redo":["current"]}"# })?
+    let .Some(seen) = s.reverse.clone() else { assert false; return }
+    assert seen.target == "current" && s.privateCall.is_none()
+    s.ctx.epoch = "replacement"
+    assert (try update(mut s, .Reverse(seen), mut cmds)).is_err()
+    assert s.reverse.is_none() && s.privateCall.is_none()
+}
+
+test "both clears are confined to current private Settings even when queued" {
+    let s = connected()?
+    let cmds = ui.Cmds.new<Msg>()
+    for which in [gmactivity.Clear.Activity, gmactivity.Clear.Undo] {
+        s.safe = true
+        assert (try update(mut s, .Activity(.Ask(which)), mut cmds)).is_err()
+        navigate(mut s, .Settings)
+        s.safe = false
+        assert (try update(mut s, .Activity(.Ask(which)), mut cmds)).is_err()
+        s.safe = true
+        update(mut s, .Activity(.Ask(which)), mut cmds)?
+        if which == .Activity { assert settings_text(s).contains("cannot securely erase") }
+        update(mut s, .Activity(.Confirm(which)), mut cmds)?
+        let .Some(req) = s.privateCall else { assert false; return }
+        assert gmactivity.settings_ready(s.activity, s.c, s.ctx, req.method)
+        navigate(mut s, .Records)
+        assert s.notice == "Settings action cancelled."
+        assert s.privateCall.is_none() && s.ordinary.is_none() && s.press.is_none()
+        assert (try update(mut s, .Activity(.Confirm(which)), mut cmds)).is_err()
+    }
+}

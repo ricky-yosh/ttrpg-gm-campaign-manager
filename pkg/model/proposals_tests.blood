@@ -1,0 +1,113 @@
+namespace model;
+
+priv fn replacements(json: str) -> Map<str, std.json.Value> fails { contract.Problem } {
+    decode<Map<str, std.json.Value>>(json)?
+}
+
+test "J1-R.2 compare named replacements and retain omitted fields and history visibility" {
+    let rows = apply(Map.new(), seed(), "1")?
+    let base = rows.get("npc:n")?
+    let change = replacements(r#"{"text":"","name":"Mara","links":[]}"#)?
+    let selected = candidate(base, change, ["name", "links"])?
+    let value = decode<Prep>(selected.body)?
+    assert value.name == "Ari" && value.text == "" && value.links == ["location:l"]
+    assert value.visibility == "shared" && value.shared == ["name"]
+    let all = candidate(base, change, [])?
+    assert decode<Prep>(all.body)?.links.is_empty()
+    assert proposal_guards(base, all, rows)?.get("linkslocation:l")? == "1"
+    assert proposal_effects(base, all)? == ["Remove links reference to location:l"]
+    assert (try candidate(base, change, ["name", "name"])).is_err()
+    assert (try candidate(base, change, ["role"])).is_err()
+    for raw in [
+        "{}", r#"{"name":"Ari"}"#, r#"{"text":"Private","name":"X"}"#, r#"{"name":" "}"#,
+        r#"{"text":null}"#, r#"{"text":1}"#, r#"{"links":["npc:n","npc:n"]}"#, r#"{"links":["map:m"]}"#,
+        r#"{"visibility":"shared"}"#, r#"{"publicLabel":"No"}"#, r#"{"text.body":"X"}"#, r#"{"session":"session:s"}"#,
+    ] {
+        assert (try candidate(base, replacements(raw)?, [])).is_err()
+    }
+    for id in ["encounter:e", "map:m", "token:b", "fog:v", "members:f"] {
+        assert (try candidate(rows.get(id)?, replacements(r#"{"name":"X"}"#)?, [])).is_err()
+    }
+}
+
+test "J1-R.2 whole affiliations preserve policy and update the roster in one guarded change" {
+    let rows = apply(Map.new(), seed(), "1")?
+    let base = rows.get("affiliation:a")?
+    let change = replacements(r#"{"affiliation":{"npc":"npc:n","faction":"faction:f","kind":"friendly","role":"Chair"}}"#)?
+    let next = candidate(base, change, [])?
+    assert proposal_effects(base, next)? == ["Remove npc:n from the faction:f roster"]
+    let guards = proposal_guards(base, next, rows)?
+    assert guards.get("members:f")? == "1"
+    let request = batch([next.clone()], [], "1")
+    request.expected = guards
+    assert roster(apply(rows, request, "2")?, "faction:f")?.is_empty()
+    for raw in [
+        r#"{"kind":"friendly"}"#,
+        r#"{"affiliation":{"npc":"npc:n","faction":"faction:f","kind":"friendly"}}"#,
+        r#"{"affiliation":{"npc":"npc:n","faction":"npc:n","kind":"friendly","role":""}}"#,
+        r#"{"affiliation":{"npc":"npc:n","faction":"faction:f","kind":"enemy","role":"","shared":[]}}"#,
+    ] {
+        assert (try candidate(base, replacements(raw)?, [])).is_err()
+    }
+}
+
+test "J1-R.3 a note swap guards inverse changes visible only in a partial decision" {
+    let rows = apply(Map.new(), seed(), "1")?
+    let base = contract.Row { id: "note:x", version: "1", body: r#"{"session":"session:s","text":"t","links":["session:b"]}"# }
+    rows.insert("note:x", base.clone())
+    rows.insert("session:b", contract.Row { id: "session:b", version: "1", body: r#"{"name":"B"}"# })
+    let change = replacements(r#"{"session":"session:b","links":["session:s"]}"#)?
+    let next = candidate(base, change, [])?
+    let guards = proposal_guards(base, next, rows)?
+    assert guards.get("linkssession:b")? == "0" && guards.get("linkssession:s")? == "1"
+    let partial = candidate(base, change, ["links"])?
+    let request = batch([partial], [], "1")
+    request.expected = guards
+    let saved = apply(rows, request, "2")?
+    let note = decode<Note>(saved.get("note:x")?.body)?
+    assert note.text == "t" && note.session == "session:b" && note.links == ["session:b"]
+    assert saved.get("linkssession:s")?.version == "2"
+}
+
+test "J1-R.3 pending payload requires the original guards, typed effects, actor scope and epoch" {
+    let rows = apply(Map.new(), seed(), "1")?
+    let base = rows.get("npc:n")?
+    let changes = replacements(r#"{"links":[]}"#)?
+    let next = candidate(base, changes, [])?
+    let offer = Proposal {
+        campaign: "c", epoch: "e", author: "local", base: base.clone(), changes,
+        access: ProposalAccess {
+            policy: "1", grants: ["record.propose", "state.read", "record.read"],
+            expected: proposal_guards(base, next, rows)?, units: ["links"],
+        },
+        effects: proposal_effects(base, next)?,
+    }
+    let raw = std.json.encode(offer)
+    validate_offer(raw, "local", "npc:n", "digest", "c", "e") { _ => "digest" }?
+    assert (try validate_offer(raw, "other", "npc:n", "digest", "c", "e") { _ => "digest" }).is_err()
+    assert (try validate_offer(raw, "local", "npc:n", "digest", "c", "f") { _ => "digest" }).is_err()
+    assert (try validate_offer(raw, "local", "npc:n", "digest", "c", "e") { _ => "wrong" }).is_err()
+    let withheld = offer.access.clone()
+    withheld.grants = ["record.propose", "state.read"]
+    assert (try validate_proposal_access(std.json.encode(withheld), "npc:n")).is_err()
+    withheld.grants = ["record.propose", "state.read", "record.read", "record.read"]
+    assert (try validate_proposal_access(std.json.encode(withheld), "npc:n")).is_err()
+    withheld = offer.access.clone()
+    let _ = withheld.expected.remove("location:l")
+    assert (try validate_proposal_access(std.json.encode(withheld), "npc:n")).is_err()
+    let _ = offer.access.expected.remove("linkslocation:l")
+    assert (try validate_offer(std.json.encode(offer), "local", "npc:n", "digest", "c", "e") { _ => "digest" }).is_err()
+}
+
+test "proposal reference budget includes the old and new endpoints, even a retained self-link" {
+    let links: Vec<str> = ["npc:n"]
+    for i in 1..64 { links.push("item:$i") }
+    let base = contract.Row { id: "npc:n", version: "1", body: std.json.encode(Prep { name: "Mara", links }) }
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert(base.id.clone(), base.clone())
+    let retained = candidate(base, replacements(r#"{"text":"new"}"#)?, [])?
+    assert proposal_guards(base, retained, rows)?.len() == 64
+    let overflow = candidate(base, replacements(r#"{"links":["item:extra"]}"#)?, [])?
+    let .Err(problem) = try proposal_guards(base, overflow, rows) else { assert false; return }
+    assert problem.kind == "limit.exceeded"
+}

@@ -1,0 +1,58 @@
+namespace desktop
+
+test "Q61 Records owns its image picker and cancellation, Map cannot consume the result" {
+    let s = connected()?
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try act(mut s, .Records, .PickImage, mut cmds)).is_err()
+    assert (try act(mut s, .Map, .PickImage, mut cmds)).is_err()
+    assert (try act(mut s, .Records, .Thumbnail("forged"), mut cmds)).is_err()
+    update(mut s, .Form(.New("npc")), mut cmds)?
+    update(mut s, .Form(.EditPortrait), mut cmds)?
+    let selectedId = gmforms.selected(s.forms)
+    let drafts = s.c.drafts.clone()
+    update(mut s, .Form(.PickPortrait), mut cmds)?
+    assert s.tab == .Import && s.importPort is .Some(.Records) && gmforms.picking(s.forms)
+    update(mut s, .Cancel, mut cmds)?
+    assert s.tab == .Records && !gmforms.picking(s.forms) && gmforms.selected(s.forms) == selectedId
+    assert s.c.drafts == drafts && s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
+    update(mut s, .Form(.PickPortrait), mut cmds)?
+    navigate(mut s, .Map)
+    assert !gmforms.picking(s.forms) && s.importPort.is_none() && s.c.drafts == drafts
+    assert (try update(mut s, .Form(.PickPortrait), mut cmds)).is_err() && !gmforms.picking(s.forms)
+    act(mut s, .Map, .PickImage, mut cmds)?
+    assert s.tab == .Import && s.importPort is .Some(.Map)
+    update(mut s, .Cancel, mut cmds)?
+    assert s.tab == .Map && s.c.drafts == drafts && s.table.current == stopped()
+}
+
+test "Q61 the Records file chooser returns the image to an unsaved NPC and never stages a portrait" {
+    provide { std.sys.MemFs } {
+        let s = connected()?
+        let cmds = ui.Cmds.new<Msg>()
+        s.ctrl.trusted = true
+        s.files = launchpad.open("/GM", true)
+        std.sys.Fs.make_dir_all("/GM")?
+        std.sys.write_text("/GM/Secret name.ppm", "P6\n1 1\n255\nabc")?
+        update(mut s, .Form(.New("npc")), mut cmds)?
+        let id = gmforms.selected(s.forms)
+        update(mut s, .Form(.EditPortrait), mut cmds)?
+        update(mut s, .Form(.PickPortrait), mut cmds)?
+        launchpad.load(mut s.files)
+        update(mut s, .File(.Choose { folder: "/Other", name: "Secret name.ppm" }), mut cmds)?
+        assert s.tab == .Import && s.ordinary.is_none()
+        update(mut s, .File(.Choose { folder: "/GM", name: "Secret name.ppm" }), mut cmds)?
+        assert s.tab == .Records && s.importPort.is_none() && gmforms.picking(s.forms)
+        let .Some(out) = s.ordinary.take() else { fail issue("missing.image") }
+        assert out.port == .Records && out.method == "image.import"
+        let .ImportImage(path) = out.effect else { fail issue("missing.image") }
+        assert path == "/GM/Secret name.ppm"
+        let hash = std.text.repeat("b",64)
+        reply(mut s, out.port, gmview.Reply {
+            method: out.method, value: "{\"digest\":\"$hash\",\"width\":1,\"height\":1}",
+        })?
+        let .Some(draft) = s.c.drafts.get_view(id) else { fail issue("missing.draft") }
+        assert draft.local.contains(hash) && !draft.local.contains("Secret") && !draft.local.contains("publicPortrait")
+        assert !gmforms.picking(s.forms) && gmforms.selected(s.forms) == id && s.c.cache.cursor == 1
+        assert s.table.current == stopped() && s.press.is_none() && s.privateCall.is_none()
+    }
+}

@@ -1,0 +1,189 @@
+namespace gmforms
+
+priv fn test_portrait(hash: str) -> gmview.Reply {
+    gmview.Reply {
+        method: "image.import",
+        value: std.json.encode(Imported { digest: hash.clone(), width: 3, height: 4 }),
+    }
+}
+
+priv fn pick_portrait(mut a: Fixture) fails { contract.Problem } {
+    assert update(mut a.s, mut a.c, context(), .PickPortrait)? is .PickImage
+    assert picking(a.s)
+}
+
+test "Q61 attachment is private, requires an explicit Save and never inherits the prior grant" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    assert (try pick_portrait(mut a)).is_err()
+    local(mut a, .EditPortrait)?
+    assert a.c.drafts.is_empty()
+    pick_portrait(mut a)?
+    imported(mut a.s, mut a.c, context(), gmview.Reply { method: "image.import", error: "cancelled" })?
+    assert !picking(a.s) && a.c.drafts.is_empty()
+    let hash = std.text.repeat("a", 64)
+    pick_portrait(mut a)?
+    local(mut a, type_text("text", "Confidential"))?
+    imported(mut a.s, mut a.c, context(), test_portrait(hash))?
+    local(mut a, type_text("publicAlias", "Fox"))?
+    let first = command(mut a, .Save)?
+    let npc = decode<model.Prep>(first.rows[0].body)?
+    assert npc.text == "Confidential" && npc.publicAlias == "Fox"
+    assert npc.portrait == hash && npc.publicPortrait.is_empty()
+    assert !model.portrait_eligibility(a.c.cache.rows, first)?
+    local(mut a, .PublicPortrait(true))?
+    let approved = command(mut a, .Save)?
+    assert model.portrait_eligibility(a.c.cache.rows, approved)?
+    assert decode<model.Prep>(approved.rows[0].body)?.publicPortrait == hash
+    pick_portrait(mut a)?
+    imported(mut a.s, mut a.c, context(), test_portrait(std.text.repeat("b", 64)))?
+    assert a.s.form.publicPortrait.is_empty()
+    local(mut a, .RemovePortrait)?
+    assert a.s.form.portrait.is_empty() && a.c.cache.cursor == 1
+    assert (try local(mut a, .PublicPortrait(true))).is_err()
+    assert (try local(mut a, .Portrait { id: "npc:ash", focus: ui.Id.none() })).is_err()
+}
+
+test "Q61 import and thumbnail replies never target a different record, version or connection" {
+    let hash = std.text.repeat("a", 64)
+    for change in ["record", "version", "generation", "digest"] {
+        let a = fixture()?
+        local(mut a, .Open("npc:ash"))?
+        local(mut a, .EditPortrait)?
+        pick_portrait(mut a)?
+        let ctx = context()
+        let result = test_portrait(hash)
+        if change == "record" { local(mut a, .Open("npc:fern"))? }
+        if change == "version" { feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Revised" }))? }
+        if change == "generation" { ctx.generation += 1 }
+        if change == "digest" { result = test_portrait("other") }
+        assert (try imported(mut a.s, mut a.c, ctx, result)).is_err()
+        assert a.s.form.portrait.is_empty() && a.c.drafts.is_empty() && !picking(a.s)
+    }
+    let a = fixture()?
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Ash", portrait: hash.clone() }))?
+    local(mut a, .Open("npc:ash"))?
+    let .Thumbnail(requested) = media(mut a.s, a.c, context()) else { fail invalid() }
+    assert requested == hash
+    let replyData = gmview.Reply {
+        method: "image.thumbnail",
+        value: std.json.encode(gmview.Thumbnail { digest: hash.clone(), width: 1, height: 1, pixels: "aabbcc" }),
+    }
+    let wrong = gmview.Reply { value: replyData.value.replace(hash, "wrong"), ..replyData.clone() }
+    assert (try reply(mut a.s, wrong)).is_err()
+    assert a.s.thumb.pixels.is_empty()
+    reply(mut a.s, replyData)?
+    assert a.s.thumb.pixels == [170,187,204,255]
+    local(mut a, .Open("npc:fern"))?
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    provide { ui.WindowHost } { resources(mut a.s, mut window) }
+    reply(mut a.s, replyData)?
+    assert a.s.thumb.pixels.is_empty() && a.s.thumb.texture.is_none()
+}
+
+test "Q61 an incoming revocation cannot be undone by rebasing a private edit or copying a record" {
+    let a = fixture()?
+    let hash = std.text.repeat("a", 64)
+    let npc = model.Prep { name: "Mara", portrait: hash.clone(), publicPortrait: hash.clone() }
+    feed(mut a, "npc:ash", std.json.encode(npc))?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("text", "Private"))?
+    npc.publicPortrait = ""
+    feed(mut a, "npc:ash", std.json.encode(npc))?
+    local(mut a, .Compare)?
+    let cursor = a.c.cache.cursor
+    assert (try local(mut a, .Rebase(cursor))).is_err()
+    local(mut a, .SaveAs)?
+    let copy = command(mut a, .Save)?
+    let saved = decode<model.Prep>(copy.rows[0].body)?
+    assert saved.portrait == hash && saved.publicPortrait.is_empty() && saved.text == "Private"
+}
+
+test "J2-U.7 two private portrait size changes and Edit preserve draft text, selection and scroll" {
+    let a = fixture()?
+    let hash = std.text.repeat("a", 64)
+    let npc = model.Prep { name: "Mara", portrait: hash.clone(), publicPortrait: hash.clone() }
+    feed(mut a, "npc:ash", std.json.encode(npc))?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("text", "Private notes"))?
+    let old = a.c.editor.clone()
+    let pending = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(512, 820.0, 510.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let .Thumbnail(requested) = media(mut a.s, a.c, context()) else { fail invalid() }
+    assert requested == hash
+    reply(mut a.s, gmview.Reply {
+        method: "image.thumbnail",
+        value: std.json.encode(gmview.Thumbnail { digest: hash, width: 1, height: 1, pixels: "aabbcc" }),
+    })?
+    // A headless window has no texture uploader. Reserve a test slot to
+    // exercise the actual layout and accessibility actions.
+    let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+    a.s.thumb.texture = ui.ImageId.external(slot)
+    a.s.thumb.dirty = false
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let root = ui.key("root").child("workspace").child("forms").child("records").child("npc:ash")
+    let body = root.child("body")
+    assert scene.eph.scroll_by(body, 36.0, 260.0, 0u64)
+    scene.invalidate()
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let scroll = scene.scroll_of(body)
+    let .Some(anchor) = scene.rect_of(field_id("npc:ash", "text", 0)) else { fail invalid() }
+    let photo = root.child("portrait")
+    let .Some(before) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+    for action in ["size", "size", "edit"] {
+        let button = photo.child("actions").child(action)
+        assert scene.a11y.speak(button).contains("portrait")
+        scene.input_with(mut a, .Activate { id: button }, scene_draw, scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+        let .Some(after) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+        if a.s.form.expanded || a.s.form.editPortrait { assert after.h > before.h }
+        else { assert after.h == before.h }
+        let .Some(at) = scene.rect_of(field_id("npc:ash", "text", 0)) else { fail invalid() }
+        assert at.y == anchor.y && at.x == anchor.x && scroll > 0.0 && scene.scroll_of(body) == scroll
+        assert a.c.editor == old && a.c.drafts == pending && a.c.cache.cursor == 2 && !a.sent
+        assert value(a.s.form, "text") == "Private notes"
+    }
+    assert a.s.form.editPortrait && !a.s.form.expanded
+    a.s.thumb.texture = ui.ImageId.none()
+    provide { ui.WindowHost } { close(mut a.s, mut window) }
+}
+
+test "Q61 the trusted primary can inspect saved portraits before and after eligibility" {
+    let a = fixture()?
+    let hash = std.text.repeat("a", 64)
+    let npc = model.Prep { name: "A", portrait: hash.clone(), publicPortrait: hash.clone() }
+    feed(mut a, "npc:ash", std.json.encode(npc))?
+    local(mut a, .Open("npc:ash"))?
+    let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+    a.s.thumb = Thumbnail { digest: hash, generation: 1, texture: ui.ImageId.external(slot), width: 4, height: 3 }
+    let scene = ui.Scene.open<Msg>(512, 820.0, 510.0)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let root = ui.key("root").child("workspace").child("forms").child("records").child("npc:ash")
+    let show = root.child("portrait").child("actions").child("show")
+    primary(mut a.s, true)
+    let privateNpc = model.Prep { publicPortrait: "", ..npc.clone() }
+    feed(mut a, "npc:ash", std.json.encode(privateNpc))?
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(show).contains("Show portrait privately")
+    assert a.c.drafts.is_empty() && a.s.form.publicPortrait.is_empty() && !a.sent
+    feed(mut a, "npc:ash", std.json.encode(npc))?
+    for host in ["secondary", "lost", "main", "dirty"] {
+        primary(mut a.s, host != "secondary")
+        accessible(mut a.s, host != "lost")
+        if host == "dirty" { local(mut a, type_text("text", "Draft"))? }
+        scene.invalidate()
+        let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+        assert scene.rect_of(show).is_some() == (host == "main")
+        if host == "main" { assert scene.a11y.speak(show).contains("Show portrait") }
+    }
+    assert !a.sent && a.c.cache.cursor == 4
+    feed(mut a, "npc:ash", "null")?
+    local(mut a, .Compare)?
+    let revision = a.c.cache.cursor
+    assert (try local(mut a, .Rebase(revision))).is_err()
+}

@@ -1,0 +1,383 @@
+namespace desktop;
+
+// Compiled only in a disposable GM workspace. Nothing outside this list can
+// be requested by the driver. In particular no driver input can select a
+// campaign, operate the player, read the desktop or dispatch arbitrary events.
+priv enum Interaction {
+    Click(ui.Id)
+    Save(ui.Id,u64)
+    Press(ui.Id)
+    Hover(ui.Id)
+    Type(str)
+    Key(i32,u32)
+    Resize(u32,u32)
+    Scale(u64)
+    Close
+    Until(u64)
+    Delay(u64)
+    Capture(str)
+}
+
+priv struct Phase {
+    name: str,
+    actions: Vec<Interaction>,
+}
+
+priv fn records_root() -> ui.Id {
+    layout_parent(4).child("workspace").child("forms").child("records")
+}
+
+priv fn walk() -> Vec<Phase> {
+    let records = records_root()
+    let index = records.child("browser").child("index")
+    let npc = records.child("npc:n7")
+    let actions = npc.child("status").child("actions")
+    let bar = ui.key("root").child("toolbar")
+    let panel = activity_parent().child("activity")
+    let status = ui.key("root").child("status")
+    let note = records.child("session:twelve").child("body").child("text").child("line/0")
+    let show = panel.child("comparison").child("show")
+    [
+        Phase { name: "draft", actions: [
+            .Until(1), .Click(index.child("npc:n7")), .Hover(records.child("browser").child("new")),
+            .Capture("records"), .Click(bar.child("Map")), .Hover(layout_parent(4).child("workspace")
+                .child("map").child("panel").child("picker").child("import")), .Capture("map"),
+            .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
+            .Click(bar.child("Records")), .Click(index.child("session:twelve")),
+            .Key('k',1), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
+            .Click(panel.child("feedback").child("follow")), .Click(panel.child("pin")),
+            .Press(panel.child("actors").child("Agents")), .Click(note), .Type("Meet Mara before dawn."),
+            .Capture("notes"), .Resize(960,660), .Capture("narrow"), .Resize(1180,760),
+            .Scale(1250), .Capture("scaled"), .Scale(1000), .Capture("restored"),
+        ] },
+        Phase { name: "cue", actions: [
+            .Until(2), .Capture("quiet"), .Hover(cue_id()), .Delay(2250), .Capture("held"),
+            .Hover(note), .Delay(1000), .Capture("released"), .Delay(1250), .Capture("expired"),
+        ] },
+        Phase { name: "replay", actions: [
+            .Until(4), .Capture("filtered"), .Press(panel.child("feedback").child("motion")), .Capture("reduced"),
+            .Click(panel.child("changes").child("group").index(2).child("inspect")),
+            .Capture("movement"), .Click(show), .Click(show), .Capture("replay"),
+            .Click(panel.child("actions").child("back")), .Capture("back"),
+            .Click(panel.child("header").child("close")), .Click(index.child("npc:n7")),
+            .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("East Ferry"),
+            .Capture("npc-draft"),
+        ] },
+        Phase { name: "conflict", actions: [
+            .Until(5), .Key('s',1), .Capture("blocked"), .Click(actions.child("compare")), .Capture("comparison"),
+            .Click(npc.child("body").child("rebase")), .Capture("resolved"),
+        ] },
+        Phase { name: "save", actions: [
+            .Save(actions.child("save"),6), .Capture("saved"), .Close, .Capture("close"),
+            .Click(status.child("keep")), .Capture("cancel"),
+        ] },
+    ]
+}
+
+priv fn handshake_step(mut driver: ipc.Client, method: str) -> str needs { ipc.Native } fails { contract.Problem } {
+    let request = wire.parse_request(ipc.read(mut driver, 20000)?)?
+    if request.id.is_empty() || request.method != method { fail issue("probe.sequence") }
+    request.id
+}
+
+// The native inbox belongs only to the current synthetic window. Rune passes
+// these through its normal input, hit testing, focus and render paths.
+priv fn post(sh: ui.Window, kind: u32, mods: u32, a: i32, b: i32)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    if !sh.post_event(kind, mods, a, b) { fail issue("probe.input") }
+}
+
+priv fn accessible(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    if id.is_none() { return "" }
+    let .Some(node) = scene.a11y.node(id) else { return "" }
+    let start = node.label_at.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+}
+
+priv fn pointer(w: ui.app.WindowSlot<u64, Msg>, id: ui.Id, click: bool) -> str
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(rect) = w.session.scene.rect_of(id) else { fail issue("probe.missing-${id.bits}") }
+    let label = accessible(w.session.scene, id)
+    if label.is_empty() || rect.w <= 0.0 || rect.h <= 0.0 { fail issue("probe.unavailable-${id.bits}") }
+    let x = ((rect.x + rect.w / 2.0) * 16.0).to_i32()
+    let y = ((rect.y + rect.h / 2.0) * 16.0).to_i32()
+    post(w.sh, ui.engine.EV_MOVE, 0, x, y)?
+    if click {
+        post(w.sh, ui.engine.EV_DOWN, 0, x, y)?
+        post(w.sh, ui.engine.EV_UP, 0, x, y)?
+    }
+    let verb = if click { "Click" } else { "Hover" }
+    "$verb $label ($x,$y in 1/16 pt)"
+}
+
+priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    match action {
+        .Click(id) => pointer(w, id, true)?
+        .Save(id,_) => pointer(w, id, true)?
+        .Press(id) => {
+            let label = accessible(w.session.scene, id)
+            if label.is_empty() { fail issue("probe.action") }
+            post(w.sh, ui.engine.EV_A11Y_ACTION, ui.engine.A11Y_ACT_PRESS,
+                id.bits.to_u32().to_i32(), (id.bits >> 32).to_u32().to_i32())?
+            "Accessibility press $label"
+        }
+        .Hover(id) => pointer(w, id, false)?
+        .Type(text) => {
+            for c in text.chars() { post(w.sh, ui.engine.EV_TEXT, 0, 0, c.to_i32())? }
+            "Type $text"
+        }
+        .Key(ch,mods) => {
+            post(w.sh, ui.engine.EV_KEY, mods, ch, 0)?
+            "Key $ch modifiers $mods"
+        }
+        .Resize(width,height) => {
+            w.sh.set_logical_size(width,height)
+            "Resize $width × $height"
+        }
+        .Scale(milli) => {
+            if !w.sh.set_ui_scale(milli) { fail issue("probe.scale") }
+            "Set GM window UI scale $milli/1000"
+        }
+        .Close => {
+            post(w.sh, ui.engine.EV_QUIT, 0, 0, 0)?
+            "Close GM window"
+        }
+        .Until(revision) => "Wait for revision $revision"
+        .Delay(ms) => "Wait $ms ms"
+        .Capture(name) => "Capture $name"
+    }
+}
+
+@derive(std.Json)
+priv struct Observation {
+    input: str,
+    frame: str,
+    atMs: u64,
+    revision: u64,
+    width: u64,
+    height: u64,
+    scaleMilli: u64,
+    uiScaleMilli: u64,
+    pixelWidth: u64,
+    pixelHeight: u64,
+    windowFocused: bool,
+    focus: u64,
+    focusName: str,
+    focusVisible: bool,
+    voice: u64,
+    semanticNodes: u64,
+    editor: str,
+    caret: u64,
+    anchor: u64,
+    draftCount: u64,
+    quiet: bool,
+    pinned: bool,
+    filter: str,
+    replay: bool,
+    closeAsked: bool,
+    player: str,
+}
+
+priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> Observation
+    needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
+    let .Some(info) = r.window(1) else { fail issue("probe.info") }
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    let size = w.sh.pixel_size()
+    let scene = w.session.scene
+    let focus = scene.focused()
+    let result = Observation {
+        input: input.clone(), frame: name.clone(), atMs: ipc.now_ms(), revision: s.c.cache.cursor,
+        width: info.w.to_u64(), height: info.h.to_u64(), scaleMilli: (info.scale * 1000.0).to_u64(),
+        uiScaleMilli: (w.sh.ui_scale() * 1000.0).to_u64(),
+        pixelWidth: size.w.to_u64(), pixelHeight: size.h.to_u64(),
+        windowFocused: info.focused, focus: focus.bits,
+        focusName: accessible(scene, focus), focusVisible: scene.focus_visible(), voice: scene.a11y.voice.bits,
+        semanticNodes: scene.a11y_count(), editor: client.input(s.c, s.active).focus.clone(),
+        caret: client.input(s.c, s.active).caret, anchor: client.input(s.c, s.active).anchor, draftCount: s.c.drafts.len(),
+        quiet: s.ctx.frame.quiet, pinned: s.c.panel.pinned, filter: s.c.panel.actor.clone(),
+        replay: s.back.is_some(), closeAsked: s.closeAsked, player: s.table.current.mode.clone(),
+    }
+    if !name.is_empty() {
+        if w.sh.mode is .Headless || result.semanticNodes == 0 || !routing.guard() ||
+            !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if name == "comparison" {
+            let body = records_root().child("npc:n7").child("body")
+            for side in ["original", "draft", "incoming"] {
+                let field = body.child(side).child("field/text")
+                if scene.rect_of(field).is_none() { fail issue("probe.comparison-$side") }
+            }
+        }
+    }
+    result
+}
+
+priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.Link, mut channel: ipc.Client,
+    revision: u64, duration: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let target = ipc.now_ms() + duration
+    let ready = false
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < target + 8000 {
+        guard(mut s, mut link, mut channel)
+        if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
+        guard(mut s, mut link, mut channel)
+        service(mut s, mut r, mut link, mut channel)
+        if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
+            s.table.route.is_some() { fail issue("probe.control") }
+        // A commit may arrive in service after drawing. Require another
+        // native turn at the same cursor before observing the new scene.
+        if !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
+            s.ordinary.is_some() || ipc.now_ms() < target { ready = false; continue }
+        if ready { return }
+        ready = true
+        r.invalidate(1)
+        r.wake_now()
+    }
+    fail issue("probe.timeout-$revision")
+}
+
+priv fn check_frame(s: State, observation: Observation) -> bool {
+    let name = observation.frame
+    if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
+    if name == "map" || name == "map-narrow" {
+        return s.tab == .Map && s.ctx.map == "map:ford" && (name != "map-narrow" || observation.width == 960)
+    }
+    if name == "search" { return s.focus == query_id() && s.query.value == "Agent Activity" }
+    if name == "activity" { return s.c.panel.open && !s.c.follow }
+    let .Some(note) = client.draft(s.c, s.active, "session:twelve") else { return false }
+    if !note.local.contains("Meet Mara before dawn.") || note.base.version != "1" || note.incoming.is_some() {
+        return false
+    }
+    if name == "notes" || name == "narrow" || name == "scaled" || name == "restored" ||
+        name == "quiet" || name == "held" || name == "released" || name == "expired" ||
+        name == "filtered" || name == "back" {
+        if !s.c.follow || !observation.pinned || observation.filter != "agent" || !s.typing ||
+            observation.focus == 0 || observation.caret != 22 || observation.anchor != 22 ||
+            gmforms.selected(s.forms) != "session:twelve" { return false }
+        if name == "quiet" || name == "held" || name == "released" {
+            return observation.quiet && s.ctx.frame.highlights.is_empty()
+        }
+        if name == "expired" { return !observation.quiet }
+        if name == "narrow" { return observation.width == 960 }
+        if name == "scaled" { return observation.uiScaleMilli == 1250 && observation.width < 1180 }
+        if name == "restored" { return observation.width == 1180 && observation.uiScaleMilli == 1000 }
+        if name == "filtered" {
+            let rows = client.entries(s.c)
+            return rows.len() == 1 && rows[0].revision == 2 && rows[0].actor == "agent"
+        }
+        return true
+    }
+    if name == "reduced" { return s.c.reduced && !s.ctx.frame.animated }
+    if name == "movement" || name == "replay" {
+        let .Some(detail) = s.ctx.detail else { return false }
+        let .Some(path) = detail.movement else { return false }
+        return detail.revision == 2 && detail.id == "pin:mill" && path.before.x == 24 && path.after.x == 72 &&
+            (name != "replay" || (observation.replay && s.tab == .Map && detail.overlay))
+    }
+    if name == "saved" || name == "close" || name == "cancel" {
+        return client.draft(s.c, s.active, "npc:n7").is_none() && observation.closeAsked == (name == "close") && dirty(s)
+    }
+    let .Some(npc) = client.draft(s.c, s.active, "npc:n7") else { return false }
+    if !npc.local.contains("East Ferry") { return false }
+    if name == "resolved" { return npc.base.version == "5" && npc.incoming.is_none() }
+    if npc.base.version != "1" || !npc.base.body.contains("Old Watermill") { return false }
+    if name == "npc-draft" { return npc.incoming.is_none() }
+    let .Some(incoming) = npc.incoming else { return false }
+    (name == "blocked" || name == "comparison") && incoming.version == "5" && incoming.body.contains("North Bridge")
+}
+
+priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link, home: str, directory: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let s = initial(home, vault.nonce())
+    let r = ui.app.Runner.open<u64, Msg>()
+    defer r.close()
+    defer { routing.close() }
+    defer {
+        ipc.abort(mut channel)
+        blank(mut s.table)
+        let _ = r.with_window(1) { mut w =>
+            gmmap.close(mut s.board, mut w)
+            release(mut s.table, mut w)
+        }
+    }
+    r.wake_now()
+    if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.open") }
+    if !bind_primary(mut s, mut r) || !routing.guard() || routing.target().is_some() { fail issue("probe.private-display") }
+    s.safe = true
+    s.changed = true
+    resize(mut s)
+    let revision: u64 = 0
+    let saved: Option<client.Editor> = .None
+    let original = ui.Id.none()
+    let camera: Option<gmmap.Bookmark> = .None
+    for phase in walk() {
+        let id = handshake_step(mut driver, "window.${phase.name}")?
+        let steps: Vec<Observation> = []
+        for action in phase.actions {
+            let input = send_input(mut r, action)?
+            if action is .Until(target) { revision = target }
+            if action is .Save(_,target) { revision = target }
+            let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
+            advance(mut r, mut s, mut link, mut channel, revision, duration)?
+            let name = if action is .Capture(shot) { shot.clone() } else { "" }
+            let sample = observe(mut r, s, input, name, directory)?
+            if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
+            if name == "notes" {
+                saved = .Some(client.input(s.c, s.active))
+                original = s.focus
+            }
+            if name == "narrow" || name == "scaled" || name == "restored" || name == "quiet" ||
+                name == "filtered" || name == "back" {
+                if s.focus != original || saved != .Some(client.input(s.c, s.active)) { fail issue("probe.input-$name") }
+            }
+            if name == "filtered" { camera = .Some(gmmap.bookmark(s.board)) }
+            if name == "back" && (s.back.is_some() || camera != .Some(gmmap.bookmark(s.board))) {
+                fail issue("probe.camera")
+            }
+            steps.push(move sample)
+        }
+        ipc.write(mut driver, wire.result(id, std.json.encode(steps))?, 2000)?
+    }
+}
+
+pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,
+    diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks } fails { contract.Problem } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? ""
+    if !home.starts_with("/private/tmp/cgm-test-") || !home.contains("/cgm-lab-") ||
+        path != "$home/fixture.campaign" || !directory.contains("/build/evidence/native/run-") {
+        fail issue("cgm_test_gm_visible")
+    }
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let hello = handshake(mut channel)?
+    let driver = ipc.channel(4)?
+    defer ipc.close(move driver)
+    let public = hello.clone()
+    public.proof = ""
+    let id = handshake_step(mut driver, "hello")?
+    ipc.write(mut driver, wire.result(id, std.json.encode(public))?, 1000)?
+    let owner = ipc.sibling("campaign-owner")?
+    gmdata.run(path, owner, hello) { mut link =>
+        drive_visible(mut driver, mut channel, mut link, home, directory) catch {
+            e => {
+                let kind = if e.kind.starts_with("probe.") { e.kind.clone() } else { "probe.failed" }
+                std.sys.write_text("$directory/gm-refusal.txt",kind) catch {
+                    std.sys.IoError { .. } => fail issue("probe.log")
+                }
+                fail e
+            }
+        }
+    }
+}

@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #define _DARWIN_C_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -67,6 +68,62 @@ int cgm_ipc_runtime(int create) {
     runtime_path(path, sizeof path);
     if (create && mkdir(path, 0700) && errno != EEXIST) return -1;
     return cgm_ipc_root((const uint8_t *)path, strlen(path));
+}
+
+// Only the elected owner creates pipes. Proof bytes never enter a regular
+// file. A descriptor and its directory entry must still name the same FIFO.
+static int checked_fifo(int dir, const char *name, int fd) {
+    struct stat a, b;
+    if (fstatat(dir, name, &a, AT_SYMLINK_NOFOLLOW) ||
+        !S_ISFIFO(a.st_mode) || a.st_nlink != 1 || !private_mode(&a, 0600)) return 0;
+    return fd < 0 || (fstat(fd, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino);
+}
+
+void cgm_ipc_retire_binding(int dir, const uint8_t *name, size_t len, int fd) {
+    char path[96];
+    if (!copy_text(path, sizeof path, name, len) && !strchr(path, '/') && checked_fifo(dir, path, fd))
+        unlinkat(dir, path, 0);
+    cgm_ipc_close(fd);
+}
+
+int cgm_ipc_offer(int dir, const uint8_t *name, size_t len, const uint8_t *bytes, size_t size) {
+    char path[96];
+    if (copy_text(path, sizeof path, name, len) || strchr(path, '/') || !size || size > 8192 ||
+        mkfifoat(dir, path, 0600)) return -1;
+    // Hold both ends without waiting for the reader. No descriptor crosses
+    // exec. The owner polls the remaining byte count and closes once drained.
+    int fd = openat(dir, path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd >= 0 && checked_fifo(dir, path, fd) && write(fd, bytes, size) == (ssize_t)size) return fd;
+    cgm_ipc_retire_binding(dir, name, len, fd);
+    return -1;
+}
+
+int cgm_ipc_pending_binding(int fd) {
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    if (poll(&p, 1, 0) < 0 || (p.revents & (POLLERR | POLLNVAL))) return -1;
+    return (p.revents & POLLIN) != 0;
+}
+
+// A crash discards all proof bytes. Remove only this package's stale
+// private pipe entries after both locks are held, never unrelated paths.
+void cgm_ipc_retire_stale(int dir, const uint8_t *key, size_t len) {
+    char prefix[64];
+    if (len >= 48 || copy_text(prefix, sizeof prefix, key, len) ||
+        strspn(prefix, "0123456789-") != len) return;
+    memcpy(prefix + len, ".grant.", 8);
+    len += 7;
+    int fd = openat(dir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    DIR *entries = fdopendir(fd);
+    if (!entries) { close(fd); return; }
+    struct dirent *entry;
+    while ((entry = readdir(entries))) {
+        const char *name = entry->d_name;
+        if (!strncmp(name, prefix, len) && strlen(name) == len + 32 &&
+            strspn(name + len, "0123456789abcdef") == 32 && checked_fifo(dir, name, -1))
+            unlinkat(dir, name, 0);
+    }
+    closedir(entries);
 }
 
 int cgm_ipc_file(int dir, const uint8_t *name, size_t len, int create) {

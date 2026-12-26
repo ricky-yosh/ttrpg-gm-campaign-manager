@@ -51,10 +51,11 @@ pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.
     let kind = packet.text("kind")
     if t.counts.value.is_null() { t.counts = obj() }
     if kind == "wire" {
-        kind = if packet.get("value").has("pixels") { "chunk" } else { "lease" }
+        kind = if packet.get("value").has("pixels") { "chunk" } else if packet.get("value").has("fence") { "fence" } else { "lease" }
         let key = "${kind}Bytes"
         t.counts = t.counts.n(key,t.counts.or(key,number(0)).int()+packet.text("raw").len())
     }
+    if kind == "ack" && json(packet.text("raw")).has("fence") { kind = "fenceAck" }
     if kind == "swap" {
         let drew: u64 = if packet.yes("redraw") { 1 } else { 0 }
         t.counts = t.counts.n("redraw",t.counts.or("redraw",number(0)).int()+drew)
@@ -65,8 +66,15 @@ pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.
 
 // Bind the staged adapters as well as the runner and resulting executables.
 // Release source identity lives separately in the product manifest.
-priv fn trial_sources(suite: str) -> J needs { std.sys.Fs, std.sys.Env } {
+priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, std.sys.Env } {
     let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood"]
+    for name in selected {
+        if name.starts_with("J3-V.") || name == "portraits" {
+            paths.append_cloned(["docs/architecture/live-checks.md","docs/architecture/live-delivery.md",
+                "docs/architecture/live-play.md"])
+            break
+        }
+    }
     if suite == "debug" { paths.push("scripts/test-debug.sh") }
     if suite == "reveal" || suite == "puzzle" { paths.push("docs/architecture/journeys.md") }
     if suite == "puzzle" || suite == "gate-h" || suite == "gm" {
@@ -76,7 +84,9 @@ priv fn trial_sources(suite: str) -> J needs { std.sys.Fs, std.sys.Env } {
         for release in sorted(lock.keys()) { paths.push("pkg/${lock.get(release).text("name")}") }
     }
     let adapter: Vec<str> = match suite {
-        "gm" => ["tests/gm/main.blood","tests/gm/window.blood","tests/gm/route.m","cmd/gm/package.blood"],
+        "gm" => ["tests/gm/main.blood","tests/gm/window.blood","tests/gm/route.m","tests/gm/claims.m","cmd/gm/package.blood"],
+        "gm-visible" => ["tests/gm/main.blood","tests/gm/visible.blood","cmd/gm/package.blood","pkg/desktop",
+            "pkg/routing","pkg/gmforms","pkg/gmmap","pkg/gmactivity"],
         "player" => ["tests/player/hidden.blood","cmd/player/package.blood","cmd/player/receiver.blood"],
         "gate-r" => ["tests/rprobe"],
         "gate-h" => ["cmd/puzzleprobe","cmd/puzzlepreview"],

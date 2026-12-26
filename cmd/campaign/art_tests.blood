@@ -1,0 +1,62 @@
+namespace campaign;
+
+test "each granted map art command preserves its request and advertises only that action" {
+    let actions: Vec<str> = [
+        "source.import", "source.reimport", "layer.create", "layer.rename", "layer.group", "layer.ungroup",
+        "layer.reorder", "layer.reparent", "layer.show", "layer.hide", "layer.lock", "layer.unlock",
+        "layer.remove", "placement.place", "placement.duplicate", "placement.move", "placement.transfer",
+        "placement.adopt", "placement.detach", "terrain.paint", "terrain.erase",
+    ]
+    let opts = Options { path: "watermill.campaign", json: true }
+    for method in actions {
+        let spec = catalog.reference(method)?
+        let raw = std.text.from_utf8_slice(std.json.Cursor.new(spec).field("example")?.raw()?)?
+        let words = method.split(".")
+        words.push(raw.clone())
+        let call = request(words)?
+        assert call.method == method && call.params == raw
+        let connected = std.json.decode<Help>(help(opts, [method.clone()]))?
+        assert connected.methods == [method.clone()]
+        for other in actions {
+            let line = "  ${other.replace(".", " ")} JSON"
+            assert connected.usage.contains(line) == (other == method)
+        }
+        assert !std.text.join(connected.usage, "\n").contains("JSON FILE")
+    }
+    let unsupported: Vec<Vec<str>> = [["layer", "create"], ["terrain", "paint", "{}", "{}"], ["terrain", "tile", "{}"],
+        ["source", "replace", "{}"], ["art", "eligibility", "{}"], ["placement", "approve", "{}"]]
+    for words in unsupported {
+        assert (try request(words)).is_err()
+    }
+}
+
+test "source import keeps the file local and binds exact digest, dimensions and guards" {
+    let raw = r#"{"expected":{"source:new":"0","source:old":"7"},"source":"source:old","id":"source:new","key":"k","campaign":"c","epoch":"e"}"#
+    let asset = imageimport.Asset { digest: std.text.repeat("a", 64), width: 3, height: 1, bytes: [] }
+    let (id, params) = source_params(raw, asset)?
+    let admitted = std.json.Cursor.new(params)
+    assert id == "source:new"
+    assert admitted.field("expected")?.field("source:old")?.as_str()? == "7"
+    assert admitted.field("digest")?.as_str()? == asset.digest
+    assert admitted.field("width")?.as_u64()? == 3 && admitted.field("height")?.as_u64()? == 1
+    assert admitted.get_field("actor")?.is_none() && admitted.get_field("path")?.is_none()
+    assert (try source_params(params, asset)).is_err()
+    for invalid in ["{}", "[]", r#"{"id":"map:m"}"#, r#"{"id":"source:x","width":0}"#,
+        r#"{"id":"source:x","id":"source:y"}"#] {
+        assert (try source_params(invalid, asset)).is_err()
+    }
+    let connected = help(Options { path: "watermill.campaign" }, ["source.reimport","media.putPart"])
+    assert connected.contains("source reimport JSON FILE") && !connected.contains("source import JSON FILE")
+}
+
+test "ordinary references omit map client previews and raw tile reads" {
+    let known: Vec<str> = ["record.preview","terrain.tile","record.inspect"]
+    let text = help(Options { json: true }, known)
+    assert std.json.decode<Help>(text)?.methods == ["record.inspect"]
+    for method in ["record.preview", "terrain.tile"] {
+        let words = method.split(".")
+        words.push("{}")
+        assert (try request(words)).is_err()
+        assert !ordinary_method(method)
+    }
+}

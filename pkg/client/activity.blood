@@ -13,6 +13,7 @@ pub struct Entry {
     pub revision: u64,
     pub actor: str,
     pub origin: str,
+    pub action: str = "",
     pub targets: Vec<str> = [],
     pub removed: Vec<str> = [],
 }
@@ -141,6 +142,10 @@ priv fn entry(state: State, item: Item) -> Option<Entry> {
     }
     for change in item.group.changes {
         if detail(state, change, item.revision) is .Some(d) {
+            if row.targets.is_empty() {
+                row.action = if d.removed { "Removed" } else if change.before.body == "null" { "Added" }
+                    else if d.movement.is_some() { "Moved" } else { "Updated" }
+            }
             row.targets.push(d.id.clone())
             if d.removed { row.removed.push(d.id.clone()) }
         }

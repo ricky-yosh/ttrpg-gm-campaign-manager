@@ -1,0 +1,14 @@
+namespace catalog;
+
+test "GM preview discovery requires all read grants and a response within 512 UTF-8 bytes" {
+    let method = "record.preview"
+    assert (try reference(method)).is_err()
+    assert !allowed(method, ["state.read", "record.read"])
+    assert !allowed(method, ["record.preview", "record.read"])
+    assert !allowed(method, ["state.read", "record.preview"])
+    assert allowed(method, ["state.read", "record.read", "record.preview"])
+    assert std.json.decode<Description>(describe(method)?)?.readOnly
+    assert valid_result(method, std.json.encode(contract.Preview {}))
+    assert !valid_result(method, std.json.encode(contract.Preview { summary: std.text.repeat("森", 171) }))
+    assert !valid_result(method, r#"{"summary":"test","validity":{"token":"invalid"}}"#)
+}

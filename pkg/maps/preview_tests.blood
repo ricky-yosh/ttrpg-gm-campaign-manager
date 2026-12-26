@@ -123,3 +123,38 @@ test "J2-M.3 clipped brush and grid midpoint ties agree at both zooms" {
         assert decode<Fog>(result.rows[0].body)?.cells == "ff00"
     }
 }
+
+test "J3-V.2 the approved bridge grows progressively and releases the exact accepted spans" {
+    let m = small()
+    let rows = fixture(m, Fog { map: "map:m", cells: "f800" })
+    let mask = bounds(m, "map:m", [[0, 0, 4], [1, 0, 3], [2, 2, 3]])?
+    let b = begin_reveal(context(), rows, "fog:f", 0, mask)?
+    let expected = ["f800", "fc00", "fe00", "fe20", "fe20"]
+    let path = [cell(1, 0), cell(1, 1), cell(1, 2), cell(2, 2), cell(1, 2)]
+    for i in 0..path.len() {
+        b.sample(path[i])?
+        assert b.coverage()? == expected[i]
+        assert decode<Fog>(rows.get("fog:f")?.body)?.cells == "f800"
+    }
+    let .Some(cmd) = b.release(context(), rows, "stroke", cell(1, 2))? else { fail invalid() }
+    assert cmd.runs == [[1, 1, 3], [2, 2, 3]]
+    assert decode<Fog>(edit("fog.edit", std.json.encode(cmd), rows)?.rows[0].body)?.cells == "fe20"
+}
+
+test "J3-V.3 reject swept brush outside the region even over an unchanged cell or between samples" {
+    let m = small()
+    let rows = fixture(m, Fog { map: "map:m", cells: "f400" })
+    let mask = bounds(m, "map:m", [[0, 0, 4], [1, 0, 1], [1, 2, 4]])?
+    let b = begin_reveal(context(), rows, "fog:f", 0, mask)?
+    b.sample(cell(1, 0))?
+    assert (try b.sample(cell(1, 2))).is_err()
+    assert b.preview()?.is_empty()
+    assert b.release(context(), rows, "stroke", cell(1, 2))?.is_none()
+    let wide = begin_reveal(context(), rows, "fog:f", 1, mask)?
+    assert (try wide.sample(cell(0, 0))).is_err()
+    let edge = begin_reveal(context(), rows, "fog:f", 1, bounds(m, "map:m", [])?)?
+    edge.sample(cell(0, 0))?
+    assert edge.preview()? == [[1, 0, 1]]
+    assert (try bounds(m, "map:m", [[1, 0, 1], [1, 1, 2]])).is_err()
+    assert (try bounds(m, "map:m", [[1, 0, 5]])).is_err()
+}

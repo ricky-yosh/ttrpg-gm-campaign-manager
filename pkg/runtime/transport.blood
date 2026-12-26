@@ -91,6 +91,18 @@ priv fn inherited<H: Host>(mut host: H, mut server: ipc.Server, event: ipc.Event
     if reply is .Some(frame) { let _ = ipc.send(mut server, event.id, frame) }
 }
 
+// Keep unsent heartbeats only. Already framed IPC bytes remain ordered on
+// the channel, and the receiver fences their application independently.
+priv fn retire_images(mut clients: Sessions) {
+    let leases: Vec<str> = []
+    for i in clients.sent..clients.output.len() {
+        let frame = clients.output[i]
+        if !frame.contains("\"frame\":") && !frame.contains("\"fence\":") { leases.push(frame.clone()) }
+    }
+    clients.output = move leases
+    clients.sent = 0
+}
+
 /// One maximum-size player delivery takes 256 chunks. Also bound retained
 /// lease renewals if a player stops reading before the next delivery.
 priv fn enqueue(mut clients: Sessions, move frames: Vec<str>) -> bool {

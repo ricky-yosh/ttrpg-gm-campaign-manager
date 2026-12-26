@@ -1,0 +1,227 @@
+namespace desktop;
+
+priv fn layout_action(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, label: str, move m: LayoutMsg) {
+    gmstyle.action(mut v, t, key, label, gmstyle.Control { w: .Fill, role: .List }, .Layout(move m))
+}
+
+priv fn layout_zone(edge: gmlayout.Edge) -> str {
+    match edge { .Top => "Above", .Bottom => "Below", .Left => "Left", .Right => "Right" }
+}
+
+priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
+    let frame = layout_frame(s)
+    let pad = std.num.max(8.0, (frame.w - 540.0) * 0.5)
+    let chrome = gmstyle.style(mut v, t, .Chrome)
+    let group = v.open_col("choices", ui.Box {
+        h: .Fill, pad: ui.Insets.xy(pad, 12.0), gap: t.gap, style: chrome,
+    })
+    defer v.end(move group)
+    v.scroll("list", ui.Box { h: .Fill, gap: t.gap }) { mut v =>
+        match s.arrange.panel {
+            .Navigation => {
+                gmstyle.text(mut v, t, "title", "Workspace navigation", .Title)
+                v.row("edge", ui.Box.row(4.0)) { mut v =>
+                    for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
+                        let name = if edge == .Top { "Top" } else if edge == .Bottom { "Bottom" } else { layout_zone(edge) }
+                        gmstyle.action(mut v, t, name, name, gmstyle.Control { selected: s.layout.tree.edge == edge },
+                            .Layout(.Edge(edge)))
+                    }
+                }
+                layout_action(mut v, t, "create", "New workspace", .Menu(.Create))
+                for ws in s.layout.tree.spaces {
+                    gmstyle.action(mut v, t, "workspace-${ws.id}", ws.name, gmstyle.Control {
+                        role: .List, w: .Fill, selected: s.layout.tree.current == ws.id,
+                    }, .Layout(.Switch(ws.id)))
+                }
+            }
+            .Create => {
+                gmstyle.text(mut v, t, "title", "New workspace", .Title)
+                gmstyle.field(mut v, t, "name", "Workspace name", s.arrange.name) { move c => .Layout(.Name(move c)) }
+                v.on_key(.Enter, ui.Mods {}, .Layout(.Create))
+                v.row("icons", ui.Box.row(t.gap)) { mut v =>
+                    for icon in [gmlayout.Icon.World, .Book, .Map, .People, .Star, .House] {
+                        let name = layout_symbol_name(icon)
+                        gmstyle.icon(mut v, t, name, layout_mark(icon), name, s.arrange.icon == icon, t.control, .Layout(.Icon(icon)))
+                    }
+                }
+                gmstyle.action(mut v, t, "create", "Create workspace", gmstyle.Control {
+                    role: .Confirm, w: .Fill, disabled: s.arrange.name.value.trim().is_empty(),
+                }, .Layout(.Create))
+            }
+            .Tools(editor) => {
+                gmstyle.text(mut v, t, "title", layout_title(s, editor), .Title)
+                let max = s.layout.maximized != 0
+                layout_action(mut v, t, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
+                layout_action(mut v, t, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
+                let pane = gmlayout.current_pane(s.layout)
+                layout_action(mut v, t, "new", "New tab", .Menu(.NewTab(pane)))
+                if editor != 0 {
+                    layout_action(mut v, t, "tabs", "All tabs", .Menu(.Tabs(pane)))
+                    layout_action(mut v, t, "duplicate", "Open another view", .Duplicate(editor))
+                    if !max {
+                        layout_action(mut v, t, "right", "Split right", .Split(.Right))
+                        layout_action(mut v, t, "below", "Split below", .Split(.Bottom))
+                        layout_action(mut v, t, "move", "Move tab", .Move { editor, whole: false })
+                        layout_action(mut v, t, "pane", "Move pane with tabs", .Move { editor, whole: true })
+                    }
+                    layout_action(mut v, t, "detach", "Detach tab", .Detach(editor))
+                    layout_action(mut v, t, "close", "Close tab", .Close(editor))
+                }
+            }
+            .Tabs(id) => {
+                gmstyle.text(mut v, t, "title", "All tabs", .Title)
+                for p in s.layout.tree.panes {
+                    if p.id != id { continue }
+                    for tab in p.tabs {
+                        gmstyle.action(mut v, t, "tab-${tab.id}", layout_title(s, tab.editor), gmstyle.Control {
+                            role: .List, w: .Fill, selected: p.active == tab.editor,
+                        }, .Layout(.Select(tab.editor)))
+                    }
+                }
+            }
+            .NewTab(id) => {
+                gmstyle.text(mut v, t, "title", "New tab", .Title)
+                for kind in [gmlayout.Kind.Records, .Map, .Puzzle, .Table, .Settings] {
+                    let name = layout_kind_name(kind)
+                    layout_action(mut v, t, name, name, .Add { pane: id, kind })
+                }
+            }
+            .Divider(id) => {
+                gmstyle.text(mut v, t, "title", "Resize panes", .Title)
+                for b in s.layout.tree.splits {
+                    if id != b.id { continue }
+                    layout_action(mut v, t, "less", if b.across { "Move left" } else { "Move up" }, .Nudge { id, delta: -20.0 })
+                    layout_action(mut v, t, "more", if b.across { "Move right" } else { "Move down" }, .Nudge { id, delta: 20.0 })
+                }
+            }
+            .Closed | .Dock(_) => {}
+        }
+    }
+    gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
+}
+
+priv fn layout_next(s: State, target: u64) -> u64 {
+    let panes = s.layout.tree.panes
+    for i in 0..panes.len() {
+        if panes[i].id == target { return panes[(i + 1) % panes.len()].id }
+    }
+    gmlayout.current_pane(s.layout)
+}
+
+priv fn layout_destination(s: State, target: u64) -> str {
+    let home = gmlayout.home(s.layout, target)
+    for ws in s.layout.tree.spaces {
+        if ws.id != home { continue }
+        for p in s.layout.tree.panes {
+            if p.id != target { continue }
+            let name = if p.active == 0 { "Empty pane" } else { layout_title(s, p.active) }
+            return "Pane $target  ·  $name  /  ${ws.name}"
+        }
+    }
+    "Destination unavailable"
+}
+
+priv fn layout_dock_bar(s: State, editor: u64, mut v: ui.View<Msg>) {
+    let t = layout_theme(s)
+    if s.arrange.panel is .Dock(id) && id == editor {
+        let target = s.arrange.dockTarget
+        let name = layout_destination(s, target)
+        gmstyle.action(mut v, t, "destination", layout_short(name, 178.0, t.scale),
+            gmstyle.Control { role: .Tab, name: "Choose next pane. $name" }, .Layout(.Target(layout_next(s, target))))
+        gmstyle.button(mut v, t, "dock", "Dock here", .Layout(.Dock {
+            editor, target, generation: s.layout.generation,
+        }))
+        gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
+    } else {
+        gmstyle.button(mut v, t, "choose", "Dock…", .Layout(.Menu(.Dock(editor))))
+    }
+}
+
+priv fn layout_region(rect: gmlayout.Rect, edge: Option<gmlayout.Edge>) -> gmlayout.Rect {
+    let r = rect
+    if edge is .Some(e) {
+        if e == .Left || e == .Right { r.w *= 0.5 } else { r.h *= 0.5 }
+        if e == .Right { r.x += r.w }
+        if e == .Bottom { r.y += r.h }
+    }
+    r
+}
+
+priv fn layout_hint(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Msg>) {
+    for tile in gmlayout.visible(s.layout, p.area, gmlayout.Resize {}) {
+        if tile.id != p.request.target { continue }
+        let r = layout_region(tile.bounds, p.request.edge)
+        let hint = v.open_col("drop", layout_place(r))
+        defer v.end(move hint)
+        let fill = gmstyle.appearance(t, .Active)
+        fill.opacity = 0.32
+        fill.pad = ui.Insets.zero()
+        v.rect("preview", ui.Box.fill().with_style(v.style(fill)))
+        v.decorative()
+        return
+    }
+}
+
+priv fn layout_next_tab(s: State, m: gmlayout.Move) -> u64 {
+    for p in s.layout.tree.panes {
+        if p.id != m.target { continue }
+        let found = m.before == 0
+        for tab in p.tabs {
+            if tab.editor == m.editor { continue }
+            if found { return tab.editor }
+            if tab.editor == m.before { found = true }
+        }
+    }
+    0
+}
+
+priv fn layout_targets(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Msg>) {
+    let m = p.request
+    let chrome = layout_surface(mut v, t, .Chrome)
+    let body = v.open_col("move", ui.Box { h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap),
+        style: chrome })
+    defer v.end(move body)
+    let verb = if p.split { "Split pane" } else if m.whole { "Move pane with tabs" } else { "Move tab" }
+    let name = layout_destination(s, m.target)
+    let next = layout_next(s, m.target)
+    v.row("target", ui.Box.row(t.gap)) { mut v =>
+        gmstyle.text(mut v, t, "title", "$verb  ·  $name", .Text)
+        if !p.split { gmstyle.button(mut v, t, "next", "Next pane", .Layout(.Target(next))) }
+    }
+    let frame = layout_frame(s)
+    let area = gmlayout.Rect { w: frame.w - 2.0 * t.gap, h: frame.h - 3.0 * t.control - 6.0 * t.gap }
+    v.stack("preview", ui.Box.fill()) { mut v =>
+        for tile in gmlayout.measure(s.layout, gmlayout.home(s.layout, m.target), area, gmlayout.Resize {}) {
+            if tile.divider.is_some() { continue }
+            let selected = m.target == tile.id
+            let r = if selected { layout_region(tile.bounds, m.edge) } else { tile.bounds }
+            let at = v.open_col_at("target", tile.id, layout_place(r))
+            let label = layout_destination(s, tile.id)
+            gmstyle.action(mut v, t, "pick", layout_short(label, r.w, t.scale), gmstyle.Control {
+                role: .Tab, w: .Fill, h: .Fill, selected, name: label,
+            }, .Layout(.Target(tile.id)))
+            v.end(move at)
+        }
+    }
+    v.row("position", ui.Box.row(4.0)) { mut v =>
+        if !p.split {
+            gmstyle.action(mut v, t, "center", if m.whole { "Swap slots" } else { "As tab" },
+                gmstyle.Control { selected: m.edge.is_none() }, .Layout(.Zone(.None)))
+        }
+        for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
+            let label = layout_zone(edge)
+            gmstyle.action(mut v, t, label, label, gmstyle.Control { selected: m.edge == .Some(edge) },
+                .Layout(.Zone(.Some(edge))))
+        }
+    }
+    let actions = v.open_row("actions", ui.Box.row(t.gap))
+    defer v.end(move actions)
+    if !p.split && !m.whole && m.edge.is_none() {
+        let next = layout_next_tab(s, m)
+        let name = if m.before == 0 { "At end" } else { "Before ${layout_title(s, m.before)}" }
+        gmstyle.action(mut v, t, "before", layout_short(name, 222.0, t.scale),
+            gmstyle.Control { name: "Insertion position. $name" }, .Layout(.Before(next)))
+    }
+    gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
+    gmstyle.action(mut v, t, "accept", verb, gmstyle.Control { role: .Confirm }, .Layout(.Accept))
+}

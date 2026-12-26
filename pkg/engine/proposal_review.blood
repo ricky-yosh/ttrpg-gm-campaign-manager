@@ -1,0 +1,230 @@
+namespace engine
+
+priv struct ProposalState {
+    reviews: Map<str, LiveReview> = Map.new(),
+    cursors: Map<str, InboxCursor> = Map.new(),
+    hints: Vec<storage.Event> = [],
+}
+
+priv struct LiveReview {
+    offer: str,
+    excluded: Vec<str>,
+    review: str,
+    digest: str,
+}
+
+priv struct InboxCursor {
+    basis: str,
+    offset: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Inbox { cursor: str = "" }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ReviewOffer {
+    offer: str,
+    version: str,
+    host: str,
+    editor: str,
+    excluded: Vec<str> = [],
+    close: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AcceptOffer {
+    campaign: str,
+    epoch: str,
+    key: str,
+    offer: str,
+    version: str,
+    host: str,
+    editor: str,
+    review: str,
+    digest: str,
+}
+
+priv fn retire_reviews(mut state: ProposalState, id: str) {
+    let obsolete: Vec<str> = []
+    for key in state.reviews.keys_view() {
+        if state.reviews.get_view(key) is .Some(review) {
+            if review.offer == id { obsolete.push(key.clone()) }
+        }
+    }
+    for key in obsolete { let _ = state.reviews.remove(key) }
+}
+
+priv fn proposal_binding(gm: wire.Session, data: wire.Session) -> str needs { vault.Native } {
+    vault.digest(std.json.encode<Vec<str>>([
+        gm.packageId.clone(), gm.campaign.clone(), gm.epoch.clone(), gm.nonce.clone(), gm.generation.clone(),
+        "${gm.id}", data.generation.clone(), "${data.id}", decision_authority(data),
+        std.json.encode(data.capabilities), std.json.encode(data.scope.rules),
+    ]))
+}
+
+priv fn proposal_page(mut owner: Owner, gm: wire.Session, data: wire.Session, raw: str) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    let request = decode<Inbox>(raw)?
+    let list: Vec<contract.ProposalSummary> = []
+    for id in owner.state.offers.keys_view() {
+        let .Some(item) = owner.state.offers.get_view(id) else { continue }
+        let .Ok(summary) = try proposal_summary(owner, data, item.event) else { continue }
+        list.push(summary)
+    }
+    let basis = vault.digest("${proposal_binding(gm, data)}/${std.json.encode(list)}")
+    let offset: u64 = 0
+    if !request.cursor.is_empty() {
+        let expired = contract.Problem { kind: "history.expired" }
+        let .Some(saved) = owner.proposals.cursors.remove(request.cursor) else { fail expired }
+        if saved.basis != basis || saved.offset >= list.len() { fail expired }
+        offset = saved.offset
+    }
+    let end = std.num.min(list.len(), offset + 16)
+    let page = contract.ProposalPage { offers: list.slice(offset, end) }
+    if end < list.len() {
+        if owner.proposals.cursors.len() >= 64 {
+            let oldest = owner.proposals.cursors.keys_view()[0].clone()
+            let _ = owner.proposals.cursors.shift_remove(oldest)
+        }
+        page.next = vault.nonce()
+        owner.proposals.cursors.insert(page.next.clone(), InboxCursor { basis, offset: end })
+    }
+    std.json.encode(page)
+}
+
+priv fn review_slot(host: str, editor: str) -> str fails { contract.Problem } {
+    if host.is_empty() || editor.is_empty() || host.len() > 128 || editor.len() > 128 { fail invalid_offer() }
+    std.json.encode<Vec<str>>([host.clone(), editor.clone()])
+}
+
+priv fn review_value(body: str, field: str) -> str fails { contract.Problem } {
+    if body == "null" { return "" }
+    if field == "affiliation" {
+        let tie = decode<model.Affiliation>(body)?
+        return "NPC ${tie.npc}\nFaction ${tie.faction}\nKind ${tie.kind}\nRole ${tie.role}"
+    }
+    let value = std.json.Cursor.new(body)
+    try {
+        let member = value.field(field)?
+        if field == "links" { return std.json.encode(member.decode<Vec<str>>()?) }
+        member.as_str()?
+    } catch { std.json.Bad { .. } => fail invalid_offer() }
+}
+
+priv fn shared_value(access: contract.Access, name: str) -> bool {
+    if access.object != "shared" || access.fields.lookup(name) != .Some("shared") { return false }
+    let .Some(references) = access.links.get_view(name) else { return false }
+    for id in references.view_of() {
+        if access.references.lookup(id) != .Some("shared") { return false }
+    }
+    true
+}
+
+priv fn candidate_review(owner: Owner, gm: wire.Session, data: wire.Session, request: ReviewOffer)
+    -> contract.ProposalReview needs { vault.Native } fails { contract.Problem } {
+    let offer = pending_offer(owner, data, request.offer, request.version)?
+    let summary = proposal_summary(owner, data, offer.event)?
+    let result = contract.ProposalReview { summary }
+    if result.summary.blocked { return result }
+    let body = decode<model.Proposal>(offer.payload)?
+    let id = body.base.id
+    let .Some(current) = owner.state.rows.get_view(id) else { fail unavailable_offer() }
+    result.deleted = current.body == "null"
+    for guard in body.access.expected.keys_view() {
+        result.dependencies.push(guard.clone())
+        let version = body.access.expected.get(guard) ?? ""
+        if version != current_version(owner, guard) { result.stale = true }
+    }
+    let proposed = model.candidate(body.base, body.changes, [])?
+    let candidate = model.candidate(body.base, body.changes, request.excluded)?
+    let before = classify(body.base, owner.state.rows)?
+    let after = classify(contract.Row { id: id.clone(), body: proposed.body.clone() }, owner.state.rows)?
+    for unit in body.access.units {
+        let shared = false
+        for name in model.proposal_fields([unit.clone()]) {
+            if shared_value(before, name) || shared_value(after, name) { shared = true }
+        }
+        if request.excluded.contains(unit) { result.excluded.push(unit.clone()) } else { result.selected.push(unit.clone()) }
+        result.fields.push(contract.ProposalField {
+            name: unit.clone(), base: review_value(body.base.body, unit)?, current: review_value(current.body, unit)?,
+            proposed: review_value(proposed.body, unit)?, result: review_value(candidate.body, unit)?, shared,
+        })
+    }
+    result.effects = model.proposal_effects(body.base, candidate)?
+    if !result.stale && !result.selected.is_empty() {
+        let next = owner.state.rows.clone()
+        next.insert(id.clone(), contract.Row { id: id.clone(), version: current.version.clone(), body: candidate.body.clone() })
+        model.validate(next) catch { _ => fail invalid_offer() }
+        result.digest = vault.digest(std.json.encode<Vec<str>>([
+            proposal_binding(gm, data), request.host.clone(), request.editor.clone(), offer.event.change.clone(),
+            std.json.encode(candidate), std.json.encode(result),
+        ]))
+    }
+    result
+}
+
+priv fn review_offer(mut owner: Owner, gm: wire.Session, data: wire.Session, raw: str) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    let request = decode<ReviewOffer>(raw)?
+    let slot = review_slot(request.host, request.editor)?
+    let _ = owner.proposals.reviews.remove(slot)
+    if request.close { return "{}" }
+    let result = candidate_review(owner, gm, data, request)?
+    if !result.digest.is_empty() {
+        if owner.proposals.reviews.len() >= 64 { fail contract.Problem { kind: "limit.exceeded" } }
+        result.review = vault.nonce()
+        owner.proposals.reviews.insert(slot, LiveReview {
+            offer: request.offer, excluded: result.excluded.clone(),
+            review: result.review.clone(), digest: result.digest.clone(),
+        })
+    }
+    std.json.encode(result)
+}
+
+/// The owner queue is the serialization barrier. Re-derive the exact candidate
+/// against both current grants and all original guards just before planning Save.
+priv fn accept_offer(mut owner: Owner, gm: wire.Session, data: wire.Session, raw: str, digest: str,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {
+    let request = decode<AcceptOffer>(raw)?
+    let slot = review_slot(request.host, request.editor)?
+    let .Some(live) = owner.proposals.reviews.lookup(slot) else { fail stale_offer() }
+    if live.offer != request.offer || live.review != request.review || live.digest != request.digest {
+        fail stale_offer()
+    }
+    let review = candidate_review(owner, gm, data, ReviewOffer {
+        offer: request.offer.clone(), version: request.version.clone(),
+        host: request.host, editor: request.editor, excluded: live.excluded,
+    })?
+    if review.digest != request.digest || review.digest.is_empty() { fail stale_offer() }
+    let previous = pending_offer(owner, data, request.offer, request.version)?
+    let body = decode<model.Proposal>(previous.payload)?
+    let proposed = model.candidate(body.base, body.changes, review.excluded)?
+    let edit = contract.Edit {
+        campaign: request.campaign, epoch: request.epoch, key: request.key.clone(), actor: "human",
+        expected: body.access.expected, rows: [proposed],
+    }
+    let commit = plan(owner, gm, "proposal.accept", Mutation { edit })?
+    let event = disposition(data, previous.event, request.key, digest, "accepted")?
+    event.selected = review.selected
+    event.excluded = review.excluded
+    event.content = commit.receipt.revision.clone()
+    storage.begin(mut owner.db)?
+    try {
+        storage.write_authorized(mut owner.db, commit.group, digest, commit.receipt, commit.pending.pruneThrough, event.authority)?
+        storage.accept(mut owner.db, event)?
+    } catch {
+        problem => {
+            storage.finish(mut owner.db, false)?
+            if problem.kind == "storage.write_failed" { fail ConfirmedRollback {} }
+            fail problem
+        }
+    }
+    finish_proposal(mut owner.db, request.key, beforeCommit)?
+    let _ = owner.state.offers.shift_remove(request.offer)
+    retire_reviews(mut owner.proposals, request.offer)
+    install(mut owner, move commit)
+}

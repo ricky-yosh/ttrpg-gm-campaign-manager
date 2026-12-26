@@ -9,7 +9,13 @@ priv struct Catalog {
     incoming: Map<str, Vec<str>> = Map.new(),
 }
 
-priv fn title(id: str, body: str) -> str fails { contract.Problem } {
+priv fn endpoint(c: client.State, id: str) -> str {
+    let .Some(saved) = c.cache.rows.get_view(id) else { return id.clone() }
+    let .Ok(record) = try decode<model.Prep>(saved.body) else { return id.clone() }
+    "${record.name} ($id)"
+}
+
+priv fn title(c: client.State, id: str, body: str) -> str fails { contract.Problem } {
     let k = kind(id)
     if k == "map" { return decode<maps.MapRecord>(body)?.name }
     if k == "token" { return decode<maps.Token>(body)?.label }
@@ -17,7 +23,7 @@ priv fn title(id: str, body: str) -> str fails { contract.Problem } {
     if k == "encounter" { return decode<model.Encounter>(body)?.name }
     if k == "affiliation" {
         let tie = decode<model.Affiliation>(body)?
-        return "${tie.npc} · ${tie.kind} · ${tie.faction}"
+        return "${endpoint(c, tie.npc)} · ${tie.kind} · ${endpoint(c, tie.faction)}"
     }
     if k == "note" {
         let note = decode<model.Note>(body)?
@@ -38,7 +44,7 @@ priv fn catalog(c: client.State) -> Catalog {
         if k == "members" || k == "fog" || k.starts_with("links") { continue }
         if supported.contains(k) {
             result.ids.push(r.id.clone())
-            result.names.insert(r.id.clone(), title(r.id, r.body) ?? "")
+            result.names.insert(r.id.clone(), title(c, r.id, r.body) ?? "")
         }
         for target in (model.references(r) ?? []) {
             if !supported.contains(kind(target)) { continue }
@@ -54,7 +60,7 @@ priv fn catalog(c: client.State) -> Catalog {
 priv fn label(s: State, c: client.State, id: str) -> str {
     if id.is_empty() { return "Choose…" }
     let name = if s.catalog.names.get_view(id) is .Some(committed) { committed.to_owned() }
-        else { title(id, visible(c, id)) ?? "" }
+        else { title(c, id, visible(c, s.editor, id)) ?? "" }
     if name.is_empty() { return id.clone() }
     "$name · $id"
 }
@@ -73,54 +79,89 @@ priv fn picker_label(target: Target) -> str {
     }
 }
 
-priv fn row_button<M>(mut v: ui.View<M>, key: str, label: str, move msg: M) {
-    v.button_box(key, label, .Fill, .Hug, ui.StyleId.none(), move msg)
+priv fn row_button<M>(s: State, mut v: ui.View<M>, key: str, label: str, move msg: M) {
+    gmstyle.action(mut v, s.theme, key, label, gmstyle.Control { role: .List, w: .Fill }, move msg)
+}
+
+/// A newly created record can be parked before its first save. Both
+/// directories must offer the same local rows, without changing the roster.
+priv fn directory_ids(s: State, c: client.State) -> Vec<str> {
+    let ids = s.catalog.ids.clone()
+    let supported = kinds()
+    for id in client.draft_ids(c, s.editor) {
+        if !s.catalog.names.contains(id) && supported.contains(kind(id)) { ids.push(id.clone()) }
+    }
+    ids
+}
+
+priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
+    let name = label(s, c, id)
+    let mark = ""
+    if client.draft(c, s.editor, id) is .Some(draft) {
+        mark = if s.group.contains(id) { "Group · " } else { "Draft · " }
+        if draft.local == "null" { mark.push("Delete · ") }
+        else if s.catalog.names.get_view(id) is .Some(saved) {
+            let local = title(c, id, draft.local) ?? ""
+            if !local.is_empty() && local != saved { name = "$local · Saved as $name" }
+        }
+    }
+    if !search.is_empty() && !std.text.lower(name).contains(search) { return "" }
+    "$mark$name"
 }
 
 priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let root = v.open_col("browser", ui.Box { w: .Fixed { pt: 184.0 }, h: .Fill, gap: 6.0 })
+    let t = s.theme
+    let one = compact(s)
+    let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
+    let root = v.open_col("browser", ui.Box {
+        w: width, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
+    })
     defer v.end(move root)
     if s.newMenu {
-        row_button(mut v, "cancel", "Cancel", send(.Browse))
+        row_button(s, mut v, "cancel", "Cancel", send(.Browse))
         v.scroll("kinds", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
             for k in kinds() {
                 let typeName = if k == "npc" { "NPC" } else if k == "thread" { "story thread" } else { k.clone() }
-                row_button(mut v, k, "New $typeName", send(.New(k.clone())))
+                row_button(s, mut v, k, "New $typeName", send(.New(k.clone())))
             }
         }
         return
     }
     if s.picker is .Some(target) {
-        row_button(mut v, "cancel", "Cancel", send(.Browse))
-        v.label(picker_label(target))
-        if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(mut v, "clear", "Clear selection", send(.Choose(""))) }
+        row_button(s, mut v, "cancel", "Cancel", send(.Browse))
+        gmstyle.text(mut v, t, "choose", picker_label(target), .Text)
+        if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(s, mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
-        row_button(mut v, "new", "New record", send(.Menu))
-        if !s.group.is_empty() && client.ready(c) {
-            row_button(mut v, "save-group", "Save group (${s.group.len()})", send(.SaveGroup))
+        if one && !selected(s).is_empty() { row_button(s, mut v, "return", "Return to record", send(.Directory)) }
+        gmstyle.action(mut v, t, "new", "New record", gmstyle.Control {
+            role: .Command, w: .Fill, disabled: c.isolated,
+        }, send(.Menu))
+        if !s.group.is_empty() {
+            let blocked = !s.trusted || !client.ready(c) || c.isolated || client.composing(c, s.editor)
+            gmstyle.action(mut v, t, "save-group", "Save group (${s.group.len()})", gmstyle.Control {
+                role: .Confirm, w: .Fill, disabled: blocked, name: if client.composing(c, s.editor) { "Finish entering text" } else if blocked { "Wait for GM access and sync" } else { "" },
+            }, send(.SaveGroup))
         }
     }
-    v.label("Find by name or ID")
-    v.text_field("filter", "Find by name or ID", s.search, ui.FieldSpec {}) { move change => send(.Filter(move change)) }
+    gmstyle.text(mut v, t, "find", "Find by name or ID", .Status)
+    gmstyle.field(mut v, t, "filter", "Find by name or ID", s.search) { move change => send(.Filter(move change)) }
     let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: 4.0 })
     defer v.end(move scroll)
-    let ids = s.catalog.ids.clone()
-    for id in c.drafts.keys_view() {
-        if !s.catalog.names.contains(id) { ids.push(id.clone()) }
-    }
+    if (one || selected(s).is_empty()) && !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
+    let ids = directory_ids(s, c)
     let search = std.text.lower(s.search.value.trim())
-    let supported = kinds()
     let found = false
     for id in ids {
-        if s.picker is .Some(target) {
-            if !accepts(s.form, c, target, id) { continue }
-        } else if !supported.contains(kind(id)) { continue }
-        let name = label(s, c, id)
-        if !search.is_empty() && !std.text.lower(name).contains(search) { continue }
-        let prefix = if s.group.contains(id) { "+ " } else if c.drafts.contains(id) { "• " } else { "" }
+        if s.picker is .Some(target) && !accepts(s.form, c, s.editor, target, id) { continue }
+        let name = entry_label(s, c, id, search)
+        if name.is_empty() { continue }
         let action = if s.picker.is_some() { Msg.Choose(id.clone()) } else { Msg.Open(id.clone()) }
-        row_button(mut v, id, "$prefix$name", send(action))
+        gmstyle.action(mut v, t, id, name, gmstyle.Control {
+            role: .List, w: .Fill, selected: s.picker.is_none() && id == s.form.base.id,
+        }, send(action))
         found = true
     }
-    if !found { v.label("No matches") }
+    if !found {
+        gmstyle.text(mut v, t, "empty", if search.is_empty() { "No records here yet." } else { "No matches. Try a different name or ID." }, .Status)
+    }
 }

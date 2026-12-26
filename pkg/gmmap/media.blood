@@ -8,6 +8,7 @@ priv struct Art {
     bytes: Vec<u8> = [],
     size: u64 = 0,
     pixels: Vec<u8> = [],
+    canonical: Vec<u8> = [],
     texture: ui.ImageId = ui.ImageId.none(),
     dirty: bool = false,
     error: str = "",
@@ -31,14 +32,23 @@ priv fn reset_art(mut a: Art, digest: str) {
     if !a.bytes.is_empty() || !a.reading.is_empty() { a.release = a.digest.clone() }
     reset_reader(mut a)
     a.pixels = []
+    a.canonical = []
     a.digest = digest.clone()
     a.dirty = true
     a.error = ""
 }
 
+/// The data connection has one read cursor. A Records thumbnail borrows it
+/// while idle. Resume a partial map from byte zero on returning to that pane.
+pub fn interrupt_reader(mut s: State) {
+    if !s.art.bytes.is_empty() { reset_reader(mut s.art) }
+    interrupt_layers(mut s)
+}
+
 /// One outstanding ordinary call, polled only while the parent channel is idle.
 pub fn media(mut s: State, c: client.State) -> gmview.Effect {
-    if !client.ready(c) || !s.art.reading.is_empty() { return .None }
+    if !s.trusted || c.shielded || !client.ready(c) || !s.art.reading.is_empty() || s.sheet.request.sent { return .None }
+    if !s.sheet.request.bytes.is_empty() { return layer_media(mut s) }
     // Releasing an imported digest also releases a reader of those bytes.
     // Never interrupt the reader between chunks or drop a pending import.
     if !s.art.upload.is_empty() && (s.art.upload != s.art.digest || s.art.bytes.is_empty()) {
@@ -50,26 +60,32 @@ pub fn media(mut s: State, c: client.State) -> gmview.Effect {
         let digest = std.mem.replace(mut s.art.release, "")
         return .Call { method: "media.release", params: "{\"digest\":\"$digest\"}" }
     }
+    if s.art.digest.is_empty() || !s.art.error.is_empty() || !s.art.pixels.is_empty() ||
+        !s.art.canonical.is_empty() || (!s.art.dirty && !s.art.texture.is_none()) { return layer_media(mut s) }
     let a = s.art
-    if a.digest.is_empty() || !a.error.is_empty() || !a.pixels.is_empty() ||
-        (!a.dirty && !a.texture.is_none()) { return .None }
     let params = "{\"digest\":\"${a.digest}\",\"offset\":${a.bytes.len()}}"
     s.art.reading = a.digest.clone()
     .Call { method: "media.getPart", params }
 }
 
-priv fn append(mut a: Art, raw: str, m: maps.MapRecord) fails { contract.Problem } {
+priv fn join_part(digest: str, mut size: u64, mut buffer: Vec<u8>, raw: str) -> bool fails { contract.Problem } {
     let part = decode<Chunk>(raw)?
-    if part.digest != a.digest || part.offset != a.bytes.len() || part.size > contract.MEDIA_BYTES ||
-        part.size <= part.offset || (part.offset > 0 && part.size != a.size) ||
+    if part.digest != digest || part.offset != buffer.len() || part.size > contract.MEDIA_BYTES ||
+        part.size <= part.offset || (part.offset > 0 && part.size != size) ||
         part.hex.len() != 2 * std.num.min(contract.MEDIA_PART_BYTES, part.size - part.offset) { fail invalid() }
     let bytes = std.text.from_hex(part.hex) catch { std.Malformed { .. } => fail invalid() }
-    if part.offset == 0 { a.bytes = Vec.with_capacity(part.size) }
-    a.size = part.size
-    a.bytes.push_bytes(bytes)
-    if a.bytes.len() != a.size { return }
-    if std.enc.hex_32(std.crypto.sha256(a.bytes)) != a.digest { fail invalid() }
+    if part.offset == 0 { buffer = Vec.with_capacity(part.size) }
+    size = part.size
+    buffer.push_bytes(bytes)
+    if buffer.len() != size { return false }
+    if std.enc.hex_32(std.crypto.sha256(buffer)) != digest { fail invalid() }
+    true
+}
+
+priv fn append(mut a: Art, raw: str, m: maps.MapRecord) fails { contract.Problem } {
+    if !join_part(a.digest, mut a.size, mut a.bytes, raw)? { return }
     a.pixels = artwork.preview(a.bytes, m.width, m.height, MAP_GROUND)?
+    a.canonical = std.mem.replace(mut a.bytes, [])
     a.dirty = true
     a.release = a.digest.clone()
     reset_reader(mut a)
@@ -125,6 +141,10 @@ priv fn shade_runs(b: Board) -> Vec<Vec<u64>> {
 
 pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     let m = s.board.map
+    if s.art.texture.is_none() && !s.art.dirty && !s.art.canonical.is_empty() && s.art.error.is_empty() {
+        s.art.pixels = artwork.preview(s.art.canonical, m.width, m.height, MAP_GROUND) ?? []
+        s.art.dirty = true
+    }
     if s.art.dirty {
         w.release_image(s.art.texture)
         s.art.texture = ui.ImageId.none()
@@ -135,6 +155,7 @@ pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
         }
         s.art.dirty = false
     }
+    layer_resources(mut s, mut w)
     if !s.fog.dirty { return }
     w.release_image(s.fog.texture)
     s.fog = Shade { runs: shade_runs(s.board) }
@@ -155,6 +176,8 @@ pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
 }
 
 pub fn close(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    release_layers(mut s, mut w)
+    s.sheet = Sheet {}
     w.release_image(s.art.texture)
     w.release_image(s.fog.texture)
     s.art = Art {}

@@ -1,56 +1,119 @@
 namespace gmpuzzle
 
+@derive(Copy)
+priv struct Pane {
+    width: f32,
+    shortcuts: bool,
+    anotherGame: bool,
+}
+
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let _ = ctx
-    let idle = s.game.session.is_empty() && (s.invalidated || s.pending != "puzzle.start")
-    let key = if s.setup.editing { "setup" } else if s.result { "note" } else if idle { "library" } else { "puzzle" }
-    let panel = v.open_scroll(key, ui.Box { w: .Fill, h: .Fill, gap: 12.0 })
+    let t = gmstyle.sea_glass(gmstyle.Preferences {})
+    let width = v.width()
+    draw_for(s, bound_editor(s), c, ctx, t, width, true, mut v, send)
+}
+
+pub fn draw_for<M>(s: State, editor: u64, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
+    width: f32, shortcuts: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if c.shielded || c.isolated || s.pages[s.active].revoked {
+        gmstyle.text(mut v, t, "shield", "GM access lost. Reopen the campaign.", .Error)
+        return
+    }
+    let pane = Pane {
+        width: std.num.max(1.0, width - t.gap * 2.0), shortcuts,
+        anotherGame: game_index(s) is .Some(i) && s.pages[i].editor != editor,
+    }
+    if index_of(s, editor) is .Some(i) {
+        page(s.pages[i], c, ctx, t, pane, mut v, send)
+    } else {
+        page(blank(s, editor), c, ctx, t, pane, mut v, send)
+    }
+}
+
+priv fn page<M>(s: Page, c: client.State, ctx: gmview.Context, t: gmstyle.Theme, pane: Pane,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    let key = panel_key(s)
+    let idle = key == "library"
+    let style = gmstyle.style(mut v, t, .Panel)
+    let panel = v.open_scroll(key, ui.Box {
+        w: .Fill, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style,
+    })
     defer v.end(move panel)
     let title = if s.setup.editing { if s.setup.base.id.is_empty() { "New puzzle setup" } else { "Edit puzzle setup" } }
-        else if idle && !s.result { "Puzzles" } else { s.definition.title.clone() }
-    v.text("title", title, v.style(ui.Style { font: ui.Font.sized(22.0, ui.FACE_MEDIUM) }))
-    if !s.notice.is_empty() { v.label(s.notice) }
-    let enabled = s.online && !s.revoked && s.pending.is_empty()
-    if s.setup.editing { editor(s, c, enabled, mut v, send); return }
-    if s.result {
-        v.label("Optional private session note")
-        v.text_field("result", "Puzzle result", s.text, ui.FieldSpec {}) { move change => send(.Edit(move change)) }
-        v.button("discard", "Discard result", send(.Discard))
-        if !s.pending.is_empty() {
-            v.describe(ui.DISABLED, "")
-            v.label("Saving note…")
-            return
+        else if idle { "Puzzles" } else { s.definition.title.clone() }
+    gmstyle.text(mut v, t, "title", title, .Title)
+    if !s.notice.is_empty() {
+        gmstyle.text(mut v, t, "notice", s.notice, if s.notice.starts_with("Saved") { .Status } else { .Error })
+    }
+    let online = s.online && !c.cache.stale && !c.cache.blocked && ctx.generation != 0
+    let enabled = online && s.pending.is_empty()
+    if !online {
+        gmstyle.text(mut v, t, "offline", "Campaign disconnected. Reconnect to play or save. Drafts stay here.", .Conflict)
+    }
+    if s.setup.editing { editor(s, c, t, pane, enabled, mut v, send); return }
+    if s.result { result(s, c, t, pane, enabled, mut v, send); return }
+    if idle { library(s, c, t, pane, enabled, mut v, send); return }
+    let name = if s.setup.base.id.is_empty() { "" } else { " · ${s.setup.name.value}" }
+    gmstyle.text(mut v, t, "preset", "v${s.definition.version} · ${s.definition.settings[s.setting].name}$name", .Status)
+    gmstyle.text(mut v, t, "rules", s.definition.instructions, .Text)
+    if s.game.starting || s.pending == "puzzle.start" {
+        let title = s.definition.title
+        let status = if s.pending == "puzzle.finish" { "Closing $title…" } else { "Starting $title…" }
+        gmstyle.text(mut v, t, "starting", status, .Pending)
+        if s.game.starting {
+            gmstyle.action(mut v, t, "cancel", "Cancel", gmstyle.Control {
+                disabled: !online || s.pending == "puzzle.finish", name: "Cancel $title",
+            }, send(.Finish { session: s.game.session.clone(), turn: 0 }))
         }
-        if !enabled || !client.ready(c) {
-            v.label("A connected campaign is required to save.")
-            return
-        }
-        let available = c.editor.composition.is_empty() && s.text.marked_line.is_empty() && !s.text.value.trim().is_empty()
-        let found = false
-        for row in c.cache.rows.values_view() {
-            if !row.id.starts_with("session:") || row.body == "null" { continue }
-            let name = (std.json.decode<model.Prep>(row.body) ?? model.Prep { name: row.id.clone() }).name
-            let group = v.open_row(row.id, ui.Box { w: .Fill, gap: 10.0, align: .Center })
-            defer v.end(move group)
-            v.button("save", "Save note", send(.Save { session: row.id.clone(), version: row.version.clone() }))
-            v.describe(if available { 0 } else { ui.DISABLED }, "Save to $name")
-            v.label("$name  ·  ${row.id}")
+        return
+    }
+    board(s, t, pane, enabled, mut v, send)
+}
+
+priv fn result<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    gmstyle.text(mut v, t, "private", "Optional private session note", .Text)
+    gmstyle.field(mut v, t, "result", "Puzzle result", s.text) { move change => send(.Edit(move change)) }
+    let pending = !s.pending.is_empty()
+    let composing = s.input.composing || !s.text.marked_line.is_empty() || client.composing(c, s.editor)
+    gmstyle.action(mut v, t, "discard", "Discard result", gmstyle.Control {
+        role: .Danger, disabled: pending || composing,
+    }, send(.Discard))
+    if pending { gmstyle.text(mut v, t, "saving", "Saving note…", .Pending); return }
+    if !enabled || !client.ready(c) { return }
+    let empty = s.text.value.trim().is_empty()
+    let available = !composing && !empty
+    if empty { gmstyle.text(mut v, t, "empty", "Enter a result to save a note.", .Conflict) }
+    if composing { gmstyle.text(mut v, t, "ime", "Finish typing before saving or discarding.", .Status) }
+    let changed = !s.destination.is_empty() && !(c.cache.rows.get_view(s.destination) is .Some(row) &&
+        row.body != "null" && row.version == s.version)
+    if changed {
+        gmstyle.text(mut v, t, "stale", "The selected session changed. Choose a current session to save.", .Conflict)
+    }
+    let found = false
+    for row in c.cache.rows.values_view() {
+        if !row.id.starts_with("session:") || row.body == "null" { continue }
+        if !found {
+            gmstyle.text(mut v, t, "choose", "Save note adds this result to one session. Select a session for ⌘S.", .Status)
             found = true
         }
-        if !found { v.label("Create a session first, then return here to save this note.") }
-        return
-    }
-    if idle { library(s, c, enabled, mut v, send); return }
-    let name = if s.setup.base.id.is_empty() { "" } else { " · ${s.setup.name.value}" }
-    v.label("v${s.definition.version} · ${s.definition.settings[s.setting].name}$name")
-    v.label(s.definition.instructions)
-    if s.game.starting || s.pending == "puzzle.start" {
-        v.label(if s.pending == "puzzle.finish" { "Closing ${s.definition.title}…" } else { "Starting ${s.definition.title}…" })
-        if s.game.starting {
-            v.button("cancel", "Cancel", send(.Finish { session: s.game.session.clone(), turn: 0 }))
-            if !s.online || s.revoked || s.pending == "puzzle.finish" { v.describe(ui.DISABLED, "") }
+        let name = (std.json.decode<model.Prep>(row.body) ?? model.Prep { name: row.id.clone() }).name
+        let selected = row.id == s.destination && row.version == s.version
+        let box = ui.Box { w: .Fill, gap: t.gap }
+        let group = if pane.width < 350.0 * t.scale { v.open_col(row.id, box) } else { v.open_row(row.id, box) }
+        defer v.end(move group)
+        let target = Msg.Save { session: row.id.clone(), version: row.version.clone() }
+        gmstyle.action(mut v, t, "save", "Save note", gmstyle.Control {
+            role: .Confirm, disabled: !available, name: "Save note to $name, ${row.id}",
+        }, send(target.clone()))
+        if available && selected && pane.shortcuts {
+            v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(move target))
         }
-        return
+        gmstyle.action(mut v, t, "session", "$name · ${row.id}", gmstyle.Control {
+            role: .List, w: .Fill, selected, name: "Select $name, ${row.id} for Save",
+        }, send(.Destination { session: row.id.clone(), version: row.version.clone() }))
     }
-    board(s, enabled, mut v, send)
+    if !found {
+        gmstyle.text(mut v, t, "no-sessions", "Create a session first, then return here to save this note.", .Status)
+    }
 }

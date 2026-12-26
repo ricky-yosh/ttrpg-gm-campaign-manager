@@ -1,0 +1,395 @@
+namespace trial;
+
+// Keep private test inputs and the grant binding out of the event log.
+priv fn ordinary_offer(binding: J, key: str, version: str) -> J {
+    mutation(binding,key,guards(["npc:mara"],version)).s("target","npc:mara").s("actor","agent")
+        .put("changes",obj().s("text","Head miller"))
+}
+priv fn offer_ref(status: J) -> J { status.only(["offer","version"]) }
+priv fn choose_fields(status: J) -> J { offer_ref(status).s("host","records-host").s("editor","records-editor") }
+priv fn decision(binding: J, key: str, status: J) -> J {
+    binding.only(["campaign","epoch"]).s("key",key).merge(offer_ref(status))
+}
+priv fn acceptance(binding: J, key: str, review: J) -> J {
+    binding.only(["campaign","epoch"]).s("key",key).merge(choose_fields(review.get("summary")))
+        .merge(review.only(["review","digest"]))
+}
+priv fn proposal_record(binding: J) -> J {
+    seed_edit(binding,"seed",obj().put("npc:mara",named("Mara Venn").s("text","Miller")))
+}
+priv fn assert_pending(mut t: Trial, status: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let page = t.control.get("proposal.inbox")
+    let expected = offer_ref(status).s("target","npc:mara").s("origin","cli").s("actor","agent").put("blocked",flag(false))
+    assert page.text("next") == "" && page.get("offers") == array([expected])
+    assert t.data.call("proposal.get",status.only(["offer"])) == offer_ref(status).s("target","npc:mara").s("outcome","pending")
+}
+
+priv fn proposal_lifecycle(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    let c = Cli { root: root.clone(), path: t.path.clone() }
+    let binding = c.call(["head"])
+    assert c.call(["edit",proposal_record(binding).raw()]).text("revision") == "1"
+    let spec = c.call(["describe","proposal.submit"])
+    assert spec.text("authority") == "record.propose" && !spec.yes("readOnly")
+    let request = ordinary_offer(binding,"p","1")
+    let pending = c.call(["proposal","submit",request.raw()])
+    assert pending.text("outcome") == "pending" && pending.text("version") == "1"
+    wait_detached(t.path)
+    t.launch()
+    t.ensure_editor()
+    assert_pending(mut t,pending)
+    let before = t.state()
+    let initial = t.control.call("proposal.review",choose_fields(pending))
+    assert initial.get("fields").at(0).text("base") == "Miller"
+    assert initial.get("fields").at(0).text("proposed") == "Head miller"
+    assert t.body("npc:mara").text("text") == "Miller" && !before.raw().contains("Head miller")
+    assert c.call(["proposal","receipt","p"]) == pending
+    assert c.call(["proposal","submit",request.raw()]) == pending
+    c.deny(["proposal","submit",request.s("actor","human").raw()],"conflict.key")
+    for method in ["proposal.inbox","proposal.review","proposal.reject","proposal.accept"] {
+        t.data.deny(method,obj(),"access.denied")
+        t.data.deny("catalog.describe",obj().s("method",method),"method.not_found")
+    }
+    let _ = t.editor.get("state.watch")
+    let _ = t.data.get("state.watch")
+    let replace = request.s("key","replace").merge(offer_ref(pending)).put("changes",obj().s("text","Baker"))
+    let replacement = c.call(["proposal","replace",replace.raw()])
+    t.editor.hint("1","0")
+    assert replacement.text("version") == "2" && replacement.text("offer") == pending.text("offer")
+    assert c.call(["proposal","replace",replace.raw()]) == replacement
+    let stale = acceptance(t.binding,"stale",initial)
+    t.control.deny("proposal.accept",stale,"conflict.version")
+    t.control.deny("proposal.reject",decision(t.binding,"old",pending),"conflict.version")
+    let withdraw = decision(t.binding,"withdraw",replacement)
+    let withdrawn = c.call(["proposal","withdraw",withdraw.raw()])
+    t.editor.hint("1","0")
+    assert withdrawn.text("outcome") == "withdrawn" && c.call(["proposal","receipt","withdraw"]) == withdrawn
+    assert t.state() == before && t.data.events.is_empty()
+    assert c.call(["proposal","receipt","p"]) == pending
+    assert c.call(["proposal","get",pending.text("offer")]).text("outcome") == "withdrawn"
+    let second = c.call(["proposal","submit",request.s("key","second").raw()])
+    let reject = decision(t.binding,"reject",second)
+    let rejected = t.control.call("proposal.reject",reject)
+    assert rejected.text("outcome") == "rejected" && t.state() == before
+    assert t.control.call("proposal.receipt",by_key("reject")) == rejected
+    t.restart()
+    t.ensure_editor()
+    assert t.control.call("proposal.reject",reject) == rejected
+    assert t.control.get("proposal.inbox").get("offers").len() == 0 && t.state() == before
+    assert t.stop().is_empty()
+    event("J1-R.1",obj().n("contentRevisions",1).n("versions",2).n("closed",2))
+}
+
+priv fn proposal_decision(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = ordinary_offer(t.binding,"both","1").put("changes",obj().s("name","Excluded value").s("text","Head miller"))
+    let before = t.state()
+    let offer = t.cli("proposal.submit",request)
+    let choice = choose_fields(offer)
+    let whole = t.control.call("proposal.review",choice)
+    let first = acceptance(t.binding,"stale",whole)
+    let review = t.control.call("proposal.review",choice.put("excluded",words(["name"])))
+    assert review.get("excluded") == words(["name"]) && review.get("selected") == words(["text"])
+    assert review.get("fields").at(0).text("result") == "Mara Venn" && t.state() == before
+    t.control.deny("proposal.accept",first,"conflict.version")
+    let accept = acceptance(t.binding,"accept",review)
+    let saved = t.control.call("proposal.accept",accept)
+    assert saved == receipt_expected("accept","2",["npc:mara"])
+    assert t.control.call("proposal.accept",accept) == saved
+    t.control.deny("proposal.accept",accept.s("review",whole.text("review")),"conflict.key")
+    let group = activity(mut t).get("groups").at(1)
+    assert group.text("origin") == "gm" && group.text("actor") == "human"
+    assert group.text("method") == "proposal.accept" && !group.raw().contains("Excluded value")
+    assert t.body("npc:mara").text("name") == "Mara Venn" && t.body("npc:mara").text("text") == "Head miller"
+    let get = offer.only(["offer"])
+    assert t.data.call("proposal.get",get).text("outcome") == "accepted"
+    t.data.deny("receipt.get",by_key("accept"),"access.denied")
+    let undo = reversal(t,"undo","accept")
+    t.control.deny("history.undo",undo,"conflict.version")
+    undo = undo.s("reviewedHead",saved.text("revision"))
+    let undone = t.control.call("history.undo",undo)
+    assert undone.text("revision") == "3" && t.control.call("history.undo",undo) == undone
+    assert t.body("npc:mara").text("text") == "Miller"
+    let redo = reversal(t,"redo","undo").s("reviewedHead",undone.text("revision"))
+    assert t.control.call("history.redo",redo).text("revision") == "4"
+    assert t.body("npc:mara").text("text") == "Head miller"
+    assert t.data.call("proposal.get",get).text("outcome") == "accepted"
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    event("J1-R.2",obj().n("commits",1).n("undo",1).n("redo",1).put("selected",words(["text"])))
+}
+
+priv fn proposal_relations(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let note = hidden().s("session","session:a").s("text","Retained").put("links",words(["location:mill"]))
+    let records = obj().put("npc:mara",named("Mara").s("text","Miller")).put("faction:watch",named("Watch"))
+        .put("affiliation:mara",edge("mara","membership")).put("session:a",named("Crossing"))
+        .put("session:b",named("Ferry")).put("note:n",note).put("location:mill",named("Mill")).put("item:key",named("Key"))
+    let seed = edit(t.binding,"seed",guards(records.keys(),"0").s("members:watch","0"),records)
+    let _ = t.cli("campaign.edit",seed)
+    assert t.data.call("roster.get",by_id("faction:watch")).get("members") == words(["npc:mara"])
+    let roster = guards(["affiliation:mara","npc:mara","faction:watch","members:watch"],"1")
+    let edge_offer = mutation(t.binding,"tie",roster).s("target","affiliation:mara")
+    t.data.deny("proposal.submit",edge_offer.put("changes",obj().s("kind","friendly")),"invalid.params")
+    let friendly = edge("mara","friendly").s("role","Chair")
+    let tie = obj().put("affiliation",friendly.only(["npc","faction","kind","role"]))
+    let pending = t.cli("proposal.submit",edge_offer.put("changes",tie))
+    let first = t.control.call("proposal.review",choose_fields(pending))
+    assert first.get("selected") == words(["affiliation"]) && first.get("effects").len() == 1
+    let parents = guards(["note:n","session:a","session:b","location:mill","npc:mara","item:key","linkssession:a",
+        "linkslocation:mill","linksnpc:mara"],"1").s("linkssession:b","0").s("linksitem:key","0")
+    let links = words(["item:key","npc:mara"])
+    let changes = obj().s("session","session:b").put("links",links).s("text","Excluded")
+    let move_note = mutation(t.binding,"note",parents).s("target","note:n").put("changes",changes)
+    let second = t.cli("proposal.submit",move_note)
+    let choice = choose_fields(second).s("editor","note-editor").put("excluded",words(["text"]))
+    let reviewed = t.control.call("proposal.review",choice)
+    assert reviewed.get("selected") == words(["session","links"])
+    let saved = t.control.call("proposal.accept",acceptance(t.binding,"roster",first))
+    assert saved == receipt_expected("roster","2",["affiliation:mara","members:watch"])
+    let apply = acceptance(t.binding,"move",reviewed).s("editor","note-editor")
+    let moved = t.control.call("proposal.accept",apply)
+    assert moved == receipt_expected("move","3",["note:n","linkssession:a","linkssession:b",
+        "linkslocation:mill","linksnpc:mara","linksitem:key"])
+    let both = ordinary_offer(t.binding,"both","1").put("changes",obj().s("name","Mara Venn").s("text","Head miller"))
+    let offered = t.cli("proposal.submit",both)
+    let review = t.control.call("proposal.review",choose_fields(offered))
+    let accepted = t.control.call("proposal.accept",acceptance(t.binding,"both",review))
+    assert accepted == receipt_expected("both","4",["npc:mara"])
+    t.restart()
+    t.ensure_editor()
+    let after = t.snapshot()
+    assert t.body("affiliation:mara") == friendly && t.data.call("roster.get",by_id("faction:watch")).get("members").len() == 0
+    assert t.body("note:n") == note.s("session","session:b").put("links",links)
+    assert t.body("npc:mara") == named("Mara Venn").s("text","Head miller")
+    for id in moved.get("versions").keys() { assert after.get(id).text("version") == "3" }
+    assert after.get("members:watch").text("version") == "2" && t.control.get("proposal.inbox").get("offers").len() == 0
+    event("J1-R.2 relations",obj().n("commits",3).n("collectionUpdates",6))
+}
+
+priv fn proposal_recovery(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = ordinary_offer(t.binding,"offer","1")
+    let before = t.state()
+    let _ = t.arm("offer")
+    t.data.deny("proposal.submit",request,"storage.write_failed")
+    assert t.state() == before && t.data.call("proposal.receipt",by_key("offer")).value.is_null()
+    let peer = t.subscriber()
+    let _ = peer.send_request("proposal.submit",request,"lost-submit")
+    assert ready(peer.fd(),30000)
+    peer.close()
+    let pending = t.data.call("proposal.receipt",by_key("offer"))
+    assert t.cli("proposal.submit",request) == pending
+    assert_pending(mut t,pending)
+    let replace = request.s("key","replace").merge(offer_ref(pending)).put("changes",obj().s("text","Baker"))
+    let writer = t.subscriber()
+    let _ = writer.send_request("proposal.replace",replace,"lost-replace")
+    assert ready(writer.fd(),30000)
+    writer.close()
+    let next = t.data.call("proposal.receipt",by_key("replace"))
+    assert next.text("version") == "2" && t.data.call("proposal.replace",replace) == next
+    let withdraw = decision(t.binding,"withdraw",next)
+    writer = t.subscriber()
+    let _ = writer.send_request("proposal.withdraw",withdraw,"lost-withdraw")
+    assert ready(writer.fd(),30000)
+    writer.close()
+    let closed = t.data.call("proposal.receipt",by_key("withdraw"))
+    assert closed.text("outcome") == "withdrawn" && t.data.call("proposal.withdraw",withdraw) == closed
+    let second = t.data.call("proposal.submit",request.s("key","second"))
+    let reject = decision(t.binding,"reject",second)
+    let _ = t.control.send_request("proposal.reject",reject,"lost-reject")
+    assert ready(t.control.fd(),30000)
+    assert t.kill().is_empty()
+    t.launch()
+    t.ensure_editor()
+    let rejected = t.control.call("proposal.receipt",by_key("reject"))
+    assert rejected.text("outcome") == "rejected" && t.control.call("proposal.reject",reject) == rejected
+    before = before.put("stacks",empty_history())
+    assert t.state() == before && t.control.get("proposal.inbox").get("offers").len() == 0
+    pending = t.data.call("proposal.submit",request.s("key","third"))
+    let whole = t.control.call("proposal.review",choose_fields(pending))
+    let accept = acceptance(t.binding,"accept",whole)
+    let check = by_key("accept").put("accepted",flag(true))
+    let _ = t.arm("accept")
+    t.control.deny("proposal.accept",accept,"storage.write_failed")
+    assert t.control.call("proposal.receipt",check).value.is_null() && t.state() == before
+    assert_pending(mut t,pending)
+    assert t.kill().is_empty()
+    t.launch()
+    t.ensure_editor()
+    t.control.deny("proposal.accept",accept,"conflict.version")
+    let review = t.control.call("proposal.review",choose_fields(pending))
+    let fresh = acceptance(t.binding,"accept",review)
+    let _ = t.control.send_request("proposal.accept",fresh,"lost-accept")
+    assert ready(t.control.fd(),30000)
+    assert t.kill().is_empty()
+    t.launch()
+    t.ensure_editor()
+    let saved = t.control.call("proposal.receipt",check)
+    assert saved == receipt_expected("accept","2",["npc:mara"])
+    assert t.control.call("proposal.accept",fresh) == saved
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    assert t.data.get("state.head").text("revision") == "2" && t.body("npc:mara").text("text") == "Head miller"
+    assert t.data.get("history.status") == empty_history()
+    event("J1-R.3",obj().n("droppedReplies",5).n("ownerKills",3).n("confirmedRollbacks",2).n("commits",1))
+}
+
+priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "lifecycle" { proposal_lifecycle(root); return }
+    let t = start_trial(root,.Lab,name == "recovery")
+    if name != "player" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }
+    t.ensure_editor()
+    match name {
+        "decision" => proposal_decision(mut t)
+        "relations" => proposal_relations(mut t)
+        "recovery" => proposal_recovery(mut t)
+        "scope" => proposal_scopes(mut t)
+        "capacity" => proposal_capacity(mut t)
+        "player" => proposal_player(mut t)
+        _ => { assert false }
+    }
+    assert t.stop().is_empty()
+}
+
+priv fn offer_peer(t: Trial) -> Peer needs { OS, std.sys.Fs, std.sys.Env } {
+    let peer = t.ordinary()
+    let grants = words(["catalog","state.read","record.read","record.propose"])
+    let login = peer.call("hello",no_capabilities(t.binding).put("capabilities",grants))
+    assert !login.text("proof").is_empty() && login.get("capabilities") == grants
+    let methods = strings(peer.get("catalog.methods"))
+    assert methods.contains("proposal.submit") && !methods.contains("campaign.edit") && !methods.contains("proposal.accept")
+    peer
+}
+
+priv fn proposal_scopes(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let peer = offer_peer(t)
+    let request = ordinary_offer(t.binding,"scoped","1")
+    let saved = peer.call("proposal.submit",request)
+    let who = saved.only(["offer"])
+    peer.deny("campaign.edit",proposal_record(t.binding),"access.denied")
+    peer.deny("proposal.accept",saved,"access.denied")
+    let other = offer_peer(t)
+    other.deny("proposal.get",who,"record.missing")
+    other.deny("proposal.get",obj().s("offer","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),"record.missing")
+    other.deny("proposal.receipt",by_key("scoped"),"access.denied")
+    t.data.deny("proposal.get",who,"record.missing")
+    other.close()
+    peer.close()
+    let first = t.control.call("proposal.review",choose_fields(saved))
+    assert !first.get("summary").yes("blocked") && !first.text("review").is_empty()
+    t.restart()
+    t.ensure_editor()
+    let blocked = t.control.call("proposal.review",choose_fields(saved))
+    assert blocked.get("summary").yes("blocked") && blocked.get("fields").len() == 0
+    assert blocked.text("review").is_empty() && !blocked.raw().contains("Head miller")
+    let old = acceptance(t.binding,"accept",first)
+    t.control.deny("proposal.accept",old,"conflict.version")
+    let close = decision(t.binding,"reject",saved)
+    assert t.control.call("proposal.reject",close).text("outcome") == "rejected"
+    assert t.body("npc:mara").text("text") == "Miller"
+    event("J2-R.1",obj().n("scopedPeers",2).put("restartBlocked",flag(true)))
+}
+
+priv fn proposal_capacity(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.stop().is_empty()
+    let seeded = stat("${t.path}/campaign.db").len
+    t.launch()
+    t.ensure_editor()
+    let request = ordinary_offer(t.binding,"local","1")
+    let first = t.data.call("proposal.submit",request)
+    for i in 1..16 { let _ = t.data.call("proposal.submit",request.s("key","local-$i")) }
+    let _ = t.refuse("proposal.submit",request.s("key","over-author"),"limit.exceeded")
+    for author in 1..4 {
+        let peer = offer_peer(t)
+        for i in 0..16 { let _ = peer.call("proposal.submit",request.s("key","peer-$author-$i")) }
+        peer.close()
+    }
+    let extra = offer_peer(t)
+    extra.deny("proposal.submit",request.s("key","over-total"),"limit.exceeded")
+    let samples: Vec<u64> = []
+    let page = t.control.get("proposal.inbox")
+    for _ in 0..20 {
+        let start = now()
+        page = t.control.get("proposal.inbox")
+        samples.push(now()-start)
+        assert page.get("offers").len() == 16 && !page.text("next").is_empty()
+    }
+    samples.sort()
+    let cursor = obj().s("cursor",page.text("next"))
+    let close = decision(t.binding,"withdraw",first)
+    let _ = t.data.call("proposal.withdraw",close)
+    t.control.deny("proposal.inbox",cursor,"history.expired")
+    let _ = extra.call("proposal.submit",request.s("key","over-total"))
+    extra.close()
+    page = t.control.get("proposal.inbox")
+    let ids = Set.new<str>()
+    for i in 0..4 {
+        if i != 0 { page = t.control.call("proposal.inbox",obj().s("cursor",page.text("next"))) }
+        assert page.get("offers").len() == 16
+        for entry in page.get("offers").list() { assert ids.insert(entry.text("offer")) }
+    }
+    assert page.text("next").is_empty() && ids.len() == 64
+    assert t.data.get("state.head").text("revision") == "1"
+    assert t.stop().is_empty()
+    let pending = stat("${t.path}/campaign.db").len
+    let began = now()
+    t.launch()
+    t.ensure_editor()
+    let opened = now()-began
+    let closed: u64 = 0
+    for _ in 0..4 {
+        let batch = t.control.get("proposal.inbox").get("offers")
+        assert batch.len() == 16
+        for item in batch.list() {
+            assert ids.contains(item.text("offer"))
+            let reject = decision(t.binding,"reject-$closed",item)
+            let rejected = t.control.call("proposal.reject",reject)
+            assert rejected.text("outcome") == "rejected"
+            closed += 1
+        }
+    }
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    assert t.stop().is_empty()
+    let finished = stat("${t.path}/campaign.db").len
+    t.launch()
+    t.ensure_editor()
+    assert t.control.get("proposal.inbox").get("offers").len() == 0 && t.data.get("state.head").text("revision") == "1"
+    event("J2-R.1 capacity",obj().n("pending",64).n("p95ms",samples[18]).n("samples",samples.len())
+        .n("openAndAttachMs",opened).n("dbSeededBytes",seeded).n("dbPendingBytes",pending)
+        .n("dbAfterCloseBytes",finished).n("closed",closed).put("within100ms",flag(samples[18] <= 100)))
+}
+
+priv fn proposal_player(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    let _ = t.data.call("campaign.edit",proposal_record(t.binding))
+    let pin = json(r#"{"map":"map:b","x":1,"y":1,"hidden":false,"target":"npc:one"}"#)
+    let _ = t.change("link",obj().put("pin:observed",pin),obj().s("map:b","1").s("pin:observed","0").s("npc:one","1"),false)
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let unrelated = t.data.call("proposal.submit",ordinary_offer(t.binding,"independent","2"))
+    let independent = t.control.call("proposal.review",choose_fields(unrelated))
+    let separate = acceptance(t.binding,"unrelated",independent)
+    let _ = t.control.call("proposal.accept",separate)
+    assert t.status() == held
+    t.quiet()
+    let params = mutation(t.binding,"offer",guards(["npc:one"],"1")).s("target","npc:one")
+        .put("changes",obj().s("text","PRIVATE PROPOSAL"))
+    let offered = t.data.call("proposal.submit",params)
+    assert t.status() == held
+    t.quiet()
+    let _ = t.control.call("proposal.review",choose_fields(offered))
+    let reject = decision(t.binding,"reject",offered)
+    let _ = t.control.call("proposal.reject",reject)
+    assert t.status() == held
+    t.quiet()
+    let next = t.data.call("proposal.submit",params.s("key","repeat"))
+    let review = t.control.call("proposal.review",choose_fields(next))
+    assert t.status() == held
+    t.quiet()
+    let accept = acceptance(t.binding,"accept",review)
+    let _ = t.control.call("proposal.accept",accept)
+    stale_stage(mut t,proof)
+    assert t.body("npc:one").text("text") == "PRIVATE PROPOSAL"
+    let fresh = t.stage("map:b",B)
+    assert fresh.text("digest") == proof.text("digest")
+    let _ = t.show("resume",fresh,plane(B,2))
+    t.end_view()
+    event("J3-R.1",obj().n("approvedDeliveries",2).put("publicPixelsEqual",flag(true)))
+}

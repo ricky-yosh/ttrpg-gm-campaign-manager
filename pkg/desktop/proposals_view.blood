@@ -1,0 +1,197 @@
+namespace desktop;
+
+priv fn proposal_title(name: str) -> str {
+    match name {
+        "name" => "Name"
+        "text" => "Private notes"
+        "session" => "Session"
+        "links" => "Ordered links"
+        "affiliation" => "Affiliation"
+        _ => ""
+    }
+}
+
+priv fn proposal_value(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, label: str, value: str,
+    expanded: bool, side: bool) {
+    let empty = value.is_empty() || (name == "links" && value == "[]")
+    let text = if value.is_empty() { "\"\"" }
+        else if !expanded && value.len() > 320 { "${value[0..value.floor_char_boundary(320)]}…" }
+        else { value.clone() }
+    let proposed = label == "Proposed"
+    let caption = if empty {
+        if proposed { "$label · Clear" } else { "$label · Empty" }
+    } else { label.clone() }
+    let box = ui.Box {
+        gap: t.gap / 2.0, pad: ui.Insets.xy(t.gap, t.gap / 2.0),
+        style: gmstyle.style(mut v, t, if proposed { .Chrome } else { .Panel }),
+    }
+    let row = if side { v.open_row(label, box) } else { v.open_col(label, box) }
+    defer v.end(move row)
+    let style = gmstyle.style(mut v, t, if proposed { .Pending } else { .Status })
+    v.text_box("label", caption, if side { .Fixed { pt: t.scale * 136.0 } } else { .Fill }, .Hug, style)
+    gmstyle.text(mut v, t, "value", text, .Text)
+}
+
+priv fn proposal_fields(mut v: ui.View<Msg>, t: gmstyle.Theme, p: ProposalPanel, detail: contract.ProposalReview,
+    stamp: u64, busy: bool, side: bool) {
+    if detail.deleted { gmstyle.text(mut v, t, "deleted", "Record deleted. This proposal cannot be accepted.", .Error) }
+    else if detail.stale {
+        gmstyle.text(mut v, t, "stale", "Stale proposal. Ask for a replacement based on the latest versions.", .Conflict)
+    }
+    for field in detail.fields {
+        let name = field.name
+        let title = proposal_title(name)
+        let scope = v.open_col(name, ui.Box { gap: t.gap / 2.0 })
+        let expanded = p.expanded.contains(name)
+        gmstyle.text(mut v, t, "title", title, .Title)
+        if field.shared { gmstyle.text(mut v, t, "shared", "Shared in history", .Conflict) }
+        if detail.stale || detail.deleted { proposal_value(mut v, t, name, "Base", field.base, expanded, side) }
+        if !detail.deleted { proposal_value(mut v, t, name, "Current", field.current, expanded, side) }
+        proposal_value(mut v, t, name, "Proposed", field.proposed, expanded, side)
+        if !detail.stale && !detail.deleted {
+            proposal_value(mut v, t, name, "Result", field.result, expanded, side)
+        }
+        if !expanded && proposal_long(field) {
+            gmstyle.action(mut v, t, "expand", "Show full values", gmstyle.Control {
+                name: "Show full $title values", disabled: busy,
+            }, .Proposal(.Expand(stamp, name.clone())))
+        }
+        if !detail.stale && !detail.deleted {
+            let label = if detail.excluded.contains(name) { "Restore proposal" } else { "Keep current" }
+            gmstyle.action(mut v, t, "choice", label, gmstyle.Control {
+                name: "$label · $title", disabled: busy,
+            }, .Proposal(.Keep(stamp, name.clone())))
+        }
+        v.end(move scope)
+    }
+    if !detail.excluded.is_empty() {
+        gmstyle.text(mut v, t, "excluded", "Will reject", .Conflict)
+        for name in detail.excluded { gmstyle.text(mut v, t, "reject-$name", proposal_title(name), .Text) }
+    }
+    if !detail.effects.is_empty() {
+        gmstyle.text(mut v, t, "effects", if detail.stale { "Original effects" } else { "Related changes" }, .Status)
+        for i in 0..detail.effects.len() { gmstyle.text(mut v, t, "effect-$i", detail.effects[i], .Text) }
+    }
+}
+
+priv fn proposal_source(offer: contract.ProposalSummary) -> str {
+    "${offer.target}  ·  Version ${offer.version}  ·  ${offer.origin}  ·  Declared ${offer.actor}"
+}
+
+priv fn proposal_panel(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar: ui.Id, mut v: ui.View<Msg>) {
+    let list = s.proposals
+    let busy = list.pending.is_some() || !client.ready(s.c)
+    let body = v.open_scroll("proposal-panel", ui.Box {
+        h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
+    })
+    let .Some(offer) = p.summary else {
+        gmstyle.text(mut v, t, "title", "Proposals", .Title)
+        if list.offers.is_empty() {
+            gmstyle.text(mut v, t, "empty", if list.unavailable { "Proposals unavailable." }
+                else if list.reload || s.ctrl.method == "proposal.inbox" { "Checking proposals…" }
+                else { "No pending proposals" }, .Status)
+        }
+        for item in list.offers {
+            let state = if item.blocked { "Blocked" } else { "Review" }
+            gmstyle.action(mut v, t, item.offer, "$state  ·  ${proposal_source(item)}",
+                gmstyle.Control { role: .List, w: .Fill, disabled: busy }, .Proposal(.Inspect(list.stamp, item.clone(), bar)))
+        }
+        v.end(move body)
+        return
+    }
+    gmstyle.text(mut v, t, "title", "Agent proposal", .Title)
+    gmstyle.text(mut v, t, "source", proposal_source(offer), .Status)
+    if !p.message.is_empty() { gmstyle.text(mut v, t, "blocked", p.message, .Conflict) }
+    else if p.detail is .Some(detail) { proposal_fields(mut v, t, p, detail, list.stamp, busy, w >= t.scale * 360.0) }
+    else { gmstyle.text(mut v, t, "loading", "Checking proposed changes…", .Pending) }
+    v.end(move body)
+    let compact = w < t.scale * 250.0
+    let row = if compact { v.open_col("decide", ui.Box { gap: t.gap }) }
+        else { v.open_row("decide", ui.Box.row(t.gap)) }
+    defer v.end(move row)
+    if !compact { v.space() }
+    gmstyle.action(mut v, t, "reject", "Reject", gmstyle.Control {
+        name: "Reject entire proposal", disabled: busy || !proposal_ready(s, p, false),
+    }, .Proposal(.Decide(list.stamp, false)))
+    let summary = if p.detail is .Some(detail) && !detail.excluded.is_empty() {
+        "Accept edit · Save ${detail.selected.len()} · Will reject ${detail.excluded.len()}"
+    } else { "Accept edit" }
+    gmstyle.action(mut v, t, "accept", "Accept edit", gmstyle.Control {
+        name: summary,
+        role: .Confirm, disabled: busy || !proposal_ready(s, p, true),
+    }, .Proposal(.Decide(list.stamp, true)))
+}
+
+/// This row always reserves the same height. A hint can change the label,
+/// never the focused field, caret, form height, selected record or route.
+priv fn proposal_bar(s: State, t: gmstyle.Theme, editor: u64, target: str, w: f32, mut v: ui.View<Msg>) -> bool {
+    let list = s.proposals
+    let owner = ticket(s, gmlayout.host(s.layout, editor), editor)
+    let active = proposal_host(s, owner) && list.connection == s.ctx.generation &&
+        !list.scope.is_empty() && !list.storeBlocked
+    let bar = v.open_row("proposal-bar", ui.Box { h: .Fixed { pt: t.control + 4.0 }, gap: t.gap, align: .Center })
+    let scope = v.scope_id()
+    if active && list.panel is .Some(p) && p.ticket == owner {
+        gmstyle.button(mut v, t, "close", "Close", .Proposal(.Dismiss(list.stamp)))
+        if list.pending.is_some() { gmstyle.text(mut v, t, "waiting", "Confirming…", .Pending) }
+        else if p.summary.is_some() { gmstyle.button(mut v, t, "list", "Proposals", .Proposal(.Inbox(list.stamp, scope))) }
+        else { gmstyle.button(mut v, t, "refresh", "Refresh", .Proposal(.Refresh(list.stamp))) }
+        v.end(move bar)
+        return true
+    }
+    defer v.end(move bar)
+    if active && list.pending is .Some(d) {
+        if d.phase == .Unconfirmed || d.phase == .Checking {
+            gmstyle.action(mut v, t, "receipt", "Unconfirmed · Check receipt",
+                gmstyle.Control { disabled: d.phase == .Checking }, .Proposal(.Refresh(list.stamp)))
+        } else { gmstyle.text(mut v, t, "saving", "Waiting for confirmation…", .Pending) }
+        return false
+    }
+    if list.storeBlocked {
+        gmstyle.text(mut v, t, "unavailable", "Proposals unavailable", .Error)
+        return false
+    }
+    let count = if active && !list.offers.is_empty() { " · ${list.offers.len()}" } else { "" }
+    let compact = w < 300.0 * t.scale
+    let disabled = !active || !client.ready(s.c) || client.composing(s.c, editor)
+    if active {
+        for item in list.offers {
+            if item.target != target { continue }
+            if !compact {
+                gmstyle.action(mut v, t, "inbox", "Proposals$count", gmstyle.Control { disabled }, .Proposal(.Inbox(list.stamp, scope)))
+            }
+            gmstyle.action(mut v, t, "review", if compact { "Review$count" } else { "Review agent proposal" },
+                gmstyle.Control { role: .Command, name: "Review agent proposal · $target", disabled },
+                .Proposal(.Inspect(list.stamp, item.clone(), scope)))
+            return false
+        }
+    }
+    gmstyle.action(mut v, t, "inbox", "Proposals$count", gmstyle.Control { disabled }, .Proposal(.Inbox(list.stamp, scope)))
+    false
+}
+
+/// The mounted Records form keeps the same identity and geometry through
+/// hints, inspection and comparison. The sheet blocks only covered controls.
+priv fn proposal_records(s: State, editor: u64, forms: gmforms.State, ctx: gmview.Context, w: f32, mut v: ui.View<Msg>) {
+    let bar = v.scope_id().child("proposal-bar")
+    let t = layout_theme(s)
+    let visible = proposal_bar(s, t, editor, gmforms.selected(forms), w, mut v)
+    let surface = v.open_stack("forms", ui.Box.fill())
+    defer v.end(move surface)
+    gmforms.draw(forms, s.c, ctx, mut v) { move m => .Form(move m) }
+    if !visible { return }
+    let .Some(p) = s.proposals.panel else { return }
+    let width = if w < t.scale * 680.0 { w } else { std.num.min(490.0 * t.scale, w * 0.46) }
+    let align = v.open_row("review", ui.Box.fill())
+    defer v.end(move align)
+    if width < w { v.space() }
+    let base = gmstyle.appearance(t, .Chrome)
+    let sheet = v.open_col("sheet", ui.Box {
+        w: .Fixed { pt: width }, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap),
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, clip_children: true, transition: .Snap, ..base
+        }),
+    })
+    defer v.end(move sheet)
+    proposal_panel(s, t, p, width - t.gap * 2.0, bar, mut v)
+}

@@ -12,6 +12,8 @@ priv struct Request {
 
 priv struct State {
     browser: launchpad.Browser,
+    theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
+    page: Option<bool> = .None,
     name: ui.TextField = ui.TextField {},
     message: str = "",
     pending: Option<Request> = .None,
@@ -22,6 +24,7 @@ priv enum Msg {
     Browse(launchpad.Msg),
     Name(ui.FieldChange),
     Create,
+    Page(bool),
     Quit,
 }
 
@@ -40,6 +43,7 @@ priv fn destination(folder: str, text: str) -> Request fails { contract.Problem 
 
 priv fn existing(path: str) -> Request fails { contract.Problem } {
     if !path.starts_with("/") || !path.ends_with(".campaign") || path.ends_with("/.campaign") ||
+        launchpad.inside_package(std.path.parent(path) ?? "") ||
         path != std.path.normalize(path) || path != ui.field_single_line(path) {
         fail invalid()
     }
@@ -67,44 +71,65 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
             visible: s.visible, close: .Ask,
         },
         screen_share_private: true,
+        motion: if s.theme.prefs.reduced { .Reduced } else { .Full },
     })
     sh.on_close(.Quit)
     sh.on_quit(.Quit)
 }
 
+priv fn creation_block(s: State) -> str {
+    if s.pending.is_some() || s.browser.pending { return "Waiting for the folder" }
+    if s.browser.failed { return "Choose a readable folder" }
+    if s.name.value.trim().is_empty() { return "Enter a campaign name" }
+    ""
+}
+
 priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     if !s.visible { return }
-    v.col("launcher", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: 10.0 }) { mut v =>
-        v.text("prompt", "Open a campaign or create one in this folder.", ui.StyleId.none())
-        v.row("new", ui.Box.row(8.0)) { mut v =>
-            v.text("label", "New campaign name", ui.StyleId.none())
-            v.text_field("name", "New campaign name", s.name, ui.FieldSpec {}) { move edit => .Name(move edit) }
-            v.button("create", "Create and open", .Create)
+    let t = s.theme
+    let panel = gmstyle.style(mut v, t, .Panel)
+    let chrome = gmstyle.style(mut v, t, .Chrome)
+    let root = v.open_col("launcher", ui.Box { h: .Fill, style: panel })
+    defer v.end(move root)
+    v.key(.PageDown, ui.Mods {}, .Page(true))
+    v.key(.PageUp, ui.Mods {}, .Page(false))
+    v.row("header", ui.Box { gap: t.gap, pad: ui.Insets.xy(18.0, 12.0), style: chrome }) { mut v =>
+        gmstyle.text(mut v, t, "title", "Campaigns", .Title)
+        let style = gmstyle.style(mut v, t, .Status)
+        v.text("privacy", "GM only", style)
+    }
+    v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: t.gap }) { mut v =>
+        v.row("new", ui.Box.row(t.gap)) { mut v =>
+            gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
+            let reason = creation_block(s)
+            let spec = gmstyle.Control { role: .Confirm, disabled: !reason.is_empty(), name: reason }
+            gmstyle.action(mut v, t, "create", "Create and open", spec, .Create)
         }
-        if !s.message.is_empty() { v.text("status", s.message, ui.StyleId.none()) }
-        launchpad.draw(s.browser, mut v) { move msg => .Browse(move msg) }
+        if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
+        launchpad.draw_themed(s.browser, t, mut v) { move msg => .Browse(move msg) }
     }
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
     match move msg {
         .Quit => cmd.quit()
+        .Page(down) => if s.visible { s.page = .Some(down) }
         .Name(change) => {
             let _ = s.name.apply_change(change)
             s.message = ""
         }
         .Create => {
-            if s.browser.pending || s.browser.failed || s.pending.is_some() { return }
+            if !s.visible || !creation_block(s).is_empty() { return }
             let action = destination(s.browser.folder, s.name.value) catch {
                 contract.Problem { .. } => {
-                    s.message = "Enter a campaign name without a slash or leading dot."
+                    s.message = "Use a shorter name without a slash or leading dot."
                     return
                 }
             }
             s.pending = .Some(action)
         }
         .Browse(event) => {
-            if s.pending.is_some() { return }
+            if !s.visible || s.pending.is_some() { return }
             s.message = ""
             if launchpad.update(mut s.browser, move event) is .Some(path) {
                 s.pending = .Some(Request { path })
@@ -126,30 +151,42 @@ priv fn launch(path: str) -> bool needs { ipc.Native } fails { contract.Problem 
     reply.launched
 }
 
+/// The owner returns a closed failure kind. Never render raw error data.
+priv fn open_failure(kind: str, created: bool) -> str {
+    let reason = match kind {
+        "storage.corrupt" => "Campaign quarantined. Keep it intact. Restore a verified backup to a new name with campaign restore."
+        "package.invalid" => "Invalid or unsupported package. Keep the original closed and check the app version."
+        "ipc.identity" => "Ownership could not be verified. Check the package and keep both lock files intact."
+        "storage.unknown" => "Write unconfirmed. Preserve the whole package and check the receipt before retrying."
+        "storage.write_failed" => "Couldn’t open for writing. Check permissions and available space."
+        "access.denied" => "GM access was denied. Check your access to this campaign."
+        _ => "Couldn’t open the GM window. Check the app installation and try opening again."
+    }
+    if created { "Campaign created. $reason" } else { reason }
+}
+
+priv fn create(mut s: State, path: str) -> bool needs { std.sys.Fs, std.sys.Random, vault.Native } {
+    s.browser.pending = true
+    lifecycle.create(path) catch {
+        e => {
+            s.message = if e.kind == "storage.unknown" {
+                "Creation is unconfirmed. Check this folder before trying again."
+            } else {
+                "Couldn’t create the campaign. Choose a writable folder and an unused name."
+            }
+            return false
+        }
+    }
+    s.name.set("")
+    true
+}
+
 priv fn submit(mut s: State, request: Request) -> bool
     needs { std.sys.Fs, std.sys.Random, ipc.Native, vault.Native } {
-    if request.create {
-        lifecycle.create(request.path) catch {
-            e => {
-                s.browser.pending = true
-                s.message = if e.kind == "storage.unknown" {
-                    "Creation is unconfirmed. Check this folder before trying again."
-                } else {
-                    "Couldn’t create the campaign. Choose a writable folder and an unused name."
-                }
-                return false
-            }
-        }
-        s.name.set("")
-        s.browser.pending = true
-    }
+    if request.create && !create(mut s, request.path) { return false }
     let opened = launch(request.path) catch {
-        contract.Problem { .. } => {
-            s.message = if request.create {
-                "Campaign created. Choose it below to try opening it again."
-            } else {
-                "Couldn’t open this campaign. Check the package and the app installation."
-            }
+        e => {
+            s.message = open_failure(e.kind, request.create)
             return false
         }
     }
@@ -168,16 +205,35 @@ priv fn run(args: Vec<str>, home: str) -> u8
     let runner = ui.app.Runner.open<u64, Msg>()
     defer runner.close()
     defer routing.close()
+    let bound = false
     runner.set_idle_wait_ms(200)
     runner.wake_now()
     while true {
         if s.visible && !routing.guard() { s.visible = false }
         if !runner.next(mut s, shell, draw, update) { return 0 }
         if !runner.is_open(1) { return 1 }
+        if !bound {
+            if !routing.bind_private(runner.window_handle(1), 1, true, routing.Placement {}) { return 1 }
+            bound = true
+        }
         if !routing.guard() {
             s.visible = false
             s.pending = .None
-            continue
+            s.page = .None
+            if !routing.recover(runner.window_handle(1)) { continue }
+        }
+        let prefs = routing.preferences()
+        let theme = gmstyle.Preferences { scale: prefs.scale, contrast: prefs.contrast, reduced: prefs.reduced }
+        if theme != s.theme.prefs {
+            s.theme = gmstyle.sea_glass(theme)
+            runner.invalidate(1)
+        }
+        if std.mem.take(mut s.page) is .Some(down) && runner.find_slot(1) is .Some(ix) {
+            let slot = runner.take_slot(ix)
+            if move slot is .Some(window) {
+                defer runner.restore_slot(ix, move window)
+                let _ = gmstyle.page(mut window.session.scene, down)
+            }
         }
         let event = finder() catch {
             contract.Problem { .. } => {

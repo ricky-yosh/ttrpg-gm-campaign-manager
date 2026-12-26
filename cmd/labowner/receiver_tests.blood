@@ -28,12 +28,15 @@ test "the display handoff guard rejects the first instant of frame or lease expi
             generation: token, frame: 1, deadline: 2100, digest: test_digest("RGB8/1/1/0000ff"),
             width: 1, height: 1, offset: 0, pixels: "0000ff",
         }
-        let _ = presenter.receive(mut receiver, "${std.json.encode(lease)}\n", 100, test_digest)?
+        let ready = presenter.receive(mut receiver, "${std.json.encode(lease)}\n", 100, test_digest)?
+        presenter.applied(mut receiver, ready.ack, 100)?
         let show = presenter.receive(mut receiver, "${std.json.encode(chunk)}\n", 100, test_digest)?
         assert !show.ack.is_empty()
         let limit = presenter.deadline(receiver)
         assert limit == std.num.min(until, 2100)
         assert timely(mut receiver, limit, limit - 1)
+        assert presenter.deadline(receiver) == limit
+        presenter.applied(mut receiver, show.ack, limit - 1)?
         assert presenter.deadline(receiver) == until
         assert !timely(mut receiver, limit, limit)
     }

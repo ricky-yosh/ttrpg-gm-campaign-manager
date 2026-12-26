@@ -1,0 +1,121 @@
+namespace engine;
+
+/// The IPC peer has already been checked against the effective UID. Keep
+/// that account's installation binding out of hellos, rows and diagnostics.
+pub fn configure_access(mut owner: Owner, installation: str, grants: Vec<str>) {
+    owner.installation = installation.clone()
+    owner.grants = grants.clone()
+}
+
+pub fn restricted(owner: Owner) -> bool { owner.state.restricted }
+pub fn policy(owner: Owner) -> str { owner.state.policy.clone() }
+
+priv fn denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+
+/// A control descriptor proves neither a live subscription nor write rights.
+priv fn linked_data(owner: Owner, session: wire.Session) -> wire.Session fails { contract.Problem } {
+    bound(owner, session)?
+    if !context(owner, session).trusted { fail denied() }
+    for data in owner.gmData.values_view() {
+        if data.caller == session.caller && data.generation == session.generation &&
+            data.role == "gm-data" && data.editor && data.capabilities.contains("state.read") &&
+            data.capabilities.contains("state.write") {
+            bound(owner, data)?
+            return data.clone()
+        }
+    }
+    fail denied()
+}
+
+pub fn manage_access(owner: Owner, session: wire.Session) fails { contract.Problem } {
+    let _ = linked_data(owner, session)?
+}
+
+pub fn set_restricted(mut owner: Owner, session: wire.Session, restricted: bool)
+    needs { std.sys.Fs } fails { contract.Problem } {
+    manage_access(owner, session)?
+    if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
+    if owner.state.restricted == restricted { return }
+    let next = storage.set_restricted(mut owner.db, restricted)?
+    owner.state.restricted = restricted
+    owner.state.policy = next
+    owner.authors.clear()
+    audit.invalidate(mut owner.registry)
+}
+
+pub fn forget_author(mut owner: Owner, caller: str) {
+    let _ = owner.authors.remove(caller)
+    audit.invalidate(mut owner.registry)
+}
+
+priv fn same_rights(a: wire.Session, b: wire.Session) -> bool {
+    if wire.principal(a) != wire.principal(b) || a.scope.policy != b.scope.policy ||
+        a.scope.rules != b.scope.rules || a.capabilities.len() != b.capabilities.len() { return false }
+    for grant in a.capabilities {
+        if !b.capabilities.contains(grant) { return false }
+    }
+    true
+}
+
+/// Recover a recorded author only if the original authorization can still
+/// be proved. The owner retains delegated bindings across CLI exits only.
+priv fn author_session(owner: Owner, principal: str, policy: str, grants: Vec<str>) -> wire.Session fails { contract.Problem } {
+    if owner.installation.is_empty() || policy != owner.state.policy { fail denied() }
+    if !owner.state.restricted {
+        let local = wire.Session {
+            id: 1, role: "data", caller: "local", generation: owner.nonce.clone(),
+            packageId: owner.identity.clone(), nonce: owner.nonce.clone(),
+            campaign: campaign(owner), epoch: epoch(owner), editor: grants.contains("state.read"),
+            scope: wire.Scope { installation: owner.installation.clone(), policy: policy.clone() },
+            capabilities: grants.clone(),
+        }
+        if wire.principal(local) == principal {
+            for grant in grants {
+                if !owner.grants.contains(grant) { fail denied() }
+            }
+            return local
+        }
+    }
+    for session in owner.authors.values_view() {
+        if wire.principal(session) == principal && session.scope.policy == policy &&
+            session.capabilities.len() == grants.len() {
+            for grant in session.capabilities {
+                if !grants.contains(grant) { fail denied() }
+            }
+            return session.clone()
+        }
+    }
+    fail denied()
+}
+
+/// Immutable rights are held by one owner. Revocation invalidates the
+/// binding, even if a descriptor or request outlives the grant.
+priv fn current_access(owner: Owner, session: wire.Session) fails { contract.Problem } {
+    bound(owner, session)?
+    if session.role == "gm" { return }
+    if session.scope.installation != owner.installation { fail denied() }
+    if session.role == "gm-data" {
+        let .Some(link) = owner.gmData.get_view(session.id) else { fail denied() }
+        if !same_rights(session, link) || session.caller != "gm-${presenter.control(owner.display)}" { fail denied() }
+        return
+    }
+    if session.role != "data" || session.scope.policy != owner.state.policy { fail denied() }
+    if session.caller == "local" {
+        if owner.state.restricted || !wire.full(session) { fail denied() }
+        return
+    }
+    let .Some(original) = owner.authors.get_view(session.caller) else { fail denied() }
+    if !same_rights(session, original) || session.scope.restricted != owner.state.restricted { fail denied() }
+}
+
+/// Store exactly one non-reversible fingerprint in the atomic receipt.
+/// A proof, credential, request body or grant table never appears there.
+priv fn receipt_authority(session: wire.Session) -> str needs { vault.Native } {
+    let rights = session.capabilities.clone()
+    rights.sort()
+    let parts: Vec<str> = [
+        wire.principal(session), session.campaign.clone(), session.epoch.clone(),
+        session.scope.policy.clone(), std.json.encode(rights), std.json.encode(session.scope.rules),
+    ]
+    vault.digest(std.json.encode(parts))
+}

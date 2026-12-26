@@ -135,7 +135,7 @@ test "unused artwork requires a confirmed private Settings action" {
     let .Some(retry) = s.privateCall.take() else { assert false; return }
     reply(mut s, retry.port, gmview.Reply { method: retry.method, value: r#"{"removed":2}"# })?
     assert settings_text(s).contains("Removed 2 unused artwork files.")
-    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && s.clearing == 0
+    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && !gmactivity.waiting(s.activity, s.c)
     assert !s.checking && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
 }
 
@@ -162,6 +162,7 @@ test "a late puzzle start is closed without blocking a new private game" {
 
 test "session reversals require a confirmed current key, identity and revision" {
     let s = connected()?
+    s.safe = true
     let status = gmview.Reply { method: "history.status", value: r#"{"undo":["a","b"],"redo":["c"]}"# }
     review(mut s, .Undo)?
     let .Some(read) = s.ordinary.take() else { assert false; return }
@@ -181,11 +182,13 @@ test "session reversals require a confirmed current key, identity and revision" 
     let .Some(call) = s.privateCall.take() else { assert false; return }
     assert call.method == "history.redo" && call.port == .History
     let params = std.json.decode<history.Request>(call.params)?
+    assert params.reviewedHead == "1" && history_ready(s, call)
     assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
 }
 
 test "a filtered Undo confirmation sends the independent key and cannot follow a newer revision" {
     let s = connected()?
+    s.safe = true
     let status = gmview.Reply { method: "history.status", value: r#"{"undo":["prep"],"redo":["undo-b"]}"# }
     review(mut s, .Undo)?
     let _ = s.ordinary.take()

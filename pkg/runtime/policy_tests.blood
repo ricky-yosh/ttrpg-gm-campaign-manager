@@ -2,7 +2,8 @@ namespace runtime;
 
 test "ordinary methods never imply trusted control" {
     let grants = catalog.capabilities()
-    for method in ["history.clearUndo", "history.clearActivity", "map.apply", "map.offers",
+    for method in ["proposal.inbox", "proposal.review", "proposal.reject", "proposal.accept",
+        "history.clearUndo", "history.clearActivity", "map.apply", "map.offers",
         "map.review", "media.collect", "presenter.start", "presenter.resume",
         "puzzle.start", "puzzle.status", "puzzle.press", "puzzle.finish"] {
         assert (try authorize(method, false, grants)).is_err()
@@ -30,8 +31,9 @@ test "discovery and dispatch require the negotiated grants" {
     }
     assert (try authorize("campaign.edit", false, ["state.write"])).is_err()
     assert (try authorize("map.replaceImage", false, ["state.write", "media.write"])).is_err()
-    authorize("map.replaceImage", false, ["state.read", "state.write", "media.write"])?
+    assert (try authorize("map.replaceImage", false, ["state.read", "state.write", "media.write"])).is_err()
+    authorize("map.replaceImage", false, ["state.read", "state.write", "media.write", "record.read", "media.use", "media.attach", "map.replaceImage"])?
     assert (try authorize("map.propose", false, ["structure.author"])).is_err()
-    authorize("map.propose", false, ["structure.author", "state.read"])?
+    authorize("map.propose", false, ["structure.author", "state.read", "record.read", "map.propose"])?
     assert (try require_empty(r#"{"exe":"other"}"#)).is_err()
 }

@@ -1,0 +1,297 @@
+namespace desktop;
+
+/// Preserve edits made while waiting. Only submissions touching the unresolved
+/// result or one of its guards must wait for the receipt and private feed.
+priv fn proposal_blocks(s: State, effect: gmview.Effect) -> bool {
+    let .Some(d) = s.proposals.pending else { return false }
+    if !d.accepted { return false }
+    if effect is .Save(edit) {
+        if d.target.is_empty() { return true }
+        for put in edit.rows { if d.dependencies.contains(put.id) { return true } }
+        for id in edit.expected.keys_view() { if d.dependencies.contains(id) { return true } }
+    }
+    if effect is .Call { method, .. } {
+        return method == "history.undo" || method == "history.redo" || method == "map.apply"
+    }
+    false
+}
+
+priv fn proposal_uncertain(mut s: State, lookup: bool) {
+    let .Some(d) = s.proposals.pending.take() else { return }
+    d.phase = .Unconfirmed
+    d.lookup = lookup
+    d.command.host = ""
+    d.command.editor = ""
+    d.command.review = ""
+    d.command.digest = ""
+    s.proposals.pending = .Some(move d)
+    proposal_close(mut s.proposals)
+    s.proposals.offers.clear()
+    s.proposals.page = contract.ProposalPage {}
+    s.notice = "Unconfirmed · Check the proposal receipt before retrying."
+    s.changed = true
+}
+
+priv fn proposal_finish(mut s: State, message: str) {
+    s.proposals.pending = .None
+    proposal_close(mut s.proposals)
+    s.proposals.offers.clear()
+    s.proposals.reload = true
+    s.notice = message.clone()
+    s.changed = true
+}
+
+priv fn proposal_conflict(mut s: State) {
+    proposal_close(mut s.proposals)
+    s.notice = "Finish the overlapping draft, then review again."
+    s.changed = true
+}
+
+priv fn proposal_versions(c: client.State, dependencies: Vec<str>) -> Vec<str> {
+    let versions: Vec<str> = []
+    for id in dependencies {
+        versions.push(if c.cache.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" })
+    }
+    versions
+}
+
+/// Same-head hints and successful periodic head checks refresh this inbox
+/// without becoming editor refreshes, Activity events or Follow cues.
+priv fn proposal_data(mut s: State, hint: bool) {
+    let connection = if proposal_online(s) { s.ctx.generation } else { 0 }
+    if s.proposals.connection != connection {
+        proposal_close(mut s.proposals)
+        s.proposals.offers.clear()
+        s.proposals.page = contract.ProposalPage {}
+        s.proposals.comparing = 0
+        s.proposals.connection = connection
+        s.proposals.reload = true
+        s.changed = true
+        if s.proposals.pending is .Some(d) && d.phase != .Applying { proposal_uncertain(mut s, true) }
+    }
+    if connection == 0 { return }
+    if hint || s.proposals.cursor != s.c.cache.cursor { s.proposals.reload = true }
+    if s.proposals.pending is .Some(d) && d.phase == .Applying && d.command.campaign == s.ctx.campaign &&
+        d.command.epoch == s.ctx.epoch && d.revision <= s.c.cache.cursor && client.ready(s.c) {
+        proposal_finish(mut s, "Change accepted · Saved")
+    }
+    let changed = s.c.cache.cursor != s.proposals.cursor
+    s.proposals.cursor = s.c.cache.cursor
+    let .Some(p) = s.proposals.panel else { return }
+    if !proposal_host(s, p.ticket) {
+        proposal_close(mut s.proposals)
+        s.changed = true
+        return
+    }
+    if s.proposals.pending is .Some(d) && d.phase != .Queued { return }
+    if p.detail is .Some(detail) && client.overlaps(s.c, detail.dependencies) {
+        proposal_conflict(mut s)
+        return
+    }
+    if changed && p.request.is_some() {
+        if p.detail is .Some(detail) {
+            if p.versions == proposal_versions(s.c, detail.dependencies) { return }
+        }
+        // Recompare the same version, including its original base. The owner
+        // returns stale guards even after an identical rewrite.
+        let p = p.clone()
+        p.detail = .None
+        p.compare = true
+        p.expanded.clear()
+        s.proposals.panel = .Some(move p)
+        s.proposals.stamp += 1
+        s.changed = true
+        if s.proposals.pending.is_some() { s.proposals.pending = .None }
+    }
+}
+
+priv fn proposal_call(method: str, move params: str) -> Option<Request> {
+    .Some(Request { port: .Proposals, method: method.clone(), params })
+}
+
+/// Called on an idle control link, after Stop, renewals and explicit player
+/// input. Revalidate the live host and every draft immediately before send.
+priv fn proposal_request(mut s: State) -> Option<Request> {
+    if !proposal_online(s) || s.proposals.connection != s.ctx.generation || s.proposals.scope.is_empty() ||
+        s.proposals.storeBlocked { return .None }
+    if s.proposals.close.take() is .Some(request) {
+        s.proposals.comparing = 0
+        return proposal_call("proposal.review", std.json.encode(request))
+    }
+    if s.proposals.pending is .Some(current) {
+        let d = current.clone()
+        if d.command.campaign != s.ctx.campaign || d.command.epoch != s.ctx.epoch { return .None }
+        if d.phase == .Queued {
+            if s.proposals.stored != d.command.key || !client.ready(s.c) { return .None }
+            if !(s.proposals.panel is .Some(panel) && proposal_ready(s, panel, d.accepted)) {
+                proposal_finish(mut s, "The review changed. Check drafts and review again.")
+                return .None
+            }
+            d.phase = .Sent
+            let call = proposal_call(if d.accepted { "proposal.accept" } else { "proposal.reject" },
+                std.json.encode(d.command))
+            s.proposals.pending = .Some(move d)
+            return move call
+        }
+        if d.phase == .Unconfirmed && d.lookup && client.ready(s.c) {
+            d.phase = .Checking
+            let params = ProposalLookup { key: d.command.key.clone(), accepted: if d.accepted { .Some(true) } else { .None } }
+            s.proposals.pending = .Some(move d)
+            return proposal_call("proposal.receipt", std.json.encode(params))
+        }
+        return .None
+    }
+    if !client.ready(s.c) { return .None }
+    if s.proposals.panel is .Some(panel) && panel.compare && panel.request is .Some(request) {
+        let p = panel.clone()
+        let params = std.json.encode(request)
+        if !proposal_host(s, p.ticket) { proposal_close(mut s.proposals); return .None }
+        let .Some(summary) = p.summary else { return .None }
+        if client.has_draft(s.c, summary.target) {
+            proposal_conflict(mut s)
+            return .None
+        }
+        p.compare = false
+        p.issued = true
+        s.proposals.panel = .Some(move p)
+        s.proposals.comparing = s.proposals.stamp
+        return proposal_call("proposal.review", move params)
+    }
+    if s.proposals.reload || !s.proposals.page.next.is_empty() {
+        if s.proposals.reload { s.proposals.page = contract.ProposalPage {} }
+        s.proposals.reload = false
+        let query = ProposalList { cursor: s.proposals.page.next.clone() }
+        return proposal_call("proposal.inbox", std.json.encode(query))
+    }
+    .None
+}
+
+priv fn proposal_denied(mut s: State) {
+    proposal_close(mut s.proposals)
+    s.proposals.offers.clear()
+    s.proposals.page = contract.ProposalPage {}
+    s.proposals.unavailable = true
+    s.changed = true
+}
+
+priv fn proposal_page(mut s: State, result: gmview.Reply) {
+    if !result.error.is_empty() {
+        proposal_denied(mut s)
+        if result.error == "history.expired" { s.proposals.reload = true }
+        return
+    }
+    if s.proposals.reload { return }
+    let .Ok(page) = try std.json.decode<contract.ProposalPage>(result.value)
+        else { proposal_denied(mut s); return }
+    let total = s.proposals.page.offers.len() + page.offers.len()
+    if page.offers.len() > 16 || total > 64 || (!page.next.is_empty() &&
+        (page.offers.len() != 16 || total == 64 || page.next == s.proposals.page.next)) {
+        proposal_denied(mut s)
+        return
+    }
+    for item in page.offers {
+        if item.offer.is_empty() || item.target.is_empty() || (contract.version(item.version) ?? 0) == 0 {
+            proposal_denied(mut s)
+            return
+        }
+        for seen in s.proposals.page.offers {
+            if seen.offer == item.offer { proposal_denied(mut s); return }
+        }
+        s.proposals.page.offers.push(item.clone())
+    }
+    s.proposals.page.next = page.next
+    if !s.proposals.page.next.is_empty() { return }
+    s.proposals.unavailable = false
+    s.proposals.offers = std.mem.take(mut s.proposals.page.offers)
+    if s.proposals.panel is .Some(p) && p.summary is .Some(summary) && !s.proposals.offers.contains(summary) {
+        proposal_close(mut s.proposals)
+        s.notice = "Proposal unavailable. Check the current list."
+    }
+}
+
+priv fn proposal_comparison(mut s: State, result: gmview.Reply) {
+    let stamp = std.mem.replace(mut s.proposals.comparing, 0)
+    if stamp == 0 || stamp != s.proposals.stamp { return }
+    let .Some(p) = s.proposals.panel.clone() else { return }
+    let .Some(summary) = p.summary else { return }
+    let .Some(request) = p.request else { return }
+    if !proposal_host(s, p.ticket) { proposal_close(mut s.proposals); return }
+    if !result.error.is_empty() {
+        proposal_denied(mut s)
+        s.proposals.reload = true
+        s.notice = if result.error == "conflict.version" {
+            "Proposal changed. Review the current version."
+        } else if result.error == "invalid.params" {
+            "These choices cannot be applied together. Review the whole proposal again."
+        } else { "Proposal unavailable." }
+        return
+    }
+    let .Ok(detail) = try std.json.decode<contract.ProposalReview>(result.value)
+        else { proposal_denied(mut s); return }
+    if detail.summary != summary || !proposal_valid(detail, request.excluded) {
+        proposal_denied(mut s)
+        s.proposals.reload = true
+        return
+    }
+    if client.overlaps(s.c, detail.dependencies) { proposal_conflict(mut s); return }
+    p.versions = proposal_versions(s.c, detail.dependencies)
+    p.detail = .Some(move detail)
+    s.proposals.panel = .Some(move p)
+    s.proposals.stamp += 1
+}
+
+priv fn proposal_decision(mut s: State, result: gmview.Reply) {
+    let .Some(d) = s.proposals.pending.clone() else { return }
+    let receipt = result.method == "proposal.receipt"
+    let method = if d.accepted { "proposal.accept" } else { "proposal.reject" }
+    if (receipt && d.phase != .Checking) || (!receipt && (d.phase != .Sent || result.method != method)) ||
+        d.command.epoch != s.ctx.epoch || d.command.campaign != s.ctx.campaign { return }
+    if !result.error.is_empty() {
+        if receipt || result.error == "storage.unknown" || result.error == "write.uncertain" || result.error.starts_with("ipc.") ||
+            result.error == "invalid.response" {
+            proposal_uncertain(mut s, !receipt)
+        } else {
+            proposal_finish(mut s, if result.error == "conflict.version" {
+                "Proposal stale. Ask for a replacement and review again."
+            } else { "Decision refused. Review the current proposal." })
+        }
+        return
+    }
+    if receipt && result.value == "null" {
+        proposal_finish(mut s, "No decision was saved. Review again.")
+        return
+    }
+    if d.accepted {
+        if (try std.json.decode<contract.Receipt>(result.value)) is .Ok(saved) &&
+            saved.key == d.command.key && !saved.versions.is_empty() &&
+            (d.target.is_empty() || saved.versions.lookup(d.target) == .Some(saved.revision.clone())) {
+            let revision = contract.version(saved.revision) ?? 0
+            if revision > d.before {
+                d.revision = revision
+                d.phase = .Applying
+                s.proposals.pending = .Some(move d)
+                proposal_close(mut s.proposals)
+                s.notice = "Applying the saved change…"
+                s.checking = true
+                return
+            }
+        }
+    } else if (try std.json.decode<contract.ProposalStatus>(result.value)) is .Ok(status) &&
+        status.key == d.command.key && status.outcome == "rejected" && !status.target.is_empty() &&
+        (d.target.is_empty() || (status.offer == d.command.offer && status.version == d.command.version &&
+            status.target == d.target)) {
+        proposal_finish(mut s, "Proposal rejected")
+        return
+    }
+    proposal_uncertain(mut s, !receipt)
+}
+
+priv fn proposal_reply(mut s: State, result: gmview.Reply) {
+    if !proposal_online(s) || s.proposals.connection != s.ctx.generation { return }
+    match result.method {
+        "proposal.inbox" => proposal_page(mut s, result)
+        "proposal.review" => proposal_comparison(mut s, result)
+        "proposal.accept" | "proposal.reject" | "proposal.receipt" => proposal_decision(mut s, result)
+        _ => {}
+    }
+}

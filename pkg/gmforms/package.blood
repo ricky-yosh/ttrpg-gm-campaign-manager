@@ -3,6 +3,7 @@ Package {
     caps: [],
     deps: [
         Dep { name: "ui", allow_ffi: true },
+        Dep { name: "gmstyle", allow_ffi: true },
         Dep { name: "client" },
         Dep { name: "contract" },
         Dep { name: "model" },

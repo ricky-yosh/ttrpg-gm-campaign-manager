@@ -1,0 +1,161 @@
+namespace gmmap;
+
+priv fn verify_guards(c: client.State, expected: Map<str, str>) fails { contract.Problem } {
+    for id in expected.keys_view() {
+        let version = if c.cache.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if version != (expected.get(id) ?? "") { fail contract.Problem { kind: "conflict.version" } }
+    }
+}
+
+priv fn submit_art(mut s: State, ctx: gmview.Context, method: str, id: str, move params: str) -> gmview.Effect {
+    s.pending = PendingArt { method: method.clone(), id: id.clone(), map: s.board.id.clone(), key: ctx.key.clone() }
+    s.status = ""
+    .Call { method: method.clone(), params, key: ctx.key.clone() }
+}
+
+priv fn art_command(s: State, ctx: gmview.Context, id: str) -> maps.ArtEdit {
+    maps.ArtEdit {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), actor: "human",
+        map: if id.starts_with("source:") { "" } else { s.board.id.clone() }, id: id.clone(),
+    }
+}
+
+priv fn submit_edit(mut s: State, c: client.State, ctx: gmview.Context, method: str, move cmd: maps.ArtEdit)
+    -> gmview.Effect fails { contract.Problem } {
+    if !s.trusted || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if !s.pending.method.is_empty() { fail contract.Problem { kind: "owner.busy" } }
+    cmd.expected = maps.art_guards(method, cmd, s.board.art.rows)?
+    verify_guards(c, cmd.expected)?
+    let effect = submit_art(mut s, ctx, method, cmd.id, std.json.encode(cmd))
+    cancel(mut s)
+    effect
+}
+
+priv fn mark_copy(b: ArtBoard, mut preview: Preview, p: maps.Placement) fails { contract.Problem } {
+    let .Some(src) = b.sources.get_view(p.source) else { fail invalid() }
+    for index in cover(p.x, p.y, src.width, src.height) { let _ = preview.dirty.insert(index) }
+}
+
+priv fn move_sample(mut s: State, p: maps.Sample) fails { contract.Problem } {
+    let .Some(current) = s.sheet.preview.tree.placements.remove(s.gesture.id) else { fail invalid() }
+    let .Some(src) = s.board.art.sources.get_view(current.source) else { fail invalid() }
+    let x = p.x + s.gesture.grab.x
+    let y = p.y + s.gesture.grab.y
+    let m = s.board.map
+    s.gesture.cursor = p
+    if !(x >= 0.0 && y >= 0.0 && x < m.width.to_f64() && y < m.height.to_f64()) ||
+        x.to_u64() + src.width > m.width || y.to_u64() + src.height > m.height {
+        s.status = "Keep the entire drawing inside the map. Drop here to cancel."
+        s.sheet.preview.tree.placements.insert(s.gesture.id.clone(), move current)
+        s.gesture.valid = false
+        return
+    }
+    s.gesture.valid = true
+    s.status = ""
+    if current.x != x.to_u64() || current.y != y.to_u64() {
+        mark_copy(s.board.art, mut s.sheet.preview, current)?
+        current.x = x.to_u64()
+        current.y = y.to_u64()
+        mark_copy(s.board.art, mut s.sheet.preview, current)?
+    }
+    s.sheet.preview.tree.placements.insert(s.gesture.id.clone(), move current)
+}
+
+/// Hit testing follows the visible alpha at the same map pixel, in front to
+/// back order. A blocked layer never falls through to a lower layer.
+priv fn hit_copy(b: ArtBoard, mut sheet: Sheet, layer: maps.Layer, p: maps.Sample) -> str fails { contract.Problem } {
+    let x = p.x.to_u64()
+    let y = p.y.to_u64()
+    for id in layer.children {
+        let .Some(copy) = b.tree.placements.get_view(id) else { fail invalid() }
+        let .Some(source) = b.sources.get_view(copy.source) else { fail invalid() }
+        if x < copy.x || y < copy.y || x >= copy.x + source.width || y >= copy.y + source.height { continue }
+        if !require_asset(b, mut sheet, copy.source)? { fail wait_media() }
+        let .Some(data) = sheet.assets.get_view(source.digest) else { fail wait_media() }
+        let at = (y - copy.y) * source.width + (x - copy.x)
+        if data[0] == 'P' || data[16 + at * 4 + 3] != 0 { return id.clone() }
+    }
+    ""
+}
+
+priv fn start_art(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample, keyboard: bool)
+    fails { contract.Problem } {
+    check_tools(s, c, ctx)?
+    let .Some(layer) = s.board.art.tree.layers.get_view(s.layers.layer) else {
+        s.status = "Select an artwork or terrain layer first."
+        return
+    }
+    s.status = blocked(s.board.art.tree, s.layers.layer)
+    if !s.status.is_empty() { return }
+    let kind = if s.tool == .Artwork { "artwork" } else { "terrain" }
+    if layer.kind != kind {
+        s.status = "Select a $kind layer first."
+        return
+    }
+    let g = Gesture { active: true, keyboard, origin: p, cursor: p, id: s.layers.layer.clone() }
+    if s.tool == .Artwork {
+        g.id = if keyboard { s.layers.copy.clone() } else { hit_copy(s.board.art, mut s.sheet, layer, p)? }
+        if g.id.is_empty() {
+            s.status = "Choose a drawing on this layer."
+            return
+        }
+        let .Some(copy) = s.board.art.tree.placements.get_view(g.id) else { fail invalid() }
+        if !require_asset(s.board.art, mut s.sheet, copy.source)? { fail wait_media() }
+        g.grab = maps.Sample { x: copy.x.to_f64() - p.x, y: copy.y.to_f64() - p.y }
+        pick_copy(mut s, g.id)
+    } else {
+        g.stroke = .Some(start_stroke(s, ctx)?)
+    }
+    let .Some(row) = s.board.art.rows.get_view(g.id) else { fail invalid() }
+    g.version = row.version.clone()
+    s.gesture = move g
+    s.sheet.preview.tree = s.board.art.tree.clone()
+    s.sheet.preview.rows = s.board.art.rows.clone()
+    sample_art(mut s, p)?
+}
+
+priv fn sample_art(mut s: State, p: maps.Sample) fails { contract.Problem } {
+    if !inside(s.board.map, p) {
+        cancel(mut s)
+        s.status = "Left the map. Preview cancelled."
+        return
+    }
+    if s.tool == .Artwork { move_sample(mut s, p)? }
+    else { stroke_sample(mut s, p)? }
+}
+
+priv fn release_art(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample)
+    -> gmview.Effect fails { contract.Problem } {
+    defer cancel(mut s)
+    if !s.gesture.active || !inside(s.board.map, p) { return .None }
+    check_tools(s, c, ctx)?
+    if s.tool != .Artwork { return finish_stroke(mut s, c, ctx, p)? }
+    move_sample(mut s, p)?
+    if !s.gesture.valid { return .None }
+    let .Some(original) = s.board.art.tree.placements.get_view(s.gesture.id) else { fail invalid() }
+    let .Some(copy) = s.sheet.preview.tree.placements.get_view(s.gesture.id) else { fail invalid() }
+    if original.x == copy.x && original.y == copy.y { return .None }
+    let cmd = art_command(s, ctx, s.gesture.id)
+    cmd.x = copy.x
+    cmd.y = copy.y
+    submit_edit(mut s, c, ctx, "placement.move", move cmd)?
+}
+
+priv fn point_mode(s: State) -> bool { s.layers.points && (s.tool is .Paint | .Erase) }
+
+priv fn add_point(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample)
+    fails { contract.Problem } {
+    if !point_mode(s) { return }
+    if !s.gesture.active { begin(mut s, c, ctx, p, true)? }
+    else { sample_art(mut s, p)? }
+}
+
+priv fn art_focus(s: State) -> maps.Sample fails { contract.Problem } {
+    if s.tool == .Artwork {
+        let .Some(p) = s.board.art.tree.placements.get_view(s.layers.copy) else { fail invalid() }
+        return maps.Sample { x: p.x.to_f64(), y: p.y.to_f64() }
+    }
+    layer_sample(s)?
+}

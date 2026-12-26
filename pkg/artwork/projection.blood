@@ -196,7 +196,8 @@ priv fn paint(mut image: Raster, parts: Vec<structure.Part>) fails { contract.Pr
 }
 
 priv fn map_candidate(
-    rows: Map<str, contract.Row>, row: contract.Row, read: str -> Result<Vec<u8>, contract.Problem>,
+    rows: Map<str, contract.Row>, row: contract.Row, art: Vec<str>, omitImage: bool,
+    read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate fails { contract.Problem } {
     maps.validate(rows)?
     // Selecting a scene is a separate, clean tracing. The original scan
@@ -206,10 +207,10 @@ priv fn map_candidate(
     let .Some(map) = rows.get_view(id) else { fail invalid() }
     if map.id != id || contract.version(map.version)? == 0 { fail invalid() }
     let m = parse<maps.MapRecord>(map.body)?
-    let image = base(m, tracing, read)?
+    if tracing && (!art.is_empty() || omitImage) { fail denied() }
     let layer = structure.public_parts(rows, id)?
     if tracing && layer.parts.is_empty() { fail denied() }
-    paint(mut image, layer.parts)?
+    let image = layered_base(rows, id, m, tracing || omitImage, art, layer.parts, mut layer.dependencies, read)?
     overlays(rows, id, m, tracing, mut image, mut layer.dependencies)?
     finish(image, move layer.dependencies)
 }
@@ -219,10 +220,17 @@ priv fn map_candidate(
 pub fn build(
     rows: Map<str, contract.Row>, source: str, read: str -> Result<Vec<u8>, contract.Problem>,
 ) -> Candidate needs { Native } fails { contract.Problem } {
+    stage(rows, source, [], false, read)?
+}
+
+pub fn stage(
+    rows: Map<str, contract.Row>, source: str, art: Vec<str>, omitImage: bool,
+    read: str -> Result<Vec<u8>, contract.Problem>,
+) -> Candidate needs { Native } fails { contract.Problem } {
     let .Some(row) = rows.get_view(source) else { fail denied() }
     if row.id != source || row.body == "null" || contract.version(row.version)? == 0 { fail denied() }
-    if source.starts_with("map:") || source.starts_with("scene:") { return map_candidate(rows, row, read)? }
-    if !card_source(source) { fail denied() }
+    if source.starts_with("map:") || source.starts_with("scene:") { return map_candidate(rows, row, art, omitImage, read)? }
+    if !card_source(source) || !art.is_empty() || omitImage { fail denied() }
     let deps: Map<str, str> = Map.new()
     reference(rows, source, mut deps)?
     for id in model.references(row)? { reference(rows, id, mut deps)? }

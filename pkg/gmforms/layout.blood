@@ -1,0 +1,43 @@
+namespace gmforms;
+
+/// Use the owning pane's bounds. Resizing keeps the active form and field
+/// identity; it never requests a new selection, focus change or save.
+pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
+    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    s.width = width
+    s.height = height
+}
+
+pub fn accessible(mut s: State, trusted: bool) { s.trusted = trusted }
+
+priv fn directory_width(s: State) -> f32 { 208.0 * s.theme.scale }
+
+priv fn compact(s: State) -> bool {
+    s.width < directory_width(s) + s.theme.gap + 308.0 * s.theme.scale
+}
+
+priv fn detail_width(s: State) -> f32 {
+    let width = if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
+    std.f32.max(1.0, width - s.theme.gap * 2.0)
+}
+
+priv fn narrow(s: State) -> bool { detail_width(s) < 380.0 * s.theme.scale }
+
+priv fn actions<M>(s: State, key: str, mut v: ui.View<M>) -> ui.Group {
+    let box = ui.Box { gap: 4.0 }
+    if narrow(s) { v.open_col(key, box) } else { v.open_row(key, box) }
+}
+
+/// The native switch label occupies one line. Keep its full name visible in
+/// a wrapping caption when a narrow inspector cannot fit it alongside state.
+priv fn setting<M>(s: State, key: str, label: str, checked: bool, mut v: ui.View<M>, move msg: M) {
+    let st = gmstyle.appearance(s.theme, .Active)
+    let required = v.measure_text("✓ $label", st.font) + st.pad.left + st.pad.right
+    if detail_width(s) < required {
+        gmstyle.text(mut v, s.theme, "caption/$key", label, .Text)
+        gmstyle.check(mut v, s.theme, key, if checked { "On" } else { "Off" }, checked, move msg)
+        v.describe(0, label)
+    } else {
+        gmstyle.check(mut v, s.theme, key, label, checked, move msg)
+    }
+}

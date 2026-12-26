@@ -1,0 +1,366 @@
+namespace presenter;
+
+priv fn ready_map(mut h: Trial, scoped: bool) -> str fails { contract.Problem } {
+    let c = candidate(A)
+    c.kind = "map"
+    if scoped {
+        c.scope = "bridge"
+        c.exposed = B
+        c.basis = "reviewed base"
+    }
+    let request = Stage { generation: G1, source: "map:m", scope: c.scope.clone(), sequence: h.owner.sequence+1 }
+    let raw = handle(mut h.owner, 7, 100, "presenter.stage", std.json.encode(request), "", c, h.rows, sha)?
+    let s = read<Status>(raw)?
+    assert inspect(mut h, 0)?.pixels == A
+    let proof = std.json.encode(Approval { generation: G1, stage: s.stage.clone(), digest: s.digest, scopeDigest: s.scopeDigest.clone() })
+    if scoped {
+        assert rejection(mut h, "review", proof) == "presenter.state"
+        let exposed = Read { generation: G1, stage: s.stage, offset: 0, exposed: true }
+        let exact = read<Preview>(call(mut h, "preview", std.json.encode(exposed))?)?
+        assert exact.pixels == B && exact.digest == sha("RGB8/2/2/$B") && exact.digest == s.exposedDigest
+        assert rejection(mut h, "review", proof.replace(s.scopeDigest, "wrong")) == "conflict.version"
+    }
+    let _ = call(mut h, "review", proof)?
+    proof
+}
+
+priv fn moving() -> Trial fails { contract.Problem } {
+    let h = running()?
+    let proof = ready_map(mut h, true)?
+    let _ = call(mut h, "publish", proof)?
+    assert swap(mut h)?.redraw
+    let s = status(h.owner, h.rows)
+    begin(mut h.owner, G1, s.sequence + 1, s.frame, s.live, h.rows, 100)?
+    assert active(h.owner) != 0
+    h
+}
+
+priv fn request_fence(mut h: Trial, action: str) -> str fails { contract.Problem } {
+    let request = std.json.encode(Control { generation: G1, sequence: h.owner.sequence+1 })
+    let first = read<Status>(call(mut h, action, request)?)?
+    assert first.mode == "pending" && first.action == action && first.pending && !first.canContinue
+    assert call(mut h, action, request)? == std.json.encode(first)
+    assert supersedes(h.owner)
+    request
+}
+
+test "black readiness before Stage has a bounded deadline and never authorizes a duplicate Start" {
+    for lose in [false, true] {
+        let h = fixture()
+        attach(mut h.owner, 7)?
+        let start = std.json.encode(Start { deadline: 5100, route: "bound" })
+        let _ = handle(mut h.owner, 7, 100, "presenter.start", start, G1, Candidate {}, h.rows, sha)?
+        assert rejection(mut h, "start", start) == "presenter.state"
+        assert (try stage_candidate(mut h, candidate(A))).is_err()
+        let output = take_output(mut h.owner)
+        assert output.len() == 1
+        let result = receive(mut h.receiver, output[0], 100, sha)?
+        assert result.effect == "ready" && !result.redraw && route(h.receiver) == "bound"
+        assert deadline(h.receiver) == 2100 && !tick(mut h.owner, 2099)
+        if lose {
+            assert tick(mut h.owner, 2100)
+            assert (try ack(mut h.owner, result.ack, 2101)).is_err()
+        } else {
+            let invalid = result.ack.replace("\"frame\":0", "\"frame\":1")
+            assert (try ack(mut h.owner, invalid, 110)).is_err()
+        }
+        assert !armed(h.owner) && status(h.owner, h.rows).live.is_empty()
+        assert (try handle(mut h.owner, 7, 110, "presenter.start", start, G2, Candidate {}, h.rows, sha)).is_err()
+    }
+}
+
+test "J3-V.4 first or replacement swap wins only on actual application before Pause" {
+    for first in [true, false] {
+        for barrier in ["queued", "sent", "decoded", "applied", "acknowledged"] {
+            let h = if first { running()? } else { published()? }
+            let proof = review(mut h, B)?
+            let _ = call(mut h, "publish", proof)?
+            let before = status(h.owner, h.rows)
+            assert before.pending && before.live == if first { "" } else { sha("RGB8/2/2/$A") }
+            let outbound = if barrier == "queued" { "" } else { take_output(mut h.owner)[0] }
+            let response = ""
+            if barrier == "decoded" || barrier == "applied" || barrier == "acknowledged" {
+                response = receive(mut h.receiver, outbound, 110, sha)?.ack
+            }
+            let won = barrier == "applied" || barrier == "acknowledged"
+            if won { applied(mut h.receiver, response, 111)? }
+            if barrier == "acknowledged" { ack(mut h.owner, response, 112)? }
+            let _ = request_fence(mut h, "pause")?
+            let keep = std.json.encode(Confirm { generation: G1, digest: before.live, frame: before.frame })
+            assert rejection(mut h, "continue", keep) == "presenter.pending"
+            let fence = swap(mut h)?
+            assert fence.effect == "pause" && !fence.redraw
+            let held = status(h.owner, h.rows)
+            assert held.mode == if first && !won { "blank" } else { "paused" }
+            assert held.frame == if won { before.pendingFrame } else { before.frame }
+            let expected = if won { B } else if first { "" } else { A }
+            assert image(h.receiver).pixels == expected && held.live == if expected == "" { "" } else { sha("RGB8/2/2/$expected") }
+            if !response.is_empty() { ack(mut h.owner, response, 113)? }
+            if barrier == "sent" || barrier == "decoded" {
+                assert receive(mut h.receiver, outbound, 113, sha)?.ack.is_empty()
+            }
+            assert status(h.owner, h.rows) == held && image(h.receiver).pixels == expected
+            assert take_output(mut h.owner).is_empty()
+        }
+    }
+}
+
+test "J3-V.5 deliberate Blank keeps its generation and fences delayed decisions even with identical pixels" {
+    let h = published()?
+    pause(mut h)?
+    let old = review(mut h, B)?
+    let staleStage = Stage { generation: G1, source: "map:m", sequence: h.owner.sequence }
+    let blankRequest = request_fence(mut h, "blank")?
+    assert !status(h.owner, h.rows).canContinue && status(h.owner, h.rows).stage.is_empty()
+    let black = swap(mut h)?
+    assert black.redraw && black.effect == "blank"
+    let empty = status(h.owner, h.rows)
+    assert empty.mode == "blank" && empty.frame == 0 && empty.live.is_empty() && empty.generation == G1
+    assert call(mut h, "blank", blankRequest)? == std.json.encode(empty)
+    assert take_output(mut h.owner).is_empty()
+    assert rejection(mut h, "resume", old) == "presenter.state"
+    assert rejection(mut h, "pause", std.json.encode(Control { generation: G1 })) == "presenter.state"
+    let fresh = review(mut h, A)?
+    let reviewed = status(h.owner, h.rows)
+    assert rejection(mut h, "blank", blankRequest) == "conflict.version"
+    assert (try handle(mut h.owner, 7, 100, "presenter.stage", std.json.encode(staleStage), "", candidate(B), h.rows, sha)).is_err()
+    ack(mut h.owner, black.ack, 130)?
+    assert status(h.owner, h.rows) == reviewed && image(h.receiver).pixels.is_empty()
+    let _ = call(mut h, "publish", fresh)?
+    assert swap(mut h)?.redraw && image(h.receiver).pixels == A
+    assert rejection(mut h, "blank", blankRequest) == "conflict.version"
+    assert take_output(mut h.owner).is_empty()
+    let _ = request_fence(mut h, "blank")?
+    assert swap(mut h)?.redraw && image(h.receiver).pixels.is_empty()
+    assert status(h.owner, h.rows).mode == "blank"
+}
+
+test "Blank preempts an incomplete image and an unresolved hold without extending either deadline" {
+    let h = published()?
+    let c = candidate("")
+    c.width = 512
+    c.height = 128
+    c.pixels = std.enc.hex_str(Vec.filled<u8>(c.width * c.height * 3, 13))
+    let proof = stage_candidate(mut h, c)?
+    let _ = inspect(mut h, 0)?
+    let _ = inspect(mut h, CHUNK)?
+    let _ = call(mut h, "review", proof)?
+    let _ = call(mut h, "publish", proof)?
+    let parts = take_output(mut h.owner)
+    assert receive(mut h.receiver, parts[0], 100, sha)?.ack.is_empty()
+    let _ = request_fence(mut h, "pause")?
+    let hold = take_output(mut h.owner)
+    let early = receive(mut h.receiver, hold[0], 150, sha)?
+    let request = std.json.encode(Control { generation: G1, sequence: h.owner.sequence+1 })
+    let _ = handle(mut h.owner, 7, 1900, "presenter.blank", request, "", Candidate {}, h.rows, sha)?
+    let black = take_output(mut h.owner)
+    assert packet<Fence>(black[0])?.deadline == 2100
+    let confirmed = receive(mut h.receiver, black[0], 1950, sha)?
+    assert confirmed.redraw && confirmed.effect == "blank" && deadline(h.receiver) == 2100
+    applied(mut h.receiver, confirmed.ack, 1951)?
+    assert receive(mut h.receiver, parts[1], 1952, sha)?.ack.is_empty()
+    ack(mut h.owner, early.ack, 1953)?
+    assert status(h.owner, h.rows).pending && !tick(mut h.owner, 2099)
+    assert tick(mut h.owner, 2100) && !armed(h.owner)
+    assert (try ack(mut h.owner, confirmed.ack, 2100)).is_err()
+}
+
+test "J3-V.4 a sample is never a publication and cancellation waits for an exact rollback" {
+    for action in ["cancel", "pause", "blank"] {
+        let h = moving()?
+        let gesture = active(h.owner)
+        sample(mut h.owner, gesture, 1, B, 100, sha)?
+        assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+        assert status(h.owner, h.rows).live == sha("RGB8/2/2/$A")
+        assert (try sample(mut h.owner, gesture, 1, B, 100, sha)).is_err()
+        if action == "cancel" {
+            cancel(mut h.owner, gesture, 100)?
+        } else {
+            let _ = request_fence(mut h, action)?
+        }
+        assert active(h.owner) == 0 && status(h.owner, h.rows).pending
+        assert (try sample(mut h.owner, gesture, 2, B, 100, sha)).is_err()
+        let display = swap(mut h)?
+        assert display.effect == action && display.redraw
+        assert image(h.receiver).pixels == if action == "blank" { "" } else { A }
+        let s = status(h.owner, h.rows)
+        assert s.mode == if action == "pause" { "paused" } else if action == "cancel" { "running" } else { "blank" }
+        assert take_output(mut h.owner).is_empty()
+    }
+}
+
+test "release replaces a saturated sample queue and cannot replay after a hold or Blank" {
+    for action in ["pause", "blank"] {
+        for swapped in [true, false] {
+            let h = moving()?
+            let gesture = active(h.owner)
+            sample(mut h.owner, gesture, 1, B, 100, sha)?
+            for i in 2..44 { sample(mut h.owner, gesture, i, A, 100, sha)? }
+            let result = basis(h.owner).to_owned()
+            result.pixels = B
+            settle(mut h.owner, gesture, 44, move result, 100, sha)?
+            assert active(h.owner) == 0 && swap(mut h)?.redraw
+            let waiting = status(h.owner, h.rows)
+            assert waiting.action == "release" && waiting.pendingFrame == 3
+            let terminal = take_output(mut h.owner)
+            assert terminal.len() == 1
+            let decoded = receive(mut h.receiver, terminal[0], 100, sha)?
+            assert !decoded.redraw
+            if swapped { applied(mut h.receiver, decoded.ack, 100)? }
+            let _ = request_fence(mut h, action)?
+            let hold = swap(mut h)?
+            let s = status(h.owner, h.rows)
+            if action == "blank" {
+                assert hold.redraw && s.mode == "blank" && image(h.receiver).pixels.is_empty()
+            } else {
+                assert hold.redraw != swapped && s.mode == "paused" && s.canContinue == swapped
+                assert image(h.receiver).pixels == if swapped { B } else { A }
+                let confirm = std.json.encode(Confirm { generation: G1, frame: s.frame, digest: s.live.clone() })
+                if !swapped { assert rejection(mut h, "continue", confirm) == "presenter.state" }
+            }
+            ack(mut h.owner, decoded.ack, 101)?
+            assert status(h.owner, h.rows) == s && take_output(mut h.owner).is_empty()
+        }
+    }
+}
+
+priv fn portrait(mut h: Trial, method: str, caption: str) -> Status fails { contract.Problem } {
+    let c = Candidate { width: 2, height: 2, pixels: B, kind: "portrait", portrait: caption.clone() }
+    c.dependencies.insert("npc:n", "1")
+    let _ = c.media.insert("portrait")
+    let s = status(h.owner, h.rows)
+    let request = Stage { generation: s.generation, sequence: s.sequence+1, source: "npc:n", portrait: caption.clone(), version: "1" }
+    read<Status>(handle(mut h.owner, 7, 100, "presenter.$method", std.json.encode(request), "", c, h.rows, sha)?)?
+}
+
+test "J3-V.6 private portrait inspection cannot stage or publish, and changed selection invalidates approval" {
+    let h = fixture()
+    attach(mut h.owner, 7)?
+    let off = portrait(mut h, "inspect", "image")?
+    assert off.mode == "stopped" && off.nextKind == "portrait" && !off.reviewed
+    assert status(h.owner, h.rows).stage.is_empty() && take_output(mut h.owner).is_empty()
+    let part = std.json.encode(Read { generation: "", stage: off.stage, offset: 0 })
+    assert read<Preview>(call(mut h, "inspectPart", part)?)?.pixels == B
+    let _ = call(mut h, "dismiss", std.json.encode(Control { generation: "" }))?
+    assert rejection(mut h, "inspectPart", part) == "presenter.state"
+    start(mut h, G1)?
+    let named = portrait(mut h, "stage", "name")?
+    let proof = std.json.encode(Approval { generation: G1, stage: named.stage, digest: named.digest })
+    let _ = inspect(mut h, 0)?
+    let _ = call(mut h, "review", proof)?
+    let _ = portrait(mut h, "inspect", "alias")?
+    assert !status(h.owner, h.rows).reviewed && (try call(mut h, "publish", proof)).is_err()
+    assert take_output(mut h.owner).is_empty()
+}
+
+test "J3-V.6 portrait returns only to a newly reviewed pinned map and never overwrites a clue" {
+    for action in ["return", "stale", "blank"] {
+        let h = running()?
+        let map = ready_map(mut h, false)?
+        let _ = call(mut h, "publish", map)?
+        let _ = swap(mut h)?
+        let portrait = portrait(mut h, "stage", "image")?
+        let proof = std.json.encode(Approval { generation: G1, stage: portrait.stage, digest: portrait.digest })
+        let _ = inspect(mut h, 0)?
+        let _ = call(mut h, "review", proof)?
+        let _ = call(mut h, "publish", proof)?
+        assert swap(mut h)?.redraw && image(h.receiver).pixels == B
+        assert status(h.owner, h.rows).liveKind == "portrait" && status(h.owner, h.rows).canReturn
+        let _ = review(mut h, B)?
+        let clue = status(h.owner, h.rows)
+        let control = std.json.encode(Control { generation: G1 })
+        assert rejection(mut h, "return", control) == "presenter.state"
+        assert status(h.owner, h.rows) == clue
+        let _ = call(mut h, "discard", control)?
+        pause(mut h)?
+        assert image(h.receiver).pixels == B
+        if action == "blank" {
+            let _ = request_fence(mut h, "blank")?
+            let _ = swap(mut h)?
+            assert rejection(mut h, "return", control) == "presenter.state"
+            assert !status(h.owner, h.rows).canReturn && image(h.receiver).pixels.is_empty()
+        } else if action == "stale" {
+            h.rows.insert("map:m", contract.Row { id: "map:m", version: "2", body: "{}" })
+            assert rejection(mut h, "return", control) == "conflict.version"
+            assert !status(h.owner, h.rows).canReturn && image(h.receiver).pixels == B
+        } else {
+            let returned = read<Status>(call(mut h, "return", control)?)?
+            assert !returned.reviewed && returned.nextKind == "map" && inspect(mut h, 0)?.pixels == A
+            let fresh = std.json.encode(Approval { generation: G1, stage: returned.stage, digest: returned.digest })
+            assert rejection(mut h, "resume", fresh) == "presenter.state"
+            let _ = call(mut h, "review", fresh)?
+            let _ = call(mut h, "resume", fresh)?
+            assert swap(mut h)?.redraw && image(h.receiver).pixels == A && !status(h.owner, h.rows).canReturn
+        }
+    }
+}
+
+test "a contradictory fence receipt revokes the generation instead of guessing the swap" {
+    for action in ["pause", "blank"] {
+        let h = published()?
+        let _ = request_fence(mut h, action)?
+        let out = take_output(mut h.owner)
+        let effect = receive(mut h.receiver, out[0], 100, sha)?
+        let receipt = packet<Receipt>(effect.ack)?
+        receipt.frame += 1
+        assert (try ack(mut h.owner, line(receipt), 100)).is_err()
+        assert !armed(h.owner) && status(h.owner, h.rows).stage.is_empty()
+    }
+}
+
+test "holding an unchanged sample neither redraws nor tolerates a contradictory control packet" {
+    let h = moving()?
+    let g = active(h.owner)
+    sample(mut h.owner, g, 1, A, 100, sha)?
+    assert !swap(mut h)?.redraw
+    let _ = request_fence(mut h, "pause")?
+    let hold = take_output(mut h.owner)[0]
+    let effect = receive(mut h.receiver, hold, 101, sha)?
+    assert effect.effect == "pause" && !effect.redraw
+    applied(mut h.receiver, effect.ack, 102)?
+    ack(mut h.owner, effect.ack, 103)?
+    assert receive(mut h.receiver, hold, 104, sha)?.ack.is_empty()
+    assert image(h.receiver).pixels == A
+    assert (try receive(mut h.receiver, hold.replace("pause", "blank"), 105, sha)).is_err()
+    assert image(h.receiver).pixels.is_empty()
+}
+
+test "late transient packets and ACKs are inert after cancellation or settlement" {
+    for released in [false, true] {
+        let h = moving()?
+        let gesture = active(h.owner)
+        sample(mut h.owner, gesture, 1, B, 100, sha)?
+        let raw = take_output(mut h.owner)[0]
+        let sample = receive(mut h.receiver, raw, 100, sha)?
+        applied(mut h.receiver, sample.ack, 100)?
+        ack(mut h.owner, sample.ack, 100)?
+        if released {
+            let settled = basis(h.owner).to_owned()
+            settled.pixels = B
+            settle(mut h.owner, gesture, 2, move settled, 100, sha)?
+        } else {
+            cancel(mut h.owner, gesture, 100)?
+        }
+        let _ = swap(mut h)?
+        let before = status(h.owner, h.rows)
+        assert receive(mut h.receiver, raw, 101, sha)?.ack.is_empty()
+        ack(mut h.owner, sample.ack, 101)?
+        assert status(h.owner, h.rows) == before && before.mode == "running"
+        assert image(h.receiver).pixels == if released { B } else { A }
+        assert take_output(mut h.owner).is_empty()
+    }
+}
+
+test "Continue confirms the exact held map and cannot reinstate its Live grant" {
+    let h = moving()?
+    let _ = request_fence(mut h, "pause")?
+    let _ = swap(mut h)?
+    let hold = status(h.owner, h.rows)
+    assert hold.canContinue && hold.liveScope.is_empty()
+    let _ = review(mut h, B)?
+    let request = std.json.encode(Confirm { generation: G1, frame: hold.frame, digest: hold.live.clone() })
+    let continued = read<Status>(call(mut h, "continue", request)?)?
+    assert continued.mode == "running" && continued.stage.is_empty() && continued.liveScope.is_empty()
+    assert (try begin(mut h.owner, G1, continued.sequence+1, hold.frame, hold.live, h.rows, 100)).is_err()
+    assert image(h.receiver).pixels == A && take_output(mut h.owner).is_empty()
+}

@@ -1,0 +1,236 @@
+namespace storage
+
+/// Minimal lifecycle record retained for retries after a replacement or close.
+/// Never include proposal text in access or the selected unit names.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Event {
+    pub key: str,
+    pub digest: str,
+    pub authority: str,
+    pub offer: str,
+    pub version: str,
+    pub author: str,
+    pub target: str,
+    pub actor: str,
+    pub outcome: str,
+    pub change: str,
+    pub access: str,
+    pub selected: Vec<str> = [],
+    pub excluded: Vec<str> = [],
+    pub content: str = "",
+}
+
+@derive(std.Eq)
+pub struct Offer {
+    pub event: Event,
+    pub payload: str,
+}
+
+priv fn operation(key: str, accepted: bool) -> str {
+    if accepted { "save/$key" } else { "offer/$key" }
+}
+
+priv fn check_event(item: Event) fails { contract.Problem } {
+    valid(!item.key.is_empty() && item.key.len() <= 128 && !item.offer.is_empty() && item.offer.len() <= 128)?
+    valid(!item.author.is_empty() && !item.target.is_empty() && contract.version(item.version)? > 0)?
+    valid(valid_digest(item.digest) && valid_digest(item.authority) && valid_digest(item.change))?
+    valid(item.actor == "human" || item.actor == "agent" || item.actor == "unknown")?
+    valid(item.access != "null")?
+    validate_body(item.access)?
+    if item.outcome == "accepted" {
+        valid(contract.version(item.content)? > 0 && !item.selected.is_empty())?
+    } else {
+        valid(item.outcome == "pending" || item.outcome == "withdrawn" || item.outcome == "rejected")?
+        valid(item.content.is_empty() && item.selected.is_empty())?
+    }
+    let units: Set<str> = Set.new()
+    for unit in item.selected { valid(!unit.is_empty() && units.insert(unit.clone()))? }
+    for unit in item.excluded { valid(!unit.is_empty() && units.insert(unit.clone()))? }
+}
+
+priv fn successor(previous: Event, item: Event) fails { contract.Problem } {
+    valid(previous.outcome == "pending" && previous.offer == item.offer)?
+    valid(previous.author == item.author && previous.target == item.target)?
+    if item.outcome == "pending" {
+        let version = contract.version(previous.version)?
+        valid(version < std.u64.MAX && contract.version(item.version)? == version + 1)?
+    } else {
+        valid(previous.version == item.version && previous.change == item.change)?
+    }
+}
+
+priv fn read_event(stmt: bsqlite.Statement) -> Event fails { contract.Problem } {
+    let raw = text(stmt, 2)?
+    valid(raw.len() <= 262144 && std.enc.hex_32(std.crypto.sha256(raw)) == text(stmt, 3)?)?
+    let item = std.json.decode<Event>(raw) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    valid(std.json.encode(item) == raw && item.offer == text(stmt, 1)?)?
+    valid(operation(item.key, item.outcome == "accepted") == text(stmt, 0)?)?
+    check_event(item)?
+    item
+}
+
+priv fn find_event(mut db: Db, by_offer: bool, value: str) -> Option<Event> needs { std.sys.Fs } fails { contract.Problem } {
+    let clause = if by_offer { "offer=? ORDER BY rowid DESC LIMIT 1" } else { "op=?" }
+    let stmt = prepare(mut db, "SELECT op, offer, entry, checksum FROM events WHERE $clause", [value.clone()])?
+    defer release(move stmt, mut db)?
+    if !next(mut stmt, mut db)? { return .None }
+    let item = read_event(stmt)?
+    valid(!next(mut stmt, mut db)?)?
+    .Some(move item)
+}
+
+/// The owner must authorize the caller before returning any receipt or status.
+pub fn event(mut db: Db, key: str, accepted: bool) -> Option<Event> needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Idle && db.phase != .Started { fail contract.Problem { kind: "storage.unknown" } }
+    find_event(mut db, false, operation(key, accepted))?
+}
+
+pub fn latest_event(mut db: Db, offer: str) -> Option<Event> needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Idle && db.phase != .Started { fail contract.Problem { kind: "storage.unknown" } }
+    find_event(mut db, true, offer)?
+}
+
+priv fn check_acceptance(saved: Stored, item: Event) fails { contract.Problem } {
+    valid(item.outcome == "accepted" && item.key == saved.receipt.key)?
+    valid(saved.accepted && saved.digest == item.digest && saved.authority == item.authority)?
+    valid(saved.receipt.revision == item.content && saved.receipt.versions.contains(item.target))?
+}
+
+priv struct Quota {
+    authors: Map<str, u64> = Map.new(),
+    count: u64 = 0,
+    bytes: u64 = 0,
+}
+
+priv fn reserve_offer(mut quota: Quota, author: str, bytes: u64) fails { contract.Problem } {
+    let count = quota.authors.lookup(author) ?? 0
+    if bytes == 0 || bytes > 262144 || quota.bytes + bytes > 8388608 || quota.count >= 64 || count >= 16 {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    quota.count += 1
+    quota.bytes += bytes
+    quota.authors.insert(author.clone(), count + 1)
+}
+
+priv fn check_payload(item: Event, payload: str) fails { contract.Problem } {
+    valid(payload != "null" && std.enc.hex_32(std.crypto.sha256(payload)) == item.change)?
+    validate_body(payload)?
+}
+
+// Reconstruct lifecycle order separately from content revisions. Only live
+// payloads survive. Each accepted event must link to exactly one GM Save even
+// after that content group has been pruned.
+priv fn read_events(mut db: Db, mut state: State, verify: Event -> bool)
+    needs { std.sys.Fs } fails { contract.Problem } {
+    let count = contract.version(scalar(mut db, "SELECT events FROM campaign")?)?
+    let seen: Set<str> = Set.new()
+    let accepted: u64 = 0
+    let order: u64 = 0
+    {
+        let stmt = prepare(mut db, "SELECT op, offer, entry, checksum, rowid FROM events ORDER BY rowid", [])?
+        defer release(move stmt, mut db)?
+        while next(mut stmt, mut db)? {
+            order += 1
+            let .Int(index) = cell(stmt, 4)? else { fail contract.Problem { kind: "storage.corrupt" } }
+            valid(index == order.to_i64())?
+            let item = read_event(stmt)?
+            valid(verify(item))?
+            valid(state.rows.contains(item.target))?
+            if state.offers.remove(item.offer) is .Some(previous) {
+                successor(previous.event, item)?
+            } else {
+                valid(seen.insert(item.offer.clone()) && item.version == "1" && item.outcome == "pending")?
+            }
+            if item.outcome == "pending" {
+                valid(state.offers.len() < 64)?
+                state.offers.insert(item.offer.clone(), Offer { event: item, payload: "" })
+            } else if item.outcome == "accepted" {
+                accepted += 1
+            }
+        }
+    }
+    valid(order == count)?
+    valid(integer(mut db, "SELECT count(*) FROM receipts WHERE accepted='1'")?.to_u64() == accepted)?
+    let quota = Quota {}
+    let stmt = prepare(mut db, "SELECT offer, op, payload FROM offers", [])?
+    defer release(move stmt, mut db)?
+    while next(mut stmt, mut db)? {
+        let id = text(stmt, 0)?
+        let .Some(open) = state.offers.remove(id) else { fail contract.Problem { kind: "storage.corrupt" } }
+        valid(open.payload.is_empty() && text(stmt, 1)? == operation(open.event.key, false))?
+        open.payload = text(stmt, 2)?
+        reserve_offer(mut quota, open.event.author, open.payload.len())?
+        check_payload(open.event, open.payload)?
+        state.offers.insert(id, move open)
+    }
+    valid(quota.count == state.offers.len())?
+}
+
+priv fn check_capacity(mut db: Db, item: Event, size: u64) needs { std.sys.Fs } fails { contract.Problem } {
+    let quota = Quota {}
+    reserve_offer(mut quota, item.author, size)?
+    let stmt = prepare(mut db, "SELECT e.op, e.offer, e.entry, e.checksum, length(CAST(o.payload AS BLOB)) FROM offers o JOIN events e ON o.op=e.op WHERE o.offer<>?", [item.offer.clone()])?
+    defer release(move stmt, mut db)?
+    while next(mut stmt, mut db)? {
+        let entry = read_event(stmt)?
+        let .Int(bytes) = cell(stmt, 4)? else { fail contract.Problem { kind: "storage.corrupt" } }
+        valid(bytes > 0)?
+        reserve_offer(mut quota, entry.author, bytes.to_u64())?
+    }
+}
+
+priv fn append_event(mut db: Db, item: Event, payload: str) needs { std.sys.Fs } fails { contract.Problem } {
+    check_event(item)?
+    let accepted = item.outcome == "accepted"
+    let op = operation(item.key, accepted)
+    if find_event(mut db, false, op)?.is_some() { fail contract.Problem { kind: "conflict.key" } }
+    if find_event(mut db, true, item.offer)? is .Some(previous) {
+        successor(previous, item)?
+    } else {
+        valid(item.outcome == "pending" && item.version == "1")?
+    }
+    if item.outcome == "pending" {
+        {
+            let target = prepare(mut db, "SELECT version FROM records WHERE id=? AND body<>'null'", [item.target.clone()])?
+            defer release(move target, mut db)?
+            valid(next(mut target, mut db)?)?
+        }
+        check_capacity(mut db, item, payload.len())?
+        check_payload(item, payload)?
+    } else {
+        valid(payload.is_empty())?
+    }
+    if accepted {
+        let .Some(saved) = receipt_for(mut db, item.key)? else { fail contract.Problem { kind: "storage.corrupt" } }
+        check_acceptance(saved, item)?
+        valid(scalar(mut db, "SELECT head FROM campaign")? == item.content)?
+    }
+    let order = contract.version(scalar(mut db, "SELECT events FROM campaign")?)?
+    let raw = std.json.encode(item)
+    if order >= std.i64.MAX.to_u64() || raw.len() > 262144 { fail contract.Problem { kind: "limit.exceeded" } }
+    let checksum = std.enc.hex_32(std.crypto.sha256(raw))
+    execute(mut db, "INSERT INTO events VALUES (?,?,?,?)", [op.clone(), item.offer.clone(), raw, checksum])?
+    execute(mut db, "UPDATE campaign SET events=?", ["${order + 1}"])?
+    if item.outcome == "pending" {
+        execute(mut db, "INSERT OR REPLACE INTO offers VALUES (?,?,?)", [item.offer.clone(), op, payload.clone()])?
+    } else {
+        execute(mut db, "DELETE FROM offers WHERE offer=?", [item.offer.clone()])?
+    }
+}
+
+/// Begin before staging. Every failure leaves this transaction rollback-only.
+pub fn transition(mut db: Db, item: Event, payload: str) needs { std.sys.Fs } fails { contract.Problem } {
+    writing(mut db, .Started)?
+    valid(item.outcome != "accepted")?
+    append_event(mut db, item, payload)?
+    db.phase = .Ready
+}
+
+/// A proposal.accept Save cannot commit until the decision and receipt agree.
+pub fn accept(mut db: Db, item: Event) needs { std.sys.Fs } fails { contract.Problem } {
+    writing(mut db, .Accepting)?
+    valid(item.outcome == "accepted")?
+    append_event(mut db, item, "")?
+    db.phase = .Ready
+}

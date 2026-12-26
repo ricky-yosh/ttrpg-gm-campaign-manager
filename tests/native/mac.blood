@@ -10,11 +10,31 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
     let frame: u64 = 0
     let reviewed: u64 = 0
     let deadline: u64 = 0
+    let held = false
+    let hidden = false
     while i + 1 < events.len() {
         let packet = events[i].get("value")
-        if !packet.has("pixels") {
+        if packet.has("fence") {
+            if frame == 1 {
+                assert !held
+                let proof = fence_reply(generation,"pause",1,1,fingerprint(lantern_pixels(true),24,24))
+                i = check_fence(events,i,1,proof,false)
+                held = true
+            } else {
+                assert held && frame == 2 && !hidden
+                let proof = fence_reply(generation,"blank",2,0,"")
+                i = check_fence(events,i,2,proof,true)
+                hidden = true
+            }
+        } else if !packet.has("pixels") {
             assert packet.num("deadline") > deadline
             deadline = packet.num("deadline")
+            if i == 0 {
+                let route = "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
+                assert events[i] == wire(lease(generation,deadline).s("route",route))
+                i = check_ready(events,generation,i+1)
+                continue
+            }
             assert events[i] == wire(lease(generation,deadline))
             if reviewed < 2 && deadline == barriers.at(reviewed).int() {
                 assert frame == reviewed
@@ -28,7 +48,7 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
             i = check_delivery(events,generation,i,view)
         }
     }
-    assert frame == 2 && i+1 == events.len() && events[i] == blank_event()
+    assert frame == 2 && held && hidden && i+1 == events.len() && events[i] == blank_event()
 }
 
 // These cases need a real Mac. The GM adapter receives only explicit
@@ -91,6 +111,8 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
     let generation = repeat("a",32)
     let active = obj().s("generation",generation)
     send(socket,"${active.n("deadline",now()+4500).raw()}\n")
+    let ready = fence_reply(generation,"ready",0,0,"")
+    assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
     // An old generation must produce no ACK. The hidden receiver checks
     // every pixel and exactly KABK across a same-blue second delivery.
     for i in 0..4 {

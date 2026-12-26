@@ -3,10 +3,7 @@ namespace gmauthor;
 priv fn completed(mut d: Draft, p: Pending, receipt: contract.Receipt) {
     d.undo = ""
     d.redo = ""
-    if receipt.undoable {
-        if p.method == "history.undo" { d.redo = receipt.key.clone() }
-        else { d.undo = receipt.key.clone() }
-    }
+    if receipt.undoable { d.undo = receipt.key.clone() }
     if p.selected is .Some(o) && d.own is .Some(own) && matches(o, own) {
         if d.offered == d.serial {
             d.steps.clear()
@@ -92,5 +89,40 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
             s.notice = "Proposal cancelled"
         }
         _ => fail invalid()
+    }
+}
+
+/// Bind the button to the map and receipt that were displayed. Only the
+/// desktop can request a reversal, after checking eligibility and confirming.
+pub fn can_reverse(s: State, ctx: gmview.Context, target: str, redo: bool) -> bool {
+    !target.is_empty() && s.pending.is_none() && s.current.is_some() &&
+        s.campaign == ctx.campaign && s.epoch == ctx.epoch && s.generation == ctx.generation &&
+        s.map == ctx.map && (if redo { s.draft.redo == target } else { s.draft.undo == target })
+}
+
+priv fn transfer(mut d: Draft, target: str, receipt: contract.Receipt) {
+    if d.undo == target {
+        d.undo = ""
+        if receipt.undoable { d.redo = receipt.key.clone() }
+    } else if d.redo == target {
+        d.redo = ""
+        if receipt.undoable { d.undo = receipt.key.clone() }
+    }
+}
+
+/// A campaign reversal can also have been initiated from the main toolbar.
+/// Update only the draft that still holds this key, including a parked map.
+pub fn reversed(mut s: State, target: str, receipt: contract.Receipt) {
+    if target.is_empty() { return }
+    transfer(mut s.draft, target, receipt)
+    s.parked.for_each_mut { _map, mut d => transfer(mut d, target, receipt) }
+}
+
+pub fn clear_reversals(mut s: State) {
+    s.draft.undo = ""
+    s.draft.redo = ""
+    s.parked.for_each_mut { _map, mut d =>
+        d.undo = ""
+        d.redo = ""
     }
 }

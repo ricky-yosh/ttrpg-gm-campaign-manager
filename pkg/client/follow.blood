@@ -3,6 +3,7 @@ namespace client;
 /// Map bounds are half-open map units in the current GM framing. Only pass
 /// fully visible fields and rows with reserved read-only comparison space.
 pub struct View {
+    pub editor: u64 = 0,
     pub map: str = "",
     pub geometry: str = "",
     pub left: u64 = 0,
@@ -131,8 +132,8 @@ priv fn update_cues(mut state: State, change: contract.Change, revision: u64, no
 }
 
 priv fn highlight(state: State, view: View, cue: Cue, latest: Detail) -> Option<Highlight> {
-    if cue.quiet || view.typing || !state.editor.composition.is_empty() ||
-        state.drafts.contains(cue.id) || latest.removed { return .None }
+    if cue.quiet || view.typing || composing(state, view.editor) ||
+        draft(state, view.editor, cue.id).is_some() || latest.removed { return .None }
     let result = Highlight { id: cue.id.clone(), field: cue.field.clone() }
     if cue.field == "position" {
         let .Some(path) = latest.movement.clone() else { return .None }
@@ -164,7 +165,7 @@ priv fn retained(detail: Detail, field: str) -> bool {
 /// quiet even if focus or framing changes before the next frame.
 pub fn frame(mut state: State, view: View, nowMs: u64) -> Frame {
     let result = Frame { animated: !state.reduced }
-    if !state.follow || state.cache.stale { return result }
+    if !state.follow || state.cache.stale || state.shielded { return result }
     for key in state.cues.keys_view().to_vec() {
         let .Some(cue) = state.cues.remove(key) else { continue }
         if !active(state, cue, nowMs) { continue }

@@ -39,6 +39,10 @@ priv struct Form {
     relation: str = "unclassified",
     map: str = "",
     image: str = "",
+    portrait: str = "",
+    publicPortrait: str = "",
+    editPortrait: bool = false,
+    expanded: bool = false,
     publicImage: bool = false,
     snap: bool = false,
     target: str = "",
@@ -102,6 +106,11 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
         f.fields.insert("text", lines(prep.text))
         f.fields.insert("publicLabel", lines(prep.publicLabel))
         f.fields.insert("publicDescription", lines(prep.publicDescription))
+        if k == "npc" {
+            f.fields.insert("publicAlias", lines(prep.publicAlias))
+            f.portrait = prep.portrait
+            f.publicPortrait = prep.publicPortrait
+        }
         f.links = prep.links
         f.visibility = prep.visibility
         f.shared = prep.shared
@@ -142,6 +151,7 @@ priv fn encode(f: Form) -> str {
     std.json.encode(model.Prep {
         name: value(f, "name"), text: value(f, "text"), links: f.links.clone(),
         publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+        portrait: f.portrait.clone(), publicPortrait: f.publicPortrait.clone(), publicAlias: value(f, "publicAlias"),
         visibility: f.visibility.clone(), shared: f.shared.clone(),
     })
 }

@@ -1,0 +1,248 @@
+namespace gmmap;
+
+priv fn input_text(layers: Selection, id: str) -> str {
+    if layers.fields.get_view(id) is .Some(field) { return field.value.clone() }
+    match id {
+        "Diameter" => "144"
+        "Softness" => "60"
+        "Name" => ""
+        _ => "0"
+    }
+}
+
+priv fn input_value(mut layers: Selection, id: str, value: str) {
+    let field = ui.TextField {}
+    field.set(value)
+    layers.fields.insert(id.clone(), move field)
+}
+
+priv fn edit_input(mut s: State, id: str, change: ui.FieldChange) {
+    let initial = input_text(s.layers, id)
+    let field = s.layers.fields.remove(id) ?? ui.TextField {}
+    if field.rev == 0 && field.value.is_empty() && !initial.is_empty() { field.set(initial) }
+    if change.text.contains("\n") || change.text.contains("\r") || change.text.contains("\t") {
+        s.status = "Use a single line without control characters."
+    } else if field.apply_change(change) is .Changed {
+        if s.gesture.active && !(point_mode(s) && (id == "X" || id == "Y")) { cancel(mut s) }
+        if s.layers.form.previewed {
+            discard_preview(mut s.sheet)
+            s.layers.form.previewed = false
+        }
+        s.status = if id == "Name" && field.value.len() > 128 { "Layer names are limited to 128 UTF-8 bytes." } else { "" }
+    }
+    s.layers.fields.insert(id.clone(), move field)
+}
+
+priv fn previous(ids: Vec<str>, before: str, excluding: str) -> str fails { contract.Problem } {
+    let preceding = ""
+    for id in ids {
+        if id == before { return preceding }
+        if id != excluding { preceding = id.clone() }
+    }
+    fail invalid()
+}
+
+priv fn arrange(tree: maps.Tree, form: Form, mut cmd: maps.ArtEdit) -> str fails { contract.Problem } {
+    if form.position == .Inside {
+        cmd.parent = form.destination.clone()
+    } else if form.position != .Front {
+        if form.destination == cmd.id { fail invalid() }
+        cmd.parent = tree.parents.get(form.destination) catch { NotFound {} => fail invalid() }
+        cmd.after = if form.position == .Above { previous(siblings(tree, cmd.parent), form.destination, cmd.id)? }
+            else { form.destination.clone() }
+    }
+    if form.method == "layer.create" { return form.method.clone() }
+    let parent = tree.parents.get(cmd.id) catch { NotFound {} => fail invalid() }
+    if parent != cmd.parent { return "layer.reparent" }
+    cmd.parent = ""
+    if previous(siblings(tree, parent), cmd.id, "")? == cmd.after { return "" }
+    "layer.reorder"
+}
+
+priv fn positioning(method: str) -> bool {
+    method == "placement.place" || method == "placement.duplicate" || method == "placement.move"
+}
+
+priv fn picture_change(method: str) -> bool {
+    positioning(method) || method == "placement.transfer" || method == "placement.adopt"
+}
+
+priv struct Decision {
+    method: str,
+    cmd: maps.ArtEdit,
+}
+
+priv fn decision(s: State, ctx: gmview.Context) -> Decision fails { contract.Problem } {
+    let f = s.layers.form
+    let method = f.method.clone()
+    let cmd = art_command(s, ctx, f.id)
+    let tree = s.board.art.tree
+    if method == "layer.create" || method == "layer.rename" || method == "layer.group" {
+        cmd.name = input_text(s.layers, "Name")
+        if cmd.name.trim().is_empty() || cmd.name.len() > 128 { fail invalid() }
+    }
+    if method == "layer.create" { cmd.kind = f.kind.clone() }
+    if method == "layer.create" || method == "layer.reorder" { method = arrange(tree, f, mut cmd)? }
+    if method == "layer.group" {
+        let ids = siblings(tree, tree.parents.get(s.layers.layer) ?? "")
+        let first = offset(ids, s.layers.layer)
+        if first >= ids.len() || f.count > ids.len() - first { fail invalid() }
+        cmd.children = ids.slice(first, first + f.count)
+    }
+    if method == "placement.place" || method == "placement.duplicate" { cmd.parent = s.layers.layer.clone() }
+    if method == "placement.place" || method == "placement.adopt" { cmd.source = s.layers.source.clone() }
+    if method == "placement.duplicate" { cmd.source = s.layers.copy.clone() }
+    if method == "placement.transfer" { cmd.parent = f.destination.clone() }
+    if positioning(method) {
+        cmd.x = contract.version(input_text(s.layers, "Left"))?
+        cmd.y = contract.version(input_text(s.layers, "Top"))?
+    }
+    if method == "art.eligibility" { cmd.eligible = f.eligible }
+    Decision { method, cmd }
+}
+
+priv fn preview_copy(mut s: State, ctx: gmview.Context) fails { contract.Problem } {
+    let edit = decision(s, ctx)?
+    if !picture_change(edit.method) { fail invalid() }
+    let cmd = edit.cmd
+    cmd.expected = maps.art_guards(edit.method, cmd, s.board.art.rows)?
+    let planned = maps.art_edit(edit.method, std.json.encode(cmd), s.board.art.rows)?
+    discard_preview(mut s.sheet)
+    s.sheet.preview.rows = s.board.art.rows.clone()
+    for put in planned.rows {
+        s.sheet.preview.rows.insert(put.id.clone(), contract.Row { id: put.id.clone(), body: put.body.clone() })
+    }
+    let next = maps.tree(s.sheet.preview.rows, s.board.id)?
+    let .Some(copy) = next.placements.get_view(cmd.id) else { fail invalid() }
+    if !require_asset(s.board.art, mut s.sheet, copy.source)? { fail wait_media() }
+    if s.board.art.tree.placements.get_view(cmd.id) is .Some(previous) {
+        mark_copy(s.board.art, mut s.sheet.preview, previous)?
+    }
+    mark_copy(s.board.art, mut s.sheet.preview, copy)?
+    let .Some(source) = s.board.art.sources.get_view(copy.source) else { fail invalid() }
+    let at = box(transform(s.camera, s.board.map), copy.x.to_f64(), copy.y.to_f64(),
+        source.width.to_f64(), source.height.to_f64())
+    if at.x < 0.0 || at.y < 0.0 || at.right() > s.camera.w || at.bottom() > s.camera.h { fit(mut s.camera) }
+    s.sheet.preview.tree = move next
+    s.layers.form.previewed = true
+}
+
+/// Isolate one saved input on a neutral background. This is a private
+/// eligibility decision. Presenter still requires separate selection and review.
+priv fn clearance(mut s: State, id: str) fails { contract.Problem } {
+    let f = Form { method: "art.eligibility", id: id.clone() }
+    if id.starts_with("source:") {
+        let .Some(source) = s.board.art.sources.get_view(id) else { fail invalid() }
+        let .Some(row) = s.board.art.rows.get_view(id) else { fail invalid() }
+        if id != s.layers.source || !usable(s.board.art, s.sheet, id) ||
+            s.sheet.swatchId != "$id/${row.version}" { fail wait_media() }
+        f.eligible = !source.eligible
+    } else {
+        let .Some(item) = s.board.art.tree.layers.get_view(s.layers.layer) else { fail invalid() }
+        let layer = item.to_owned()
+        layer.shown = true
+        if layer.kind == "terrain" && id == s.layers.layer {
+            f.eligible = !layer.eligible
+            for tile in s.board.art.tiles.values_view() {
+                if tile.leaf != id { continue }
+                s.sheet.preview.inputs.push(maps.tile_id(id, tile.x, tile.y))
+                let _ = s.sheet.preview.dirty.insert(tile.y * 32 + tile.x)
+            }
+        } else if layer.kind == "artwork" && id == s.layers.copy {
+            let .Some(copy) = s.board.art.tree.placements.get_view(id) else { fail invalid() }
+            f.eligible = !copy.eligible
+            layer.children = [id.clone()]
+            s.sheet.preview.inputs.push(copy.source.clone())
+            mark_copy(s.board.art, mut s.sheet.preview, copy)?
+        } else { fail invalid() }
+        let tree = s.board.art.tree.clone()
+        tree.layers.insert(s.layers.layer.clone(), move layer)
+        tree.parents.insert(s.layers.layer.clone(), "")
+        tree.order = [s.layers.layer.clone()]
+        s.sheet.preview.tree = move tree
+        s.sheet.preview.rows = s.board.art.rows.clone()
+        s.sheet.preview.isolated = true
+    }
+    s.layers.form = move f
+}
+
+priv fn confirm_art(mut s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
+    let method = s.layers.form.method.clone()
+    if method.is_empty() { return .None }
+    if picture_change(method) || method == "art.eligibility" {
+        check_tools(s, c, ctx)?
+        if picture_change(method) && !s.layers.form.previewed { fail invalid() }
+        if !s.sheet.preview.dirty.is_empty() { fail wait_media() }
+    }
+    let edit = decision(s, ctx)?
+    if edit.method.is_empty() {
+        cancel(mut s)
+        return .None
+    }
+    submit_edit(mut s, c, ctx, edit.method, move edit.cmd)?
+}
+
+priv fn move_row(mut s: State, c: client.State, ctx: gmview.Context, id: str, target: str, below: bool)
+    -> gmview.Effect fails { contract.Problem } {
+    if target == id || target.is_empty() { return .None }
+    let cmd = art_command(s, ctx, id)
+    let position = if below { Drop.Below } else { Drop.Above }
+    let method = arrange(s.board.art.tree, Form { method: "layer.reorder", destination: target.clone(), position }, mut cmd)?
+    if method.is_empty() { return .None }
+    submit_edit(mut s, c, ctx, method, move cmd)?
+}
+
+priv fn shift(mut s: State, c: client.State, ctx: gmview.Context, id: str, up: bool)
+    -> gmview.Effect fails { contract.Problem } {
+    let ids = siblings(s.board.art.tree, s.board.art.tree.parents.get(id) ?? "")
+    let i = offset(ids, id)
+    if i >= ids.len() || (up && i == 0) || (!up && i + 1 == ids.len()) { return .None }
+    let target = if up { ids[i - 1].clone() } else { ids[i + 1].clone() }
+    move_row(mut s, c, ctx, id, target, !up)?
+}
+
+priv fn drag_row(mut s: State, c: client.State, ctx: gmview.Context, id: str, event: ui.InputEvent)
+    -> gmview.Effect fails { contract.Problem } {
+    match event.kind {
+        .Down { button: .Left, .. } => {
+            pick_layer(mut s, id)
+            if !controlling(s.board.art.tree, id, true).is_empty() { return .None }
+            s.layers.drag = Organizing { id: id.clone() }
+        }
+        .Move | .Up { button: .Left } if s.layers.drag.id == id => {
+            let rows = visible_rows(s)
+            let first = offset(rows, id)
+            let step = event.rect.h
+            let y = first.to_f32() * step + event.y
+            let width = if s.vertical { s.width - s.camera.w } else { s.width }
+            s.layers.drag.valid = step > 0.0 && y >= 0.0 && y < rows.len().to_f32() * step &&
+                event.x >= 0.0 && event.x < width
+            if s.layers.drag.valid {
+                let i = (y / step).to_u64()
+                s.layers.drag.over = rows[i].clone()
+                s.layers.drag.below = y >= (i.to_f32() + 0.5) * step
+            }
+            if event.kind is .Up { .. } {
+                let drag = std.mem.replace(mut s.layers.drag, Organizing {})
+                if drag.valid { return move_row(mut s, c, ctx, id, drag.over, drag.below)? }
+            }
+        }
+        .Key { key, repeat: false } if key == .Up || key == .Down => return shift(mut s, c, ctx, id, key == .Up)?
+        .Cancel | .Blur | .Key { key: .Escape, .. } => cancel(mut s)
+        _ => ()
+    }
+    .None
+}
+
+priv fn source_import(mut s: State, c: client.State, ctx: gmview.Context, replace: bool)
+    -> gmview.Effect fails { contract.Problem } {
+    let .Some(upload) = s.imported else { fail invalid() }
+    if s.pickedMap != s.board.id || s.pickedVersion != s.board.version { fail invalid() }
+    let cmd = art_command(s, ctx, unique(c, "source"))
+    cmd.width = upload.width
+    cmd.height = upload.height
+    cmd.digest = upload.digest.clone()
+    if replace { cmd.source = s.layers.source.clone() }
+    let method = if replace { "source.reimport" } else { "source.import" }
+    submit_edit(mut s, c, ctx, method, move cmd)?
+}

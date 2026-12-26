@@ -19,6 +19,10 @@ from host import Trial, encode
 
 
 def build(work):
+    claims = work / "claims"
+    subprocess.run(["clang", "-std=c23", "-fobjc-arc", ROOT / "tests/gm/claims.m",
+                    "-o", claims, "-framework", "AppKit", "-framework", "CoreGraphics"], check=True)
+    subprocess.run([claims], check=True)
     shutil.copytree(ROOT / "pkg", work / "pkg")
     shutil.copyfile(ROOT / "workspace.blood", work / "workspace.blood")
     command = work / "cmd/gm"
@@ -45,17 +49,23 @@ def check_boards(events, barriers):
         if event["kind"] == "wire":
             packet = event["value"]
             assert packet["generation"] == generation
-            if "pixels" not in packet:
+            if "pixels" not in packet and "fence" not in packet:
                 lease = dict(generation=generation, deadline=packet["deadline"])
+                if not previous:
+                    lease["route"] = "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
                 assert event["raw"] == encode(lease) + "\n"
                 assert packet["deadline"] > previous
                 previous = packet["deadline"]
                 if packet["deadline"] not in barriers:
                     continue
         stream.append(event)
-    assert [e["kind"] for e in stream] == ["wire", "wire", "swap", "ack"] * 2 + ["blank"]
+    assert stream[0] == dict(kind="effect", effect="ready", redraw=False)
+    ready = dict(generation=generation, fence="ready", sequence=0, frame=0, digest="")
+    assert stream[1] == dict(kind="ack", raw=encode(ready) + "\n")
+    stream = stream[2:]
+    assert [e["kind"] for e in stream] == ["wire", "wire", "swap", "ack", "wire", "effect", "ack"] * 2 + ["blank"]
     for i, board in enumerate((186, 0)):
-        marker, wire, swap, ack = stream[i * 4:i * 4 + 4]
+        marker, wire, swap, ack, fence, effect, receipt = stream[i * 7:i * 7 + 7]
         assert marker["value"]["deadline"] == barriers[i]
         pixels = "".join("121d30" if x % 8 in (0, 7) or y % 8 in (0, 7)
                          else "ffd681" if board >> (3 * (y // 8) + x // 8) & 1 else "314664"
@@ -67,6 +77,12 @@ def check_boards(events, barriers):
         assert wire["raw"] == encode(packet) + "\n"
         assert swap == dict(kind="swap", width=24, height=24, pixels=pixels, redraw=True)
         assert ack["raw"] == encode(proof) + "\n"
+        action = "blank" if i else "pause"
+        control = dict(generation=generation, fence=action, sequence=i+1)
+        assert fence["raw"] == encode(dict(control, through=i+1, deadline=fence["value"]["deadline"])) + "\n"
+        assert effect == dict(kind="effect", effect=action, redraw=bool(i))
+        applied = dict(control, frame=0 if i else 1, digest="" if i else digest)
+        assert receipt == dict(kind="ack", raw=encode(applied) + "\n")
 
 
 def exercise(dev, release, binary):

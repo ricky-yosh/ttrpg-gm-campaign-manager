@@ -62,7 +62,11 @@ priv fn local_media(opts: Options) -> str
     needs { std.sys.Stdio, std.sys.Fs, std.os.Libc, vault.Native, ipc.Native } fails { contract.Problem } {
     let words = opts.words
     let importing = words[1] == "import"
-    if words.len() != (if importing { 3 } else { 4 }) { fail invalid() }
+    let count: u64 = if importing { 3 } else { 4 }
+    let addressed = words.len() == count + 2
+    if !addressed && words.len() != count { fail invalid() }
+    let id = if addressed { words[count - 1].clone() } else { "" }
+    let version = if addressed { words[count].clone() } else { "" }
     let path = words[words.len() - 1]
     if path.is_empty() { fail invalid() }
     let session = connect(opts)?
@@ -77,7 +81,7 @@ priv fn local_media(opts: Options) -> str
                 fail e
             }
         }
-        remote.upload(mut session, asset.digest, asset.bytes)?
+        remote.upload_for(mut session, asset.digest, asset.bytes, id, version)?
         if opts.json {
             return std.json.encode(Image {
                 digest: asset.digest, size: asset.bytes.len(), width: .Some(asset.width), height: .Some(asset.height),
@@ -86,7 +90,7 @@ priv fn local_media(opts: Options) -> str
         return "Imported ${asset.width} × ${asset.height} pixels (${asset.bytes.len()} bytes).\nImage digest  ${asset.digest}"
     }
     let digest = words[2]
-    let file = imageimport.encode(remote.download(mut session, digest)?)?
+    let file = imageimport.encode(remote.download_for(mut session, digest, id, version, true)?)?
     write_new(path, file.bytes)?
     if opts.json {
         return std.json.encode(Image {

@@ -1,0 +1,267 @@
+namespace engine;
+
+priv fn version_of(rows: Map<str, contract.Row>, id: str) -> str {
+    if rows.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+/// Link and membership rows are internal guards of the corresponding
+/// endpoint. They cannot grant access to that endpoint in reverse.
+priv fn endpoint(id: str) -> str {
+    if id.starts_with("links") { return id[5..id.len()].clone() }
+    if id.starts_with("members:") { return "faction:${id[8..id.len()]}" }
+    id.clone()
+}
+
+priv fn check_read(session: wire.Session, rows: Map<str, contract.Row>, id: str, field: str)
+    fails { contract.Problem } {
+    let target = endpoint(id)
+    let name = if target == id { field.clone() } else if id.starts_with("links") { "links" } else { "members" }
+    wire.require_access(session, "record.read", target, name, version_of(rows, target))?
+}
+
+priv fn check_links(session: wire.Session, rows: Map<str, contract.Row>, row: contract.Row, field: str)
+    fails { contract.Problem } {
+    if wire.full(session) || row.body == "null" || row.id.starts_with("links") || row.id.starts_with("members:") { return }
+    let links = model.links(row)?
+    for name in links.keys_view() {
+        if !field.is_empty() && field != name { continue }
+        if links.get_view(name) is .Some(ids) {
+            for ref in ids.view_of() { check_read(session, rows, ref, "id")? }
+        }
+    }
+}
+
+priv fn require_guards(session: wire.Session, rows: Map<str, contract.Row>, guards: Map<str, str>)
+    fails { contract.Problem } {
+    if !session.capabilities.contains("state.read") || !session.capabilities.contains("record.read") { fail denied() }
+    if wire.full(session) { return }
+    for id in guards.keys_view() { check_read(session, rows, id, "")? }
+}
+
+@derive(std.Json)
+priv struct Guards { expected: Map<str, str> }
+
+priv fn retained_access(owner: Owner, session: wire.Session, key: str, method: str) -> bool {
+    let operation = history.operation(owner.stack, key)
+    if operation == "record.eligibility" || operation == "art.eligibility" { return false }
+    if wire.full(session) { return true }
+    if operation.is_empty() || history.structural(owner.stack, key) { return false }
+    for id in history.affected(owner.stack, key) {
+        let target = endpoint(id)
+        if !wire.allows(session, method, target, "", version_of(owner.state.rows, target)) ||
+            (try check_read(session, owner.state.rows, id, "")).is_err() { return false }
+    }
+    if method == "history.status" { return true }
+    let rows = owner.state.rows
+    history.permitted(owner.stack, key) { row =>
+        if row.id.starts_with("links") || row.id.starts_with("members:") { return true }
+        if !wire.allows(session, "record.read", row.id, "", row.version) ||
+            (try check_links(session, rows, row, "")).is_err() { return false }
+        if row.body != "null" && (row.id.starts_with("map:") || row.id.starts_with("npc:")) &&
+            !source_digest(row).is_empty() {
+            let field = if row.id.starts_with("map:") { "image" } else { "portrait" }
+            return wire.allows(session, "media.use", row.id, field, row.version)
+        }
+        true
+    }
+}
+
+/// Resolve the complete set of hidden guards before disclosing a conflict.
+/// Narrow callers receive no names or versions from an unauthorized group.
+priv fn preflight_write(owner: Owner, session: wire.Session, method: str, raw: str)
+    fails { contract.Problem } {
+    if method == "history.undo" || method == "history.redo" {
+        let target = decode<history.Request>(raw)?.target
+        if !retained_access(owner, session, target, method) { fail denied() }
+        return
+    }
+    if method == "map.apply" { return }
+    require_guards(session, owner.state.rows, decode<Guards>(raw)?.expected)?
+    if method == "map.replaceImage" {
+        let image = decode<ImageEdit>(raw)?
+        let version = version_of(owner.state.rows, image.id)
+        for action in ["map.replaceImage", "media.attach", "media.use"] {
+            wire.require_access(session, action, image.id, "image", version)?
+        }
+        if !wire.full(session) {
+            if image.hex.is_empty() {
+                require_upload(owner.transfers, session.id, image.id, version, image.digest)?
+            } else {
+                wire.require_access(session, "media.upload", image.id, "", version)?
+            }
+        }
+    }
+}
+
+priv fn require_media(session: wire.Session, owner: Owner, old: contract.Row, next: contract.Row, inverse: bool)
+    fails { contract.Problem } {
+    let field = if old.id.starts_with("map:") { "image" } else { "portrait" }
+    let a = source_digest(old)
+    let b = source_digest(next)
+    if a == b { return }
+    if !a.is_empty() { wire.require_access(session, "media.use", old.id, field, old.version)? }
+    if !b.is_empty() {
+        wire.require_access(session, "media.use", old.id, field, old.version)?
+        wire.require_access(session, "media.attach", old.id, field, old.version)?
+        if !inverse && !wire.full(session) {
+            require_upload(owner.transfers, session.id, old.id, old.version, b)?
+        }
+    }
+}
+
+priv fn values(row: contract.Row) -> Map<str, std.json.Value> fails { contract.Problem } {
+    if row.body == "null" { return Map.new() }
+    decode<Map<str, std.json.Value>>(row.body)?
+}
+
+priv fn changed_fields(old: contract.Row, next: contract.Row) -> Vec<str> fails { contract.Problem } {
+    let a = values(old)?
+    let b = values(next)?
+    let fields: Vec<str> = []
+    for field in a.keys_view() {
+        if a.lookup(field) != b.lookup(field) { fields.push(field.clone()) }
+    }
+    for field in b.keys_view() {
+        if !a.contains(field) { fields.push(field.clone()) }
+    }
+    fields
+}
+
+priv fn field_operation(kind: str, field: str) -> str {
+    if kind == "map" {
+        if field == "name" { return "map.rename" }
+        if field == "image" { return "map.replaceImage" }
+        let geometry: Vec<str> = ["width", "height", "originX", "originY", "gridSize", "snap", "fogWidth", "fogHeight"]
+        if geometry.contains(field) {
+            return "map.recalibrate"
+        }
+    }
+    if (kind == "pin" || kind == "token") && (field == "x" || field == "y") {
+        return "$kind.move"
+    }
+    "$kind.update"
+}
+
+priv fn map_links(owner: Owner, session: wire.Session, old: contract.Row, next: contract.Row,
+    mut actions: Set<str>) fails { contract.Problem } {
+    let before = if old.body == "null" { [] } else { model.references(old)? }
+    let after = if next.body == "null" { [] } else { model.references(next)? }
+    for id in before {
+        if !id.starts_with("map:") || after.contains(id) { continue }
+        wire.require_access(session, "map.unlink", id, "", version_of(owner.state.rows, id))?
+        let _ = actions.insert("map.unlink")
+    }
+    for id in after {
+        if !id.starts_with("map:") || before.contains(id) { continue }
+        wire.require_access(session, "map.link", id, "", version_of(owner.state.rows, id))?
+        let _ = actions.insert("map.link")
+    }
+}
+
+priv fn row_rights(owner: Owner, session: wire.Session, method: str, original: str,
+    old: contract.Row, next: contract.Row, mut actions: Set<str>) fails { contract.Problem } {
+    let id = old.id
+    let kind = id.split(":")[0].clone()
+    let flat = kind == "map" || kind == "pin" || kind == "token" || kind == "fog"
+    let inverse = method == "history.undo" || method == "history.redo"
+    let linking = original == "map.link" || original == "map.unlink"
+    if linking && (flat || old.body == "null" || next.body == "null") { fail denied() }
+    if !flat && method != "npc.update" {
+        map_links(owner, session, old, next, mut actions)?
+    }
+    if method == "map.replaceImage" || (inverse && original == "map.replaceImage") {
+        if !session.capabilities.contains("media.write") { fail denied() }
+        wire.require_access(session, "map.replaceImage", id, "image", old.version)?
+        if inverse { require_media(session, owner, old, next, true)? }
+        return
+    }
+    if kind == "map" || kind == "npc" { require_media(session, owner, old, next, inverse)? }
+    if method == "npc.update" || (inverse && original == "npc.update") {
+        wire.require_access(session, "npc.update", id, "name", old.version)?
+        return
+    }
+    let grouped = method == "campaign.edit" || method == "record.eligibility" ||
+        (inverse && (original == "campaign.edit" || original == "proposal.accept"))
+    if !flat && !grouped && !inverse && method != "map.link" && method != "map.unlink" { return }
+    if old.body == "null" || next.body == "null" {
+        if grouped || !flat { wire.require_access(session, "record.write", id, "", old.version)? }
+        if !flat { return }
+        let op = if old.body == "null" { "$kind.create" } else { "$kind.delete" }
+        wire.require_access(session, op, id, "", old.version)?
+        let _ = actions.insert(op)
+        return
+    }
+    if !flat && !grouped && original != "map.link" && original != "map.unlink" { return }
+    let fields = changed_fields(old, next)?
+    if fields.is_empty() {
+        wire.require_access(session, "record.write", id, "", old.version)?
+        return
+    }
+    for field in fields {
+        if grouped { wire.require_access(session, "record.write", id, field, old.version)? }
+        if !flat {
+            if !grouped {
+                if field != "map" && field != "links" { fail denied() }
+                if field == "links" {
+                    let a = model.links(old)?.lookup("links") ?? []
+                    let b = model.links(next)?.lookup("links") ?? []
+                    a.retain { ref => !ref.starts_with("map:") }
+                    b.retain { ref => !ref.starts_with("map:") }
+                    if a != b { fail denied() }
+                }
+                for action in actions.items_view() {
+                    wire.require_access(session, action, id, field, old.version)?
+                }
+            }
+            continue
+        }
+        let op = field_operation(kind, field)
+        if kind == "fog" && field == "cells" {
+            if !inverse { fail denied() }
+            if original != "fog.reveal" && original != "fog.conceal" { fail denied() }
+            let reverse = if original == "fog.reveal" { "fog.conceal" } else { "fog.reveal" }
+            if method == "history.undo" {
+                wire.require_access(session, reverse, id, field, old.version)?
+            } else {
+                wire.require_access(session, original, id, field, old.version)?
+            }
+        } else {
+            wire.require_access(session, op, id, field, old.version)?
+            let _ = actions.insert(op)
+        }
+    }
+}
+
+priv fn authorize_edit(owner: Owner, session: wire.Session, method: str, raw: str, mutation: Mutation)
+    fails { contract.Problem } {
+    let edit = mutation.edit
+    if mutation.structural { return }
+    require_guards(session, owner.state.rows, edit.expected)?
+    let approval = maps.eligibility(owner.state.rows, edit)? || model.portrait_eligibility(owner.state.rows, edit)?
+    if (method == "record.eligibility") != approval { fail denied() }
+    let original = if mutation.target.is_empty() { method.clone() } else { history.operation(owner.stack, mutation.target) }
+    let actions: Set<str> = Set.new()
+    for put in edit.rows {
+        let old = owner.state.rows.lookup(put.id) ?? contract.Row { id: put.id.clone() }
+        let next = contract.Row { id: put.id.clone(), body: put.body.clone() }
+        check_links(session, owner.state.rows, old, "")?
+        check_links(session, owner.state.rows, next, "")?
+        // These operations authorize their own structured records and
+        // retained sources after the shared read and dependency checks.
+        if original.starts_with("layer.") || original.starts_with("placement.") ||
+            original.starts_with("source.") || original == "art.eligibility" || original.starts_with("terrain.") {
+            continue
+        }
+        if method == "fog.edit" || method == "fog.reveal" || method == "fog.conceal" {
+            let direction = if decode<maps.Stroke>(raw)?.value == 1 { "fog.reveal" } else { "fog.conceal" }
+            if method != "fog.edit" && method != direction { fail denied() }
+            wire.require_access(session, direction, put.id, "cells", old.version)?
+        } else {
+            row_rights(owner, session, method, original, old, next, mut actions)?
+        }
+    }
+    if contract.flat_edits().contains(method) && (edit.rows.len() != 1 || actions.len() != 1 || !actions.contains(method)) {
+        fail denied()
+    }
+}

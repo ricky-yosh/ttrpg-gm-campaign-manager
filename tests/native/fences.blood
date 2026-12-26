@@ -1,0 +1,151 @@
+namespace trial;
+
+// Exercise both receiver orders over production IPC. The relay only
+// withholds or replays exact packets. The sink observes the entire interval.
+priv fn pause_after_swap(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    let image = hold_ack(mut t,mut relay,proof)
+    let token = t.token()
+    let pending = t.control.call("presenter.pause",token)
+    assert pending.text("action") == "pause" && pending.text("live") == frame_digest(A)
+    let hold = fence_reply(t.generation,"pause",2,2,frame_digest(B))
+    let applied = relay.take()
+    assert applied == "${hold.raw()}\n"
+    t.control.deny("presenter.continue",token.n("frame",1).s("digest",frame_digest(A)),"presenter.pending")
+    relay.inject(true,applied)
+    let events = t.drain()
+    let i = check_delivery(events,t.generation,0,plane(B,2))
+    let end = check_fence(events,i,2,hold,false)
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let paused = t.status()
+    assert paused.text("mode") == "paused" && paused.text("live") == frame_digest(B) && paused.num("frame") == 2
+    relay.inject(true,image)
+    t.quiet()
+    assert t.status() == paused
+    t.end_view()
+    relay.disconnect()
+}
+
+priv fn fence_partial(mut t: Trial, first: bool, blank: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let board = obj().s("name","Wide").n("width",256).n("height",129)
+    let _ = t.change("large",obj().put("map:wide",board),guards(["map:wide"],"0"),false)
+    t.begin_view()
+    if !first { let _ = t.publish() }
+    let number: u64 = if first { 1 } else { 2 }
+    let view = Plane { pixels: repeat("0000ff",256*129), width: 256, height: 129, frame: number }
+    let proof = t.stage_plane("map:wide",view,true)
+    relay.command("tail\n")
+    assert t.control.call("presenter.publish",proof).yes("pending")
+    let tail = relay.take()
+    let head = header(t.generation,view,json(tail).num("deadline"))
+    assert tail == "${head.n("offset",CHUNK).s("pixels",chunk_at(view.pixels,CHUNK)).raw()}\n"
+    let action = if blank { "blank" } else { "pause" }
+    let token = t.token()
+    let pending = t.control.call("presenter.$action",token)
+    assert pending.text("action") == action && pending.yes("pending")
+    let events = t.drain()
+    let black = blank || first
+    let frame: u64 = if black { 0 } else { 1 }
+    let digest = if black { "" } else { frame_digest(A) }
+    let receipt = fence_reply(t.generation,action,1,frame,digest)
+    assert events[0] == wire(head.n("offset",0).s("pixels",chunk_at(view.pixels,0)))
+    let end = check_fence(events,1,number,receipt,blank && !first)
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let held = t.status()
+    assert held.text("mode") == if black { "blank" } else { "paused" }
+    assert held.num("frame") == frame && held.text("live") == digest
+    relay.inject(false,tail)
+    let late = t.drain()
+    assert late == [wire(json(tail)),wire(lease(t.generation,t.deadline))] && t.status() == held
+    let fresh = t.stage("map:a",A)
+    let next = Plane { pixels: A, frame: number+1, redraw: black }
+    let _ = t.show(if black { "publish" } else { "resume" },fresh,next)
+    t.end_view()
+    relay.disconnect()
+}
+
+priv fn deliberate_blank(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let inspect = t.control.call("presenter.inspect",obj().s("generation","").s("source","map:a"))
+    assert inspect.text("mode") == "stopped" && !inspect.yes("reviewed") && inspect.text("stage").starts_with("i")
+    let part = t.control.call("presenter.inspectPart",inspect.only(["generation","stage"]).n("offset",0))
+    assert part.text("pixels") == A && part.text("digest") == frame_digest(A) && t.status().text("stage").is_empty()
+    let _ = t.baseline()
+    let clue = t.stage("map:b",B)
+    let token = t.token()
+    let request = token.n("sequence",t.control.decision+1)
+    let pending = t.control.call("presenter.blank",request)
+    assert pending.text("action") == "blank" && pending.yes("pending") && pending.text("stage").is_empty()
+    let events = t.drain()
+    let end = check_fence(events,0,1,fence_reply(t.generation,"blank",2,0,""),true)
+    assert end+1 == events.len() && events[end] == wire(lease(t.generation,t.deadline))
+    let blank = blank_status(token).n("sequence",request.num("sequence"))
+    assert t.control.call("presenter.blank",request) == blank && t.status() == blank
+    t.control.deny("presenter.resume",clue,"presenter.state")
+    t.control.deny("presenter.continue",token.n("frame",1).s("digest",frame_digest(A)),"presenter.state")
+    t.control.deny("presenter.pause",token,"presenter.state")
+    t.control.deny("presenter.start",obj().n("deadline",now()+4500),"presenter.state")
+    t.quiet()
+    let proof = t.stage("map:a",A)
+    let staged = t.status()
+    t.control.deny("presenter.blank",request,"conflict.version")
+    t.control.deny("presenter.stage",request.s("source","map:b"),"conflict.version")
+    assert t.status() == staged
+    t.quiet()
+    let _ = t.show("publish",proof,plane(A,2))
+    let current = t.status()
+    t.control.deny("presenter.blank",request,"conflict.version")
+    assert t.status() == current
+    t.quiet()
+    let again = t.control.call("presenter.blank",token)
+    assert again.yes("pending")
+    let second = t.drain()
+    let last = check_fence(second,0,2,fence_reply(t.generation,"blank",3,0,""),true)
+    assert last+1 == second.len() && second[last] == wire(lease(t.generation,t.deadline))
+    assert t.status().text("mode") == "blank"
+    t.end_view()
+}
+
+priv fn lost_black(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    let old = t.baseline()
+    relay.command("ack\n")
+    let token = t.token()
+    assert t.control.call("presenter.blank",token).yes("pending")
+    let held = relay.take()
+    let receipt = fence_reply(t.generation,"blank",2,0,"")
+    assert held == "${receipt.raw()}\n"
+    let events = t.blank()
+    let end = check_fence(events,0,1,receipt,true)
+    assert end+1 == events.len() && events[end] == blank_event()
+    assert now() >= events[0].get("value").num("deadline") && now() < t.deadline
+    relay.disconnect()
+    rearm(mut t,old,true)
+}
+
+priv fn lost_readiness(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let relay = interpose(mut t,false)
+    relay.command("ack\n")
+    let nowMs = now()
+    let until = nowMs+4500
+    let opening = t.control.call("presenter.start",obj().n("deadline",until))
+    assert opening.text("mode") == "starting" && opening.yes("pending")
+    t.generation = opening.text("generation")
+    t.attach_receiver()
+    let receipt = relay.take()
+    assert receipt == "${fence_reply(t.generation,"ready",0,0,"").raw()}\n"
+    t.control.deny("presenter.start",obj().n("deadline",until),"presenter.state")
+    let token = t.token()
+    t.control.deny("presenter.stage",token.s("source","map:a"),"presenter.pending")
+    let events = t.blank()
+    assert events[0] == wire(lease(t.generation,until))
+    let i = check_ready(events,t.generation,1)
+    assert events.len() == i+1 && events[i] == blank_event()
+    assert now() >= nowMs+2000 && now() < until
+    relay.disconnect()
+    expect_stopped(mut t)
+    t.begin_view()
+    let _ = t.publish()
+}

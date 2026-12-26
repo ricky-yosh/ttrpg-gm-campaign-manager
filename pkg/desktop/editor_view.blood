@@ -1,0 +1,150 @@
+namespace desktop;
+
+@derive(Copy)
+priv struct Body {
+    w: f32,
+    h: f32,
+    notes: bool = false,
+    plans: bool = false,
+    side: f32 = 0.0,
+    gap: f32 = 0.0,
+    below: bool = false,
+}
+
+priv fn editor_area(s: State, editor: u64) -> Option<gmlayout.Rect> {
+    let host = gmlayout.host(s.layout, editor)
+    if host == 1 { return layout_bounds(s, editor) }
+    if host_at(s.hosts, host) is .Some(h) && h.editor == editor {
+        return .Some(gmlayout.Rect { w: std.num.max(1.0, h.info.w - 24.0), h: std.num.max(1.0, h.info.h - 156.0) })
+    }
+    .None
+}
+
+priv fn body_size(t: gmstyle.Theme, w: f32, h: f32, tab: Pane, note: bool, author: bool) -> Body {
+    let b = Body { w, h, gap: t.gap }
+    if tab != .Map || (!note && !author) { return b }
+    b.notes = note
+    b.plans = author
+    b.side = std.num.min(332.0 * t.scale, w * 0.46)
+    if w < 610.0 * t.scale {
+        b.below = true
+        b.side = h * 0.46
+        b.h = std.num.max(1.0, h - b.side - b.gap)
+    } else { b.w = std.num.max(1.0, w - b.side - b.gap) }
+    b
+}
+
+priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
+    mut forms: gmforms.State, mut board: gmmap.State) {
+    let primary = gmlayout.host(s.layout, editor) == 1
+    let eligible = s.safe && s.ctrl.trusted && !s.c.isolated && !s.c.shielded && client.ready(s.c)
+    gmforms.scope(mut forms, layout_parent(editor).child("workspace").child("forms"))
+    gmforms.shortcuts(mut forms, !primary || gmlayout.active(s.layout) == editor)
+    gmforms.accessible(mut forms, eligible)
+    gmforms.primary(mut forms, primary)
+    gmmap.accessible(mut board, eligible)
+    let fw = if body.notes && !body.below { body.side } else { body.w }
+    let fh = if body.notes && body.below { body.side } else if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) } else { body.h }
+    gmforms.configure(mut forms, t, fw, fh)
+    gmmap.configure(mut board, t, body.w, body.h)
+}
+
+/// Recompute geometry from the actual pane on each host. The editor ID
+/// stays stable if a divider, tab or private window changes.
+priv fn resize(mut s: State) {
+    let t = layout_theme(s)
+    for id in gmlayout.editors(s.layout) {
+        let .Some(area) = editor_area(s, id) else { continue }
+        if id == s.active {
+            let body = body_size(t, area.w, area.h, s.tab, s.notes, s.authoring)
+            prepare_editor(s, id, body, t, mut s.forms, mut s.board)
+        } else if s.editors.remove(id) is .Some(e) {
+            let body = body_size(t, area.w, area.h, e.tab, e.notes, e.authoring)
+            prepare_editor(s, id, body, t, mut e.forms, mut e.board)
+            s.editors.insert(id, move e)
+        }
+    }
+    gmactivity.configure(mut s.activity, t, activity_width(s), layout_frame(s).h)
+}
+
+priv fn activity_width(s: State) -> f32 {
+    std.num.min(346.0 * layout_theme(s).scale, s.width * 0.36)
+}
+
+priv fn panel(s: State) -> bool {
+    s.c.panel.open && !s.c.shielded && !s.c.isolated && s.tab != .Import
+}
+
+priv fn activity_parent() -> ui.Id {
+    ui.key("root").child("arrangement").child("history")
+}
+
+priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
+    if !panel(s) { return }
+    let width = activity_width(s)
+    let x = std.num.max(0.0, s.width - 32.0 - width)
+    v.col("history", ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
+        gmactivity.draw(s.activity, s.c, s.ctx, mut body) { move m => .Activity(move m) }
+    }
+}
+
+priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Context,
+    forms: gmforms.State, board: gmmap.State, author: gmauthor.State, files: launchpad.Browser, mut v: ui.View<Msg>) {
+    let t = layout_theme(s)
+    let box = ui.Box.fill().with_gap(bounds.gap)
+    let root = if bounds.below { v.open_col("workspace", box) } else { v.open_row("workspace", box) }
+    defer v.end(move root)
+    match pane {
+        .Records => proposal_records(s, id, forms, ctx, bounds.w, mut v)
+        .Map => {
+            v.col("map", ui.Box.fill()) { mut view =>
+                gmmap.draw(board, s.c, ctx, mut view) { move m => .Board(move m) }
+            }
+            if !bounds.notes && !bounds.plans { return }
+            let side = if bounds.below { ui.Box.fill().with_h(.Fixed { pt: bounds.side }) }
+                else { ui.Box.fill().with_w(.Fixed { pt: bounds.side }) }
+            v.col("forms", side.with_gap(t.gap)) { mut view =>
+                if bounds.notes { gmforms.draw_notes(forms, s.c, mut view) { move m => .Form(move m) } }
+                if bounds.plans { gmauthor.draw(author, s.c, ctx, mut view) { move m => .Plan(move m) } }
+            }
+        }
+        .Puzzle => v.col("puzzles", ui.Box.fill()) { mut view =>
+            let shortcuts = gmlayout.host(s.layout, id) != 1 || gmlayout.active(s.layout) == id
+            gmpuzzle.draw_for(s.puzzle, id, s.c, ctx, t, bounds.w, shortcuts, mut view) { move m => .Puzzle(move m) }
+        }
+        .Settings => v.col("settings", ui.Box.fill()) { mut view =>
+            if id == s.active {
+                gmactivity.settings(s.activity, s.c, ctx, mut view) { move m => .Activity(move m) }
+            } else { gmstyle.button(mut view, t, "activate", "Open settings", .Open(.Settings)) }
+        }
+        .Import => v.col("browser", ui.Box.fill()) { mut view =>
+            launchpad.draw_themed(files, t, mut view) { move m => .File(move m) }
+        }
+        .Table => v.col("display", ui.Box.fill().with_gap(t.gap)) { mut view =>
+            if !s.ctrl.trusted { gmstyle.text(mut view, t, "offline", "GM control disconnected. Reopen the campaign.", .Error) }
+            else if gmlayout.host(s.layout, id) != 1 || gmlayout.active(s.layout) != id {
+                gmstyle.text(mut view, t, "private", "Use the active Presenter tab in the main GM window.", .Status)
+            } else { show(s, bounds.w, bounds.h, mut view) }
+        }
+    }
+}
+
+priv fn layout_editor(s: State, editor: u64, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let first = v.msgs.len()
+    defer stamp(s, gmlayout.host(s.layout, editor), editor, first, mut v)
+    let t = layout_theme(s)
+    if s.c.shielded || s.c.isolated {
+        gmstyle.text(mut v, t, "shield", "Private work is protected. Reopen this campaign to continue.", .Error)
+        return
+    }
+    if editor == s.active && !s.unavailable {
+        let b = body_size(t, w, h, s.tab, s.notes, s.authoring)
+        draw_editor(s, editor, b, s.tab, s.ctx, s.forms, s.board, s.author, s.files, mut v)
+    } else if s.editors.get_view(editor) is .Some(e) && !e.unavailable {
+        let b = body_size(t, w, h, e.tab, e.notes, e.authoring)
+        draw_editor(s, editor, b, e.tab, e.ctx, e.forms, e.board, e.author, e.files, mut v)
+    } else {
+        gmstyle.text(mut v, t, "missing", "This saved selection is unavailable.", .Status)
+        gmstyle.button(mut v, t, "choose", "Choose a record", .Open(.Records))
+    }
+}

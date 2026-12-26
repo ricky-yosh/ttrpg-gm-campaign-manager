@@ -8,6 +8,7 @@ pub struct Session {
     pub caller: str,
     pub generation: str,
     pub editor: bool,
+    pub scope: Scope = Scope {},
     pub capabilities: Vec<str>,
     pub campaign: str,
     pub epoch: str,

@@ -19,7 +19,8 @@ priv fn conceal(t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     event("journey-commit",by_key("conceal").s("revision","2"))
 }
 priv fn stale_stage(mut t: Trial, proof: J) needs { OS, std.sys.Fs, std.sys.Env } {
-    let expected = proof.s("mode","paused").s("live",frame_digest(A)).n("frame",1).n("width",2).n("height",2)
+    let expected = blank_status(t.token()).merge(proof).n("sequence",t.control.decision)
+        .s("liveKind","map").s("nextKind","map").put("canContinue",flag(true)).s("mode","paused").s("live",frame_digest(A)).n("frame",1).n("width",2).n("height",2)
         .put("pending",flag(false)).put("stale",flag(true)).put("reviewed",flag(false))
     assert t.status() == expected
     t.control.deny("presenter.resume",proof,"conflict.version")
@@ -53,7 +54,10 @@ priv fn reveal_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.change("unrelated",obj().put("note:one",note),guards(["note:one","session:one"],"1"),false)
     t.quiet()
     for method in strings(t.data.get("catalog.methods")) { assert !method.starts_with("presenter.") }
-    let calls = obj().put("start",obj().n("deadline",now()+4500)).put("status",obj()).put("stop",token).put("pause",token)
+    let calls = obj().put("blank",token.n("sequence",1)).put("return",token).put("discard",token)
+        .put("inspect",token.s("source","map:a")).put("inspectPart",token).put("dismiss",token).put("live",token)
+        .put("live.begin",token).put("live.sample",token).put("live.release",token).put("live.cancel",token)
+        .put("start",obj().n("deadline",now()+4500)).put("status",obj()).put("stop",token).put("pause",token)
         .put("renew",token.n("deadline",now()+4500)).put("stage",token.s("source","map:a"))
         .put("preview",token.s("stage",clue.text("stage")).n("offset",0)).put("review",clue).put("resume",clue)
         .put("publish",clue).put("continue",token.s("digest",frame_digest(A)))
@@ -123,7 +127,9 @@ priv fn reveal_media(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let fog = t.body("fog:b")
     let token = t.body("token:b")
     let expected = guards(["map:b","fog:b","token:b"],"1").merge(guards(["linksfog:b","linkstoken:b"],"0"))
-    let _ = t.change("unlink",obj().put("map:b",source).put("fog:b",J {}).put("token:b",J {}),expected,false)
+    t.ensure_editor()
+    let unlink = edit(t.binding,"unlink",expected,obj().put("map:b",source).put("fog:b",J {}).put("token:b",J {}))
+    let _ = t.control.call("record.eligibility",unlink)
     stale_stage(mut t,proof)
     let replacement = mutation(t.binding,"image",guards(["map:b"],"2")).s("id","map:b")
         .s("oldDigest",source.text("image")).merge(ppm_plane(2,2,A))
@@ -132,7 +138,8 @@ priv fn reveal_media(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let current = t.body("map:b")
     assert current.text("image") == replacement.text("digest")
     let rows = obj().put("map:b",current.put("publicImage",flag(true))).put("fog:b",fog).put("token:b",token)
-    let _ = t.change("relink",rows,guards(["fog:b","token:b"],"2").s("map:b","3"),false)
+    let relink = edit(t.binding,"relink",guards(["fog:b","token:b"],"2").s("map:b","3"),rows)
+    let _ = t.control.call("record.eligibility",relink)
     stale_stage(mut t,proof)
     let fresh = t.stage("map:b",A)
     let _ = t.show("resume",fresh,Plane { pixels: A, frame: 2, redraw: false })
@@ -150,13 +157,14 @@ priv fn reveal_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let fresh = t.stage("map:b",B)
     assert fresh.text("stage") != clue.text("stage") && fresh.text("digest") == clue.text("digest")
     let held = t.status()
-    let confirm = t.token().s("digest",frame_digest(A))
+    let confirm = t.token().s("digest",frame_digest(A)).n("frame",1)
     let invalid: Vec<(str,J,str)> = [
         ("publish",fresh.clone(),"presenter.state"),
         ("resume",fresh.s("digest",frame_digest(A)),"conflict.version"),
         ("resume",fresh.s("generation",repeat("0",32)),"conflict.version"),
         ("resume",clue,"conflict.version"), ("resume",t.token(),"invalid.params"),
-        ("continue",confirm.s("digest",frame_digest(B)),"conflict.version")]
+        ("continue",confirm.s("digest",frame_digest(B)),"conflict.version"),
+        ("continue",confirm.n("frame",2),"conflict.version")]
     for attempt in invalid {
         let (method,params,error) = attempt
         t.control.deny("presenter.$method",params,error)
@@ -166,7 +174,8 @@ priv fn reveal_rejections(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.refuse("presenter.continue",confirm,"method.not_found")
     assert t.status() == held
     let continued = t.control.call("presenter.continue",confirm)
-    assert continued == held.s("mode","running").s("stage","").s("digest","").n("width",0).n("height",0).put("reviewed",flag(false))
+    assert continued == held.n("sequence",held.num("sequence")+1).s("nextKind","").put("canContinue",flag(false))
+        .s("mode","running").s("stage","").s("digest","").n("width",0).n("height",0).put("reviewed",flag(false))
     t.quiet()
 }
 priv fn reveal_identical(mut t: Trial, action: str) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -180,11 +189,21 @@ priv fn reveal_cases() -> Vec<str> {
     ["J3.1-controls","J3.2-private","J3.2-reference","J3.2-visibility","J3.2-membership","J3.2-collection",
      "J3.2-transform","J3.2-fog","J3.2-media","J3.3-edit","J3.3-resume","J3.4-rejections","J3.4-identical-publish","J3.4-identical-resume",
      "J3.5-stop","J3.5-restart","J3.5-duplicate","J3.5-partial","J3.5-timeout","J3.5-paused","J3.5-pending","J3.5-expiry",
-     "J3.6-journal","J3.6-snapshot","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss"]
+     "J3.6-journal","J3.6-snapshot","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
+     "J3-V.1-move","J3-V.1-twin","J3-V.1-lost","J3-V.1-cancel","J3-V.2-reveal","J3-V.2-cancel",
+     "J3-V.3-denials","J3-V.3-modes","J3-V.3-data","J3-V.4-saturation",
+     "J3-V.4-release-before","J3-V.4-release-unswapped","J3-V.4-release-applied",
+     "J3-V.5-release-before","J3-V.5-release-unswapped","J3-V.5-release-applied",
+     "J3-V.3-private","J3-V.3-fog","J3-V.3-geometry",
+     "J3-V.3-token","J3-V.4-loss-display","J3-V.4-loss-control",
+     "J3-V.4-loss-owner","J3-V.4-loss-lease","J3-V.4-loss-terminal",
+     "J3-V.2-layers","J3-V.2-twin",
+     "J3-V.4-ready","J3-V.4-applied","J3-V.4-first","J3-V.4-unswapped","J3-V.5-blank","J3-V.5-pending","J3-V.5-loss"]
 }
 priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Lab,false)
-    if name == "J3.5-paused" || name == "J3.5-pending" || name == "J3.5-expiry" {
+    if name == "J3.5-paused" || name == "J3.5-pending" || name == "J3.5-expiry" ||
+       name == "J3-V.4-loss-lease" || name == "J3-V.4-loss-control" {
         executable_copy(t.lab,"$root/campaign-lab-owner")
         executable_copy(executable(),"$root/campaign-gm")
         t.lab = "$root/campaign-lab-owner"
@@ -194,6 +213,40 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
     let parts = name.split("-")
     match parts[0] {
         "J3" => match name {
+            "J3-V.1-move" => approved_motion(mut t,false,false,false,false),
+            "J3-V.1-twin" => approved_motion(mut t,false,false,false,true),
+            "J3-V.1-lost" => approved_motion(mut t,false,false,true,false),
+            "J3-V.1-cancel" => approved_motion(mut t,false,true,false,false),
+            "J3-V.2-reveal" => approved_motion(mut t,true,false,false,false),
+            "J3-V.2-cancel" => approved_motion(mut t,true,true,false,false),
+            "J3-V.3-denials" => motion_denials(mut t),
+            "J3-V.3-modes" => motion_modes(mut t),
+            "J3-V.3-data" => motion_disconnect(mut t),
+            "J3-V.4-saturation" => saturated_motion(mut t),
+            "J3-V.4-release-before" => fence_motion(mut t,"pause","before"),
+            "J3-V.4-release-unswapped" => fence_motion(mut t,"pause","unswapped"),
+            "J3-V.4-release-applied" => fence_motion(mut t,"pause","applied"),
+            "J3-V.5-release-before" => fence_motion(mut t,"blank","before"),
+            "J3-V.5-release-unswapped" => fence_motion(mut t,"blank","unswapped"),
+            "J3-V.5-release-applied" => fence_motion(mut t,"blank","applied"),
+            "J3-V.3-private" => private_motion(mut t),
+            "J3-V.3-fog" => motion_race(mut t,"fog"),
+            "J3-V.3-geometry" => motion_race(mut t,"geometry"),
+            "J3-V.3-token" => motion_race(mut t,"token"),
+            "J3-V.4-loss-display" => motion_loss(mut t,"display"),
+            "J3-V.4-loss-control" => motion_loss(mut t,"control"),
+            "J3-V.4-loss-owner" => motion_loss(mut t,"owner"),
+            "J3-V.4-loss-lease" => motion_loss(mut t,"lease"),
+            "J3-V.4-loss-terminal" => motion_loss(mut t,"terminal"),
+            "J3-V.2-layers" => motion_art(mut t,false),
+            "J3-V.2-twin" => motion_art(mut t,true),
+            "J3-V.4-ready" => lost_readiness(mut t),
+            "J3-V.4-applied" => pause_after_swap(mut t),
+            "J3-V.4-first" => fence_partial(mut t,true,false),
+            "J3-V.4-unswapped" => fence_partial(mut t,false,false),
+            "J3-V.5-pending" => fence_partial(mut t,false,true),
+            "J3-V.5-blank" => deliberate_blank(mut t),
+            "J3-V.5-loss" => lost_black(mut t),
             "J3-P.2" => lanterns(mut t),
             "J3-P.2-pairs" => rune_pairs(mut t),
             "J3-P.2-setups" => saved_puzzles(mut t),

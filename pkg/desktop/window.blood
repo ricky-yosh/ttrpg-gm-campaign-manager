@@ -1,23 +1,70 @@
 namespace desktop;
 
-priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
-    let slot = r.take_slot(0)
-    if move slot is .Some(window) {
-        defer r.restore_slot(0, move window)
-        let scene = window.session.scene
-        s.focus = scene.focused()
-        s.typing = false
-        for field in scene.slab.v.fields {
-            if field.id != s.focus { continue }
-            s.typing = true
-            if (s.tab == .Records || notes(s)) && s.focus != query_id() { s.lastField = s.focus }
-            break
+priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+    let refreshNeeded = false
+    let focused: u64 = 0
+    for editor in gmlayout.editors(s.layout) {
+        if gmlayout.host(s.layout, editor) != host.id || s.hosts.focus.contains(editor) { continue }
+        if editor == s.active {
+            if gmforms.capture_input(mut s.forms, mut s.c, scene) { refreshNeeded = true }
+        } else if s.editors.remove(editor) is .Some(e) {
+            if gmforms.capture_input(mut e.forms, mut s.c, scene) { refreshNeeded = true }
+            if host.info.focused && gmforms.owns_focus(e.forms, s.c, scene.focused()) { focused = editor }
+            s.editors.insert(editor, move e)
         }
-        let composing = !s.c.editor.composition.is_empty()
-        s.c.editor.composition = std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
-        if composing && s.c.editor.composition.is_empty() { refresh(mut s) }
-        client.hold(mut s.c, scene.hovered() == cue_id() || s.focus == cue_id(), now)
     }
+    if focused != 0 && accepts(s, ticket(s, host.id, focused)) && editor_activate(mut s, focused) {
+        if host.id == 1 { let _ = gmlayout.activate(mut s.layout, focused) }
+        s.changed = true
+    }
+    preview_feedback(mut s, scene, host.handle, host.id, host.generation, now)
+    if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) { return refreshNeeded }
+    s.focus = scene.focused()
+    s.typing = false
+    for field in scene.slab.v.fields {
+        if field.id != s.focus { continue }
+        s.typing = true
+        if (s.tab == .Records || notes(s)) && s.focus != query_id() { s.lastField = s.focus }
+        break
+    }
+    if !gmforms.owns_focus(s.forms, s.c, s.focus) {
+        let input = client.input(s.c, s.active)
+        let composing = !input.composition.is_empty()
+        input.composition = if scene.eph.preedit is .Some(mark) && mark.field == s.focus {
+            std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
+        } else { "" }
+        if composing && input.composition.is_empty() { refreshNeeded = true }
+        client.set_input(mut s.c, s.active, move input)
+    }
+    refreshNeeded
+}
+
+priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs { routing.Native } {
+    let active = false
+    let update = false
+    for i in 0..s.hosts.entries.len() {
+        let host = s.hosts.entries[i]
+        if host.phase != .Mounted && host.phase != .Returning { continue }
+        let .Some(index) = r.find_slot(host.id) else { continue }
+        let slot = r.take_slot(index)
+        if move slot is .Some(w) {
+            defer r.restore_slot(index, move w)
+            if w.sh.host_handle() != host.handle { continue }
+            if s.active != 0 && gmlayout.host(s.layout, s.active) == host.id && gmforms.restore_link_scroll(mut s.forms) {
+                if gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, r.now_ns()) { w.session.dirty = true }
+            }
+            if s.pageOrigin.host == host.id && s.page is .Some(down) {
+                let origin = std.mem.replace(mut s.pageOrigin, Ticket {})
+                s.page = .None
+                if accepts(s, origin) && gmstyle.page(mut w.session.scene, down) { w.session.dirty = true }
+            }
+            let scene = w.session.scene
+            if capture_fields(mut s, host, scene, now) { update = true }
+            if host.id == 1 { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
+        }
+    }
+    if update { refresh(mut s) }
+    client.hold(mut s.c, active, now)
 }
 
 priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
@@ -29,28 +76,55 @@ priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         _ => client.View {}
     }
     if s.typing || s.focus == query_id() { s.ctx.view.typing = true }
+    let visible = panel(s)
+    s.ctx.frame = gmactivity.frame(s.activity, mut s.c, mut s.ctx.view, visible, now)
     s.ctx.detail = gmactivity.detail(s.activity, s.c, s.ctx.view)
-    s.ctx.frame = client.frame(mut s.c, s.ctx.view, now)
     s.changed = false
-    r.invalidate(1)
+    r.invalidate_all()
+}
+
+priv fn uploading(s: State) -> bool {
+    for editor in gmlayout.editors(s.layout) {
+        let id = gmlayout.host(s.layout, editor)
+        let .Some(h) = host_at(s.hosts, id) else { continue }
+        if h.phase != .Mounted { continue }
+        if editor == s.active {
+            if gmmap.pending_resources(s.board) { return true }
+        } else if s.editors.get_view(editor) is .Some(e) && gmmap.pending_resources(e.board) { return true }
+    }
+    false
 }
 
 priv fn resources(mut s: State, mut r: ui.app.Runner<u64, Msg>)
     needs { ui.WindowHost, routing.Native, vault.Native } fails { contract.Problem } {
-    let slot = r.take_slot(0)
-    if move slot is .Some(window) {
-        defer r.restore_slot(0, move window)
-        if !s.copy.is_empty() {
-            let frozen = std.mem.replace(mut s.copy, "")
-            if s.tab != .Settings || !routing.guard() { fail issue("display.unsafe") }
-            s.notice = if window.sh.clipboard_write(frozen) { "Copied report" } else { "Clipboard unavailable" }
+    if !s.copy.is_empty() {
+        let frozen = std.mem.replace(mut s.copy, "")
+        let origin = std.mem.replace(mut s.hosts.copy, Ticket {})
+        if s.tab != .Settings || !accepts(s, origin) || !routing.guard() || !origin_available(s, origin) { fail issue("display.unsafe") }
+        let .Some(index) = r.find_slot(origin.host) else { fail issue("display.unsafe") }
+        let slot = r.take_slot(index)
+        if move slot is .Some(w) {
+            defer r.restore_slot(index, move w)
+            s.notice = if w.sh.clipboard_write(frozen) { "Copied report" } else { "Clipboard unavailable" }
             s.changed = true
         }
-        if s.changed {
-            gmmap.resources(mut s.board, mut window.sh)
-            images(mut s.table, mut window.sh)?
+    }
+    if !s.changed && !uploading(s) { return }
+    s.changed = true
+    for i in 0..s.hosts.entries.len() {
+        let host = s.hosts.entries[i]
+        if host.phase != .Mounted { continue }
+        let .Some(index) = r.find_slot(host.id) else { fail issue("window.closed") }
+        let slot = r.take_slot(index)
+        let .Some(w) = move slot else { fail issue("window.closed") }
+        defer r.restore_slot(index, move w)
+        if w.sh.host_handle() != host.handle { fail issue("display.unsafe") }
+        for editor in gmlayout.editors(s.layout) {
+            if gmlayout.host(s.layout, editor) == host.id { editor_resource(mut s, editor, mut w.sh, .Upload) }
         }
-    } else { fail issue("window.closed") }
+        if host.id == 1 { images(mut s.table, mut w.sh)? }
+    }
+    if uploading(s) { r.wake_now() }
 }
 
 priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
@@ -61,8 +135,14 @@ priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
     if !ok {
         s.copy = ""
         s.press = .None
-        gmmap.cancel(mut s.board)
-        if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "display.unsafe") }
+        let _ = cancel_reversal(mut s)
+        s.hosts.choice = .None
+        s.hosts.control = Ticket {}
+        s.hosts.intent = Ticket {}
+        s.hosts.copy = Ticket {}
+        cancel_hosts(mut s)
+        if s.privateCall.take() is .Some(req) { reject_request(mut s, req, "display.unsafe") }
+        if s.ordinary.take() is .Some(req) { reject_outgoing(mut s, req, "display.unsafe") }
         if wasSafe && s.ctrl.trusted {
             s.suspended = s.ctrl.port == .Puzzle && !s.ctrl.method.is_empty()
             suspend(mut s)
@@ -71,18 +151,28 @@ priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
             disarm(mut s, mut channel) catch { contract.Problem { .. } => lose(mut s, mut link, mut channel) }
         }
         let _ = gmactivity.service(mut s.activity, false)
+        if routing.lost_private() {
+            lose(mut s, mut link, mut channel)
+            if host_at(s.hosts, 1) is .Some(main) && routing.recover(main.handle) {
+                s.safe = true
+                s.changed = true
+            }
+        }
     }
 }
 
 priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.Link, mut channel: ipc.Client)
-    needs { ipc.Native, routing.Native, diagnostics.Log, std.sys.Fs, ui.WindowHost, vault.Native } {
+    needs { ipc.Native, routing.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc, ui.WindowHost, vault.Native } {
     let now = ipc.now_ms()
     s.ctx.nowMs = now
-    feedback(mut s, mut r, now)
-    controls(mut s, mut channel, now) catch {
+    if s.safe { feedback(mut s, mut r, now) }
+    controls(mut s, mut link, mut channel, now) catch {
         e => { s.notice = explain(e.kind); lose(mut s, mut link, mut channel) }
     }
     data(mut s, mut link, now)
+    if s.safe { layout_service(mut s); proposal_service(mut s) }
+    host_service(mut s, mut r)
+    if s.safe { dispatch_link(mut s, mut r) }
     if s.safe {
         if s.tab == .Import && s.files.pending { launchpad.load(mut s.files); s.changed = true }
         if gmactivity.service(mut s.activity, true) { s.changed = true }
@@ -100,7 +190,7 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
 }
 
 priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env }
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
     let r = ui.app.Runner.open<u64, Msg>()
@@ -109,16 +199,11 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
     defer {
         ipc.abort(mut channel)
         blank(mut s.table)
-        let _ = r.with_window(1) { mut w =>
-            gmmap.close(mut s.board, mut w)
-            release(mut s.table, mut w)
-        }
+        close_hosts(mut s, mut r)
     }
     r.wake_now()
     if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("window.open") }
-    if !routing.guard() { fail issue("display.unsafe") }
-    s.safe = true
-    s.changed = true
+    if !bind_primary(mut s, mut r) { fail issue("display.unsafe") }
     resize(mut s)
     r.wake_now()
     while true {
@@ -133,7 +218,7 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
 /// startup. The foreground owns it until it is aborted before the worker joins.
 pub fn run(path: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log,
-        std.sys.Fs, std.sys.Env, std.tasks.Tasks }
+        std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks }
     fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)

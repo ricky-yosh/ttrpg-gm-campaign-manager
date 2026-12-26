@@ -1,0 +1,131 @@
+namespace desktop;
+
+/// This file is independent of owner storage, campaign history and game state.
+/// The only free text is the GM's private workspace name.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SavedLayout {
+    format: u64,
+    scope: str,
+    tree: gmlayout.Tree,
+}
+
+priv const LAYOUT_LIMIT: u64 = 1024 * 1024
+
+priv fn layout_scope(identity: str, campaign: str, epoch: str) -> str needs { vault.Native } {
+    if identity.is_empty() || campaign.is_empty() || epoch.is_empty() { return "" }
+    let key: Vec<str> = [identity.clone(), campaign.clone(), epoch.clone()]
+    vault.digest(std.json.encode(key))
+}
+
+priv fn layout_dir(root: str, writing: bool) -> std.os.DirFd
+    needs { std.os.Libc } fails { std.os.Errno } {
+    for part in std.text.lower(root).split("/") {
+        if part.ends_with(".campaign") || part.starts_with(".campaign-stage-") {
+            fail std.os.Errno { code: std.os.EINVAL }
+        }
+    }
+    diagnostics.state_directory(root, writing)?
+}
+
+priv fn layout_file(scope: str) -> str fails { std.os.Errno } {
+    if scope.len() != 64 { fail std.os.Errno { code: std.os.EINVAL } }
+    for i in 0..scope.len() {
+        let c = scope.byte(i)
+        if (c < '0' || c > '9') && (c < 'a' || c > 'f') { fail std.os.Errno { code: std.os.EINVAL } }
+    }
+    "layout-$scope.json"
+}
+
+priv fn layout_private(info: std.sys.CStat) -> bool {
+    std.sys.stat_meta(info).kind is .File && std.sys.stat_nlink(info) == 1 &&
+        std.os.current_euid() == .Some(std.sys.stat_uid(info)) && (std.sys.stat_mode(info) & 63) == 0
+}
+
+priv fn layout_read(root: str, scope: str) -> gmlayout.State
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let name = layout_file(scope)?
+    let dir = layout_dir(root, false)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+    defer std.os.close_quiet(move fd)
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let info = fd.fstat()?
+    let size = std.sys.stat_meta(info).len
+    if !layout_private(info) || size == 0 || size > LAYOUT_LIMIT { fail bad }
+    let bytes = Vec.filled<u8>(size + 1, 0)
+    let count = std.os.read(fd, mut bytes.items.slice_mut(0, size + 1))?
+    if count != size { fail bad }
+    let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
+    let saved = std.json.decode<SavedLayout>(raw) catch { std.json.Bad { .. } => fail bad }
+    if saved.format != 1 || saved.scope != scope || !gmlayout.valid(saved.tree) ||
+        std.json.encode(saved) != raw { fail bad }
+    gmlayout.State { tree: move saved.tree }
+}
+
+priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let name = layout_file(scope)?
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    if !gmlayout.valid(tree) { fail bad }
+    let raw = std.json.encode(SavedLayout { format: 1, scope: scope.clone(), tree: tree.clone() })
+    if raw.len() > LAYOUT_LIMIT { fail bad }
+    let dir = layout_dir(root, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let _ = try {
+        let prior = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+        if !layout_private(prior) { fail bad }
+        true
+    } catch {
+        std.os.Errno { code } => if code == std.os.ENOENT { false } else { fail std.os.Errno { code } }
+    }
+    let pending = ".layout-${vault.nonce()}"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(pending, flags, 384)?
+    errdefer { let _ = try dir.unlink_at(pending, 0) }
+    {
+        defer std.os.close(move fd)?
+        std.os.write_all(fd, raw)?
+        std.os.sync(fd)?
+    }
+    dir.rename_at_bytes(pending, dir, name)?
+}
+
+/// Wait for an authorized committed baseline. A reconnect never reloads an
+/// arrangement over a live editor, or exports it into a different epoch.
+priv fn layout_service(mut s: State) needs { std.sys.Env, vault.Native, std.os.Libc } {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.isolated ||
+        (!s.layoutScope.is_empty() && !s.layout.changed) { return }
+    let key = layout_scope(s.layoutIdentity, s.ctx.campaign, s.ctx.epoch)
+    if key.is_empty() { return }
+    let root = diagnostics.state_root()
+    if s.layoutScope.is_empty() {
+        s.layoutScope = key.clone()
+        // Passive initial bounds and selection callbacks can mark the layout dirty
+        // before this first authenticated tick. Only user actions advance generation.
+        if s.layout.generation == 1 && !dirty(s) {
+            let saved = layout_read(root, key) catch {
+                std.os.Errno { code } => {
+                    if code != std.os.ENOENT {
+                        s.notice = "Private layout unavailable. Opened one safe pane."
+                        s.changed = true
+                    }
+                    return
+                }
+            }
+            s.layout = move saved
+            s.arrange = Arrangement {}
+            layout_loaded(mut s)
+            s.changed = true
+            return
+        }
+    }
+    if s.layoutScope != key || !s.layout.changed { return }
+    s.layout.changed = false
+    layout_save(root, key, s.layout.tree) catch {
+        std.os.Errno { .. } => {
+            s.notice = "Could not save the private layout. Your editors remain open."
+            s.changed = true
+        }
+    }
+}

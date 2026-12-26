@@ -1,17 +1,34 @@
 namespace presenter;
 
+priv struct Plane {
+    priv width: u64 = 0,
+    priv height: u64 = 0,
+    priv rgb: Vec<u8> = [],
+    priv frame: u64 = 0,
+    priv digest: str = "",
+}
+
 /// One verified route and one dedicated inherited channel per Receiver.
-/// After any safety stop, discard the instance and close that channel.
+/// Only applied() can replace the retained publication after a real swap.
 pub struct Receiver {
     priv revoked: bool = false,
     priv generation: str = "",
+    priv route: str = "",
     priv lease: u64 = 0,
+    priv ready: bool = false,
     priv number: u64 = 0,
-    priv width: u64 = 0,
-    priv height: u64 = 0,
-    priv plane: Vec<u8> = [],
+    priv retired: u64 = 0,
+    priv sequence: u64 = 0,
+    priv lastFence: str = "",
+    priv publication: Plane = Plane {},
+    priv sample: Plane = Plane {},
+    priv gesture: u64 = 0,
+    priv step: u64 = 0,
     priv incoming: Image = Image {},
     priv hash: str = "",
+    priv motion: Option<Motion> = .None,
+    priv decoded: Plane = Plane {},
+    priv pending: Display = Display {},
     priv deadline: u64 = 0,
 }
 
@@ -24,55 +41,125 @@ pub struct Image {
 pub struct Display {
     pub ack: str = "",
     pub redraw: bool = false,
+    pub effect: str = "",
 }
 
 pub fn Receiver.new() -> Receiver { Receiver {} }
 
+pub fn route(r: Receiver) -> view str { r.route }
+
+pub fn pending(r: Receiver) -> Display { r.pending.clone() }
+
+priv fn visible(r: Receiver) -> view Plane {
+    if r.sample.frame != 0 { r.sample } else { r.publication }
+}
+
+// During a swap, lend the target bytes. After application lend exactly
+// what remains on screen. A fence supersedes even a complete decode.
+priv fn target(r: Receiver) -> view Plane {
+    if r.pending.ack.is_empty() { return visible(r) }
+    if r.pending.effect == "pause" || r.pending.effect == "cancel" { return r.publication }
+    r.decoded
+}
+
 pub fn image(r: Receiver) -> Image {
-    Image { width: r.width, height: r.height, pixels: std.enc.hex_str(r.plane) }
+    let plane = target(r)
+    Image { width: plane.width, height: plane.height, pixels: std.enc.hex_str(plane.rgb) }
 }
 
-/// Dimensions of the last complete plane without re-encoding its pixels.
 pub fn size(r: Receiver) -> (u64, u64) {
-    (r.width, r.height)
+    let plane = target(r)
+    (plane.width, plane.height)
 }
 
-/// Earliest safety deadline, or zero before a lease or after revocation.
-/// Save it before expired() consumes a complete delivery's deadline so the
-/// same limit can be checked after the swap and before sending the ACK.
 pub fn deadline(r: Receiver) -> u64 {
     if r.deadline == 0 { r.lease } else { std.num.min(r.lease, r.deadline) }
 }
 
-/// Borrow the decoded opaque sRGB plane for a single complete swap.
 pub fn rgb(r: Receiver) -> [u8] from { r } {
-    r.plane.view_of()
+    target(r).rgb.view_of()
 }
 
 pub fn blank(mut r: Receiver) {
     r = Receiver { revoked: true }
 }
 
-/// Call before a swap with a fresh clock reading (including decode time),
-/// when the watchdog wakes, and before handling any incoming message.
 pub fn expired(mut r: Receiver, nowMs: u64) -> bool {
     if r.revoked { return true }
     if (r.lease != 0 && nowMs >= r.lease) || (r.deadline != 0 && nowMs >= r.deadline) {
         blank(mut r)
         return true
     }
-    if r.incoming.pixels.is_empty() { r.deadline = 0 }
     false
 }
 
-priv fn receive_lease(mut r: Receiver, lease: Lease, now: u64) fails { contract.Problem } {
-    // A dedicated channel can never switch routes or generations in place.
-    if !hex(lease.generation, 32) || (r.lease != 0 && r.generation != lease.generation) ||
-        !valid_deadline(now, lease.deadline) || lease.deadline <= r.lease {
-        fail contract.Problem { kind: "presenter.delivery" }
+priv fn delivery() -> contract.Problem { contract.Problem { kind: "presenter.delivery" } }
+
+priv fn command(mut r: Receiver, effect: str) -> Display {
+    let hide = effect == "ready" || effect == "blank"
+    let receipt = Receipt {
+        generation: r.generation.clone(), fence: effect.clone(), sequence: r.sequence,
+        frame: if hide { 0 } else { r.publication.frame },
+        digest: if hide { "" } else { r.publication.digest.clone() },
     }
-    r.generation = lease.generation.clone()
+    r.pending = Display {
+        ack: line(receipt), effect: effect.clone(),
+        redraw: if hide { visible(r).frame != 0 } else { r.sample.frame != 0 && r.sample.rgb != r.publication.rgb },
+    }
+    r.pending.clone()
+}
+
+priv fn receive_lease(mut r: Receiver, lease: Lease, now: u64) -> Display fails { contract.Problem } {
+    let first = r.lease == 0
+    if !hex(lease.generation, 32) || (!first && (r.generation != lease.generation || !lease.route.is_empty())) ||
+        lease.route.len() > 4096 || !valid_deadline(now, lease.deadline) || lease.deadline <= r.lease {
+        fail delivery()
+    }
     r.lease = lease.deadline
+    if !first { return Display {} }
+    r.generation = lease.generation.clone()
+    r.route = lease.route.clone()
+    r.deadline = std.num.min(r.lease, now.saturating_add(ACK_MS))
+    command(mut r, "ready")
+}
+
+priv fn receive_fence(mut r: Receiver, f: Fence, now: u64) -> Display fails { contract.Problem } {
+    if !r.ready || !hex(f.generation, 32) { fail delivery() }
+    if f.generation != r.generation || (f.sequence != 0 && f.sequence < r.sequence) { return Display {} }
+    if f.sequence == r.sequence {
+        if line(f) != r.lastFence { fail delivery() }
+        return Display {}
+    }
+    if (f.fence != "pause" && f.fence != "cancel" && f.fence != "blank") ||
+        f.deadline <= now || f.deadline - now > ACK_MS || f.sequence == 0 ||
+        f.through < r.number || f.through - r.number > 1 ||
+        (f.through == r.number && (r.decoded.frame != 0 || !r.incoming.pixels.is_empty())) ||
+        (f.fence == "cancel" && r.publication.frame == 0) {
+        fail delivery()
+    }
+    if f.through > r.number || f.fence == "blank" { r.retired = f.through }
+    r.number = f.through
+    r.sequence = f.sequence
+    r.lastFence = line(f)
+    r.incoming = Image {}
+    r.decoded = Plane {}
+    r.motion = .None
+    r.hash = ""
+    r.deadline = if r.deadline != 0 { std.num.min(r.deadline, f.deadline) } else { f.deadline }
+    command(mut r, f.fence)
+}
+
+priv fn validate_motion(r: Receiver, c: Chunk) fails { contract.Problem } {
+    if c.motion is .Some(m) {
+        if m.basis == 0 || m.basis != r.publication.frame || m.gesture == 0 || m.number == 0 ||
+            c.width != r.publication.width || c.height != r.publication.height ||
+            (r.sample.frame != 0 && (m.gesture != r.gesture || m.number <= r.step)) ||
+            (r.sample.frame == 0 && m.gesture <= r.gesture) {
+            fail delivery()
+        }
+    } else if r.sample.frame != 0 {
+        fail delivery()
+    }
 }
 
 priv fn receive_chunk(
@@ -81,59 +168,84 @@ priv fn receive_chunk(
     now: u64,
     digest: str -> str,
 ) -> Display fails { contract.Problem } {
-    if r.lease == 0 || !hex(c.generation, 32) { fail contract.Problem { kind: "presenter.delivery" } }
-    if c.generation != r.generation { return Display {} }
-    let size = length(c.width, c.height)?
-    if r.number == std.u64.MAX || c.frame != r.number + 1 ||
+    if !r.ready || !hex(c.generation, 32) { fail delivery() }
+    if c.generation != r.generation || (c.frame != 0 && c.frame <= r.retired) { return Display {} }
+    let n = length(c.width, c.height)?
+    if !r.pending.ack.is_empty() || r.number == std.u64.MAX || c.frame != r.number + 1 ||
         c.deadline <= now || c.deadline - now > ACK_MS ||
-        c.offset != r.incoming.pixels.len() || c.offset >= size ||
-        !hex(c.pixels, std.num.min(CHUNK, size - c.offset)) || !hex(c.digest, 64) {
-        fail contract.Problem { kind: "presenter.delivery" }
+        c.offset != r.incoming.pixels.len() || c.offset >= n ||
+        !hex(c.pixels, std.num.min(CHUNK, n - c.offset)) || !hex(c.digest, 64) {
+        fail delivery()
     }
     if c.offset == 0 {
+        validate_motion(r, c)?
         r.deadline = c.deadline
         r.hash = c.digest.clone()
+        r.motion = c.motion
         r.incoming = Image { width: c.width, height: c.height }
     } else if c.width != r.incoming.width || c.height != r.incoming.height ||
-              c.digest != r.hash || c.deadline != r.deadline {
-        fail contract.Problem { kind: "presenter.delivery" }
+              c.digest != r.hash || c.deadline != r.deadline || c.motion != r.motion {
+        fail delivery()
     }
     r.incoming.pixels.push(c.pixels)
-    if r.incoming.pixels.len() < size { return Display {} }
-    if fingerprint(c.width, c.height, r.incoming.pixels, digest) != r.hash {
-        fail contract.Problem { kind: "presenter.delivery" }
-    }
-    let plane = std.text.from_hex(r.incoming.pixels) catch {
-        std.Malformed { .. } => fail contract.Problem { kind: "presenter.delivery" }
-    }
+    if r.incoming.pixels.len() < n { return Display {} }
+    if fingerprint(c.width, c.height, r.incoming.pixels, digest) != r.hash { fail delivery() }
+    let bytes = std.text.from_hex(r.incoming.pixels) catch { std.Malformed { .. } => fail delivery() }
     r.incoming = Image {}
-    let redraw = c.width != r.width || c.height != r.height || plane != r.plane
-    if redraw {
-        r.width = c.width
-        r.height = c.height
-        r.plane = plane
-    }
-    r.number = c.frame
-    Display {
-        ack: line(Ack { generation: r.generation.clone(), frame: r.number, digest: r.hash.clone() }),
-        redraw,
-    }
+    let old = visible(r)
+    let redraw = c.width != old.width || c.height != old.height || bytes != old.rgb
+    r.decoded = Plane { width: c.width, height: c.height, rgb: move bytes, frame: c.frame, digest: c.digest.clone() }
+    let reply = Ack { generation: r.generation.clone(), frame: c.frame, digest: c.digest.clone(), motion: c.motion }
+    r.pending = Display { ack: line(reply), redraw }
+    r.pending.clone()
 }
 
-/// Process exactly one LF message. On failure, blank the physical surface
-/// and close the pipe. Check expiry again before swap. Only then send the ACK.
+/// Check the same deadline after the native synchronous swap, before ACK.
+/// No deferred callback can make a replaced decode current.
+pub fn applied(mut r: Receiver, reply: str, nowMs: u64) fails { contract.Problem } {
+    if expired(mut r, nowMs) || reply.is_empty() || r.pending.ack != reply {
+        blank(mut r)
+        fail delivery()
+    }
+    if r.pending.effect.is_empty() {
+        r.number = r.decoded.frame
+        let transient = false
+        if r.motion is .Some(m) {
+            r.retired = r.number
+            r.gesture = m.gesture
+            r.step = m.number
+            transient = !m.terminal
+        }
+        let plane = std.mem.replace(mut r.decoded, Plane {})
+        if transient {
+            r.sample = move plane
+        } else {
+            r.publication = move plane
+            r.sample = Plane {}
+        }
+    } else {
+        r.sample = Plane {}
+        if r.pending.effect == "blank" { r.publication = Plane {} }
+        if r.pending.effect == "ready" { r.ready = true }
+    }
+    r.pending = Display {}
+    r.motion = .None
+    r.deadline = 0
+}
+
+/// Process one exact LF message. The caller must check the route and expiry
+/// again at submission, call applied(), and only then transmit the ACK.
 pub fn receive(
     mut r: Receiver,
     frame: str,
     nowMs: u64,
     digest: str -> str,
 ) -> Display fails { contract.Problem } {
-    if expired(mut r, nowMs) { fail contract.Problem { kind: "presenter.delivery" } }
+    if expired(mut r, nowMs) { fail delivery() }
     errdefer { blank(mut r) }
-    if (try packet<Lease>(frame)) is .Ok(lease) {
-        receive_lease(mut r, lease, nowMs)?
-        return Display {}
+    if frame.len() < 16384 {
+        if (try packet<Lease>(frame)) is .Ok(lease) { return receive_lease(mut r, lease, nowMs)? }
+        if (try packet<Fence>(frame)) is .Ok(fence) { return receive_fence(mut r, fence, nowMs)? }
     }
-    let chunk = packet<Chunk>(frame)?
-    receive_chunk(mut r, chunk, nowMs, digest)?
+    receive_chunk(mut r, packet<Chunk>(frame)?, nowMs, digest)?
 }

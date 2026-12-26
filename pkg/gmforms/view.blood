@@ -1,61 +1,100 @@
 namespace gmforms;
 
-priv fn input<M>(f: Form, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let .Some(items) = f.fields.get_view(key) else { return }
+priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(items) = s.form.fields.get_view(key) else { return }
     let root = v.open_col(key, ui.Box { gap: 3.0 })
     defer v.end(move root)
-    v.label(caption)
+    gmstyle.text(mut v, s.theme, "caption", caption, .Text)
     for i in 0..items.len() {
-        v.text_field("line/$i", "$caption · ${i+1}", items[i], ui.FieldSpec {}) { move change =>
+        let spec = gmstyle.field_spec(mut v, s.theme, "line/$i")
+        v.text_field("line/$i", "$caption · ${i+1}", items[i], spec) { move change =>
             send(.Edit { key: key.clone(), line: i, change: move change })
         }
         if !numeric(key) { v.on_key(.Enter, ui.Mods {}, send(.Split { key: key.clone(), line: i })) }
-        if i > 0 { v.button("join/$i", "Join previous line", send(.Join { key: key.clone(), line: i })) }
+        if i > 0 { gmstyle.button(mut v, s.theme, "join/$i", "Join previous line", send(.Join { key: key.clone(), line: i })) }
     }
 }
 
-priv fn reading<M>(f: Form, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let .Some(items) = f.fields.get_view(key) else { return }
+priv fn reading<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let .Some(items) = s.form.fields.get_view(key) else { return }
     if items.len() == 1 && items[0].value.is_empty() { return }
-    let expanded = f.reading.contains(key)
-    v.button("read/$key", if expanded { "Hide preview" } else { "Read $caption" }, send(.Read(key.clone())))
+    let expanded = s.form.reading.contains(key)
+    gmstyle.button(mut v, s.theme, "read/$key", if expanded { "Hide preview" } else { "Read $caption" }, send(.Read(key.clone())))
+    v.describe(if expanded { ui.EXPANDED } else { 0 }, caption)
     if expanded {
         for i in 0..items.len() {
-            v.text_box("preview/$key/$i", items[i].value, .Fill, .Hug, ui.StyleId.none())
+            gmstyle.text(mut v, s.theme, "preview/$key/$i", items[i].value, .Text)
         }
+    }
+}
+
+priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let bar = v.open_row("identity", ui.Box { h: .Fixed { pt: t.control }, gap: t.gap, align: .Center })
+    defer v.end(move bar)
+    if directory { gmstyle.button(mut v, t, "directory", "Records", send(.Directory)) }
+    // Keep the title and keyboard target stationary during Follow. Long
+    // titles remain readable in full in the scrolling name field below.
+    let title = gmstyle.appearance(t, .Title)
+    if mark > 0.0 {
+        if gmstyle.appearance(t, .Button).hover_bg is .Some(accent) {
+            title.bg = .Some(accent.with_alpha(mark))
+        }
+    }
+    v.scroll("title", ui.Box.fill()) { mut v =>
+        v.text_box("heading", name, .Fill, .Hug, v.style(title))
+        v.describe_heading()
     }
 }
 
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let root = v.open_row("records", ui.Box { h: .Fill, gap: 12.0 })
+    if c.shielded { v.label("GM access lost. Reopen the campaign."); return }
+    let t = s.theme
+    let root = v.open_row("records", ui.Box.fill().with_gap(t.gap))
     defer v.end(move root)
-    browser(s, c, mut v, send)
     let id = selected(s)
+    let single = compact(s)
+    if !single || id.is_empty() || s.directory || s.picker.is_some() || s.newMenu {
+        browser(s, c, mut v, send)
+        if single { return }
+    }
     if id.is_empty() {
-        v.label("Select a record or create one.")
+        gmstyle.text(mut v, t, "empty", "Select a record or create one.", .Status)
         return
     }
-    let details = v.open_col(id, ui.Box { h: .Fill, gap: 6.0 })
+    let details = v.open_col(id, ui.Box {
+        h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
+    })
     defer v.end(move details)
     let mark: f32 = 0.0
     for cue in ctx.frame.highlights {
         if cue.id == id && cue.field == "name" { mark = cue.opacity }
     }
-    // Changing the heading's font during Follow would reflow longer names.
-    let heading = if mark > 0.0 {
-        v.style(ui.Style { bg: .Some(ui.Color.srgb(21, 100, 104, mark)) })
-    } else { ui.StyleId.none() }
     let name = value(s.form, "name")
-    v.text_box("heading", if name.is_empty() { id } else { name }, .Fill, .Fixed { pt: 26.0 }, heading)
-    let dirty = c.drafts.contains(id)
+    heading(s, if name.is_empty() { id } else { name }, mark, single, mut v, send)
+    link_navigation(s, c, mut v, send)
+    let dirty = client.draft(c, s.editor, id).is_some()
     let stale = stale_links(s, c, id)
+    let k = kind(id)
     controls(s, c, stale, mut v, send)
-    let body = v.open_scroll("body", ui.Box { h: .Fill, gap: 8.0 })
+    if kind(id) == "npc" && !s.form.deleting { portrait_fields(s, c, mut v, send) }
+    let body = v.open_scroll("body", ui.Box { h: .Fill, gap: t.gap })
     defer v.end(move body)
     if dirty && s.comparing { comparison(s, c, stale, mut v, send) }
     if !s.form.deleting {
-        let k = kind(id)
-        input(s.form, "name", "Name", mut v, send)
+        if can_read(s.form) {
+            read_action(s, mut v, send)
+            if s.form.reading.contains("document") {
+                if k == "encounter" { initiative(s, c, mut v, send) }
+                else {
+                    read_session(s, c, mut v)
+                    linked(s, c, mut v, send)
+                }
+                incoming(s, c, mut v, send)
+                return
+            }
+        }
+        input(s, "name", "Name", mut v, send)
         if map_kind(k) {
             map_fields(s, c, mut v, send)
         } else if k == "encounter" {
@@ -64,21 +103,23 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             affiliation(s, c, mut v, send)
         } else {
             if k == "note" {
-                row_button(mut v, "session", "Session · ${label(s, c, s.form.session)}", send(.Pick(.Session)))
+                row_button(s, mut v, "session", "Session · ${label(s, c, s.form.session)}", send(.Pick(.Session)))
             }
-            input(s.form, "text", "Notes", mut v, send)
-            reading(s.form, "text", "notes", mut v, send)
+            input(s, "text", "Private notes", mut v, send)
+            reading(s, "text", "notes", mut v, send)
             linked(s, c, mut v, send)
         }
         if s.form.fields.contains("publicLabel") {
-            input(s.form, "publicLabel", "Public label", mut v, send)
-            input(s.form, "publicDescription", "Public description", mut v, send)
-            reading(s.form, "publicDescription", "public description", mut v, send)
+            input(s, "publicLabel", if k == "npc" { "Public name" } else { "Public label" }, mut v, send)
+            if k == "npc" { input(s, "publicAlias", "Public alias", mut v, send) }
+            input(s, "publicDescription", "Public description", mut v, send)
+            reading(s, "publicDescription", "public description", mut v, send)
         }
         access(s, mut v, send)
-    } else { v.label("Save deletion to remove this record.") }
+    } else { gmstyle.text(mut v, t, "deletion", "Save deletion to remove this record.", .Conflict) }
     incoming(s, c, mut v, send)
     if s.form.base.body != "null" {
-        v.button("delete", if s.form.deleting { "Cancel deletion" } else { "Prepare deletion" }, send(.Delete))
+        gmstyle.action(mut v, t, "delete", if s.form.deleting { "Cancel deletion" } else { "Prepare deletion" },
+            gmstyle.Control { role: .Danger }, send(.Delete))
     }
 }

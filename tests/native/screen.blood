@@ -48,26 +48,30 @@ pub fn Screen.finish(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
 }
 pub fn Screen.observe(mut s: Screen, phase: str, view: Plane, start: bool, began: u64, digest: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let boundary = OS.ns()
-    let seen = s.trial.expect(view,start)
+    let seen = if phase == "pause" { s.trial.expect_hold(s.frame,s.live) } else { s.trial.expect(view,start) }
     let done = OS.ns()
     let leases: u64 = 0
     let chunks: u64 = 0
     let lease_bytes: u64 = 0
     let frame_bytes: u64 = 0
     let ack_bytes: u64 = 0
+    let control_bytes: u64 = 0
     let ack: u64 = 0
     for i in 0..seen.len() {
         let packet = seen[i]
         if packet.text("kind") == "wire" {
             if packet.get("value").has("frame") { chunks += 1; frame_bytes += packet.text("raw").len() }
+            else if packet.get("value").has("fence") { control_bytes += packet.text("raw").len() }
             else { leases += 1; lease_bytes += packet.text("raw").len() }
         } else if packet.text("kind") == "ack" {
+            if json(packet.text("raw")).has("fence") { control_bytes += packet.text("raw").len(); continue }
             ack = s.trial.stamps[i]
             ack_bytes += packet.text("raw").len()
         }
     }
     let entry = obj().s("fixture",s.label).s("phase",phase).n("barrierNs",done-boundary)
         .n("leaseCount",leases).n("leaseBytes",lease_bytes).n("frameBytes",frame_bytes).n("ackBytes",ack_bytes)
+    if control_bytes > 0 { entry = entry.n("controlBytes",control_bytes) }
     if began != 0 {
         assert ack >= began
         entry = entry.n("ackCaptureNs",ack-began).n("promotionReplyNs",boundary-began)

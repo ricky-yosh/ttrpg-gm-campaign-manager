@@ -1,0 +1,121 @@
+namespace desktop;
+
+test "private layouts restore only persisted bindings, split proportions and detached placement" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let scope = layout_scope("private-machine", "fixture", "epoch-a")
+        let file = layout_file(scope)?
+        let layout = gmlayout.open()
+        assert gmlayout.create(mut layout, "Session 12", .Book)
+        assert gmlayout.add(mut layout, 6, gmlayout.Binding { target: "npc:mara" })
+        let id = gmlayout.active(layout)
+        assert gmlayout.detach(mut layout, id, 2)
+        gmlayout.place(mut layout, 2, gmlayout.Placement {
+            screen: "9ae2ae08-e010-43a9-931f-a43ca9d74062", x: -490, y: 40, width: 460, height: 680,
+        })
+        gmlayout.maximize(mut layout, true)
+        gmlayout.focus_mode(mut layout, true)
+        layout_save(root, scope, layout.tree)?
+        let restored = layout_read(root, scope)?
+        assert restored.tree == layout.tree && !restored.focus && restored.maximized == 0 && !restored.changed
+        assert gmlayout.placement(restored, 2).x == -490
+        let bytes = std.sys.Fs.read_text("$root/$file")?
+        assert bytes.contains("npc:mara") && !bytes.contains("private-machine") && !bytes.contains("epoch-a")
+        let wrong = layout_scope("private-machine", "fixture", "epoch-b")
+        assert (try layout_read(root, wrong)).is_err()
+        let dir = layout_dir(root, false)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.rename_at_bytes(file, dir, layout_file(wrong)?)?
+        assert (try layout_read(root, wrong)).is_err()
+        layout_save(root, scope, layout.tree)?
+        std.sys.write_text("$root/$file", "{")?
+        assert (try layout_read(root, scope)).is_err()
+        layout_save(root, scope, layout.tree)?
+        assert layout_read(root, scope)?.tree == restored.tree
+    }
+}
+
+test "layout writes refuse campaign paths, traversal, bad scopes and non-private destinations" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout")?
+        defer std.r#test.TempDir.close(move temp)?
+        let layout = gmlayout.open()
+        let scope = layout_scope("machine", "campaign", "epoch")
+        let root = temp.join("state")?
+        for bad in ["XX.campaign", "XX.CAMPAIGN", ".campaign-stage-temp"] {
+            let denied = temp.join(bad)?
+            assert (try layout_save(denied, scope, layout.tree)).is_err() && !std.sys.Fs.exists(denied)?
+        }
+        assert (try layout_save(root, "../escape", layout.tree)).is_err()
+        assert (try layout_save("$root/../state", scope, layout.tree)).is_err()
+        let dir = layout_dir(root, true)?
+        defer std.os.DirFd.close_quiet(move dir)
+        dir.mkdir_at_bytes(layout_file(scope)?, 448)?
+        assert (try layout_save(root, scope, layout.tree)).is_err()
+        assert (try layout_read(root, scope)).is_err()
+    }
+}
+
+test "restore waits for a trusted committed baseline and never reopens a layout on reconnect" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout-restart")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let first = arranged()?
+            layout_service(mut first)
+            assert !first.layoutScope.is_empty()
+            assert gmlayout.create(mut first.layout, "Prep", .Book)
+            let editor = gmlayout.active(first.layout)
+            gmlayout.bind(mut first.layout, editor, .Records, "session:s")
+            first.query.set("Private draft must stay out")
+            first.table.current.mode = "paused"
+            first.table.current.stage = "private-review-handle"
+            layout_service(mut first)
+            let path = std.path.join(root, layout_file(first.layoutScope)?)
+            let saved = std.sys.Fs.read_text(path)?
+            assert !saved.contains("Private draft") && !saved.contains("private-review-handle") && !saved.contains("paused")
+            let next = arranged()?
+            gmlayout.place(mut next.layout, 1, gmlayout.Placement {
+                screen: "9ae2ae08-e010-43a9-931f-a43ca9d74062", x: 50, y: 30, width: 1180, height: 740,
+            })
+            assert next.layout.changed
+            next.safe = false
+            layout_service(mut next)
+            assert next.layoutScope.is_empty() && next.layout.tree.spaces.len() == 1
+            next.safe = true
+            next.c.cache.blocked = true
+            layout_service(mut next)
+            assert next.layoutScope.is_empty()
+            next.c.cache.blocked = false
+            layout_service(mut next)
+            assert next.layout.tree == first.layout.tree && next.table.current.mode == "stopped"
+            assert next.press.is_none() && next.ordinary.is_none() && next.privateCall.is_none()
+            std.sys.write_text(path, "{")?
+            next.c.cache.stale = true
+            layout_service(mut next)
+            next.c.cache.stale = false
+            layout_service(mut next)
+            assert next.layout.tree == first.layout.tree
+            let mismatch = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c",
+                epoch: "new", connection: 2 }
+            assert (try client.attach(mut next.c, mismatch, 40)).is_err() && next.c.isolated
+            next.ctx.epoch = "new"
+            next.layout.changed = true
+            let otherKey = layout_scope("fixture", "c", "new")
+            layout_service(mut next)
+            assert next.layoutScope == first.layoutScope && next.layout.tree == first.layout.tree
+            assert std.sys.Fs.read_text(path)? == "{" && !std.sys.Fs.exists(std.path.join(root, layout_file(otherKey)?))?
+            let damaged = arranged()?
+            layout_service(mut damaged)
+            assert damaged.layout.tree == gmlayout.open().tree && !damaged.notice.is_empty()
+            let other = arranged()?
+            other.ctx.epoch = "new"
+            layout_service(mut other)
+            assert other.layout.tree == gmlayout.open().tree && other.layoutScope != first.layoutScope
+        }
+    }
+}

@@ -1,0 +1,204 @@
+namespace gmforms;
+
+priv fn records_root() -> ui.Id {
+    ui.key("root").child("workspace").child("forms").child("records")
+}
+
+test "J2-U.7 a narrow pane retains the field, selection, IME composition and draft through resize" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let screen = ui.Scene.open<Msg>(512, 820.0, 560.0)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let regular = gmstyle.sea_glass(gmstyle.Preferences {})
+    let large = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
+    let root = records_root()
+    let record = root.child("session:s")
+    let text = record.child("body").child("text").child("line/0")
+    configure(mut a.s, regular, 820.0, 560.0)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.rect_of(root.child("browser")).is_some()
+    screen.input_with(mut a, .Focus(text), scene_draw, scene_update)
+    screen.input_with(mut a, .Commit { text: "AC", composed: false }, scene_draw, scene_update)
+    screen.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
+    screen.input_with(mut a, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scene_draw, scene_update)
+    configure(mut a.s, large, 320.0, 480.0)
+    screen.input_with(mut a, .Resize { width: 320.0, height: 480.0 }, scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.focused() == text && value(a.s.form, "text") == "AC"
+    assert screen.rect_of(root.child("browser")).is_none()
+    assert screen.rect_of(record.child("identity").child("directory")).is_some()
+    let .Some(rect) = screen.rect_of(text) else { fail invalid() }
+    assert rect.w > 200.0 && rect.x >= 0.0 && rect.x + rect.w <= 320.0
+    screen.input_with(mut a, .Commit { text: "雪", composed: true }, scene_draw, scene_update)
+    assert value(a.s.form, "text") == "A雪C"
+    configure(mut a.s, regular, 820.0, 560.0)
+    screen.input_with(mut a, .Resize { width: 820.0, height: 560.0 }, scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.focused() == text && screen.rect_of(root.child("browser")).is_some()
+    screen.input_with(mut a, .Commit { text: "B", composed: false }, scene_draw, scene_update)
+    assert value(a.s.form, "text") == "A雪BC" && !a.sent && a.c.cache.cursor == 1
+}
+
+test "Records explains disabled save and blocks activation, shortcut and direct submission" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Keep this draft"))?
+    let screen = ui.Scene.open<Msg>(512, 720.0, 520.0)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let status = records_root().child("session:s").child("status")
+    let save = status.child("actions").child("save")
+    accessible(mut a.s, false)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(item) = screen.a11y.node(save) else { fail invalid() }
+    assert (item.flags & ui.DISABLED) != 0
+    assert screen.a11y.speak(save).contains("Save") && screen.a11y.speak(save).contains("GM access unavailable")
+    screen.input_with(mut a, .Activate(save), scene_draw, scene_update)
+    screen.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, scene_draw, scene_update)
+    assert !a.sent && (try command(mut a, .Save)).is_err()
+    assert value(a.s.form, "text") == "Keep this draft"
+    accessible(mut a.s, true)
+    let saved = command(mut a, .Save)?
+    client.submit(mut a.c, saved)?
+    screen.invalidate()
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.a11y.speak(status.child("reason")).contains("Save pending")
+    screen.input_with(mut a, .Activate(save), scene_draw, scene_update)
+    assert !a.sent && a.c.cache.cursor == 1
+}
+
+test "J2-U.7 the compact filter keeps typing through a resize and can return to the draft" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "A parked draft"))?
+    let screen = ui.Scene.open<Msg>(512, 800.0, 560.0)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    let browser = records_root().child("browser")
+    let filter = browser.child("filter")
+    configure(mut a.s, t, 800.0, 560.0)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    screen.input_with(mut a, .Focus(filter), scene_draw, scene_update)
+    screen.input_with(mut a, .Commit { text: "No", composed: false }, scene_draw, scene_update)
+    configure(mut a.s, t, 288.0, 440.0)
+    screen.input_with(mut a, .Resize { width: 288.0, height: 440.0 }, scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.focused() == filter
+    screen.input_with(mut a, .Commit { text: " match", composed: false }, scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.search.value == "No match"
+    assert screen.a11y.speak(browser.child("index").child("empty")).contains("No matches")
+    screen.input_with(mut a, .Activate(browser.child("return")), scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.rect_of(filter).is_none() && value(a.s.form, "text") == "A parked draft" && !a.sent
+}
+
+// A clipped button deliberately has no activation route in the pinned host.
+// Scroll the real body before exercising keyboard and accessibility input.
+priv fn reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id, target: ui.Id) fails { contract.Problem } {
+    let .Some(view) = scene.rect_of(body) else { fail invalid() }
+    let .Some(before) = scene.rect_of(target) else { fail invalid() }
+    scene.input_with(mut a, .Wheel {
+        x: view.x + 3.0, y: view.y + 3.0, dy: before.y - view.y - 4.0,
+    }, scene_draw, scene_update)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(after) = scene.rect_of(target) else { fail invalid() }
+    assert after.y >= view.y && after.y + after.h <= view.y + view.h
+    assert scene.control(target).is_some()
+}
+
+test "J2-U.7 narrow roster and initiative wrap long names and preserve keyboard actions" {
+    let a = fixture()?
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Ash, Keeper of the Silver Lantern · 雪山" }))?
+    feed(mut a, "affiliation:tie", std.json.encode(model.Affiliation { npc: "npc:ash", faction: "faction:oak", kind: "membership" }))?
+    local(mut a, .Open("faction:oak"))?
+    let screen = ui.Scene.open<Msg>(1024, 314.0, 560.0)
+    screen.prefer(.Instant)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut a.s, t, 314.0, 560.0)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.members == ["npc:ash"]
+    let root = records_root()
+    let member = root.child("faction:oak").child("body").child("member/npc:ash")
+    let .Some(roster) = screen.rect_of(member) else { fail invalid() }
+    assert roster.x + roster.w <= 314.0 && roster.h > t.control
+    reveal(mut screen, mut a, root.child("faction:oak").child("body"), member)?
+    local(mut a, .New("encounter"))?
+    pick(mut a, .Actor, "npc:ash")?
+    pick(mut a, .Actor, "npc:fern")?
+    screen.invalidate()
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let encounter = root.child(selected(a.s))
+    let body = encounter.child("body")
+    let next = body.child("turn").child("next")
+    let turn = body.child("order/npc:fern").child("turn")
+    for id in [body.child("current"), body.child("actor/npc:ash"), body.child("turn").child("actor"), next, turn] {
+        let .Some(r) = screen.rect_of(id) else { fail invalid() }
+        assert r.x >= 0.0 && r.w > 0.0 && r.x + r.w <= 314.0
+    }
+    assert screen.a11y.speak(encounter.child("status").child("reason")).contains("Name required")
+    reveal(mut screen, mut a, body, turn)?
+    screen.input_with(mut a, .Focus(turn), scene_draw, scene_update)
+    screen.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert a.s.form.turn == 1
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    reveal(mut screen, mut a, body, next)?
+    screen.input_with(mut a, .Activate(next), scene_draw, scene_update)
+    assert a.s.form.turn == 0 && !a.sent
+}
+
+test "Map settings retain their full switch name at largest text and compact width" {
+    let a = fixture()?
+    local(mut a, .New("map"))?
+    let screen = ui.Scene.open<Msg>(512, 304.0, 520.0)
+    screen.prefer(.Instant)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut a.s, t, 304.0, 520.0)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let body = records_root().child(selected(a.s)).child("body")
+    let snap = body.child("snap")
+    let .Some(label) = screen.rect_of(body.child("caption/snap")) else { fail invalid() }
+    assert label.h > t.control && label.w <= 304.0
+    reveal(mut screen, mut a, body, snap)?
+    screen.input_with(mut a, .Focus(snap), scene_draw, scene_update)
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(control) = screen.a11y.node(snap) else { fail invalid() }
+    assert control.role is .Switch && screen.a11y.speak(snap).contains("Snap token moves to grid centers")
+    let before = a.s.form.snap
+    screen.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert a.s.form.snap != before && !a.sent
+}
+
+priv fn map_notes(a: Fixture, mut v: ui.View<Msg>) {
+    v.col("map", ui.Box.fill()) { mut v =>
+        draw_notes(a.s, a.c, mut v) { move msg => move msg }
+    }
+}
+
+test "J2-U.7 resizing Map notes preserves the private selection and input route" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let scene = ui.Scene.open<Msg>(512, 520.0, 520.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    let input = ui.key("map").child("records").child("session:s").child("body").child("text").child("line/0")
+    configure(mut a.s, t, 520.0, 520.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    scene.input_with(mut a, .Focus(input), map_notes, scene_update)
+    scene.input_with(mut a, .Commit { text: "AC", composed: false }, map_notes, scene_update)
+    scene.input_with(mut a, .Key { key: .Left }, map_notes, scene_update)
+    configure(mut a.s, t, 248.0, 360.0)
+    scene.input_with(mut a, .Resize { width: 248.0, height: 360.0 }, map_notes, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    assert scene.focused() == input
+    scene.input_with(mut a, .Commit { text: "B", composed: false }, map_notes, scene_update)
+    assert value(a.s.form, "text") == "ABC" && !a.sent && a.shownMap.is_empty()
+}

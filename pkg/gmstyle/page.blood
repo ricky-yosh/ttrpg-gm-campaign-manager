@@ -1,0 +1,29 @@
+namespace gmstyle;
+
+/// Page only the focused control's scroll view. The pinned toolkit builds Tab
+/// and activation routes for visible controls. Keep the existing focus and
+/// selection, then let it rebuild those routes from the scrolled frame.
+pub fn page<M>(mut scene: ui.Scene<M>, down: bool) -> bool {
+    if scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
+    let .Some(node) = scene.slab.v.decl.find(scene.focused()) else { return false }
+    let parent = scene.slab.v.decl.parent[node.to_u64()]
+    while parent != ui.NO_NODE {
+        let i = parent.to_u64()
+        parent = scene.slab.v.decl.parent[i]
+        if !(scene.slab.v.decl.kind[i] is .Scroll) { continue }
+        let id = scene.slab.v.decl.id[i]
+        let .Some(view) = scene.rect_of(id) else { return false }
+        // Check the displayed route so a covering dialog, removed view or
+        // overlapping sibling cannot redirect a command to another pane.
+        let .Some(range) = scene.scroll_range(view.x + view.w * 0.5, view.y + view.h * 0.5) else { return false }
+        if range.key != id.bits { return false }
+        let distance = range.height * 0.85
+        let moved = scene.eph.scroll_by(id, if down { distance } else { -distance }, range.most, scene.now_ns)
+        if moved {
+            scene.scroll_moved = true
+            scene.invalidate()
+        }
+        return moved
+    }
+    false
+}

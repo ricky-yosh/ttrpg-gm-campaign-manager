@@ -1,0 +1,173 @@
+namespace desktop;
+
+priv fn portrait(s: State, id: str) -> Option<model.Prep> {
+    if !id.starts_with("npc:") || !allowed_source(s, id) { return .None }
+    for d in s.c.drafts.values_view() { if d.base.id == id { return .None } }
+    let .Some(row) = s.c.cache.rows.get_view(id) else { return .None }
+    let card = std.json.decode<model.Prep>(row.body) catch { std.json.Bad { .. } => return .None }
+    if card.portrait.is_empty() || (!card.publicPortrait.is_empty() && card.portrait != card.publicPortrait) { return .None }
+    .Some(move card)
+}
+
+priv fn private_portrait(s: State, choice: presenter.Stage) -> bool {
+    if choice.portrait.is_empty() { return false }
+    let .Some(card) = portrait(s, choice.source) else { return true }
+    card.publicPortrait != card.portrait
+}
+
+priv fn selection(s: State, id: str) -> presenter.Stage {
+    let choice = presenter.Stage { generation: s.table.current.generation.clone(), source: id.clone() }
+    if s.c.cache.rows.get_view(id) is .Some(row) { choice.version = row.version.clone() }
+    if id.starts_with("map:") && s.tab == .Map { choice.omitImage = !gmmap.public_base(s.board) }
+    choice
+}
+
+priv fn caption(s: State, choice: presenter.Stage) -> str fails { contract.Problem } {
+    if choice.portrait.is_empty() { return "" }
+    let .Some(card) = portrait(s, choice.source) else { fail issue("access.denied") }
+    match choice.portrait {
+        "image" => "Image only"
+        "name" if !card.publicLabel.trim().is_empty() => "Public name · ${card.publicLabel}"
+        "alias" if !card.publicAlias.trim().is_empty() => "Public alias · ${card.publicAlias}"
+        _ => fail issue("access.denied")
+    }
+}
+
+priv fn valid_selection(s: State, choice: presenter.Stage) -> bool {
+    if !allowed_source(s, choice.source) || choice.generation != s.table.current.generation { return false }
+    if s.tab == .Puzzle { return choice.portrait.is_empty() && choice.scope.is_empty() }
+    let .Some(row) = s.c.cache.rows.get_view(choice.source) else { return false }
+    row.version == choice.version && (choice.portrait.is_empty() || (try caption(s, choice)).is_ok())
+}
+
+priv fn show_portrait(mut s: State, id: str, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if portrait(s, id).is_none() { fail issue("access.denied") }
+    let source = selection(s, id)
+    source.portrait = "image"
+    let intent = Press { action: .Inspect(move source), seen: s.table.current.clone() }
+    present(mut s, move intent, mut cmds)?
+}
+
+priv fn stopping(s: State) -> bool {
+    s.table.stop || s.ctrl.stopQueued || s.ctrl.cancelStart || s.ctrl.method == "presenter.stop"
+}
+
+priv fn stop_presenting(mut s: State) {
+    s.press = .None
+    clear_motion(mut s)
+    if s.table.route.is_some() { s.table.stop = true }
+}
+
+priv fn cancel_presenter(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !s.table.motion.tool.is_empty() {
+        cancel_motion(mut s)
+        return true
+    }
+    if s.table.inspect.is_none() && !s.table.check { return false }
+    if s.press is .Some(intent) && intent.action is .Inspect(_) { s.press = .None }
+    let focus = s.table.returnFocus
+    dismiss(mut s.table)
+    if !focus.is_none() { cmds.focus(focus) }
+    true
+}
+
+priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if !s.ctrl.trusted || !s.safe || stopping(s) || intent.seen != s.table.current { fail blocked() }
+    if intent.action is .Pause | .Blank {
+        if s.press is .Some(queued) && queued.action is .Blank { return }
+        if intent.action is .Pause && !pausable(s.table.current) &&
+            s.ctrl.method != "presenter.publish" && s.ctrl.method != "presenter.resume" { fail blocked() }
+        clear_motion(mut s)
+        if intent.action is .Blank { dismiss(mut s.table) }
+        s.hosts.intent = s.hosts.dispatch
+        s.press = .Some(move intent)
+        return
+    }
+    if s.hosts.dispatch.host != 1 { fail issue("access.denied") }
+    if intent.action is .Dismiss | .CancelLive { let _ = cancel_presenter(mut s, mut cmds); return }
+    if s.press.is_some() || !s.table.motion.tool.is_empty() { fail blocked() }
+    if intent.action is .Arm(tool) {
+        arm(mut s, tool)?
+        cmds.focus(layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas"))
+        return
+    }
+    if intent.action is .Detail(page) {
+        if s.tab != .Table || s.table.current.stage.is_empty() || s.table.current.stale ||
+            s.table.next.id.is_none() || s.table.current.pending { fail blocked() }
+        s.table.detail = page
+        return
+    }
+    if intent.action is .Check {
+        if s.table.current.frame == 0 || s.table.inspect.is_some() { fail blocked() }
+        s.table.check = true
+        s.table.returnFocus = if s.focus.is_none() { ui.key("root").child("player").child("check") } else { s.focus }
+        cmds.focus(preview_id().child("close"))
+        return
+    }
+    if intent.action is .Inspect(source) {
+        if s.table.current.nextKind == "portrait" && s.table.stagedSource == source.source {
+            s.notice = "Discard the staged portrait before changing its caption."
+            return
+        }
+        if !valid_selection(s, source) || s.ctrl.method == "presenter.inspect" ||
+            s.ctrl.method == "presenter.start" || s.ctrl.method == "presenter.dismiss" || s.table.check { fail blocked() }
+        let button = if !source.portrait.is_empty() { "portrait" } else { "preview" }
+        let focus = if s.table.inspect.is_none() {
+            if !s.focus.is_none() { s.focus } else { ui.key("root").child("player").child(button) }
+        } else { s.table.returnFocus }
+        if s.table.inspect.take() is .Some(old) {
+            if old.status.stage != intent.inspected || old.source.source != source.source ||
+                (!s.table.current.stage.is_empty() && !source.portrait.is_empty()) {
+                s.table.inspect = .Some(move old)
+                fail blocked()
+            }
+            retire(mut s.table.retired, mut old.picture)
+        } else {
+            if !intent.inspected.is_empty() || (!source.portrait.is_empty() && source.portrait != "image") { fail blocked() }
+            cmds.focus(preview_id().child("close"))
+        }
+        s.table.returnFocus = focus
+        s.table.inspect = .Some(Inspection { source: source.clone() })
+        s.table.dismiss = false
+    } else if intent.action is .Stage(id) {
+        if !settled(s.table.current) || !s.table.current.stage.is_empty() { fail blocked() }
+        let source = if s.table.inspect is .Some(i) {
+            if i.status.stage.is_empty() || intent.inspected != i.status.stage || i.picture.id.is_none() ||
+                i.status.stale || i.source.source != id { fail blocked() }
+            i.source.clone()
+        } else {
+            if !intent.inspected.is_empty() { fail blocked() }
+            selection(s, id)
+        }
+        if !valid_selection(s, source) { fail issue("conflict.version") }
+        if private_portrait(s, source) { fail issue("access.denied") }
+        s.table.caption = caption(s, source)?
+        s.table.stagedSource = source.source.clone()
+        intent.choice = .Some(move source)
+        dismiss(mut s.table)
+        navigate(mut s, .Table)
+    } else if intent.action is .Return {
+        if !s.table.current.stage.is_empty() || !s.table.current.canReturn { fail blocked() }
+        dismiss(mut s.table)
+        navigate(mut s, .Table)
+    } else if intent.action is .Scope {
+        if s.tab != .Table || s.table.current.stale || s.table.current.scope.is_empty() ||
+            s.table.next.id.is_none() || s.table.exposed.id.is_none() || !client.ready(s.c) { fail blocked() }
+        s.table.detail = 0
+        s.table.approvedPixels = true
+        return
+    } else if intent.action is .Review | .Publish | .Resume | .Continue {
+        if s.tab != .Table || s.table.inspect.is_some() || s.table.check || !client.ready(s.c) { fail blocked() }
+    } else if intent.action is .Start {
+        dismiss(mut s.table)
+    }
+    if !(intent.action is .Start | .Discard) { intent.connection = s.ctx.generation }
+    s.press = .Some(move intent)
+}
+
+/// A data reconnect never adopts an outstanding publication. Pause,
+/// Blank, Stop and discarding a private Next stay reachable.
+priv fn current_press(s: State, p: Press) -> bool {
+    if p.action is .Pause | .Blank | .Start | .Discard { return true }
+    p.connection != 0 && p.connection == s.ctx.generation && client.ready(s.c)
+}

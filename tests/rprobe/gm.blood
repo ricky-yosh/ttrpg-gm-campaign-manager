@@ -1,12 +1,19 @@
 namespace rprobe;
 
-priv enum Msg { Focus, Edit(ui.FieldChange), Data, Closed }
+priv enum Msg {
+    Focus, Edit(ui.FieldChange), Data, Closed,
+    SideFocus(u64), SideEdit(u64, ui.FieldChange), SideClose(u64)
+}
 
 priv struct State {
     note: ui.TextField = ui.TextField {}
     notices: u64 = 0
     incoming: bool = false
     closed: bool = false
+    side: ui.TextField = ui.TextField {}
+    generation: u64 = 0
+    retired: bool = false
+    closes: u64 = 0
 }
 
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
@@ -15,11 +22,24 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
         screen_share_private: true,
     })
     sh.on_close(.Closed)
+    if s.generation > 0 && !s.retired {
+        sh.window_with(2, "Private probe", ui.app.WindowSpec {
+            kind: .Standard { initial_size: ui.app.Size.new(260.0, 90.0), visible: false, close: .Ask },
+            screen_share_private: true,
+        })
+        sh.on_close(.SideClose(s.generation))
+    }
     if !s.incoming { sh.fd(4, .Data) }
 }
 
-priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
+priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     v.col("root", ui.Box { h: .Fill }) { mut v =>
+        if id == 2 {
+            v.text_field("note", "Private note", s.side, ui.FieldSpec {}) { move change =>
+                .SideEdit(s.generation, move change)
+            }
+            return
+        }
         v.text("notices", "Notices ${s.notices}", ui.StyleId.none())
         v.text_field("note", "Note", s.note, ui.FieldSpec {}) { move change => .Edit(move change) }
     }
@@ -31,6 +51,16 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Edit(change) => { let _ = s.note.apply_change(change) }
         .Data => s.incoming = true
         .Closed => { s.closed = true; cmds.quit() }
+        .SideFocus(n) => if n == s.generation && !s.retired {
+            cmds.focus(ui.key("root").child("note"))
+        }
+        .SideEdit(n, change) => if n == s.generation && !s.retired {
+            let _ = s.side.apply_change(change)
+        }
+        .SideClose(n) => if n == s.generation && !s.retired {
+            s.retired = true
+            s.closes += 1
+        }
     }
 }
 
@@ -39,25 +69,58 @@ priv fn turn(mut r: ui.app.Runner<u64, Msg>, mut s: State) -> bool needs { ui.Wi
 }
 
 /// Deliver synthetic IME input to the focused Blood scene without sending OS events.
-priv fn compose(mut r: ui.app.Runner<u64, Msg>, mut s: State, input: ui.Input) fails { contract.Problem } {
-    let slot = r.take_slot(0)
+priv fn compose(mut r: ui.app.Runner<u64, Msg>, mut s: State, id: u64, input: ui.Input) fails { contract.Problem } {
+    let index = r.find_slot(id) ?? fail issue("ime.slot")
+    let slot = r.take_slot(index)
     if move slot is .Some(w) {
-        defer r.restore_slot(0, move w)
+        defer r.restore_slot(index, move w)
         w.session.scene.input_with(mut s, input,
-            { st, mut v => draw(1, st, mut v) },
+            { st, mut v => draw(id, st, mut v) },
             { mut st, move msg, move cmds => { on(mut st, move msg, mut cmds); move cmds } }
         )
         w.session.dirty = true
     } else { fail issue("ime.window") }
 }
 
-priv fn composing(mut r: ui.app.Runner<u64, Msg>) -> bool {
-    let slot = r.take_slot(0)
+priv fn composing(mut r: ui.app.Runner<u64, Msg>, id: u64) -> bool {
+    let .Some(index) = r.find_slot(id) else { return false }
+    let slot = r.take_slot(index)
     if move slot is .Some(w) {
-        defer r.restore_slot(0, move w)
+        defer r.restore_slot(index, move w)
         let text = std.text.from_utf8_slice(w.session.scene.eph.preedit_text()) ?? ""
         text == "よみ" && w.session.scene.focused() == ui.key("root").child("note")
     } else { false }
+}
+
+/// Reuse a logical ID only after Rune has reconciled away its old host.
+/// Keep both windows hidden. The data watch and main editor must survive.
+priv fn reuse(mut r: ui.app.Runner<u64, Msg>, mut s: State)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let handle = r.window_handle(2)
+    let main = r.window_handle(1)
+    if handle == 0 || handle == main || !r.send(mut s, 2, .SideFocus(1), on) ||
+        !turn(mut r, mut s) { fail issue("side.open") }
+    if ui.WindowHost.post_event(handle, ui.engine.EV_TEXT.to_u64(), 0, 0, 98) == 0 ||
+        !turn(mut r, mut s) || s.side.value != "b" { fail issue("side.input") }
+    compose(mut r, mut s, 2, .Preedit { text: "よみ", cursor_start: 0, cursor_end: 6 })?
+    if !composing(mut r, 2) || !composing(mut r, 1) { fail issue("side.preedit") }
+    if ui.WindowHost.post_event(handle, ui.engine.EV_QUIT.to_u64(), 0, 0, 0) == 0 ||
+        !turn(mut r, mut s) || !s.retired || !turn(mut r, mut s) || r.is_open(2) ||
+        r.window_handle(1) != main || !composing(mut r, 1) { fail issue("side.retire") }
+    s.generation += 1
+    s.retired = false
+    if !turn(mut r, mut s) || !r.is_open(2) || r.window_handle(2) == handle ||
+        ui.WindowHost.post_event(handle, ui.engine.EV_TEXT.to_u64(), 0, 0, 99) != 0 ||
+        !r.send(mut s, 2, .SideClose(1), on) || !r.send(mut s, 2, .SideFocus(1), on) ||
+        !turn(mut r, mut s) || !r.is_open(2) || s.closes != 1 || s.retired ||
+        s.side.value != "b" || !composing(mut r, 1) { fail issue("side.stale") }
+    let index = r.find_slot(2) ?? fail issue("side.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("side.reopen") }
+    defer r.restore_slot(index, move w)
+    if !w.session.scene.focused().is_none() || w.session.scene.eph.preedit_text().len != 0 {
+        fail issue("side.focus")
+    }
 }
 
 priv fn request(mut c: ipc.Client, method: str, params: str) -> str needs { ipc.Native } fails { contract.Problem } {
@@ -71,7 +134,8 @@ priv fn status_of(raw: str) -> presenter.Status fails { contract.Problem } {
 
 priv fn publish(mut ctrl: ipc.Client, generation: str, frame: u64)
     needs { ipc.Native, vault.Native } fails { contract.Problem } {
-    let stage = std.json.encode(presenter.Stage { generation: generation.clone(), source: "map:one" })
+    let sequence = (frame-1)*3+1
+    let stage = std.json.encode(presenter.Stage { generation: generation.clone(), source: "map:one", sequence })
     let next = status_of(request(mut ctrl, "presenter.stage", stage)?)?
     let read = std.json.encode(presenter.Read { generation: generation.clone(), stage: next.stage.clone(), offset: 0 })
     let preview = request(mut ctrl, "presenter.preview", read)?
@@ -79,11 +143,12 @@ priv fn publish(mut ctrl: ipc.Client, generation: str, frame: u64)
     if img.generation != generation || img.stage != next.stage || img.digest != next.digest ||
         img.width != 2 || img.height != 2 || img.offset != 0 || img.pixels != "0000ff0000ff0000ff0000ff" ||
         img.digest != vault.digest("RGB8/2/2/${img.pixels}") { fail issue("preview.mismatch") }
-    let proof = std.json.encode(presenter.Approval { generation: generation.clone(), stage: next.stage, digest: next.digest })
-    let reviewed = status_of(request(mut ctrl, "presenter.review", proof)?)?
+    let proof = presenter.Approval { generation: generation.clone(), stage: next.stage, digest: next.digest, sequence: sequence+1 }
+    let reviewed = status_of(request(mut ctrl, "presenter.review", std.json.encode(proof))?)?
     if !reviewed.reviewed { fail issue("review") }
-    let pending = status_of(request(mut ctrl, "presenter.publish", proof)?)?
-    if !pending.pending || pending.frame != frame { fail issue("publish") }
+    proof.sequence += 1
+    let pending = status_of(request(mut ctrl, "presenter.publish", std.json.encode(proof))?)?
+    if !pending.pending || pending.pendingFrame != frame || pending.frame != frame-1 { fail issue("publish") }
 }
 
 priv fn edit(mut ctrl: ipc.Client, mut data: ipc.Client)
@@ -107,16 +172,18 @@ priv fn edit(mut ctrl: ipc.Client, mut data: ipc.Client)
     s.note.select(1, 4)
     r.invalidate(1)
     if !turn(mut r, mut s) { fail issue("selection") }
-    compose(mut r, mut s, .Preedit { text: "よみ", cursor_start: 0, cursor_end: 6 })?
-    if !composing(mut r) { fail issue("ime.preedit") }
+    compose(mut r, mut s, 1, .Preedit { text: "よみ", cursor_start: 0, cursor_end: 6 })?
+    if !composing(mut r, 1) { fail issue("ime.preedit") }
 
+    s.generation = 1
+    if !turn(mut r, mut s) || r.open_count() != 2 { fail issue("side.create") }
     let start = std.json.encode(presenter.Start { deadline: ipc.now_ms() + presenter.LEASE_MS })
     let status = status_of(request(mut ctrl, "presenter.start", start)?)?
     for i in 1..=3u64 {
         if i == 3 {
-            let ctl = std.json.encode(presenter.Control { generation: status.generation.clone() })
+            let ctl = std.json.encode(presenter.Control { generation: status.generation.clone(), sequence: 7 })
             let paused = status_of(request(mut ctrl, "presenter.pause", ctl)?)?
-            if paused.mode != "paused" || paused.pending { fail issue("pause") }
+            if paused.mode != "pending" || paused.action != "pause" || !paused.pending { fail issue("pause") }
         } else {
             publish(mut ctrl, status.generation, i)?
         }
@@ -128,13 +195,14 @@ priv fn edit(mut ctrl: ipc.Client, mut data: ipc.Client)
         let expected = sync.Head { campaign: ack.campaign.clone(), epoch: ack.epoch.clone(), revision: "$i", cutoff: "0" }
         if hint.method != "state.changed" || !hint.id.is_empty() ||
             hint.params != wire.canonical(std.json.encode(expected))? { fail issue("notice.order") }
+        if i == 1 { reuse(mut r, mut s)? }
         s.notices += 1
         s.incoming = false
         r.invalidate(1)
-        if !turn(mut r, mut s) || !composing(mut r) || s.note.value != "seeda" ||
+        if !turn(mut r, mut s) || !composing(mut r, 1) || s.note.value != "seeda" ||
             s.note.selection.caret != 4 || s.note.selection.anchor != 1 { fail issue("draft.changed") }
     }
-    compose(mut r, mut s, .Commit { text: "読み", composed: true })?
+    compose(mut r, mut s, 1, .Commit { text: "読み", composed: true })?
     if s.note.value != "s読みa" { fail issue("ime.commit") }
     if ui.WindowHost.post_event(h, ui.engine.EV_QUIT.to_u64(), 0, 0, 0) == 0 ||
         turn(mut r, mut s) || !s.closed { fail issue("window.close") }

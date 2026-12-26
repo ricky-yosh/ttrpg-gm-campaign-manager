@@ -1,0 +1,97 @@
+namespace trial;
+
+// A small private map with a river, ford, road and mill. Exercise real asset
+// transfer and texture upload. No artwork or campaign path comes from the user.
+priv fn ford_image() -> J {
+    let bytes = std.bytes.of_str("P6\n192 128\n255\n")
+    for y in 0..128 {
+        for x in 0..192 {
+            let bank = 95 + y / 4
+            let road = 82 - x / 6
+            let color: u64 = if x >= 44 && x < 65 && y >= 37 && y < 57 { 0xb3623e }
+                else if y >= road && y < road + 6 { 0xe9d3a7 }
+                else if x >= bank && x < bank + 18 { 0x599f9f }
+                else if (x / 7 + y / 5) % 9 == 0 { 0x86a666 }
+                else { 0xbbcd8d }
+            bytes.push((color >> 16).to_u8())
+            bytes.push(((color >> 8) & 255).to_u8())
+            bytes.push((color & 255).to_u8())
+        }
+    }
+    image_data(bytes)
+}
+
+priv fn visible_records(digest: str) -> J {
+    let map = extent(192,128).s("name","Briar Glen").s("image",digest).n("gridSize",16)
+    let mill = point(24,40).s("label","Mill").s("map","map:ford")
+    obj().put("map:ford",map).put("pin:mill",mill)
+        .put("npc:n7",named("Mara Venn").s("text","Old Watermill"))
+        .put("session:twelve",linked("The Midnight Crossing","npc:n7"))
+        .put("location:ferry",named("East Ferry"))
+}
+
+// Bind every required frame to the input and state trace. The GM returns
+// observations on the inherited adapter socket, never its control proof.
+priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let trace = t.control.get("window.$step")
+    let frames: Vec<str> = []
+    for item in trace.list() {
+        let name = item.text("frame")
+        let record = item.clone()
+        if !name.is_empty() {
+            assert frames.len() < expected.len() && expected[frames.len()] == name
+            let png = "${env("TRIAL_LOG")}/$name.png"
+            assert stat(png).kind == .File && permissions(png) == 384
+            let bytes = read_bytes(png)
+            assert bytes.len() > 24 && bytes.slice(0,8) == [137u8,80,78,71,13,10,26,10]
+            assert std.bytes.load_u32_be(bytes,16).to_u64() == item.num("pixelWidth")
+            assert std.bytes.load_u32_be(bytes,20).to_u64() == item.num("pixelHeight")
+            frames.push(name.clone())
+            record = record.s("pngSha256",sha(bytes))
+        }
+        event("gm-interaction",record)
+    }
+    assert frames == expected
+}
+
+priv fn visible_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    t.window_probe = true
+    t.launch()
+    let image = ford_image()
+    assert t.cli("media.put",image) == image.only(["digest"])
+    let records = visible_records(image.text("digest"))
+    event("gm-fixture",records)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let original = t.state()
+    visible_steps(mut t,"draft",["records","map","map-narrow","search","activity","notes","narrow","scaled","restored"])
+    assert t.state() == original
+    let first = mutation(t.binding,"mill",guards(["pin:mill","map:ford"],"1")).s("actor","agent")
+        .s("id","pin:mill").s("map","map:ford").merge(point(72,72))
+    assert t.cli("pin.move",first).text("revision") == "2"
+    visible_steps(mut t,"cue",["quiet","held","released","expired"])
+    let location = obj().put("location:ferry",named("North Bridge"))
+    assert t.change("rename",location,guards(["location:ferry"],"1"),false).text("revision") == "3"
+    let second = mutation(t.binding,"ford",obj().s("pin:mill","2").s("map:ford","1")).s("actor","human")
+        .s("id","pin:mill").s("map","map:ford").merge(point(88,88))
+    assert t.cli("pin.move",second).text("revision") == "4"
+    let moved = t.state()
+    visible_steps(mut t,"replay",["filtered","reduced","movement","replay","back","npc-draft"])
+    assert t.state() == moved
+    let incoming = named("Mara Venn").s("text","North Bridge")
+    let conflict = edit(t.binding,"conflict",guards(["npc:n7"],"1"),obj().put("npc:n7",incoming)).s("actor","agent")
+    assert t.cli("campaign.edit",conflict).text("revision") == "5"
+    let before = t.state()
+    visible_steps(mut t,"conflict",["blocked","comparison","resolved"])
+    assert t.state() == before && t.body("npc:n7") == incoming
+    visible_steps(mut t,"save",["saved","close","cancel"])
+    let local = named("Mara Venn").s("text","East Ferry")
+    let final = before.get("rows").put("npc:n7",row("npc:n7",local).s("version","6"))
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+}

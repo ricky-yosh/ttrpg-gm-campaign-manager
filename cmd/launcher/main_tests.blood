@@ -8,7 +8,8 @@ test "Finder and create accept one absolute package path without traversal" {
     for name in ["", "  ", ".campaign", ".private", "../Other", "a/b", "two\nlines"] {
         assert (try destination("/GM", name)).is_err()
     }
-    for bad in ["Game.campaign", "/GM/Note", "/GM/../Game.campaign", "/.campaign", "/GM/a\tb.campaign"] {
+    for bad in ["Game.campaign", "/GM/Note", "/GM/../Game.campaign", "/.campaign", "/GM/a\tb.campaign",
+                "/GM/Outer.campaign/Nested.campaign", "/GM/Outer.CAMPAIGN/Nested.campaign"] {
         assert (try existing(bad)).is_err()
     }
 }
@@ -39,5 +40,92 @@ test "headless chooser routes only deliberate open and create requests" {
         assert s.pending.is_none()
         assert r.send(mut s, 1, .Quit, update)
         assert r.should_exit()
+    }
+}
+
+test "opening failures identify quarantine, uncertain writes and launch errors without raw detail" {
+    let recovery = open_failure("storage.corrupt", false)
+    assert recovery.contains("quarantined") && recovery.contains("verified backup")
+    assert open_failure("package.invalid", false).contains("unsupported")
+    assert open_failure("ipc.identity", false).contains("lock files")
+    assert open_failure("storage.unknown", false).contains("receipt")
+    assert open_failure("storage.write_failed", false).contains("permissions")
+    let denied = open_failure("access.denied", false)
+    assert denied.contains("denied") && !denied.contains("created")
+    let message = open_failure("PRIVATE-MARKER", true)
+    assert message.starts_with("Campaign created.") && !message.contains("PRIVATE-MARKER")
+}
+
+test "an occupied destination preserves the original bytes and the pending campaign name" {
+    provide { std.sys.Host, vault.Native } {
+        let temp = std.r#test.TempDir.with_prefix("cgm-launcher-")?
+        defer temp.close()?
+        let path = temp.join("Table.campaign")?
+        let folder = std.path.parent(path)?
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text("$path/sentinel", "unchanged")?
+        let s = State { browser: launchpad.open(folder, false), visible: true }
+        s.name.set("Table")
+        assert !create(mut s, path)
+        assert s.message.contains("unused name") && s.name.value == "Table"
+        assert std.sys.Fs.read_text("$path/sentinel")? == "unchanged" && std.sys.Fs.list(path)?.len() == 1
+        assert s.browser.pending && s.pending.is_none()
+        launchpad.load(mut s.browser)
+        s.name.set("Another")
+        let other = destination(folder, s.name.value)?
+        assert create(mut s, other.path)
+        assert s.name.value.is_empty() && s.pending.is_none()
+        launchpad.load(mut s.browser)
+        let chosen = launchpad.update(mut s.browser, .Choose { folder, name: "Another.campaign" })
+        assert chosen == .Some(other.path)
+    }
+}
+
+priv fn chooser(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "the private chooser names blocked controls and dispatches keyboard Create and pointer Open" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Game.campaign")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        let scene = ui.Scene.open<Msg>(128, 500.0, 360.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let field = body.child("new").child("name")
+        let button = body.child("new").child("create")
+        let first = body.child("files-/GM-0").child("file-0")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.a11y.speak(field).contains("New campaign name")
+        assert scene.a11y.speak(button).contains("Enter a campaign name")
+        scene.input_with(mut s, .Activate(button), chooser, handle)
+        assert s.pending.is_none()
+        s.name.set("River")
+        s.theme = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, reduced: true, scale: 2.0 })
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let .Some(action) = scene.rect_of(button) else { assert false; return }
+        let .Some(input) = scene.rect_of(field) else { assert false; return }
+        assert action.x + action.w <= 500.0 && input.w > 0.0 && input.x + input.w <= action.x
+        scene.input_with(mut s, .Focus(button), chooser, handle)
+        scene.input_with(mut s, .Key { key: .Space }, chooser, handle)
+        let request = std.mem.take(mut s.pending) ?? Request { path: "" }
+        assert request.create && request.path == "/GM/River.campaign"
+        assert scene.a11y.speak(first).contains("Game.campaign")
+        let .Some(row) = scene.rect_of(first) else { assert false; return }
+        scene.input_with(mut s, .Down { x: row.x + 3.0, y: row.y + 3.0 }, chooser, handle)
+        scene.input_with(mut s, .Up { x: row.x + 3.0, y: row.y + 3.0 }, chooser, handle)
+        let opened = std.mem.take(mut s.pending) ?? Request { path: "" }
+        assert !opened.create && opened.path == "/GM/Game.campaign"
+        s.visible = false
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Create, mut cmds)
+        update(mut s, .Browse(.Choose { folder: "/GM", name: "Game.campaign" }), mut cmds)
+        assert s.pending.is_none() && s.name.value == "River"
     }
 }

@@ -1,0 +1,102 @@
+namespace trial;
+
+// A new process and one real GM data channel. Compare state independently
+// of the read result. Never include private card bytes in the event trace.
+priv fn read_card(mut t: Trial, req: J, expected: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = service_state(mut t)
+    let value = t.gm_data("record.preview",req)
+    assert service_state(mut t) == before
+    assert value.len() == 2 && value.text("summary") == expected && expected.len() <= 512
+    if expected == "Record unavailable" {
+        assert value.get("validity").value.is_null()
+    } else {
+        let validity = value.get("validity")
+        assert validity.text("token").len() == 64 && validity.text("revision") == before.get("head").text("revision")
+    }
+    value
+}
+
+priv fn preview_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let bodies = json(r#"{
+        "session:ferry":{"name":"The Last Ferry","links":["npc:n7","location:mill","thread:missing","item:book","note:clue","encounter:bridge","faction:guild"]},
+        "npc:n7":{"name":"Mara Venn","text":"Miller","links":["location:mill"],"publicLabel":"Not the heading"},
+        "npc:twin":{"name":"Mara Venn","text":"Sailor"},
+        "npc:chair":{"name":"Chair"},
+        "npc:nell":{"name":"Nell"},
+        "location:mill":{"name":"Old Watermill","text":"River district","links":["npc:n7","npc:nell"]},
+        "thread:missing":{"name":"The missing apprentice","links":["npc:nell"]},
+        "item:book":{"name":"Ledger","links":["npc:n7"]},
+        "note:clue":{"session":"session:ferry","text":"Private clue"},
+        "faction:guild":{"name":"Millers’ Guild"},
+        "affiliation:member":{"npc":"npc:n7","faction":"faction:guild","kind":"membership","role":"Treasurer"},
+        "affiliation:friend":{"npc":"npc:chair","faction":"faction:guild","kind":"friendly","role":"Chair"},
+        "encounter:bridge":{"name":"Crossing","turn":1,"participants":[{"actor":"npc:n7"},{"actor":"npc:nell","stats":"secret","conditions":["tired"]}]}
+    }"#)
+    let seed = edit(t.binding,"seed",guards(bodies.keys(),"0").s("members:guild","0"),bodies)
+    let _ = t.cli("campaign.edit",seed)
+    let method = "record.preview"
+    assert !strings(t.data.get("catalog.methods")).contains(method)
+    t.data.deny("catalog.describe",obj().s("method",method),"method.not_found")
+    t.data.deny(method,target("npc:n7"),"access.denied")
+    assert strings(t.gm_data("catalog.methods",obj())).contains(method)
+    let spec = t.gm_data("catalog.describe",obj().s("method",method))
+    assert spec.yes("readOnly")
+    let link = obj().s("source","session:ferry").s("relation","links").s("expected","1")
+    let checks: Vec<(str,str)> = [
+        ("npc:n7","NPC\nMara Venn\nOld Watermill\nMillers’ Guild · Treasurer\nMiller"),
+        ("location:mill","Location\nOld Watermill\nMara Venn\nNell\nRiver district"),
+        ("thread:missing","Story thread\nThe missing apprentice\nNell"),
+        ("item:book","Item\nLedger\nMara Venn"),
+        ("faction:guild","Faction\nMillers’ Guild\nMara Venn"),
+        ("note:clue","Session note\nThe Last Ferry\nPrivate clue"),
+        ("encounter:bridge","Encounter\nCrossing\nTurn · Nell"),
+    ]
+    for check in checks {
+        let (id,words) = check
+        let query = link.s("target",id)
+        let value = read_card(mut t,query,"GM only · $words")
+        assert valid(spec.get("params"),query) && valid(spec.get("result"),value)
+    }
+    let inverse = link.s("source","npc:n7").s("relation","incoming").s("target","session:ferry")
+    let _ = read_card(mut t,inverse,"GM only · Session\nThe Last Ferry\nMara Venn\nOld Watermill")
+    let member = link.s("source","faction:guild").s("relation","member")
+    let original = read_card(mut t,member.s("target","npc:n7"),"GM only · ${checks[0].1}")
+    let _ = read_card(mut t,target("npc:twin"),"GM only · NPC\nMara Venn\nSailor")
+    for query in [member.s("target","npc:chair"),link.s("target","npc:twin"),link.s("target","npc:missing"),
+        inverse.s("relation","links"),inverse.s("expected","2"),inverse.s("source","npc:chair")] {
+        let _ = read_card(mut t,query,"Record unavailable")
+    }
+    t.editor.deny(method,inverse.s("draft","private"),"invalid.params")
+    let _ = t.cli("npc.update",rename_npc(t,"rename",1,"River"))
+    let updated = read_card(mut t,link.s("target","npc:n7"),"GM only · NPC\nRiver\nOld Watermill\nMillers’ Guild · Treasurer\nMiller")
+    assert updated.get("validity") != original.get("validity")
+    let unlinked = bodies.get("session:ferry").put("links",words(["item:book"]))
+    let versions = guards(bodies.keys(),"1").s("npc:n7","2")
+    let _ = t.cli("campaign.edit",edit(t.binding,"unlink",versions,obj().put("session:ferry",unlinked)))
+    let _ = read_card(mut t,link.s("target","npc:n7").s("expected","3"),"Record unavailable")
+    let deleted = obj().put("session:ferry",unlinked.put("links",array([]))).put("item:book",J {})
+    let _ = t.cli("campaign.edit",edit(t.binding,"unlink-delete",versions.s("session:ferry","3").s("linksitem:book","1"),deleted))
+    let _ = read_card(mut t,target("item:book"),"Record unavailable")
+    assert t.status().text("mode") == "stopped"
+    let saved = t.state()
+    let _ = t.reopen(saved,false)
+    let _ = read_card(mut t,target("session:ferry"),"GM only · Session\nThe Last Ferry")
+    // Repeat with the actual lab receiver. The ordered lease barriers must
+    // see no frame and the approved private Next pixels must stay intact.
+    let _ = t.clue()
+    t.begin_view()
+    let _ = t.publish()
+    let live = t.status()
+    let _ = read_card(mut t, target("note:clue"), "GM only · Session note\nThe Last Ferry\nPrivate clue")
+    assert t.status() == live
+    t.quiet()
+    t.pause()
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let _ = read_card(mut t, member.s("target","npc:n7"), "GM only · NPC\nRiver\nOld Watermill\nMillers’ Guild · Treasurer\nMiller")
+    assert t.status() == held
+    t.preview(proof,plane(B,0))
+    t.quiet()
+    t.end_view()
+    event("J2-C.1 saved previews",obj().n("kinds",8).n("previewCommits",0))
+}

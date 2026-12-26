@@ -1,0 +1,31 @@
+namespace ipc;
+
+/// A FIFO holds one newline-delimited binding only in kernel memory.
+/// Its name is a fresh, non-secret identifier, unrelated to the proof.
+pub fn offer_binding(mut server: Server, caller: str, binding: str) -> str
+    needs { Native } fails { contract.Problem } {
+    verify(server)?
+    if server.handoff >= 0 { fail issue("owner.busy") }
+    if !caller.starts_with("delegate-") || caller.len() != 41 || !valid_nonce(caller[9..41]) ||
+        binding.contains("\n") || binding.is_empty() || binding.len() >= 8192 { fail issue("invalid.params") }
+    let name = "${server.identity}.grant.${caller[9..41]}"
+    let buf: [u8; 256] = [0; 256]
+    let size = Native.path(server.anchor.runtime, mut buf)
+    let root = returned_text(buf, size)?
+    let fd = Native.offer(server.anchor.runtime, name, "$binding\n")
+    if fd < 0 { fail issue("ipc.unavailable") }
+    server.handoff = fd
+    server.pipeName = name.clone()
+    "$root/$name"
+}
+
+pub fn binding_pending(server: Server) -> bool needs { Native } {
+    server.handoff >= 0 && Native.pending_binding(server.handoff) != 0
+}
+
+pub fn end_binding(mut server: Server) needs { Native } {
+    if server.handoff < 0 { return }
+    Native.retire_binding(server.anchor.runtime, server.pipeName, server.handoff)
+    server.handoff = -1
+    server.pipeName = ""
+}

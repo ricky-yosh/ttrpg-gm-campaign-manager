@@ -1,0 +1,122 @@
+namespace desktop;
+
+priv fn split_link_fixture() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.width = 1460.0
+    s.height = 1200.0
+    s.links.binding = "synthetic"
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].handle = 100
+    s.hosts.entries[0].info.focused = true
+    s.c.cache.rows.insert("npc:ash", contract.Row { id:"npc:ash", version:"1", body:r#"{"name":"Ash"}"# })
+    s.c.cache.rows.insert("session:s", contract.Row {
+        id:"session:s", version:"1", body:r#"{"name":"Inn","links":["npc:ash"]}"#,
+    })
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    s
+}
+
+test "J2-C.2 inspect a parked split without activating it, Escape, transfer and detached focus" {
+    let s = split_link_fixture()?
+    let source = s.active
+    let area = layout_area(s)
+    let pane = gmlayout.current_pane(s.layout)
+    assert gmlayout.split(mut s.layout, pane, .Right, gmlayout.Binding { kind:.Map }, area)
+    materialize(mut s)
+    let writing = s.active
+    assert writing != source && s.tab == .Map
+    let origin = ticket(s, 1, source)
+    assert link_access(s, origin)
+    let .Some(parked) = s.editors.get_view(source) else { assert false; return }
+    let node = gmforms.preview_links(parked.forms)[0].node
+    let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, layout_pass)
+    let .Some(rect) = scene.rect_of(node) else { assert false; return }
+    let focused = scene.focused()
+    scene.input_with(mut s, .Move { x: rect.x + 6.0, y: rect.y + 6.0 }, layout_pass, layout_input)
+    assert scene.hovered() == node
+    provide { routing.Native } {
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 100)
+        assert s.links.owner == origin && s.links.node.is_none() && s.active == writing
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 400)
+        assert s.links.node == node && s.active == writing && gmlayout.active(s.layout) == writing
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, layout_pass)
+        let key = ui.key("root").child("arrangement").child("link-layer").child("card")
+        assert scene.rect_of(key).is_some() && scene.a11y.speak(node).contains("Loading")
+        assert scene.focused() == focused && s.ordinary.is_none() && s.privateCall.is_none()
+        cancel(mut s)
+        assert s.links.node.is_none() && s.active == writing
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 900)
+        assert s.links.node.is_none()
+    }
+    assert gmlayout.activate(mut s.layout, source)
+    materialize(mut s)
+    assert gmlayout.detach(mut s.layout, source, 2)
+    declare(mut s.hosts, 2, source, .Mounted)
+    remount(mut s.hosts, source)
+    materialize(mut s)
+    let side = ticket(s, 2, source)
+    s.hosts.entries[0].info.focused = false
+    s.focused = false
+    s.hosts.entries[1].info.focused = true
+    assert !link_access(s, origin) && link_access(s, side) && s.active == writing
+    s.hosts.entries[1].info.focused = false
+    assert !link_access(s, side)
+    s.hosts.entries[1].info.focused = true
+    remount(mut s.hosts, source)
+    let newer = ticket(s, 2, source)
+    assert !link_access(s, side) && link_access(s, newer)
+    assert link_stamp("synthetic", side) != link_stamp("synthetic", newer)
+}
+
+test "J2-C.2 Back from another window restores the initiating link on its own host" {
+    let s = split_link_fixture()?
+    let source = s.active
+    let area = layout_area(s)
+    let pane = gmlayout.current_pane(s.layout)
+    assert gmlayout.split(mut s.layout, pane, .Right, gmlayout.Binding { kind:.Records, target:"npc:ash" }, area)
+    let target = gmlayout.active(s.layout)
+    client.edit_for(mut s.c, target, "npc:ash", r#"{"name":"Unsaved Ash"}"#)?
+    materialize(mut s)
+    assert gmlayout.detach(mut s.layout, target, 2)
+    declare(mut s.hosts, 2, target, .Mounted)
+    remount(mut s.hosts, target)
+    materialize(mut s)
+    assert s.active == source
+    s.hosts.dispatch = ticket(s, 1, source)
+    assert link_action(mut s)
+    let input = gmforms.PreviewInput {
+        host:s.links.stamp.clone(), now:1, keyboard:true, visible:gmforms.preview_links(s.forms),
+    }
+    input.focus = input.visible[0].node
+    assert gmforms.inspect_links(mut s.forms, s.c, input)
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .Follow(input.visible[0].clone()))?
+    let _ = gmforms.inspect_links(mut s.forms, s.c, input)
+    let .Some(read) = gmforms.pending_preview(s.forms, s.c) else { assert false; return }
+    gmforms.preview_sent(mut s.forms)
+    let reply = contract.Preview { summary:"GM only · NPC\nAsh", validity:.Some(contract.PreviewValidity {
+        token:std.text.repeat("a", 64), revision:"1",
+    }) }
+    assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, input.host, read.ticket, read.request, reply)?
+    assert gmforms.awaiting_visit(s.forms)
+    let commands = ui.Cmds.new<Msg>()
+    route_link(mut s, mut commands)?
+    assert s.active == target && gmforms.selected(s.forms) == "npc:ash" && commands.is_empty()
+    assert s.hosts.focus.remove(target).is_some()
+    s.hosts.entries[0].info.focused = false
+    s.hosts.entries[1].info.focused = true
+    s.hosts.dispatch = ticket(s, 2, target)
+    assert link_action(mut s)
+    let _ = gmforms.update(mut s.forms, mut s.c, s.ctx, .ReturnLink)?
+    assert gmforms.awaiting_visit(s.forms)
+    route_link(mut s, mut commands)?
+    assert s.active == source && gmforms.selected(s.forms) == "session:s" && commands.is_empty()
+    assert s.hosts.focus.get_view(source) is .Some(pending) && pending.field == input.focus
+    assert client.draft(s.c, target, "npc:ash") is .Some(draft) && draft.local.contains("Unsaved Ash")
+    assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none()
+}

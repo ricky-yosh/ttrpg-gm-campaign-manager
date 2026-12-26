@@ -4,6 +4,7 @@ priv fn render_seed(t: Trial, records: J) needs { OS, std.sys.Fs, std.sys.Env } 
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
 }
 priv fn render_apply(mut t: Trial, key: str, version: str, operations: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    t.ensure_editor()
     let request = obj().s("map","map:m").s("version","1").s("sceneVersion",version).put("operations",operations)
     let offer = t.cli("map.propose",request)
     let ref = offer.only(["id","version"])
@@ -57,7 +58,8 @@ priv fn render_lane(root: str, label: str, x: u64, end: u64) -> J needs { OS, st
     assert changed.get("body") != clue.get("body") && s.check("move").yes("stale")
     s.trial.control.deny("presenter.resume",old,"conflict.version")
     assert s.check("stale-after-apply").text("mode") == "paused"
-    let undo = reversal(s.trial,"undo-move","move")
+    s.trial.ensure_editor()
+    let undo = reversal(s.trial,"undo-move","move").s("reviewedHead",changed.text("version"))
     let receipt = s.trial.control.call("history.undo",undo)
     let restored = s.trial.gm_data("record.get",by_id("scene:m"))
     assert restored.get("body") == clue.get("body") && restored.get("version") == receipt.get("revision")
@@ -158,6 +160,7 @@ priv fn render_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
         "fog-large" => render_fog(root,2048),
         "cards" => render_cards(root,false),
         "cards-delivery" => render_cards(root,true),
+        "portraits" => render_portraits(root),
         _ => { assert false },
     }
 }

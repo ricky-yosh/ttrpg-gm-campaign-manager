@@ -85,7 +85,24 @@ test "owner-bound offers refuse changed peers before sending GM proof" {
     assert offer.proof == "private" && offer.capabilities.is_empty()
     expected.proof = ""
     let read = bound_offer(expected, "p", "new-owner")?
-    assert read.proof.is_empty() && read.capabilities == ["state.read"]
+    assert read.proof.is_empty() && read.capabilities.contains("state.read") && !read.capabilities.contains("state.write")
     assert read.campaign == "c" && read.epoch == "e"
     assert (try bound_offer(expected, "other", "n")).is_err()
+}
+
+test "a missing proposal reply is uncertain and a mismatched offer cannot confirm the decision" {
+    let problem = contract.Problem { kind: "ipc.closed" }
+    for method in ["proposal.submit", "proposal.replace", "proposal.withdraw"] {
+        assert lost(method, problem).kind == "write.uncertain"
+    }
+    assert lost("proposal.get", problem).kind == "ipc.closed"
+    let request = r#"{"target":"npc:n","key":"offer"}"#
+    let result = r#"{"key":"offer","offer":"0123456789abcdef0123456789abcdef","version":"1","target":"npc:n","outcome":"pending"}"#
+    assert correlated("proposal.submit", request, result, binding())
+    assert !correlated("proposal.submit", request, result.replace("npc:n", "npc:b"), binding())
+    assert !correlated("proposal.submit", request, result.replace("pending", "rejected"), binding())
+    assert !correlated("proposal.submit", request, result.replace(r#""1""#, r#""2""#), binding())
+    assert correlated("proposal.receipt", request, result, binding())
+    assert correlated("proposal.receipt", request, "null", binding())
+    assert !correlated("proposal.receipt", r#"{"key":"other"}"#, result, binding())
 }

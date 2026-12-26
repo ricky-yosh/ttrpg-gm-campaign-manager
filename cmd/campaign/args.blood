@@ -143,6 +143,11 @@ priv fn npc(words: Vec<str>) -> Request fails { contract.Problem } {
     Request { method: "npc.update", params: std.json.encode(rename) }
 }
 
+// The linked GM data client shares the catalog with the ordinary CLI.
+priv fn ordinary_method(method: str) -> bool {
+    method != "record.preview" && method != "terrain.tile"
+}
+
 priv fn request(words: Vec<str>) -> Request fails { contract.Problem } {
     if words.is_empty() { fail invalid() }
     let count = words.len()
@@ -170,24 +175,26 @@ priv fn request(words: Vec<str>) -> Request fails { contract.Problem } {
         "history" => history(words)?
         "undo" | "redo" => reversal(words)?
         "edit" if count == 2 => Request { method: "campaign.edit", params: words[1].clone() }
-        "map" | "assets" | "media" if count == 3 => {
+        "proposal" if count == 3 && (words[1] == "get" || words[1] == "receipt") => {
+            let params: Map<str, str> = Map.new()
+            params.insert(if words[1] == "get" { "offer" } else { "key" }, words[2].clone())
+            Request { method: "proposal.${words[1]}", params: std.json.encode(params) }
+        }
+        "proposal" | "map" | "assets" | "media" | "pin" | "token" | "fog" | "record" | "layer" | "placement" |
+        "source" | "terrain" if count == 3 => {
             let method = if words[0] == "map" && words[1] == "replace-image" {
                 "map.replaceImage"
             } else if words[0] == "media" && words[1] == "put-part" {
                 "media.putPart"
+            } else if words[0] == "media" && words[1] == "export-part" {
+                "media.exportPart"
             } else if words[0] == "media" && words[1] == "get-part" {
                 "media.getPart"
             } else {
                 "${words[0]}.${words[1]}"
             }
-            if !catalog.has(method) { fail invalid() }
+            if !ordinary_method(method) || !catalog.has(method) { fail invalid() }
             Request { method: move method, params: words[2].clone() }
-        }
-        "pin" | "token" if count == 3 && words[1] == "move" => Request {
-            method: "${words[0]}.move", params: words[2].clone(),
-        }
-        "fog" if count == 3 && words[1] == "edit" => Request {
-            method: "fog.edit", params: words[2].clone(),
         }
         _ => fail invalid()
     }

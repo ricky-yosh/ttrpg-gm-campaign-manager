@@ -1,0 +1,137 @@
+namespace desktop;
+
+/// An owner reply settles the original submission even if focus moved.
+/// Do not activate, navigate or raise a host to deliver its completion.
+priv fn editor_reply(mut s: State, editor: u64, space: u64, port: Port, result: gmview.Reply) {
+    if port == .Proposals {
+        proposal_reply(mut s, result)
+        return
+    }
+    let prior = s.active
+    if editor != 0 && editor != prior && !exchange(mut s, editor) { return }
+    let moved = space != 0 && space != s.space && port == .Activity
+    if moved {
+        if s.panels.remove(space) is .Some(saved) {
+            std.mem.swap(mut s.activity, mut saved.activity)
+            std.mem.swap(mut s.c.panel, mut saved.panel)
+            reply(mut s, port, result) catch { e => s.notice = explain(e.kind) }
+            std.mem.swap(mut s.activity, mut saved.activity)
+            std.mem.swap(mut s.c.panel, mut saved.panel)
+            s.panels.insert(space, move saved)
+        }
+    } else if port != .History || (space == 0 || space == s.space) {
+        reply(mut s, port, result) catch { e => s.notice = explain(e.kind) }
+    }
+    if prior != s.active { let _ = exchange(mut s, prior) }
+    if result.error.is_empty() && result.method == "history.clearUndo" {
+        for id in gmlayout.editors(s.layout) {
+            if s.editors.remove(id) is .Some(e) {
+                gmauthor.clear_reversals(mut e.author)
+                s.editors.insert(id, move e)
+            }
+        }
+    }
+    close_reply(mut s, editor, result)
+    s.changed = true
+}
+
+priv fn reject_request(mut s: State, req: Request, kind: str) {
+    editor_reply(mut s, req.editor, req.space, req.port, gmview.Reply { method: req.method.clone(), error: kind.clone() })
+}
+
+priv fn reject_outgoing(mut s: State, item: Outgoing, kind: str) {
+    editor_reply(mut s, item.editor, item.space, item.port, gmview.Reply { method: item.method.clone(), error: kind.clone() })
+}
+
+priv fn restricted_edit(c: client.State, item: Outgoing) -> bool fails { contract.Problem } {
+    if item.effect is .Save(edit) { return client.eligibility(c, edit)? }
+    if item.effect is .Call { method, .. } && method == "art.eligibility" {
+        if item.port != .Map { fail issue("access.denied") }
+        return true
+    }
+    false
+}
+
+/// Reserve the real data worker only when the trusted control channel can
+/// send immediately. Transport failure after reservation is uncertain.
+priv fn issue_control(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, item: Outgoing)
+    needs { ipc.Native, routing.Native } fails { contract.Problem } {
+    if !s.safe || !s.ctrl.trusted || item.generation != s.ctx.generation || !client.ready(s.c) ||
+        (item.ticket.host != 0 && !mounted(s, item.ticket)) || !routing.guard() {
+        reject_outgoing(mut s, item, "access.denied")
+        return
+    }
+    let request = try {
+        let method = "record.eligibility"
+        let params = match item.effect {
+            .Save(edit) => gmdata.controlled(mut link, mut s.c, item.editor, edit)?
+            .Call { method: op, params: raw, key } => {
+                if item.port != .Map || op != "art.eligibility" { fail issue("access.denied") }
+                method = "art.eligibility"
+                gmdata.controlled_art(mut link, s.c, item.editor, raw, key)?
+            }
+            _ => fail issue("access.denied")
+        }
+        Request { method, params, editor: item.editor, space: item.space, port: item.port }
+    } catch { e => { reject_outgoing(mut s, item, e.kind); return } }
+    s.destination = item.port
+    s.destinationSpace = item.space
+    s.pendingEditor = item.editor
+    s.ready = false
+    s.writing = true
+    s.changed = true
+    send(mut s.ctrl, mut channel, move request)?
+}
+
+/// A single reader owns the remote transfer cursor until it finishes.
+/// An interrupted host never lends its partial byte sequence to a sibling.
+priv fn pause_reader(mut s: State) {
+    let reader = std.mem.replace(mut s.reader, 0)
+    if reader == 0 { return }
+    if reader == s.active { gmmap.interrupt_reader(mut s.board) }
+    else if s.editors.remove(reader) is .Some(e) {
+        gmmap.interrupt_reader(mut e.board)
+        s.editors.insert(reader, move e)
+    }
+}
+
+priv fn load_media(mut s: State, mut link: gmdata.Link) {
+    let ids = gmlayout.editors(s.layout)
+    if ids.is_empty() { return }
+    let start: u64 = 0
+    for i in 0..ids.len() {
+        if s.reader == ids[i] { start = i; break }
+        if ids[i] == s.mediaAfter { start = i + 1 }
+    }
+    for offset in 0..ids.len() {
+        let editor = ids[(start + offset) % ids.len()]
+        if editor_area(s, editor).is_none() || !layout_access(s, editor) {
+            if s.reader == editor { pause_reader(mut s) }
+            continue
+        }
+        let prior = s.active
+        if !exchange(mut s, editor) { continue }
+        let tab = s.tab
+        let effect = match tab {
+            .Records => gmforms.media(mut s.forms, s.c, s.ctx)
+            .Map => gmmap.media(mut s.board, s.c)
+            _ => gmview.Effect.None
+        }
+        if prior != editor { let _ = exchange(mut s, prior) }
+        let method = match effect {
+            .Call { method, .. } => method.clone()
+            .Thumbnail(_) => "image.thumbnail"
+            _ => ""
+        }
+        if method.is_empty() {
+            if s.reader == editor { pause_reader(mut s) }
+            continue
+        }
+        if tab != .Map || s.reader != editor { pause_reader(mut s) }
+        if tab == .Map { s.reader = editor }
+        s.mediaAfter = editor
+        let port: Port = if tab == .Map { .Map } else { .Records }
+        submit(mut s, mut link, Outgoing { editor, port, method, effect: move effect, generation: s.ctx.generation })
+        return
+    }
+}

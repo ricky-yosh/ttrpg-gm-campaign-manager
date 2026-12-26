@@ -1,0 +1,29 @@
+namespace gmforms;
+
+priv fn can_read(f: Form) -> bool {
+    let k = kind(f.base.id)
+    !f.deleting && (k == "session" || k == "note" || (k == "encounter" && !f.people.is_empty()))
+}
+
+/// A display choice belongs to this parked form. It never replaces the
+/// editable fields, commits their contents or requests a player frame.
+priv fn read_action<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let k = kind(s.form.base.id)
+    let action = if s.form.reading.contains("document") { "Edit $k" }
+        else if k == "encounter" { "Show initiative" } else { "Read $k" }
+    gmstyle.action(mut v, s.theme, "mode", action, gmstyle.Control { role: .Command, w: .Fill }, send(.Document))
+}
+
+priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>) {
+    let t = s.theme
+    if kind(s.form.base.id) == "note" {
+        gmstyle.text(mut v, t, "parent", "Session · ${label(s, c, s.form.session)}", .Status)
+    }
+    let notes = value(s.form, "text")
+    gmstyle.text(mut v, t, "section", "Private notes", .Title)
+    gmstyle.text(mut v, t, "notes", if notes.is_empty() { "No notes yet." } else { notes }, .Text)
+    let name = value(s.form, "publicLabel")
+    let description = value(s.form, "publicDescription")
+    if !name.is_empty() { gmstyle.text(mut v, t, "label", "Public label · $name", .Text) }
+    if !description.is_empty() { gmstyle.text(mut v, t, "description", "Public description · $description", .Text) }
+}

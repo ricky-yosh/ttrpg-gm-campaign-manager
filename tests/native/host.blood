@@ -27,6 +27,7 @@ pub struct Trial {
     sink: Stream = Stream {},
     generation: str = "",
     deadline: u64 = 0,
+    fence: u64 = 0,
     started: Vec<J> = [],
     parts: str = "",
     swaps: Vec<J> = [],
@@ -72,7 +73,9 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     if t.window_probe {
         assert mac() && !t.debug
         let (adapter, child) = pair(true)
-        let gm = command(t.root,[probe("gm"),t.path.clone()])
+        let visible = env("TRIAL_SUITE") == "gm-visible"
+        let gm = command(t.root,[probe(if visible { "gm-visible" } else { "gm" }),t.path.clone()])
+        if visible { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
         gm.pass = [clients[0],child]
         t.window = gm.start()
         t.window.close_in()

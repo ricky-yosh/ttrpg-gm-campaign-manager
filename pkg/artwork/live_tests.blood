@@ -1,0 +1,188 @@
+namespace artwork;
+
+priv fn bridge(needle: str) -> Map<str, contract.Row> {
+    let rows = clue()
+    let m = maps.MapRecord {
+        name: needle.clone(), width: 4, height: 4, image: HASH, publicImage: true, fogWidth: 4, fogHeight: 4,
+    }
+    set_row(mut rows, "map:m", std.json.encode(m))
+    set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"f800"}"#)
+    set_row(mut rows, "token:t", std.json.encode(maps.Token {
+        map: "map:m", x: 0, y: 0, hidden: false, label: needle.clone(),
+    }))
+    set_row(mut rows, "token:hidden", std.json.encode(maps.Token {
+        map: "map:m", x: 2, y: 1, hidden: true, label: needle.clone(),
+    }))
+    set_row(mut rows, "pin:secret", std.json.encode(maps.Pin {
+        map: "map:m", x: 1, y: 1, hidden: false, label: needle.clone(),
+    }))
+    rows
+}
+
+priv fn approved(rows: Map<str, contract.Row>, token: str, reveal: bool) -> LiveMap fails { contract.Problem } {
+    let choice = LiveSelection { token: token.clone(), reveal, bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]] }
+    live_map(rows, "map:m", choice) { hash =>
+        if hash == HASH { .Ok(std.bytes.of_str("P6\n4 4\n255\naaaabbbbccccddddeeeeffffgggghhhhiiiijjjjkkkkllll")) }
+        else { .Err(invalid()) }
+    }?
+}
+
+test "J3-V.1 one approved token moves over fixed public pixels, only the held drag shows distance" {
+    let live = approved(bridge("SECRET"), "token:t", false)?
+    let b = live.basis
+    let base = std.text.from_hex(live.exposed)?
+    let dark = std.text.repeat("112c2d", 11)
+    assert live.pixels == "00665e616262626263636363646464$dark"
+    assert live.exposed == "616161616262626263636363646464$dark"
+    let origin = maps.Point { x: 0, y: 0 }
+    b.x = 1
+    assert live_frame(b, base, .Some(origin))? == "ffffff00665e626263636363646464$dark"
+    b.x = 2
+    assert live_frame(b, base, .Some(origin))? == "ffffffffffff00665e636363646464$dark"
+    b.x = 3
+    assert live_frame(b, base, .None)? == "61616161626262626300665e646464$dark"
+}
+
+test "J3-V.2 exposure contains only approved ground and never unmasks another actor or marker" {
+    let a = approved(bridge("SECRET-A"), "token:t", true)?
+    let z = approved(bridge("SECRET-B"), "token:t", true)?
+    assert a.pixels == z.pixels && a.exposed == z.exposed
+    assert !std.json.encode(a.basis).contains("SECRET")
+    assert !a.dependencies.contains("token:hidden") && !a.dependencies.contains("pin:secret")
+    assert a.dependencies.contains("token:t") && a.dependencies.contains("fog:f")
+    let dark = std.text.repeat("112c2d", 5)
+    assert a.exposed == "616161616262626263636363646464646565656566112c2d112c2d112c2d686869$dark"
+    let b = a.basis
+    let base = std.text.from_hex(a.exposed)?
+    b.fog.cells = "fc00"
+    assert live_frame(b, base, .None)? == "00665e616262626263636363646464646565$dark$dark"
+    b.fog.cells = "fe20"
+    assert live_frame(b, base, .None)? == "00665e616262626263636363646464646565656566112c2d112c2d112c2d686869$dark"
+    let only = approved(bridge("SECRET"), "", true)?
+    assert only.pixels.starts_with("616161") && !only.dependencies.contains("token:t")
+}
+
+test "J3-V.3 hidden subjects, unapproved footprints, corner cuts and between-sample crossings are refused" {
+    let rows = bridge("SECRET")
+    assert (try approved(rows, "", false)).is_err()
+    assert (try approved(rows, "token:hidden", true)).is_err()
+    assert (try approved(rows, "pin:secret", true)).is_err()
+    let b = approved(rows, "token:t", true)?.basis
+    let start = maps.Point { x: 0, y: 0 }
+    let end = maps.Point { x: 3, y: 0 }
+    check_path(b, start, end)?
+    check_path(b, end, start)?
+    b.fog.cells = "bfff"
+    assert (try check_path(b, start, end)).is_err()
+    assert (try check_path(b, end, start)).is_err()
+    assert (try check_path(b, start, maps.Point { x: 1, y: 1 })).is_err()
+    b.fog.cells = "ffff"
+    assert (try check_path(b, start, maps.Point { x: 3, y: 1 })).is_err()
+    b.radius = 1
+    assert (try check_path(b, start, start)).is_err()
+    let near = maps.Point { x: 1, y: 1 }
+    assert (try check_path(b, near, near)).is_err()
+    set_row(mut rows, "token:t", r#"{"map":"map:m","x":1,"y":1,"hidden":false}"#)
+    assert (try approved(rows, "token:t", true)).is_err()
+    set_row(mut rows, "token:t", r#"{"map":"map:m","x":1,"y":0,"hidden":false,"target":"npc:n"}"#)
+    set_row(mut rows, "npc:n", r#"{"name":"private"}"#)
+    assert (try approved(rows, "token:t", true)).is_err()
+}
+
+test "J3-V.2 a transparent selected placement never reads the omitted scan or private layer below" {
+    let rows = bridge("PRIVATE")
+    set_row(mut rows, "stack:m", r#"{"map":"map:m","children":["layer:public","layer:private"]}"#)
+    set_row(mut rows, "layer:public", r#"{"map":"map:m","kind":"artwork","name":"Front","children":["placement:front"]}"#)
+    set_row(mut rows, "layer:private", r#"{"map":"map:m","kind":"artwork","name":"PRIVATE","children":["placement:back"]}"#)
+    set_row(mut rows, "placement:front", r#"{"source":"source:a","x":1,"y":1,"eligible":true}"#)
+    set_row(mut rows, "placement:back", r#"{"source":"source:b","x":1,"y":1}"#)
+    let hash = std.text.repeat("a", 64)
+    set_row(mut rows, "source:a", std.json.encode(maps.Source { width: 2, height: 1, digest: hash.clone() }))
+    for hidden in ["b", "c"] {
+        set_row(mut rows, "source:b", std.json.encode(maps.Source {
+            width: 2, height: 1, digest: std.text.repeat(hidden, 64),
+        }))
+        let bytes = std.text.from_hex("43474d5247424131000000020000000100000000ffcc00ff")?
+        let choice = LiveSelection { reveal: true, art: ["placement:front"], omitImage: true }
+        let live = live_map(rows, "map:m", choice) { digest =>
+            if digest == hash { .Ok(bytes.clone()) } else { .Err(denied()) }
+        }?
+        assert !live.dependencies.contains("layer:private") && !live.dependencies.contains("source:b")
+        for id in ["stack:m", "layer:public", "placement:front", "source:a"] {
+            assert live.dependencies.get(id)? == "7"
+        }
+        assert live.pixels[30..42] == "112c2d112c2d"
+        assert live.exposed[30..42] == "000000ffcc00"
+        let b = live.basis
+        b.fog.cells = "fe00"
+        let shown = live_frame(b, std.text.from_hex(live.exposed)?, .None)?
+        assert shown[30..42] == "000000ffcc00"
+        choice.art = ["placement:back"]
+        assert (try live_map(rows, "map:m", choice, { _digest => .Ok(bytes.clone()) })).is_err()
+    }
+}
+
+test "J3-V.1 the numeric pixel ruler requires an entirely open label rectangle" {
+    let rows = bridge("PRIVATE")
+    let m = maps.MapRecord { name: "A", width: 160, height: 80, fogWidth: 2, fogHeight: 2 }
+    set_row(mut rows, "map:m", std.json.encode(m))
+    set_row(mut rows, "token:t", r#"{"map":"map:m","x":50,"y":44,"hidden":false}"#)
+    set_row(mut rows, "fog:f", r#"{"map":"map:m","cells":"f"}"#)
+    let live = live_map(rows, "map:m", LiveSelection { token: "token:t" }, { _hash => .Err(denied()) })?
+    let b = live.basis
+    let base = std.text.from_hex(live.exposed)?
+    let origin = maps.Point { x: 50, y: 44 }
+    b.x = 80
+    let public = live_frame(b, base, .Some(origin))?
+    let label = (30 * 160 + 64) * 6
+    let line = (44 * 160 + 50) * 6
+    assert public[label..label+6] == "112c2d" && public[line..line+6] == "ffffff"
+    assert live_frame(b, base, .None)?[label..label+6] == "000000"
+    b.fog.cells = "b"
+    let clipped = live_frame(b, base, .Some(origin))?
+    assert clipped[label..label+6] == "000000" && clipped[line..line+6] == "ffffff"
+}
+
+// Independent separating-axis oracle. Test the unit square's two axes
+// and the normal to the segment. Touching any closed edge counts.
+priv fn touched(start: maps.Point, end: maps.Point, x: u64, y: u64) -> bool {
+    if x < std.num.min(start.x, end.x) || x > std.num.max(start.x, end.x) ||
+        y < std.num.min(start.y, end.y) || y > std.num.max(start.y, end.y) { return false }
+    let dx = end.x.to_i64() - start.x.to_i64()
+    let dy = end.y.to_i64() - start.y.to_i64()
+    let side = dx * (y.to_i64() - start.y.to_i64()) - dy * (x.to_i64() - start.x.to_i64())
+    let span = std.num.max(dx, -dx) + std.num.max(dy, -dy)
+    std.num.max(side, -side) * 2 <= span
+}
+
+test "J3-V.3 every 4 by 4 token segment rejects exactly its touched fog cells in both directions" {
+    let live = approved(bridge("PRIVATE"), "token:t", true)?
+    let b = live.basis
+    b.bounds.cells = ""
+    for hole in 0..16 {
+        let nibble = "7bde"[hole % 4..hole % 4 + 1]
+        let left = std.text.repeat("f", hole / 4)
+        let right = std.text.repeat("f", 3 - hole / 4)
+        b.fog.cells = "$left$nibble$right"
+        for i in 0..16 {
+            let start = maps.Point { x: i % 4, y: i / 4 }
+            for j in 0..16 {
+                let end = maps.Point { x: j % 4, y: j / 4 }
+                let refused = (try check_path(b, start, end)).is_err()
+                assert refused == touched(start, end, hole % 4, hole / 4)
+            }
+        }
+    }
+}
+
+test "J3-V.3 retaining fractional input catches a crossing missed by the snapped center path" {
+    let b = approved(bridge("PRIVATE"), "token:t", true)?.basis
+    b.bounds.cells = ""
+    b.fog.cells = "f7ff"
+    check_path(b, maps.Point { x: 0, y: 0 }, maps.Point { x: 2, y: 1 })?
+    let a = maps.Sample { x: 0.01, y: 0.99 }
+    let z = maps.Sample { x: 2.01, y: 1.99 }
+    assert (try check_pointer(b, a, z)).is_err()
+    assert (try check_pointer(b, z, a)).is_err()
+    check_pointer(b, maps.Sample { x: 0.2, y: 0.1 }, maps.Sample { x: 2.1, y: 1.1 })?
+}

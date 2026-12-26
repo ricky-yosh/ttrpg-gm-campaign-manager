@@ -1,6 +1,6 @@
 # How does a package cross versions?
 
-[Architecture](README.md) · **Current format only.** [Creation and admission](matrix.md#q09) are separate from [proposed upgrades](matrix.md#q07). No legacy reader is admitted. Use only disposable synthetic fixtures for development.
+[Architecture](README.md) · **Native v2.** [Creation and admission](matrix.md#q09) include an explicit copy-only restore of native v1. [Other upgrades](matrix.md#q07) remain proposed. No retired reader is admitted. Use only disposable synthetic fixtures for development.
 
 ## Format and compatibility
 
@@ -8,7 +8,7 @@ A new local `.campaign` directory contains a manifest (package format, campaign 
 
 **Create.** Only explicit creation or preparing a fresh sibling provisions a lock. Build a new package with its own identity, epoch and empty baseline in private staging. Validate, close and flush it. Install at an unused name without replacement, then flush the parent. The [old storage code](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/storage.rs#L84-L109) distinguished creation but could create a lock on open.
 
-**Open.** Never create a lock during admission. Inspect the manifest and paths read-only. Under [exclusive ownership](owner.md#hold-ownership), recheck identity and establish the effective schema including sidecars **before any recovery write to the source**. Inspect a private disposable copy of the complete, quiescent package. Preserve `campaign.db` and any `-wal`, `-shm` and `-journal` sidecars together. An uncheckpointed WAL may contain committed changes. Follow [bsqlite’s file access rules](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/bsqlite/README.md#file-access-and-limits) and never mix other database clients into a live package. Refuse admission if safe inspection or exclusivity cannot be established. Only supported current packages proceed to [normal recovery](save.md#failure-semantics). Upgrade older packages separately.
+**Open.** Never create a lock during admission. Inspect the manifest and paths read-only. Under [exclusive ownership](owner.md#hold-ownership), recheck identity and establish the effective schema including sidecars **before any recovery write to the source**. Inspect a private disposable copy of the complete, quiescent package. Preserve `campaign.db` and any `-wal`, `-shm` and `-journal` sidecars together. An uncheckpointed WAL may contain committed changes. Follow [bsqlite’s file access rules](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/bsqlite/README.md#file-access-and-limits) and never mix other database clients into a live package. Refuse admission if safe inspection or exclusivity cannot be established. Only packages with a v2 manifest and matching effective schema proceed to [normal recovery](save.md#failure-semantics). A live open never upgrades a package.
 
 **Writer admission.** Treat campaign files as external input. Confirm the database
 exists before opening an existing package. Use [full writer admission](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/bsqlite/README.md#library-api)
@@ -21,16 +21,44 @@ separate from file validation.
 
 The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md#L1895-L1911) describes `campaign.sqlite`, assets, possible WAL and v1–v30 readers. Try a synthetic v30 fixture first because the retired adapter wrote that version. No legacy dialect has qualified. [Format support](matrix.md#open-choices) remains open. Identify each legacy dialect explicitly. SQLite file compatibility alone cannot prove safe admission. Require a qualified reader for each admitted version.
 
+### Native v1 and v2
+
+The [native adapter](../../pkg/storage/state.blood) checks the effective
+`PRAGMA user_version` and exact table definitions independently of the
+manifest. Both must report the same version. Unknown tables, unsupported
+versions, a damaged policy, missing decisions and mismatched receipt links
+block admission. Only v2 writers can use the new schema.
+
+| Package | Open for editing | Offline backup | Explicit restore at an unused name |
+| --- | --- | --- | --- |
+| Native v1 with the four original tables and opaque P6 underlays | Use a restored copy | Byte-for-byte v1 | Fresh v2 epoch |
+| Native v2 | Yes, after validation | Byte-for-byte v2 including private offers | Fresh v2 epoch |
+| Unknown, mixed or retired formats | Refuse | Refuse | Refuse |
+
+Close the owner and all clients. Keep the original and a verified
+[backup](../beta.md#close-back-up-and-troubleshoot). Use
+`campaign restore Backup.campaign Restored.campaign` and open the new
+package explicitly. The [restore path](../../pkg/lifecycle/package_ops.blood)
+validates a complete private clone with any database sidecars. It rebuilds
+the database from the saved rows, retains the campaign ID, recorded
+restrictions, immutable assets and exact original row versions, and sets
+the new baseline and Activity cutoff to the saved head. It validates the
+closed result again before installation. The original stays unchanged.
+Further edits in one copy do not reach the other.
+
+**A new epoch ends the old session.** Pending offers, decisions, operation
+receipts, grants, reviews, old Activity and presentation state do not
+carry over. Recheck permissions before resuming work. Do not retry an
+old operation against the restored package.
+
 ### Future native editing data
 
 [Alpha-capable sources](source-art.md), [saved layers and tiles](model.md#saved-map-artwork) and [durable offers](record-proposals.md#save-once)
-require explicit format and schema admission. The [current writer](../../pkg/storage/state.blood)
-checks exact tables. Fence out older writers before they can change a new
-package. Test wrong versions, unknown tables, broken offer and receipt links,
+use the v2 format and schema. Test wrong versions, unknown tables, broken offer and receipt links,
 invalid trees and damaged tile inventories on closed synthetic copies.
 Require refusal or quarantine without silently dropping unknown data.
 Keep original P6 bytes and hashes. A flattened image stays opaque. Never guess which white pixels were transparent. Only explicit reimport from a surviving source can restore alpha.
-No upgrade path gains approval through these requirements.
+The native v1 copy procedure gives no compatibility credit to other dialects.
 
 On ordinary reopen validate saved copy identities, order, lock and visibility,
 tile and source hashes and pending offers. Recheck grants separately.

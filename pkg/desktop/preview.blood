@@ -1,0 +1,240 @@
+namespace desktop;
+
+priv struct LinkHost {
+    binding: str = "",
+    stamp: str = "",
+    owner: Ticket = Ticket {},
+    actions: u64 = 0,
+    layer: ui.Id = ui.Id.none(),
+    node: ui.Id = ui.Id.none(),
+    place: gmforms.Placement = gmforms.Placement {},
+}
+
+priv fn link_access(s: State, t: Ticket) -> bool {
+    if t.editor == 0 || !s.safe || !s.ctrl.trusted || s.ctx.generation == 0 || s.links.binding.is_empty() ||
+        s.c.shielded || s.c.isolated || s.c.cache.stale || s.c.cache.blocked || s.hosts.focus.contains(t.editor) ||
+        !accepts(s, t) || editor_area(s, t.editor).is_none() || layout_composing(s) { return false }
+    let .Some(host) = host_at(s.hosts, t.host) else { return false }
+    if !host.info.focused { return false }
+    if t.editor == s.active { return s.tab == .Records && !s.unavailable }
+    s.editors.get_view(t.editor) is .Some(e) && e.tab == .Records && !e.unavailable
+}
+
+priv fn current_link_host(s: State) -> bool {
+    s.links.owner.editor == gmforms.editor(s.forms) && link_access(s, s.links.owner)
+}
+
+priv fn link_stamp(binding: str, t: Ticket) -> str {
+    "$binding/${t.host}/${t.generation}/${t.editor}/${t.mount}"
+}
+
+// Escape and loss of authority must reach a card in a visible split even
+// when the caret and command dispatch still belong to another editor.
+priv fn dismiss_link(mut s: State) -> bool {
+    let owner = s.links.owner
+    s.links.owner = Ticket {}
+    s.links.stamp = ""
+    s.links.node = ui.Id.none()
+    if owner.editor == 0 { return false }
+    let previous = s.active
+    if !exchange(mut s, owner.editor) { return false }
+    defer { let _ = exchange(mut s, previous) }
+    if !gmforms.dismiss_preview(mut s.forms) { return false }
+    s.changed = true
+    true
+}
+
+priv fn link_action(mut s: State) -> bool {
+    let t = s.hosts.dispatch
+    if t.editor != gmforms.editor(s.forms) || !link_access(s, t) { return false }
+    if s.links.owner != t { let _ = dismiss_link(mut s) }
+    s.links.owner = t
+    s.links.stamp = link_stamp(s.links.binding, t)
+    gmforms.bind_link_host(mut s.forms, s.links.stamp)
+    true
+}
+
+priv fn clipped(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let x = std.f32.max(a.x, b.x)
+    let y = std.f32.max(a.y, b.y)
+    let w = std.f32.min(a.right(), b.right()) - x
+    let h = std.f32.min(a.bottom(), b.bottom()) - y
+    if w <= 0.0 || h <= 0.0 { return ui.Rect.zero() }
+    ui.Rect.new(x, y, w, h)
+}
+
+// Include only the short gap joining the actual link and card. A second
+// trigger underneath the card must not open as the pointer crosses it.
+priv fn over_link_card(scene: ui.Scene<Msg>, layer: ui.Id, anchor: ui.Rect) -> bool {
+    if !(scene.eph.pointer is .Hovers) { return false }
+    let .Some(card) = scene.rect_of(layer.child("link-layer").child("card")) else { return false }
+    let x = scene.eph.pointer_x
+    let y = scene.eph.pointer_y
+    if card.contains(x, y) { return true }
+    if x < card.x || x >= card.right() || x < anchor.x || x >= anchor.right() { return false }
+    (y >= anchor.bottom() && y < card.y) || (y >= card.bottom() && y < anchor.y)
+}
+
+priv struct LinkPane {
+    origin: Ticket,
+    bounds: ui.Rect,
+    input: gmforms.PreviewInput,
+}
+
+// Scope IDs include the editor, so all visible triggers on the key host
+// can share a single native action pass. Retain no record data in AppKit.
+priv fn link_pane(forms: gmforms.State, scene: ui.Scene<Msg>, origin: Ticket, area: ui.Rect,
+                  stamp: str, now: u64, over: bool, mut ids: Vec<u64>) -> LinkPane {
+    let body = scene.rect_of(gmforms.link_body(forms)) ?? ui.Rect.zero()
+    let bounds = clipped(area, body)
+    let input = gmforms.PreviewInput {
+        host: stamp.clone(), now, focus: scene.focused(), hover: scene.hovered(),
+        keyboard: scene.focus_visible(), overCard: over,
+    }
+    if !stamp.is_empty() && bounds.w > 0.0 {
+        for link in gmforms.preview_links(forms) {
+            let .Some(rect) = scene.rect_of(link.node) else { continue }
+            if clipped(rect, bounds).w <= 0.0 { continue }
+            if scene.a11y.node(link.node) is .Some(n) && n.role is .Button && (n.flags & ui.DISABLED) == 0 {
+                ids.push(link.node.bits)
+            }
+            input.visible.push(link.clone())
+        }
+    }
+    LinkPane { origin, bounds, input }
+}
+
+priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, layer: ui.Id, area: ui.Rect) {
+    let previous = s.active
+    if !exchange(mut s, pane.origin.editor) { return }
+    defer { let _ = exchange(mut s, previous) }
+    if previous == s.active && s.typing && scene.focused() != query_id() { pane.input.field = scene.focused() }
+    if gmforms.inspect_links(mut s.forms, s.c, pane.input) { s.changed = true }
+    if !gmforms.has_preview(s.forms) {
+        if s.links.owner == pane.origin { s.links.node = ui.Id.none() }
+        return
+    }
+    if s.links.owner != pane.origin { let _ = dismiss_link(mut s) }
+    s.links.owner = pane.origin
+    s.links.stamp = pane.input.host.clone()
+    s.links.layer = layer
+    let bounds = pane.bounds
+    let node = gmforms.card_node(s.forms)
+    let anchor = clipped(scene.rect_of(node) ?? ui.Rect.zero(), bounds)
+    let focus = scene.rect_of(scene.focused()) ?? ui.Rect.zero()
+    let center = if s.links.node == node && s.links.place.anchor == anchor { s.links.place.center }
+        else if scene.hovered() == node { scene.eph.pointer_x } else { anchor.x + anchor.w * 0.5 }
+    let place = gmforms.Placement { area, anchor, focus, center }
+    if !node.is_none() && s.links.place != place { s.changed = true }
+    s.links.place = place
+    s.links.node = node
+}
+
+priv fn preview_feedback(mut s: State, scene: ui.Scene<Msg>, handle: u64, host: u64, generation: u64, now: u64)
+    needs { routing.Native } {
+    let .Some(window) = host_at(s.hosts, host) else { return }
+    if window.generation != generation || window.handle != handle { return }
+    if !window.info.focused {
+        if s.links.actions == host {
+            let _ = routing.link_actions(handle, generation, s.hosts.serial, [])
+            s.links.actions = 0
+        }
+        if s.links.owner.host == host { let _ = dismiss_link(mut s) }
+        return
+    }
+    if s.links.owner.host != host || !link_access(s, s.links.owner) { let _ = dismiss_link(mut s) }
+    let layer = ui.key("root").child("arrangement")
+    let area = scene.rect_of(layer) ?? ui.Rect.zero()
+    let over = over_link_card(scene, layer, s.links.place.anchor)
+    let opening = gmforms.opening_link(s.forms)
+    let ids: Vec<u64> = []
+    let panes: Vec<LinkPane> = []
+    for editor in gmlayout.editors(s.layout) {
+        let t = ticket(s, host, editor)
+        if !accepts(s, t) || editor_area(s, editor).is_none() { continue }
+        let allowed = link_access(s, t) && scene.eph.preedit.is_none() && (!opening || editor == s.active)
+        let stamp = if allowed { link_stamp(s.links.binding, t) } else { "" }
+        if editor == s.active && s.tab == .Records {
+            panes.push(link_pane(s.forms, scene, t, area, stamp, now, over, mut ids))
+        } else if s.editors.get_view(editor) is .Some(e) && e.tab == .Records {
+            panes.push(link_pane(e.forms, scene, t, area, stamp, now, over, mut ids))
+        }
+    }
+    let requested = routing.link_actions(handle, generation, s.hosts.serial, ids.view_of())
+    s.links.actions = host
+    for i in 0..panes.len() {
+        panes[i].input.explicit = ui.Id { bits: requested }
+        inspect_pane(mut s, scene, mut panes[i], layer, area)
+    }
+}
+
+priv fn link_card(s: State, mut v: ui.View<Msg>) { host_link_card(s, 1, mut v) }
+
+priv fn host_link_card(s: State, host: u64, mut v: ui.View<Msg>) {
+    let t = s.links.owner
+    if t.host != host || s.links.node.is_none() || s.links.layer != v.scope_id() || !link_access(s, t) ||
+        s.links.place.anchor.w <= 0.0 { return }
+    if t.editor == s.active {
+        if s.links.node == gmforms.card_node(s.forms) { gmforms.draw_card(s.forms, s.c, s.links.place, mut v) }
+    } else if s.editors.get_view(t.editor) is .Some(e) && s.links.node == gmforms.card_node(e.forms) {
+        gmforms.draw_card(e.forms, s.c, s.links.place, mut v)
+    }
+}
+
+priv fn preview_data(mut s: State, mut link: gmdata.Link, binding: str) {
+    let reply = gmdata.take_preview(mut link)
+    if s.links.binding != binding || !link_access(s, s.links.owner) {
+        s.links.binding = binding.clone()
+        let _ = dismiss_link(mut s)
+        return
+    }
+    if s.links.stamp != link_stamp(binding, s.links.owner) { return }
+    let previous = s.active
+    let now = s.ctx.nowMs
+    if !exchange(mut s, s.links.owner.editor) { return }
+    defer { let _ = exchange(mut s, previous) }
+    if s.active != previous {
+        if gmforms.opening_link(s.forms) { let _ = dismiss_link(mut s); return }
+        s.ctx.nowMs = now
+    }
+    if reply is .Some(read) {
+        let before = gmforms.selected(s.forms)
+        if gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp,
+                                  read.ticket, read.request, read.result) catch {
+            e => { s.notice = explain(e.kind); true }
+        } { s.changed = true }
+        if before != gmforms.selected(s.forms) { refresh(mut s) }
+    }
+    if !gmforms.card_node(s.forms).is_none() && !client.ready(s.c) { s.changed = true }
+    if s.ready && s.ordinary.is_none() && gmforms.pending_preview(s.forms, s.c) is .Some(read) &&
+        gmdata.preview(mut link, s.c, read.ticket, read.request) {
+        gmforms.preview_sent(mut s.forms)
+        s.ready = false
+    }
+}
+
+priv fn route_link(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    let .Some(visit) = gmforms.take_link_visit(mut s.forms) else { return }
+    if !current_link_host(s) || !client.ready(s.c) || client.composing(s.c, visit.editor) ||
+        (!visit.returning && client.draft(s.c, visit.editor, visit.target).is_none()) { fail issue("conflict.version") }
+    let crossing = gmlayout.host(s.layout, visit.editor) != s.links.owner.host
+    // Focus effects target the window that dispatched the command. A
+    // different window must restore the final field in its own Rune scene.
+    let activation = ui.Cmds.new<Msg>()
+    if !link_destination(mut s, visit.editor, mut activation) { fail issue("conflict.version") }
+    gmforms.visit_link(mut s.forms, mut s.c, s.ctx, visit)?
+    refresh(mut s)
+    let field = gmforms.take_focus(mut s.forms) ?? gmforms.focused(s.forms, s.c)
+    if crossing {
+        s.hosts.focus.insert(visit.editor, Input { editor: visit.editor, field })
+    } else if !field.is_none() { cmds.focus(field) }
+    else { activation.drain { move effect => cmds.push(move effect) } }
+}
+
+priv fn dispatch_link(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    if !gmforms.awaiting_visit(s.forms) { return }
+    let host = s.links.owner.host
+    if !current_link_host(s) || !r.send(mut s, host, .VisitLink, on) {
+        let _ = gmforms.take_link_visit(mut s.forms)
+    }
+}

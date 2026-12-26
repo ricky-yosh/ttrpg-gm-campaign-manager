@@ -1,0 +1,448 @@
+namespace engine;
+
+priv fn paint_client(owner: Owner) -> wire.Session {
+    let client = test_client(owner)
+    for op in ["terrain.paint", "terrain.erase", "terrain.tile", "layer.create", "layer.lock", "layer.group",
+        "source.import", "source.reimport"] {
+        if !client.capabilities.contains(op) { client.capabilities.push(op.clone()) }
+    }
+    client
+}
+
+priv fn paint_send(mut owner: Owner, peer: wire.Session, method: str, raw: str) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    route(mut owner, peer, method, raw, 1) { _key => .None }?
+}
+
+priv fn setup_paint(mut owner: Owner, peer: wire.Session)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let colors: Vec<u8> = []
+    colors.push_str("P6\n3 1\n255\n")
+    for i in 0..9 { colors.push(if i % 4 == 0 { 255 } else { 0 }) }
+    setup_field(mut owner, peer, 256, 128, colors, 3, 1)?
+}
+
+priv fn upload_texture(mut owner: Owner, peer: wire.Session, source: str, bytes: [u8]) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let digest = vault.digest(bytes)
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let end = std.num.min(offset + PART_BYTES, bytes.len())
+        let part = MediaPart {
+            id: source.clone(), version: "0", digest: digest.clone(), offset, size: bytes.len(),
+            hex: std.enc.hex_str(bytes[offset..end]),
+        }
+        let reply = paint_send(mut owner, peer, "media.putPart", std.json.encode(part))?
+        let receipt = decode<PartReceipt>(reply)?
+        if receipt.next != end || receipt.complete != (end == bytes.len()) { fail denied() }
+        offset = end
+    }
+    digest
+}
+
+priv fn setup_field(mut owner: Owner, peer: wire.Session, width: u64, height: u64,
+    colors: [u8], textureWidth: u64, textureHeight: u64)
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let map = maps.MapRecord { name: "Meadow", width, height }
+    let _ = submit(mut owner, peer, test_edit(peer, "map", [
+        contract.Put { id: "map:m", body: std.json.encode(map) },
+    ]))?
+    let asset = maps.ArtEdit {
+        campaign: campaign(owner), epoch: epoch(owner), key: "texture", id: "source:grass",
+        digest: upload_texture(mut owner, peer, "source:grass", colors)?, width: textureWidth, height: textureHeight,
+    }
+    asset.expected = maps.art_guards("source.import", asset, owner.state.rows)?
+    let _ = paint_send(mut owner, peer, "source.import", std.json.encode(asset))?
+    let leaf = maps.ArtEdit {
+        campaign: campaign(owner), epoch: epoch(owner), key: "leaf", id: "layer:ground",
+        map: "map:m", name: "Ground", kind: "terrain",
+    }
+    leaf.expected = maps.art_guards("layer.create", leaf, owner.state.rows)?
+    let _ = paint_send(mut owner, peer, "layer.create", std.json.encode(leaf))?
+}
+
+priv fn paint_command(owner: Owner, key: str) -> maps.PaintStroke fails { contract.Problem } {
+    let brush = maps.PaintStroke {
+        campaign: campaign(owner), epoch: epoch(owner), key: key.clone(), map: "map:m", leaf: "layer:ground",
+        source: "source:grass", diameter: 4, softness: 50, expected: Map.new(),
+        points: [maps.PaintPoint { x: 125 * 256 + 128, y: 2560 }, maps.PaintPoint { x: 131 * 256 + 128, y: 2560 }],
+    }
+    brush.expected = maps.brush_guards(owner.state.rows, brush)?
+    brush
+}
+
+priv fn first_tile(owner: Owner) -> maps.Tile fails { contract.Problem } {
+    let .Some(row) = owner.state.rows.get_view("tile:ground_0_0") else { fail denied() }
+    decode<maps.Tile>(row.body)?
+}
+
+test "terrain worker results, rollback, receipt retry and one retained reversal survive unrelated writes" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-")?
+        defer tmp.close()?
+        let path = tmp.join("brush.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let brush = paint_command(owner, "paint")?
+        let raw = std.json.encode(brush)
+        let base = owner.state.rows.clone()
+        let head = revision(owner)
+        let .Err(busy) = try begin_paint(mut owner, peer, "terrain.paint", raw, true) else { fail denied() }
+        assert busy.kind == "owner.busy"
+        let rejected = try route(mut owner, peer, "terrain.paint", raw, 1) { _key =>
+            .Some(contract.Problem { kind: "storage.write_failed" })
+        }
+        assert rejected.is_err()
+        assert revision(owner) == head && owner.state.rows == base && storage.lookup(mut owner.db, "paint")?.is_none()
+        let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
+        paint_result(mut owner, .Some(render_paint(move job)))
+        let replacement = peer.clone()
+        replacement.id += 1
+        assert (try paint_send(mut owner, replacement, "terrain.paint", raw)).is_err()
+        assert revision(owner) == head && owner.state.rows == base
+        let receipt = paint_send(mut owner, peer, "terrain.paint", raw)?
+        paint_result(mut owner, .None)
+        let saved = decode<contract.Receipt>(receipt)?
+        assert saved.undoable && revision(owner) == head + 1
+        for id in ["layer:ground", "tile:ground_0_0", "tile:ground_1_0"] {
+            assert saved.versions.get(id)? == saved.revision
+        }
+        let original = first_tile(owner)?
+        assert original.sources == ["source:grass"]
+        let full = std.json.encode(Asset { digest: original.digest.clone() })
+        let part = std.json.encode(ReadPart { digest: original.digest.clone(), offset: 0 })
+        assert (try paint_send(mut owner, peer, "media.get", full)).is_err()
+        assert (try paint_send(mut owner, peer, "media.getPart", part)).is_err()
+        let fetch = maps.TileRequest {
+            map: "map:m", leaf: "layer:ground", x: 0, y: 0, version: saved.revision.clone(),
+        }
+        assert (try paint_send(mut owner, peer, "terrain.tile", std.json.encode(fetch))).is_err()
+        let control = peer.clone()
+        control.id = 10
+        control.role = "gm"
+        control.caller = "gm-10"
+        connected(mut owner, control)?
+        let data = control.clone()
+        data.id = 11
+        data.role = "gm-data"
+        connected(mut owner, data)?
+        let reply = decode<maps.TileReply>(paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch))?)?
+        let bytes = std.enc.hex_decode_vec(reply.hex)?
+        assert vault.digest(bytes) == original.digest
+        let edge = maps.TILE_HEADER + 8 * (8 * 128 + 126)
+        assert std.bytes.load_u64_be(bytes, edge) == 0x8000000000008000
+        fetch.version = "0"
+        assert (try paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch))).is_err()
+        fetch.version = saved.revision.clone()
+        let readOnly = data.clone()
+        readOnly.id = 12
+        readOnly.capabilities.retain { grant => grant != "media.write" }
+        connected(mut owner, readOnly)?
+        let muted = paint_command(owner, "gm-no-media")?
+        assert (try begin_paint(mut owner, readOnly, "terrain.paint", std.json.encode(muted), false)).is_err()
+        muted.source = ""
+        muted.expected = maps.brush_guards(owner.state.rows, muted)?
+        assert (try paint_send(mut owner, readOnly, "terrain.erase", std.json.encode(muted))).is_err()
+        assert (try reverse_key(mut owner, readOnly, "history.undo", "blocked-gm", "paint")).is_err()
+        disconnect(mut owner, control)
+        assert (try paint_send(mut owner, data, "terrain.tile", std.json.encode(fetch))).is_err()
+        assert begin_paint(mut owner, peer, "terrain.paint", raw, true)?.is_none()
+        assert paint_send(mut owner, peer, "terrain.paint", raw)? == receipt
+        brush.diameter = 8
+        assert (try paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))).is_err()
+        let limited = peer.clone()
+        limited.capabilities.retain { right => right != "media.write" }
+        assert (try paint_send(mut owner, limited, "terrain.paint", raw)).is_err()
+        assert (try reverse_key(mut owner, limited, "history.undo", "blocked", "paint")).is_err()
+        let unrelated = test_edit(peer, "unrelated", [contract.Put { id: "npc:other", body: r#"{"name":"Miller"}"# }])
+        let _ = submit(mut owner, peer, unrelated)?
+        let undo = reverse_key(mut owner, peer, "history.undo", "undo", "paint")?
+        assert undo.undoable && maps.tiles(owner.state.rows, "layer:ground")?.is_empty()
+        assert reverse_key(mut owner, peer, "history.undo", "undo", "paint")?.revision == undo.revision
+        assert (try reverse_key(mut owner, limited, "history.redo", "blocked-redo", "undo")).is_err()
+        let _ = reverse_key(mut owner, peer, "history.redo", "redo", "undo")?
+        assert first_tile(owner)? == original
+        assert owner.state.rows.get("npc:other")?.body.contains("Miller")
+        assert revision(owner) == head + 4 && take_output(mut owner).is_empty()
+    }
+}
+
+test "a disjoint committed stroke invalidates a pending path and release without a pixel change is refused" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-race-")?
+        defer tmp.close()?
+        let path = tmp.join("race.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let stale = paint_command(owner, "stale")?
+        stale.points = [maps.PaintPoint { x: 12 * 256, y: 30 * 256 }]
+        stale.expected = maps.brush_guards(owner.state.rows, stale)?
+        let raw = std.json.encode(stale)
+        let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
+        let other = paint_command(owner, "other")?
+        other.points = [maps.PaintPoint { x: 230 * 256, y: 31 * 256 }]
+        other.expected = maps.brush_guards(owner.state.rows, other)?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(other))?
+        let head = revision(owner)
+        paint_result(mut owner, .Some(render_paint(move job)))
+        assert (try paint_send(mut owner, peer, "terrain.paint", raw)).is_err()
+        paint_result(mut owner, .None)
+        stale.source = ""
+        stale.expected = maps.brush_guards(owner.state.rows, stale)?
+        assert (try paint_send(mut owner, peer, "terrain.erase", std.json.encode(stale))).is_err()
+        assert revision(owner) == head && storage.lookup(mut owner.db, "stale")?.is_none()
+        assert maps.tiles(owner.state.rows, "layer:ground")?.len() == 1
+        let group = maps.ArtEdit {
+            campaign: campaign(owner), epoch: epoch(owner), key: "group", id: "layer:all",
+            map: "map:m", name: "Scenery", children: ["layer:ground"],
+        }
+        group.expected = maps.art_guards("layer.group", group, owner.state.rows)?
+        let _ = paint_send(mut owner, peer, "layer.group", std.json.encode(group))?
+        let pathInGroup = std.json.encode(paint_command(owner, "locked")?)
+        let .Some(pending) = begin_paint(mut owner, peer, "terrain.paint", pathInGroup, false)? else { fail denied() }
+        let lockGroup = maps.ArtEdit {
+            campaign: campaign(owner), epoch: epoch(owner), key: "lock", id: "layer:all", map: "map:m",
+        }
+        lockGroup.expected = maps.art_guards("layer.lock", lockGroup, owner.state.rows)?
+        let _ = paint_send(mut owner, peer, "layer.lock", std.json.encode(lockGroup))?
+        paint_result(mut owner, .Some(render_paint(move pending)))
+        assert (try paint_send(mut owner, peer, "terrain.paint", pathInGroup)).is_err()
+        paint_result(mut owner, .None)
+        assert revision(owner) == head + 2 && storage.lookup(mut owner.db, "locked")?.is_none()
+    }
+}
+
+test "a full erase drops provenance only on emptied tiles and reopening restores exact saved bytes" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-reopen-")?
+        defer tmp.close()?
+        let path = tmp.join("paint.campaign")?
+        lifecycle.create(path)?
+        let cleared = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = paint_client(owner)
+            setup_paint(mut owner, peer)?
+            let brush = paint_command(owner, "paint")?
+            let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+            let original = first_tile(owner)?
+            brush.source = ""
+            brush.key = "erase"
+            brush.diameter = 512
+            brush.softness = 0
+            brush.expected = maps.brush_guards(owner.state.rows, brush)?
+            let limited = peer.clone()
+            limited.capabilities.retain { right => right != "media.write" }
+            assert (try paint_send(mut owner, limited, "terrain.erase", std.json.encode(brush))).is_err()
+            let _ = paint_send(mut owner, peer, "terrain.erase", std.json.encode(brush))?
+            assert maps.tiles(owner.state.rows, "layer:ground")?.is_empty()
+            for id in ["tile:ground_0_0", "tile:ground_1_0"] { assert owner.state.rows.get(id)?.body == "null" }
+            let _ = reverse_key(mut owner, peer, "history.undo", "undo", "erase")?
+            assert first_tile(owner)? == original
+            owner.state.rows.clone()
+        }
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        assert owner.state.rows == cleared && history.keys(owner.stack, false).is_empty()
+        for tile in maps.tiles(owner.state.rows, "layer:ground")? {
+            maps.validate_tile(tile, vault.read(path, tile.digest)?)?
+        }
+    }
+}
+
+test "reimporting and overpainting preserves both source permissions until a complete clear" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-layers-")?
+        defer tmp.close()?
+        let copy = tmp.join("copy.campaign")?
+        lifecycle.create(copy)?
+        let separate = {
+            let lock = ipc.acquire(copy)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let peer = paint_client(owner)
+            setup_paint(mut owner, peer)?
+            let brush = paint_command(owner, "grass")?
+            let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+            owner.state.rows.clone()
+        }
+        let path = tmp.join("mix.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let brush = paint_command(owner, "grass")?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+        let initial = first_tile(owner)?
+        let duplicate = maps.ArtEdit {
+            campaign: campaign(owner), epoch: epoch(owner), key: "second", id: "layer:lower",
+            map: "map:m", name: "Lower", kind: "terrain",
+        }
+        duplicate.expected = maps.art_guards("layer.create", duplicate, owner.state.rows)?
+        let _ = paint_send(mut owner, peer, "layer.create", std.json.encode(duplicate))?
+        let lower = brush.clone()
+        lower.key = "more"
+        lower.leaf = duplicate.id.clone()
+        lower.expected = maps.brush_guards(owner.state.rows, lower)?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(lower))?
+        let grass = decode<maps.Source>(owner.state.rows.get("source:grass")?.body)?
+        let alias = maps.ArtEdit {
+            campaign: campaign(owner), epoch: epoch(owner), key: "alias", id: "source:copy",
+            digest: upload_texture(mut owner, peer, "source:copy", vault.read(path, grass.digest)?)?,
+            width: grass.width, height: grass.height,
+        }
+        alias.expected = maps.art_guards("source.import", alias, owner.state.rows)?
+        let _ = paint_send(mut owner, peer, "source.import", std.json.encode(alias))?
+        lower.key = "copy"
+        lower.source = alias.id.clone()
+        lower.expected = maps.brush_guards(owner.state.rows, lower)?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(lower))?
+        let untouched = maps.tiles(owner.state.rows, duplicate.id)?
+        assert untouched.len() == 2
+        for tile in untouched { assert tile.sources == ["source:copy", "source:grass"] }
+        let next = maps.ArtEdit {
+            campaign: campaign(owner), epoch: epoch(owner), key: "reimport", id: "source:river",
+            source: "source:grass", digest: upload_texture(mut owner, peer, "source:river", "P6\n1 1\n255\nxyz")?,
+            width: 1, height: 1,
+        }
+        next.expected = maps.art_guards("source.reimport", next, owner.state.rows)?
+        let _ = paint_send(mut owner, peer, "source.reimport", std.json.encode(next))?
+        assert first_tile(owner)? == initial
+        brush.source = "source:river"
+        brush.key = "river"
+        brush.diameter = 512
+        brush.softness = 0
+        brush.expected = maps.brush_guards(owner.state.rows, brush)?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+        let mixed = first_tile(owner)?
+        assert mixed.sources == ["source:grass", "source:river"] && mixed.digest != initial.digest
+        brush.source = ""
+        brush.key = "partial"
+        brush.diameter = 4
+        brush.expected = maps.brush_guards(owner.state.rows, brush)?
+        let _ = paint_send(mut owner, peer, "terrain.erase", std.json.encode(brush))?
+        assert first_tile(owner)?.sources == mixed.sources
+        brush.key = "clear"
+        brush.diameter = 512
+        brush.expected = maps.brush_guards(owner.state.rows, brush)?
+        let _ = paint_send(mut owner, peer, "terrain.erase", std.json.encode(brush))?
+        assert maps.tiles(owner.state.rows, "layer:ground")?.is_empty()
+        brush.source = "source:river"
+        brush.key = "clean"
+        brush.expected = maps.brush_guards(owner.state.rows, brush)?
+        let _ = paint_send(mut owner, peer, "terrain.paint", std.json.encode(brush))?
+        let clean = first_tile(owner)?
+        assert clean.digest == mixed.digest && clean.sources == ["source:river"]
+        let _ = reverse_key(mut owner, peer, "history.undo", "undo", "clean")?
+        let _ = reverse_key(mut owner, peer, "history.redo", "redo", "undo")?
+        assert maps.tiles(owner.state.rows, duplicate.id)? == untouched && first_tile(owner)? == clean
+        let copyLock = ipc.acquire(copy)?
+        defer ipc.release(move copyLock)
+        let reopened = open(copyLock)?
+        defer close(move reopened)?
+        assert campaign(reopened) != campaign(owner) && reopened.state.rows == separate
+        assert first_tile(reopened)? == initial
+        assert vault.read(path, initial.digest)? == vault.read(copy, initial.digest)?
+        assert take_output(mut owner).is_empty()
+    }
+}
+
+test "reject oversize terrain groups before installing orphan media or recording any change" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-budget-")?
+        defer tmp.close()?
+        let path = tmp.join("small.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let base = owner.state.rows.clone()
+        let head = revision(owner)
+        let raw = std.json.encode(paint_command(owner, "budget")?)
+        let .Some(job) = begin_paint(mut owner, peer, "terrain.paint", raw, false)? else { fail denied() }
+        let result = render_paint(move job)
+        let .Ok(tiles) = result.changed else { fail denied() }
+        for limits in [history.Limits { mediaBytes: 1 }, history.Limits { reversalBytes: 1 },
+            history.Limits { journalBytes: 1 }] {
+            owner.stack = history.open(owner.state.journal, limits)?
+            let .Err(problem) = try paint_send(mut owner, peer, "terrain.paint", raw) else { fail denied() }
+            assert problem.kind == "limit.exceeded" && revision(owner) == head
+            assert storage.lookup(mut owner.db, "budget")?.is_none() && base == owner.state.rows
+            for data in tiles.values_view() {
+                let .Err(missing) = try vault.fetch(path, vault.digest(data.view_of())) else { fail denied() }
+                assert missing.kind == "record.missing"
+            }
+        }
+    }
+}
+
+test "terrain rights require all contributing textures, tile revisions and operation-specific grants" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-terrain-rights-")?
+        defer tmp.close()?
+        let path = tmp.join("scope.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = paint_client(owner)
+        setup_paint(mut owner, peer)?
+        let brush = paint_command(owner, "test")?
+        let author = peer.clone()
+        peer.scope.restricted = true
+        for id in brush.expected.keys_view() {
+            let version = brush.expected.get(id)?
+            peer.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone(), version: version.clone() })
+            if id == brush.leaf || id.starts_with("tile:") {
+                peer.scope.rules.push(wire.Rule { operation: "terrain.paint", target: id.clone(), version: version.clone() })
+            }
+            if id == brush.source {
+                for op in ["media.read", "media.use"] {
+                    peer.scope.rules.push(wire.Rule { operation: op.clone(), target: id.clone(), version: version.clone() })
+                }
+            }
+        }
+        terrain_rights(owner.state.rows, peer, "terrain.paint", brush.leaf, brush.expected)?
+        assert (try terrain_rights(owner.state.rows, peer, "terrain.erase", brush.leaf, brush.expected)).is_err()
+        for i in 0..peer.scope.rules.len() {
+            let other = peer.clone()
+            other.scope.rules[i].version = "100"
+            assert (try terrain_rights(owner.state.rows, other, "terrain.paint", brush.leaf, brush.expected)).is_err()
+        }
+        let _ = paint_send(mut owner, author, "terrain.paint", std.json.encode(brush))?
+        let request = history.Request {
+            campaign: campaign(owner), epoch: epoch(owner), key: "undo", target: "test",
+        }
+        let edit = history.reverse(owner.stack, owner.state.rows, request, "history.undo", false)?
+        assert edit.expected.contains("linkssource:grass")
+        // Synthetic link guards authorize through their real endpoint.
+        // Requiring a grant on the synthetic ID would make reversal impossible.
+        for rule in mut peer.scope.rules { rule.version = owner.state.rows.get(rule.target)?.version }
+        let inverse = Mutation { edit, target: "test" }
+        terrain_access(owner, peer, "history.undo", inverse)?
+        peer.scope.rules.retain { rule => rule.operation != "media.use" }
+        assert (try terrain_access(owner, peer, "history.undo", inverse)).is_err()
+    }
+}

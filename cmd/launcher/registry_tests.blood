@@ -1,0 +1,63 @@
+namespace launcher;
+
+priv fn hidden_shell(_s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    for i in 1..=2 {
+        sh.window_with(i, "Campaign GM", ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: ui.app.Size.new(620.0, 540.0),
+                visible: false, close: .Ask,
+            },
+            capacity: 128, screen_share_private: true,
+        })
+        sh.on_close(.Quit)
+    }
+    sh.on_quit(.Quit)
+}
+
+priv fn hidden_draw(_id: u64, _s: State, mut _v: ui.View<Msg>) {}
+
+// Requires a physical Mac with one active, isolated built-in panel.
+@tag("extended")
+test "hidden production registry resolves two Rune hosts and retires actual handles exactly once" {
+    provide { ui.WindowHost, routing.Native } {
+        let s = State { browser: launchpad.open("/GM", false) }
+        let r = ui.app.Runner.open<u64, Msg>()
+        defer r.close()
+        defer routing.close()
+        r.set_idle_wait_ms(0)
+        assert r.next(mut s, hidden_shell, hidden_draw, update)
+        assert r.is_open(1) && r.is_open(2)
+        let displays = routing.displays()
+        assert displays.len() == 1 && displays[0].internal
+        let a = r.window_handle(1)
+        let b = r.window_handle(2)
+        assert a != b && a != 0 && b != 0
+        assert routing.bind_private(a, 1, true, routing.Placement {})
+        assert routing.guard()
+        assert routing.bind_private(b, 2, false, routing.Placement {})
+        assert routing.guard()
+        let p = routing.placement(a, 1) ?? routing.Placement {}
+        assert p.screen.len() == 36 && p.width > 0 && p.height > 0
+        assert !routing.restore(a, 2, p)
+        assert routing.restore(a, 1, p)
+        assert routing.guard()
+        assert routing.placement(b, 2).is_some()
+        assert routing.placement(b, 1).is_none()
+        assert !routing.available(a, 1) && !routing.available(b, 2)
+        assert routing.preflight().is_none()
+        routing.retire(b, 1)
+        assert routing.placement(b, 2).is_some()
+        routing.retire(b, 2)
+        assert routing.placement(b, 2).is_none()
+        assert routing.bind_private(b, 3, false, p)
+        assert routing.guard()
+        assert routing.placement(b, 2).is_none()
+        assert routing.placement(b, 3).is_some()
+        routing.retire(b, 2)
+        assert routing.placement(b, 3).is_some()
+        assert routing.placement(a, 1).is_some()
+        routing.retire(b, 3)
+        routing.retire(a, 1)
+        assert !routing.guard()
+    }
+}

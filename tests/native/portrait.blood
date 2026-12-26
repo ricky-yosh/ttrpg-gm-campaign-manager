@@ -1,0 +1,126 @@
+namespace trial
+
+// Independently construct the anonymous RGB plane, including every margin.
+// A one-colour 1x1 source must not gain even a single caption or metadata pixel.
+priv fn anonymous_portrait() -> str {
+    let ground = "102823"
+    let margin = repeat(ground,960*16)
+    let side = repeat(ground,196)
+    let row = "$side${repeat("ecb167",568)}$side"
+    "$margin${repeat(row,568)}$margin"
+}
+
+priv fn portrait_request(s: Screen, choice: str) -> J {
+    s.trial.token().s("source","npc:mara").s("version","2").s("portrait",choice)
+}
+
+priv fn portrait_read(mut s: Screen, status: J, method: str) -> (J,str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert status.text("nextKind") == "portrait" && !status.yes("reviewed") && !status.yes("stale")
+    assert status.num("width") == 960 && status.num("height") == 600
+    let proof = status.only(["generation","stage","digest"])
+    let pixels = ""
+    let size: u64 = 960*600*6
+    while pixels.len() < size {
+        if s.trial.deadline < now()+2000 { let _ = s.check("portrait-renewal") }
+        let r = proof.only(["generation","stage"]).n("offset",pixels.len())
+        let part = s.trial.control.call(method,r)
+        assert part.without(["pixels"]) == proof.merge(extent(960,600)).n("offset",pixels.len())
+        let block = part.text("pixels")
+        assert block.len() == std.num.min(CHUNK,size-pixels.len())
+        pixels.push(block)
+    }
+    assert fingerprint(pixels,960,600) == proof.text("digest")
+    (proof,pixels)
+}
+
+priv fn portrait_review(mut s: Screen, choice: str) -> (J,str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = portrait_request(s,choice)
+    let staged = s.trial.control.call("presenter.stage",request)
+    let (proof,pixels) = portrait_read(mut s,staged,"presenter.preview")
+    assert s.trial.control.call("presenter.review",proof).yes("reviewed")
+    assert s.check("review-$choice").yes("reviewed")
+    s.width = 960
+    s.height = 600
+    (proof,pixels)
+}
+
+priv fn portrait_return(mut s: Screen, action: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let token = s.trial.token()
+    let back = s.trial.control.call("presenter.return",token)
+    assert back.text("nextKind") == "map" && !back.yes("reviewed")
+    assert back.text("liveKind") == "portrait" && back.text("digest") == frame_digest(A)
+    let proof = back.only(["generation","stage","digest"])
+    s.trial.control.deny("presenter.$action",proof,"presenter.state")
+    s.trial.preview(proof,plane(A,0))
+    assert s.trial.control.call("presenter.review",proof).yes("reviewed")
+    assert s.check("review-return").text("liveKind") == "portrait"
+    s.width = 2
+    s.height = 2
+    s.promote(action,proof,A)
+    assert s.check("returned").text("liveKind") == "map"
+}
+
+priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let s = screen(root,"portraits",2,2)
+    assert s.trial.clue().text("revision") == "1"
+    let image = ppm(1,1,"ecb167")
+    let hash = image.text("digest")
+    assert s.trial.gm_data("media.put",image).text("digest") == hash
+    let npc = obj().s("name","SECRET private title").s("text","secret.png").s("publicLabel","Mara Venn")
+        .s("publicAlias","The Miller").s("publicDescription","Card only").s("portrait",hash).s("publicPortrait",hash)
+    let request = edit(s.trial.binding,"portrait-grant",guards(["npc:mara"],"0"),obj().put("npc:mara",npc))
+    s.trial.data.deny("campaign.edit",request,"access.denied")
+    assert s.trial.control.call("record.eligibility",request).text("revision") == "2"
+    let anonymous = anonymous_portrait()
+    s.start()
+    s.approve("publish","map:a",A)
+    let token = s.trial.token()
+    let hidden = portrait_request(s,"image")
+    s.trial.data.deny("presenter.inspect",hidden,"access.denied")
+    s.trial.data.deny("presenter.stage",hidden,"access.denied")
+    s.trial.data.deny("presenter.return",token,"access.denied")
+    let inspection = s.trial.control.call("presenter.inspect",hidden)
+    let (_,preview) = portrait_read(mut s,inspection,"presenter.inspectPart")
+    assert preview == anonymous
+    let _ = s.trial.control.call("presenter.dismiss",token)
+    assert s.check("dismissed").text("stage").is_empty() && s.live == frame_digest(A)
+
+    let (imageProof,pixels) = portrait_review(mut s,"image")
+    assert pixels == anonymous
+    s.promote("publish",imageProof,pixels)
+    assert s.check("portrait-live").yes("canReturn")
+    s.pause()
+    let (old,name) = portrait_review(mut s,"name")
+    assert name != anonymous
+    let aliasRequest = portrait_request(s,"alias")
+    let _ = s.trial.control.call("presenter.inspect",aliasRequest)
+    s.trial.control.deny("presenter.resume",old,"conflict.version")
+    let changed = s.check("alias-invalidates-name")
+    assert changed.yes("stale") && !changed.yes("reviewed") && changed.text("stage") == old.text("stage")
+    let _ = s.trial.control.call("presenter.discard",token)
+    let (aliasProof,alias) = portrait_review(mut s,"alias")
+    assert alias != name && alias != anonymous && alias[0..960*504*6] == name[0..960*504*6]
+    s.promote("resume",aliasProof,alias)
+    s.width = 2
+    s.height = 2
+    let clue = s.stage("map:b",B)
+    s.trial.control.deny("presenter.return",token,"presenter.state")
+    assert s.check("preserved-clue").text("stage") == clue.text("stage")
+    let _ = s.trial.control.call("presenter.discard",token)
+    portrait_return(mut s,"publish")
+
+    let (fresh,nameAgain) = portrait_review(mut s,"name")
+    assert nameAgain == name
+    s.promote("publish",fresh,nameAgain)
+    s.pause()
+    let (stale,_) = portrait_review(mut s,"alias")
+    let revised = obj().put("npc:mara",npc.s("publicAlias","Changed"))
+    let _ = s.trial.change("edit-alias",revised,guards(["npc:mara"],"2"),true)
+    assert s.check("changed-alias").yes("stale")
+    s.trial.control.deny("presenter.resume",stale,"conflict.version")
+    s.trial.control.deny("presenter.stage",aliasRequest,"conflict.version")
+    let _ = s.trial.control.call("presenter.discard",token)
+    portrait_return(mut s,"resume")
+    s.stop()
+    let _ = s.finish()
+}

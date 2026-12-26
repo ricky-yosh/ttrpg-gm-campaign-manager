@@ -1,0 +1,328 @@
+namespace desktop;
+
+/// The active editor lives in State so the event handlers borrow it directly.
+/// Parked editors retain their controls, undo drafts, camera and focus. Never
+/// park a transport, presenter capability or player frame with a tab.
+priv struct Editor {
+    ctx: gmview.Context = gmview.Context {},
+    forms: gmforms.State,
+    board: gmmap.State,
+    author: gmauthor.State = gmauthor.open(),
+    files: launchpad.Browser,
+    tab: Pane,
+    authoring: bool = false,
+    notes: bool = false,
+    typing: bool = false,
+    back: Option<ReturnTo> = .None,
+    lastField: ui.Id = ui.Id.none(),
+    focus: ui.Id = ui.Id.none(),
+    notice: str = "",
+    offersAt: u64 = 0,
+    importPort: Option<Port> = .None,
+    unavailable: bool = false,
+}
+
+priv struct Activity {
+    panel: client.Panel,
+    activity: gmactivity.State,
+}
+
+priv fn editor_pane(kind: gmlayout.Kind) -> Pane {
+    match kind {
+        .Map => .Map
+        .Records => .Records
+        .Puzzle => .Puzzle
+        .Settings => .Settings
+        .Table => .Table
+    }
+}
+
+priv fn editor_kind(pane: Pane) -> gmlayout.Kind {
+    match pane {
+        .Map | .Import => .Map
+        .Records => .Records
+        .Puzzle => .Puzzle
+        .Settings => .Settings
+        .Table => .Table
+    }
+}
+
+priv fn editor_context(ctx: gmview.Context) -> gmview.Context {
+    gmview.Context { campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), generation: ctx.generation }
+}
+
+priv fn make_editor(s: State, id: u64) -> Editor {
+    let binding = gmlayout.binding(s.layout, id)
+    let e = Editor {
+        ctx: editor_context(s.ctx), tab: editor_pane(binding.kind),
+        forms: gmforms.open_for(id), board: gmmap.open_for(id), files: launchpad.open(s.home, true),
+    }
+    if !binding.target.is_empty() {
+        if !layout_access(s, id) { e.unavailable = true; return e }
+        match binding.kind {
+            .Records => gmforms.select(mut e.forms, s.c, binding.target) catch { _ => e.unavailable = true }
+            .Map => gmmap.select(mut e.board, s.c, binding.target) catch { _ => e.unavailable = true }
+            .Puzzle => {}
+            _ => e.unavailable = true
+        }
+        if e.unavailable { return e }
+    }
+    gmforms.refresh(mut e.forms, s.c, e.ctx)
+    gmmap.refresh(mut e.board, s.c, e.ctx)
+    e.ctx.map = gmmap.selected(e.board)
+    gmauthor.refresh(mut e.author, s.c, e.ctx)
+    e
+}
+
+/// Exchange whole control states by move. A reply for a parked editor may
+/// use this twice without activating a tab, changing focus or running actions.
+priv fn exchange(mut s: State, id: u64) -> bool {
+    if id == s.active { gmpuzzle.bind(mut s.puzzle, id); return true }
+    let .Some(e) = s.editors.remove(id) else { return false }
+    std.mem.swap(mut s.ctx, mut e.ctx)
+    std.mem.swap(mut s.forms, mut e.forms)
+    std.mem.swap(mut s.board, mut e.board)
+    std.mem.swap(mut s.author, mut e.author)
+    std.mem.swap(mut s.files, mut e.files)
+    std.mem.swap(mut s.tab, mut e.tab)
+    std.mem.swap(mut s.authoring, mut e.authoring)
+    std.mem.swap(mut s.notes, mut e.notes)
+    std.mem.swap(mut s.typing, mut e.typing)
+    std.mem.swap(mut s.back, mut e.back)
+    std.mem.swap(mut s.lastField, mut e.lastField)
+    std.mem.swap(mut s.focus, mut e.focus)
+    std.mem.swap(mut s.notice, mut e.notice)
+    std.mem.swap(mut s.offersAt, mut e.offersAt)
+    std.mem.swap(mut s.importPort, mut e.importPort)
+    std.mem.swap(mut s.unavailable, mut e.unavailable)
+    s.editors.insert(s.active, move e)
+    s.active = id
+    gmpuzzle.bind(mut s.puzzle, id)
+    true
+}
+
+priv fn editor_activate(mut s: State, editor: u64) -> bool {
+    if editor == s.active { return true }
+    if !s.editors.contains(editor) || client.composing(s.c, s.active) { return false }
+    cancel_motion(mut s)
+    gmmap.cancel(mut s.board)
+    dismiss(mut s.table)
+    let _ = gmforms.dismiss_preview(mut s.forms)
+    let _ = cancel_reversal(mut s)
+    if s.tab == .Settings { gmactivity.leave_settings(mut s.activity) }
+    s.copy = ""
+    let key = std.mem.replace(mut s.ctx.key, "")
+    if !exchange(mut s, editor) { s.ctx.key = key; return false }
+    s.ctx.key = key
+    s.c.mapOpen = s.tab == .Map
+    s.changed = true
+    true
+}
+
+priv fn bind_editor(mut s: State) {
+    if s.active == 0 || s.unavailable || s.tab == .Import || !client.ready(s.c) || s.c.isolated { return }
+    let id = selected(s)
+    // A private draft does not identify an existing, authorized record.
+    let committed = !id.is_empty() && s.c.cache.rows.get_view(id) is .Some(row) && row.body != "null"
+    gmlayout.bind(mut s.layout, s.active, editor_kind(s.tab), if committed { id } else { "" })
+}
+
+priv fn editor_refresh(mut s: State) {
+    for id in gmlayout.editors(s.layout) {
+        if id == s.active { continue }
+        let .Some(e) = s.editors.remove(id) else { continue }
+        e.ctx.campaign = s.ctx.campaign.clone()
+        e.ctx.epoch = s.ctx.epoch.clone()
+        e.ctx.generation = s.ctx.generation
+        if s.c.cache.stale { gmmap.cancel(mut e.board) }
+        if !e.unavailable {
+            gmforms.refresh(mut e.forms, s.c, e.ctx)
+            gmmap.refresh(mut e.board, s.c, e.ctx)
+            e.ctx.map = gmmap.selected(e.board)
+            gmauthor.refresh(mut e.author, s.c, e.ctx)
+            if e.tab == .Map && e.authoring { gmmap.overlay(mut e.board, gmauthor.preview(e.author)) }
+        }
+        s.editors.insert(id, move e)
+    }
+}
+
+priv fn layout_composing(s: State) -> bool {
+    if !s.query.marked_line.is_empty() { return true }
+    for id in gmlayout.editors(s.layout) { if client.composing(s.c, id) { return true } }
+    false
+}
+
+priv fn layout_access(s: State, editor: u64) -> bool {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.c.isolated || s.c.shielded { return false }
+    if gmlayout.host(s.layout, editor) == 0 { return false }
+    let target = gmlayout.binding(s.layout, editor).target
+    if target.is_empty() { return true }
+    s.c.cache.rows.get_view(target) is .Some(row) && row.body != "null"
+}
+
+priv fn layout_title(s: State, editor: u64) -> str {
+    let binding = gmlayout.binding(s.layout, editor)
+    let name = layout_kind_name(binding.kind)
+    if editor == s.active {
+        if s.unavailable { return "Unavailable" }
+    } else if s.editors.get_view(editor) is .Some(e) && e.unavailable { return "Unavailable" }
+    if !client.can_close_editor(s.c, editor) { return "$name •" }
+    name
+}
+
+priv fn layout_theme(s: State) -> gmstyle.Theme {
+    let p = s.hosts.preferences
+    gmstyle.sea_glass(gmstyle.Preferences {
+        scale: p.scale, contrast: p.contrast || p.differentiate, reduced: p.reduced || s.c.reduced,
+    })
+}
+
+priv fn switch_activity(mut s: State) {
+    let space = s.layout.tree.current
+    if space == s.space { return }
+    let _ = cancel_reversal(mut s)
+    gmactivity.leave_settings(mut s.activity)
+    s.copy = ""
+    let old = Activity {
+        panel: std.mem.replace(mut s.c.panel, client.Panel {}),
+        activity: std.mem.replace(mut s.activity, gmactivity.open()),
+    }
+    if !old.panel.pinned { old.panel.open = false }
+    s.panels.insert(s.space, move old)
+    if s.panels.remove(space) is .Some(saved) {
+        s.c.panel = move saved.panel
+        s.activity = move saved.activity
+        gmactivity.refresh(mut s.activity, s.c, s.ctx)
+    }
+    s.space = space
+}
+
+priv fn materialize(mut s: State) {
+    for id in gmlayout.editors(s.layout) {
+        if id == s.active || s.editors.contains(id) { continue }
+        let editor = make_editor(s, id)
+        s.editors.insert(id, move editor)
+    }
+    let id = gmlayout.active(s.layout)
+    if id == 0 && s.active != 0 && !s.editors.contains(0) {
+        let empty = make_editor(s, 0)
+        s.editors.insert(0, move empty)
+    }
+    let _ = editor_activate(mut s, id)
+    switch_activity(mut s)
+    resize(mut s)
+    s.changed = true
+}
+
+priv fn layout_loaded(mut s: State) {
+    // Called only on first authorized load, before rendering saved targets.
+    // A saved tab may reuse the bootstrap ID, so build every editor afresh.
+    s.active = 0
+    s.editors = Map.new()
+    s.panels = Map.new()
+    s.space = s.layout.tree.current
+    s.forms = gmforms.open_for(0)
+    s.board = gmmap.open_for(0)
+    s.author = gmauthor.open()
+    s.tab = .Records
+    s.lastField = ui.Id.none()
+    s.focus = ui.Id.none()
+    s.unavailable = false
+    materialize(mut s)
+}
+
+priv fn layout_changed(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let old = s.active
+    materialize(mut s)
+    if s.active == 0 || old == s.active { return }
+    let target = editor_focus(s, s.active)
+    if !target.is_none() { cmds.focus(target) }
+}
+
+priv fn link_destination(mut s: State, editor: u64, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !layout_access(s, editor) || layout_composing(s) || gmlayout.binding(s.layout, editor).kind != .Records {
+        return false
+    }
+    let host = gmlayout.host(s.layout, editor)
+    if host == 1 {
+        if !gmlayout.activate(mut s.layout, editor) { return false }
+        layout_changed(mut s, mut cmds)
+        return s.active == editor
+    }
+    let .Some(h) = host_at(s.hosts, host) else { return false }
+    if h.phase != .Mounted || h.editor != editor || !editor_activate(mut s, editor) { return false }
+    s.hosts.focus.insert(editor, Input { editor, field: editor_focus(s, editor) })
+    true
+}
+
+priv fn editor_dirty(s: State, id: u64) -> bool {
+    if !client.can_close_editor(s.c, id) || s.pendingEditor == id ||
+        (s.ordinary is .Some(item) && item.editor == id && writing(item.effect)) { return true }
+    if gmpuzzle.dirty_for(s.puzzle, id) || gmpuzzle.busy_for(s.puzzle, id) {
+        return true
+    }
+    if id == s.active { return gmauthor.dirty(s.author) }
+    s.editors.get_view(id) is .Some(e) && gmauthor.dirty(e.author)
+}
+
+priv fn close_busy(s: State, id: u64) -> bool {
+    client.pending_for(s.c, id) || client.composing(s.c, id) || s.pendingEditor == id ||
+        (s.ordinary is .Some(item) && item.editor == id) ||
+        (s.privateCall is .Some(req) && req.editor == id) ||
+        (!s.ctrl.method.is_empty() && s.ctrl.editor == id) ||
+        gmpuzzle.busy_for(s.puzzle, id) || gmpuzzle.composing_for(s.puzzle, id)
+}
+
+priv fn finish_close(mut s: State, editor: u64, discard: bool) {
+    if editor == 0 || gmlayout.host(s.layout, editor) != 1 || close_busy(s, editor) { return }
+    if !discard && editor_dirty(s, editor) { return }
+    if !gmlayout.close(mut s.layout, editor) { return }
+    if discard {
+        let _ = try client.discard_editor(mut s.c, editor)
+    } else { let _ = try client.close_editor(mut s.c, editor) }
+    gmpuzzle.retire(mut s.puzzle, editor)
+    remount(mut s.hosts, editor)
+    s.askEditor = 0
+    s.saveEditor = 0
+    materialize(mut s)
+    if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms) }
+}
+
+priv fn layout_close(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
+    if editor == 0 || gmlayout.host(s.layout, editor) != 1 { return }
+    if close_busy(s, editor) {
+        s.notice = "Finish this edit or wait for the pending change before closing."
+        return
+    }
+    if editor_dirty(s, editor) { s.askEditor = editor; return }
+    finish_close(mut s, editor, false)
+}
+
+priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    if id == 0 || id != s.askEditor || s.saveEditor != 0 || close_busy(s, id) || !layout_access(s, id) ||
+        s.ordinary.is_some() || !gmlayout.activate(mut s.layout, id) { fail blocked() }
+    layout_changed(mut s, mut cmds)
+    if id != s.active || gmauthor.dirty(s.author) {
+        s.notice = "Finish the plan in its editor before closing."
+        return
+    }
+    if gmpuzzle.dirty_for(s.puzzle, id) {
+        gmpuzzle.bind(mut s.puzzle, id)
+        if !gmpuzzle.can_save_close(s.puzzle, id) {
+            s.notice = "Finish puzzle setup or choose a session for the result."
+            return
+        }
+        let save = gmpuzzle.save_close(mut s.puzzle, mut s.c, s.ctx)?
+        enqueue(mut s, .Puzzle, "campaign.edit", move save)
+    } else {
+        let save = gmforms.save_all(s.forms, s.c, s.ctx)?
+        enqueue(mut s, .Records, "campaign.edit", move save)
+    }
+    if s.ordinary.is_some() { s.saveEditor = id; s.askEditor = 0 }
+}
+
+priv fn close_reply(mut s: State, id: u64, result: gmview.Reply) {
+    if id == 0 || s.saveEditor != id || result.method != "campaign.edit" { return }
+    s.saveEditor = 0
+    if result.error.is_empty() && !editor_dirty(s, id) { finish_close(mut s, id, false) }
+}

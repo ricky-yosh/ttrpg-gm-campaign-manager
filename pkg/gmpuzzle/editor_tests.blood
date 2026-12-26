@@ -1,0 +1,118 @@
+namespace gmpuzzle
+
+test "one game survives pane changes without sharing a launch or a Stage source with any sibling" {
+    let c = connected()?
+    install(mut c, gate()?, "1")
+    let s = open_for(4)
+    let _ = update(mut s, mut c, context(), .Play(saved()))?
+    bind(mut s, 7)
+    assert bound_editor(s) == 7 && game_editor(s) == 4
+    assert busy_for(s, 4) && !busy_for(s, 7)
+    assert (try update(mut s, mut c, context(), .Start)).is_err()
+    let _ = update(mut s, mut c, context(), .OpenSetup(saved()))?
+    let _ = update(mut s, mut c, context(), type_text(.Name, "Second "))?
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "pairs", starting: true }))?
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    reply(mut s, response("puzzle.status", puzzle.Status { session: "pairs" }))?
+    let move1 = puzzle.Move { session: "pairs", turn: 0, cell: 0 }
+    assert (try update(mut s, mut c, context(), .Press(move1.clone()))).is_err()
+    bind(mut s, 4)
+    assert update(mut s, mut c, context(), .Press(move1))? is .Call { method: "puzzle.press", .. }
+    bind(mut s, 7)
+    reply(mut s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
+    assert selected(s).is_empty() && selected_for(s, 4) == "puzzle:pairs_1"
+    assert dirty_for(s, 7) && !dirty_for(s, 4) && !dirty_for(s, 9)
+    retire(mut s, 4)
+    assert busy(s) && game_editor(s) == 4
+    install(mut c, gate()?, "2")
+    refresh(mut s, c, context())
+    assert selected_for(s, 4).is_empty() && !busy(s) && dirty(s)
+    assert (try save_close(mut s, mut c, context())).is_err()
+    let _ = update(mut s, mut c, context(), .CopySetup)?
+    let .Save(copy) = save_close(mut s, mut c, context())? else { assert false; return }
+    assert std.json.decode<model.PuzzleSetup>(copy.rows[0].body)?.name == "Second Gate"
+    assert copy.rows[0].id == "puzzlesetup:k1" && c.cache.cursor == 1
+}
+
+test "an explicit Save on close stays with the originating editor and checks the receipt" {
+    let c = connected()?
+    install(mut c, gate()?, "1")
+    let s = open_for(4)
+    for id in [4u64, 7u64] {
+        bind(mut s, id)
+        let _ = update(mut s, mut c, context(), .OpenSetup(saved()))?
+        let _ = update(mut s, mut c, context(), type_text(.Clue, "$id "))?
+    }
+    bind(mut s, 4)
+    assert can_save_close(s, 4) && can_save_close(s, 7)
+    let .Save(edit) = save_close(mut s, mut c, context())? else { assert false; return }
+    assert edit.rows.len() == 1 && std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?.clue == "4 Private clue"
+    assert client.draft_ids(c, 4) == ["puzzlesetup:g"] && client.draft_ids(c, 7).is_empty()
+    bind(mut s, 7)
+    let receipt = contract.Receipt { key: edit.key.clone(), revision: "2", versions: Map.new(), undoable: true }
+    receipt.versions.insert("puzzlesetup:g", "2")
+    let savedReply = gmview.Reply { method: "campaign.edit", value: std.json.encode(receipt) }
+    reply_for(mut s, 7, savedReply)?
+    assert busy_for(s, 4) && dirty_for(s, 4) && dirty_for(s, 7)
+    reply_for(mut s, 4, savedReply)?
+    assert !busy(s) && !dirty_for(s, 4) && dirty_for(s, 7)
+    retire(mut s, 4)
+    assert bound_editor(s) == 7 && dirty(s)
+    let .Save(other) = save_close(mut s, mut c, context())? else { assert false; return }
+    assert std.json.decode<model.PuzzleSetup>(other.rows[0].body)?.clue == "7 Private clue"
+    reply_for(mut s, 7, gmview.Reply { method: "campaign.edit", error: "owner.busy" })?
+    assert dirty(s) && !busy(s)
+    let _ = update(mut s, mut c, context(), .DiscardSetup)?
+    assert !dirty(s) && client.draft_ids(c, 7).is_empty() && client.draft_ids(c, 4) == ["puzzlesetup:g"]
+}
+
+test "an optional result requires an explicit current session and never follows another editor's game" {
+    let c = connected()?
+    let s = playing()
+    let _ = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
+    bind(mut s, 9)
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert dirty_for(s, 0) && !dirty_for(s, 9) && !can_save_close(s, 0)
+    let _ = update(mut s, mut c, context(), .Start)?
+    bind(mut s, 0)
+    assert (try save_close(mut s, mut c, context())).is_err()
+    assert c.drafts.is_empty()
+    let _ = update(mut s, mut c, context(), .Destination { session: "session:s", version: "1" })?
+    assert can_save_close(s, 0)
+    c.cache.rows.insert("session:s", contract.Row { id: "session:s", version: "2", body: r#"{"name":"Cabin"}"# })
+    assert (try save_close(mut s, mut c, context())).is_err()
+    assert dirty(s) && c.drafts.is_empty()
+    let _ = update(mut s, mut c, context(), .Destination { session: "session:s", version: "2" })?
+    let .Save(note) = save_close(mut s, mut c, context())? else { assert false; return }
+    assert note.expected.get("session:s")? == "2" && note.rows[0].id == "note:k1"
+    assert std.json.decode<model.Note>(note.rows[0].body)?.visibility == "private"
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "next" }))?
+    assert game_editor(s) == 9 && busy_for(s, 0) && busy_for(s, 9)
+    assert suspend(mut s) is .Call { method: "puzzle.finish", .. }
+    reply(mut s, response("puzzle.finish", puzzle.Status {}))?
+    assert !dirty_for(s, 9) && dirty_for(s, 0)
+}
+
+test "losing control conceals all parked fields and cannot reopen play by changing editors" {
+    let c = connected()?
+    install(mut c, gate()?, "1")
+    let s = open_for(11)
+    let _ = update(mut s, mut c, context(), .OpenSetup(saved()))?
+    let _ = update(mut s, mut c, context(), type_text(.Clue, "Mine "))?
+    bind(mut s, 12)
+    let _ = update(mut s, mut c, context(), .Start)?
+    lost(mut s)
+    reply(mut s, response("puzzle.start", puzzle.Status { session: "late" }))?
+    assert !busy(s) && dirty_for(s, 11) && poll(mut s, 5000) is .None
+    for id in [11u64, 12u64, 13u64] {
+        bind(mut s, id)
+        refresh(mut s, c, context())
+        let v = ui.View.empty<Msg>(600.0, 500.0)
+        draw(s, c, context(), mut v) { move msg => msg }
+        let text = std.text.from_utf8_lossy(v.decl.bytes.view_of())
+        assert !text.contains("Gate") && !text.contains("Mine") && v.fields.is_empty() && v.msgs.is_empty()
+        assert (try update(mut s, mut c, context(), .Start)).is_err()
+        assert (try save_close(mut s, mut c, context())).is_err()
+    }
+    assert c.drafts.is_empty()
+}

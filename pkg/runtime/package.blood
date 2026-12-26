@@ -1,7 +1,7 @@
 Package {
     name: "runtime",
     ffi: Ffi {},
-    caps: [.Clock, .Env, .Fs, .Random, .Stdio],
+    caps: [.Clock, .Env, .Fs, .Random, .Scheduler, .Stdio],
     deps: [
         Dep { name: "artwork", allow_ffi: true },
         Dep { name: "puzzlerun", allow_ffi: true },

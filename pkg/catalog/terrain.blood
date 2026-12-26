@@ -1,0 +1,43 @@
+namespace catalog;
+
+priv fn terrain(method: str) -> Spec {
+    if method == "terrain.tile" {
+        let index = r#"{"type":"integer","minimum":0,"maximum":31}"#
+        return Spec {
+            params: params([
+                field("map", typed_id("map")), field("leaf", typed_id("layer")), field("x", index),
+                field("y", index), field("version", VERSION),
+            ]),
+            result: params([field("hex", r#"{"type":"string","minLength":36,"maxLength":262164,"pattern":"^([0-9a-f]{2})+$"}"#)]),
+            guards: "GM data session only. Map, terrain leaf, tile indices and exact saved tile version. Require record and media read authority on retained textures.",
+            limits: "One private tile. Zero-based tile indices in units of 128 map pixels. Verify digest and CGMTILE1 header before use.",
+            example: r#"{"map":"map:m","leaf":"layer:ground","x":1,"y":0,"version":"7"}"#,
+        }
+    }
+    let coord = r#"{"type":"integer","minimum":0,"maximum":1048575}"#
+    let point = params([field("x", coord), field("y", coord)])
+    let paint = method == "terrain.paint"
+    let fields: Vec<Field> = [
+        field("map", typed_id("map")), field("leaf", typed_id("layer")),
+        field("diameter", r#"{"type":"integer","minimum":1,"maximum":512}"#),
+        field("softness", r#"{"type":"integer","minimum":0,"maximum":100}"#),
+        field("points", "{\"type\":\"array\",\"minItems\":1,\"maxItems\":4096,\"items\":$point}"),
+    ]
+    if paint { fields.push(field("source", typed_id("source"))) }
+    else { fields.push(optional("source", r#"{"const":""}"#)) }
+    Spec {
+        params: guarded(fields), result: receipt(),
+        guards: "Expect map, stack, visible unlocked layer path, selected and retained texture versions and every footprint tile version including absence. Reuse a key only for the identical authorized request in this epoch.",
+        effects: if paint {
+            "One private undoable source-over stroke with map-aligned texture. Reset leaf eligibility."
+        } else {
+            "One private undoable destination-out stroke on the named leaf. Reset leaf eligibility."
+        },
+        limits: "Diameter in map pixels and softness in percent. Coordinates are unsigned 1/256 map pixels from top left. At most 4096 ordered points, 48 touched tiles and 67108864 center visits. Require media write even on deduplication.",
+        example: if paint {
+            r#"{"campaign":"c","epoch":"e","key":"paint","expected":{"map:m":"1","stack:m":"2","layer:ground":"2","source:grass":"3","tile:ground_0_0":"0"},"map":"map:m","leaf":"layer:ground","diameter":4,"softness":50,"source":"source:grass","points":[{"x":4096,"y":4096}]}"#
+        } else {
+            r#"{"campaign":"c","epoch":"e","key":"erase","expected":{"map:m":"1","stack:m":"2","layer:ground":"4","source:grass":"3","tile:ground_0_0":"4"},"map":"map:m","leaf":"layer:ground","diameter":4,"softness":50,"points":[{"x":4096,"y":4096}]}"#
+        },
+    }
+}

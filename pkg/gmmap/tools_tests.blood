@@ -1,0 +1,123 @@
+namespace gmmap;
+
+priv fn reveal(mut scene: ui.Scene<Msg>, mut f: Fixture, scroll: ui.Id, target: ui.Id) fails { contract.Problem } {
+    let .Some(view) = scene.rect_of(scroll) else { fail invalid() }
+    let .Some(item) = scene.rect_of(target) else { fail invalid() }
+    event(mut scene, mut f, .Wheel { x: view.x + 3.0, y: view.y + 3.0, dy: item.y - view.y - 4.0 })
+    let .Some(shown) = scene.rect_of(target) else { fail invalid() }
+    assert shown.y >= view.y && shown.y < view.y + view.h
+}
+
+
+test "J2-U.7 both tool orientations retain the canvas, every tool and full map name at largest text" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(1024, 320.0, 480.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, reduced: true, scale: 2.0 })
+    configure(mut f.s, theme, 320.0, 480.0)
+    f.s.board.map.name = "The Bay of Silent Reeds · 月の入江 · Upper Falls"
+    let root = ui.key("panel")
+    let tools = root.child("tools")
+    let options = root.child("options")
+    let canvas = root.child("canvas")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(row) = scene.rect_of(tools) else { fail invalid() }
+    let .Some(more) = scene.rect_of(tools.child("more")) else { fail invalid() }
+    let .Some(top) = scene.rect_of(canvas) else { fail invalid() }
+    assert row.w == 320.0 && more.x + more.w <= row.w && top.y > 0.0 && top.h == f.s.camera.h
+    event(mut scene, mut f, .Activate(tools.child("more")))
+    assert f.s.more && !f.s.vertical
+    for name in ["Move", "Pan", "Reveal", "Conceal", "Author"] {
+        assert scene.rect_of(options.child(name)).is_some()
+    }
+    event(mut scene, mut f, .Activate(options.child("Reveal")))
+    assert f.s.tool == .Reveal
+    event(mut scene, mut f, .Activate(tools.child("orientation")))
+    assert f.s.vertical && !f.s.more && f.s.tool == .Reveal
+    let .Some(rail) = scene.rect_of(tools) else { fail invalid() }
+    let .Some(side) = scene.rect_of(canvas) else { fail invalid() }
+    assert rail.x + rail.w == side.x && side.y == 0.0 && side.h == 480.0 && side.w == f.s.camera.w
+    for name in ["Move", "Pan", "Reveal", "Conceal", "Author", "grid", "in", "out", "fit"] {
+        let .Some(control) = scene.rect_of(tools.child(name)) else { fail invalid() }
+        assert control.x >= rail.x && control.x + control.w <= side.x
+    }
+    let title = tools.child("picker").child("title")
+    let .Some(name) = scene.rect_of(title) else { fail invalid() }
+    assert name.h > theme.control && name.w <= rail.w
+    reveal(mut scene, mut f, tools, title)?
+    assert scene.a11y.speak(title).contains("Upper Falls")
+    reveal(mut scene, mut f, tools, tools.child("orientation"))?
+    event(mut scene, mut f, .Activate(tools.child("orientation")))
+    assert !f.s.vertical && scene.rect_of(canvas) == .Some(top)
+    assert f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
+}
+
+test "accessible adjustments preview privately, cancel on layout and submit one explicit guarded move" {
+    let f = fixture()?
+    f.s.marker = "token:t"
+    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let tools = ui.key("panel").child("tools")
+    let options = ui.key("panel").child("options")
+    let right = options.child("adjustments").child("right")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    event(mut scene, mut f, .Activate(tools.child("more")))
+    assert f.s.more && scene.rect_of(right).is_some() && client.ready(f.c)
+    reveal(mut scene, mut f, options, right)?
+    event(mut scene, mut f, .Focus(right))
+    assert scene.focused() == right
+    event(mut scene, mut f, .Key { key: .Space })
+    assert f.errors.is_empty()
+    assert f.s.gesture.keyboard && f.s.gesture.active && f.calls.is_empty()
+    event(mut scene, mut f, .Activate(tools.child("orientation")))
+    assert !f.s.gesture.active && f.calls.is_empty()
+    reveal(mut scene, mut f, tools, tools.child("more"))?
+    event(mut scene, mut f, .Activate(tools.child("more")))
+    reveal(mut scene, mut f, tools, tools.child("adjustments").child("right"))?
+    event(mut scene, mut f, .Activate(tools.child("adjustments").child("right")))
+    assert f.s.gesture.keyboard && f.calls.is_empty()
+    reveal(mut scene, mut f, tools, tools.child("preview").child("cancel"))?
+    event(mut scene, mut f, .Activate(tools.child("preview").child("cancel")))
+    assert !f.s.gesture.active && f.calls.is_empty()
+    reveal(mut scene, mut f, tools, tools.child("adjustments").child("right"))?
+    event(mut scene, mut f, .Activate(tools.child("adjustments").child("right")))
+    reveal(mut scene, mut f, tools, tools.child("preview").child("apply"))?
+    event(mut scene, mut f, .Activate(tools.child("preview").child("apply")))
+    assert !f.s.gesture.active && f.calls.len() == 1 && f.errors.is_empty()
+    let .Call { method, key, .. } = f.calls[0] else { fail invalid() }
+    assert method == "token.move" && key == "edit1" && f.c.cache.cursor == 1
+    assert update(mut f.s, mut f.c, f.ctx, .Adjust(.Enter))? is .None
+    assert !f.s.gesture.active
+}
+
+test "Map explains missing art, stale and denied edits without leaving the private pane" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(768, 560.0, 380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let opts = ui.key("panel").child("options")
+    let importKey = opts.child("picker").child("import")
+    let hintKey = opts.child("hint")
+    f.s.art.error = "Missing image"
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(hintKey).contains("Image unavailable")
+    event(mut scene, mut f, .Activate(opts.child("retry")))
+    assert f.s.art.error.is_empty()
+    f.c.cache.stale = true
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(hintKey).contains("Reconnecting")
+    event(mut scene, mut f, .Activate(importKey))
+    accessible(mut f.s, false)
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(hintKey).contains("GM access unavailable")
+    event(mut scene, mut f, .Activate(importKey))
+    assert f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
+    assert (try update(mut f.s, mut f.c, f.ctx, .Pick)).is_err()
+}

@@ -3,6 +3,10 @@ namespace storage
 priv const DIGEST: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 priv const CHANGED: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
+priv fn write(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64) needs { std.sys.Fs } fails { contract.Problem } {
+    write_authorized(mut db, group, digest, receipt, prune_through, std.enc.hex_32(std.crypto.sha256("fixture-user")))?
+}
+
 priv fn sample(before: contract.Row, body: str, rev: u64, epoch: str) -> contract.Group {
     let after = contract.Row { id: before.id.clone(), version: "$rev", body: body.clone() }
     contract.Group {
@@ -122,10 +126,14 @@ test "restore starts a new epoch at the saved head and refuses old edits" {
             defer close(move db)?
             save(mut db, group, 0)?
         }
-        assert (try restore(path, "test", "epoch", "epoch")).is_err()
-        restore(path, "test", "epoch", "fresh")?
-        assert (try inspect(path, "test", "epoch")).is_err()
-        let db = open(path, "test", "fresh")?
+        let source = inspect(path, "test", "epoch")?
+        let fresh = std.sys.Fs.resolve(tmp.join("restored.db")?)?
+        assert (try restore(fresh, source, "epoch")).is_err()
+        assert (try restore(path, source, "fresh")).is_err()
+        restore(fresh, source, "fresh")?
+        assert inspect(path, "test", "epoch")? == source
+        assert (try inspect(fresh, "test", "epoch")).is_err()
+        let db = open(fresh, "test", "fresh")?
         defer close(move db)?
         let state = load(mut db)?
         assert state.head == 1 && state.baseline == 1 && state.cutoff == 1
@@ -164,7 +172,7 @@ test "admission rejects missing files wrong identity future versions and missing
         {
             let db = open(other, "test", "epoch")?
             defer close(move db)?
-            execute(mut db, "PRAGMA user_version=2", [])?
+            execute(mut db, "PRAGMA user_version=3", [])?
         }
         let before = std.sys.Fs.read(other)?
         assert (try inspect(other, "test", "")).is_err()
@@ -257,9 +265,14 @@ test "multi-row commits reject duplicate keys stale before-images and revision g
 
 // Reset edge counting immediately before COMMIT, after setup and the complete
 // staged edit. A cut fails further mutations, including cleanup, until crash.
-priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Disk, std.sys.Fs, std.sys.Random } fails { contract.Problem, std.sys.IoError } {
+priv fn crash_commit(at: u64, before: bool, seed: u64, accepting: bool) -> u64 needs { std.sim.Disk, std.sys.Fs, std.sys.Random } fails { contract.Problem, std.sys.IoError } {
     let path = "/campaign.db"
     create(path, "test", "epoch")?
+    if accepting {
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let _ = pending_offer(mut db)?
+    }
     // A real vault syncs every package file and its directory before install.
     for file in paths(path) {
         if std.sys.Fs.exists(file)? {
@@ -275,8 +288,14 @@ priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Di
     {
         let db = open(path, "test", "epoch")?
         defer { let _ = try close(move db) }
-        begin(mut db)?
-        write(mut db, group, DIGEST, receipt(group), 0)?
+        if accepting {
+            let .Some(item) = latest_event(mut db, "choice")? else { fail contract.Problem { kind: "missing.offer" } }
+            let decision = start_acceptance(mut db, item)?
+            accept(mut db, decision)?
+        } else {
+            begin(mut db)?
+            write(mut db, group, DIGEST, receipt(group), 0)?
+        }
         std.sim.Disk.faults(std.sim.SimFsFaults {
             eio_at: 0, space: 0, ordered_volatile: true, subsector_tear: true,
         })
@@ -294,6 +313,21 @@ priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Di
     let recovered = open(path, "test", "epoch")?
     defer close(move recovered)?
     let state = load(mut recovered)?
+    if accepting {
+        let .Some(item) = latest_event(mut recovered, "choice")? else { fail contract.Problem { kind: "missing.offer" } }
+        let save_op = lookup(mut recovered, "offer-1")?
+        let decision = event(mut recovered, "offer-1", true)?
+        let .Some(row) = state.rows.get_view("npc:hero") else { fail contract.Problem { kind: "missing.row" } }
+        if state.head == 1 {
+            valid(!acknowledged && save_op.is_none() && decision.is_none() && state.offers.contains("choice"))?
+            valid(item.outcome == "pending" && row.body == "{}" && state.journal == [group.clone()])?
+        } else {
+            valid(state.head == 2 && state.offers.is_empty() && state.journal.is_empty())?
+            valid(item.outcome == "accepted" && decision == .Some(item.clone()) && save_op.is_some())?
+            valid(row.version == "2" && row.body == r#"{"text":"Head miller"}"#)?
+        }
+        return edges
+    }
     let saved = lookup(mut recovered, group.key)?
     if state.head == 0 {
         valid(!acknowledged && saved.is_none() && state.rows.is_empty() && state.journal.is_empty())?
@@ -306,19 +340,28 @@ priv fn crash_commit(at: u64, before: bool, seed: u64) -> u64 needs { std.sim.Di
     edges
 }
 
-@tag("extended")
-test "simulated crashes around every commit write and flush recover one complete outcome" {
+priv fn sweep_commit(accepting: bool) fails { contract.Problem, std.sys.IoError } {
     let edges = provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Random.Fixed } {
-        crash_commit(0, false, 0)?
+        crash_commit(0, false, 0, accepting)?
     }
     assert edges >= 2
     for i in 1..=edges {
         for before in [true, false] {
             for seed in 0..4 {
                 provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Random.Fixed } {
-                    assert crash_commit(i, before, seed)? == i
+                    assert crash_commit(i, before, seed, accepting)? == i
                 }
             }
         }
     }
+}
+
+@tag("extended")
+test "simulated crashes around every commit write and flush recover one complete outcome" {
+    sweep_commit(false)?
+}
+
+@tag("extended")
+test "simulated crashes around proposal acceptance keep the pending offer or the exact linked Save" {
+    sweep_commit(true)?
 }

@@ -78,6 +78,9 @@ priv fn interrupted_storage(root: str, mode: str) needs { OS, std.sys.Fs, std.sy
     let ops: Vec<J> = [array([word("op-1"), obj().s("blob", hex(repeat("a", 64)))])]
     if after { ops.push(array([word("op-2"), obj().s("blob", hex(repeat("b", 64)))])) }
     assert sql("SELECT op, digest FROM receipts ORDER BY rowid") == array(ops)
+    for entry in sql("SELECT authority FROM receipts").list() {
+        assert entry.at(0).string() == sha("probe-user")
+    }
     sql_close()
     let expected = if after { "new" } else { "old" }
     storage_invoke(root, db, expected)
@@ -90,9 +93,9 @@ priv fn future_wal(source: str, dest: str) needs { OS, std.sys.Fs, std.sys.Env, 
     sql_open(source)
     assert scalar("PRAGMA journal_mode=WAL") == word("wal")
     let _ = sql("PRAGMA wal_autocheckpoint=0")
-    assert scalar("PRAGMA user_version") == number(1)
+    assert scalar("PRAGMA user_version") == number(2)
     assert one(sql("PRAGMA wal_checkpoint(TRUNCATE)")).at(0).int() == 0
-    let _ = sql("PRAGMA user_version=2")
+    let _ = sql("PRAGMA user_version=3")
     copy(source, dest)
     // Leave this writer open while the caller copies the uncheckpointed WAL.
 }
@@ -123,7 +126,7 @@ priv fn storage_trial(root: str, mode: str) needs { OS, std.sys.Fs, std.sys.Env,
     assert snapshot_files(folder) == baseline
     copy("$source-wal", "$dest-wal")
     sql_close()
-    assert read_bytes(dest).slice(60, 64) == [0, 0, 0, 1]
+    assert read_bytes(dest).slice(60, 64) == [0, 0, 0, 2]
     let before = snapshot_files(folder)
     event("wal-only", before)
     storage_invoke(root, dest, "reject")

@@ -82,7 +82,7 @@ priv fn orphan(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.sy
     sql_open(writer)
     let _ = sql("PRAGMA wal_autocheckpoint=0")
     let pages = stat(db).len / scalar("PRAGMA page_size").int()
-    for _ in 0..pages+1 { let _ = sql("PRAGMA user_version=1") }
+    for _ in 0..pages+1 { let _ = sql("PRAGMA user_version=2") }
     copy("$writer-wal",wal)
     sql_close()
     let size = stat(wal).len

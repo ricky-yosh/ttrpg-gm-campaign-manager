@@ -6,6 +6,8 @@ priv const IMAGE_BYTES: u64 = contract.MEDIA_BYTES
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct MediaPart {
+    @std.Json(omit_empty: true) id: str = "",
+    @std.Json(omit_empty: true) version: str = "",
     digest: str,
     offset: u64,
     size: u64,
@@ -15,6 +17,8 @@ priv struct MediaPart {
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 priv struct ReadPart {
+    @std.Json(omit_empty: true) id: str = "",
+    @std.Json(omit_empty: true) version: str = "",
     digest: str,
     offset: u64,
 }
@@ -27,6 +31,8 @@ priv struct PartReceipt {
 }
 
 priv struct PartialImage {
+    id: str,
+    version: str,
     digest: str,
     size: u64,
     bytes: std.bytes.Bytes,
@@ -39,10 +45,14 @@ priv struct Transfers {
     uploads: Map<u64, PartialImage> = Map.new(),
     installed: Map<u64, str> = Map.new(),
     readers: Map<u64, ReadPart> = Map.new(),
+    uses: Map<u64, str> = Map.new(),
+    destinations: Map<u64, Address> = Map.new(),
 }
 
 priv fn release_transfers(mut transfers: Transfers, id: u64) {
     let _ = transfers.uploads.remove(id)
+    let _ = transfers.destinations.remove(id)
+    let _ = transfers.uses.remove(id)
     let _ = transfers.installed.remove(id)
     let _ = transfers.readers.remove(id)
 }
@@ -80,11 +90,12 @@ priv fn put_part(mut transfers: Transfers, path: str, id: u64, part: MediaPart, 
         if reserved > 2 * IMAGE_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
         let _ = transfers.uploads.remove(id)
         transfers.uploads.insert(id, PartialImage {
+            id: part.id.clone(), version: part.version.clone(),
             digest: part.digest.clone(), size: part.size, bytes: std.bytes.Bytes.with_capacity(part.size), updated: nowMs,
         })
     }
     let found = transfers.uploads.modify(id) { mut upload =>
-        if upload.digest != part.digest || upload.size != part.size || upload.bytes.len() != part.offset {
+        if upload.id != part.id || upload.version != part.version || upload.digest != part.digest || upload.size != part.size || upload.bytes.len() != part.offset {
             fail contract.Problem { kind: "invalid.params" }
         }
         upload.bytes.push_bytes(bytes)
@@ -97,6 +108,7 @@ priv fn put_part(mut transfers: Transfers, path: str, id: u64, part: MediaPart, 
         if vault.digest(upload.bytes) != part.digest { fail contract.Problem { kind: "invalid.params" } }
         let _ = artwork.inspect(upload.bytes)?
         transfers.installed.insert(id, vault.put(path, upload.bytes)?)
+        transfers.destinations.insert(id, Address { id: part.id.clone(), version: part.version.clone(), digest: part.digest.clone() })
     }
     std.json.encode(PartReceipt { digest: part.digest.clone(), next, complete: next == part.size })
 }
@@ -106,35 +118,49 @@ priv fn get_part(mut transfers: Transfers, path: str, id: u64, request: ReadPart
     check_digest(request.digest)?
     if request.offset != 0 {
         let .Some(reader) = transfers.readers.get_view(id) else { fail contract.Problem { kind: "invalid.params" } }
-        if reader.digest != request.digest || reader.offset != request.offset {
+        if reader.id != request.id || reader.version != request.version || reader.digest != request.digest || reader.offset != request.offset {
             fail contract.Problem { kind: "invalid.params" }
         }
     }
     let bytes = if request.offset == 0 { vault.fetch(path, request.digest)? } else { vault.read(path, request.digest)? }
+    if private_tile(bytes) { fail denied() }
     if bytes.len() > IMAGE_BYTES { fail contract.Problem { kind: "limit.exceeded" } }
     if request.offset >= bytes.len() { fail contract.Problem { kind: "invalid.params" } }
     let end = std.num.min(request.offset + PART_BYTES, bytes.len())
     let hex = std.enc.hex_str(bytes.view_of()[request.offset..end])
-    transfers.readers.insert(id, ReadPart { digest: request.digest.clone(), offset: end })
+    transfers.readers.insert(id, ReadPart {
+        id: request.id.clone(), version: request.version.clone(), digest: request.digest.clone(), offset: end,
+    })
     std.json.encode(MediaPart { digest: request.digest.clone(), offset: request.offset, size: bytes.len(), hex })
 }
 
 priv fn transfer(mut transfers: Transfers, path: str, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
     needs { vault.Native } fails { contract.Problem } {
     if method == "media.putPart" {
-        if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
+        if !session.capabilities.contains("media.write") || !session.capabilities.contains("media.upload") { fail denied() }
         return put_part(mut transfers, path, session.id, decode<MediaPart>(raw)?, nowMs)?
     }
-    if !session.editor || !session.capabilities.contains("state.read") { fail contract.Problem { kind: "access.denied" } }
-    if method == "media.getPart" { return get_part(mut transfers, path, session.id, decode<ReadPart>(raw)?)? }
+    if !session.capabilities.contains(contract.operation(method)) { fail denied() }
+    if method != "media.release" && (!session.editor || !session.capabilities.contains("state.read")) { fail denied() }
+    if method == "media.getPart" || method == "media.exportPart" {
+        let request = decode<ReadPart>(raw)?
+        if request.offset != 0 && transfers.uses.lookup(session.id) != .Some(method.clone()) {
+            fail contract.Problem { kind: "invalid.params" }
+        }
+        let result = get_part(mut transfers, path, session.id, request)?
+        transfers.uses.insert(session.id, method.clone())
+        return result
+    }
     if method != "media.release" { fail contract.Problem { kind: "method.not_found" } }
     let digest = decode<Asset>(raw)?.digest
     check_digest(digest)?
     if transfers.readers.get_view(session.id) is .Some(reader) && reader.digest == digest {
         let _ = transfers.readers.remove(session.id)
+        let _ = transfers.uses.remove(session.id)
     }
     if transfers.installed.get_view(session.id) is .Some(hash) && hash == digest {
         let _ = transfers.installed.remove(session.id)
+        let _ = transfers.destinations.remove(session.id)
     }
     "{}"
 }

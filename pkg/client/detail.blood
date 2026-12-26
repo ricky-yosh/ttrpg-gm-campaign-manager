@@ -71,7 +71,7 @@ priv fn properties(body: str) -> Map<str, std.json.Value> {
 /// policy withholds the entire comparison, including any derived motion.
 priv fn detail(state: State, change: contract.Change, revision: u64) -> Option<Detail> {
     let id = change.after.id
-    if state.cache.stale || revision <= state.activity.floor ||
+    if state.cache.stale || state.shielded || revision <= state.activity.floor ||
         change.before.id != id || change.after.version != "$revision" { return .None }
     let grants: Map<str, contract.Access> = Map.new()
     current(mut grants, state, id)
@@ -129,13 +129,19 @@ pub fn inspect(mut state: State, revision: u64, id: str, view: View) -> Detail f
 pub fn show_on_map(mut state: State, revision: u64, id: str, view: View) -> Detail fails { contract.Problem } {
     let result = inspect(mut state, revision, id, view)?
     if result.movement.is_none() { fail invalid() }
-    if state.returnTo.is_none() { state.returnTo = .Some(state.editor.clone()) }
+    let current = input(state, view.editor)
+    if !state.returnTo.contains(view.editor) { state.returnTo.insert(view.editor, current.clone()) }
     state.mapOpen = true
-    state.editor.route = "Map"
+    current.route = "Map"
+    set_input(mut state, view.editor, move current)
     result
 }
 
 pub fn back(mut state: State) {
-    if state.returnTo.take() is .Some(editor) { state.editor = editor }
+    back_for(mut state, 0)
+}
+
+pub fn back_for(mut state: State, editor: u64) {
+    if state.returnTo.remove(editor) is .Some(previous) { set_input(mut state, editor, move previous) }
     dismiss(mut state)
 }

@@ -99,8 +99,13 @@ priv fn put_harbor(mut t: Trial, image: Asset, w: u64, h: u64, public: bool, bef
     let body = obj().s("name","Harbor").n("width",w).n("height",h).s("image",image.digest).put("publicImage",flag(public))
     let key = if before == "0" { "create" } else { "private" }
     let params = edit(t.binding,key,guards([HARBOR],before),obj().put(HARBOR,body))
-    let result = t.data.call("campaign.edit",params)
-    assert result.get("versions") == obj().s(HARBOR,"${decimal(before)+1}") && result.yes("undoable")
+    let approval = public || before != "0"
+    let result = if approval {
+        t.ensure_editor()
+        t.control.call("record.eligibility",params)
+    } else { t.data.call("campaign.edit",params) }
+    assert result.get("versions") == obj().s(HARBOR,"${decimal(before)+1}")
+    assert result.yes("undoable") == !approval
 }
 priv fn replace_asset(mut t: Trial, old: Asset, next: Asset, version: str, inline: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let params = mutation(t.binding,"replace",obj().s(HARBOR,version)).s("id",HARBOR).s("oldDigest",old.digest).s("digest",next.digest)

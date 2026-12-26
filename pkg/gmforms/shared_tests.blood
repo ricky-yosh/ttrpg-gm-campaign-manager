@@ -1,0 +1,65 @@
+namespace gmforms;
+
+priv enum SurfaceMsg {
+    Records(Msg)
+    Board(gmmap.Msg)
+}
+
+priv struct Surfaces {
+    records: Fixture,
+    board: gmmap.State,
+    pick: bool = false,
+}
+
+priv fn paired(s: Surfaces, mut v: ui.View<SurfaceMsg>) {
+    let panes = v.open_row("panes", ui.Box.fill())
+    defer v.end(move panes)
+    draw(s.records.s, s.records.c, context(), mut v) { move msg => .Records(move msg) }
+    gmmap.draw(s.board, s.records.c, context(), mut v) { move msg => .Board(move msg) }
+}
+
+priv fn route(mut s: Surfaces, move msg: SurfaceMsg, move cmds: ui.Cmds<SurfaceMsg>) -> ui.Cmds<SurfaceMsg> {
+    match move msg {
+        .Records(m) => { let _ = try local(mut s.records, move m) }
+        .Board(m) => {
+            let result = try gmmap.update(mut s.board, mut s.records.c, context(), move m)
+            s.pick = result is .Ok(.PickImage)
+        }
+    }
+    cmds
+}
+
+test "J2-U.1 real Records and Map commands share one theme and retain distinct names, focus and actions" {
+    let s = Surfaces { records: fixture()?, board: gmmap.open() }
+    let scene = ui.Scene.open<SurfaceMsg>(1280, 1120.0, 460.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("panes")
+    let create = root.child("records").child("browser").child("new")
+    let map = root.child("panel")
+    let pick = map.child("options").child("picker").child("import")
+    let more = map.child("tools").child("more")
+    let ink: Option<ui.Color> = .None
+    for contrast in [false, true] {
+        let t = gmstyle.sea_glass(gmstyle.Preferences { contrast, reduced: true })
+        configure(mut s.records.s, t, 560.0, 460.0)
+        gmmap.configure(mut s.board, t, 560.0, 460.0)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, paired)
+        let .Some(i) = scene.slab.shown.find(create) else { fail invalid() }
+        let .Some(j) = scene.slab.shown.find(pick) else { fail invalid() }
+        let .Some(k) = scene.slab.shown.find(more) else { fail invalid() }
+        let st = scene.slab.shown.style[i]
+        assert st.with_focus_for(pick) == scene.slab.shown.style[j]
+        assert st.color != ink && st.color != scene.slab.shown.style[k].color
+        ink = st.color
+        assert scene.a11y.speak(create).contains("New record")
+        assert scene.a11y.speak(pick).contains("Import image")
+        if contrast { assert scene.focused() == create }
+        else { scene.input_with(mut s, .Focus(create), paired, route) }
+    }
+    scene.input_with(mut s, .Key { key: .Space }, paired, route)
+    assert s.records.s.newMenu && !s.pick && !s.records.sent
+    scene.input_with(mut s, .Activate(pick), paired, route)
+    assert s.pick && !s.records.sent && s.records.c.cache.cursor == 1
+}

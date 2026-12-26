@@ -1,0 +1,626 @@
+namespace desktop;
+
+priv fn offer_item() -> contract.ProposalSummary {
+    contract.ProposalSummary { offer: "o", version: "1", target: "npc:mara", actor: "agent" }
+}
+
+priv fn offer_detail() -> contract.ProposalReview {
+    contract.ProposalReview {
+        summary: offer_item(), dependencies: ["npc:mara", "location:mill"],
+        fields: [
+            contract.ProposalField { name: "name", base: "Mara", current: "Mara", proposed: "Mara Venn",
+                result: "Mara Venn", shared: true },
+            contract.ProposalField { name: "text", base: "Miller", current: "Miller", proposed: "Head miller",
+                result: "Head miller", shared: false },
+        ], selected: ["name", "text"], digest: "whole", review: "first",
+    }
+}
+
+priv fn offer_next(mut s: State, name: str) -> str {
+    let .Some(req) = proposal_request(mut s) else { assert false; return "" }
+    assert req.port == .Proposals && req.method == name
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+    req.params
+}
+
+priv fn offer_reply(mut s: State, name: str, value: str, error: str) fails { contract.Problem } {
+    s.ctrl.port = .Proposals
+    response(mut s, gmview.Reply { method: name.clone(), value: value.clone(), error: error.clone() }, 80)?
+}
+
+priv fn offer_action(mut s: State, move action: ProposalMsg) fails { contract.Problem } {
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Proposal(move action), mut cmds)?
+}
+
+priv fn offer_window() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.checking = false
+    s.proposals.scope = "legitimate-fixture"
+    s.hosts.entries[0].phase = .Mounted
+    let editor = gmlayout.active(s.layout)
+    gmlayout.bind(mut s.layout, editor, .Records, "npc:mara")
+    s.hosts.dispatch = ticket(s, 1, editor)
+    s.c.cache.rows.insert("npc:mara", contract.Row { id: "npc:mara", version: "1",
+        body: r#"{"name":"Mara","text":"Miller"}"# })
+    s.forms = gmforms.open_for(editor)
+    gmforms.scope(mut s.forms, ui.key("private").child("forms"))
+    gmforms.select(mut s.forms, s.c, "npc:mara")?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    proposal_data(mut s, false)
+    assert offer_next(mut s, "proposal.inbox") == r#"{"cursor":""}"#
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [offer_item()] }), "")?
+    s
+}
+
+priv fn offer_start(mut s: State) -> Comparison fails { contract.Problem, std.json.Bad } {
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Inspect(stamp, offer_item(), ui.key("origin")))?
+    let query = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+    assert query.offer == "o" && query.version == "1" && !query.close && query.excluded.is_empty()
+    assert !query.host.is_empty() && !query.editor.is_empty()
+    query
+}
+
+priv fn offer_reviewed() -> State fails { contract.Problem, std.json.Bad } {
+    let s = offer_window()?
+    let _ = offer_start(mut s)?
+    offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+    s
+}
+
+priv fn offer_text(s: State) -> str {
+    let v = ui.View.empty<Msg>(540.0, 500.0)
+    proposal_records(s, gmlayout.active(s.layout), s.forms, s.ctx, 540.0, mut v)
+    std.text.from_utf8_slice(v.decl.bytes) ?? ""
+}
+
+priv fn offer_decide(mut s: State, accept: bool) fails { contract.Problem } {
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Decide(stamp, accept))?
+    // The independent storage test exercises marker creation and restart.
+    if s.proposals.pending is .Some(d) { s.proposals.stored = d.command.key.clone() }
+}
+
+priv fn offer_commit(mut s: State, key: str, body: str) fails { contract.Problem } {
+    let .Some(before) = s.c.cache.rows.lookup("npc:mara") else { assert false; return }
+    let after = contract.Row { id: "npc:mara", version: "2", body: body.clone() }
+    let access = audit.classify(before, Map.new(), s.c.cache.rows)?
+    let change = contract.Change { before, after, oldAccess: access.clone(), newAccess: access }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: key.clone(),
+        actor: "human", origin: "gm", method: "proposal.accept", changes: [change] }
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let stream = sync.stream()
+    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 90 },
+        false, sync.cursor(s.c.cache), 2, 0, Map.new(), [group.clone()], sync.Limits {})?
+    let applied = client.accept(mut s.c, b, part, 90, sync.Limits {})?
+    assert applied.done && !applied.quiet && applied.groups == [group]
+    proposal_data(mut s, true)
+}
+
+test "ordinary proposal chooses once on trusted control and waits for matching receipt and feed" {
+    let s = offer_window()?
+    let form = offer_text(s)
+    s.notice = "Change accepted · Saved"
+    assert form.contains("Review agent proposal") && !form.contains("Head miller")
+    let origin = offer_start(mut s)?
+    assert !s.notice.contains("Saved")
+    let values = offer_detail()
+    offer_reply(mut s, "proposal.review", std.json.encode(values), "")?
+    let text = offer_text(s)
+    assert text.contains("Miller") && text.contains("Head miller") && text.contains("Shared in history")
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Keep(stamp, "name"))?
+    assert !offer_text(s).contains("Head miller")
+    let changed = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+    assert changed.host == origin.host && changed.editor == origin.editor && changed.excluded == ["name"]
+    values.excluded = ["name"]
+    values.selected = ["text"]
+    values.review = "second"
+    values.digest = "partial"
+    values.fields[0].result = "Mara"
+    offer_reply(mut s, "proposal.review", std.json.encode(values), "")?
+    assert offer_text(s).contains("Will reject") && offer_text(s).contains("Restore proposal")
+    offer_action(mut s, .Decide(stamp, true))?
+    assert s.proposals.pending.is_none()
+    offer_decide(mut s, true)?
+    let command = std.json.decode<ProposalCommand>(offer_next(mut s, "proposal.accept"))?
+    assert command.host == origin.host && command.editor == origin.editor && command.review == "second"
+    assert command.digest == "partial" && command.campaign == "c" && command.epoch == "e"
+    assert !command.key.is_empty() && !s.notice.contains("Saved") && s.c.cache.cursor == 1
+    offer_decide(mut s, true)?
+    assert proposal_request(mut s).is_none()
+    let versions: Map<str, str> = Map.new()
+    versions.insert("npc:mara", "2")
+    let receipt = contract.Receipt { key: command.key.clone(), revision: "2", versions, undoable: true }
+    offer_reply(mut s, "proposal.accept", std.json.encode(receipt), "")?
+    assert s.checking && !s.notice.contains("Saved") && s.proposals.pending.is_some()
+    client.edit_for(mut s.c, 17, "session:s", r#"{"name":"Unsent"}"#)?
+    let unrelated = s.c.drafts.clone()
+    offer_commit(mut s, command.key, r#"{"name":"Mara","text":"Head miller"}"#)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    let shown = offer_text(s)
+    assert shown.contains("Head miller") && !shown.contains("Mara Venn")
+    assert s.notice == "Change accepted · Saved" && s.proposals.pending.is_none()
+    assert s.proposals.offers.is_empty() && s.c.drafts == unrelated && s.press.is_none() && s.table.current == stopped()
+}
+
+test "late comparison after Escape, replacement, host reuse or disconnect never exposes a value" {
+    for action in 0..4 {
+        let s = offer_window()?
+        let request = offer_start(mut s)?
+        if action == 0 {
+            let cmds = ui.Cmds.new<Msg>()
+            update(mut s, .Cancel, mut cmds)?
+            assert cmds.pop() is .Some(.Focus { key }) && key == ui.key("origin").child("review")
+        } else if action == 1 {
+            let updated = offer_item()
+            updated.version = "2"
+            offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [updated] }), "")?
+        } else if action == 2 {
+            s.hosts.entries[0].generation += 1
+            proposal_data(mut s, false)
+        } else {
+            s.ctx.generation += 1
+            proposal_data(mut s, false)
+        }
+        offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+        assert !offer_text(s).contains("Head miller") && s.proposals.panel.is_none()
+        let closed = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert closed.close && closed.host == request.host && closed.editor == request.editor
+        assert s.c.drafts.is_empty() && s.proposals.pending.is_none() && s.c.cache.cursor == 1
+    }
+}
+
+test "all editor drafts and dependencies checked at review, decision and dispatch without merging" {
+    for when in 0..3 {
+        let s = offer_window()?
+        let _ = offer_start(mut s)?
+        let json = std.json.encode(offer_detail())
+        if when != 0 { offer_reply(mut s, "proposal.review", json, "")? }
+        if when == 2 { offer_decide(mut s, true)? }
+        let id = if when == 0 { "location:mill" } else { "npc:mara" }
+        client.edit_for(mut s.c, 52, id, "unsaved")?
+        if when == 0 { offer_reply(mut s, "proposal.review", json, "")? }
+        if when == 1 { offer_decide(mut s, true)? }
+        if when == 2 { assert proposal_request(mut s).is_none() }
+        proposal_data(mut s, false)
+        assert s.proposals.pending.is_none() && s.proposals.panel.is_none()
+        assert client.draft(s.c, 52, id) is .Some(draft) && draft.local == "unsaved"
+        assert !offer_text(s).contains("Head miller")
+        let closed = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert closed.close
+    }
+}
+
+test "unconfirmed acceptance suspends dependent writes and only looks up the original key" {
+    let s = offer_reviewed()?
+    offer_decide(mut s, true)?
+    let sent = std.json.decode<ProposalCommand>(offer_next(mut s, "proposal.accept"))?
+    offer_reply(mut s, "proposal.accept", "", "write.uncertain")?
+    assert s.notice.contains("Unconfirmed") && !offer_text(s).contains("Head miller")
+    let edit = contract.Edit { campaign: "c", epoch: "e", key: "other", expected: Map.new(),
+        rows: [contract.Put { id: "npc:mara", body: "null" }] }
+    assert proposal_blocks(s, .Save(edit.clone()))
+    edit.rows[0].id = "npc:other"
+    assert !proposal_blocks(s, .Save(edit.clone()))
+    let _ = offer_next(mut s, "proposal.review")
+    let lookup = std.json.decode<ProposalLookup>(offer_next(mut s, "proposal.receipt"))?
+    assert lookup.key == sent.key && lookup.accepted == .Some(true)
+    offer_reply(mut s, "proposal.receipt", "", "access.denied")?
+    assert s.proposals.pending.is_some() && s.notice.contains("Unconfirmed") && proposal_request(mut s).is_none()
+    let retry = s.proposals.stamp
+    offer_action(mut s, .Refresh(retry))?
+    assert offer_next(mut s, "proposal.receipt") == std.json.encode(lookup)
+    let versions: Map<str, str> = Map.new()
+    versions.insert("npc:mara", "1")
+    let old = contract.Receipt { key: sent.key.clone(), revision: "1", versions, undoable: true }
+    offer_reply(mut s, "proposal.receipt", std.json.encode(old), "")?
+    proposal_data(mut s, true)
+    assert s.notice.contains("Unconfirmed") && proposal_request(mut s).is_none()
+    let again = s.proposals.stamp
+    offer_action(mut s, .Refresh(again))?
+    assert offer_next(mut s, "proposal.receipt") == std.json.encode(lookup)
+    offer_reply(mut s, "proposal.receipt", "null", "")?
+    assert s.proposals.pending.is_none() && s.proposals.panel.is_none() && s.proposals.offers.is_empty()
+    assert !s.notice.contains("Saved") && s.c.cache.cursor == 1
+}
+
+test "rejection never grants proposal values to a blocked author or uses a Save key lookup" {
+    let s = offer_window()?
+    let item = offer_item()
+    item.blocked = true
+    s.proposals.offers = [item.clone()]
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Inspect(stamp, item, ui.key("origin")))?
+    assert offer_text(s).contains("Only rejection") && !offer_text(s).contains("Head miller")
+    offer_decide(mut s, true)?
+    assert s.proposals.pending.is_none()
+    offer_decide(mut s, false)?
+    let raw = offer_next(mut s, "proposal.reject")
+    let sent = std.json.decode<ProposalCommand>(raw)?
+    assert !raw.contains("host") && !raw.contains("actor") && !raw.contains("review")
+    offer_reply(mut s, "proposal.reject", "", "write.uncertain")?
+    let expected: Map<str, str> = Map.new()
+    expected.insert("key", sent.key.clone())
+    assert offer_next(mut s, "proposal.receipt") == std.json.encode(expected)
+    let status = contract.ProposalStatus { offer: "o", target: "npc:mara", version: "1", key: sent.key, outcome: "rejected" }
+    offer_reply(mut s, "proposal.receipt", std.json.encode(status), "")?
+    assert s.notice == "Proposal rejected" && s.c.cache.cursor == 1 && s.proposals.pending.is_none()
+}
+
+test "no generic child port or forged callback can create a proposal decision" {
+    let s = offer_reviewed()?
+    let cmds = ui.Cmds.new<Msg>()
+    for port in [Port.Proposals, .Records, .Map, .Activity, .Author, .Puzzle, .Table, .History] {
+        for method in ["proposal.inbox", "proposal.review", "proposal.accept", "proposal.reject", "proposal.receipt"] {
+            assert (try act(mut s, port, .Call { method: method.clone(), params: "{}" }, mut cmds)).is_err()
+            assert s.ordinary.is_none() && s.privateCall.is_none()
+        }
+    }
+    s.hosts.dispatch = Ticket {}
+    offer_decide(mut s, true)?
+    assert s.proposals.pending.is_none()
+    s.ctrl.trusted = false
+    proposal_data(mut s, false)
+    assert s.proposals.offers.is_empty() && s.proposals.panel.is_none() && proposal_request(mut s).is_none()
+}
+
+test "inbox coalesces same-head refreshes, restarts expired pages and hides denied summaries" {
+    let s = offer_window()?
+    let before = client.input(s.c, s.active)
+    let pages = contract.ProposalPage { next: "next" }
+    for i in 0..16 {
+        let item = offer_item()
+        item.offer = "row-$i"
+        pages.offers.push(move item)
+    }
+    proposal_data(mut s, true)
+    let _ = offer_next(mut s, "proposal.inbox")
+    proposal_data(mut s, true)
+    proposal_data(mut s, true)
+    offer_reply(mut s, "proposal.inbox", std.json.encode(pages), "")?
+    assert s.proposals.page.offers.is_empty()
+    assert offer_next(mut s, "proposal.inbox") == r#"{"cursor":""}"#
+    offer_reply(mut s, "proposal.inbox", std.json.encode(pages), "")?
+    assert s.proposals.offers == [offer_item()] && s.proposals.page.offers.len() == 16
+    assert offer_next(mut s, "proposal.inbox") == r#"{"cursor":"next"}"#
+    offer_reply(mut s, "proposal.inbox", "", "history.expired")?
+    assert offer_next(mut s, "proposal.inbox") == r#"{"cursor":""}"#
+    offer_reply(mut s, "proposal.inbox", std.json.encode(pages), "")?
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [offer_item()] }), "")?
+    assert s.proposals.offers.len() == 17 && s.proposals.panel.is_none() && client.input(s.c, s.active) == before
+    proposal_data(mut s, true)
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", "", "access.denied")?
+    assert s.proposals.offers.is_empty() && s.proposals.page.offers.is_empty() && client.input(s.c, s.active) == before
+    assert !offer_text(s).contains("Review agent proposal") && s.c.cache.cursor == 1
+}
+
+test "stale or incomplete comparisons cannot authorize even a matching callback" {
+    for state in 0..6 {
+        let s = offer_window()?
+        let _ = offer_start(mut s)?
+        let detail = offer_detail()
+        if state == 0 { detail.stale = true; detail.fields[0].current = "Changed" }
+        if state == 1 { detail.deleted = true }
+        if state == 2 { detail.review = "" }
+        if state == 3 { detail.fields[0].result = "unsolicited" }
+        if state == 4 { detail.selected = ["text"] }
+        if state == 5 { detail.dependencies = ["npc:other"] }
+        offer_reply(mut s, "proposal.review", std.json.encode(detail), "")?
+        let text = offer_text(s)
+        if state == 0 { assert text.contains("Base") && text.contains("Changed") && text.contains("Stale") }
+        if state == 1 { assert text.contains("Record deleted") }
+        if state >= 3 { assert !text.contains("Head miller") }
+        offer_decide(mut s, true)?
+        assert s.proposals.pending.is_none() && s.c.cache.cursor == 1
+    }
+}
+
+test "all exclusions, explicit clears and long inert values require an exact fresh comparison" {
+    let s = offer_window()?
+    let _ = offer_start(mut s)?
+    let next = offer_detail()
+    let long = "Private"
+    for _ in 0..90 { long.push("日本語") }
+    long.push("[link](https://invalid.example)")
+    next.fields[1].proposed = long.clone()
+    next.fields[1].result = long.clone()
+    next.fields.push(contract.ProposalField {
+        name: "links", base: r#"["location:mill"]"#, current: r#"["location:mill"]"#,
+        proposed: "[]", result: "[]", shared: false,
+    })
+    next.selected.push("links")
+    next.effects = ["Remove links reference to location:mill"]
+    offer_reply(mut s, "proposal.review", std.json.encode(next), "")?
+    let text = offer_text(s)
+    assert text.contains("Show full values") && !text.contains("https://") && text.contains("Clear")
+    assert text.contains("Remove links reference") && text.contains("Ordered links")
+    offer_decide(mut s, true)?
+    assert s.proposals.pending.is_none()
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Expand(stamp, "text"))?
+    assert offer_text(s).contains(long)
+    for field in ["links", "name", "text"] {
+        let seen = s.proposals.stamp
+        offer_action(mut s, .Keep(seen, field.clone()))?
+        let query = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert query.excluded.contains(field)
+        next.selected = next.selected.filter { item => item != field }
+        next.excluded.push(field.clone())
+        for entry in mut next.fields {
+            if entry.name == field { entry.result = entry.current.clone() }
+        }
+        if next.selected.is_empty() { next.digest = ""; next.review = "" }
+        offer_reply(mut s, "proposal.review", std.json.encode(next), "")?
+        assert offer_text(s).contains("Will reject")
+    }
+    offer_decide(mut s, true)?
+    assert s.proposals.pending.is_none()
+    offer_decide(mut s, false)?
+    assert s.proposals.pending.is_some()
+}
+
+priv fn proposal_draw(s: State, mut v: ui.View<Msg>) {
+    let col = v.open_col("private", ui.Box.fill())
+    defer v.end(move col)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    proposal_records(s, gmlayout.active(s.layout), s.forms, s.ctx, s.width, mut v)
+}
+
+priv fn proposal_event(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds) catch { e => s.notice = e.kind }
+    cmds
+}
+
+test "Records controls are reachable by keyboard and assistive activation without a hint moving the input" {
+    let s = offer_window()?
+    s.width = 1060.0
+    s.c.reduced = true
+    let scene = ui.Scene.open<Msg>(340, s.width, 810.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("private")
+    let review = root.child("proposal-bar").child("review")
+    let accept = root.child("forms").child("review").child("sheet").child("decide").child("accept")
+    let field = root.child("forms").child("records").child("npc:mara").child("body").child("text").child("line/0")
+    s.proposals.offers.clear()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    scene.input_with(mut s, .Focus(field), proposal_draw, proposal_event)
+    let prior = scene.rect_of(field)
+    assert prior.is_some() && scene.focused() == field
+    proposal_data(mut s, true)
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [offer_item()] }), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert scene.rect_of(field) == prior && scene.focused() == field
+    assert scene.a11y.speak(review).contains("Review agent proposal")
+    scene.input_with(mut s, .Focus(review), proposal_draw, proposal_event)
+    scene.input_with(mut s, .Key { key: .Space }, proposal_draw, proposal_event)
+    let _ = offer_next(mut s, "proposal.review")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert scene.rect_of(field) == prior
+    scene.input_with(mut s, .Activate(accept), proposal_draw, proposal_event)
+    assert s.proposals.pending.is_none()
+    scene.input_with(mut s, .Focus(field), proposal_draw, proposal_event)
+    assert scene.focused() == field
+    offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert scene.rect_of(field) == prior && scene.focused() == field
+    assert scene.a11y.speak(accept).contains("Accept edit")
+    scene.input_with(mut s, .Activate(accept), proposal_draw, proposal_event)
+    assert s.proposals.pending.is_some() && s.ordinary.is_none() && s.press.is_none()
+}
+
+test "decision marker recovers only through a fresh trusted receipt lookup in the same account and epoch" {
+    provide { std.sys.Host, vault.Native } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "proposal-key")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
+        provide { std.sys.Env.Fixed(move env), diagnostics.Native } {
+            let first = offer_reviewed()?
+            first.layoutScope = layout_scope("package", "c", "e")
+            first.proposals.scope = ""
+            proposal_service(mut first)
+            assert !first.proposals.scope.is_empty()
+            let stamp = first.proposals.stamp
+            offer_action(mut first, .Decide(stamp, true))?
+            assert first.proposals.pending.is_some() && proposal_request(mut first).is_none()
+            proposal_service(mut first)
+            let raw = offer_next(mut first, "proposal.accept")
+            let sent = std.json.decode<ProposalCommand>(raw)?
+            let path = "$root/decision-${first.proposals.scope}.json"
+            let record = std.sys.Fs.read_text(path)?
+            assert record.contains(sent.key) && !record.contains("npc:mara") && !record.contains("Miller")
+            assert !record.contains("first") && !record.contains("whole") && !record.contains("review")
+            let restored = offer_window()?
+            restored.proposals.scope = ""
+            restored.layoutScope = layout_scope("package", "c", "new-epoch")
+            proposal_service(mut restored)
+            assert restored.proposals.scope != first.proposals.scope && restored.proposals.pending.is_none()
+            let next = offer_window()?
+            next.layoutScope = first.layoutScope.clone()
+            next.proposals.scope = ""
+            next.ctrl.trusted = false
+            proposal_service(mut next)
+            assert next.proposals.pending.is_none()
+            next.ctrl.trusted = true
+            proposal_service(mut next)
+            let lookup = std.json.decode<ProposalLookup>(offer_next(mut next, "proposal.receipt"))?
+            assert lookup.key == sent.key && lookup.accepted == .Some(true)
+            offer_reply(mut next, "proposal.receipt", "", "access.denied")?
+            proposal_service(mut next)
+            assert next.proposals.pending.is_some() && std.sys.Fs.read_text(path)? == record
+            let retry = next.proposals.stamp
+            offer_action(mut next, .Refresh(retry))?
+            let _ = offer_next(mut next, "proposal.receipt")
+            let versions: Map<str, str> = Map.new()
+            versions.insert("npc:mara", "2")
+            let receipt = contract.Receipt { key: sent.key.clone(), revision: "2", versions, undoable: true }
+            offer_reply(mut next, "proposal.receipt", std.json.encode(receipt), "")?
+            proposal_service(mut next)
+            assert next.proposals.pending is .Some(d) && d.phase == .Applying && !next.notice.contains("Saved")
+            assert std.sys.Fs.read_text(path)? == record
+            offer_commit(mut next, sent.key, r#"{"name":"Mara Venn","text":"Head miller"}"#)?
+            proposal_service(mut next)
+            assert next.notice == "Change accepted · Saved" && next.proposals.pending.is_none() && !std.sys.Fs.exists(path)?
+            std.sys.write_text(path, "{")?
+            let bad = offer_window()?
+            bad.layoutScope = first.layoutScope.clone()
+            bad.proposals.scope = ""
+            proposal_service(mut bad)
+            assert bad.proposals.storeBlocked && proposal_request(mut bad).is_none() && bad.notice.contains("unavailable")
+            assert std.sys.Fs.read_text(path)? == "{"
+        }
+    }
+}
+
+test "unrelated commits preserve the exact review, guarded rewrites require a fresh comparison" {
+    let s = offer_reviewed()?
+    let stamp = s.proposals.stamp
+    s.c.cache.cursor = 2
+    s.c.cache.rows.insert("session:s", contract.Row { id: "session:s", version: "2", body: r#"{"name":"Guild"}"# })
+    proposal_data(mut s, true)
+    assert s.proposals.stamp == stamp && offer_text(s).contains("Head miller")
+    offer_decide(mut s, true)?
+    assert s.proposals.pending.is_some()
+    s.c.cache.cursor = 3
+    s.c.cache.rows.insert("npc:mara", contract.Row { id: "npc:mara", version: "3",
+        body: r#"{"name":"Mara","text":"Miller"}"# })
+    proposal_data(mut s, true)
+    assert s.proposals.pending.is_none() && !offer_text(s).contains("Head miller")
+    let query = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+    assert query.offer == "o" && query.version == "1"
+    let stale = offer_detail()
+    stale.review = ""
+    stale.digest = ""
+    stale.stale = true
+    offer_reply(mut s, "proposal.review", std.json.encode(stale), "")?
+    assert offer_text(s).contains("Stale proposal")
+    offer_action(mut s, .Decide(stamp, true))?
+    assert s.proposals.pending.is_none()
+}
+
+test "an old inbox trigger cannot reopen a review after reconnect or interrupt marked text" {
+    let s = offer_window()?
+    let old = s.proposals.stamp
+    let editor = gmlayout.active(s.layout)
+    let editorInput = client.Editor { composition: "み", caret: 7, anchor: 3, scroll: 90 }
+    client.set_input(mut s.c, editor, editorInput.clone())
+    offer_action(mut s, .Inspect(old, offer_item(), ui.key("origin")))?
+    assert s.proposals.panel.is_none() && client.input(s.c, editor) == editorInput
+    client.set_input(mut s.c, editor, client.Editor {})
+    s.ctx.generation += 1
+    proposal_data(mut s, false)
+    let _ = offer_next(mut s, "proposal.inbox")
+    offer_reply(mut s, "proposal.inbox", std.json.encode(contract.ProposalPage { offers: [offer_item()] }), "")?
+    offer_action(mut s, .Inspect(old, offer_item(), ui.key("origin")))?
+    assert s.proposals.panel.is_none() && proposal_request(mut s).is_none()
+}
+
+test "a compact pointer review keeps decisions on screen and Escape restores the originating control" {
+    let s = offer_window()?
+    s.width = 232.0
+    let scene = ui.Scene.open<Msg>(240, 232.0, 450.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("private")
+    let review = root.child("proposal-bar").child("review")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    let .Some(rect) = scene.rect_of(review) else { assert false; return }
+    scene.input_with(mut s, .Down { x: rect.x + 5.0, y: rect.y + 5.0 }, proposal_draw, proposal_event)
+    scene.input_with(mut s, .Up { x: rect.x + 5.0, y: rect.y + 5.0 }, proposal_draw, proposal_event)
+    let _ = offer_next(mut s, "proposal.review")
+    offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    for key in ["accept", "reject"] {
+        let button = root.child("forms").child("review").child("sheet").child("decide").child(key)
+        let .Some(bounds) = scene.rect_of(button) else { assert false; return }
+        assert bounds.w > 0.0 && bounds.h > 0.0 && bounds.x >= 0.0 && bounds.x + bounds.w <= s.width
+        assert bounds.y >= 0.0 && bounds.y + bounds.h <= 450.0
+    }
+    let list = root.child("proposal-bar").child("list")
+    scene.input_with(mut s, .Activate(list), proposal_draw, proposal_event)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert s.proposals.panel is .Some(p) && p.summary.is_none()
+    scene.input_with(mut s, .Key { key: .Escape }, proposal_draw, proposal_event)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert s.proposals.panel.is_none() && s.proposals.pending.is_none() && scene.focused() == review
+    assert s.c.cache.cursor == 1 && s.table.current == stopped()
+}
+
+test "editing the mounted Records field during comparison invalidates the review and preserves the new draft" {
+    let s = offer_window()?
+    s.width = 1060.0
+    let scene = ui.Scene.open<Msg>(340, s.width, 810.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("private")
+    let record = root.child("forms").child("records").child("npc:mara")
+    let field = record.child("body").child("text").child("line/0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    let .Some(prior) = scene.rect_of(field) else { assert false; return }
+    scene.input_with(mut s, .Activate(root.child("proposal-bar").child("review")), proposal_draw, proposal_event)
+    let _ = offer_next(mut s, "proposal.review")
+    offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    let sheet = root.child("forms").child("review").child("sheet")
+    let .Some(bounds) = scene.rect_of(sheet) else { assert false; return }
+    assert scene.rect_of(field) == .Some(prior) && bounds.x > prior.x + 5.0
+    let stamp = s.proposals.stamp
+    let x = prior.x + 5.0
+    let y = prior.y + 5.0
+    scene.input_with(mut s, .Down { x, y }, proposal_draw, proposal_event)
+    scene.input_with(mut s, .Up { x, y }, proposal_draw, proposal_event)
+    assert scene.focused() == field
+    scene.input_with(mut s, .Key { key: .Char { ch: '!' } }, proposal_draw, proposal_event)
+    proposal_data(mut s, false)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert scene.focused() == field && scene.rect_of(sheet).is_none()
+    assert s.proposals.panel.is_none() && client.draft(s.c, gmlayout.active(s.layout), "npc:mara") is .Some(d) &&
+        d.local.contains("!") && d.base.body.contains("Miller") && d.incoming.is_none()
+    offer_action(mut s, .Decide(stamp, true))?
+    assert s.proposals.pending.is_none() && s.c.cache.cursor == 1
+    let close = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+    assert close.close
+}
+
+test "denied follow-up comparison clears proposal values without losing form focus or unrelated drafts" {
+    let s = offer_reviewed()?
+    s.width = 1060.0
+    client.edit_for(mut s.c, 17, "session:s", r#"{"name":"Unsent"}"#)?
+    let drafts = s.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(340, s.width, 810.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("private")
+    let field = root.child("forms").child("records").child("npc:mara").child("body").child("text").child("line/0")
+    let sheet = root.child("forms").child("review").child("sheet")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    scene.input_with(mut s, .Focus(field), proposal_draw, proposal_event)
+    let prior = scene.rect_of(field)
+    assert prior.is_some() && scene.focused() == field && scene.rect_of(sheet).is_some()
+    assert offer_text(s).contains("Head miller")
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Keep(stamp, "name"))?
+    let _ = offer_next(mut s, "proposal.review")
+    offer_reply(mut s, "proposal.review", "", "access.denied")?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    assert scene.focused() == field && scene.rect_of(field) == prior && scene.rect_of(sheet).is_none()
+    assert !offer_text(s).contains("Head miller") && s.proposals.offers.is_empty() && s.proposals.panel.is_none()
+    offer_action(mut s, .Decide(stamp, true))?
+    assert s.proposals.pending.is_none() && s.c.drafts == drafts && s.c.cache.cursor == 1
+}

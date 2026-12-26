@@ -301,6 +301,8 @@ test "structural group guards absence, site and gate dependencies and requires G
     let req = request("undo", "plan")
     let forbidden = try reverse(session, current, req, "history.undo", false)
     assert forbidden.err().unwrap_or(contract.Problem { kind: "" }).kind == "access.denied"
+    assert (try reverse(session, current, req, "history.undo", true)).is_err()
+    req.reviewedHead = "2"
     for id in ["occupancy:site", "gate:g", "linksroad:r"] {
         let stale = current.clone()
         stale.insert(id.clone(), contract.Row { id: id.clone(), version: "9", body: "{}" })
@@ -329,6 +331,9 @@ test "structural group guards absence, site and gate dependencies and requires G
     assert structural(session, "undo")
     let redo = request("redo", "undo")
     assert (try reverse(session, current, redo, "history.redo", false)).is_err()
+    redo.reviewedHead = "2"
+    assert (try reverse(session, current, redo, "history.redo", true)).is_err()
+    redo.reviewedHead = "3"
     let returned = reverse(session, current, redo, "history.redo", true)?
     assert returned.rows[0] == contract.Put { id: "part:p", body: r#"{"x":1}"# }
     assert returned.rows[1] == contract.Put { id: "road:r", body: "null" }

@@ -1,0 +1,189 @@
+namespace gmactivity;
+
+priv struct Window {
+    state: State,
+    c: client.State,
+    ctx: gmview.Context,
+    shown: str = "",
+    rejected: bool = false,
+}
+
+priv fn view(w: Window, mut v: ui.View<Msg>) {
+    v.col("history", ui.Box.fill()) { mut panel =>
+        draw(w.state, w.c, w.ctx, mut panel) { move msg => move msg }
+    }
+}
+
+priv fn input(mut w: Window, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let effect = update(mut w.state, mut w.c, w.ctx, move msg) catch {
+        contract.Problem { .. } => { w.rejected = true; return cmds }
+    }
+    match effect {
+        .ShowMap(id) => w.shown = id.clone()
+        .Back => { client.back(mut w.c); w.shown = "" }
+        .None => {}
+        _ => w.rejected = true
+    }
+    cmds
+}
+
+test "pinned Activity exposes native switches, actor filters and one inline read-only comparison" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let scene = ui.Scene.open<Msg>(256, 320.0, 580.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let parent = ui.key("history")
+    let panel = parent.child("activity")
+    let pin = focus_id(parent)
+    let agent = panel.child("actors").child("Agent")
+    let row = panel.child("group").index(2)
+    let editor = w.c.editor.clone()
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+    let .Some(item) = scene.a11y.node(pin) else { assert false; return }
+    assert item.role is .Switch && scene.a11y.speak(pin).contains("Pin Activity")
+    assert scene.a11y.speak(row.child("inspect")).contains("Moved pin:a")
+    assert scene.a11y.node(panel.child("activity")).is_none() && scene.a11y.node(panel.child("undo")).is_none()
+    assert scene.a11y.node(row.child("show")).is_none()
+    scene.input_with(mut w, .Focus(pin), view, input)
+    scene.input_with(mut w, .Key { key: .Space }, view, input)
+    assert scene.focused() == pin && w.c.panel.pinned
+    scene.input_with(mut w, .Activate(agent), view, input)
+    scene.input_with(mut w, .Activate(panel.child("feedback").child("follow")), view, input)
+    scene.input_with(mut w, .Activate(panel.child("feedback").child("motion")), view, input)
+    assert w.c.panel.actor == "agent" && w.c.reduced && w.c.follow && w.c.editor == editor
+    scene.input_with(mut w, .Activate(row.child("inspect")), view, input)
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+    assert w.c.panel.selected == 2 && w.shown.is_empty()
+    assert scene.a11y.speak(row.child("show")).contains("Show on Map")
+    let coordinates = scene.a11y.speak(row.child("coordinates"))
+    assert coordinates.contains("Before (2, 3)") && coordinates.contains("After (5, 5)")
+    scene.input_with(mut w, .Activate(row.child("show")), view, input)
+    assert w.shown == "map:m"
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+    scene.input_with(mut w, .Activate(row.child("back")), view, input)
+    assert !w.rejected && w.shown.is_empty() && w.c.panel.pinned && w.c.panel.selected == 0
+    assert w.c.editor == editor && w.c.cache.cursor == 2
+}
+
+test "pinned movement feedback uses reserved space only and hidden data cannot return after clear" {
+    let s = open()
+    let c = fixture()?
+    let ctx = context()
+    let editor = c.editor.clone()
+    let _ = update(mut s, mut c, ctx, .Pin(true))?
+    let _ = update(mut s, mut c, ctx, .Filter("agent"))?
+    let _ = update(mut s, mut c, ctx, .Follow(true))?
+    let entries = client.entries(c)
+    assert entries.len() == 1
+    let first = row_text(c, ctx, entries[0])
+    assert first.contains("Agent") && !first.contains("Before")
+    let _ = frame(s, mut c, mut ctx.view, true, 2)
+    assert ctx.view.reserved == [2]
+    ctx.frame.inlineRows = [2]
+    assert row_text(c, ctx, entries[0]).contains("Before (2, 3) · After (5, 5)")
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.5, contrast: true, reduced: true })
+    configure(mut s, t, 290.0, 180.0)
+    ctx.view.reserved.clear()
+    let _ = frame(s, mut c, mut ctx.view, true, 2)
+    assert ctx.view.reserved.is_empty() && row_text(c, ctx, entries[0]) == first
+    let _ = update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })?
+    let _ = update(mut s, mut c, ctx, .Replay { revision: 2, id: "pin:a" })?
+    ctx.view.right = 5
+    let .Some(text) = detail(s, c, ctx.view) else { assert false; return }
+    assert !text.overlay && text.movement.is_some()
+    ctx.view.right = 64
+    ctx.view.geometry = ""
+    let .Some(missing) = detail(s, c, ctx.view) else { assert false; return }
+    assert !missing.overlay && missing.movement.is_some()
+    let _ = update(mut s, mut c, ctx, .Back)?
+    client.back(mut c)
+    let _ = update(mut s, mut c, ctx, .Ask(.Activity))?
+    let _ = update(mut s, mut c, ctx, .Confirm(.Activity))?
+    assert settings_ready(s, c, ctx, "history.clearActivity") && !settings_ready(s, c, ctx, "history.clearUndo")
+    reply(mut s, gmview.Reply { method: "history.clearActivity", value: "{}" })?
+    let head = sync.head(sync.Request { binding: binding(), allowed: true, nowMs: 2 }, 2, 2)?
+    client.observe(mut c, binding(), head)?
+    refresh(mut s, c, ctx)
+    assert (try update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })).is_err()
+    assert detail(s, c, ctx.view).is_none() && client.entries(c).is_empty()
+    assert c.editor == editor && c.panel.pinned && c.panel.actor == "agent"
+}
+
+priv fn move_pin(mut c: client.State, actor: str, now: u64) fails { contract.Problem } {
+    let .Some(before) = c.cache.rows.get_view("pin:a") else { fail stale() }
+    let next = c.cache.cursor + 1
+    let after = contract.Row { id: "pin:a", version: "${next}",
+        body: std.json.encode(maps.Pin { map: "map:m", label: "Mill", x: next + 3, y: 5 }) }
+    let access = audit.classify(after, maps.links(after)?, c.cache.rows)?
+    let change = contract.Change { before: before.to_owned(), after, oldAccess: access.clone(), newAccess: access, geometry: "1" }
+    let group = contract.Group { campaign: "c", epoch: "e", revision: "${next}", key: "k${next}",
+        actor: actor.clone(), origin: "cli", method: "pin.move", changes: [change] }
+    let stream = sync.stream()
+    let request = sync.Request { binding: binding(), allowed: true, nowMs: now }
+    let part = sync.start(mut stream, request, false, sync.cursor(c.cache), next, c.cache.cutoff,
+        Map.new(), [group], sync.Limits {})?
+    let _ = client.accept(mut c, binding(), part, now, sync.Limits {})?
+}
+
+test "pinned Activity updates keep the filter, comparison and composing editor" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let _ = update(mut w.state, mut w.c, w.ctx, .Pin(true))?
+    let _ = update(mut w.state, mut w.c, w.ctx, .Filter("agent"))?
+    let _ = update(mut w.state, mut w.c, w.ctx, .Inspect { revision: 2, id: "pin:a" })?
+    let _ = update(mut w.state, mut w.c, w.ctx, .Follow(true))?
+    let editor = w.c.editor.clone()
+    let scene = ui.Scene.open<Msg>(256, 320.0, 700.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let parent = ui.key("history")
+    let pin = focus_id(parent)
+    let rows = parent.child("activity").child("group")
+    let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+    scene.input_with(mut w, .Focus(pin), view, input)
+    for actor in ["human", "agent"] {
+        let now = w.c.cache.cursor + 1
+        move_pin(mut w.c, actor, now)?
+        refresh(mut w.state, w.c, w.ctx)
+        w.ctx.view.reserved.clear()
+        w.ctx.frame = frame(w.state, mut w.c, mut w.ctx.view, true, now)
+        assert w.ctx.frame.quiet && w.ctx.frame.highlights.is_empty()
+        scene.invalidate()
+        let _ = scene.step_with(w, mut shell, ui.OutlineText {}, view)
+        assert scene.focused() == pin && w.c.editor == editor
+        assert w.c.panel.actor == "agent" && w.c.panel.pinned && w.c.panel.selected == 2
+        assert w.shown.is_empty() && scene.a11y.node(rows.index(3).child("inspect")).is_none()
+        if actor == "human" {
+            assert w.ctx.frame.inlineRows.is_empty()
+        } else {
+            assert w.ctx.frame.inlineRows == [4]
+            let newest = scene.a11y.speak(rows.index(4).child("inspect"))
+            assert newest.contains("Before (6, 5)") && newest.contains("After (7, 5)")
+        }
+    }
+    assert w.c.cache.cursor == 4 && client.entries(w.c).len() == 2
+}
+
+test "a delayed Clear Activity reply hides covered cues without erasing later feedback" {
+    let c = fixture()?
+    let s = open()
+    let ctx = context()
+    let _ = update(mut s, mut c, ctx, .Follow(true))?
+    let _ = update(mut s, mut c, ctx, .Pin(true))?
+    move_pin(mut c, "agent", 3)?
+    assert frame(s, mut c, mut ctx.view, true, 3).quiet
+    let _ = update(mut s, mut c, ctx, .Ask(.Activity))?
+    let _ = update(mut s, mut c, ctx, .Confirm(.Activity))?
+    ctx.view.reserved.clear()
+    let held = frame(s, mut c, mut ctx.view, true, 4)
+    assert !held.quiet && held.highlights.is_empty() && held.inlineRows.is_empty() && ctx.view.reserved.is_empty()
+    let head = sync.head(sync.Request { binding: binding(), allowed: true, nowMs: 4 }, 3, 3)?
+    client.observe(mut c, binding(), head)?
+    move_pin(mut c, "agent", 5)?
+    refresh(mut s, c, ctx)
+    assert !frame(s, mut c, mut ctx.view, true, 5).quiet
+    reply(mut s, gmview.Reply { method: "history.clearActivity", value: "{}" })?
+    refresh(mut s, c, ctx)
+    let fresh = frame(s, mut c, mut ctx.view, true, 6)
+    assert fresh.quiet && fresh.inlineRows == [4] && c.follow && c.panel.pinned
+    assert client.entries(c).len() == 1 && client.entries(c)[0].revision == 4
+}

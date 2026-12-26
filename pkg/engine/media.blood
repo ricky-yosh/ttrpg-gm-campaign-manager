@@ -5,6 +5,8 @@ namespace engine
 priv struct Upload {
     digest: str,
     hex: str,
+    @std.Json(omit_empty: true) id: str = "",
+    @std.Json(omit_empty: true) version: str = "",
 }
 
 @derive(std.Json)
@@ -36,17 +38,21 @@ priv fn content(digest: str, hex: str) -> Vec<u8> needs { vault.Native } fails {
 }
 
 priv fn media_get(owner: Owner, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
-    let request = decode<Asset>(raw)?
+    let request = decode<Source>(raw)?
     let data = vault.fetch(owner.path, request.digest)?
+    if private_tile(data) { fail denied() }
     if data.len() > 524000 { fail contract.Problem { kind: "limit.exceeded" } }
     std.json.encode(Upload { digest: request.digest, hex: std.enc.hex_str(data) })
 }
 
-priv fn media_put(owner: Owner, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
+priv fn media_put(mut owner: Owner, session: wire.Session, raw: str) -> str needs { vault.Native } fails { contract.Problem } {
     let request = decode<Upload>(raw)?
     let data = content(request.digest, request.hex)?
     let _ = artwork.inspect(data)?
-    std.json.encode(Asset { digest: vault.put(owner.path, data)? })
+    let digest = vault.put(owner.path, data)?
+    owner.transfers.installed.insert(session.id, digest.clone())
+    owner.transfers.destinations.insert(session.id, Address { digest: digest.clone(), id: request.id, version: request.version })
+    std.json.encode(Asset { digest })
 }
 
 /// This narrow path cannot change a public, linked or structurally edited map.
@@ -90,21 +96,38 @@ priv fn replace_image(owner: Owner, raw: str) -> contract.Edit needs { vault.Nat
 @derive(std.Json)
 priv struct Collection { removed: u64 }
 
+priv fn keep_art(row: contract.Row, mut keep: Set<str>) fails { contract.Problem } {
+    if row.body == "null" { return }
+    if row.id.starts_with("source:") {
+        let _ = keep.insert(decode<maps.Source>(row.body)?.digest.clone())
+    } else if row.id.starts_with("tile:") {
+        let _ = keep.insert(decode<maps.Tile>(row.body)?.digest.clone())
+    }
+}
+
 /// Offline backups own both locks and cannot overlap a live collection.
-/// The journal and Activity keep hashes only. Each other claim has a lifetime.
+/// A retained watch group can still require either side of a tile change.
 priv fn collect(owner: Owner) -> str needs { vault.Native } fails { contract.Problem } {
     let keep: Set<str> = Set.new()
     for row in owner.state.rows.values_view() {
-        if row.id.starts_with("map:") && row.body != "null" {
+        if row.body == "null" { continue }
+        keep_art(row, mut keep)?
+        if row.id.starts_with("npc:") {
+            let portrait = decode<model.Prep>(row.body)?.portrait
+            if !portrait.is_empty() { let _ = keep.insert(portrait) }
+        } else if row.id.starts_with("map:") {
             let image = decode<maps.MapRecord>(row.body)?.image
             if !image.is_empty() { let _ = keep.insert(image) }
         }
     }
-    for hash in history.pins(owner.stack).keys_view() { let _ = keep.insert(hash.clone()) }
-    if presenter.armed(owner.display) {
-        for hash in owner.liveMedia.items_view() { let _ = keep.insert(hash.clone()) }
-        for hash in owner.stagedMedia.items_view() { let _ = keep.insert(hash.clone()) }
+    for group in owner.state.journal {
+        for change in group.changes {
+            keep_art(change.before, mut keep)?
+            keep_art(change.after, mut keep)?
+        }
     }
+    for hash in history.pins(owner.stack).keys_view() { let _ = keep.insert(hash.clone()) }
+    presenter.protects(owner.display, mut keep)
     structure.protect_media(owner.plans, mut keep)
     protect_transfers(owner.transfers, mut keep)
     std.json.encode(Collection { removed: vault.collect(owner.path, keep)? })

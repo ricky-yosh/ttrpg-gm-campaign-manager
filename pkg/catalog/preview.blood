@@ -1,0 +1,19 @@
+namespace catalog;
+
+priv fn preview() -> Spec {
+    let target = typed_id("npc|faction|location|item|thread|session|note|encounter")
+    let request = object([
+        field("target", target), optional("source", ID),
+        optional("relation", r#"{"enum":["links","incoming","member"]}"#),
+        optional("expected", VERSION),
+    ], true, r#","dependentRequired":{"source":["expected","relation"],"expected":["source","relation"],"relation":["source","expected"]}"#)
+    let validity = result([field("token", DIGEST), optional("revision", VERSION)])
+    Spec {
+        params: request,
+        result: result([field("summary", r#"{"type":"string","minLength":1,"maxLength":512}"#),
+            field("validity", nullable(validity))]),
+        guards: "GM data only. Check source version, relation, target and each field at one committed revision. For a local link send only its saved target.",
+        limits: "512 UTF-8 bytes, two related names. Missing or inaccessible links have null validity. No media or recursive expansion.",
+        example: r#"{"source":"session:ferry","relation":"links","expected":"4","target":"npc:mara"}"#,
+    }
+}

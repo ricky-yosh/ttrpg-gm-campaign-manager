@@ -3,6 +3,7 @@ namespace gmactivity;
 priv const REF: str = "10000000-0000-4000-8000-000000000001"
 
 priv layer Synthetic: diagnostics.Log {
+    fn installation(fresh: str) -> str fails { contract.Problem } { fresh.clone() }
     fn capture(failure: Option<diagnostics.Failure>) { let _ = failure }
     fn read() -> diagnostics.Listing {
         diagnostics.Listing { incidents: [diagnostics.Incident {

@@ -1,0 +1,156 @@
+namespace gmmap;
+
+priv fn destination<M>(s: State, mut v: ui.View<M>, id: str, label: str, at: Drop, send: |move Msg| -> M) {
+    let spec = gmstyle.Control {
+        role: .List, selected: s.layers.form.destination == id && s.layers.form.position == at, w: .Fill,
+    }
+    gmstyle.action(mut v, s.theme, label, label, spec, send(.Art(.Destination { id: id.clone(), at })))
+}
+
+priv fn destinations<M>(s: State, mut v: ui.View<M>, transfer: bool, send: |move Msg| -> M) {
+    let tree = s.board.art.tree
+    if !transfer { destination(s, mut v, "", "Top of map", .Front, send) }
+    for id in tree.order {
+        let .Some(layer) = tree.layers.get_view(id) else { continue }
+        if transfer {
+            if layer.kind == "artwork" && id != s.layers.layer {
+                destination(s, mut v, id, "Front of ${full_name(tree, id)}", .Inside, send)
+            }
+            continue
+        }
+        if id == s.layers.form.id { continue }
+        v.col(id, ui.Box {}) { mut v =>
+            let name = full_name(tree, id)
+            destination(s, mut v, id, "Above $name", .Above, send)
+            destination(s, mut v, id, "Below $name", .Below, send)
+            if layer.kind == "group" { destination(s, mut v, id, "Inside $name", .Inside, send) }
+        }
+    }
+}
+
+priv fn action_label(form: Form) -> str {
+    match form.method {
+        "layer.create" => "Create ${form.kind}"
+        "layer.group" => "Group rows"
+        "layer.ungroup" => "Ungroup in place"
+        "layer.reorder" => "Move layer"
+        "layer.rename" => "Rename layer"
+        "layer.remove" => "Remove empty layer"
+        "placement.place" => "Place image"
+        "placement.duplicate" => "Duplicate drawing"
+        "placement.move" => "Move drawing"
+        "placement.transfer" => "Transfer drawing"
+        "placement.adopt" => "Adopt source"
+        "placement.detach" => "Detach drawing"
+        "art.eligibility" => if form.eligible { "Mark eligible" } else { "Make private" }
+        _ => ""
+    }
+}
+
+priv fn art_dialog<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let form = s.layers.form
+    let method = form.method
+    let title = action_label(form)
+    gmstyle.text(mut v, s.theme, "title", "$title · ${form.id}", .Text)
+    if method == "layer.create" || method == "layer.rename" || method == "layer.group" {
+        art_field(s, mut v, "Name", "Name · one line, up to 128 bytes", send)
+    }
+    if method == "layer.group" {
+        let tree = s.board.art.tree
+        let ids = siblings(tree, tree.parents.get(s.layers.layer) ?? "")
+        let first = offset(ids, s.layers.layer)
+        for i in first..std.num.min(first + form.count, ids.len()) {
+            gmstyle.text(mut v, s.theme, ids[i], full_name(tree, ids[i]), .Text)
+        }
+        let range = group(s, "range", mut v)
+        if first + form.count < ids.len() { art_button(s, mut v, "extend", "Add next row", .Extend(true), send) }
+        if form.count > 1 { art_button(s, mut v, "shrink", "Remove last row", .Extend(false), send) }
+        v.end(move range)
+    }
+    if method == "layer.create" || method == "layer.reorder" || method == "placement.transfer" {
+        gmstyle.text(mut v, s.theme, "target", "Destination", .Text)
+        destinations(s, mut v, method == "placement.transfer", send)
+    }
+    if method == "placement.place" || method == "placement.adopt" ||
+        (method == "art.eligibility" && form.id.starts_with("source:")) {
+        source_view(s, mut v, send)
+    }
+    if positioning(method) {
+        art_field(s, mut v, "Left", "Left · map pixel", send)
+        art_field(s, mut v, "Top", "Top · map pixel", send)
+    }
+    if method == "placement.detach" {
+        gmstyle.text(mut v, s.theme, "explain", "Detach only this copy. Other placements and the original remain.", .Status)
+    } else if method == "art.eligibility" {
+        gmstyle.text(mut v, s.theme, "explain", "Check the saved image for private details. Eligibility permits later selection in Presenter. This action never publishes.", .Status)
+    } else if form.previewed {
+        gmstyle.text(mut v, s.theme, "explain", "Private preview. Confirm to save this drawing.", .Pending)
+    }
+    let row = group(s, "choices", mut v)
+    art_button(s, mut v, "cancel", "Cancel", .Cancel, send)
+    if picture_change(method) && !form.previewed {
+        art_button(s, mut v, "preview", "Preview", .Preview, send)
+    } else {
+        let ready = s.sheet.preview.dirty.is_empty() && s.sheet.error.is_empty()
+        gmstyle.action(mut v, s.theme, "confirm", title, gmstyle.Control {
+            role: .Confirm, disabled: !ready, name: if ready { title.clone() } else { "Wait for the preview" },
+            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+        }, send(.Art(.Confirm)))
+    }
+    v.end(move row)
+}
+
+priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let choices = group(s, "pages", mut v)
+    defer v.end(move choices)
+    for pane in [ArtPane.Stack, .Drawing, .Brush, .Sources, .Closed] {
+        let title = match pane {
+            .Stack => "Layers"
+            .Drawing => "Artwork"
+            .Brush => "Terrain"
+            .Sources => "Sources"
+            .Closed => "Close"
+        }
+        gmstyle.action(mut v, s.theme, title, title, gmstyle.Control {
+            role: .Tab, selected: s.layers.pane == pane,
+            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+        }, send(.Art(.Pane(pane))))
+    }
+}
+
+priv fn art_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let section = v.open_col("layers", ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) })
+    defer v.end(move section)
+    art_tabs(s, mut v, send)
+    if !s.pending.method.is_empty() {
+        gmstyle.text(mut v, s.theme, "pending", "Saving ${s.pending.method}. Waiting for confirmation.", .Pending)
+    }
+    if !s.sheet.error.is_empty() {
+        gmstyle.text(mut v, s.theme, "error", "Layer image unavailable. ${s.sheet.error}", .Error)
+        art_button(s, mut v, "retry-art", "Retry artwork", .Retry, send)
+    } else if !s.sheet.todo.is_empty() || !s.sheet.request.id.is_empty() {
+        gmstyle.text(mut v, s.theme, "loading", "Loading artwork. Editing pauses until the visible layers are ready.", .Pending)
+    }
+    if s.layers.pane != .Stack && s.layers.pane != .Sources && !s.layers.layer.is_empty() {
+        gmstyle.text(mut v, s.theme, "target", full_name(s.board.art.tree, s.layers.layer), .Text)
+        gmstyle.text(mut v, s.theme, "effective", layer_state(s.board.art.tree, s.layers.layer), .Status)
+    }
+    if !s.layers.form.method.is_empty() {
+        art_dialog(s, mut v, send)
+        return
+    }
+    if s.layers.pane == .Stack { stack_panel(s, mut v, send); return }
+    if s.layers.pane == .Sources { sources_panel(s, mut v, send); return }
+    if s.board.art.tree.layers.get_view(s.layers.layer) is .Some(layer) {
+        if s.layers.pane == .Drawing && layer.kind == "artwork" {
+            drawing_panel(s, layer, mut v, send)
+            return
+        }
+        if s.layers.pane == .Brush && layer.kind == "terrain" {
+            terrain_panel(s, layer, mut v, send)
+            return
+        }
+    }
+    let kind = if s.layers.pane == .Drawing { "artwork" } else { "terrain" }
+    gmstyle.text(mut v, s.theme, "empty", "Choose a $kind layer in Layers.", .Status)
+}

@@ -1,100 +1,141 @@
 namespace gmpuzzle
 
-priv fn presets<M>(s: State, definitions: Vec<puzzle.Definition>, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
-    // The pinned catalog keeps the default puzzle first.
+priv fn presets<M>(s: Page, definitions: Vec<puzzle.Definition>, t: gmstyle.Theme, pane: Pane,
+    enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let classic = definitions[0].digest
+    let narrow = pane.width < 380.0 * t.scale
     for d in definitions {
-        let group = v.open_col(d.digest, ui.Box.col(6.0))
+        let group = v.open_col(d.digest, ui.Box { w: .Fill, gap: t.gap })
         defer v.end(move group)
-        v.label_styled("${d.title} · v${d.version}", v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_MEDIUM) }))
-        if !s.setup.editing { v.label(d.instructions) }
+        gmstyle.text(mut v, t, "release", "${d.title} · v${d.version}", .Text)
+        if !s.setup.editing { gmstyle.text(mut v, t, "rules", d.instructions, .Status) }
         for i in 0..d.settings.len() {
-            let row = v.open_row_ix(i, ui.Box.row(10.0))
+            let box = ui.Box { w: .Fill, gap: t.gap, align: .Center }
+            let row = if narrow { v.open_col_ix(i, box) } else { v.open_row_ix(i, box) }
             defer v.end(move row)
             let choice = puzzle.Launch { digest: d.digest.clone(), setting: i }
             let name = d.settings[i].name
             let label = "${d.title} v${d.version}, $name"
             if s.setup.editing {
                 let current = d.digest == s.definition.digest && s.setting == i
-                v.button("choose", if current { "Selected · $name" } else { name.clone() }, send(.Choose(choice)))
-                v.describe(if enabled && !current { 0 } else { ui.DISABLED }, "Select $label")
+                gmstyle.action(mut v, t, "choose", name, gmstyle.Control {
+                    role: .Tab, selected: current, disabled: !enabled, name: "Select $label", w: .Fill,
+                }, send(.Choose(choice)))
             } else {
                 let play = if d.digest == classic && i == 0 { Msg.Start } else { Msg.Launch(choice.clone()) }
-                v.button("start", "Start private game", send(play))
-                v.describe(if enabled { 0 } else { ui.DISABLED }, "Start $label")
-                v.button("new", "New setup", send(.NewSetup(choice)))
-                v.describe(if enabled { 0 } else { ui.DISABLED }, "New setup for $label")
-                v.label(name)
+                gmstyle.text(mut v, t, "preset", name, .Text)
+                let w: ui.Sizing = if narrow { .Fill } else { .Hug }
+                gmstyle.action(mut v, t, "start", "Start private game", gmstyle.Control {
+                    role: .Confirm, w, disabled: !enabled || pane.anotherGame, name: "Start $label",
+                }, send(play))
+                gmstyle.action(mut v, t, "new", "New setup", gmstyle.Control {
+                    w, disabled: !enabled, name: "New setup for $label",
+                }, send(.NewSetup(choice)))
             }
         }
     }
 }
 
-priv fn library<M>(s: State, c: client.State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn library<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
     let definitions = puzzle.definitions()
-    v.label("Play privately for up to 30 minutes or ${puzzle.TURNS} moves. Only you control what goes to the table.")
+    gmstyle.text(mut v, t, "privacy", "Private play · 30 minutes or ${puzzle.TURNS} moves. Only a reviewed board can reach the table.", .Status)
+    if pane.anotherGame {
+        gmstyle.text(mut v, t, "busy", "A private game is open in another editor. Finish it there before starting another.", .Pending)
+    }
     let found = false
     for row in c.cache.rows.values_view() {
         if !row.id.starts_with("puzzlesetup:") || row.body == "null" { continue }
         let .Ok(setup) = try std.json.decode<model.PuzzleSetup>(row.body) else { continue }
-        if !found { v.label("Saved in this campaign"); found = true }
-        let group = v.open_row(row.id, ui.Box.row(10.0))
-        defer v.end(move group)
+        if !found { gmstyle.text(mut v, t, "saved", "Saved in this campaign", .Title); found = true }
+        let saved = puzzle.Saved { setup: row.id.clone(), version: row.version.clone() }
+        let ready = enabled && client.ready(c) && client.draft(c, s.editor, row.id).is_none()
         let release = ""
         for d in definitions {
             if matches(d, setup) { release = "${d.title} v${d.version} · ${d.settings[setup.setting].name}"; break }
         }
+        let narrow = pane.width < 420.0 * t.scale || release.is_empty()
+        let box = ui.Box { w: .Fill, gap: t.gap, align: .Center }
+        let group = if narrow { v.open_col(row.id, box) } else { v.open_row(row.id, box) }
+        defer v.end(move group)
         if release.is_empty() {
-            v.label("${setup.name} · ${setup.packageId} v${setup.packageVersion} · Exact release or preset unavailable")
+            gmstyle.text(mut v, t, "missing",
+                "${setup.name} · ${setup.packageId} v${setup.packageVersion} · Restore the exact release and preset to play.", .Conflict)
+            let shown = inspecting(s, saved)
+            let action = if shown { "Hide private details" } else { "View private details" }
+            gmstyle.action(mut v, t, "details", action, gmstyle.Control {
+                w: .Fill, disabled: !ready, name: "$action for ${setup.name}",
+            }, send(.Inspect(saved)))
+            if shown {
+                gmstyle.text(mut v, t, "pin", "Preset ${setup.setting + 1} · ${setup.digest}", .Status)
+                private_fields(setup.clue, setup.answer, t, mut v)
+            }
             continue
         }
-        let saved = puzzle.Saved { setup: row.id.clone(), version: row.version.clone() }
-        let flags: u8 = if enabled && client.ready(c) && !c.drafts.contains(row.id) { 0 } else { ui.DISABLED }
-        v.button("play", "Play", send(.Play(saved.clone())))
-        v.describe(flags, "Play ${setup.name}, $release")
-        v.button("edit", "Edit setup", send(.OpenSetup(saved)))
-        v.describe(flags, "Edit ${setup.name}, $release")
-        v.label("${setup.name} · $release")
+        gmstyle.text(mut v, t, "name", "${setup.name} · $release", .Text)
+        let w: ui.Sizing = if narrow { .Fill } else { .Hug }
+        gmstyle.action(mut v, t, "play", "Play", gmstyle.Control {
+            w, role: .Confirm, disabled: !ready || pane.anotherGame, name: "Play ${setup.name}, $release",
+        }, send(.Play(saved.clone())))
+        gmstyle.action(mut v, t, "edit", "Edit setup", gmstyle.Control {
+            w, disabled: !ready, name: "Edit ${setup.name}, $release",
+        }, send(.OpenSetup(saved)))
     }
-    v.label("Installed puzzles")
-    presets(s, definitions, enabled, mut v, send)
+    gmstyle.text(mut v, t, "installed", "Installed puzzles", .Title)
+    presets(s, definitions, t, pane, enabled, mut v, send)
 }
 
-priv fn editor<M>(s: State, c: client.State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn editor<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
     let setup = s.setup
-    v.label("${s.definition.title} v${s.definition.version} · ${s.definition.settings[s.setting].name}")
-    v.label("Setup name")
-    v.text_field("name", "Setup name", setup.name, ui.FieldSpec {}) { move change =>
+    gmstyle.text(mut v, t, "preset", "${s.definition.title} v${s.definition.version} · ${s.definition.settings[s.setting].name}", .Status)
+    gmstyle.text(mut v, t, "name-label", "Setup name", .Text)
+    gmstyle.field(mut v, t, "name", "Setup name", setup.name) { move change =>
         send(.Change { field: .Name, change })
     }
-    v.label("Private clue")
-    v.text_field("clue", "Private clue", setup.clue, ui.FieldSpec {}) { move change =>
+    gmstyle.text(mut v, t, "clue-label", "Private clue", .Text)
+    gmstyle.field(mut v, t, "clue", "Private clue", setup.clue) { move change =>
         send(.Change { field: .Clue, change })
     }
-    v.label("Private answer")
-    v.text_field("answer", "Private answer", setup.answer, ui.FieldSpec {}) { move change =>
+    gmstyle.text(mut v, t, "answer-label", "Private answer", .Text)
+    gmstyle.field(mut v, t, "answer", "Private answer", setup.answer) { move change =>
         send(.Change { field: .Answer, change })
     }
-    if !s.pending.is_empty() { v.label("Saving setup…"); return }
-    let name = setup.name.value.trim()
-    let valid = !name.is_empty() && name.len() <= 128 &&
-        setup.clue.value.len() <= 2048 && setup.answer.value.len() <= 2048
+    if !s.pending.is_empty() { gmstyle.text(mut v, t, "saving", "Saving setup…", .Pending); return }
+    let valid = valid_setup(setup)
     let changed = stale(s, c)
-    let unsaved = dirty(s)
-    let ready = enabled && client.ready(c) && c.editor.composition.is_empty() && !composing(setup)
-    if changed { v.label("This setup changed. Keep your edits in a new setup or discard them to see the latest version.") }
-    else if !valid { v.label("Enter a name up to 128 bytes. The clue and answer can each use up to 2,048 bytes.") }
-    v.row("actions", ui.Box.row(10.0)) { mut actions =>
-        if changed {
-            actions.button("copy", "Keep as new setup", send(.CopySetup))
-            if !ready { actions.describe(ui.DISABLED, "") }
-        } else {
-            actions.button("save", "Save setup", send(.SaveSetup))
-            if !ready || !unsaved || !valid { actions.describe(ui.DISABLED, "") }
-            else { actions.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.SaveSetup)) }
-        }
-        actions.button("discard", if unsaved { "Discard draft" } else { "Close" }, send(.DiscardSetup))
+    let unsaved = page_dirty(s)
+    let typing = s.input.composing || client.composing(c, s.editor) || composing(setup)
+    let ready = enabled && client.ready(c) && !typing
+    if changed {
+        gmstyle.text(mut v, t, "conflict", "This setup changed. Keep your edits in a new setup or discard them to see the latest version.", .Conflict)
+    } else if !valid {
+        gmstyle.text(mut v, t, "invalid", "Enter a name up to 128 bytes. The clue and answer can each use up to 2,048 bytes.", .Status)
     }
-    v.label("Choose a puzzle and preset")
-    presets(s, puzzle.definitions(), enabled, mut v, send)
+    if unsaved && !typing && !changed && setup_body(s) == setup.base.body {
+        gmstyle.text(mut v, t, "same", "The saved values are unchanged. Discard this draft or keep editing.", .Status)
+    }
+    if typing { gmstyle.text(mut v, t, "ime", "Finish typing before saving or discarding.", .Status) }
+    {
+        let box = ui.Box { w: .Fill, gap: t.gap }
+        let narrow = pane.width < 320.0 * t.scale
+        let actions = if narrow { v.open_col("actions", box) } else { v.open_row("actions", box) }
+        defer v.end(move actions)
+        let w: ui.Sizing = if narrow { .Fill } else { .Hug }
+        if changed {
+            gmstyle.action(mut v, t, "copy", "Keep as new setup", gmstyle.Control {
+                role: .Command, w, disabled: !ready,
+            }, send(.CopySetup))
+        } else {
+            let save = ready && valid && setup_body(s) != setup.base.body
+            gmstyle.action(mut v, t, "save", "Save setup", gmstyle.Control {
+                role: .Confirm, w, disabled: !save,
+            }, send(.SaveSetup))
+            if save && pane.shortcuts { v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.SaveSetup)) }
+        }
+        gmstyle.action(mut v, t, "discard", if unsaved { "Discard draft" } else { "Close" },
+            gmstyle.Control { w, role: if unsaved { .Danger } else { .Button }, disabled: typing }, send(.DiscardSetup))
+    }
+    gmstyle.text(mut v, t, "choose", "Choose a puzzle and preset", .Text)
+    presets(s, puzzle.definitions(), t, pane, enabled && !typing, mut v, send)
 }

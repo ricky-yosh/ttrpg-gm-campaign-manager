@@ -1,28 +1,69 @@
 namespace desktop;
 
-priv enum Action { Start, Stop, Stage(str), Pause, Continue, Review, Publish, Resume }
+priv enum Action {
+    Start
+    Stage(str)
+    Inspect(presenter.Stage)
+    Check
+    Dismiss
+    Discard
+    Return
+    Pause
+    Blank
+    Continue
+    Review
+    Detail(u64)
+    Scope
+    Publish
+    Resume
+    Arm(str)
+    CancelLive
+}
 
 priv struct Press {
     action: Action,
     seen: presenter.Status,
+    inspected: str = "",
+    connection: u64 = 0,
+    choice: Option<presenter.Stage> = .None,
 }
 
-@derive(Copy)
 priv struct Picture {
     id: ui.ImageId = ui.ImageId.none(),
     width: u64 = 0,
     height: u64 = 0,
+    pixels: str = "",
+}
+
+priv struct Inspection {
+    source: presenter.Stage,
+    status: presenter.Status = stopped(),
+    picture: Picture = Picture {},
+    loading: bool = true,
 }
 
 priv struct Table {
     current: presenter.Status,
     route: Option<routing.Route> = .None,
+    startedAt: u64 = 0,
     renewAt: u64 = 0,
     pollAt: u64 = 0,
+    recheck: bool = false,
     stop: bool = false,
     next: Picture = Picture {},
     live: Picture = Picture {},
-    pixels: str = "",
+    sent: Picture = Picture {},
+    sentDigest: str = "",
+    exposed: Picture = Picture {},
+    approvedPixels: bool = false,
+    detail: u64 = 0,
+    caption: str = "",
+    stagedSource: str = "",
+    inspect: Option<Inspection> = .None,
+    check: bool = false,
+    returnFocus: ui.Id = ui.Id.none(),
+    dismiss: bool = false,
+    motion: Motion = Motion {},
     retired: Vec<ui.ImageId> = [],
 }
 
@@ -33,119 +74,226 @@ priv fn stopped() -> presenter.Status {
     }
 }
 
-priv fn retire(mut t: Table, picture: Picture) {
-    if !picture.id.is_none() { t.retired.push(picture.id) }
+priv fn retire(mut retired: Vec<ui.ImageId>, mut picture: Picture) {
+    if !picture.id.is_none() { retired.push(picture.id) }
+    picture = Picture {}
+}
+
+priv fn dismiss(mut t: Table) {
+    if t.inspect.take() is .Some(i) {
+        retire(mut t.retired, mut i.picture)
+        t.dismiss = true
+    }
+    t.check = false
+    t.returnFocus = ui.Id.none()
 }
 
 priv fn blank(mut t: Table) {
-    let next = std.mem.replace(mut t.next, Picture {})
-    let live = std.mem.replace(mut t.live, Picture {})
-    retire(mut t, next)
-    retire(mut t, live)
-    t.current = stopped()
-    t.pixels = ""
-    t.stop = false
-    t.route = .None
+    dismiss(mut t)
+    retire(mut t.retired, mut t.next)
+    retire(mut t.retired, mut t.exposed)
+    retire(mut t.retired, mut t.sent)
+    retire(mut t.retired, mut t.live)
+    let ids = std.mem.take(mut t.retired)
+    t = Table { current: stopped(), retired: move ids }
 }
 
 priv fn blocked() -> contract.Problem { issue("presenter.state") }
 
+priv fn pausable(x: presenter.Status) -> bool {
+    (x.mode == "running" && x.frame > 0) || x.action == "publish" || x.action == "resume" ||
+        x.action == "sample" || x.action == "release" || (x.action == "cancel" && x.frame > 0)
+}
+
+priv fn settled(x: presenter.Status) -> bool {
+    !x.pending && x.gesture == 0 && (x.mode == "blank" || x.mode == "running" || x.mode == "paused")
+}
+
 priv fn command(t: Table, press: Press, now: u64) -> Request fails { contract.Problem } {
     let s = t.current
-    if s != press.seen || t.stop { fail blocked() }
+    if s != press.seen || t.stop || s.sequence == std.u64.MAX { fail blocked() }
     if press.action is .Start {
         if s.mode != "stopped" || t.route.is_some() { fail blocked() }
         return Request { method: "presenter.start", params: std.json.encode(presenter.Start { deadline: now + presenter.LEASE_MS }) }
     }
+    if press.action is .Inspect(candidate) {
+        if candidate.generation != s.generation || candidate.sequence != 0 { fail blocked() }
+        return Request { method: "presenter.inspect", params: std.json.encode(candidate) }
+    }
     if s.generation.is_empty() { fail blocked() }
-    let control = std.json.encode(presenter.Control { generation: s.generation.clone() })
-    if press.action is .Stop { return Request { method: "presenter.stop", params: control } }
-    if s.pending { fail blocked() }
+    let sequence = s.sequence + 1
+    let control = std.json.encode(presenter.Control { generation: s.generation.clone(), sequence })
+    if press.action is .Blank && s.mode != "starting" && s.action != "blank" {
+        return Request { method: "presenter.blank", params: control }
+    }
+    if press.action is .Pause && pausable(s) { return Request { method: "presenter.pause", params: control } }
+    if !settled(s) { fail blocked() }
+    if press.action is .Discard && !s.stage.is_empty() {
+        return Request { method: "presenter.discard", params: control }
+    }
+    if press.action is .Return && s.canReturn && s.stage.is_empty() {
+        return Request { method: "presenter.return", params: control }
+    }
     if press.action is .Stage(source) {
-        let stage = presenter.Stage { generation: s.generation.clone(), source: source.clone() }
+        if !s.stage.is_empty() { fail blocked() }
+        let stage = press.choice.clone() ?? presenter.Stage { generation: s.generation.clone(), source: source.clone() }
+        if stage.source != source || stage.generation != s.generation { fail blocked() }
+        stage.sequence = sequence
         return Request { method: "presenter.stage", params: std.json.encode(stage) }
     }
-    if press.action is .Pause {
-        if s.mode != "running" || s.frame == 0 { fail blocked() }
-        return Request { method: "presenter.pause", params: control }
-    }
     if press.action is .Continue {
-        if s.mode != "paused" || s.live.is_empty() { fail blocked() }
-        let keep = presenter.Confirm { generation: s.generation.clone(), digest: s.live.clone() }
+        if s.mode != "paused" || !s.canContinue || s.frame == 0 || s.live.is_empty() || t.live.id.is_none() { fail blocked() }
+        let keep = presenter.Confirm { generation: s.generation.clone(), sequence, frame: s.frame, digest: s.live.clone() }
         return Request { method: "presenter.continue", params: std.json.encode(keep) }
     }
-    if t.next.id.is_none() || s.stale || s.stage.is_empty() { fail blocked() }
+    if t.next.id.is_none() || s.stale || s.stage.is_empty() ||
+        (!s.scope.is_empty() && (!t.approvedPixels || t.exposed.id.is_none() || s.scopeDigest.is_empty())) {
+        fail blocked()
+    }
     let method = match press.action {
-        .Review => "presenter.review"
-        .Publish => if s.reviewed && s.mode == "running" { "presenter.publish" } else { fail blocked() }
-        .Resume => if s.reviewed && s.mode == "paused" { "presenter.resume" } else { fail blocked() }
+        .Review if !s.reviewed => "presenter.review"
+        .Publish if s.reviewed && (s.mode == "running" || s.mode == "blank") => "presenter.publish"
+        .Resume if s.reviewed && s.mode == "paused" => "presenter.resume"
         _ => fail blocked()
     }
     let approval = presenter.Approval {
-        generation: s.generation.clone(), stage: s.stage.clone(), digest: s.digest.clone(),
+        generation: s.generation.clone(), sequence, stage: s.stage.clone(), digest: s.digest.clone(),
+        scopeDigest: s.scopeDigest.clone(),
     }
     Request { method, params: std.json.encode(approval) }
 }
 
 priv fn upkeep(t: Table, now: u64) -> Option<Request> {
     let s = t.current
-    if s.generation.is_empty() { return .None }
-    if t.stop {
-        let stop = presenter.Control { generation: s.generation.clone() }
-        return .Some(Request { method: "presenter.stop", params: std.json.encode(stop) })
+    let control = presenter.Control { generation: s.generation.clone() }
+    if !s.generation.is_empty() {
+        if t.stop { return .Some(Request { method: "presenter.stop", params: std.json.encode(control) }) }
+        if now >= t.renewAt {
+            let renew = presenter.Lease { generation: s.generation.clone(), deadline: now + presenter.LEASE_MS }
+            return .Some(Request { method: "presenter.renew", params: std.json.encode(renew) })
+        }
+        if t.recheck || (s.pending && now >= t.pollAt) { return .Some(Request { method: "presenter.status", params: "{}" }) }
     }
-    if now >= t.renewAt {
-        let renew = presenter.Lease { generation: s.generation.clone(), deadline: now + presenter.LEASE_MS }
-        return .Some(Request { method: "presenter.renew", params: std.json.encode(renew) })
+    if t.dismiss { return .Some(Request { method: "presenter.dismiss", params: std.json.encode(control) }) }
+    if t.inspect is .Some(i) && !i.loading && !i.status.stage.is_empty() && i.picture.id.is_none() {
+        return read_part(s, "presenter.inspectPart", i.status.stage, i.picture, false)
     }
-    if s.pending && now >= t.pollAt { return .Some(Request { method: "presenter.status", params: "{}" }) }
-    if !s.pending && !s.stage.is_empty() && t.next.id.is_none() && t.pixels.len() < s.width * s.height * 6 {
-        let part = presenter.Read { generation: s.generation.clone(), stage: s.stage.clone(), offset: t.pixels.len() }
-        return .Some(Request { method: "presenter.preview", params: std.json.encode(part) })
+    if !settled(s) { return .None }
+    if s.frame > 0 && t.live.id.is_none() {
+        return read_part(s, "presenter.live", "${s.frame}", t.live, false)
+    }
+    if s.stage.is_empty() || s.stale { return .None }
+    if t.next.id.is_none() { return read_part(s, "presenter.preview", s.stage, t.next, false) }
+    if !s.scope.is_empty() && t.exposed.id.is_none() {
+        return read_part(s, "presenter.preview", s.stage, t.exposed, true)
     }
     .None
 }
 
+priv fn read_part(s: presenter.Status, method: str, stage: str, picture: Picture, exposed: bool) -> Option<Request> {
+    let part = presenter.Read { generation: s.generation.clone(), stage: stage.clone(), offset: picture.pixels.len(), exposed }
+    .Some(Request { method: method.clone(), params: std.json.encode(part) })
+}
+
 priv fn mismatch() -> contract.Problem { issue("invalid.response") }
 
-priv fn preview(mut t: Table, value: str) fails { contract.Problem } {
-    let part = std.json.decode<presenter.Preview>(value) catch { std.json.Bad { .. } => fail mismatch() }
+priv fn dimensions(w: u64, h: u64) -> bool {
+    w > 0 && h > 0 && w <= 4096 && h <= 4096 && w * h <= 8388608
+}
+
+priv fn receive_pixels(mut picture: Picture, part: presenter.Preview, stage: str, digest: str, width: u64, height: u64)
+    fails { contract.Problem } {
+    if !picture.id.is_none() || part.digest != digest || part.stage != stage || !dimensions(part.width, part.height) ||
+        (width != 0 && (part.width != width || part.height != height)) ||
+        (picture.width != 0 && (part.width != picture.width || part.height != picture.height)) ||
+        part.offset != picture.pixels.len() || part.offset >= part.width * part.height * 6 ||
+        part.pixels.len() != std.num.min(presenter.CHUNK, part.width * part.height * 6 - part.offset) { fail mismatch() }
+    picture.width = part.width
+    picture.height = part.height
+    picture.pixels.push(part.pixels)
+}
+
+priv fn preview(mut t: Table, reply: gmview.Reply) fails { contract.Problem } {
+    let part = std.json.decode<presenter.Preview>(reply.value) catch { std.json.Bad { .. } => fail mismatch() }
     let s = t.current
-    if part.generation != s.generation || part.digest != s.digest || part.stage != s.stage ||
-        part.width != s.width || part.height != s.height || part.offset != t.pixels.len() ||
-        part.offset >= s.width * s.height * 6 ||
-        part.pixels.len() != std.num.min(presenter.CHUNK, s.width * s.height * 6 - part.offset) {
-        fail mismatch()
+    if part.generation != s.generation { fail mismatch() }
+    if reply.method == "presenter.live" {
+        receive_pixels(mut t.live, part, "${s.frame}", s.live, 0, 0)?
+    } else if reply.method == "presenter.inspectPart" {
+        if t.inspect.take() is .Some(i) {
+            if !i.loading { receive_pixels(mut i.picture, part, i.status.stage, i.status.digest, i.status.width, i.status.height)? }
+            t.inspect = .Some(move i)
+        }
+    } else if t.next.id.is_none() {
+        receive_pixels(mut t.next, part, s.stage, s.digest, s.width, s.height)?
+    } else if !s.scope.is_empty() {
+        receive_pixels(mut t.exposed, part, s.stage, s.exposedDigest, s.width, s.height)?
+    } else { fail mismatch() }
+}
+
+/// Keep the previous confirmed texture until the receiver identifies the
+/// actual publication. Pause can win either side of a pending swap.
+priv fn applied(mut t: Table, s: presenter.Status) {
+    if s.frame != t.current.frame || s.live != t.current.live {
+        retire(mut t.retired, mut t.live)
+        if !s.live.is_empty() && t.sentDigest == s.live {
+            t.live = std.mem.replace(mut t.sent, Picture {})
+        }
     }
-    t.pixels.push(part.pixels)
+    if !s.pending || s.action == "blank" {
+        retire(mut t.retired, mut t.sent)
+        t.sentDigest = ""
+    }
+    if s.reviewed != t.current.reviewed || s.stage != t.current.stage { t.detail = 0 }
+    if s.stage != t.current.stage {
+        retire(mut t.retired, mut t.next)
+        retire(mut t.retired, mut t.exposed)
+        t.approvedPixels = false
+        if s.stage.is_empty() { t.caption = ""; t.stagedSource = "" }
+    }
 }
 
 priv fn apply_status(mut t: Table, reply: gmview.Reply, now: u64) fails { contract.Problem } {
-    if reply.method == "presenter.preview" { preview(mut t, reply.value)?; return }
+    if reply.method == "presenter.preview" || reply.method == "presenter.inspectPart" || reply.method == "presenter.live" {
+        preview(mut t, reply)?
+        return
+    }
     let s = std.json.decode<presenter.Status>(reply.value) catch { std.json.Bad { .. } => fail mismatch() }
+    if !readable_scope(s.scope) || !readable_scope(s.liveScope) { fail mismatch() }
+    if !s.stage.is_empty() && (!dimensions(s.width, s.height) || s.digest.len() != 64 ||
+        (!s.scope.is_empty() && (s.scopeDigest.len() != 64 || s.exposedDigest.len() != 64))) { fail mismatch() }
+    if reply.method == "presenter.inspect" {
+        if s.generation != t.current.generation || s.stage.is_empty() || s.reviewed { fail mismatch() }
+        if t.inspect.take() is .Some(i) {
+            i.status = move s
+            i.loading = false
+            t.inspect = .Some(move i)
+        }
+        return
+    }
+    if reply.method == "presenter.dismiss" { t.dismiss = false }
     if s.mode == "stopped" {
         blank(mut t)
         return
     }
-    if s.generation.is_empty() || (s.mode != "running" && s.mode != "paused") ||
-        (reply.method != "presenter.start" && s.generation != t.current.generation) ||
-        (!s.stage.is_empty() && (s.width == 0 || s.height == 0 || s.width > 4096 || s.height > 4096 ||
-            s.width * s.height > 8388608 || s.digest.len() != 64)) { fail mismatch() }
+    if s.generation.is_empty() || (!settled(s) && s.mode != "running" && s.mode != "starting" && s.mode != "pending") ||
+        s.pending != (s.mode == "starting" || s.mode == "pending") || (s.frame == 0) != s.live.is_empty() ||
+        (s.frame != 0 && s.live.len() != 64) ||
+        (reply.method != "presenter.start" && (s.generation != t.current.generation || s.sequence < t.current.sequence)) ||
+        (!s.stage.is_empty() && s.stage == t.current.stage && (s.digest != t.current.digest ||
+            s.scope != t.current.scope || s.scopeDigest != t.current.scopeDigest ||
+            s.exposedDigest != t.current.exposedDigest || s.width != t.current.width || s.height != t.current.height)) {
+        fail mismatch()
+    }
+    if reply.method == "presenter.start" { t.startedAt = now }
     if reply.method == "presenter.publish" || reply.method == "presenter.resume" {
-        if !s.pending || s.live != t.current.digest || !s.stage.is_empty() { fail mismatch() }
-        let old = std.mem.replace(mut t.live, std.mem.replace(mut t.next, Picture {}))
-        retire(mut t, old)
-    } else if s.live != t.current.live || s.frame != t.current.frame {
-        fail mismatch()
+        if !s.pending || s.pendingDigest != t.current.digest || !s.stage.is_empty() { fail mismatch() }
+        t.sent = std.mem.replace(mut t.next, Picture {})
+        t.sentDigest = s.pendingDigest.clone()
     }
-    if s.stage != t.current.stage {
-        let old = std.mem.replace(mut t.next, Picture {})
-        retire(mut t, old)
-        t.pixels = ""
-    } else if s.digest != t.current.digest || s.width != t.current.width || s.height != t.current.height {
-        fail mismatch()
-    }
-    t.pollAt = now + 100
+    applied(mut t, s)
+    t.pollAt = now + 50
+    t.recheck = false
     t.current = move s
 }
 
@@ -154,15 +302,27 @@ priv fn release(mut t: Table, mut w: ui.Window) needs { ui.WindowHost } {
     t.retired.clear()
 }
 
+priv fn upload(mut picture: Picture, digest: str, mut w: ui.Window)
+    needs { ui.WindowHost, vault.Native } fails { contract.Problem } {
+    let width = picture.width
+    let height = picture.height
+    if picture.pixels.is_empty() || picture.pixels.len() != width * height * 6 { return }
+    let pixels = std.mem.take(mut picture.pixels)
+    if vault.digest("RGB8/$width/$height/$pixels") != digest { fail mismatch() }
+    let rgb = std.text.from_hex(pixels) catch { std.Malformed { .. } => fail mismatch() }
+    let id = w.upload_image(routing.rgba(rgb), width, height)
+    if id.is_none() { fail issue("preview.unavailable") }
+    picture.id = id
+}
+
 priv fn images(mut t: Table, mut w: ui.Window)
     needs { ui.WindowHost, vault.Native } fails { contract.Problem } {
     release(mut t, mut w)
-    let s = t.current
-    if t.pixels.is_empty() || t.pixels.len() != s.width * s.height * 6 { return }
-    let pixels = std.mem.replace(mut t.pixels, "")
-    if vault.digest("RGB8/${s.width}/${s.height}/$pixels") != s.digest { fail mismatch() }
-    let rgb = std.text.from_hex(pixels) catch { std.Malformed { .. } => fail mismatch() }
-    let id = w.upload_image(routing.rgba(rgb), s.width, s.height)
-    if id.is_none() { fail issue("preview.unavailable") }
-    t.next = Picture { id, width: s.width, height: s.height }
+    upload(mut t.next, t.current.digest, mut w)?
+    upload(mut t.exposed, t.current.exposedDigest, mut w)?
+    upload(mut t.live, t.current.live, mut w)?
+    if t.inspect.take() is .Some(i) {
+        upload(mut i.picture, i.status.digest, mut w)?
+        t.inspect = .Some(move i)
+    }
 }

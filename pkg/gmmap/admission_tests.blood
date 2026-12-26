@@ -1,0 +1,175 @@
+namespace gmmap;
+
+test "admission and reimport keep distinct source versions on a byte hit, then read by exact identity" {
+    let f = watermill()?
+    let bytes = std.bytes.of_str("P6\n1 1\n255\nxyz")
+    let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+    let image = Imported { digest: hash.clone(), width: 1, height: 1 }
+    let first = ""
+    for reimport in [false, true] {
+        assert update(mut f.s, mut f.c, f.ctx, .Pick)? is .PickImage
+        reply(mut f.s, gmview.Reply { method: "image.import", value: std.json.encode(image) })?
+        let effect = art_action(mut f, .Import(reimport))?
+        let .Call { method, params, .. } = effect else { fail invalid() }
+        let cmd = decode<maps.ArtEdit>(params)?
+        assert cmd.map.is_empty() && cmd.digest == hash && cmd.expected.get(cmd.id)? == "0" && !cmd.eligible
+        assert !f.c.cache.rows.contains(cmd.id)
+        if !reimport {
+            assert method == "source.import"
+            first = cmd.id.clone()
+        } else {
+            assert method == "source.reimport" && cmd.source == first && cmd.id != first
+        }
+        committed(mut f, effect)?
+        assert f.s.imported.is_none() && f.s.layers.source == cmd.id
+        assert media(mut f.s, f.c) is .Call { method: "media.release", .. }
+        assert !require_asset(f.s.board.art, mut f.s.sheet, cmd.id)?
+        let .Call { method: read, params: raw, .. } = media(mut f.s, f.c) else { fail invalid() }
+        let query = decode<SourceRead>(raw)?
+        assert read == "media.getPart" && query.id == cmd.id && query.digest == hash && query.offset == 0
+        assert query.version == f.c.cache.rows.get(cmd.id)?.version
+        let part = Chunk { digest: hash.clone(), offset: 0, size: bytes.len(), hex: std.enc.hex_str(bytes) }
+        reply(mut f.s, gmview.Reply { method: read, value: std.json.encode(part) })?
+        assert usable(f.s.board.art, f.s.sheet, cmd.id)
+        assert media(mut f.s, f.c) is .Call { method: "media.release", .. }
+    }
+    assert f.s.board.art.sources.get(f.s.layers.source)?.previous == first
+    assert f.s.board.art.tree.placements.get("placement:mill")?.source == "source:red"
+}
+
+test "a saved copy is reviewed in isolation before one explicit eligibility decision" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Select("layer:road"))?
+    let _ = art_action(mut f, .SelectCopy("placement:road"))?
+    let _ = art_action(mut f, .Clearance("placement:road"))?
+    assert f.s.sheet.preview.isolated && f.s.pending.method.is_empty()
+    let at: u64 = 4 * (13 * 128 + 10)
+    assert region_pixels(f.s, 0, true)?[at + 2] == 255
+    assert region_pixels(f.s, 0, false)?[at] == 255
+    assert art_action(mut f, .Confirm)? is .None
+    f.s.sheet.preview.dirty = Set.new()
+    let .Call { method, params, key } = art_action(mut f, .Confirm)? else { fail invalid() }
+    let decision = decode<maps.ArtEdit>(params)?
+    assert method == "art.eligibility" && key == f.ctx.key && decision.eligible
+    assert decision.id == "placement:road" && decision.expected.get("source:blue")? == "1"
+    assert !f.s.board.art.tree.placements.get("placement:road")?.eligible
+    assert !f.s.sheet.preview.isolated && f.s.pending.method == "art.eligibility"
+    assert art_action(mut f, .Confirm)? is .None
+}
+
+test "new private layers preview insertion, nested duplicate names remain distinct and nonempty deletion is blocked" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Create("group"))?
+    let parent = f.s.layers.form.id.clone()
+    assert f.s.layers.form.position == .Front
+    perform(mut f, .Confirm)?
+    let ids: Vec<str> = []
+    for _ in 0..2 {
+        let _ = art_action(mut f, .Create("artwork"))?
+        input_value(mut f.s.layers, "Name", "Buildings")
+        let _ = art_action(mut f, .Destination { id: parent.clone(), at: .Inside })?
+        ids.push(f.s.layers.form.id.clone())
+        perform(mut f, .Confirm)?
+    }
+    assert full_name(f.s.board.art.tree, ids[0]) != full_name(f.s.board.art.tree, ids[1])
+    assert f.s.board.art.tree.parents.get(ids[1])? == parent
+    let _ = art_action(mut f, .Select(parent.clone()))?
+    assert art_action(mut f, .Remove)? is .None && f.s.layers.form.method.is_empty()
+    assert f.s.status.contains("2 contents")
+    let _ = art_action(mut f, .Ungroup)?
+    perform(mut f, .Confirm)?
+    assert !f.s.board.art.tree.layers.contains(parent)
+    for id in ids { assert f.s.board.art.tree.parents.get(id)? == "" }
+    assert f.s.layers.layer.is_empty()
+}
+
+test "duplicate, adopt, transfer and detach change only the reviewed placement" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Create("artwork"))?
+    let dest = f.s.layers.form.id.clone()
+    perform(mut f, .Confirm)?
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    let _ = art_action(mut f, .SelectCopy("placement:mill"))?
+    let _ = art_action(mut f, .Duplicate)?
+    let id = f.s.layers.form.id.clone()
+    let _ = art_action(mut f, .Preview)?
+    f.s.sheet.preview.dirty = Set.new()
+    perform(mut f, .Confirm)?
+    assert f.s.layers.copy == id && f.s.board.art.tree.placements.get(id)?.source == "source:red"
+    let _ = art_action(mut f, .SelectSource("source:blue"))?
+    let _ = art_action(mut f, .Adopt)?
+    let _ = art_action(mut f, .Preview)?
+    f.s.sheet.preview.dirty = Set.new()
+    perform(mut f, .Confirm)?
+    assert f.s.board.art.tree.placements.get(id)?.source == "source:blue"
+    let _ = art_action(mut f, .Transfer)?
+    let _ = art_action(mut f, .Destination { id: dest.clone(), at: .Inside })?
+    let _ = art_action(mut f, .Preview)?
+    f.s.sheet.preview.dirty = Set.new()
+    perform(mut f, .Confirm)?
+    assert f.s.layers.layer == dest && f.s.board.art.tree.placements.get(id)?.x == 8
+    let _ = art_action(mut f, .Detach)?
+    perform(mut f, .Confirm)?
+    assert !f.s.board.art.tree.placements.contains(id)
+    assert f.s.board.art.tree.placements.get("placement:mill")?.source == "source:red"
+    assert f.s.board.art.tree.layers.get("layer:mill")?.children == ["placement:mill"]
+}
+
+test "a numeric move previews the destination, discards stale coordinates and writes exactly once" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    let _ = art_action(mut f, .SelectCopy("placement:mill"))?
+    let _ = art_action(mut f, .MoveCopy)?
+    input_value(mut f.s.layers, "Left", "174")
+    input_value(mut f.s.layers, "Top", "38")
+    assert art_action(mut f, .Preview)? is .None
+    assert f.s.sheet.preview.dirty.len() == 2 && f.s.sheet.preview.tree.placements.get("placement:mill")?.x == 174
+    assert f.s.board.art.tree.placements.get("placement:mill")?.x == 8
+    assert art_action(mut f, .Confirm)? is .None && f.s.pending.method.is_empty()
+    f.s.sheet.preview.dirty = Set.new()
+    perform(mut f, .Confirm)?
+    assert f.s.board.art.tree.placements.get("placement:mill")?.x == 174
+    assert art_action(mut f, .Confirm)? is .None
+}
+
+test "shared artwork allowance frees idle bytes, pins active input and refuses excess before admission" {
+    let f = meadow()?
+    let initial = bytes(f.s)
+    let p = maps.Sample { x: 14.0, y: 9.0 }
+    begin(mut f.s, f.c, f.ctx, p, false)?
+    budget(mut f.s, 0)
+    assert initial > 0 && bytes(f.s) == initial && usable(f.s.board.art, f.s.sheet, "source:rgb")
+    sample_art(mut f.s, maps.Sample { x: 16.0, y: 9.0 })?
+    cancel(mut f.s)
+    let source = f.s.board.art.sources.get("source:red")?
+    let size = f.s.sheet.assets.get(source.digest)?.len()
+    let _ = f.s.sheet.pinned.insert(source.digest.clone())
+    budget(mut f.s, 0)
+    assert bytes(f.s) == size && !usable(f.s.board.art, f.s.sheet, "source:rgb")
+    f.s.sheet.pinned = Set.new()
+    budget(mut f.s, 0)
+    assert bytes(f.s) == 0 && f.s.sheet.assets.is_empty()
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    assert (try begin(mut f.s, f.c, f.ctx, p, false)).is_err()
+    assert f.s.sheet.request.id == "source:red" && !f.s.gesture.active
+    let _ = media(mut f.s, f.c)
+    let data = std.bytes.of_str("P6\n16 16\n255\n")
+    for _ in 0..256 {
+        data.push(255)
+        data.push(0)
+        data.push(0)
+    }
+    let chunk = Chunk { digest: source.digest.clone(), offset: 0, size, hex: std.enc.hex_str(data) }
+    let result = gmview.Reply { method: "media.getPart", value: std.json.encode(chunk) }
+    budget(mut f.s, size - 1)
+    assert (try reply(mut f.s, result)).is_err() && bytes(f.s) == 0
+    assert f.s.sheet.error == "limit.exceeded" && media(mut f.s, f.c) is .Call { method: "media.release", .. }
+    let _ = art_action(mut f, .Retry)?
+    assert !require_asset(f.s.board.art, mut f.s.sheet, "source:red")?
+    let _ = media(mut f.s, f.c)
+    budget(mut f.s, size)
+    reply(mut f.s, result)?
+    assert bytes(f.s) == size && usable(f.s.board.art, f.s.sheet, "source:red")
+    accessible(mut f.s, false)
+    assert bytes(f.s) == 0 && f.s.sheet.assets.is_empty() && f.s.art.canonical.is_empty()
+}

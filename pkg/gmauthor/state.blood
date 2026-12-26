@@ -81,8 +81,8 @@ pub enum Msg {
     More(bool)
     Apply { pub id: str, pub version: str, pub digest: str }
     Cancel { pub id: str, pub version: str }
-    Undo
-    Redo
+    Undo(str)
+    Redo(str)
     Site
     Search
 }

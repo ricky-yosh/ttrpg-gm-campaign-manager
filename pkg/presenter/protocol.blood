@@ -13,6 +13,14 @@ pub struct Candidate {
     pub pixels: str = "",
     pub dependencies: Map<str, str> = Map.new(),
     pub puzzleSession: str = "",
+    pub kind: str = "still",
+    pub media: Set<str> = Set.new(),
+    pub linked: bool = false,
+    pub portrait: str = "",
+    pub previewOnly: bool = false,
+    pub scope: str = "",
+    pub exposed: str = "",
+    pub basis: str = "",
 }
 
 @derive(std.Json)
@@ -20,24 +28,34 @@ pub struct Candidate {
 pub struct Stage {
     pub generation: str,
     pub source: str,
+    pub sequence: u64 = 0,
+    @std.Json(omit_empty: true) pub scope: str = "",
+    @std.Json(omit_empty: true) pub portrait: str = "",
+    @std.Json(omit_empty: true) pub version: str = "",
+    pub art: Vec<str> = [],
+    pub omitImage: bool = false,
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Start {
     pub deadline: u64,
+    @std.Json(omit_empty: true) pub route: str = "",
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Control {
     pub generation: str,
+    pub sequence: u64 = 0,
 }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Confirm {
     pub generation: str,
+    pub sequence: u64 = 0,
+    pub frame: u64 = 0,
     pub digest: str,
 }
 
@@ -45,6 +63,8 @@ pub struct Confirm {
 @std.Json(deny_unknown_fields: true)
 pub struct Approval {
     pub generation: str,
+    pub sequence: u64 = 0,
+    @std.Json(omit_empty: true) pub scopeDigest: str = "",
     pub stage: str,
     pub digest: str,
 }
@@ -53,6 +73,7 @@ pub struct Approval {
 @std.Json(deny_unknown_fields: true)
 pub struct Read {
     pub generation: str,
+    pub exposed: bool = false,
     pub stage: str,
     pub offset: u64,
 }
@@ -83,14 +104,57 @@ pub struct Status {
     pub height: u64,
     pub reviewed: bool,
     pub stale: bool,
+    pub sequence: u64 = 0,
+    pub pendingFrame: u64 = 0,
+    pub pendingDigest: str = "",
+    pub action: str = "",
+    pub liveKind: str = "",
+    pub nextKind: str = "",
+    pub canReturn: bool = false,
+    pub canContinue: bool = false,
+    pub gesture: u64 = 0,
+    pub scope: str = "",
+    pub scopeDigest: str = "",
+    pub liveScope: str = "",
+    pub exposedDigest: str = "",
 }
 
-// These three messages alone cross the private player channel.
+// Only routing, lease, display ordering and approved RGB cross this channel.
 @derive(std.Json)
 @std.Json(deny_unknown_fields: true)
 pub struct Lease {
     pub generation: str,
     pub deadline: u64,
+    @std.Json(omit_empty: true) pub route: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Fence {
+    pub generation: str,
+    pub fence: str,
+    pub sequence: u64,
+    pub through: u64,
+    pub deadline: u64,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Receipt {
+    pub generation: str,
+    pub fence: str,
+    pub sequence: u64,
+    pub frame: u64,
+    pub digest: str,
+}
+
+@derive(Copy, std.Eq, std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Motion {
+    pub basis: u64,
+    pub gesture: u64,
+    pub number: u64,
+    pub terminal: bool,
 }
 
 @derive(std.Json)
@@ -104,6 +168,7 @@ pub struct Chunk {
     pub height: u64,
     pub offset: u64,
     pub pixels: str,
+    @std.Json(omit_empty: true) pub motion: Option<Motion> = .None,
 }
 
 @derive(std.Json)
@@ -112,6 +177,7 @@ pub struct Ack {
     pub generation: str,
     pub frame: u64,
     pub digest: str,
+    @std.Json(omit_empty: true) pub motion: Option<Motion> = .None,
 }
 
 priv fn read<T: std.Json>(params: str) -> T fails { contract.Problem } {
@@ -122,7 +188,11 @@ priv fn read<T: std.Json>(params: str) -> T fails { contract.Problem } {
 
 pub fn stage_request(params: str) -> Stage fails { contract.Problem } {
     let request = read<Stage>(params)?
-    if request.source.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    if request.source.is_empty() || request.scope.len() > 65536 ||
+        (!request.portrait.is_empty() && (!request.scope.is_empty() ||
+            (request.portrait != "image" && request.portrait != "name" && request.portrait != "alias"))) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
     request
 }
 

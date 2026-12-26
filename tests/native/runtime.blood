@@ -62,8 +62,8 @@ priv fn gm_child(root: str, args: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env 
     send(witness, "R")
     assert exact(witness, 1) == "X"
     assert control.get("presenter.status").text("mode") == "stopped"
-    let first = control.call("presenter.start", obj().n("deadline", now()+4500))
-    assert first.text("mode") == "running"
+    let first = control.call("presenter.start", obj().n("deadline", now()+3500))
+    assert first.text("mode") == "starting" && first.yes("pending")
     assert exact(witness, 1) == "S"
     assert control.get("presenter.status").text("mode") == "stopped"
     let fresh = control.call("presenter.start", obj().n("deadline", now()+4000))

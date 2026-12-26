@@ -65,9 +65,10 @@ priv fn receive(mut c: ipc.Client)
             }
         }
         if !d.ack.is_empty() {
-            if id.is_none() || presenter.expired(mut r, ipc.now_ms()) { fail issue("ack") }
+            if (id.is_none() && d.effect != "ready") || presenter.expired(mut r, ipc.now_ms()) { fail issue("ack") }
+            presenter.applied(mut r, d.ack, ipc.now_ms())?
             ipc.write(mut c, d.ack, 250)?
-            acks += 1
+            if d.effect.is_empty() { acks += 1 }
         }
     }
     presenter.blank(mut r)

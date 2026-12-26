@@ -1,0 +1,197 @@
+namespace model;
+
+/// This part survives the proposal text. It is owner metadata, never an RPC result.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct ProposalAccess {
+    pub policy: str,
+    pub grants: Vec<str>,
+    @std.Json(omit_empty: true) pub grantDigest: str = "",
+    pub expected: Map<str, str>,
+    pub units: Vec<str>,
+    pub origin: str = "cli",
+    pub decider: str = "",
+    pub decisionPolicy: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Proposal {
+    pub campaign: str,
+    pub epoch: str,
+    pub author: str,
+    pub base: contract.Row,
+    pub changes: Map<str, std.json.Value>,
+    pub access: ProposalAccess,
+    pub effects: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Tie {
+    npc: str,
+    faction: str,
+    kind: str,
+    role: str,
+}
+
+pub fn proposal_units(id: str, changes: Map<str, std.json.Value>) -> Vec<str> fails { contract.Problem } {
+    let k = kind(id)?
+    let units: Vec<str> = []
+    if prep(k) { units = ["name", "text", "links"] }
+    if k == "note" { units = ["text", "session", "links"] }
+    if k == "affiliation" { units = ["affiliation"] }
+    let requested: Vec<str> = []
+    for name in units {
+        if changes.contains(name) { requested.push(name.clone()) }
+    }
+    if requested.is_empty() || requested.len() != changes.len() { fail invalid() }
+    requested
+}
+
+pub fn proposal_fields(units: Vec<str>) -> Vec<str> {
+    if units == ["affiliation"] { return ["npc", "faction", "kind", "role"] }
+    units.clone()
+}
+
+/// Only the named, typed fields can change. Preserve omitted values, including
+/// publication and history settings. The affiliation is a single indivisible unit.
+pub fn candidate(base: contract.Row, changes: Map<str, std.json.Value>, excluded: Vec<str>)
+    -> contract.Put fails { contract.Problem } {
+    let units = proposal_units(base.id, changes)?
+    let body = decode<Map<str, std.json.Value>>(read(base)?.body)?
+    let omitted: u64 = 0
+    for unit in units {
+        let .Some(value) = changes.lookup(unit) else { fail invalid() }
+        if unit == "affiliation" {
+            let tie = decode<Tie>(std.json.encode(value))?
+            let old = affiliation(base.body)?
+            if old.npc == tie.npc && old.faction == tie.faction && old.kind == tie.kind && old.role == tie.role {
+                fail invalid()
+            }
+            if !excluded.contains(unit) {
+                body.insert("npc", .Str(tie.npc))
+                body.insert("faction", .Str(tie.faction))
+                body.insert("kind", .Str(tie.kind))
+                body.insert("role", .Str(tie.role))
+            }
+        } else {
+            if body.get_view(unit) is .Some(old) {
+                if old == value { fail invalid() }
+            }
+            if !excluded.contains(unit) { body.insert(unit.clone(), value) }
+        }
+        if excluded.contains(unit) { omitted += 1 }
+    }
+    if omitted != excluded.len() { fail invalid() }
+    let next = read(contract.Row { id: base.id.clone(), body: std.json.encode(body) })?
+    contract.Put { id: base.id.clone(), body: next.body }
+}
+
+priv fn guard_link_changes(old: Vec<str>, next: Vec<str>, cache: Map<str, contract.Row>, mut expected: Map<str, str>) {
+    for id in old {
+        if !next.contains(id) { expected.insert("links$id", current(cache, "links$id")) }
+    }
+}
+
+/// A note may refer to the same session in two fields. Guard both potential
+/// inverse changes, including those exposed only by a partial selection.
+pub fn proposal_guards(base: contract.Row, proposed: contract.Put, cache: Map<str, contract.Row>)
+    -> Map<str, str> fails { contract.Problem } {
+    let required = guards([proposed.clone()], cache)?
+    let old = links(base)?
+    let next = links(contract.Row { id: proposed.id.clone(), body: proposed.body.clone() })?
+    let refs: Set<str> = Set.new()
+    for field in old.values_view() {
+        for id in field { let _ = refs.insert(id.clone()) }
+    }
+    for field in next.values_view() {
+        for id in field { let _ = refs.insert(id.clone()) }
+    }
+    if refs.len() > 64 { fail contract.Problem { kind: "limit.exceeded" } }
+    for field in old.keys_view() {
+        let a = old.get(field) ?? []
+        let b = next.get(field) ?? []
+        guard_link_changes(a, b, cache, mut required)
+        guard_link_changes(b, a, cache, mut required)
+    }
+    required
+}
+
+pub fn proposal_effects(base: contract.Row, proposed: contract.Put) -> Vec<str> fails { contract.Problem } {
+    let effects: Vec<str> = []
+    if base.id.starts_with("affiliation:") {
+        let a = affiliation(base.body)?
+        let b = affiliation(proposed.body)?
+        if a.npc != b.npc || a.faction != b.faction || a.kind != b.kind {
+            if a.kind == "membership" { effects.push("Remove ${a.npc} from the ${a.faction} roster") }
+            if b.kind == "membership" { effects.push("Add ${b.npc} to the ${b.faction} roster") }
+        }
+    }
+    let old = links(base)?
+    let next = links(contract.Row { id: proposed.id.clone(), body: proposed.body.clone() })?
+    for field in old.keys_view() {
+        let a = old.get(field) ?? []
+        let b = next.get(field) ?? []
+        for id in a {
+            if !b.contains(id) { effects.push("Remove $field reference to $id") }
+        }
+        for id in b {
+            if !a.contains(id) { effects.push("Add $field reference to $id") }
+        }
+    }
+    effects
+}
+
+pub fn validate_proposal_access(access: str, target: str) fails { contract.Problem } {
+    let scope = decode<ProposalAccess>(access)?
+    if scope.origin != "cli" || scope.policy.is_empty() || scope.grants.len() > 128 ||
+        !scope.grants.contains("record.propose") || !scope.grants.contains("state.read") ||
+        !scope.grants.contains("record.read") ||
+        scope.decider.is_empty() != scope.decisionPolicy.is_empty() {
+        fail invalid()
+    }
+    if !scope.grantDigest.is_empty() && (scope.grantDigest.len() != 64 || !std.enc.is_lower_hex(scope.grantDigest)) {
+        fail invalid()
+    }
+    let grants: Set<str> = Set.new()
+    for grant in scope.grants {
+        if grant.is_empty() || !grants.insert(grant.clone()) { fail invalid() }
+    }
+    let names: Map<str, std.json.Value> = Map.new()
+    for name in scope.units { names.insert(name.clone(), .Null) }
+    if proposal_units(target, names)? != scope.units || !scope.expected.contains(target) { fail invalid() }
+    for id in scope.expected.keys_view() {
+        let k = kind(id)?
+        if !(prep(k) || collection(k) || k == "note" || k == "encounter" || id == target) { fail invalid() }
+        if k == "members" {
+            if !target.starts_with("affiliation:") || !scope.expected.contains("faction:${id[8..id.len()]}") { fail invalid() }
+        } else if collection(k) && !scope.expected.contains(id[5..id.len()]) { fail invalid() }
+        if contract.version(scope.expected.get(id) ?? "")? == 0 && !collection(k) { fail invalid() }
+    }
+}
+
+/// Recompute dependencies from the retained base, never from newer campaign rows.
+/// All stored record and collection versions must belong to the original guard set.
+pub fn validate_offer(payload: str, author: str, target: str, digest: str, campaign: str, epoch: str,
+    hash: str -> str) fails { contract.Problem } {
+    let offer = decode<Proposal>(payload)?
+    if payload.len() > 262144 || hash(payload) != digest || std.json.encode(offer) != payload ||
+        offer.campaign != campaign || offer.epoch != epoch || offer.author != author ||
+        offer.base.id != target || offer.base.body != read(offer.base)?.body ||
+        !offer.access.decider.is_empty() || offer.access.units != proposal_units(target, offer.changes)? {
+        fail invalid()
+    }
+    validate_proposal_access(std.json.encode(offer.access), target)?
+    let proposed = candidate(offer.base, offer.changes, [])?
+    let snapshot: Map<str, contract.Row> = Map.new()
+    for id in offer.access.expected.keys_view() {
+        let version = offer.access.expected.get(id) ?? ""
+        snapshot.insert(id.clone(), contract.Row { id: id.clone(), version })
+    }
+    snapshot.insert(target.clone(), offer.base.clone())
+    if proposal_guards(offer.base, proposed, snapshot)? != offer.access.expected ||
+        proposal_effects(offer.base, proposed)? != offer.effects {
+        fail invalid()
+    }
+}

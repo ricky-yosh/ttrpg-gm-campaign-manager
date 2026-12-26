@@ -1,7 +1,7 @@
 namespace storage
 
 @derive(Copy, Eq)
-priv enum Phase { Idle, Started, Writing, Ready, Uncertain }
+priv enum Phase { Idle, Started, Writing, Accepting, Ready, Uncertain }
 
 pub linear struct Db {
     priv sql: bsqlite.Database,

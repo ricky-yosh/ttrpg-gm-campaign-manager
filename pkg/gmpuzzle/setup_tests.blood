@@ -132,7 +132,7 @@ test "saved play keeps the GM clue and answer outside actions, still identity an
     let _ = update(mut s, mut c, context(), .Finish { session: "pairs", turn: 1 })?
     reply(mut s, response("puzzle.finish", puzzle.Status {}))?
     assert c.drafts.is_empty() && dirty(s) && selected(s).is_empty()
-    assert s.text.value == "Rune Pairs · Cavern · Gate — Unsolved after 1 move."
+    assert s.pages[0].text.value == "Rune Pairs · Cavern · Gate — Unsolved after 1 move."
     let .Save(note) = update(mut s, mut c, context(), .Save { session: "session:s", version: "1" })? else { assert false; return }
     assert note.rows[0].id == "note:k1" && note.rows.len() == 1 && !note.rows[0].body.contains("Private")
 }
@@ -157,7 +157,7 @@ test "changing the setup in flight discards the board and all late replies" {
         reply(mut s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
         reply(mut s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
         reply(mut s, response("puzzle.finish", puzzle.Status {}))?
-        assert selected(s).is_empty() && s.game.session.is_empty() && !dirty(s) && c.drafts.is_empty()
+        assert selected(s).is_empty() && s.pages[0].game.session.is_empty() && !dirty(s) && c.drafts.is_empty()
         assert update(mut s, mut c, context(), .Start)? is .Call { method: "puzzle.start", params: "{}", .. }
     }
 }
@@ -201,6 +201,34 @@ test "offline typing stays local and a restored epoch isolates the setup draft" 
     restored.epoch = "other"
     assert (try update(mut s, mut c, restored, .SaveSetup)).is_err()
     assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
-    assert s.setup.answer.value == "Second Private answer" && s.setup.answer.read_only && dirty(s)
+    assert s.pages[0].setup.answer.value == "Second Private answer" && s.pages[0].setup.answer.read_only && dirty(s)
     assert c.drafts.is_empty() && c.cache.rows.get("puzzlesetup:g")?.body == std.json.encode(gate()?)
+}
+
+test "a failed setup save retains its bound editor through restart of the private setup form" {
+    let c = connected()?
+    let s = open_for(4)
+    install(mut c, gate()?, "1")
+    client.edit_for(mut c, 9, "puzzlesetup:g", "Other draft")?
+    let _ = update(mut s, mut c, context(), .OpenSetup(saved()))?
+    let _ = update(mut s, mut c, context(), type_text(.Name, "New "))?
+    let .Save(edit) = update(mut s, mut c, context(), .SaveSetup)? else { assert false; return }
+    assert busy(s) && bound_editor(s) == 4 && (try client.submit_for(mut c, 9, edit)).is_err()
+    reply(mut s, gmview.Reply { method: "campaign.edit", error: "storage.write_failed" })?
+    let _ = update(mut s, mut c, context(), .DiscardSetup)?
+    assert !busy(s) && !dirty(s) && bound_editor(s) == 4 && client.can_close_editor(c, 4)
+    let .Some(other) = client.draft(c, 9, "puzzlesetup:g") else { assert false; return }
+    assert other.local == "Other draft"
+}
+
+test "a generated puzzle setup ID cannot consume another editor's unsaved row" {
+    let c = connected()?
+    let s = open_for(4)
+    client.edit_for(mut c, 9, "puzzlesetup:k1", "Hidden setup")?
+    let choice = puzzle.Launch { digest: pairs()?.digest, setting: 1 }
+    let _ = update(mut s, mut c, context(), .NewSetup(choice))?
+    let _ = update(mut s, mut c, context(), type_text(.Name, "Gate"))?
+    assert (try update(mut s, mut c, context(), .SaveSetup)).is_err()
+    assert dirty(s) && !busy(s) && client.draft_ids(c, 4).is_empty()
+    assert client.draft_ids(c, 9) == ["puzzlesetup:k1"]
 }

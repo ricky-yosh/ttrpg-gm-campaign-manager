@@ -1,0 +1,33 @@
+namespace wire;
+
+test "an owner grant intersects operation, object, field and version independently" {
+    let session = Session {
+        id: 9, role: "data", caller: "scope-9", generation: "1", editor: true,
+        nonce: "server", packageId: "p", campaign: "c", epoch: "e", capabilities: ["record.read"],
+        scope: Scope {
+            restricted: true, installation: "account", policy: "1",
+            rules: [
+                Rule { operation: "record.read", target: "map:m", field: "name", version: "4" },
+                Rule { operation: "record.read", target: "pin:p" },
+                Rule { operation: "pin.move", target: "pin:p" },
+            ],
+        },
+    }
+    assert allows(session, "record.read", "map:m", "name", "4")
+    for field in ["", "publicLabel"] { assert !allows(session, "record.read", "map:m", field, "4") }
+    assert !allows(session, "record.read", "map:n", "name", "4")
+    assert !allows(session, "record.read", "map:m", "name", "5")
+    assert !allows(session, "record.read", "map:m", "name", "")
+    assert !allows(session, "pin.move", "pin:p", "x", "1")
+    require_access(session, "record.read", "pin:p", "", "3")?
+    let first = principal(session)
+    session.nonce = "second"
+    assert principal(session) != first
+    session.scope.restricted = false
+    session.caller = "local"
+    let local = principal(session)
+    session.nonce = "third"
+    assert principal(session) == local && principal(session) != first
+    session.scope.installation = "foreign"
+    assert principal(session) != local
+}

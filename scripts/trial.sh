@@ -23,7 +23,7 @@ case ${1:-} in
                 exit 1
             fi
         done ;;
-    gm|player|gate-r|gate-h|puzzle|incident)
+    gm|gm-visible|player|gate-r|gate-h|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
             exit 2
@@ -34,7 +34,7 @@ esac
 # always inspect this checkout's own builds.
 unset TRIAL_DEV TRIAL_RELEASE
 case ${1:-} in
-    history|media|service|audit|reveal|render|gm|puzzle|campaign|recovery|incident|cli|runtime)
+    history|media|service|audit|proposals|reveal|render|gm|gm-visible|puzzle|campaign|recovery|incident|cli|runtime)
         suite=$1
         shift
         while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
@@ -78,7 +78,7 @@ export TRIAL_BLOOD TRIAL_PLATFORM TRIAL_REVISION
 mode=${1:-}
 run_trial() (
     case ${1:-} in
-        storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|player|gate-r) scripts/trial-probe.sh "$1" ;;
         gate-h)
             test -x /usr/bin/sandbox-exec
             python3 -B scripts/puzzles.py --check
@@ -88,7 +88,7 @@ run_trial() (
     scratch="$TRIAL_BASE/build"
     # The private observation sockets must fit sockaddr_un even under a long
     # Actions checkout. Keep storage trials on the checkout's filesystem.
-    case "${1:-}" in runtime|reveal) scratch=/tmp ;; esac
+    case "${1:-}" in runtime|reveal|proposals) scratch=/tmp ;; esac
     if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
     TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
     export TRIAL_DIR
@@ -115,7 +115,7 @@ run_trial() (
 
 if [ "$mode" = integration ]; then
     # The native supervisor bounds each suite and reaps detached owners.
-    for suite in driver cli recovery runtime debug reveal campaign audit history media \
+    for suite in driver cli recovery runtime debug reveal campaign proposals audit history media \
         service diagnostics collection ipc vault storage render; do
         run_trial "$suite"
     done
@@ -124,6 +124,7 @@ if [ "$mode" = integration ]; then
     scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
     # The ordinary app selection skips the cold reopen of eight 4096² fog masks.
     scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120
+    scripts/blood test --engine native --tag extended pkg/engine/terrain_fill_tests.blood --timeout 120
     if [ "$(uname -s)" = Darwin ]; then
         run_trial incident
         run_trial puzzle

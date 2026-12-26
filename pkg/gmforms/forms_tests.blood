@@ -166,14 +166,14 @@ test "native scene routes IME, Enter, typing and explicit Save without writing t
     let scene = ui.Scene.open<Msg>(256, 560.0, 380.0)
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
-    scene.input_with(mut a, .Focus { id: field_id("session:s", "text", 0) }, scene_draw, scene_update)
+    scene.input_with(mut a, .Focus { id: field_id(a.s, "session:s", "text", 0) }, scene_draw, scene_update)
     scene.input_with(mut a, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scene_draw, scene_update)
     assert a.c.drafts.is_empty()
     scene.input_with(mut a, .Commit { text: "雪", composed: true }, scene_draw, scene_update)
     assert value(a.s.form, "text") == "雪"
     scene.input_with(mut a, .Key { key: .Enter, mods: ui.Mods {} }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
-    assert scene.focused() == field_id("session:s", "text", 1)
+    assert scene.focused() == field_id(a.s, "session:s", "text", 1)
     scene.input_with(mut a, .Commit { text: "林", composed: false }, scene_draw, scene_update)
     assert value(a.s.form, "text") == "雪\n林" && !a.sent
     scene.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, scene_draw, scene_update)
@@ -211,7 +211,7 @@ test "wrapped reading leaves the editable paragraph, caret and local draft intac
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let pane = ui.key("root").child("workspace").child("forms").child("records").child("session:s").child("body")
     let .Some(preview) = scene.rect_of(pane.child("preview/text/0")) else { fail invalid() }
-    assert preview.h > 34.0 && scene.rect_of(field_id("session:s", "text", 0)).is_some()
+    assert preview.h > 34.0 && scene.rect_of(field_id(a.s, "session:s", "text", 0)).is_some()
     local(mut a, .Read("text"))?
     assert a.c.editor == editor && a.c.drafts == drafts && value(a.s.form, "text") == text
 }

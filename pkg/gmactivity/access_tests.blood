@@ -1,0 +1,53 @@
+namespace gmactivity;
+
+test "CLI access in private Settings binds the exact request and drops it on departure" {
+    let state = open()
+    let c = fixture()?
+    let ctx = context()
+    let initial = update(mut state, mut c, ctx, .Access(.Open))?
+    let .Call { method, params, .. } = initial else { assert false; return }
+    assert method == "access.status" && params == "{}" && access_ready(state, c, ctx, method, params)
+    reply(mut state, gmview.Reply { method, value: r#"{"policy":"1","restricted":false,"callers":[]}"# })?
+    let _ = update(mut state, mut c, ctx, .Access(.Mode(true)))?
+    ctx.generation = 2
+    assert (try update(mut state, mut c, ctx, .Access(.Confirm))).is_err()
+    let _ = update(mut state, mut c, ctx, .Access(.Mode(true)))?
+    let pending = update(mut state, mut c, ctx, .Access(.Confirm))?
+    let .Call { method: name, params: command, .. } = pending else { assert false; return }
+    assert name == "access.restrict" && command == r#"{"restricted":true}"#
+    assert access_ready(state, c, ctx, name, command)
+    assert !access_ready(state, c, ctx, name, r#"{"restricted":false}"#)
+    reply(mut state, gmview.Reply { method: name, value: r#"{"policy":"2","restricted":true,"callers":[]}"# })?
+    assert (try update(mut state, mut c, ctx, .Access(.Revoke("unknown")))).is_err()
+    assert (try parse_grant(r#"{"capabilities":[],"rules":[],"handoff":false}"#)).is_err()
+    state.access.field.set(r#"{"capabilities":["state.read","record.read"],"rules":[{"operation":"record.read","target":"map:m"}]}"#)
+    let _ = update(mut state, mut c, ctx, .Access(.Review))?
+    let panel = ui.View.empty<Msg>(320.0, 480.0)
+    settings(state, c, ctx, mut panel) { move msg => msg }
+    assert panel.open.is_empty() && panel.msgs.len() >= 3
+    let effect = update(mut state, mut c, ctx, .Access(.Confirm))?
+    let .Call { method: action, params: request, .. } = effect else { assert false; return }
+    assert action == "access.grant" && parse_grant(request)?.handoff
+    assert access_ready(state, c, ctx, action, request)
+    assert (try update(mut state, mut c, ctx, .Access(.Back))).is_err()
+    assert access_ready(state, c, ctx, action, request)
+    // Leaving by another route must not expose the result on that route.
+    // The next Settings visit can still recover and revoke the issued grant.
+    leave_settings(mut state)
+    reply(mut state, gmview.Reply {
+        method: action, value: r#"{"caller":"delegate-test","pipe":"/private/tmp/synthetic-pipe"}"#,
+    })?
+    assert !state.access.open && state.access.pipe.is_empty()
+    let _ = update(mut state, mut c, ctx, .Access(.Open))?
+    reply(mut state, gmview.Reply {
+        method: "access.status",
+        value: r#"{"restricted":true,"policy":"2","callers":["delegate-test"],"awaiting":"delegate-test","pipe":"/private/tmp/synthetic-pipe"}"#,
+    })?
+    assert state.access.pipe == "/private/tmp/synthetic-pipe"
+    let _ = update(mut state, mut c, ctx, .Access(.Revoke("delegate-test")))?
+    let _ = update(mut state, mut c, ctx, .Access(.Confirm))?
+    let revoke = r#"{"caller":"delegate-test"}"#
+    assert access_ready(state, c, ctx, "access.revoke", revoke)
+    leave_settings(mut state)
+    assert !access_ready(state, c, ctx, "access.revoke", revoke) && state.access.pipe.is_empty()
+}

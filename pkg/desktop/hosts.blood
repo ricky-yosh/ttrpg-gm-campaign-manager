@@ -1,0 +1,384 @@
+namespace desktop;
+
+@derive(Copy, std.Eq)
+priv struct Ticket {
+    host: u64 = 0,
+    generation: u64 = 0,
+    editor: u64 = 0,
+    mount: u64 = 0,
+}
+
+@derive(Copy, std.Eq)
+priv enum Phase { Opening, Restoring, Mounted, Returning, Retired, Unavailable }
+
+@derive(Copy)
+priv struct Host {
+    id: u64,
+    generation: u64,
+    editor: u64 = 0,
+    handle: u64 = 0,
+    phase: Phase = .Opening,
+    info: ui.WindowInfo = ui.WindowInfo {},
+    dock: u64 = 0,
+}
+
+priv struct DisplayChoice {
+    origin: Ticket,
+    display: routing.Display,
+    role: routing.Role,
+    confirmed: bool = false,
+}
+
+priv struct Input {
+    field: ui.Id,
+    editor: u64,
+    text: str = "",
+    start: u32 = 0,
+    end: u32 = 0,
+}
+
+priv struct Hosts {
+    entries: Vec<Host> = [Host { id: 1, generation: 1 }],
+    retired: Vec<Retired> = [],
+    serial: u64 = 1,
+    dispatch: Ticket = Ticket {},
+    intent: Ticket = Ticket {},
+    control: Ticket = Ticket {},
+    copy: Ticket = Ticket {},
+    displays: Vec<routing.Display> = [],
+    choice: Option<DisplayChoice> = .None,
+    preferences: routing.Preferences = routing.Preferences {},
+    mounts: Map<u64, u64> = Map.new(),
+    focus: Map<u64, Input> = Map.new(),
+    quit: bool = false,
+    restored: bool = false,
+}
+
+priv enum HostMsg {
+    Changed(Ticket, ui.WindowInfo)
+    Close(Ticket)
+    Choose(routing.Display, routing.Role)
+    Confirm(routing.Display, routing.Role)
+    Cancel
+    Reconcile
+    Retry(Ticket, u64, u64)
+    Retire(ui.Id)
+    Focus(ui.Id)
+}
+
+priv fn host_at(h: Hosts, id: u64) -> Option<Host> {
+    for item in h.entries { if item.id == id { return .Some(item) } }
+    .None
+}
+
+priv fn ticket(s: State, host: u64, editor: u64) -> Ticket {
+    let .Some(item) = host_at(s.hosts, host) else { return Ticket {} }
+    Ticket { host, generation: item.generation, editor, mount:s.hosts.mounts.get(editor) ?? 0 }
+}
+
+// A return to the same primary host is a new mount. A pending callback
+// from before the editor moved may never become valid again.
+priv fn remount(mut h: Hosts, editor: u64) {
+    h.serial += 1
+    h.mounts.insert(editor, h.serial)
+}
+
+priv fn mounted(s: State, t: Ticket) -> bool {
+    let .Some(h) = host_at(s.hosts, t.host) else { return false }
+    s.safe && h.phase == .Mounted && h.generation == t.generation &&
+        (t.editor == 0 || ((s.hosts.mounts.get(t.editor) ?? 0) == t.mount &&
+            gmlayout.host(s.layout, t.editor) == t.host))
+}
+
+priv fn accepts(s: State, t: Ticket) -> bool {
+    if !mounted(s, t) { return false }
+    if t.host != 1 || t.editor == 0 { return true }
+    let pane = gmlayout.pane(s.layout, t.editor)
+    if gmlayout.home(s.layout, pane) != s.layout.tree.current ||
+        (s.layout.maximized != 0 && s.layout.maximized != pane) { return false }
+    for p in s.layout.tree.panes { if p.id == pane { return p.active == t.editor } }
+    false
+}
+
+// Rune stores ordinary button/key messages and delivers dynamic field or
+// drag callbacks through a separate reply. Stamp both without changing IDs.
+priv fn wrap(t: Ticket, move msg: Msg) -> Msg {
+    if msg is .Native(_, _) { return move msg }
+    .Native(t, move msg)
+}
+
+priv fn stamp(s: State, host: u64, editor: u64, first: u64, mut v: ui.View<Msg>) {
+    let t = ticket(s, host, editor)
+    for i in first..v.msgs.len() {
+        let msg = std.mem.replace(mut v.msgs[i], .Cancel)
+        let origin = if host == 1 && editor == 0 && msg is .Cancel {
+            ticket(s, 1, gmlayout.active(s.layout))
+        } else { t }
+        v.msgs[i] = wrap(origin, move msg)
+    }
+    if v.reply.take() is .Some(msg) { v.reply = .Some(wrap(t, move msg)) }
+}
+
+priv fn declare(mut h: Hosts, id: u64, editor: u64, phase: Phase) {
+    h.serial += 1
+    h.entries.push(Host { id, generation: h.serial, editor, phase })
+}
+
+priv fn layout_detach(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || editor == 0 || editor != gmlayout.active(s.layout) ||
+        !layout_access(s, editor) || gmlayout.binding(s.layout, editor).kind == .Table {
+        s.notice = "Choose a private editor to detach."
+        return
+    }
+    for h in s.hosts.entries { if h.editor == editor { return } }
+    let id: u64 = 2
+    while host_at(s.hosts, id).is_some() { id += 1 }
+    declare(mut s.hosts, id, editor, .Opening)
+    s.changed = true
+}
+
+priv fn layout_dock(mut s: State, editor: u64, pane: u64, mut _cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || pane == 0 || gmlayout.home(s.layout, pane) == 0 { return }
+    let id = gmlayout.host(s.layout, editor)
+    for h in mut s.hosts.entries {
+        if h.id == id && h.editor == editor && h.phase == .Mounted {
+            h.dock = pane
+            h.phase = .Returning
+            s.changed = true
+            return
+        }
+    }
+}
+
+priv fn picker(s: State, display: routing.Display, mut v: ui.View<Msg>) {
+    let label: str = match display.role {
+        .Unassigned => "Unassigned"
+        .Private => "Private GM display"
+        .Audience => "Player display"
+    }
+    v.label("$label · ${display.name}")
+    if display.role == .Unassigned {
+        v.button("private", "Use for GM", .Host(.Choose(display.clone(), .Private)))
+        v.describe(0, display.name)
+        if !display.internal {
+            v.button("audience", "Use for players", .Host(.Choose(display.clone(), .Audience)))
+            v.describe(0, display.name)
+        }
+    } else if display.role == .Audience || private_count(s.hosts) > 1 {
+        v.button("forget", "Remove role", .Host(.Choose(display.clone(), .Unassigned)))
+        v.describe(0, display.name)
+    }
+}
+
+priv fn private_count(h: Hosts) -> u64 {
+    let count: u64 = 0
+    for d in h.displays { if d.role == .Private { count += 1 } }
+    count
+}
+
+// Recovery is reachable from every primary workspace, including while
+// a presenter is running. Never resolve a delayed dock in a different pane.
+priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
+    if s.closeAsked || !s.ctrl.trusted { return false }
+    for h in s.hosts.entries {
+        if h.phase != .Unavailable { continue }
+        let original = ticket(s, h.id, h.editor)
+        let target = gmlayout.current_pane(s.layout)
+        let seen = s.layout.generation
+        v.row("recover-${h.id}", ui.Box.row(8.0)) { mut row =>
+            row.label("Private editor needs a window")
+            row.button("retry", "Retry window", .Host(.Retry(original, 0, seen)))
+            if target != 0 { row.button("dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
+        }
+        return true
+    }
+    false
+}
+
+priv fn display_picker(s: State, mut v: ui.View<Msg>) {
+    if s.hosts.choice is .Some(pick) {
+        v.label(pick.display.name)
+        let label: str = match pick.role {
+            .Private => "Confirm private GM display"
+            .Audience => "Confirm blank fullscreen destination"
+            .Unassigned => "Confirm removal"
+        }
+        v.row("confirm-display", ui.Box.row(8.0)) { mut controls =>
+            controls.button("cancel", "Cancel", .Host(.Cancel))
+            controls.button("confirm", label, .Host(.Confirm(pick.display.clone(), pick.role)))
+        }
+        return
+    }
+    for i in 0..s.hosts.displays.len() {
+        v.row("screen-$i", ui.Box.row(8.0)) { mut row => picker(s, s.hosts.displays[i], mut row) }
+    }
+}
+
+priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
+    match move event {
+        .Changed(t, info) => {
+            let .Some(host) = host_at(s.hosts, t.host) else { return }
+            if host.generation != t.generation || host.phase == .Retired || host.phase == .Unavailable { return }
+            if info.focused && !host.info.focused {
+                s.checking = true
+                let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
+                if editor != 0 && accepts(s, ticket(s, host.id, editor)) {
+                    let _ = editor_activate(mut s, editor)
+                }
+            }
+            if !info.focused && host.info.focused {
+                for editor in gmlayout.editors(s.layout) {
+                    if gmlayout.host(s.layout, editor) == t.host { cancel_editor(mut s, editor) }
+                }
+            }
+            for h in mut s.hosts.entries {
+                if h.id == t.host { h.info = info; break }
+            }
+            if t.host == 1 {
+                if !info.focused { layout_lost(mut s) }
+                s.focused = info.focused
+                s.width = info.w
+                s.height = info.h
+            }
+        }
+        .Close(t) => {
+            if !mounted(s, t) { return }
+            if t.host == 1 {
+                // Rune fans macOS Quit out to every host. Collect returns
+                // through the end of the turn before deciding what to close.
+                s.hosts.quit = true
+                return
+            }
+            for h in mut s.hosts.entries {
+                if h.id == t.host { h.phase = .Returning }
+            }
+        }
+        .Choose(d, role) => {
+            if s.table.route.is_none() && s.ctrl.trusted && s.hosts.displays.contains(d) {
+                s.hosts.choice = .Some(DisplayChoice { origin:s.hosts.dispatch, display: move d, role })
+            }
+        }
+        .Confirm(display, role) => if s.hosts.choice.take() is .Some(pick) {
+            pick.confirmed = pick.display == display && pick.role == role && pick.origin == s.hosts.dispatch
+            s.hosts.choice = .Some(move pick)
+        }
+        .Cancel => s.hosts.choice = .None
+        .Reconcile => layout_changed(mut s, mut cmds)
+        .Retry(t, target, seen) => {
+            if !s.safe || !s.ctrl.trusted || seen != s.layout.generation ||
+                (target != 0 && target != gmlayout.current_pane(s.layout)) ||
+                gmlayout.host(s.layout, t.editor) != t.host { return }
+            for h in mut s.hosts.entries {
+                if h.phase != .Unavailable || h.generation != t.generation || h.id != t.host || h.editor != t.editor { continue }
+                if target != 0 && gmlayout.dock(mut s.layout, h.editor, target) {
+                    h.phase = .Retired
+                    s.hosts.serial += 1
+                    s.hosts.mounts.insert(h.editor, s.hosts.serial)
+                    cmds.send(.Host(.Reconcile))
+                } else if target == 0 {
+                    s.hosts.serial += 1
+                    h.generation = s.hosts.serial
+                    h.phase = .Restoring
+                }
+            }
+        }
+        .Retire(scope) => cmds.retire(scope)
+        .Focus(field) => cmds.focus(field)
+    }
+}
+
+priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let press = s.press.is_none()
+    let control = s.privateCall.is_none()
+    let copy = s.copy.is_empty()
+    update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
+    if press && s.press.is_some() { s.hosts.intent = s.hosts.dispatch }
+    if control && s.privateCall.is_some() { s.hosts.control = s.hosts.dispatch }
+    if copy && !s.copy.is_empty() { s.hosts.copy = s.hosts.dispatch }
+    bind_editor(mut s)
+    resize(mut s)
+    s.changed = true
+}
+
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Host(.Changed(t, _)) {
+        let .Some(h) = host_at(s.hosts, t.host) else { return }
+        if h.generation != t.generation || h.phase == .Retired || h.phase == .Unavailable { return }
+    }
+    if msg is .Host(.Close(t)) && !mounted(s, t) { return }
+    match move msg {
+        .Native(t, action) => {
+            if !accepts(s, t) || (action is .Native(_, _)) { return }
+            if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
+                !(action is .Show(_) || action is .Stop || action is .Host(_)) {
+                if !editor_activate(mut s, gmlayout.active(s.layout)) { return }
+            }
+            if t.editor != 0 {
+                if !editor_activate(mut s, t.editor) { return }
+                if t.host == 1 { let _ = gmlayout.activate(mut s.layout, t.editor) }
+            }
+            s.hosts.dispatch = t
+            defer { s.hosts.dispatch = Ticket {} }
+            let sink = ui.Cmds.new<Msg>()
+            dispatch(mut s, move action, mut sink)
+            sink.drain { move effect =>
+                cmds.push(ui.Effect.map(move effect, { move child => wrap(t, move child) }))
+            }
+        }
+        other => dispatch(mut s, move other, mut cmds)
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    for h in s.hosts.entries {
+        if h.phase == .Retired || h.phase == .Unavailable { continue }
+        let main = h.id == 1
+        let initial = if main { ui.app.Size.new(1180.0, 760.0) } else { ui.app.Size.new(640.0, 680.0) }
+        let minimum = if main { ui.app.Size.new(940.0, 600.0) } else { ui.app.Size.new(400.0, 420.0) }
+        let t = ticket(s, h.id, h.editor)
+        sh.window_with(h.id, if main { "Campaign GM" } else { "Campaign GM · Private editor" }, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: initial, min: .Some(minimum),
+                visible: s.safe && (h.phase == .Mounted || h.phase == .Returning), close: .Ask,
+            },
+            capacity: 2048, screen_share_private: true,
+            motion: if s.c.reduced || s.hosts.preferences.reduced { .Reduced } else { .Full },
+        })
+        sh.on_close(.Host(.Close(t)))
+        sh.on_change { info => .Host(.Changed(t, info)) }
+    }
+    sh.on_quit(.Close)
+}
+
+priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
+    let .Some(h) = host_at(s.hosts, id) else { return }
+    if !s.safe || (h.phase != .Mounted && h.phase != .Returning) { return }
+    let first = v.msgs.len()
+    if id == 1 {
+        paint(id, s, mut v)
+        stamp(s, 1, 0, first, mut v)
+        return
+    }
+    let editor = h.editor
+    if gmlayout.host(s.layout, editor) != id { return }
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.key(.PageDown, ui.Mods {}, .Page(true))
+    v.key(.PageUp, ui.Mods {}, .Page(false))
+    v.col("root", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut body =>
+        body.label(layout_title(s, editor))
+        layout_dock_bar(s, editor, mut body)
+        // Match layout_parent(editor) on both hosts. A field keeps its
+        // editor-local identity across a detach, dock or native Close.
+        body.stack("arrangement", ui.Box.fill()) { mut layer =>
+            layer.col_at("place", editor, ui.Box.fill()) { mut place =>
+                place.col("editor", ui.Box.fill()) { mut content =>
+                    layout_editor(s, editor, std.num.max(1.0, h.info.w - 24.0), std.num.max(1.0, h.info.h - 156.0), mut content)
+                }
+            }
+            host_link_card(s, id, mut layer)
+        }
+        if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none()) }
+        safety_bar(s, mut body)
+    }
+    stamp(s, id, editor, first, mut v)
+}

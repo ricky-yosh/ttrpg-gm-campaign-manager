@@ -1,0 +1,20 @@
+namespace catalog;
+
+test "terrain discovery requires operation, media and record rights independently" {
+    for method in ["terrain.paint", "terrain.erase", "terrain.tile"] {
+        let desc = std.json.decode<Description>(describe(method)?)?
+        assert desc.readOnly == (method == "terrain.tile")
+        assert desc.capabilities.contains(method)
+        assert desc.capabilities.contains("media.read") && desc.capabilities.contains("record.read")
+        assert desc.capabilities.contains("media.write") == !desc.readOnly
+        assert desc.capabilities.contains("state.write") == !desc.readOnly
+        assert allowed(method, desc.capabilities)
+        for skip in desc.capabilities {
+            let grants: Vec<str> = []
+            for grant in desc.capabilities {
+                if grant != skip { grants.push(grant.clone()) }
+            }
+            assert !allowed(method, grants)
+        }
+    }
+}

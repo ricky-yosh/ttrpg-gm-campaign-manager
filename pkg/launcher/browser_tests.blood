@@ -37,3 +37,33 @@ test "image browser offers only regular supported files and navigation" {
         assert blocked.failed
     }
 }
+
+test "the chooser only acts on items on the displayed page" {
+    provide { std.sys.MemFs } {
+        for i in 0..=PAGE { std.sys.Fs.make_dir_all("/GM/Game$i.campaign")? }
+        let b = open("/GM", false)
+        load(mut b)
+        let first = b.entries[0].name.clone()
+        let last = b.entries[PAGE].name.clone()
+        assert update(mut b, .Choose { folder: "/GM", name: last.clone() }).is_none()
+        assert update(mut b, .Next).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: first.clone() }).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: last.clone() }) == .Some("/GM/$last")
+        assert update(mut b, .Previous).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: first.clone() }) == .Some("/GM/$first")
+    }
+}
+
+test "the shared chooser refuses package interiors even from a supplied starting folder" {
+    provide { std.sys.MemFs } {
+        for folder in ["/GM/Table.campaign/assets", "/GM/Table.CAMPAIGN/assets",
+                       "/GM/.campaign-stage-abcdef0123456789abcdef0123456789/assets"] {
+            std.sys.Fs.make_dir_all(folder)?
+            for images in [false, true] {
+                let b = open(folder, images)
+                load(mut b)
+                assert b.failed && b.entries.is_empty()
+            }
+        }
+    }
+}

@@ -1,0 +1,138 @@
+namespace gmmap;
+
+/// The selected, visible token is the only subject offered for review.
+/// Public eligibility, scope and path validation remain with the owner.
+pub fn live_token(s: State) -> str {
+    let .Some(i) = find(s.board, s.marker) else { return "" }
+    if !s.marker.starts_with("token:") || s.board.markers[i].hidden { return "" }
+    s.marker.clone()
+}
+
+pub fn can_reveal(s: State) -> bool { !s.board.fog.is_empty() }
+
+pub fn public_base(s: State) -> bool { s.board.map.publicImage && !s.board.map.image.is_empty() }
+
+pub fn authorize(mut s: State, tool: str) {
+    choose(mut s, if tool == "move" { .Move } else { .Reveal })
+}
+
+pub fn capturing(s: State) -> bool { s.gesture.active && s.gesture.presenting }
+
+pub fn live_distance(s: State) -> Option<u64> {
+    if !capturing(s) { return .None }
+    let .Some(i) = find(s.board, s.gesture.id) else { return .None }
+    let .Some(drag) = s.gesture.drag else { return .None }
+    let .Some(point) = drag.ghost() else { return .None }
+    let origin = s.board.markers[i].point
+    let dx = point.x.to_f64() - origin.x.to_f64()
+    let dy = point.y.to_f64() - origin.y.to_f64()
+    .Some(((dx * dx + dy * dy).sqrt() + 0.5).to_u64())
+}
+
+/// Selecting this option freezes only whole fog cells inside the current
+/// view. Empty selection must never widen a grant to the entire map.
+pub fn live_bounds(s: State, c: client.State) -> Vec<Vec<u64>> {
+    let m = s.board.map
+    let area = view(s, c)
+    if area.map.is_empty() || !can_reveal(s) || m.width == 0 || m.height == 0 { return [] }
+    let first = (area.left * m.fogWidth + m.width - 1) / m.width
+    let end = area.right * m.fogWidth / m.width
+    let top = (area.top * m.fogHeight + m.height - 1) / m.height
+    let bottom = area.bottom * m.fogHeight / m.height
+    if first >= end || top >= bottom { return [] }
+    if first == 0 && top == 0 && end == m.fogWidth && bottom == m.fogHeight { return [] }
+    let bounds: Vec<Vec<u64>> = []
+    for y in top..bottom { bounds.push([y, first, end]) }
+    bounds
+}
+
+@derive(Copy)
+pub enum Contact {
+    Ignore
+    Cancel
+    Begin { x: f64, y: f64, radius: u64 }
+    Sample { x: f64, y: f64 }
+    Release { x: f64, y: f64 }
+}
+
+/// Reuse private geometry and preview, but never call the ordinary edit
+/// release. Only the trusted Live release may save this gesture.
+pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str, e: ui.InputEvent) -> Contact
+    fails { contract.Problem } {
+    let m = s.board.map
+    if !current(s, c, ctx) || !client.ready(c) ||
+        (s.tool != .Move && s.tool != .Reveal) { return .Cancel }
+    let keys = e.kind is .Key { .. }
+    let insideCanvas = e.x >= 0.0 && e.y >= 0.0 && e.x < e.rect.w && e.y < e.rect.h
+    let at = sample(transform(s.camera, m), e.x, e.y)
+    if !s.gesture.active {
+        match e.kind {
+            .Cancel | .Blur | .Key { key: .Escape, .. } => return .Cancel
+            .Down { button: .Left, .. } if insideCanvas => {}
+            .Key { key: .Space, repeat: false } => {
+                if s.tool == .Move {
+                    let .Some(i) = find(s.board, token) else { return .Cancel }
+                    at = center(m, true, s.board.markers[i].point)
+                } else {
+                    at = sample(transform(s.camera, m), s.camera.w / 2.0, s.camera.h / 2.0)
+                }
+            }
+            _ => return .Ignore
+        }
+        begin(mut s, c, ctx, at, keys)?
+        if !s.gesture.active || (s.tool == .Move && (s.gesture.id != token || live_token(s) != token)) {
+            return .Cancel
+        }
+        s.gesture.presenting = true
+        let p = s.gesture.cursor
+        return .Begin { x: p.x, y: p.y, radius: if s.tool == .Move { 0 } else { s.radius } }
+    }
+    if !s.gesture.presenting { return .Cancel }
+    let finish = false
+    match e.kind {
+        .Cancel | .Blur | .Key { key: .Escape, .. } => return .Cancel
+        .Move if !s.gesture.keyboard => {}
+        .Up { button: .Left } if !s.gesture.keyboard => finish = true
+        .Key { key: .Enter, repeat: false } if s.gesture.keyboard => finish = true
+        .Key { key: k, .. } if s.gesture.keyboard && (k is .Left | .Right | .Down | .Up) => {
+            let _ = key(mut s, c, ctx, k)?
+        }
+        _ => return .Ignore
+    }
+    if !keys {
+        if !insideCanvas || !inside(m, at) { return .Cancel }
+        preview(mut s.gesture, at, s.tool)?
+    }
+    let p = s.gesture.cursor
+    if !inside(m, p) { return .Cancel }
+    if finish {
+        cancel(mut s)
+        return .Release { x: p.x, y: p.y }
+    }
+    .Sample { x: p.x, y: p.y }
+}
+
+pub struct ArtChoice { pub id: str, pub label: str }
+
+/// Eligibility makes an individual copy or painted leaf available for
+/// explicit selection. It never preselects a visible GM layer.
+pub fn art_choices(c: client.State, map: str) -> Vec<ArtChoice> {
+    let choices: Vec<ArtChoice> = []
+    for row in c.cache.rows.values_view() {
+        if !row.id.starts_with("layer:") || row.body == "null" { continue }
+        let layer = std.json.decode<maps.Layer>(row.body) catch { std.json.Bad { .. } => continue }
+        if layer.map != map { continue }
+        if layer.kind == "terrain" && layer.eligible {
+            choices.push(ArtChoice { id: row.id.clone(), label: layer.name.clone() })
+        }
+        if layer.kind != "artwork" { continue }
+        for id in layer.children {
+            let .Some(copy) = c.cache.rows.get_view(id) else { continue }
+            let art = std.json.decode<maps.Placement>(copy.body) catch { std.json.Bad { .. } => continue }
+            if art.eligible {
+                choices.push(ArtChoice { id: id.clone(), label: "${layer.name} · (${art.x}, ${art.y})" })
+            }
+        }
+    }
+    choices
+}

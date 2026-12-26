@@ -267,8 +267,8 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
                 button(mut v, "drop", "Remove last step", send(.Drop))
             }
             if unsent(s.draft) { button(mut v, "discard", "Discard local draft", send(.Discard)) }
-            if !s.draft.undo.is_empty() { button(mut v, "undo", "Undo map change", send(.Undo)) }
-            if !s.draft.redo.is_empty() { button(mut v, "redo", "Redo map change", send(.Redo)) }
+            if !s.draft.undo.is_empty() { button(mut v, "undo", "Undo map change", send(.Undo(s.draft.undo.clone()))) }
+            if !s.draft.redo.is_empty() { button(mut v, "redo", "Redo map change", send(.Redo(s.draft.redo.clone()))) }
         }
     }
     if !s.draft.steps.is_empty() && s.review.is_none() {

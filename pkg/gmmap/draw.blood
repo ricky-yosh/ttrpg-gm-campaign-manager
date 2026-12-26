@@ -14,14 +14,17 @@ priv fn accepts(e: ui.InputEvent, active: bool) -> bool {
     }
 }
 
-priv fn short(text: str, max: u64) -> str {
-    if text.len() <= max { return text.clone() }
-    "${text[0..text.floor_char_boundary(max)]}…"
-}
-
 priv fn hint(s: State, c: client.State) -> str {
+    if !s.trusted || c.isolated || c.shielded { return "GM access unavailable. Reopen the campaign to edit." }
     if c.cache.stale { return "Reconnecting. Map gestures are paused." }
+    if !client.ready(c) { return "Changes pending. Wait for sync before editing." }
     if !s.status.is_empty() { return s.status.clone() }
+    if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
+    if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
+    if !s.sheet.todo.is_empty() { return "Loading artwork…" }
+    if s.gesture.active && map_tool(s.tool) {
+        return "Private preview · ${tool_name(s.tool)} · (${s.gesture.cursor.x}, ${s.gesture.cursor.y})"
+    }
     if s.author.is_some() { return "Private proposal preview · Apply or discard in the authoring panel." }
     if !s.art.error.is_empty() { return "Image unavailable. ${s.art.error}" }
     if !s.art.digest.is_empty() && s.art.texture.is_none() { return "Loading map image…" }
@@ -31,97 +34,234 @@ priv fn hint(s: State, c: client.State) -> str {
         .Pan => "Drag, scroll, or use arrows to pan · + and − zoom · Home fits"
         .Reveal | .Conceal => "Drag to brush fog · Space starts at center · Enter applies · Escape cancels"
         .Author => "Mark a point or draw a path to send to the authoring panel."
+        .Artwork => "Drag a drawing on the selected layer. Escape cancels."
+        .Paint | .Erase => "Drag a stroke or add points. Enter finishes and Escape cancels."
     }
 }
 
 priv fn marker_label(s: State) -> str {
     let .Some(i) = find(s.board, s.marker) else { return "Add pins and tokens in Records." }
     let a = s.board.markers[i]
-    let name = short(a.name, 18)
+    let name = a.name
     let kind = if a.id.starts_with("token:") { "Token" } else { "Pin" }
     let hidden = if a.hidden { " · Hidden" } else { "" }
     "$kind · $name (${a.point.x}, ${a.point.y})$hidden"
 }
 
-priv fn action<M>(mut v: ui.View<M>, key: str, text: str, style: ui.StyleId, move msg: M) {
-    v.button_box(key, text, .Hug, .Fixed { pt: 26.0 }, style, move msg)
+priv fn tool_name(tool: Tool) -> str {
+    match tool {
+        .Move => "Move"
+        .Pan => "Pan"
+        .Reveal => "Reveal"
+        .Conceal => "Conceal"
+        .Author => "Author"
+        .Artwork => "Artwork"
+        .Paint => "Paint"
+        .Erase => "Erase"
+    }
+}
+
+priv fn tools<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let vertical = s.vertical || overflow
+    let width: ui.Sizing = if vertical { .Fill } else { .Hug }
+    let item = gmstyle.Control { w: width }
+    let ready = s.trusted && client.ready(c) && !c.isolated
+    // Reserve a slot for changing orientation and one for More. Each tool
+    // keeps space for the selection mark even when a different tool is active.
+    let count = if s.vertical { 5 } else { std.f32.clamp((s.width / t.scale - 160.0) / 86.0, 0.0, 5.0).to_u64() }
+    let choices = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
+    if !overflow {
+        let axis = if s.vertical { "Horizontal" } else { "Vertical" }
+        gmstyle.action(mut v, t, "orientation", axis, gmstyle.Control {
+            w: width, name: "Use $axis tools",
+        }, send(.Orientation))
+    }
+    for i in 0..choices.len() {
+        if (i >= count) != overflow { continue }
+        let tool = choices[i]
+        let name = tool_name(tool)
+        gmstyle.action(mut v, t, name, name, gmstyle.Control {
+            role: .Tab, w: width, selected: s.tool == tool,
+            disabled: s.board.id.is_empty() || !s.trusted || c.isolated || (!ready && tool != .Pan),
+        }, send(.Choose(tool)))
+    }
+    if (s.vertical || s.width >= 840.0 * t.scale) != overflow {
+        gmstyle.action(mut v, t, "grid", "Grid", gmstyle.Control { w: width, selected: s.grid }, send(.Grid))
+        gmstyle.action(mut v, t, "out", "Zoom −", item, send(.Zoom(false)))
+        gmstyle.action(mut v, t, "fit", "Fit", item, send(.Fit))
+        gmstyle.action(mut v, t, "in", "Zoom +", item, send(.Zoom(true)))
+    }
+    if !overflow {
+        let label = if s.more { "Less" } else { "More" }
+        gmstyle.action(mut v, t, "more", label, item, send(.More))
+        v.describe(if s.more { ui.EXPANDED } else { 0 }, "More map tools")
+    }
+}
+
+priv fn group<M>(s: State, key: str, mut v: ui.View<M>) -> ui.Group {
+    let box = ui.Box { gap: 4.0, align: .Center }
+    if s.vertical || s.width < 470.0 * s.theme.scale { v.open_col(key, box) } else { v.open_row(key, box) }
+}
+
+priv fn option<M>(s: State, mut v: ui.View<M>, key: str, label: str, move msg: M) {
+    let stacked = s.vertical || s.width < 470.0 * s.theme.scale
+    gmstyle.action(mut v, s.theme, key, label, gmstyle.Control { w: if stacked { .Fill } else { .Hug } }, move msg)
+}
+
+priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let row = group(s, "picker", mut v)
+    defer v.end(move row)
+    let t = s.theme
+    let stacked = s.vertical || s.width < 470.0 * t.scale
+    if !s.board.id.is_empty() {
+        gmstyle.text(mut v, t, "title", s.board.map.name, .Text)
+        if s.ids.len() > 1 {
+            option(s, mut v, "previous", "Prev map", send(.Map(false)))
+            option(s, mut v, "next", "Next map", send(.Map(true)))
+        }
+        option(s, mut v, "details", "Details", send(.EditMap))
+        if s.layers.pane == .Closed {
+            art_button(s, mut v, "layers", "Layers", .Pane(.Stack), send)
+        }
+    } else {
+        gmstyle.text(mut v, t, "empty", "Import an image or create a map in Records.", .Status)
+    }
+    gmstyle.action(mut v, t, "import", "Import image", gmstyle.Control {
+        role: .Command, w: if stacked { .Fill } else { .Hug }, disabled: !ready,
+    }, send(.Pick))
+}
+
+priv fn selection<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let row = group(s, "selection", mut v)
+    defer v.end(move row)
+    let t = s.theme
+    if s.imported is .Some(pending) {
+        gmstyle.text(mut v, t, "size", "${pending.width} × ${pending.height} · Private", .Text)
+        gmstyle.action(mut v, t, "create", "New map", gmstyle.Control {
+            role: .Confirm, w: if s.vertical || s.width < 470.0 * t.scale { .Fill } else { .Hug }, disabled: !ready,
+        }, send(.Create))
+        if replaceable(s, pending) && ready { option(s, mut v, "replace", "Replace image", send(.Replace)) }
+        option(s, mut v, "discard", "Discard", send(.Discard))
+    } else if s.tool == .Reveal || s.tool == .Conceal {
+        if s.board.fog.is_empty() {
+            if ready { option(s, mut v, "fog", "Add concealed fog", send(.AddFog)) }
+        } else {
+            let span = s.radius * 2 + 1
+            option(s, mut v, "smaller", "Smaller brush", send(.Radius(false)))
+            gmstyle.text(mut v, t, "radius", "$span × $span cells", .Text)
+            option(s, mut v, "larger", "Larger brush", send(.Radius(true)))
+        }
+    } else if !s.board.id.is_empty() {
+        gmstyle.text(mut v, t, "marker", marker_label(s), .Text)
+        if !s.marker.is_empty() {
+            option(s, mut v, "prevMarker", "Prev marker", send(.Marker(false)))
+            option(s, mut v, "nextMarker", "Next marker", send(.Marker(true)))
+            option(s, mut v, "editMarker", "Edit marker", send(.EditMarker))
+        }
+    }
+}
+
+/// VoiceOver and pointer users can operate the same guarded preview as
+/// keyboard users. No call reaches the owner until Apply or pointer release.
+priv fn adjust<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let label = if s.gesture.keyboard { "Preview · ${s.gesture.cursor.x}, ${s.gesture.cursor.y}" }
+        else { "Adjust ${tool_name(s.tool)}" }
+    gmstyle.text(mut v, s.theme, "adjust", label, .Text)
+    let controls = group(s, "adjustments", mut v)
+    option(s, mut v, "left", "Left", send(.Adjust(.Left)))
+    option(s, mut v, "right", "Right", send(.Adjust(.Right)))
+    option(s, mut v, "up", "Up", send(.Adjust(.Up)))
+    option(s, mut v, "down", "Down", send(.Adjust(.Down)))
+    v.end(move controls)
+    if s.gesture.keyboard {
+        let pending = group(s, "preview", mut v)
+        defer v.end(move pending)
+        option(s, mut v, "cancel", "Cancel preview", send(.Adjust(.Escape)))
+        option(s, mut v, "apply", "Apply preview", send(.Adjust(.Enter)))
+    }
+}
+
+priv fn details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !s.trusted || c.isolated || c.shielded {
+        gmstyle.text(mut v, s.theme, "hint", hint(s, c), .Error)
+        return
+    }
+    let ready = client.ready(c)
+    if s.more {
+        tools(s, c, true, mut v, send)
+        if ready && !s.board.id.is_empty() && (s.tool != .Move || !s.marker.is_empty()) { adjust(s, mut v, send) }
+    }
+    let error = !s.status.is_empty() || !s.art.error.is_empty()
+    let role: gmstyle.Role = if error { .Error } else if !ready { .Pending } else { .Status }
+    if !ready || error {
+        gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
+        if !s.art.error.is_empty() { option(s, mut v, "retry", "Retry image", send(.Retry)) }
+    }
+    if s.layers.pane != .Closed && !s.board.id.is_empty() {
+        if s.layers.pane == .Sources || s.imported.is_some() {
+            picker(s, ready, mut v, send)
+        }
+        if s.imported.is_some() { selection(s, ready, mut v, send) }
+        art_panel(s, mut v, send)
+    } else {
+        picker(s, ready, mut v, send)
+        selection(s, ready, mut v, send)
+    }
+    if ready && s.imported.is_some() && !s.board.id.is_empty() {
+        let admit = group(s, "admit", mut v)
+        art_button(s, mut v, "source", "Add as source", .Import(false), send)
+        if !s.layers.source.is_empty() {
+            art_button(s, mut v, "reimport", "Reimport ${s.layers.source}", .Import(true), send)
+        }
+        v.end(move admit)
+    }
+    if ready && !error && !s.board.id.is_empty() { gmstyle.text(mut v, s.theme, "hint", hint(s, c), role) }
 }
 
 pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let normal = ui.Style { pad: ui.Insets.xy(6.0, 2.0), font: ui.Font.sized(12.0, ui.FACE_REGULAR), radius: 5.0 }
-    let base = v.style(normal)
-    let active = v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(21, 100, 104, 1.0)), color: .Some(ui.Color.srgb(255, 255, 255, 1.0)), ..normal
-    })
-    let title = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR) })
-    let panel = v.open_col("panel", ui.Box.fill())
-    let row = ui.Box { h: .Fixed { pt: 30.0 }, gap: 4.0, align: .Center }
-    let picker = v.open_row("picker", row)
-    if !s.board.id.is_empty() {
-        action(mut v, "previous", "Prev map", base, send(.Map(false)))
-        action(mut v, "next", "Next map", base, send(.Map(true)))
-        v.text_box("title", short(s.board.map.name, 34), .Fill, .Fixed { pt: 22.0 }, title)
-        action(mut v, "details", "Details", base, send(.EditMap))
+    let t = s.theme
+    let box = ui.Box.fill().with_style(gmstyle.style(mut v, t, .Panel))
+    let panel = if s.vertical { v.open_row("panel", box) } else { v.open_col("panel", box) }
+    defer v.end(move panel)
+    let palette = gmstyle.style(mut v, t, .Chrome)
+    if s.vertical {
+        v.scroll("tools", ui.Box {
+            style: palette, w: .Fixed { pt: s.width - s.camera.w }, h: .Fill, gap: 4.0,
+        }) { mut v =>
+            tools(s, c, false, mut v, send)
+            details(s, c, mut v, send)
+        }
     } else {
-        v.text_box("empty", "Import an image or create a map in Records.", .Fill, .Fixed { pt: 22.0 }, title)
-    }
-    action(mut v, "import", "Import image", base, send(.Pick))
-    v.end(move picker)
-    let tools = v.open_row("tools", row)
-    for tool in [Tool.Move, Tool.Pan, Tool.Reveal, Tool.Conceal, Tool.Author] {
-        let name = match tool {
-            .Move => "Move"
-            .Pan => "Pan"
-            .Reveal => "Reveal"
-            .Conceal => "Conceal"
-            .Author => "Author"
-        }
-        action(mut v, name, name, if s.tool == tool { active } else { base }, send(.Choose(tool)))
-    }
-    action(mut v, "grid", "Grid", if s.grid { active } else { base }, send(.Grid))
-    v.spacer("space", .Fill, .Fixed { pt: 1.0 })
-    action(mut v, "out", "Zoom −", base, send(.Zoom(false)))
-    action(mut v, "fit", "Fit", base, send(.Fit))
-    action(mut v, "in", "Zoom +", base, send(.Zoom(true)))
-    v.end(move tools)
-    let context = v.open_row("selection", row)
-    if s.imported is .Some(pending) {
-        v.text_box("size", "${pending.width} × ${pending.height} · Private", .Fill, .Fixed { pt: 22.0 }, title)
-        action(mut v, "create", "New map", base, send(.Create))
-        if replaceable(s, pending) { action(mut v, "replace", "Replace image", base, send(.Replace)) }
-        action(mut v, "discard", "Discard", base, send(.Discard))
-    } else if s.tool == .Reveal || s.tool == .Conceal {
-        if s.board.fog.is_empty() {
-            action(mut v, "fog", "Add concealed fog", base, send(.AddFog))
-        } else {
-            let span = s.radius * 2 + 1
-            action(mut v, "smaller", "Smaller brush", base, send(.Radius(false)))
-            v.text_box("radius", "$span × $span cells", .Fill, .Fixed { pt: 22.0 }, title)
-            action(mut v, "larger", "Larger brush", base, send(.Radius(true)))
-        }
-    } else if !s.board.id.is_empty() {
-        v.text_box("marker", marker_label(s), .Fill, .Fixed { pt: 22.0 }, title)
-        if !s.marker.is_empty() {
-            action(mut v, "prevMarker", "Prev marker", base, send(.Marker(false)))
-            action(mut v, "nextMarker", "Next marker", base, send(.Marker(true)))
-            action(mut v, "editMarker", "Edit", base, send(.EditMarker))
+        v.row("tools", ui.Box {
+            style: palette, h: .Fixed { pt: t.control }, gap: 4.0, align: .Center,
+        }) { mut v => tools(s, c, false, mut v, send) }
+        let height = std.f32.max(1.0, s.height - s.camera.h - t.control)
+        v.scroll("options", ui.Box { h: .Fixed { pt: height }, gap: 3.0 }) { mut v =>
+            details(s, c, mut v, send)
         }
     }
-    v.end(move context)
-    let info = v.open_row("status", row)
-    v.text_box("hint", hint(s, c), .Fill, .Fixed { pt: 22.0 }, title)
-    if !s.art.error.is_empty() { action(mut v, "retry", "Retry image", base, send(.Retry)) }
-    v.end(move info)
     let surface = v.style(ui.Style {
+        focus_for: v.scope_id().child("canvas"),
         bg: .Some(ui.Color.srgb(36, 44, 53, 1.0)), clip_children: true, snap_children: true, transition: .Snap,
     })
-    let canvas = v.open_stack("canvas", ui.Box {
+    v.stack("canvas", ui.Box {
         style: surface, w: .Fixed { pt: s.camera.w }, h: .Fixed { pt: s.camera.h },
-    })
-    if !s.board.id.is_empty() { paint(mut v, s, ctx) }
-    v.end(move canvas)
-    v.on_input { move e =>
-        if accepts(e, s.gesture.active) { .Send(send(.Input(move e))) } else { .Pass }
+    }) { mut v =>
+        if s.trusted && !c.isolated && !c.shielded && !s.board.id.is_empty() { paint(mut v, s, ctx) }
     }
-    v.end(move panel)
+    if !s.trusted || c.isolated || c.shielded {
+        v.describe(0, hint(s, c))
+        return
+    }
+    v.describe(0, "Private map · ${tool_name(s.tool)} · ${marker_label(s)} · ${hint(s, c)}")
+    v.on_input { move e =>
+        let hover = (s.tool is .Paint | .Erase) && (e.kind is .Move | .Leave)
+        if s.trusted && (accepts(e, s.gesture.active) || hover) { .Send(send(.Input(move e))) } else { .Pass }
+    }
+}
+
+priv fn short(text: str, max: u64) -> str {
+    if text.len() <= max { return text.clone() }
+    "${text[0..text.floor_char_boundary(max)]}…"
 }

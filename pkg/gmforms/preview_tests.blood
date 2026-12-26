@@ -1,0 +1,359 @@
+namespace gmforms;
+
+priv fn preview_input(a: Fixture, now: u64) -> PreviewInput {
+    PreviewInput { host: "pkg/c/e/owner/1/window/7", now, visible: preview_links(a.s) }
+}
+
+priv fn inspecting(mut a: Fixture, now: u64, target: str, pointer: bool) -> bool {
+    let input = preview_input(a, now)
+    for link in input.visible {
+        if link.target == target {
+            if pointer { input.hover = link.node } else { input.focus = link.node }
+        }
+    }
+    inspect_links(mut a.s, a.c, input)
+}
+
+priv fn issue_card(mut a: Fixture) -> Inspection fails { contract.Problem } {
+    let .Some(read) = pending_preview(a.s, a.c) else { fail invalid() }
+    preview_sent(mut a.s)
+    read
+}
+
+priv fn reply_card(mut a: Fixture, read: Inspection, text: str, now: u64) -> bool fails { contract.Problem } {
+    let ctx = context()
+    ctx.nowMs = now
+    let validity = contract.PreviewValidity { revision: "${a.c.cache.cursor}", token: std.text.repeat("a", 64) }
+    let response = contract.Preview { summary: text.clone(), validity: .Some(validity) }
+    let host = a.s.inspect.host.clone()
+    preview_reply(mut a.s, mut a.c, ctx, host, read.ticket, read.request, response)?
+}
+
+test "J2-C.2 dwell, pointer travel, explicit Preview and Escape preserve exact input and guards" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Ash and npc:ash are prose → 雪"))?
+    local(mut a, .Include)?
+    let input = a.c.editor.clone()
+    let drafts = a.c.drafts.clone()
+    let commandBefore = command(mut a, .SaveGroup)?
+    assert inspecting(mut a, 100, "npc:ash", true)
+    let _ = inspecting(mut a, 399, "npc:ash", true)
+    assert card_text(a.s, a.c).is_empty() && pending_preview(a.s, a.c).is_none()
+    assert inspecting(mut a, 400, "npc:ash", true)
+    assert card_text(a.s, a.c) == "Loading"
+    let read = issue_card(mut a)?
+    assert read.request == contract.PreviewRequest { target: "npc:ash", source: "session:s", expected: "1", relation: "links" }
+    assert !std.json.encode(read.request).contains("prose")
+    assert reply_card(mut a, read, "GM only · NPC\nAsh", 426)?
+    let transit = preview_input(a, 450)
+    transit.overCard = true
+    let _ = inspect_links(mut a.s, a.c, transit)
+    transit.now += 90000
+    let _ = inspect_links(mut a.s, a.c, transit)
+    assert card_text(a.s, a.c) == "GM only · NPC\nAsh"
+    transit.overCard = false
+    assert inspect_links(mut a.s, a.c, transit)
+    assert inspecting(mut a, 91000, "npc:ash", false)
+    assert card_text(a.s, a.c) == "Loading"
+    let second = issue_card(mut a)?
+    assert dismiss_preview(mut a.s)
+    let _ = inspecting(mut a, 92000, "npc:ash", false)
+    assert !reply_card(mut a, second, "late", 92001)?
+    assert card_text(a.s, a.c).is_empty()
+    let explicit = preview_input(a, 92002)
+    explicit.explicit = explicit.visible[0].node
+    assert inspect_links(mut a.s, a.c, explicit)
+    assert pending_preview(a.s, a.c).is_some()
+    assert a.c.editor == input && a.c.drafts == drafts && a.s.group == ["session:s"]
+    assert std.json.encode(command(mut a, .SaveGroup)?) == std.json.encode(commandBefore)
+}
+
+test "J2-C.3 A B A ignores reversed replies, a removed draft edge, transfer and late authorization" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Pick(.Link))?
+    local(mut a, .Choose("npc:fern"))?
+    let _ = inspecting(mut a, 1, "npc:ash", false)
+    let first = issue_card(mut a)?
+    let _ = inspecting(mut a, 2, "npc:fern", false)
+    let second = issue_card(mut a)?
+    assert std.json.encode(second.request) == r#"{"target":"npc:fern"}"#
+    let _ = inspecting(mut a, 3, "npc:ash", false)
+    let latest = issue_card(mut a)?
+    assert first.ticket != latest.ticket
+    assert reply_card(mut a, latest, "current", 4)?
+    assert !reply_card(mut a, second, "old", 5)?
+    assert !reply_card(mut a, first, "obsolete", 6)?
+    assert card_text(a.s, a.c) == "current"
+    let _ = inspecting(mut a, 7, "npc:fern", false)
+    let removed = issue_card(mut a)?
+    local(mut a, .Unlink("npc:fern"))?
+    assert !reply_card(mut a, removed, "forbidden", 8)?
+    let _ = inspecting(mut a, 9, "npc:ash", false)
+    let detached = issue_card(mut a)?
+    let input = preview_input(a, 10)
+    input.host = "pkg/c/e/owner/1/window/8"
+    input.focus = input.visible[0].node
+    assert inspect_links(mut a.s, a.c, input)
+    assert !reply_card(mut a, detached, "old host", 12)?
+    assert card_text(a.s, a.c).is_empty()
+    input.explicit = input.focus
+    assert inspect_links(mut a.s, a.c, input)
+    let revoked = issue_card(mut a)?
+    a.c.shielded = true
+    assert reply_card(mut a, revoked, "lost", 14)?
+    assert card_text(a.s, a.c).is_empty() && pending_preview(a.s, a.c).is_none()
+}
+
+test "J2-C.3 one deadline during repeated commits and no stale card after IME or catchup" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let _ = inspecting(mut a, 10, "npc:ash", false)
+    let initial = issue_card(mut a)?
+    for i in 1..5 {
+        feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "changed $i" }))?
+        assert inspecting(mut a, 10+i*400, "npc:ash", false)
+        let _ = issue_card(mut a)?
+        assert card_text(a.s, a.c) == "Loading"
+    }
+    assert !reply_card(mut a, initial, "initial", 1650)?
+    assert inspecting(mut a, 2010, "npc:ash", false)
+    assert card_text(a.s, a.c) == "Record unavailable" && pending_preview(a.s, a.c).is_none()
+    let _ = inspecting(mut a, 3010, "npc:ash", false)
+    assert pending_preview(a.s, a.c).is_none()
+    let _ = inspecting(mut a, 3011, "", false)
+    let _ = inspecting(mut a, 3012, "npc:ash", false)
+    let fresh = issue_card(mut a)?
+    assert reply_card(mut a, fresh, "stable", 3013)?
+    assert card_text(a.s, a.c) == "stable"
+    a.c.editor.composition = "よみ"
+    assert inspecting(mut a, 3014, "npc:ash", false)
+    let link = preview_links(a.s)[0].clone()
+    local(mut a, .Follow(link))?
+    assert !dismiss_preview(mut a.s) && a.c.editor.composition == "よみ" && selected(a.s) == "session:s"
+    a.c.editor.composition = ""
+    let _ = inspecting(mut a, 3015, "npc:ash", false)
+    assert pending_preview(a.s, a.c).is_none()
+    client.disconnect(mut a.c, binding(), false)?
+    let _ = inspecting(mut a, 3016, "npc:ash", false)
+    assert card_text(a.s, a.c).is_empty()
+}
+
+test "J2-C.2 activation rechecks before opening a dirty target and Back restores the selected source" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, type_text("text", "unsaved target"))?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "source 雪"))?
+    local(mut a, .Include)?
+    a.c.editor.scroll = 124
+    let original = a.c.editor.clone()
+    let drafts = a.c.drafts.clone()
+    let link = preview_links(a.s)[0].clone()
+    let _ = inspecting(mut a, 1, "npc:ash", false)
+    let read = issue_card(mut a)?
+    assert reply_card(mut a, read, "GM only · NPC\nAsh", 2)?
+    assert card_text(a.s, a.c) == "Saved version\nGM only · NPC\nAsh"
+    local(mut a, .Follow(link))?
+    assert selected(a.s) == "session:s"
+    let _ = inspecting(mut a, 3, "npc:ash", false)
+    let activation = issue_card(mut a)?
+    assert activation.ticket != read.ticket
+    assert reply_card(mut a, activation, "GM only · NPC\nAsh", 4)?
+    assert selected(a.s) == "npc:ash" && value(a.s.form, "text") == "unsaved target"
+    a.c.editor.scroll = 8
+    local(mut a, .ReturnLink)?
+    assert selected(a.s) == "session:s" && a.c.editor == original && value(a.s.form, "text") == "source 雪"
+    assert a.c.drafts == drafts && a.s.group == ["session:s"] && restore_link_scroll(mut a.s)
+    assert !restore_link_scroll(mut a.s) && a.c.cache.cursor == 1
+}
+
+priv struct LinkScene {
+    fixture: Fixture,
+    place: Placement = Placement {},
+}
+
+priv fn draw_link_scene(state: LinkScene, mut v: ui.View<Msg>) {
+    let a = state.fixture
+    let root = v.open_stack("root", ui.Box.fill())
+    defer v.end(move root)
+    v.col("workspace", ui.Box.fill()) { mut v =>
+        v.col("forms", ui.Box.fill()) { mut v =>
+            draw(a.s, a.c, context(), mut v) { move msg => move msg }
+        }
+    }
+    draw_card(a.s, a.c, state.place, mut v)
+}
+
+priv fn link_scene_update(mut state: LinkScene, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    scene_update(mut state.fixture, move msg, move cmds)
+}
+
+test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share one inert card" {
+    let state = LinkScene { fixture: fixture()? }
+    local(mut state.fixture, .Open("session:s"))?
+    let scene = ui.Scene.open<Msg>(512, 1120.0, 880.0)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
+    let body = link_body(state.fixture.s)
+    let link = body.child("link/npc:ash").child("record")
+    let .Some(rect) = scene.rect_of(link) else { assert false; return }
+    let .Some(area) = scene.rect_of(ui.key("root")) else { assert false; return }
+    let scroll = scene.scroll_of(body)
+    let text = "GM only · NPC\nAsh\nKeeper of the mill"
+    scene.input_with(mut state, .Focus(link), draw_link_scene, link_scene_update)
+    assert scene.focused() == link
+    assert inspecting(mut state.fixture, 1, "npc:ash", false)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
+    assert scene.a11y.speak(link).contains("Loading") && scene.focused() == link
+    let issued = issue_card(mut state.fixture)?
+    assert reply_card(mut state.fixture, issued, text, 20)?
+    state.place = Placement { area, anchor: rect, focus: rect, center: rect.right() }
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
+    let key = ui.key("root").child("link-layer").child("card")
+    let .Some(card) = scene.rect_of(key) else { assert false; return }
+    assert card.bottom() <= rect.y - 4.0 || card.y >= rect.bottom() + 4.0
+    assert card.x >= area.x && card.right() <= area.right() && card.bottom() <= area.bottom()
+    assert scene.a11y.node(key).is_none() && scene.a11y.node(key.child("line/1")).is_none()
+    assert scene.a11y.speak(link).contains("Keeper of the mill")
+    assert scene.a11y.speak(link).contains("npc:ash") && scene.focused() == link
+    assert scene.rect_of(link) == .Some(rect) && scene.scroll_of(body) == scroll
+    scene.input_with(mut state, .Key { key: .Tab }, draw_link_scene, link_scene_update)
+    assert scene.focused() == body.child("link/npc:ash").child("unlink")
+    scene.input_with(mut state, .Key { key: .Tab, mods: ui.Mods { shift: true } }, draw_link_scene, link_scene_update)
+    assert scene.focused() == link
+    assert dismiss_preview(mut state.fixture.s)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
+    assert !scene.a11y.speak(link).contains("Keeper of the mill") && !scene.a11y.speak(link).contains("Loading")
+    assert scene.rect_of(key).is_none() && scene.focused() == link && scene.scroll_of(body) == scroll
+    for i in 0..3 {
+        let _ = dismiss_preview(mut state.fixture.s)
+        if i == 0 { scene.input_with(mut state, .Key { key: .Enter }, draw_link_scene, link_scene_update) }
+        if i == 1 { scene.input_with(mut state, .Activate(link), draw_link_scene, link_scene_update) }
+        if i == 2 {
+            scene.input_with(mut state, .Down { x: rect.x + 4.0, y: rect.y + 4.0 }, draw_link_scene, link_scene_update)
+            scene.input_with(mut state, .Up { x: rect.x + 4.0, y: rect.y + 4.0 }, draw_link_scene, link_scene_update)
+        }
+        assert state.fixture.s.inspect.card is .Some(next) && next.opening && next.ticket != issued.ticket
+        assert selected(state.fixture.s) == "session:s" && !state.fixture.sent
+    }
+}
+
+test "J2-C.2 enlarged edge placement protects the origin and focused input" {
+    let area = ui.Rect.new(16.0, 76.0, 440.0, 670.0)
+    let field = ui.Rect.new(44.0, 470.0, 390.0, 38.0)
+    let trigger = ui.Rect.new(350.0, 399.0, 80.0, 56.0)
+    let (above, flip) = card_space(Placement { area, focus: field, anchor: trigger, center: 429.0 }, 2.0)
+    assert flip && above.w <= area.w && above.right() <= area.right() && above.bottom() < trigger.y
+    let (below, flipped) = card_space(Placement {
+        area, focus: field, anchor: ui.Rect.new(22.0, 100.0, 172.0, 42.0), center: 25.0,
+    }, 2.0)
+    assert !flipped && below.x >= area.x && below.bottom() < field.y && below.y > 142.0
+}
+
+test "J2-C.3 Back isolates another epoch and a deleted source keeps its parked conflict" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Saved only when explicit"))?
+    let _ = inspecting(mut a, 1, "npc:ash", false)
+    let link = preview_links(a.s)[0].clone()
+    local(mut a, .Follow(link))?
+    let _ = inspecting(mut a, 3, "npc:ash", false)
+    let read = issue_card(mut a)?
+    assert reply_card(mut a, read, "GM only · NPC\nAsh", 4)?
+    assert selected(a.s) == "npc:ash"
+    let wrong = context()
+    wrong.epoch = "new"
+    let another = a.s.clone()
+    assert update(mut another, mut a.c, wrong, .ReturnLink)? is .None
+    assert selected(another) == "npc:ash" && another.inspect.back.is_none()
+    feed(mut a, "session:s", "null")?
+    local(mut a, .ReturnLink)?
+    assert selected(a.s).is_empty() && a.s.inspect.back.is_none()
+    let .Some(d) = client.draft(a.c, a.s.editor, "session:s") else { assert false; return }
+    assert d.incoming.is_some() && d.local.contains("Saved only when explicit")
+}
+
+test "J2-C.2 returning to the trigger keeps the same card and Back uses the initiating input" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let _ = inspecting(mut a, 100, "npc:ash", true)
+    let _ = inspecting(mut a, 400, "npc:ash", true)
+    let first = issue_card(mut a)?
+    assert reply_card(mut a, first, "On the bridge", 411)?
+    let input = preview_input(a, 436)
+    input.overCard = true
+    let _ = inspect_links(mut a.s, a.c, input)
+    let _ = inspecting(mut a, 460, "npc:ash", true)
+    assert card_text(a.s, a.c) == "On the bridge" && pending_preview(a.s, a.c).is_none()
+    let link = input.visible[0].clone()
+    input.overCard = false
+    input.focus = link.node
+    input.keyboard = true
+    let _ = inspect_links(mut a.s, a.c, input)
+    a.c.editor.scroll = 226
+    local(mut a, .Follow(link))?
+    let _ = inspecting(mut a, 461, "npc:ash", false)
+    let read = issue_card(mut a)?
+    a.c.editor.scroll = 301
+    assert reply_card(mut a, read, "Fresh", 470)?
+    local(mut a, .ReturnLink)?
+    assert a.c.editor.scroll == 226 && take_focus(mut a.s) == .Some(input.focus)
+}
+
+test "J2-C.3 a saved unlink cannot become local through a lingering dirty source" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Draft source"))?
+    let _ = inspecting(mut a, 100, "npc:ash", false)
+    let read = issue_card(mut a)?
+    feed(mut a, "session:s", std.json.encode(model.Prep { name: "Unlinked" }))?
+    assert reply_card(mut a, read, "Revoked", 110)?
+    let link = preview_links(a.s)[0].clone()
+    assert card_text(a.s, a.c).is_empty() && link_request(a.s, a.c, link).is_none()
+    let scene = ui.Scene.open<Msg>(512, 940.0, 900.0)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
+    scene.input_with(mut a, .Activate(link.node), scene_draw, scene_update)
+    assert selected(a.s) == "session:s" && a.s.inspect.card.is_none()
+    assert client.draft(a.c, a.s.editor, "session:s") is .Some(d) && d.local.contains("Draft source")
+}
+
+test "J2-C.2 reading a session keeps the saved link and omits link editing actions" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    a.s.form.reading.push("document")
+    let scene = ui.Scene.open<Msg>(512, 940.0, 900.0)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    let body = link_body(a.s)
+    let link = body.child("link/npc:ash")
+    assert scene.a11y.node(link.child("record")) is .Some(button) && button.role is .Button
+    assert scene.rect_of(link.child("unlink")).is_none() && scene.rect_of(body.child("link")).is_none()
+    assert inspecting(mut a, 10, "npc:ash", false)
+    assert issue_card(mut a)?.request.source == "session:s" && a.c.drafts.is_empty()
+}
+
+test "J2-C.3 an opaque scoped handle cannot activate or populate an editor bound to a full watch" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let _ = inspecting(mut a, 1, "npc:ash", false)
+    let link = preview_links(a.s)[0].clone()
+    local(mut a, .Follow(link))?
+    let _ = inspecting(mut a, 2, "npc:ash", false)
+    let read = issue_card(mut a)?
+    let hidden = contract.Preview { summary: "Filtered field",
+        validity: .Some(contract.PreviewValidity { token: std.text.repeat("a", 64) }) }
+    let host = a.s.inspect.host.clone()
+    assert preview_reply(mut a.s, mut a.c, context(), host, read.ticket, read.request, hidden)?
+    assert card_text(a.s, a.c) == "Record unavailable" && !a.s.inspect.denied.is_empty()
+    assert selected(a.s) == "session:s" && a.s.inspect.back.is_none() && !awaiting_visit(a.s)
+}

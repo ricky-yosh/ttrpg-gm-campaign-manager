@@ -57,6 +57,11 @@ priv fn discard_copy(scratch: str, parent: str) needs { std.sys.Fs } fails { con
 // Even a logical reader can create or rebuild the shared-memory index. Run the
 // entire admission walk on a private sibling copy before opening the live file.
 pub fn inspect(path: str, campaign: str, epoch: str) -> State needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    inspect_with(path, campaign, epoch, { _item => true })?
+}
+
+pub fn inspect_with(path: str, campaign: str, epoch: str, verify: Event -> bool)
+    -> State needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     let before = inventory(path)?
     let dir = std.path.parent(path) catch { _ => fail contract.Problem { kind: "package.invalid" } }
     let parent = std.path.parent(dir) ?? dir.clone()
@@ -77,7 +82,7 @@ pub fn inspect(path: str, campaign: str, epoch: str) -> State needs { std.sys.Fs
     }
     let db = writer(dest)?
     defer close(move db)?
-    let state = load(mut db)?
+    let state = read_state(mut db, verify) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
     if state.campaign != campaign || (!epoch.is_empty() && state.epoch != epoch) || before != inventory(path)? {
         fail contract.Problem { kind: "package.invalid" }
     }
@@ -93,11 +98,13 @@ priv fn admitted_writer(path: str, files: Vec<Option<std.sys.Stat>>) -> Db needs
 pub fn open(path: str, campaign: str, epoch: str) -> Db needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     let files = inventory(path)?
     let admitted = inspect(path, campaign, epoch)?
+    if admitted.format != 2 { fail contract.Problem { kind: "package.invalid" } }
     let db = admitted_writer(path, files)?
     errdefer { let _ = try close(move db) }
     configure(mut db, false)?
     let current = metadata(mut db)?
-    valid(integer(mut db, "PRAGMA user_version")? == 1)?
+    valid(integer(mut db, "PRAGMA user_version")? == 2)?
+    valid(current.restricted == admitted.restricted && current.policy == admitted.policy)?
     valid(current.campaign == admitted.campaign && current.epoch == admitted.epoch)?
     valid(current.baseline == admitted.baseline && current.head == admitted.head && current.cutoff == admitted.cutoff)?
     move db

@@ -50,7 +50,10 @@ priv fn bound_offer(expected: wire.Hello, packageId: str, nonce: str) -> wire.He
         packageId: packageId.clone(), nonce: nonce.clone(),
         campaign: expected.campaign.clone(), epoch: expected.epoch.clone(),
         proof: expected.proof.clone(),
-        capabilities: if expected.proof.is_empty() { ["state.read"] } else { [] },
+        capabilities: if expected.proof.is_empty() {
+            ["state.read", "record.read", "history.raw", "media.metadata", "state.watch", "state.head",
+                "state.changesSince", "state.continue", "activity.list"]
+        } else { [] },
     }
 }
 
@@ -118,14 +121,13 @@ pub fn poll(mut session: Session, timeoutMs: u64) -> str needs { ipc.Native } fa
 // An accepted write can outlive the connection. Only an explicit owner error
 // settles it here. A missing or uncorrelated answer requires receipt lookup.
 priv fn lost(method: str, problem: contract.Problem) -> contract.Problem {
-    if catalog.capability(method) == "state.write" || method == "map.replaceImage" {
+    if catalog.capability(method) == "state.write" || method == "map.replaceImage" || catalog.proposal_write(method) {
         return contract.Problem { kind: "write.uncertain" }
     }
     problem.clone()
 }
 
-priv fn receive(mut session: Session) -> str needs { ipc.Native } fails { contract.Problem } {
-    let deadline = ipc.now_ms().saturating_add(TIMEOUT_MS)
+priv fn receive(mut session: Session, deadline: u64) -> str needs { ipc.Native } fails { contract.Problem } {
     while true {
         let remaining = deadline.saturating_sub(ipc.now_ms())
         if remaining == 0 { fail contract.Problem { kind: "ipc.timeout" } }
@@ -144,7 +146,7 @@ priv fn media_part(method: str, params: str, value: str) -> bool fails { std.jso
     let reply = std.json.Cursor.new(value)
     if input.field("digest")?.as_str()? != reply.field("digest")?.as_str()? { return false }
     let offset = input.field("offset")?.as_u64()?
-    if method == "media.getPart" {
+    if method == "media.getPart" || method == "media.exportPart" {
         let size = reply.field("size")?.as_u64()?
         if size > catalog.MEDIA_BYTES || offset >= size || reply.field("offset")?.as_u64()? != offset { return false }
         return reply.field("hex")?.as_str()?.len() == std.num.min(catalog.PART_BYTES, size - offset) * 2
@@ -160,7 +162,7 @@ priv fn media_part(method: str, params: str, value: str) -> bool fails { std.jso
 
 priv fn correlated(method: str, params: str, value: str, hello: wire.Hello) -> bool {
     if !catalog.valid_result(method, value) { return false }
-    if method == "media.putPart" || method == "media.getPart" {
+    if method == "media.putPart" || method == "media.getPart" || method == "media.exportPart" {
         return media_part(method, params, value) catch { std.json.Bad { .. } => false }
     }
     if method.starts_with("state.") { return bound(hello, value) }
@@ -185,9 +187,28 @@ priv fn correlated(method: str, params: str, value: str, hello: wire.Hello) -> b
             receipt.kind()? == .Null || receipt.field("key")?.as_str()? == std.json.Cursor.new(params).field("key")?.as_str()?
         } catch { std.json.Bad { .. } => false }
     }
+    if method == "proposal.receipt" && value == "null" { return true }
+    if method.starts_with("proposal.") {
+        return try {
+            let reply = std.json.Cursor.new(value)
+            let input = std.json.Cursor.new(params)
+            if method != "proposal.get" && reply.field("key")?.as_str()? != input.field("key")?.as_str()? { return false }
+            if method != "proposal.submit" && method != "proposal.receipt" &&
+                reply.field("offer")?.as_str()? != input.field("offer")?.as_str()? { return false }
+            if method == "proposal.submit" || method == "proposal.replace" {
+                if reply.field("target")?.as_str()? != input.field("target")?.as_str()? ||
+                    reply.field("outcome")?.as_str()? != "pending" { return false }
+                let previous = input.str_or("version", "0")?
+                let expected = contract.version(previous) catch { contract.Problem { .. } => return false }
+                if expected == std.u64.MAX || reply.field("version")?.as_str()? != "${expected + 1}" { return false }
+            }
+            method != "proposal.withdraw" || (reply.field("version")?.as_str()? == input.field("version")?.as_str()? &&
+                reply.field("outcome")?.as_str()? == "withdrawn")
+        } catch { std.json.Bad { .. } => false }
+    }
     let field = match method {
         "catalog.describe" => "method"
-        "record.get" | "npc.get" => "id"
+        "record.get" | "npc.get" | "record.version" | "record.inspect" => "id"
         "media.get" | "media.put" => "digest"
         _ if catalog.capability(method) == "state.write" || method == "map.replaceImage" => "key"
         _ => return true
@@ -206,8 +227,10 @@ priv fn exchange(mut session: Session, method: str, params: str) -> str
     let id = "r${session.sequence}"
     let frame = wire.request(id, method, params)?
     let answer = try {
-        ipc.write(mut session.client, frame, TIMEOUT_MS)?
-        receive(mut session)?
+        let timeout: u64 = if method == "record.preview" { 2000 } else { TIMEOUT_MS }
+        let deadline = ipc.now_ms().saturating_add(timeout)
+        ipc.write(mut session.client, frame, timeout)?
+        receive(mut session, if method == "record.preview" { deadline } else { ipc.now_ms().saturating_add(timeout) })?
     } catch {
         e => {
             session.usable = false
@@ -263,4 +286,18 @@ pub fn request(mut session: Session, method: str, params: str) -> str
         fail lost(method, malformed())
     }
     value
+}
+
+/// Verify the elected socket and owner instance before sending a delegated
+/// proof. Never retry this hello on a replacement owner.
+pub fn resume(path: str, ownerExe: str, binding: wire.Hello) -> Session
+    needs { ipc.Native } fails { contract.Problem } {
+    if binding.proof.is_empty() || binding.campaign.is_empty() || binding.epoch.is_empty() ||
+        binding.capabilities.is_empty() { fail contract.Problem { kind: "access.denied" } }
+    let client = ipc.attach(path, ownerExe)?
+    if binding.packageId != client.identity || binding.nonce != client.nonce {
+        ipc.close(move client)
+        fail contract.Problem { kind: "access.denied" }
+    }
+    negotiate(move client, binding)?
 }

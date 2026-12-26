@@ -1,0 +1,264 @@
+namespace gmforms;
+
+/// A rendered control names both endpoints. It can never be resolved
+/// from the label, the record currently under the pointer or a list index.
+@derive(std.Eq)
+pub struct Link {
+    pub source: str,
+    pub relation: str,
+    pub target: str,
+    pub node: ui.Id,
+}
+
+pub struct Inspection {
+    pub ticket: str,
+    pub request: contract.PreviewRequest,
+}
+
+priv struct Card {
+    link: Link,
+    due: u64,
+    deadline: u64,
+    revision: u64,
+    ticket: str,
+    sent: bool = false,
+    loading: bool = false,
+    explicit: bool = false,
+    opening: bool = false,
+    destination: Option<u64> = .None,
+    text: str = "",
+}
+
+priv struct ReturnPoint {
+    editor: u64,
+    source: str,
+    draftOnly: bool,
+    input: client.Editor,
+    focus: ui.Id,
+    campaign: str,
+    epoch: str,
+}
+
+priv struct Inspector {
+    host: str = "",
+    serial: u64 = 0,
+    hover: ui.Id = ui.Id.none(),
+    focus: ui.Id = ui.Id.none(),
+    lastField: ui.Id = ui.Id.none(),
+    keyboard: bool = false,
+    initiating: Option<ReturnPoint> = .None,
+    card: Option<Card> = .None,
+    choice: Option<Link> = .None,
+    back: Option<ReturnPoint> = .None,
+    restore: bool = false,
+    denied: Set<ui.Id> = Set.new(),
+    deniedAt: u64 = 0,
+    visit: Option<LinkVisit> = .None,
+}
+
+pub fn link_body(s: State) -> ui.Id {
+    s.scope.child("records").child(selected(s)).child("body")
+}
+
+pub fn preview_links(s: State) -> Vec<Link> {
+    let source = selected(s)
+    let body = link_body(s)
+    let links: Vec<Link> = []
+    if !s.form.deleting {
+        for target in s.form.links {
+            links.push(Link { source: source.clone(), relation: "links", target: target.clone(),
+                node: body.child("link/$target").child("record") })
+        }
+    }
+    for target in s.members {
+        links.push(Link { source: source.clone(), relation: "member", target: target.clone(),
+            node: body.child("member/$target") })
+    }
+    if s.catalog.incoming.get_view(source) is .Some(ids) {
+        for target in ids.view_of() {
+            if link_kind(kind(target)) {
+                links.push(Link { source: source.clone(), relation: "incoming", target: target.clone(),
+                    node: body.child("from/$target") })
+            }
+        }
+    }
+    links
+}
+
+priv fn committed_link(row: contract.Row, target: str) -> bool {
+    let fields = model.links(row) ?? Map.new()
+    fields.get_view("links") is .Some(ids) && ids.contains(target)
+}
+
+// Recheck at issue, display and activation. A removed saved edge must
+// never become a target-only request just because a dirty widget survived.
+priv fn link_request(s: State, c: client.State, link: Link) -> Option<contract.PreviewRequest> {
+    if selected(s) != link.source || !preview_links(s).contains(link) ||
+        !link_kind(kind(link.target)) || !s.catalog.names.contains(link.target) { return .None }
+    let source = row(c, link.source)
+    if link.relation == "links" && !committed_link(source, link.target) {
+        if committed_link(s.form.base, link.target) || client.draft(c, s.editor, link.source).is_none() {
+            return .None
+        }
+        return .Some(contract.PreviewRequest { target: link.target.clone() })
+    }
+    if source.body == "null" { return .None }
+    .Some(contract.PreviewRequest { target: link.target.clone(), source: link.source.clone(),
+        relation: link.relation.clone(), expected: source.version })
+}
+
+pub fn has_preview(s: State) -> bool {
+    s.inspect.card.is_some() || s.inspect.choice.is_some() || s.inspect.visit.is_some()
+}
+
+pub fn opening_link(s: State) -> bool {
+    s.inspect.choice.is_some() || s.inspect.visit.is_some() || (s.inspect.card is .Some(card) && card.opening)
+}
+
+pub fn dismiss_preview(mut s: State) -> bool {
+    let active = has_preview(s)
+    s.inspect.card = .None
+    s.inspect.choice = .None
+    s.inspect.visit = .None
+    s.inspect.initiating = .None
+    active
+}
+
+priv fn start_link(mut s: State, c: client.State, link: Link, due: u64, explicit: bool, opening: bool,
+                   destination: Option<u64>) {
+    s.inspect.serial += 1
+    s.inspect.card = .Some(Card {
+        link: link.clone(), due, deadline: due.saturating_add(2000), revision: c.cache.cursor,
+        ticket: "${s.inspect.host}/${s.editor}/${s.inspect.serial}", explicit, opening, destination,
+    })
+}
+
+/// A click can activate an editor in another visible split before its
+/// first feedback turn. Bind only to the already verified callback ticket.
+pub fn bind_link_host(mut s: State, host: str) {
+    if s.inspect.host == host { return }
+    let _ = dismiss_preview(mut s)
+    s.inspect.host = host.clone()
+}
+
+priv fn activate_link(mut s: State, c: client.State, ctx: gmview.Context, link: Link, destination: Option<u64>) {
+    let initiating: Option<ReturnPoint> = if destination.is_some() { s.inspect.initiating.take() } else { .Some(origin(s, c, ctx)) }
+    let _ = dismiss_preview(mut s)
+    if initiating.is_none() || s.inspect.host.is_empty() || !client.ready(c) || c.shielded || client.composing(c, s.editor) ||
+        link_request(s, c, link).is_none() { return }
+    s.inspect.initiating = initiating
+    start_link(mut s, c, link, ctx.nowMs, false, true, destination)
+}
+
+/// Only the active private host can originate a read. Preserve edge state
+/// on cancellation so Escape, IME completion or a reconnect cannot reopen it.
+pub struct PreviewInput {
+    pub host: str,
+    pub now: u64,
+    pub hover: ui.Id = ui.Id.none(),
+    pub focus: ui.Id = ui.Id.none(),
+    pub field: ui.Id = ui.Id.none(),
+    pub keyboard: bool = false,
+    pub explicit: ui.Id = ui.Id.none(),
+    pub overCard: bool = false,
+    pub visible: Vec<Link> = [],
+}
+
+pub fn inspect_links(mut s: State, c: client.State, input: PreviewInput) -> bool {
+    let changed = false
+    let moved = s.inspect.host != input.host
+    let reparented = moved && !s.inspect.host.is_empty()
+    let freshFocus = !input.focus.is_none() && s.inspect.focus != input.focus
+    let freshHover = !input.hover.is_none() && s.inspect.hover != input.hover
+    s.inspect.focus = input.focus
+    s.inspect.keyboard = input.keyboard
+    s.inspect.hover = input.hover
+    if !input.field.is_none() { s.inspect.lastField = input.field }
+    if moved {
+        changed = dismiss_preview(mut s)
+        s.inspect.host = input.host.clone()
+    }
+    if reparented || input.host.is_empty() || c.cache.stale || c.cache.blocked || c.isolated || c.shielded ||
+        client.composing(c, s.editor) {
+        return dismiss_preview(mut s) || changed
+    }
+    if s.inspect.choice is .Some(chosen) {
+        if link_request(s, c, chosen).is_none() { return dismiss_preview(mut s) }
+        return changed
+    }
+    let explicit = !input.explicit.is_none()
+    let trigger = if explicit { input.explicit } else if freshFocus { input.focus }
+        else if freshHover && !input.overCard { input.hover } else { ui.Id.none() }
+    let opening = s.inspect.card is .Some(active) && active.opening
+    for link in input.visible {
+        if !opening && trigger == link.node && link_request(s, c, link).is_some() {
+            if !explicit && s.inspect.card is .Some(previous) && previous.link == link &&
+                (previous.loading || !freshFocus) { break }
+            if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { break }
+            let due = if explicit || freshFocus { input.now } else { input.now.saturating_add(300) }
+            start_link(mut s, c, link, due, explicit, false, .None)
+            changed = true
+            break
+        }
+    }
+    let .Some(card) = s.inspect.card.take() else { return changed }
+    if !input.visible.contains(card.link) || link_request(s, c, card.link).is_none() { return true }
+    if card.opening && freshFocus && input.focus != card.link.node && card.destination.is_none() { return true }
+    if !card.opening && !input.overCard && card.link.node != input.hover && card.link.node != input.focus &&
+        (!card.explicit || freshFocus || freshHover) { return true }
+    if input.now < card.due { s.inspect.card = .Some(card); return changed }
+    if card.text != "Record unavailable" &&
+        card.revision != std.num.max(c.cache.cursor, c.cache.latest) {
+        if !card.text.is_empty() { card.deadline = input.now.saturating_add(2000) }
+        card.text = ""
+        card.revision = std.num.max(c.cache.latest, c.cache.cursor)
+        card.sent = false
+        card.loading = true
+        s.inspect.serial += 1
+        card.ticket = "${s.inspect.host}/${s.editor}/${s.inspect.serial}"
+        changed = true
+    }
+    if card.text.is_empty() && input.now >= card.deadline {
+        card.text = "Record unavailable"
+        card.opening = false
+        changed = true
+    }
+    if !card.loading { card.loading = true; changed = true }
+    s.inspect.card = .Some(card)
+    changed
+}
+
+pub fn pending_preview(s: State, c: client.State) -> Option<Inspection> {
+    let .Some(card) = s.inspect.card else { return .None }
+    if !card.loading || card.sent || !card.text.is_empty() || !client.ready(c) || c.shielded ||
+        client.composing(c, s.editor) || card.revision != c.cache.cursor { return .None }
+    let .Some(request) = link_request(s, c, card.link) else { return .None }
+    .Some(Inspection { ticket: card.ticket.clone(), request })
+}
+
+pub fn preview_sent(mut s: State) {
+    if s.inspect.card.take() is .Some(card) { card.sent = true; s.inspect.card = .Some(card) }
+}
+
+pub fn card_node(s: State) -> ui.Id {
+    if s.inspect.card is .Some(card) && card.loading { return card.link.node }
+    ui.Id.none()
+}
+
+pub fn card_text(s: State, c: client.State) -> str {
+    let .Some(card) = s.inspect.card else { return "" }
+    if !card.loading || c.cache.stale || c.cache.blocked || c.isolated || c.shielded || client.composing(c, s.editor) ||
+        link_request(s, c, card.link).is_none() { return "" }
+    if card.text == "Record unavailable" { return card.text.clone() }
+    if card.text.is_empty() || card.revision != c.cache.cursor || c.cache.latest > c.cache.cursor { return "Loading" }
+    if client.has_draft(c, card.link.target) {
+        return contract.excerpt("Saved version\n${card.text}", 512)
+    }
+    card.text.clone()
+}
+
+pub fn restore_link_scroll(mut s: State) -> bool {
+    let restore = s.inspect.restore
+    s.inspect.restore = false
+    restore
+}

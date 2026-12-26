@@ -1,7 +1,7 @@
 namespace runtime;
 
 pub fn start(path: str)
-    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { contract.Problem } {
     let server = ipc.acquire(path)?
     defer { ipc.release(move server) }
@@ -11,10 +11,11 @@ pub fn start(path: str)
 
 /// Ownership locks enclose the whole database lifetime, including failures.
 pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
-    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { contract.Problem } {
     diagnostics.prune()
     ipc.verify(server)?
+    let installation = diagnostics.installation(vault.nonce())?
     let owner = engine.open(server) catch {
         e => {
             if e.kind == "package.invalid" { diagnostics.record(.Open) }
@@ -22,7 +23,10 @@ pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
             fail e
         }
     }
-    let clients = Sessions { owner: wire.Hello {
+    engine.configure_access(mut owner, installation, catalog.capabilities())
+    let clients = Sessions {
+        installation, policy: engine.policy(owner), restricted: engine.restricted(owner),
+        owner: wire.Hello {
         packageId: server.identity.clone(), nonce: server.nonce.clone(),
         campaign: engine.campaign(owner), epoch: engine.epoch(owner),
         capabilities: catalog.capabilities(),
@@ -33,7 +37,8 @@ pub fn run<H: Host>(mut server: ipc.Server, mut host: H)
     if outcome is .Err(e) { fail e }
 }
 
-priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions, mut host: H)
+priv fn serve_loop<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions,
+    mut host: H, mut queue: PaintQueue)
     needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
     ipc.listen(mut server)?
@@ -41,12 +46,16 @@ priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clie
     let attached = false
     while true {
         // ipc.next rechecks both locks and gives trusted disconnects priority.
-        let delay: u64 = if clients.output.is_empty() { 100 } else { 2 }
+        let delay: u64 = if clients.output.is_empty() && queue.waiting.is_none() { 100 } else { 2 }
         let event = ipc.next(mut server, delay)?
         if event.kind == "stop" { return }
         let now = ipc.now_ms()
         expire_pending(mut clients, mut server, now)
-        safety(mut clients, mut server, mut owner, now)
+        expire_delivery(mut clients, mut server, now)
+        if event.kind == "frame" && (event.role == "gm" || event.role == "player") {
+            expire_data_links(mut clients, mut server, mut owner)
+        }
+        safety(mut clients, mut server, mut owner, now, false)
         if event.kind != "timeout" {
             attached = true
             if event.role == "player" {
@@ -58,20 +67,46 @@ priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clie
             } else if event.kind == "close" {
                 disconnected(mut clients, mut server, mut owner, event.id)
             } else if event.kind == "frame" {
-                handle(mut server, mut owner, mut clients, mut host, event)?
+                handle(mut server, mut owner, mut clients, mut host, event, mut queue, false)?
             }
         }
+        if queue.output.try_recv() is .Ok(ready) {
+            let .Some(request) = std.mem.replace(mut queue.waiting, .None) else { fail problem("internal.error") }
+            if clients.connections.contains(request.id) && ipc.alive(server, request.id) {
+                engine.paint_result(mut owner, .Some(ready))
+                defer engine.paint_result(mut owner, .None)
+                handle(mut server, mut owner, mut clients, mut host, request, mut queue, true)?
+            }
+        }
+        safety(mut clients, mut server, mut owner, ipc.now_ms(), true)
         if ipc.count(server) == 0 && (attached || now >= deadline) { return }
     }
 }
 
 priv fn disconnected(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, id: u64)
     needs { ipc.Native, puzzlerun.Native } {
-    if id == clients.gm { close_control(mut clients, mut server) }
+    if id == clients.gm {
+        end_delivery(mut clients, mut server, true)
+        close_control(mut clients, mut server)
+    }
     let _ = clients.pending.remove(id)
     let _ = clients.watchers.remove(id)
     if clients.connections.remove(id) is .Some(session) {
         engine.disconnect(mut owner, session)
+    }
+}
+
+// IPC schedules inherited controls and ACKs ahead of ordinary sockets.
+// A queued release or ACK must not outrun loss of its paired GM data link.
+priv fn expire_data_links(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner)
+    needs { ipc.Native, puzzlerun.Native } {
+    let stale: Vec<u64> = []
+    for session in clients.connections.values_view() {
+        if session.role == "gm-data" && !ipc.alive(server, session.id) { stale.push(session.id) }
+    }
+    for id in stale {
+        ipc.drop_client(mut server, id)
+        disconnected(mut clients, mut server, mut owner, id)
     }
 }
 
@@ -94,7 +129,7 @@ priv fn player_event(mut clients: Sessions, mut server: ipc.Server, mut owner: e
     engine.player_lost(mut owner)
 }
 
-priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, now: u64)
+priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, now: u64, deliver: bool)
     needs { ipc.Native, puzzlerun.Native } {
     if engine.tick(mut owner, now) || (clients.gm != 0 && !ipc.alive(server, clients.gm)) {
         let id = clients.gm
@@ -102,14 +137,22 @@ priv fn safety(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.
     }
     if !engine.player_active(owner) {
         close_player(mut clients, mut server)
-    } else if !pump(mut clients, mut server) {
+    } else if !ipc.alive(server, clients.player) || (deliver && !forward(mut clients, mut server, mut owner)) {
         close_player(mut clients, mut server)
         engine.player_lost(mut owner)
     }
 }
 
+// An ACK can unblock one pending sample. A rejected release or a detached
+// data connection can also enqueue a cancellation without a successful RPC.
+priv fn forward(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner) -> bool needs { ipc.Native } {
+    if engine.supersedes(owner) { retire_images(mut clients) }
+    let output = engine.take_output(mut owner)
+    enqueue(mut clients, move output) && pump(mut clients, mut server)
+}
+
 priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions,
-    mut host: H, event: ipc.Event)
+    mut host: H, event: ipc.Event, mut queue: PaintQueue, ready: bool)
     needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs }
     fails { contract.Problem } {
     let call = wire.parse_request(event.frame) catch {
@@ -123,6 +166,8 @@ priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
     let revision = engine.revision(owner)
     let cutoff = engine.cutoff(owner)
     let response = try {
+        if !ready && (call.method == "terrain.paint" || call.method == "terrain.erase") &&
+            queue_paint(mut queue, server, mut owner, clients, event, call)? { return }
         let value = invoke(mut server, mut owner, mut clients, mut host, event, call)?
         wire.result(call.id, value)?
     } catch {
@@ -140,6 +185,12 @@ priv fn handle<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
     }
     if engine.revision(owner) != revision || engine.cutoff(owner) != cutoff {
         notify(clients, mut server, engine.revision(owner), engine.cutoff(owner))?
+    } else if call.method.starts_with("proposal.") {
+        let watcher = engine.take_proposal_hint(mut owner, clients.connections.lookup(clients.gm))
+        if watcher != 0 && clients.watchers.contains(watcher) {
+            let frame = changed(clients, engine.revision(owner), engine.cutoff(owner))?
+            let _ = ipc.send(mut server, watcher, frame)
+        }
     }
 }
 
@@ -150,6 +201,10 @@ priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
     ipc.verify(server)?
     if call.method == "hello" {
         let auth = login(mut clients, event, call.params)?
+        if !clients.evicted.is_empty() {
+            let old = std.mem.take(mut clients.evicted)
+            detach(mut clients, mut server, mut owner, old)
+        }
         engine.connected(mut owner, auth.session)?
         let result = std.json.encode(auth.response)
         register(mut clients, move auth)
@@ -158,11 +213,13 @@ priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
     let .Some(session) = clients.connections.lookup(event.id) else { fail problem("access.denied") }
     validate_binding(clients, session, event)?
     authorize(call.method, session.role == "gm", session.capabilities)?
-    if call.method == "catalog.methods" {
-        require_empty(call.params)?
-        return std.json.encode(catalog.available(session.capabilities))
+    if call.method.starts_with("access.") {
+        return manage(mut clients, mut server, mut owner, session, call)?
     }
-    if call.method == "catalog.describe" { return describe(call.params, session.capabilities)? }
+    if call.method == "catalog.methods" || call.method == "catalog.describe" {
+        return discovery(session, call)?
+    }
+    if session.role != "gm" && !exposed(session, call.method) { fail problem("access.denied") }
     if call.method == "gm.launch" { return launch_gm(mut clients, mut server, call.params)? }
     let now = ipc.now_ms()
     let result = engine.dispatch(mut owner, session, call.method, call.params, now) { key =>
@@ -178,13 +235,7 @@ priv fn invoke<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut cli
         }
     }
     let armed = engine.player_active(owner)
-    let output = engine.take_output(mut owner)
-    if !enqueue(mut clients, move output) {
-        close_player(mut clients, mut server)
-        engine.player_lost(mut owner)
-        fail problem("presenter.delivery")
-    }
-    safety(mut clients, mut server, mut owner, ipc.now_ms())
+    safety(mut clients, mut server, mut owner, ipc.now_ms(), true)
     if armed && !engine.player_active(owner) && call.method.starts_with("presenter.") {
         fail problem("presenter.delivery")
     }

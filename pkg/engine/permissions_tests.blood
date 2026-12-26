@@ -1,0 +1,260 @@
+namespace engine;
+
+priv fn gm_authority(mut owner: Owner) -> wire.Session fails { contract.Problem } {
+    let gm = test_client(owner)
+    gm.id = 90
+    gm.caller = "gm-90"
+    gm.role = "gm"
+    gm.capabilities = ["gm.control"]
+    gm.scope.policy = "gm"
+    connected(mut owner, gm)?
+    assert (try linked_data(owner, gm)).is_err()
+    let data = test_client(owner)
+    data.id = 91
+    data.caller = gm.caller.clone()
+    data.role = "gm-data"
+    data.scope.policy = "gm"
+    connected(mut owner, data)?
+    gm
+}
+
+priv fn delegated(mut owner: Owner, id: u64) -> wire.Session fails { contract.Problem } {
+    let client = test_client(owner)
+    client.id = id
+    client.caller = "delegate-$id"
+    client.scope.restricted = true
+    client.capabilities = ["state.read", "state.write", "record.read", "record.inspect", "record.list", "pin.move",
+        "receipt.get", "history.status", "history.undo", "history.redo", "media.read", "media.release"]
+    for operation in ["record.read", "pin.move", "receipt.get", "history.status", "history.undo", "history.redo"] {
+        client.scope.rules.push(wire.Rule { operation: operation.clone(), target: "pin:p" })
+    }
+    for operation in ["record.read", "record.inspect", "record.list"] {
+        client.scope.rules.push(wire.Rule { operation: operation.clone(), target: "map:m" })
+    }
+    client.scope.rules.push(wire.Rule { operation: "media.read", target: "map:m", version: "1" })
+    connected(mut owner, client)?
+    client
+}
+
+priv fn access_call(mut owner: Owner, session: wire.Session, method: str, raw: str) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    route(mut owner, session, method, raw, 1) { _key => .None }?
+}
+
+test "ordinary scan approval fails atomically while the linked GM can grant it once" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-approval-")?
+        defer tmp.close()?
+        let path = tmp.join("private.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = test_client(owner)
+        let digest = vault.put(path, "P6\n1 1\n255\nabc")?
+        let map = maps.MapRecord { name: "Ford", width: 1, height: 1, image: digest, publicImage: true }
+        let edit = test_edit(local, "approval", [
+            contract.Put { id: "map:m", body: std.json.encode(map) },
+            contract.Put { id: "npc:n", body: r#"{"name":"Pat"}"# },
+        ])
+        assert (try submit(mut owner, local, edit)).is_err()
+        assert owner.state.head == 0 && owner.state.rows.is_empty()
+        let gm = gm_authority(mut owner)?
+        let data = linked_data(owner, gm)?
+        assert (try submit(mut owner, data, edit)).is_err()
+        let raw = std.json.encode(edit)
+        let receipt = access_call(mut owner, gm, "record.eligibility", raw)?
+        assert !decode<contract.Receipt>(receipt)?.undoable
+        assert access_call(mut owner, gm, "record.eligibility", raw)? == receipt
+        assert (try access_call(mut owner, local, "record.eligibility", raw)).is_err()
+        let query = r#"{"key":"approval"}"#
+        assert (try access_call(mut owner, local, "receipt.get", query)).is_err()
+        assert access_call(mut owner, data, "receipt.get", query)?.contains("approval")
+        assert (try reverse_key(mut owner, local, "history.undo", "undo", "approval")).is_err()
+        assert owner.state.head == 1 && take_output(mut owner).is_empty()
+        disconnect(mut owner, data)
+        assert (try access_call(mut owner, gm, "record.eligibility", raw)).is_err()
+    }
+}
+
+test "J2-S.11 scoped reads, media, exact retries, inverse rights and revocation share one policy" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-scope-")?
+        defer tmp.close()?
+        let path = tmp.join("private.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = test_client(owner)
+        let gm = gm_authority(mut owner)?
+        let digest = vault.put(path, "P6\n2 1\n255\nabcdef")?
+        let map = maps.MapRecord { name: "Ford", width: 2, height: 1, image: digest.clone() }
+        let first = test_edit(local, "seed", [
+            contract.Put { id: "map:m", body: std.json.encode(map) },
+            contract.Put { id: "map:hidden", body: std.json.encode(map) },
+            contract.Put { id: "pin:p", body: r#"{"map":"map:m","x":0,"y":0}"# },
+        ])
+        let _ = submit(mut owner, local, first)?
+        set_restricted(mut owner, gm, true)?
+        let peer = delegated(mut owner, 3)?
+        let other = delegated(mut owner, 4)?
+        assert (try access_call(mut owner, local, "state.head", "{}")).is_err()
+        assert (try access_call(mut owner, peer, "state.changesSince", "{}")).is_err()
+        let inspected = access_call(mut owner, peer, "record.inspect", r#"{"id":"map:m","fields":["name"]}"#)?
+        assert inspected.contains("Ford") && !inspected.contains("image")
+        assert access_call(mut owner, peer, "record.list", r#"{"kind":"map"}"#)? == r#"[{"id":"map:m","version":"1"}]"#
+        let info = peer.clone()
+        info.id = 5
+        info.caller = "delegate-info"
+        info.capabilities = ["state.read", "record.read", "media.metadata"]
+        info.scope.rules = [
+            wire.Rule { operation: "record.read", target: "map:m", field: "image", version: "1" },
+            wire.Rule { operation: "media.metadata", target: "map:m", field: "image", version: "1" },
+        ]
+        connected(mut owner, info)?
+        let metadata = r#"{"id":"map:m","version":"1"}"#
+        let details = decode<Metadata>(access_call(mut owner, info, "media.metadata", metadata)?)?
+        assert details.digest == digest && details.width == 2 && details.height == 1
+        assert (try access_call(mut owner, peer, "media.metadata", metadata)).is_err()
+        assert (try access_call(mut owner, info, "media.metadata", r#"{"id":"map:m","version":"2"}"#)).is_err()
+        let read = ReadPart { id: "map:m", version: "1", digest: digest.clone(), offset: 0 }
+        assert (try access_call(mut owner, info, "media.getPart", std.json.encode(read))).is_err()
+        assert (try access_call(mut owner, peer, "media.exportPart", std.json.encode(read))).is_err()
+        assert access_call(mut owner, peer, "media.getPart", std.json.encode(read))?.contains(digest)
+        read.id = "map:hidden"
+        assert (try access_call(mut owner, peer, "media.getPart", std.json.encode(read))).is_err()
+        assert (try access_call(mut owner, peer, "media.get", std.json.encode(Asset { digest }))).is_err()
+        let movePin = maps.Move {
+            campaign: campaign(owner), epoch: epoch(owner), id: "pin:p", map: "map:m", expected: Map.new(),
+            key: "once", x: 1, y: 0, actor: "agent",
+        }
+        movePin.expected.insert("pin:p", "1")
+        movePin.expected.insert("map:m", "1")
+        let raw = std.json.encode(movePin)
+        let saved = access_call(mut owner, peer, "pin.move", raw)?
+        assert access_call(mut owner, peer, "pin.move", raw)? == saved
+        assert owner.state.journal[1].actor == "agent"
+        assert (try access_call(mut owner, other, "pin.move", raw)).is_err()
+        let query = r#"{"key":"once"}"#
+        assert (try access_call(mut owner, other, "receipt.get", query)).is_err()
+        assert access_call(mut owner, peer, "receipt.get", query)?.contains("once")
+        movePin.actor = "human"
+        assert (try access_call(mut owner, peer, "pin.move", std.json.encode(movePin))).is_err()
+        assert owner.state.head == 2 && status_keys(mut owner, peer, "{}")?.undo == ["once"]
+        let limited = peer.clone()
+        limited.id = 6
+        limited.caller = "delegate-no-move"
+        limited.capabilities.retain { grant => grant != "pin.move" }
+        connected(mut owner, limited)?
+        assert (try reverse_key(mut owner, limited, "history.undo", "bad", "once")).is_err()
+        limited = peer.clone()
+        limited.id = 7
+        limited.caller = "delegate-current-only"
+        limited.scope.rules.retain { rule => rule.operation != "record.read" || rule.target != "pin:p" }
+        limited.scope.rules.push(wire.Rule { operation: "record.read", target: "pin:p", version: "2" })
+        connected(mut owner, limited)?
+        assert (try reverse_key(mut owner, limited, "history.undo", "past", "once")).is_err()
+        assert owner.state.head == 2
+        assert reverse_key(mut owner, peer, "history.undo", "u", "once")?.revision == "3"
+        assert reverse_key(mut owner, peer, "history.redo", "r", "u")?.revision == "4"
+        forget_author(mut owner, peer.caller)
+        assert (try access_call(mut owner, peer, "receipt.get", query)).is_err()
+        assert (try access_call(mut owner, peer, "pin.move", raw)).is_err()
+        assert (try reverse_key(mut owner, peer, "history.undo", "lost", "r")).is_err()
+        assert owner.state.head == 4 && take_output(mut owner).is_empty()
+        disconnect(mut owner, peer)
+        assert owner.transfers.readers.is_empty()
+        set_restricted(mut owner, gm, false)?
+        assert (try access_call(mut owner, other, "record.get", r#"{"id":"pin:p"}"#)).is_err()
+    }
+}
+
+test "J2-S.11 reversing a fog stroke requires conceal and redoing it requires reveal" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-fog-rights-")?
+        defer tmp.close()?
+        let path = tmp.join("private.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = test_client(owner)
+        let _ = submit(mut owner, local, test_edit(local, "seed", [
+            contract.Put { id: "map:m", body: r#"{"name":"Ford","width":2,"height":1,"fogWidth":2,"fogHeight":1}"# },
+            contract.Put { id: "fog:f", body: r#"{"map":"map:m"}"# },
+        ]))?
+        let stroke = maps.Stroke {
+            campaign: campaign(owner), epoch: epoch(owner), key: "stroke", expected: Map.new(),
+            id: "fog:f", map: "map:m", value: 1, runs: [[0,0,1]],
+        }
+        stroke.expected.insert("map:m", "1")
+        stroke.expected.insert("fog:f", "1")
+        let _ = access_call(mut owner, local, "fog.edit", std.json.encode(stroke))?
+        let gm = gm_authority(mut owner)?
+        set_restricted(mut owner, gm, true)?
+        let peer = test_client(owner)
+        peer.id = 3
+        peer.caller = "delegate-history"
+        peer.scope.restricted = true
+        peer.capabilities = ["state.read", "state.write", "record.read", "history.undo", "history.redo"]
+        for operation in ["record.read", "history.undo", "history.redo"] {
+            peer.scope.rules.push(wire.Rule { operation: operation.clone(), target: "fog:f" })
+        }
+        peer.scope.rules.push(wire.Rule { operation: "record.read", target: "map:m" })
+        connected(mut owner, peer)?
+        let grant = peer.clone()
+        grant.id = 4
+        grant.caller = "delegate-conceal"
+        grant.capabilities.push("fog.conceal")
+        grant.scope.rules.push(wire.Rule { operation: "fog.conceal", target: "fog:f" })
+        connected(mut owner, grant)?
+        assert (try reverse_key(mut owner, peer, "history.undo", "u", "stroke")).is_err()
+        assert reverse_key(mut owner, grant, "history.undo", "u", "stroke")?.revision == "3"
+        assert (try reverse_key(mut owner, peer, "history.redo", "r", "u")).is_err()
+        assert (try reverse_key(mut owner, grant, "history.redo", "r", "u")).is_err()
+        assert owner.state.head == 3
+        grant = peer.clone()
+        grant.id = 5
+        grant.caller = "delegate-reveal"
+        grant.capabilities.push("fog.reveal")
+        grant.scope.rules.push(wire.Rule { operation: "fog.reveal", target: "fog:f" })
+        connected(mut owner, grant)?
+        assert reverse_key(mut owner, grant, "history.redo", "r", "u")?.revision == "4"
+        assert take_output(mut owner).is_empty()
+    }
+}
+
+test "a private grant pipe delivers once and disappears after drain or cancellation" {
+    provide { std.sys.Host, std.os.Libc, vault.Native, ipc.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-handoff-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("handoff.campaign")?, "trial")?
+        let server = ipc.acquire(path)?
+        defer ipc.release(move server)
+        let caller = "delegate-0123456789abcdef0123456789abcdef"
+        let value = "synthetic binding"
+        let pipe = ipc.offer_binding(mut server, caller, value)?
+        assert ipc.binding_pending(server)
+        assert (try ipc.offer_binding(mut server, caller, value)).is_err()
+        let name = "${server.identity}.grant.${caller[9..41]}"
+        assert pipe.ends_with(name)
+        let dir = std.os.DirFd.open_dir_nofollow(pipe[0..pipe.len() - name.len() - 1].clone())?
+        defer std.os.DirFd.close_quiet(move dir)
+        let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+        defer std.os.close_quiet(move fd)
+        let bytes: [u8; 64] = [0; 64]
+        let count = std.os.read(fd, mut bytes)?
+        assert std.text.from_utf8_slice(bytes[0..count])? == "$value\n"
+        assert !ipc.binding_pending(server)
+        ipc.end_binding(mut server)
+        assert !std.sys.Fs.exists(pipe)? && std.os.read(fd, mut bytes)? == 0
+        let again = ipc.offer_binding(mut server, caller, value)?
+        assert ipc.binding_pending(server)
+        ipc.end_binding(mut server)
+        assert !std.sys.Fs.exists(again)?
+    }
+}

@@ -1,0 +1,71 @@
+namespace gmmap;
+
+priv fn live_event(kind: ui.InputKind, x: f32, y: f32) -> ui.InputEvent {
+    ui.InputEvent { kind: kind.clone(), x, y, rect: ui.Rect.new(0.0, 0.0, 560.0, 260.0),
+        mods: ui.Mods {}, time_ns: 0 }
+}
+
+test "public token input stays on the trusted path and Escape never releases an ordinary edit" {
+    let f = fixture()?
+    let token = "token:t"
+    f.s.marker = token.clone()
+    assert live_token(f.s).is_empty()
+    let .Some(i) = find(f.s.board, token) else { fail invalid() }
+    f.s.board.markers[i].hidden = false
+    assert live_token(f.s) == token
+    authorize(mut f.s, "move")
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5)
+    let drag = live_event(.Move, 247.5, 32.5)
+    let up = live_event(.Up { button: .Left }, 247.5, 32.5)
+    let .Begin { x, y, radius } = contact(mut f.s, f.c, f.ctx, token, down)? else { fail invalid() }
+    assert x == 1.0 && y == 1.0 && radius == 0
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, token, drag)? else { fail invalid() }
+    assert sampleX == 3.0 && sampleY == 1.0
+    assert live_distance(f.s) == .Some(2)
+    assert contact(mut f.s, f.c, f.ctx, token, live_event(.Cancel, 0.0, 0.0))? is .Cancel
+    cancel(mut f.s)
+    assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
+    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
+    assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
+    assert !capturing(f.s)
+    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, token, up)? else { fail invalid() }
+    assert releaseX == 3.0 && releaseY == 1.0
+    assert !capturing(f.s) && update(mut f.s, mut f.c, f.ctx, .Input(up))? is .None
+    assert decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
+}
+
+test "keyboard reveal emits ordered absolute positions and loses capture without a private write" {
+    let f = fixture()?
+    authorize(mut f.s, "reveal")
+    let start = live_event(.Key { key: .Space, repeat: false }, 0.0, 0.0)
+    let step = live_event(.Key { key: .Right, repeat: false }, 0.0, 0.0)
+    let finish = live_event(.Key { key: .Enter, repeat: false }, 0.0, 0.0)
+    let escape = live_event(.Key { key: .Escape, repeat: false }, 0.0, 0.0)
+    let .Begin { x: beginX, y: beginY, .. } = contact(mut f.s, f.c, f.ctx, "", start)? else { fail invalid() }
+    assert beginX == 4.0 && beginY == 4.0
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, "", step)? else { fail invalid() }
+    assert sampleX == 6.0 && sampleY == 4.0
+    assert contact(mut f.s, f.c, f.ctx, "", escape)? is .Cancel
+    cancel(mut f.s)
+    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, "", finish)? else { fail invalid() }
+    assert releaseX == 4.0 && releaseY == 4.0
+    assert !capturing(f.s) && decode<maps.Fog>(f.c.cache.rows.get("fog:f")?.body)?.cells == "0800"
+    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
+    f.c.cache.stale = true
+    assert contact(mut f.s, f.c, f.ctx, "", step)? is .Cancel
+}
+
+test "an explicit viewing restriction freezes only complete fog cells, including after zoom" {
+    let f = fixture()?
+    assert live_bounds(f.s, f.c).is_empty()
+    zoom(mut f.s, true)
+    let chosen = live_bounds(f.s, f.c)
+    assert chosen.len() == 2
+    assert chosen[0] == [1u64, 0u64, 4u64] && chosen[1] == [2u64, 0u64, 4u64]
+    zoom(mut f.s, true)
+    zoom(mut f.s, true)
+    assert live_bounds(f.s, f.c).is_empty()
+    assert chosen.len() == 2
+}

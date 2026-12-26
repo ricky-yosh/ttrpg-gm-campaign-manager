@@ -98,12 +98,20 @@ priv fn capture(trace: bool) needs { ipc.Native, vault.Native, std.sys.Stdio } f
         handoff.decodedMs = ipc.now_ms()
         handoff.deadlineMs = presenter.deadline(receiver)
         if !delivery.ack.is_empty() {
-            // expired() consumes the frame deadline after a complete decode.
             // Retain the earlier bound through the simulated display handoff.
             let limit = presenter.deadline(receiver)
             let (width, height) = presenter.size(receiver)
-            let display = swap_record(width, height, presenter.rgb(receiver), delivery.redraw)
-            let swap = std.json.encode(display)
+            let swap = if delivery.effect.is_empty() {
+                std.json.encode(swap_record(width, height, presenter.rgb(receiver), delivery.redraw))
+            } else {
+                let effect = delivery.effect
+                let redraw = delivery.redraw
+                let restored = if redraw && (effect == "pause" || effect == "cancel") {
+                    let hash = vault.digest(presenter.rgb(receiver))
+                    ",\"width\":$width,\"height\":$height,\"rgbHash\":\"$hash\""
+                } else { "" }
+                "{\"kind\":\"effect\",\"effect\":\"$effect\",\"redraw\":$redraw$restored}"
+            }
             step = "before-swap"
             handoff.readyMs = ipc.now_ms()
             if !timely(mut receiver, limit, handoff.readyMs) { return }
@@ -112,6 +120,7 @@ priv fn capture(trace: bool) needs { ipc.Native, vault.Native, std.sys.Stdio } f
             step = "before-ack"
             handoff.swappedMs = ipc.now_ms()
             if !timely(mut receiver, limit, handoff.swappedMs) { return }
+            presenter.applied(mut receiver, delivery.ack, handoff.swappedMs)?
             step = "ack"
             ipc.write(mut player, delivery.ack, 0)?
             handoff.ackMs = ipc.now_ms()

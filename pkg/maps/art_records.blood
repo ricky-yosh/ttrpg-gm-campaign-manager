@@ -1,0 +1,74 @@
+namespace maps;
+
+/// The root has a version independent of map calibration. Only membership
+/// conveys parentage. Children are always stored front first.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Stack {
+    pub map: str,
+    pub children: Vec<str>,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Layer {
+    pub map: str,
+    pub name: str,
+    pub kind: str,
+    pub shown: bool = true,
+    pub locked: bool = false,
+    pub children: Vec<str> = [],
+    pub eligible: bool = false,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Placement {
+    pub source: str,
+    pub x: u64,
+    pub y: u64,
+    pub eligible: bool = false,
+}
+
+/// A reimport gets a new ID even if the canonical digest is unchanged.
+/// Texture clearance is separate from the clearance of each placed copy.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Source {
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub previous: str = "",
+    pub eligible: bool = false,
+}
+
+pub fn art_kind(kind: str) -> bool {
+    kind == "stack" || kind == "layer" || kind == "placement" || kind == "source"
+}
+
+pub fn stack_id(map: str) -> str {
+    if !map.starts_with("map:") { return "" }
+    "stack:${map[4..map.len()]}"
+}
+
+pub fn art_links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
+    let links: Map<str, Vec<str>> = Map.new()
+    if row.body == "null" { return links }
+    if row.id.starts_with("stack:") {
+        let root = decode<Stack>(row.body)?
+        links.insert("map", [root.map])
+        links.insert("children", root.children)
+    } else if row.id.starts_with("layer:") {
+        let item = decode<Layer>(row.body)?
+        links.insert("map", [item.map])
+        links.insert("children", item.children)
+    } else if row.id.starts_with("placement:") {
+        links.insert("source", [decode<Placement>(row.body)?.source])
+    } else if row.id.starts_with("source:") {
+        let source = decode<Source>(row.body)?
+        if !source.previous.is_empty() { links.insert("previous", [source.previous]) }
+    } else {
+        fail invalid()
+    }
+    links
+}

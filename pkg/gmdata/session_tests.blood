@@ -280,3 +280,17 @@ test "a rejected fog creation leaves only real notes and a lost retry waits for 
     let installed = answer(mut f, "state.changesSince", std.json.encode(part), "")
     assert installed.reply.is_some() && client.can_close(f.client) && f.client.drafts.is_empty()
 }
+
+test "Q61 only a bounded local digest request can fetch a Records thumbnail" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    assert (try submit(mut f.link, mut f.client, .Call { method: "image.thumbnail", params: "{}" })).is_err()
+    for bad in ["", "image.png", std.text.repeat("A", 64), std.text.repeat("a", 65)] {
+        assert (try submit(mut f.link, mut f.client, .Thumbnail(bad.clone()))).is_err()
+    }
+    submit(mut f.link, mut f.client, .Thumbnail(std.text.repeat("d", 64)))?
+    let update = answer(mut f, "image.thumbnail", "", "access.denied")
+    let .Some(result) = update.reply else { assert false; return }
+    assert result.method == "image.thumbnail" && result.error == "access.denied" && update.ready
+}

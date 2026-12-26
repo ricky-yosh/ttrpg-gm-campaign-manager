@@ -18,58 +18,57 @@ priv fn map_requirement(f: Form) -> str {
     ""
 }
 
-priv fn map_details<M>(f: Form, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn map_details<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let f = s.form
     if f.image.is_empty() {
-        input(f, "width", "Map width", mut v, send)
-        input(f, "height", "Map height", mut v, send)
-        v.label("Use Import image in Map to make an image map.")
+        input(s, "width", "Map width", mut v, send)
+        input(s, "height", "Map height", mut v, send)
+        gmstyle.text(mut v, s.theme, "import", "Use Import image in Map to make an image map.", .Status)
     } else {
-        v.label("Imported image · ${value(f, "width")} × ${value(f, "height")}")
-        v.toggle_on("publicImage", "Allow this image in player previews", f.publicImage) { checked =>
-            send(.PublicImage(checked))
-        }
-        v.label("Publishing still requires review in the GM window.")
+        gmstyle.text(mut v, s.theme, "dimensions", "Imported image · ${value(f, "width")} × ${value(f, "height")}", .Status)
+        setting(s, "publicImage", "Allow this image in player previews", f.publicImage, mut v, send(.PublicImage(!f.publicImage)))
+        gmstyle.text(mut v, s.theme, "review", "Publishing still requires review in the GM window.", .Status)
     }
-    input(f, "gridSize", "Grid spacing", mut v, send)
-    input(f, "originX", "Grid origin X", mut v, send)
-    input(f, "originY", "Grid origin Y", mut v, send)
-    v.toggle_on("snap", "Snap token moves to grid centers", f.snap) { checked => send(.Snap(checked)) }
-    input(f, "fogWidth", "Fog columns (1–4096)", mut v, send)
-    input(f, "fogHeight", "Fog rows (1–4096)", mut v, send)
-    v.label("Resize fog before painting the layer.")
+    input(s, "gridSize", "Grid spacing", mut v, send)
+    input(s, "originX", "Grid origin X", mut v, send)
+    input(s, "originY", "Grid origin Y", mut v, send)
+    setting(s, "snap", "Snap token moves to grid centers", f.snap, mut v, send(.Snap(!f.snap)))
+    input(s, "fogWidth", "Fog columns (1–4096)", mut v, send)
+    input(s, "fogHeight", "Fog rows (1–4096)", mut v, send)
+    gmstyle.text(mut v, s.theme, "fog", "Resize fog before painting the layer.", .Status)
 }
 
 priv fn marker_details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let f = s.form
-    input(f, "label", "GM label", mut v, send)
+    input(s, "label", "GM label", mut v, send)
     if f.base.id.starts_with("pin:") {
-        v.toggle_on("use-caption", "Use a custom pin caption", f.caption) { checked => send(.Caption(checked)) }
-        if f.caption { input(f, "caption", "Pin caption", mut v, send) }
+        setting(s, "use-caption", "Use a custom pin caption", f.caption, mut v, send(.Caption(!f.caption)))
+        if f.caption { input(s, "caption", "Pin caption", mut v, send) }
     }
     if f.base.body == "null" {
-        row_button(mut v, "map", "Map · ${label(s, c, f.map)}", send(.Pick(.MarkerMap)))
+        row_button(s, mut v, "map", "Map · ${label(s, c, f.map)}", send(.Pick(.MarkerMap)))
     } else {
-        v.label("Map · ${label(s, c, f.map)}")
+        gmstyle.text(mut v, s.theme, "map-name", "Map · ${label(s, c, f.map)}", .Status)
     }
     let what = if f.base.id.starts_with("pin:") { "Linked record" } else { "NPC" }
-    row_button(mut v, "target", "$what · ${label(s, c, f.target)}", send(.Pick(.MarkerTarget)))
-    if !f.target.is_empty() && visible(c, f.target) != "null" {
-        v.button("open-target", "Open linked record", send(.Open(f.target.clone())))
+    row_button(s, mut v, "target", "$what · ${label(s, c, f.target)}", send(.Pick(.MarkerTarget)))
+    if !f.target.is_empty() && visible(c, s.editor, f.target) != "null" {
+        gmstyle.button(mut v, s.theme, "open-target", "Open linked record", send(.Open(f.target.clone())))
     }
     if locked(f, "x") {
-        v.label("Position · ${value(f, "x")}, ${value(f, "y")}")
-        v.label("Use Move on the map to reposition this token.")
+        gmstyle.text(mut v, s.theme, "position", "Position · ${value(f, "x")}, ${value(f, "y")}", .Status)
+        gmstyle.text(mut v, s.theme, "movement", "Use Move on the map to reposition this token.", .Status)
     } else {
-        input(f, "x", "X position", mut v, send)
-        input(f, "y", "Y position", mut v, send)
+        input(s, "x", "X position", mut v, send)
+        input(s, "y", "Y position", mut v, send)
     }
-    v.toggle_on("hidden", "Hide marker from players", f.hidden) { checked => send(.Hidden(checked)) }
-    v.label("Fog and linked-record privacy still apply.")
+    setting(s, "hidden", "Hide marker from players", f.hidden, mut v, send(.Hidden(!f.hidden)))
+    gmstyle.text(mut v, s.theme, "privacy", "Fog and linked-record privacy still apply.", .Status)
 }
 
 priv fn map_fields<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let map = if marker(s.form) { s.form.map.clone() } else { selected(s) }
-    if row(c, map).body != "null" { v.button("open-map", "Show on Map", send(.ShowMap(map))) }
+    if row(c, map).body != "null" { gmstyle.button(mut v, s.theme, "open-map", "Show on Map", send(.ShowMap(map))) }
     if marker(s.form) { marker_details(s, c, mut v, send) }
-    else { map_details(s.form, mut v, send) }
+    else { map_details(s, mut v, send) }
 }

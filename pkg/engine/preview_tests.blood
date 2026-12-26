@@ -1,0 +1,183 @@
+namespace engine;
+
+priv fn preview_rows() -> Map<str, contract.Row> {
+    let rows: Map<str, contract.Row> = Map.new()
+    let fixtures: Vec<(str, str)> = [
+        ("session:crossing", r#"{"name":"The Midnight Crossing","text":"At the mill","links":["npc:mara","location:mill","thread:missing","item:book","note:one","encounter:bridge","faction:guild"]}"#),
+        ("note:one", r#"{"session":"session:crossing","text":"No one knows","links":["npc:mara"]}"#),
+        ("npc:mara", r#"{"name":"Mara Venn","text":"Miller","links":["location:mill","session:crossing"],"publicLabel":"Not a heading","publicDescription":"Not an excerpt"}"#),
+        ("npc:twin", r#"{"name":"Mara Venn","text":"Sailor"}"#),
+        ("npc:chair", r#"{"name":"Chair","text":"Not a member"}"#),
+        ("npc:nell", r#"{"name":"Nell"}"#),
+        ("npc:ellis", r#"{"name":"Ellis Ford"}"#),
+        ("location:mill", r#"{"name":"Old Watermill","text":"River district","links":["npc:mara","npc:nell","npc:ellis"]}"#),
+        ("thread:missing", r#"{"name":"The missing apprentice","text":"Spotted yesterday","links":["npc:nell"]}"#),
+        ("item:book", r#"{"name":"Ledger","text":"Water damaged","links":["thread:missing","npc:mara"]}"#),
+        ("encounter:bridge", r#"{"name":"Night watch","turn":1,"participants":[{"actor":"npc:mara"},{"actor":"npc:nell","conditions":["hidden condition"],"stats":"hidden stats"}]}"#),
+        ("faction:guild", r#"{"name":"Millers’ Guild","text":"Old debt"}"#),
+        ("affiliation:one", r#"{"npc":"npc:mara","faction":"faction:guild","kind":"membership","role":"Treasurer"}"#),
+        ("affiliation:two", r#"{"npc":"npc:chair","faction":"faction:guild","kind":"friendly","role":"Chair"}"#),
+        ("affiliation:three", r#"{"npc":"npc:nell","faction":"faction:guild","kind":"membership"}"#),
+        ("affiliation:four", r#"{"npc":"npc:ellis","faction":"faction:guild","kind":"membership"}"#),
+    ]
+    for fixture in fixtures {
+        let (id, body) = fixture
+        rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: body.clone() })
+    }
+    rows
+}
+
+priv fn preview_peer() -> wire.Session {
+    wire.Session {
+        id: 2, role: "gm-data", caller: "gm-1", generation: "a", editor: true,
+        packageId: "package", campaign: "campaign", epoch: "epoch", nonce: "nonce",
+        capabilities: ["state.read", "record.preview", "record.read"],
+    }
+}
+
+priv fn crossing(target: str) -> contract.PreviewRequest {
+    contract.PreviewRequest { source: "session:crossing", expected: "1", relation: "links", target: target.clone() }
+}
+
+test "J2-C.1 eight saved summaries use IDs, authorized fields, stored order and real membership" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        model.validate(rows)?
+        let peer = preview_peer()
+        let expected: Vec<(str, str)> = [
+            ("npc:mara", "NPC\nMara Venn\nOld Watermill\nMillers’ Guild · Treasurer\nMiller"),
+            ("npc:twin", "NPC\nMara Venn\nSailor"),
+            ("faction:guild", "Faction\nMillers’ Guild\nEllis Ford\nMara Venn\nOld debt"),
+            ("location:mill", "Location\nOld Watermill\nMara Venn\nNell\nRiver district"),
+            ("item:book", "Item\nLedger\nThe missing apprentice\nMara Venn\nWater damaged"),
+            ("thread:missing", "Story thread\nThe missing apprentice\nNell\nSpotted yesterday"),
+            ("session:crossing", "Session\nThe Midnight Crossing\nMara Venn\nOld Watermill\nAt the mill"),
+            ("note:one", "Session note\nThe Midnight Crossing\nNo one knows"),
+            ("encounter:bridge", "Encounter\nNight watch\nTurn · Nell"),
+        ]
+        for item in expected {
+            let (id, body) = item
+            let req = if id == "session:crossing" || id == "npc:twin" {
+                contract.PreviewRequest { target: id.clone() }
+            } else { crossing(id) }
+            let result = resolve_preview(rows, 1, peer, req)
+            assert result.summary == "GM only · $body"
+            assert result.validity is .Some(v) && v.revision == "1" && v.token.len() == 64
+            assert resolve_preview(rows, 2, peer, req).validity != result.validity
+        }
+    }
+}
+
+test "J2-C.1 narrower readers see the same words as absent details, no counts or hidden IDs" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        let peer = preview_peer()
+        peer.scope = wire.Scope { restricted: true, policy: "v1" }
+        for target in ["npc:mara", "location:mill", "faction:guild"] {
+            peer.scope.rules.push(wire.Rule { operation: "record.preview", target: target.clone(), version: "1" })
+        }
+        for id in ["session:crossing", "npc:ellis", "npc:nell", "location:mill", "faction:guild", "affiliation:three", "affiliation:one"] {
+            peer.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone(), version: "1" })
+        }
+        for field in ["id", "name"] {
+            peer.scope.rules.push(wire.Rule { operation: "record.read", target: "npc:mara", field: field.clone() })
+        }
+        let query = crossing("npc:mara")
+        let filtered = resolve_preview(rows, 1, peer, query)
+        assert filtered.summary == "GM only · NPC\nMara Venn\nMillers’ Guild · Treasurer"
+        assert !std.json.encode(filtered).contains("revision")
+        assert !std.json.encode(filtered).contains("affiliation")
+        let absent = rows.clone()
+        absent.insert("npc:mara", contract.Row { id: "npc:mara", version: "1", body: r#"{"name":"Mara Venn"}"# })
+        assert resolve_preview(absent, 1, preview_peer(), query).summary == filtered.summary
+        let faction = resolve_preview(rows, 1, peer, crossing("faction:guild"))
+        assert faction.summary == "GM only · Faction\nMillers’ Guild\nMara Venn\nNell\nOld debt"
+        peer.scope.policy = "v2"
+        assert resolve_preview(rows, 1, peer, query).validity != filtered.validity
+        let _ = peer.scope.rules.pop()?
+        assert resolve_preview(rows, 1, peer, query) == contract.Preview {}
+        let location = resolve_preview(rows, 1, peer, crossing("location:mill"))
+        assert location.summary == "GM only · Location\nOld Watermill\nNell\nEllis Ford\nRiver district"
+        peer.scope.rules.clear()
+        assert resolve_preview(rows, 1, peer, query) == resolve_preview(rows, 1, peer, crossing("npc:missing"))
+    }
+}
+
+test "J2-C.1 committed edge direction and version are checked independently from target-only reads" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        let peer = preview_peer()
+        let req = crossing("npc:twin")
+        assert resolve_preview(rows, 1, peer, req) == contract.Preview {}
+        req.target = "location:mill"
+        req.relation = "incoming"
+        assert resolve_preview(rows, 1, peer, req) == contract.Preview {}
+        req.source = "npc:mara"
+        req.target = "note:one"
+        assert resolve_preview(rows, 1, peer, req).validity.is_some()
+        req.expected = "2"
+        assert resolve_preview(rows, 1, peer, req) == contract.Preview {}
+        req.expected = "1"
+        req.relation = "member"
+        req.source = "faction:guild"
+        req.target = "npc:chair"
+        assert resolve_preview(rows, 1, peer, req) == contract.Preview {}
+        req.target = "npc:mara"
+        assert resolve_preview(rows, 1, peer, req).validity.is_some()
+        req.source = ""
+        assert resolve_preview(rows, 1, peer, req) == contract.Preview {}
+        let direct = contract.PreviewRequest { target: "npc:mara" }
+        assert std.json.encode(direct) == r#"{"target":"npc:mara"}"#
+        assert resolve_preview(rows, 1, peer, direct).validity.is_some()
+        peer.capabilities = ["history.query"]
+        assert resolve_preview(rows, 1, peer, direct) == contract.Preview {}
+    }
+}
+
+test "J2-C.1 plain excerpts end before an entire family or oversized combining cluster" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        let peer = preview_peer()
+        let heading = "GM only · NPC\nMara Venn\n"
+        let start = "<a href='https://invalid.test'>plain</a> "
+        let prefix = "$start${std.text.repeat("w", 507 - heading.len() - start.len())}"
+        for cluster in ["👩‍👩‍👧‍👦", "e${std.text.repeat("\u{301}", 600)}"] {
+            let body = std.json.encode(model.Prep { name: "Mara Venn", text: "$prefix$cluster" })
+            rows.insert("npc:twin", contract.Row { id: "npc:twin", version: "2", body })
+            let value = resolve_preview(rows, 2, peer, contract.PreviewRequest { target: "npc:twin" })
+            assert value.summary == "$heading$prefix…" && value.summary.len() <= 512
+        }
+    }
+}
+
+test "J2-C.1 an explicit empty edge cannot silently become a target-only request" {
+    for malformed in [
+        r#"{"target":"npc:mara","source":""}"#,
+        r#"{"target":"npc:mara","relation":""}"#,
+        r#"{"target":"npc:mara","expected":""}"#,
+        r#"{"target":"npc:mara","source":"session:crossing","expected":"1"}"#,
+        r#"{"target":"npc:mara","draft":"private"}"#,
+    ] { assert (try parse_preview(malformed)).is_err() }
+    assert parse_preview(r#"{"target":"npc:mara"}"#)?.source.is_empty()
+}
+
+test "J2-C.1 a direct NPC link to a location requires its own visible edge and name" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        rows.insert("location:mill", contract.Row {
+            id: "location:mill", version: "2", body: r#"{"name":"Old Watermill"}"#,
+        })
+        let query = contract.PreviewRequest { target: "location:mill" }
+        let peer = preview_peer()
+        assert resolve_preview(rows, 2, peer, query).summary == "GM only · Location\nOld Watermill\nMara Venn"
+        peer.scope = wire.Scope { restricted: true, policy: "v1" }
+        peer.scope.rules.push(wire.Rule { operation: "record.preview", target: "location:mill" })
+        peer.scope.rules.push(wire.Rule { operation: "record.read", target: "location:mill" })
+        for field in ["id", "name"] {
+            peer.scope.rules.push(wire.Rule { operation: "record.read", target: "npc:mara", field: field.clone() })
+        }
+        assert resolve_preview(rows, 2, peer, query).summary == "GM only · Location\nOld Watermill"
+        peer.scope.rules.push(wire.Rule { operation: "record.read", target: "npc:mara", field: "links" })
+        assert resolve_preview(rows, 2, peer, query).summary == "GM only · Location\nOld Watermill\nMara Venn"
+    }
+}

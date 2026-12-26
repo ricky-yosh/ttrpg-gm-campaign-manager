@@ -2,25 +2,31 @@ namespace client;
 
 @derive(std.Eq)
 pub struct Draft {
+    priv editor: u64 = 0,
     pub base: contract.Row,
     pub local: str,
     pub incoming: Option<contract.Row> = .None,
 }
 
 priv struct Pending {
+    editor: u64,
     key: str,
     cursor: u64,
     submitted: Map<str, str>,
+    guards: Vec<str>,
     generated: bool = false,
     revision: u64 = 0,
 }
 
 pub fn ready(state: State) -> bool {
-    state.connected && !state.cache.stale && !state.cache.blocked && !sync.receiving(state.cache) && state.pending.is_none() &&
-        state.cache.cursor >= state.cache.latest
+    state.connected && !state.shielded && !state.isolated && !state.cache.stale && !state.cache.blocked &&
+        !sync.receiving(state.cache) && state.pending.is_none() && state.cache.cursor >= state.cache.latest
 }
 
 pub fn can_close(state: State) -> bool {
+    for value in state.inputs.values_view() {
+        if !value.composition.is_empty() { return false }
+    }
     state.pending.is_none() && state.drafts.is_empty() && state.editor.composition.is_empty()
 }
 
@@ -28,61 +34,108 @@ priv fn committed(state: State, id: str) -> contract.Row {
     state.cache.rows.lookup(id) ?? contract.Row { id: id.clone() }
 }
 
-priv fn submitted(state: State, id: str) -> bool {
-    if state.pending is .Some(p) { return p.submitted.contains(id) }
+priv fn version_of(state: State, id: str) -> str {
+    if state.cache.rows.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+priv fn submitted(state: State, editor: u64, id: str) -> bool {
+    if state.pending is .Some(p) { return p.editor == editor && p.submitted.contains(id) }
     false
 }
 
 /// A draft stores the exact unsent body, including intermediate typing.
-pub fn edit(mut state: State, id: str, local: str) fails { contract.Problem } {
-    if state.isolated || !state.installed || id.is_empty() { fail denied() }
-    let draft = state.drafts.remove(id) ?? Draft { base: committed(state, id), local: "" }
-    draft.local = local.clone()
-    if draft.local != draft.base.body || draft.incoming.is_some() || submitted(state, id) {
-        state.drafts.insert(id.clone(), draft)
+/// An IME composition can begin on a clean field before a remote commit.
+/// Retain its actual observed base even on the first committed keystroke.
+pub fn edit_from(mut state: State, editor: u64, base: contract.Row, local: str) fails { contract.Problem } {
+    let key = draft_key(editor, base.id)
+    if state.isolated || state.shielded || !state.installed || base.id.is_empty() || key.is_empty() { fail denied() }
+    let d = if state.drafts.remove(key) is .Some(previous) {
+        previous
+    } else {
+        let fresh = Draft { editor, base: base.clone(), local: "" }
+        if version_of(state, base.id) != base.version { fresh.incoming = .Some(committed(state, base.id)) }
+        fresh
+    }
+    d.local = local.clone()
+    if d.local != d.base.body || d.incoming.is_some() || submitted(state, editor, base.id) {
+        state.drafts.insert(key, d)
     }
 }
 
+pub fn edit_for(mut state: State, editor: u64, id: str, local: str) fails { contract.Problem } {
+    let base = committed(state, id)
+    edit_from(mut state, editor, base, local)?
+}
+
+pub fn edit(mut state: State, id: str, local: str) fails { contract.Problem } {
+    edit_for(mut state, 0, id, local)?
+}
+
+pub fn discard_for(mut state: State, editor: u64, id: str) fails { contract.Problem } {
+    if submitted(state, editor, id) { fail conflict() }
+    let _ = state.drafts.remove(draft_key(editor, id))
+}
+
 pub fn discard(mut state: State, id: str) fails { contract.Problem } {
-    if submitted(state, id) { fail conflict() }
-    let _ = state.drafts.remove(id)
+    discard_for(mut state, 0, id)?
+}
+
+pub fn rebase_for(mut state: State, editor: u64, id: str, incomingVersion: str, merged: str) fails { contract.Problem } {
+    if !ready(state) || composing(state, editor) { fail denied() }
+    let .Some(d) = draft(state, editor, id) else { fail invalid() }
+    let .Some(incoming) = d.incoming else { fail conflict() }
+    if incoming.version != incomingVersion { fail conflict() }
+    discard_for(mut state, editor, id)?
+    edit_for(mut state, editor, id, merged)?
 }
 
 pub fn rebase(mut state: State, id: str, incomingVersion: str, merged: str) fails { contract.Problem } {
-    if !ready(state) { fail denied() }
-    let .Some(draft) = state.drafts.get_view(id) else { fail invalid() }
-    let .Some(incoming) = draft.incoming else { fail conflict() }
-    if incoming.version != incomingVersion { fail conflict() }
-    discard(mut state, id)?
-    edit(mut state, id, merged)?
+    rebase_for(mut state, 0, id, incomingVersion, merged)?
+}
+
+pub fn save_as_for(mut state: State, editor: u64, id: str, newId: str) fails { contract.Problem } {
+    if !ready(state) || composing_target(input(state, editor), [id.clone()]) { fail denied() }
+    if newId.is_empty() || newId.contains("\u{0}") || has_draft(state, newId) || state.cache.rows.contains(newId) {
+        fail conflict()
+    }
+    let .Some(d) = state.drafts.remove(draft_key(editor, id)) else { fail invalid() }
+    edit_for(mut state, editor, newId, d.local)?
 }
 
 pub fn save_as(mut state: State, id: str, newId: str) fails { contract.Problem } {
-    if !ready(state) { fail denied() }
-    if newId.is_empty() || state.drafts.contains(newId) || state.cache.rows.contains(newId) { fail conflict() }
-    let .Some(draft) = state.drafts.remove(id) else { fail invalid() }
-    edit(mut state, newId, draft.local)?
+    save_as_for(mut state, 0, id, newId)?
+}
+
+pub fn eligibility(state: State, command: contract.Edit) -> bool fails { contract.Problem } {
+    maps.eligibility(state.cache.rows, command)? || model.portrait_eligibility(state.cache.rows, command)?
 }
 
 /// Register only the intended rows. The adapter supplies normalized typed
 /// bodies and all guards observed while editing. The owner validates them.
-priv fn submission(state: State, command: contract.Edit) -> Pending fails { contract.Problem } {
+priv fn submission(state: State, editor: u64, command: contract.Edit) -> Pending fails { contract.Problem } {
     if !ready(state) || command.campaign != state.binding.campaign ||
         command.epoch != state.binding.epoch { fail denied() }
     if command.key.is_empty() || command.rows.is_empty() { fail invalid() }
     for id in command.expected.keys_view() {
-        if command.expected.lookup(id) != .Some(committed(state, id).version) { fail conflict() }
+        if command.expected.lookup(id) != .Some(version_of(state, id)) { fail conflict() }
     }
-    Pending { key: command.key.clone(), cursor: state.cache.cursor, submitted: Map.new() }
+    let guards = command.expected.keys_view().to_vec()
+    for change in (model.collections(state.cache.rows, command) ?? []) { guards.push(change.id.clone()) }
+    Pending { editor, key: command.key.clone(), cursor: state.cache.cursor, guards, submitted: Map.new() }
 }
 
 /// Add concealed fog has no user-entered body. Track its receipt and feed
 /// like a save without inventing a draft the Records browser cannot display.
 pub fn submit_fog(mut state: State, command: contract.Edit) fails { contract.Problem } {
-    let pending = submission(state, command)?
+    submit_fog_for(mut state, 0, command)?
+}
+
+pub fn submit_fog_for(mut state: State, editor: u64, command: contract.Edit) fails { contract.Problem } {
+    let pending = submission(state, editor, command)?
     if command.actor != "human" || command.rows.len() != 1 || command.expected.len() != 2 { fail invalid() }
     let row = command.rows[0]
-    if !row.id.starts_with("fog:") || state.drafts.contains(row.id) || state.cache.rows.contains(row.id) ||
+    if !row.id.starts_with("fog:") || has_draft(state, row.id) || state.cache.rows.contains(row.id) ||
         command.expected.get_view(row.id) != .Some("0") { fail invalid() }
     let fog = std.json.decode<maps.Fog>(row.body) catch { std.json.Bad { .. } => fail invalid() }
     let .Some(board) = state.cache.rows.get_view(fog.map) else { fail invalid() }
@@ -94,9 +147,14 @@ pub fn submit_fog(mut state: State, command: contract.Edit) fails { contract.Pro
 }
 
 pub fn submit(mut state: State, command: contract.Edit) fails { contract.Problem } {
-    let pending = submission(state, command)?
+    submit_for(mut state, 0, command)?
+}
+
+pub fn submit_for(mut state: State, editor: u64, command: contract.Edit) fails { contract.Problem } {
+    if composing(state, editor) { fail conflict() }
+    let pending = submission(state, editor, command)?
     for row in command.rows {
-        let .Some(draft) = state.drafts.get_view(row.id) else { fail invalid() }
+        let .Some(draft) = draft(state, editor, row.id) else { fail invalid() }
         if pending.submitted.contains(row.id) || draft.local != row.body { fail invalid() }
         if draft.incoming.is_some() || command.expected.get_view(row.id) != .Some(draft.base.version) {
             fail conflict()
@@ -125,7 +183,7 @@ priv fn reconcile(mut state: State) fails { contract.Problem } {
         return
     }
     for id in pending.submitted.keys_view() {
-        if (contract.version(committed(state, id).version) ?? 0) < pending.revision {
+        if (contract.version(version_of(state, id)) ?? 0) < pending.revision {
             state.pending = .Some(pending)
             offline(mut state)
             fail conflict()
@@ -136,26 +194,33 @@ priv fn reconcile(mut state: State) fails { contract.Problem } {
         return
     }
     for id in pending.submitted.keys_view() {
-        let .Some(draft) = state.drafts.remove(id) else { continue }
+        let key = draft_key(pending.editor, id)
+        let .Some(draft) = state.drafts.remove(key) else { continue }
         let .Some(body) = pending.submitted.get_view(id) else { continue }
         if draft.local == body { continue }
         let row = committed(state, id)
+        draft.incoming = .None
         draft.base = if row.version == "${pending.revision}" {
             row
         } else {
             contract.Row { id: id.clone(), version: "${pending.revision}", body: body.to_owned() }
         }
-        if draft.local != draft.base.body { state.drafts.insert(id.clone(), draft) }
+        if draft.local != draft.base.body { state.drafts.insert(key, draft) }
     }
     conflicts(mut state)
 }
 
 priv fn conflicts(mut state: State) {
-    for id in state.drafts.keys_view().to_vec() {
-        let .Some(draft) = state.drafts.remove(id) else { continue }
-        let row = committed(state, id)
+    for key in state.drafts.keys_view().to_vec() {
+        let .Some(previous) = state.drafts.get_view(key) else { continue }
+        let installed = version_of(state, previous.base.id)
+        if previous.incoming is .Some(incoming) {
+            if installed == incoming.version { continue }
+        } else if installed == previous.base.version { continue }
+        let .Some(draft) = state.drafts.remove(key) else { continue }
+        let row = committed(state, draft.base.id)
         draft.incoming = if row.version == draft.base.version { .None } else { .Some(row) }
-        state.drafts.insert(id.clone(), draft)
+        state.drafts.insert(key.clone(), draft)
     }
 }
 
@@ -183,9 +248,10 @@ pub fn rejected(mut state: State, binding: sync.Binding, key: str) fails { contr
     let .Some(p) = state.pending.take() else { fail invalid() }
     if p.generated { return }
     for id in p.submitted.keys_view() {
-        let .Some(draft) = state.drafts.get_view(id) else { continue }
+        let slot = draft_key(p.editor, id)
+        let .Some(draft) = state.drafts.get_view(slot) else { continue }
         if draft.local == draft.base.body && draft.incoming.is_none() {
-            let _ = state.drafts.remove(id)
+            let _ = state.drafts.remove(slot)
         }
     }
 }

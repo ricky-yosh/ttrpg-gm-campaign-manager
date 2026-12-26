@@ -5,12 +5,14 @@ priv fn issue(kind: str) -> contract.Problem {
 }
 
 @derive(Copy, std.Eq)
-priv enum Port { Records, Map, Author, Activity, Puzzle, History, Table }
+priv enum Port { Proposals, Records, Map, Author, Activity, Puzzle, History, Table }
 
 priv struct Request {
     method: str,
     params: str,
     port: Port = .Table,
+    editor: u64 = 0,
+    space: u64 = 0,
 }
 
 priv struct Control {
@@ -18,6 +20,8 @@ priv struct Control {
     serial: u64 = 0,
     method: str = "",
     port: Port = .Table,
+    editor: u64 = 0,
+    space: u64 = 0,
     expires: u64 = 0,
     stopQueued: bool = false,
     cancelStart: bool = false,
@@ -37,9 +41,10 @@ priv fn privileged(port: Port, method: str) -> bool {
     match port {
         .History => method == "history.undo" || method == "history.redo"
         .Puzzle => method == "puzzle.start" || method == "puzzle.status" || method == "puzzle.press" || method == "puzzle.finish"
-        .Activity => method == "history.clearActivity" || method == "history.clearUndo" || method == "media.collect"
+        .Activity => method == "access.status" || method == "access.restrict" || method == "access.grant" ||
+            method == "access.revoke" || method == "history.clearActivity" || method == "history.clearUndo" || method == "media.collect"
         .Author => method == "map.offers" || method == "map.review" || method == "map.apply" ||
-            method == "map.cancel" || method == "history.undo" || method == "history.redo"
+            method == "map.cancel"
         _ => false
     }
 }
@@ -52,6 +57,8 @@ priv fn send(mut ctrl: Control, mut channel: ipc.Client, move request: Request)
     let packet = wire.request("gm${ctrl.serial}", request.method, request.params)?
     ctrl.method = request.method
     ctrl.port = request.port
+    ctrl.editor = request.editor
+    ctrl.space = request.space
     ipc.write(mut channel, packet, 75)?
     ctrl.expires = ipc.now_ms() + 3000
 }

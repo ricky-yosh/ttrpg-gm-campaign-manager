@@ -1,0 +1,146 @@
+namespace engine
+
+priv fn proposal_denied() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+priv fn unavailable_offer() -> contract.Problem { contract.Problem { kind: "record.missing" } }
+priv fn invalid_offer() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
+priv fn stale_offer() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+
+priv fn proposal_data(owner: Owner, session: wire.Session, method: str) -> wire.Session fails { contract.Problem } {
+    let gm = session.role == "gm"
+    if method != "proposal.receipt" {
+        let trusted = method == "proposal.inbox" || method == "proposal.review" ||
+            method == "proposal.reject" || method == "proposal.accept"
+        if trusted != gm { fail proposal_denied() }
+    }
+    if !gm && session.role != "data" { fail proposal_denied() }
+    let data = if gm { linked_data(owner, session)? } else { session.clone() }
+    current_access(owner, data)?
+    if data.scope.installation.is_empty() || data.scope.policy.is_empty() { fail proposal_denied() }
+    if !data.capabilities.contains("state.read") || !data.capabilities.contains("record.read") ||
+        (gm && (!data.capabilities.contains("state.write") || !data.capabilities.contains("record.write"))) ||
+        (!gm && !data.capabilities.contains("record.propose")) {
+        fail proposal_denied()
+    }
+    data
+}
+
+priv fn current_version(owner: Owner, id: str) -> str {
+    if owner.state.rows.get_view(id) is .Some(row) { return row.version.clone() }
+    "0"
+}
+
+/// A retained reference needs coverage for both the original and current
+/// version. Protected collection guards are covered by their endpoint grants.
+priv fn proposal_rights(owner: Owner, data: wire.Session, target: str, scope: model.ProposalAccess)
+    fails { contract.Problem } {
+    let gm = data.role == "gm-data"
+    let op = if gm { "record.write" } else { "record.propose" }
+    if !data.capabilities.contains("state.read") || !data.capabilities.contains("record.read") ||
+        !data.capabilities.contains(op) || (gm && !data.capabilities.contains("state.write")) {
+        fail proposal_denied()
+    }
+    if wire.full(data) { return }
+    for id in scope.expected.keys_view() {
+        if id.starts_with("links") || id.starts_with("members:") { continue }
+        let recorded = scope.expected.get(id) ?? ""
+        for version in [recorded, current_version(owner, id)] {
+            wire.require_access(data, "record.read", id, "", version)?
+            if id == target {
+                for field in model.proposal_fields(scope.units) {
+                    wire.require_access(data, op, target, field, version)?
+                }
+            }
+        }
+    }
+    if owner.state.rows.get_view(target) is .Some(row) {
+        for id in model.references(row)? {
+            wire.require_access(data, "record.read", id, "", current_version(owner, id))?
+        }
+    }
+}
+
+// Preserve the scope of the actual grant without retaining unrelated target
+// IDs, version restrictions, or the proof used to resume it.
+priv fn proposal_grant(session: wire.Session) -> str {
+    if wire.full(session) { return "" }
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(session.scope.rules)))
+}
+
+priv fn author_allowed(owner: Owner, event: storage.Event, scope: model.ProposalAccess) -> bool {
+    let author = author_session(owner, event.author, scope.policy, scope.grants) catch { contract.Problem { .. } => return false }
+    scope.grantDigest == proposal_grant(author) && (try proposal_rights(owner, author, event.target, scope)).is_ok()
+}
+
+priv fn authorized_offer(owner: Owner, data: wire.Session, event: storage.Event) -> model.ProposalAccess
+    fails { contract.Problem } {
+    let scope = decode<model.ProposalAccess>(event.access)?
+    if data.role == "data" && (event.author != wire.principal(data) || !author_allowed(owner, event, scope)) {
+        fail unavailable_offer()
+    }
+    proposal_rights(owner, data, event.target, scope) catch { _ => fail unavailable_offer() }
+    scope
+}
+
+priv fn proposal_summary(owner: Owner, data: wire.Session, event: storage.Event)
+    -> contract.ProposalSummary fails { contract.Problem } {
+    let scope = authorized_offer(owner, data, event)?
+    contract.ProposalSummary {
+        offer: event.offer.clone(), version: event.version.clone(), target: event.target.clone(),
+        actor: event.actor.clone(), blocked: !author_allowed(owner, event, scope),
+    }
+}
+
+/// Acceptance is a trusted Save. Its receipt must never match a regular
+/// record edit or an ordinary receipt lookup, even on the same account.
+priv fn decision_authority(data: wire.Session) -> str needs { vault.Native } {
+    vault.digest(std.json.encode<Vec<str>>([
+        "proposal", data.role.clone(), wire.principal(data), data.scope.policy.clone(), proposal_grant(data),
+    ]))
+}
+
+priv fn status(event: storage.Event, includeKey: bool) -> str {
+    std.json.encode(contract.ProposalStatus {
+        offer: event.offer.clone(), version: event.version.clone(), target: event.target.clone(),
+        outcome: event.outcome.clone(), key: if includeKey { event.key.clone() } else { "" },
+    })
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct ProposalReceipt {
+    key: str,
+    accepted: bool = false,
+}
+
+/// Receipt checks precede validation against the live offer or review. Old
+/// statuses are immutable. Only a new proposal.get reports the latest status.
+priv fn proposal_receipt(mut owner: Owner, data: wire.Session, request: ProposalReceipt, digest: str)
+    -> Option<str> needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    if request.key.is_empty() || request.key.len() > 128 { fail invalid_offer() }
+    for ch in request.key.chars() {
+        if ch < 32 || ch == 127 { fail invalid_offer() }
+    }
+    if request.accepted && data.role != "gm-data" { fail proposal_denied() }
+    let .Some(event) = storage.event(mut owner.db, request.key, request.accepted)? else {
+        // A restricted lookup cannot establish ownership of an absent key.
+        // Match receipt.get and keep hidden and missing results indistinguishable.
+        if digest.is_empty() && !wire.full(data) { fail proposal_denied() }
+        if request.accepted && storage.lookup(mut owner.db, request.key)?.is_some() {
+            fail contract.Problem { kind: "conflict.key" }
+        }
+        return .None
+    }
+    if event.authority != decision_authority(data) { fail proposal_denied() }
+    let _ = authorized_offer(owner, data, event) catch { _ => fail proposal_denied() }
+    if !digest.is_empty() && event.digest != digest { fail contract.Problem { kind: "conflict.key" } }
+    if request.accepted {
+        let .Some(saved) = storage.lookup(mut owner.db, request.key)? else {
+            fail contract.Problem { kind: "storage.corrupt" }
+        }
+        if saved.authority != event.authority || saved.digest != event.digest || saved.receipt.revision != event.content {
+            fail contract.Problem { kind: "storage.corrupt" }
+        }
+        return .Some(std.json.encode(saved.receipt))
+    }
+    .Some(status(event, true))
+}

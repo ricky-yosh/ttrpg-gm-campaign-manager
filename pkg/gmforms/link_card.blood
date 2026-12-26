@@ -1,0 +1,104 @@
+namespace gmforms;
+
+@derive(Copy, std.Eq)
+pub struct Placement {
+    pub area: ui.Rect = ui.Rect.zero(),
+    pub anchor: ui.Rect = ui.Rect.zero(),
+    pub focus: ui.Rect = ui.Rect.zero(),
+    pub center: f32 = 0.0,
+}
+
+// Use the whole available vertical run on either side of the link,
+// stopping before the focused input. The gap protects the focus ring.
+priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
+    let margin: f32 = 6.0
+    let width = std.num.min(408.0 * scale, p.area.w - 2.0 * margin)
+    if width < 80.0 { return (ui.Rect.zero(), false) }
+    let left = std.f32.clamp(p.center - width * 0.5, p.area.x + margin, p.area.right() - width - margin)
+    let top = p.area.y + margin
+    let bottom = p.area.bottom() - margin
+    if p.focus.w > 0.0 && p.focus.x < left + width && p.focus.right() > left {
+        if p.focus.bottom() <= p.anchor.y { top = std.num.max(top, p.focus.bottom() + margin) }
+        if p.focus.y >= p.anchor.bottom() { bottom = std.num.min(bottom, p.focus.y - margin) }
+    }
+    let above = p.anchor.y - margin - top
+    let below = bottom - p.anchor.bottom() - margin
+    if above >= below { return (ui.Rect.new(left, top, width, above), true) }
+    (ui.Rect.new(left, p.anchor.bottom() + margin, width, below), false)
+}
+
+priv struct CardLine {
+    text: str,
+    height: f32,
+    style: ui.StyleId,
+}
+
+// Measure only the bounded saved excerpt. Keep whitespace breaks when
+// possible. A single long word or emoji is shortened by whole graphemes.
+priv fn fit_line<M>(mut v: ui.View<M>, text: str, font: ui.Font, width: f32, last: bool) -> (str, u64) from {} {
+    if v.measure_text(text, font) <= width { return (text.clone(), text.len()) }
+    let end: u64 = 0
+    let word: u64 = 0
+    let space = width - (if last { v.measure_text("…", font) } else { 0.0 })
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        if v.measure_text(text[0..next], font) > space { break }
+        if text.byte(end) == ' ' { word = next }
+        end = next
+    }
+    if end == 0 { return ("…", text.len()) }
+    if last { return ("${text[0..end]}…", text.len()) }
+    if word > 0 { end = word }
+    (text[0..end].clone(), end)
+}
+
+/// A paint-only child of the existing private stack. Its rectangle blocks
+/// clicks through to underlying controls. It has no own action or tab stop.
+pub fn draw_card<M>(s: State, c: client.State, p: Placement, mut v: ui.View<M>) {
+    let summary = card_text(s, c)
+    if summary.is_empty() { return }
+    let (space, above) = card_space(p, s.theme.scale)
+    let pad: f32 = 12.0
+    let normal = 22.0 * s.theme.scale
+    if space.h < 2.0 * pad + normal { return }
+    let lines: Vec<CardLine> = []
+    let height = 2.0 * pad
+    let parts = summary.split("\n")
+    let heading: u64 = if summary.starts_with("Saved version\n") { 2 } else { 1 }
+    for i in 0..parts.len() {
+        if height + normal > space.h { break }
+        let title = (i == heading || parts[i] == "GM only · Session note") && height + 28.0 * s.theme.scale <= space.h
+        let role = if title { gmstyle.Role.Title } else if i < heading { gmstyle.Role.Pending } else { gmstyle.Role.Text }
+        let style = gmstyle.appearance(s.theme, role)
+        let id = v.style(style)
+        let h = if title { 28.0 * s.theme.scale } else { normal }
+        let start: u64 = 0
+        while start < parts[i].len() && height + h <= space.h {
+            let last = height + h + normal > space.h
+            let text = parts[i][start..parts[i].len()].clone()
+            let (line, count) = fit_line(mut v, text, style.font, space.w - 2.0 * pad, last)
+            lines.push(CardLine { text: line, height: h, style: id })
+            start += count
+            height += h
+        }
+    }
+    let y = if above { space.bottom() - height } else { space.y }
+    let inset = ui.Insets { left: space.x - p.area.x, top: y - p.area.y }
+    let layer = v.open_col("link-layer", ui.Box { h: .Fill, pad: inset, snap: true })
+    defer v.end(move layer)
+    let panel = gmstyle.appearance(s.theme, .Panel)
+    let edge = gmstyle.appearance(s.theme, .Button)
+    let card = v.open_col("card", ui.Box {
+        w: .Fixed { pt: space.w }, h: .Fixed { pt: height }, pad: ui.Insets.all(pad), snap: true,
+        style: v.style(ui.Style {
+            overlay: true, blocks_input: true, clip_children: true, transition: .Snap, snap_children: true,
+            bg: panel.bg, border: edge.border, border_w: 1.0, radius: 10.0,
+            shadow_blur: 10.0, shadow_dy: 2.0, shadow_alpha: 0.16,
+        }),
+    })
+    defer v.end(move card)
+    v.decorative()
+    for i in 0..lines.len() {
+        v.text_box("line/$i", lines[i].text, .Fill, .Fixed { pt: lines[i].height }, lines[i].style)
+    }
+}

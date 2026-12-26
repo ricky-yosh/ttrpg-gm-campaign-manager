@@ -41,7 +41,7 @@ priv fn invalid_package(root: str, path: str, name: str) needs { OS, std.sys.Fs,
     let outside = "$root/other.db"
     write(outside,"outside")
     let kind = "package.invalid"
-    if name == "future-manifest" || name == "future-no-lock" { contents = contents.n("format",2) }
+    if name == "future-manifest" || name == "future-no-lock" { contents = contents.n("format",3) }
     match name {
         "current-no-lock" | "future-no-lock" => { remove("$path/owner.lock"); kind = "ipc.identity" },
         "future-manifest" => {},
@@ -70,13 +70,13 @@ priv fn wal_only(root: str, path: str) needs { OS, std.sys.Fs, std.sys.Env, std.
     tree_copy(path,control)
     copy("$writer/campaign.db-wal","$path/campaign.db-wal")
     sql_close()
-    assert read_bytes("$path/campaign.db").slice(60,64) == [0,0,0,1]
+    assert read_bytes("$path/campaign.db").slice(60,64) == [0,0,0,2]
     let live_control = live(root,control)
     assert live_control.head.text("revision") == "1"
     live_control.stop()
     tree_copy(path,"$root/oracle")
     sql_open("$root/oracle/campaign.db")
-    assert scalar("PRAGMA user_version") == number(2)
+    assert scalar("PRAGMA user_version") == number(3)
     sql_close()
     reject_package(root,path,"storage.corrupt",false)
 }

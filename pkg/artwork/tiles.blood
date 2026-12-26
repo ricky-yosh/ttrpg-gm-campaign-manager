@@ -1,0 +1,12 @@
+namespace artwork;
+
+/// The caller validates a tile once with maps.validate_tile before sampling.
+priv fn tile_pixel(data: [u8], pixel: u64) -> Linear {
+    let at = maps.TILE_HEADER + 8 * pixel
+    Linear {
+        r: std.bytes.load_u16_be(data, at).to_u64(),
+        g: std.bytes.load_u16_be(data, at + 2).to_u64(),
+        b: std.bytes.load_u16_be(data, at + 4).to_u64(),
+        a: std.bytes.load_u16_be(data, at + 6).to_u64(),
+    }
+}

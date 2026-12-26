@@ -1,0 +1,285 @@
+namespace desktop;
+
+priv fn arranged() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.layoutIdentity = "fixture"
+    s.focused = true
+    s
+}
+
+priv fn layout_pass(s: State, mut v: ui.View<Msg>) {
+    let root = v.open_col("root", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, top: 76.0, bottom: 96.0 } })
+    defer v.end(move root)
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    layout_draw(s, mut v)
+}
+
+priv fn layout_input(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
+    cmds
+}
+
+test "layout previews cancel on Escape, composition, stale generation or a missing destination" {
+    let s = arranged()?
+    let cmds = ui.Cmds.new<Msg>()
+    let original = s.layout.tree.clone()
+    layout_update(mut s, .Split(.Right), mut cmds)
+    assert s.arrange.preview.is_some() && s.layout.tree == original
+    update(mut s, .Cancel, mut cmds)?
+    assert !layout_pending(s) && original == s.layout.tree
+    s.c.editor.composition = "よみ"
+    layout_update(mut s, .Split(.Right), mut cmds)
+    assert !layout_pending(s) && original == s.layout.tree && s.c.editor.composition == "よみ"
+    s.c.editor.composition = ""
+    layout_update(mut s, .Split(.Right), mut cmds)
+    layout_update(mut s, .Accept, mut cmds)
+    let second = gmlayout.active(s.layout)
+    assert second != 4 && gmlayout.editors(s.layout).len() == 2
+    layout_update(mut s, .Move { editor: second, whole: false }, mut cmds)
+    layout_update(mut s, .Target(2), mut cmds)
+    assert gmlayout.close(mut s.layout, 4)
+    let after = s.layout.tree.clone()
+    layout_update(mut s, .Accept, mut cmds)
+    assert s.layout.tree == after && !layout_pending(s)
+    assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+}
+
+test "search toggles independent Focus and Maximize with unchanged saved layout and player" {
+    let s = arranged()?
+    let cmds = ui.Cmds.new<Msg>()
+    let area = layout_area(s)
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind: .Map }, area)
+    let old = s.layout.tree.clone()
+    let editor = gmlayout.active(s.layout)
+    let before = layout_bounds(s, editor)
+    assert before.is_some() && layout_bounds(s, 4).is_some()
+    s.table.current.mode = "paused"
+    s.table.current.frame = 7
+    s.table.current.stage = "private-next"
+    s.table.current.reviewed = true
+    let held = s.table.current.clone()
+    for name in ["Maximize", "Focus mode", "Restore Layout", "Focus mode"] {
+        s.query.set(name)
+        assert search(s) == name
+        update(mut s, .Run, mut cmds)?
+        assert s.layout.tree == old && s.table.current == held && s.query.value.is_empty()
+        assert s.press.is_none() && !s.table.stop && s.ordinary.is_none() && s.privateCall.is_none()
+        if name == "Maximize" { assert layout_bounds(s, 4).is_none() && layout_bounds(s, editor) != before }
+        if name == "Restore Layout" { assert s.layout.focus && layout_bounds(s, 4).is_some() }
+    }
+    assert !s.layout.focus && s.layout.maximized == 0 && layout_bounds(s, editor) == before
+}
+
+test "a long named workspace keeps its chosen icon and overflow selects the existing editor" {
+    let s = arranged()?
+    let cmds = ui.Cmds.new<Msg>()
+    let name = "渡し場の探索  •  Session twelve, the last ferry and the river crossing"
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    s.arrange.name.set(name)
+    layout_update(mut s, .Icon(.Star), mut cmds)
+    layout_update(mut s, .Create, mut cmds)
+    let id = gmlayout.active(s.layout)
+    let pane = gmlayout.current_pane(s.layout)
+    assert s.layout.tree.spaces[1].name == name && s.layout.tree.spaces[1].icon == .Star
+    let destination = layout_destination(s, pane)
+    assert layout_short(destination, 200.0, 1.0).starts_with("Pane $pane") && destination.ends_with(name)
+    for _ in 0..12 { layout_update(mut s, .Add { pane, kind: .Map }, mut cmds) }
+    let count = gmlayout.editors(s.layout).len()
+    let t = layout_theme(s)
+    let strip = layout_strip(s.layout.tree.panes[1], t, 340.0)
+    assert strip.first > 0 && strip.count < 13
+    layout_update(mut s, .Menu(.Tabs(pane)), mut cmds)
+    layout_update(mut s, .Select(id), mut cmds)
+    assert gmlayout.active(s.layout) == id && gmlayout.editors(s.layout).len() == count && !layout_pending(s)
+    assert layout_short(name, 142.0, 1.0).ends_with("…")
+    for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
+        layout_update(mut s, .Edge(edge), mut cmds)
+        let (area, rail) = layout_regions(s, t)
+        let frame = layout_frame(s)
+        if edge == .Left || edge == .Right {
+            assert area.w + rail.w == frame.w && area.h == frame.h && rail.h == frame.h
+        } else { assert area.h + rail.h == frame.h && area.w == frame.w && rail.w == frame.w }
+    }
+}
+
+test "Rune layout uses the measured hit bounds, accessible rail, stable fields and inert covered panes" {
+    let s = arranged()?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let rail = root.child("nav-frame").child("navigation")
+    let editor = layout_parent(4)
+    let first = root.child("heading").index(2).child("tabs").child("tab-3")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    assert scene.a11y.speak(rail.child("space-1").child("action")).contains("World")
+    assert scene.a11y.speak(first).contains("Records") && scene.rect_of(editor).is_some()
+    let .Some(frame) = scene.rect_of(editor) else { assert false; return }
+    let .Some(bounds) = layout_bounds(s, 4) else { assert false; return }
+    assert frame.x == bounds.x + 16.0 && frame.y == bounds.y + 76.0 && frame.w == bounds.w && frame.h == bounds.h
+    scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
+    assert s.layout.tree.expanded
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    assert scene.a11y.speak(rail.child("space-1").child("icon").child("action")).contains("World")
+    let .Some(retracted) = scene.rect_of(editor) else { assert false; return }
+    assert retracted.w < frame.w
+    let area = layout_area(s)
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding {}, area)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let both = scene.rect_of(editor)
+    assert both.is_some() && scene.rect_of(layout_parent(gmlayout.active(s.layout))).is_some()
+    let mods = ui.Mods { cmd: true, opt: true }
+    scene.input_with(mut s, .Key { key: .Enter, mods }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    assert s.layout.maximized != 0 && scene.rect_of(editor).is_none() && scene.a11y.node(first).is_none()
+    let active = gmlayout.active(s.layout)
+    scene.input_with(mut s, .Activate(first), layout_pass, layout_input)
+    assert gmlayout.active(s.layout) == active
+    scene.input_with(mut s, .Key { key: .Enter, mods }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    assert scene.rect_of(editor) == both && s.layout.maximized == 0
+}
+
+test "Rune pointer capture previews, cancels and accepts a divider and tab move" {
+    let s = arranged()?
+    let area = layout_area(s)
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding {}, area)
+    let last = gmlayout.active(s.layout)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let handle = root.child("divider").index(s.layout.tree.splits[0].id).child("resize")
+    let tab = root.child("heading").index(2).child("tabs").child("tab-3")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let .Some(r) = scene.rect_of(handle) else { assert false; return }
+    let x = r.x + 4.0
+    let y = r.y + 15.0
+    let old = s.layout.tree.clone()
+    for accept in [false, true] {
+        scene.input_with(mut s, .Down { x, y }, layout_pass, layout_input)
+        assert scene.is_dragging() && s.arrange.resize.id != 0
+        scene.input_with(mut s, .Move { x: x - 80.0, y }, layout_pass, layout_input)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+        let .Some(preview) = scene.rect_of(handle) else { assert false; return }
+        assert preview.x < r.x && s.layout.tree == old
+        if accept {
+            scene.input_with(mut s, .Up { x: x - 80.0, y }, layout_pass, layout_input)
+            assert s.layout.tree != old
+        } else {
+            scene.input_with(mut s, .Cancel, layout_pass, layout_input)
+            assert s.layout.tree == old
+        }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+        assert !scene.is_dragging() && !layout_pending(s)
+    }
+    let .Some(a) = scene.rect_of(tab) else { assert false; return }
+    let .Some(b) = scene.rect_of(layout_parent(last)) else { assert false; return }
+    let next = s.layout.tree.clone()
+    for accept in [false, true] {
+        scene.input_with(mut s, .Down { x: a.x + 10.0, y: a.y + 10.0 }, layout_pass, layout_input)
+        scene.input_with(mut s, .Move { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, layout_pass, layout_input)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+        assert s.arrange.preview.is_some() && s.layout.tree == next
+        if accept {
+            scene.input_with(mut s, .Up { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, layout_pass, layout_input)
+            assert gmlayout.pane(s.layout, 4) == gmlayout.pane(s.layout, last) && gmlayout.active(s.layout) == 4
+        } else {
+            scene.input_with(mut s, .Cancel, layout_pass, layout_input)
+            assert s.layout.tree == next
+        }
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+        assert !scene.is_dragging() && !layout_pending(s)
+    }
+    assert s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "keyboard move can reorder a long group, cross a workspace and cancel an explicit dock" {
+    let s = arranged()?
+    let cmds = ui.Cmds.new<Msg>()
+    let original = gmlayout.active(s.layout)
+    layout_update(mut s, .Duplicate(original), mut cmds)
+    let other = gmlayout.active(s.layout)
+    assert other != original
+    layout_update(mut s, .Move { editor: other, whole: false }, mut cmds)
+    layout_update(mut s, .Before(original), mut cmds)
+    layout_update(mut s, .Accept, mut cmds)
+    assert s.layout.tree.panes[0].tabs[0].editor == other
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    s.arrange.name.set("Prep")
+    layout_update(mut s, .Create, mut cmds)
+    let prep = s.layout.tree.current
+    let pane = gmlayout.current_pane(s.layout)
+    layout_update(mut s, .Switch(1), mut cmds)
+    layout_update(mut s, .Move { editor: other, whole: true }, mut cmds)
+    layout_update(mut s, .Target(pane), mut cmds)
+    layout_update(mut s, .Zone(.Some(.Right)), mut cmds)
+    layout_update(mut s, .Accept, mut cmds)
+    assert s.layout.tree.current == prep && gmlayout.pane(s.layout, original) == gmlayout.pane(s.layout, other)
+    assert gmlayout.detach(mut s.layout, other, 22)
+    let before = s.layout.tree.clone()
+    layout_update(mut s, .Menu(.Dock(other)), mut cmds)
+    layout_update(mut s, .Target(pane), mut cmds)
+    let generation = s.layout.generation
+    assert layout_cancel(mut s, mut cmds)
+    layout_update(mut s, .Dock { editor: other, target: pane, generation }, mut cmds)
+    assert before == s.layout.tree && gmlayout.host(s.layout, other) == 22
+}
+
+test "a divider in the tab order shows its keyboard focus ring and resizes in place" {
+    let s = arranged()?
+    let area = layout_area(s)
+    assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding {}, area)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let handle = root.child("divider").index(s.layout.tree.splits[0].id).child("resize")
+    let previous = root.child("heading").index(2).child("tabs").child("max").child("action")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let .Some(before) = scene.rect_of(handle) else { assert false; return }
+    scene.input_with(mut s, .Focus(previous), layout_pass, layout_input)
+    scene.input_with(mut s, .Key { key: .Tab }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let .Some(i) = scene.slab.shown.find(handle) else { assert false; return }
+    assert scene.focused() == handle && scene.slab.shown.style[i].focus_for == handle
+    assert scene.slab.shown.focus_anchor.to_u64() == i
+    scene.input_with(mut s, .Key { key: .Right }, layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let .Some(after) = scene.rect_of(handle) else { assert false; return }
+    assert after.x > before.x && scene.focused() == handle && s.layout.tree.splits[0].ratio > 5000
+}
+
+test "compact pane headers retain overflow and restore the same tabs on a smaller monitor" {
+    let s = arranged()?
+    assert gmlayout.add(mut s.layout, 2, gmlayout.Binding { kind: .Map })
+    let area = gmlayout.Rect { w: 2600.0, h: 900.0 }
+    for _ in 0..3 {
+        let panes = s.layout.tree.panes.clone()
+        for p in panes { assert gmlayout.split(mut s.layout, p.id, .Right, gmlayout.Binding {}, area) }
+    }
+    s.width = 940.0
+    s.height = 600.0
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let tools = root.child("heading").index(2).child("tabs").child("tools")
+    let list = root.child("choices").child("list")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let .Some(frame) = scene.rect_of(tools) else { assert false; return }
+    assert frame.w > 50.0 && frame.w < 120.0
+    scene.input_with(mut s, .Activate(tools), layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    assert scene.rect_of(list.child("max")).is_some() && scene.rect_of(list.child("new")).is_some()
+    scene.input_with(mut s, .Activate(list.child("tabs")), layout_pass, layout_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    scene.input_with(mut s, .Activate(list.child("tab-3")), layout_pass, layout_input)
+    assert gmlayout.active(s.layout) == 4 && !layout_pending(s) && gmlayout.editors(s.layout).len() == 9
+}

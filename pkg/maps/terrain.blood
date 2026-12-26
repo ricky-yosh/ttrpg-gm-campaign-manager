@@ -1,0 +1,95 @@
+namespace maps;
+
+@derive(std.Json, std.Eq, Copy)
+@std.Json(deny_unknown_fields: true)
+pub struct PaintPoint {
+    /// Unsigned coordinates in 1/256 map pixels, measured from top left.
+    pub x: u64,
+    pub y: u64,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct PaintStroke {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub expected: Map<str, str>,
+    pub map: str,
+    pub leaf: str,
+    pub source: str = "",
+    pub diameter: u64,
+    pub softness: u64,
+    pub points: Vec<PaintPoint>,
+}
+
+pub struct Footprint {
+    pub tiles: Vec<Tile> = [],
+    pub visits: u64 = 0,
+}
+
+@derive(Copy)
+pub struct Span {
+    pub start: u64,
+    pub end: u64,
+}
+
+/// Map camera inversion happens before this call. Reject NaN, infinite
+/// coordinates and off-map release before converting any value to an integer.
+pub fn paint_point(width: u64, height: u64, p: Sample) -> PaintPoint fails { contract.Problem } {
+    if width > 4096 || height > 4096 || width * height > 8388608 { fail limit() }
+    if !(p.x >= 0.0 && p.y >= 0.0 && p.x < width.to_f64() && p.y < height.to_f64()) { fail invalid() }
+    PaintPoint { x: (p.x * 256.0).to_u64(), y: (p.y * 256.0).to_u64() }
+}
+
+/// Centers in the inclusive expanded segment box. The extra half-pixel
+/// radius cancels the center offset on the right and adds one on the left.
+pub fn paint_span(a: u64, b: u64, diameter: u64, size: u64) -> Span {
+    let radius = diameter * 128
+    Span {
+        start: std.num.min(a, b).saturating_sub(radius + 1) / 256,
+        end: std.num.min(size, (std.num.max(a, b) + radius) / 256 + 1),
+    }
+}
+
+priv fn charge(mut work: Footprint, mut seen: Set<u64>, width: u64, height: u64,
+    brush: PaintStroke, a: PaintPoint, b: PaintPoint) fails { contract.Problem } {
+    let columns = paint_span(a.x, b.x, brush.diameter, width)
+    let rows = paint_span(a.y, b.y, brush.diameter, height)
+    work.visits += (columns.end - columns.start) * (rows.end - rows.start)
+    if work.visits > 67108864 { fail limit() }
+    for y in rows.start / TILE_SIDE..=(rows.end - 1) / TILE_SIDE {
+        for x in columns.start / TILE_SIDE..=(columns.end - 1) / TILE_SIDE {
+            if !seen.insert(y * 32 + x) { continue }
+            if seen.len() > 48 { fail limit() }
+            work.tiles.push(Tile {
+                map: brush.map.clone(), leaf: brush.leaf.clone(), x, y,
+                width: std.num.min(TILE_SIDE, width - x * TILE_SIDE),
+                height: std.num.min(TILE_SIDE, height - y * TILE_SIDE),
+                digest: "", sources: [],
+            })
+        }
+    }
+}
+
+/// Charge repeated visits but never consecutive duplicate samples. A path
+/// reduced to one point receives exactly one round dab.
+pub fn footprint(width: u64, height: u64, brush: PaintStroke) -> Footprint fails { contract.Problem } {
+    if width > 4096 || height > 4096 || width * height > 8388608 || brush.points.len() > 4096 ||
+        brush.diameter > 512 || brush.softness > 100 {
+        fail limit()
+    }
+    if brush.diameter == 0 || brush.points.is_empty() { fail invalid() }
+    let work = Footprint {}
+    let seen: Set<u64> = Set.new()
+    let last = brush.points[0]
+    for point in brush.points {
+        if point.x >= width * 256 || point.y >= height * 256 { fail invalid() }
+        if point == last { continue }
+        charge(mut work, mut seen, width, height, brush, last, point)?
+        last = point
+    }
+    if work.visits == 0 { charge(mut work, mut seen, width, height, brush, last, last)? }
+    work
+}

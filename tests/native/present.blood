@@ -1,13 +1,16 @@
 namespace trial;
 
-priv fn expected_running(token: J, digest: str, frame: u64) -> J {
-    token.s("mode","running").n("frame",frame).s("live",digest).put("pending",flag(frame != 0))
+priv fn blank_status(token: J) -> J {
+    token.s("mode","blank").n("frame",0).s("live","").put("pending",flag(false))
+        .n("sequence",0).n("pendingFrame",0).s("pendingDigest","").s("action","")
+        .s("liveKind","").s("nextKind","").put("canReturn",flag(false)).put("canContinue",flag(false))
+        .n("gesture",0).s("scope","").s("scopeDigest","").s("liveScope","").s("exposedDigest","")
         .s("stage","").s("digest","").n("width",0).n("height",0).put("reviewed",flag(false)).put("stale",flag(false))
 }
 pub fn Trial.begin_view(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let old = t.generation.clone()
     let status = t.start()
-    assert status == expected_running(t.token(),"",0) && t.generation != old
+    assert status == blank_status(t.token()) && t.generation != old
     let _ = t.expect(Plane {},true)
 }
 pub fn Trial.preview(mut t: Trial, proof: J, view: Plane) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -26,12 +29,14 @@ pub fn Trial.stage_plane(mut t: Trial, source: str, view: Plane, review: bool) -
     let key = staged.text("stage")
     assert key != "" && key != before.text("stage")
     let proof = token.s("stage",key).s("digest",fingerprint(view.pixels,view.width,view.height))
+    let kind = if source.starts_with("map:") || source.starts_with("scene:") { "map" } else { "still" }
     assert staged == before.merge(proof).n("width",view.width).n("height",view.height)
+        .n("sequence",before.num("sequence")+1).s("nextKind",kind)
         .put("reviewed",flag(false)).put("stale",flag(false))
     t.preview(proof,view)
     t.quiet()
     if review {
-        assert t.control.call("presenter.review",proof) == staged.put("reviewed",flag(true))
+        assert t.control.call("presenter.review",proof) == staged.put("reviewed",flag(true)).n("sequence",staged.num("sequence")+1)
         t.quiet()
     }
     proof
@@ -40,10 +45,15 @@ pub fn Trial.stage(mut t: Trial, source: str, pixels: str) -> J needs { OS, std.
     t.stage_plane(source,plane(pixels,0),true)
 }
 pub fn Trial.show(mut t: Trial, action: str, proof: J, view: Plane) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
-    let expected = expected_running(t.token(),fingerprint(view.pixels,view.width,view.height),view.frame)
-    assert t.control.call("presenter.$action",proof) == expected
+    let before = t.status()
+    let digest = fingerprint(view.pixels,view.width,view.height)
+    let expected = blank_status(t.token()).n("sequence",before.num("sequence")+1)
+    let pending = expected.s("mode","pending").put("pending",flag(true)).s("action",action)
+        .n("frame",before.num("frame")).s("live",before.text("live")).s("liveKind",before.text("liveKind"))
+        .n("pendingFrame",view.frame).s("pendingDigest",digest)
+    assert t.control.call("presenter.$action",proof) == pending
     let events = t.expect(view,false)
-    assert t.status() == expected.put("pending",flag(false))
+    assert t.status() == expected.s("mode","running").n("frame",view.frame).s("live",digest).s("liveKind",before.text("nextKind"))
     events
 }
 pub fn Trial.publish(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
@@ -51,10 +61,18 @@ pub fn Trial.publish(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env
     t.show("publish",proof,plane(A,1))
 }
 pub fn Trial.pause(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let expected = t.status().s("mode","paused")
+    let before = t.status()
+    let expected = before.n("sequence",before.num("sequence")+1)
     let token = t.token()
-    assert t.control.call("presenter.pause",token) == expected
-    t.quiet()
+    let result = t.control.call("presenter.pause",token)
+    if before.text("mode") == "paused" {
+        assert result == expected
+        t.quiet()
+    } else {
+        assert result == expected.s("mode","pending").s("action","pause").put("pending",flag(true))
+        let _ = t.expect_hold(before.num("frame"),before.text("live"))
+        assert t.status() == expected.s("mode","paused").put("canContinue",flag(true))
+    }
 }
 pub fn Trial.baseline(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     t.begin_view()

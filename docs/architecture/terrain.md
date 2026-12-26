@@ -111,8 +111,11 @@ tile. Bound the set with the row and reversal budgets. Save the exact set
 on both sides of the change. Recheck it after Undo, Redo and reopen.
 
 Store immutable tiles as private package media. Use premultiplied linear
-RGBA16 in row order, high byte first, at most 128 KiB per tile. Keep them
-out of P6 import, ordinary media reads, exports and player delivery. A fully
+RGBA16 in row order, high byte first, at most 128 KiB of samples per tile.
+Prefix the samples with the eight ASCII bytes `CGMTILE1` and one unsigned byte
+each for width and height. Hash the header and samples together. Verify both
+dimensions against the clipped tile and reject any channel above alpha.
+Keep tiles out of P6 import, ordinary media reads, exports and player delivery. A fully
 painted 4096 × 2048 leaf uses 512 references and up to 64 MiB of tile data.
 Require the reference snapshot to fit the [two-page watch limit](sync.md#large-replies)
 on [reopen](migration.md#format-and-compatibility).
@@ -152,6 +155,13 @@ The GM data client and authorized ordinary CLI share [target checks](map-layers.
 and [scoped operations](map-access.md) for Paint, Erase and each reversal.
 Require media write even when reusing installed bytes. Accept bounded
 paths, never caller-supplied tile replacements.
+
+Use `terrain.paint` and `terrain.erase` with the guarded [stroke](../../pkg/maps/terrain.blood).
+Pass ordered point coordinates as unsigned counts of 1/256 px, with an immutable
+source ID for Paint and no source for Erase. The owner admits one background
+stroke at a time. Retry an `owner.busy` refusal with the same request and key.
+The bound GM data session fetches one private tile with `terrain.tile`, using
+the map and leaf IDs, zero-based tile indices and the exact tile version.
 
 1. The [owner](owner.md) checks authority and [receipts](save.md#commit-protocol)
    before versions. Return the original result only for exact retries.

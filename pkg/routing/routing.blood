@@ -1,5 +1,7 @@
 namespace routing;
 
+// The UUID is carried as four words so the ABI has no pointers or padding.
+// Role is local to the process. It never travels as an authority claim.
 @repr(C, nopad)
 @derive(Copy, std.Eq)
 priv struct Screen {
@@ -10,70 +12,320 @@ priv struct Screen {
     height: i32 = 0,
     scale: i32 = 0,
     flags: i32 = 0,
+    rotation: i32 = 0,
+    pixelWidth: i32 = 0,
+    pixelHeight: i32 = 0,
+    a: u32 = 0,
+    b: u32 = 0,
+    c: u32 = 0,
+    d: u32 = 0,
+    session: u32 = 0,
+    role: i32 = 0,
 }
 
 pub extern service Native {
+    priv fn links(handle: u64, generation: u64, editor: u64, nodes: [u64]) -> u64 = "cgm_route_link_actions"
     priv fn screens(mut out: [Screen]) -> u64 = "cgm_route_screens"
-    priv fn window(revision: u64, display: u32, kind: i32, visible: i32) -> i32 = "cgm_route_window"
+    priv fn setup(revision: u64, handle: u64) -> i32 = "cgm_route_setup"
+    priv fn bind(revision: u64, handle: u64, generation: u64, display: u32, player: i32,
+        x: i32, y: i32, width: i32, height: i32) -> i32 = "cgm_route_bind"
+    priv fn restore(revision: u64, handle: u64, generation: u64, display: u32,
+        x: i32, y: i32, width: i32, height: i32) -> i32 = "cgm_route_restore"
+    priv fn assign(revision: u64, display: u32, role: i32) -> i32 = "cgm_route_assign"
+    priv fn window(revision: u64, display: u32, visible: i32) -> i32 = "cgm_route_window"
+    priv fn name(revision: u64, display: u32, mut out: [u8]) -> u64 = "cgm_route_name"
+    priv fn location(handle: u64, generation: u64, mut out: [i32]) -> u32 = "cgm_route_location"
+    priv fn release(handle: u64, generation: u64) = "cgm_route_release"
+    priv fn available(handle: u64, generation: u64) -> i32 = "cgm_route_available"
+    priv fn session_lost() -> i32 = "cgm_route_session_lost"
+    priv fn preferences() -> u32 = "cgm_route_preferences"
     priv fn hide() = "cgm_route_hide"
     priv fn close() = "cgm_route_close"
 }
 
-@derive(Copy, std.Eq)
+@derive(std.Eq)
 pub struct Route {
     priv revision: u64,
     priv gm: Screen,
+    priv extra: Screen = Screen {},
     priv player: Screen,
 }
 
-priv fn usable(s: Screen, flags: i32) -> bool {
-    s.id > 0 && s.flags == flags && s.width >= 32 && s.height >= 32 &&
-        s.width <= 16384 && s.height <= 16384 && (s.scale == 1 || s.scale == 2)
+@derive(Copy, std.Eq)
+pub struct Preferences {
+    scale: f32 = 1.0,
+    contrast: bool = false,
+    reduced: bool = false,
+    differentiate: bool = false,
 }
 
-priv fn safe(r: Route, extended: bool) -> bool {
-    let g = r.gm
-    let p = r.player
-    // 1 main, 2 online and active, 4 mirrored, 8 sleeping, 16 internal secondary.
-    if r.revision == 0 || g.x != 0 || g.y != 0 || !usable(g, 3) { return false }
-    if (p == Screen {}) { return !extended }
-    usable(p, 2) && p.id != g.id &&
-        (p.x <= -p.width || p.y <= -p.height || p.x >= g.width || p.y >= g.height)
-}
-
-priv fn snapshot() -> Route needs { Native } {
-    provide { std.mem.Arena } {
-        let pair = std.slice.new<Screen>(2, Screen {})
-        let revision = Native.screens(mut pair)
-        Route { revision, gm: pair[0], player: pair[1] }
+pub fn preferences() -> Preferences needs { Native } {
+    let flags = Native.preferences()
+    let percent = flags >> 8
+    Preferences {
+        scale: if percent == 0 { 1.0 } else { percent.to_f32() / 100.0 },
+        contrast: (flags & 1) != 0, reduced: (flags & 2) != 0, differentiate: (flags & 4) != 0,
     }
 }
 
-/// Guard the one private GM window before revealing it and on each UI turn.
-/// It may resize freely on one screen. Pin it to the primary on two screens.
+priv struct Topology {
+    revision: u64,
+    one: Screen,
+    two: Screen,
+    three: Screen,
+}
+
+priv fn same(a: Screen, b: Screen) -> bool {
+    a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d
+}
+
+priv fn separate(a: Screen, b: Screen) -> bool {
+    if a.id == b.id || same(a, b) || a.session != b.session { return false }
+    let dx = a.x.to_i64() - b.x.to_i64()
+    let dy = a.y.to_i64() - b.y.to_i64()
+    dx >= b.width.to_i64() || dx <= -a.width.to_i64() ||
+        dy >= b.height.to_i64() || dy <= -a.height.to_i64()
+}
+
+priv fn usable(s: Screen) -> bool {
+    // 1 main, 2 online and active, 4 mirrored, 8 sleeping, 16 built-in.
+    s.id > 0 && s.session > 0 && !same(s, Screen {}) &&
+        (s.flags & ~17i32) == 2 && s.width >= 32 && s.height >= 32 &&
+        s.width <= 16384 && s.height <= 16384 && (s.scale == 1 || s.scale == 2) &&
+        s.pixelWidth == s.width * s.scale && s.pixelHeight == s.height * s.scale &&
+        (s.rotation == 0 || s.rotation == 90 || s.rotation == 180 || s.rotation == 270)
+}
+
+priv fn valid(t: Topology) -> bool {
+    if t.revision == 0 { return false }
+    let primary = false
+    let count: u64 = 0
+    let list = [t.one, t.two, t.three]
+    for s in list {
+        if (s == Screen {}) { continue }
+        if list[count].id == 0 { return false }
+        if !usable(s) { return false }
+        if (s.flags & 1) != 0 {
+            if primary || s.x != 0 || s.y != 0 { return false }
+            primary = true
+        }
+        for i in 0..count { if !separate(s, list[i]) { return false } }
+        count += 1
+    }
+    primary
+}
+
+priv fn safe(r: Route, extended: bool) -> bool {
+    if r.gm.id == 0 || (extended && r.player.id == 0) || (r.player.flags & 16) != 0 { return false }
+    let middle = if r.extra.id == 0 { r.player } else { r.extra }
+    let last = if r.extra.id == 0 { Screen {} } else { r.player }
+    valid(Topology { revision: r.revision, one: r.gm, two: middle, three: last })
+}
+
+priv fn snapshot() -> Topology needs { Native } {
+    provide { std.mem.Arena } {
+        let list = std.slice.new<Screen>(3, Screen {})
+        let revision = Native.screens(mut list)
+        Topology { revision, one: list[0], two: list[1], three: list[2] }
+    }
+}
+
+priv fn assigned(t: Topology) -> Option<Route> {
+    if !valid(t) { return .None }
+    let r = Route { revision: t.revision, gm: Screen {}, player: Screen {} }
+    for s in [t.one, t.two, t.three] {
+        if s.id == 0 { continue }
+        if s.role == 1 && r.gm.id == 0 { r.gm = s }
+        else if s.role == 1 && r.extra.id == 0 { r.extra = s }
+        else if s.role == 2 && r.player.id == 0 { r.player = s }
+        else { return .None }
+    }
+    if safe(r, true) { .Some(r) } else { .None }
+}
+
+priv fn identity(s: Screen) -> str {
+    let a = std.text.fmt_hex_u64(s.a.to_u64(), 8)
+    let b = std.text.fmt_hex_u64(s.b.to_u64(), 8)
+    let c = std.text.fmt_hex_u64(s.c.to_u64(), 8)
+    let d = std.text.fmt_hex_u64(s.d.to_u64(), 8)
+    "$a-${b[0..4]}-${b[4..8]}-${c[0..4]}-${c[4..8]}$d"
+}
+
+priv fn describe(s: Screen) -> str {
+    if s.id == 0 { return "-" }
+    "${s.id},${s.a}.${s.b}.${s.c}.${s.d},${s.x},${s.y},${s.width},${s.height},${s.scale},${s.flags},${s.rotation},${s.pixelWidth},${s.pixelHeight}"
+}
+
+/// This is a private comparison value supplied via the inherited channel.
+/// Each process owns its own monotonic revision and independently rechecks it.
+pub fn choice(r: Route) -> str {
+    if !safe(r, true) { return "" }
+    "1|${r.gm.session}|${describe(r.gm)}|${describe(r.extra)}|${describe(r.player)}"
+}
+
+@derive(Copy, std.Eq)
+pub enum Role { Unassigned, Private, Audience }
+
+@derive(std.Eq)
+pub struct Display {
+    priv revision: u64,
+    priv id: u32,
+    role: Role,
+    name: str,
+    internal: bool,
+}
+
+pub fn displays() -> Vec<Display> needs { Native } {
+    let t = snapshot()
+    if !valid(t) { return [] }
+    let list: Vec<Display> = []
+    provide { std.mem.Arena } {
+        let out = std.slice.new<u8>(256, 0)
+        for s in [t.one, t.two, t.three] {
+            if s.id == 0 { continue }
+            let n = Native.name(t.revision, s.id, mut out)
+            if n == 0 || n > out.len { return [] }
+            let label = std.text.from_utf8_slice(out[0..n]) ?? return []
+            let role: Role = if s.role == 1 { .Private } else if s.role == 2 { .Audience } else { .Unassigned }
+            list.push(Display {
+                revision: t.revision, id: s.id, role, internal: (s.flags & 16) != 0,
+                name: "$label · ${s.width} × ${s.height} (${s.x}, ${s.y})",
+            })
+        }
+    }
+    list
+}
+
+/// The native registry also refuses reassignment of any occupied display.
+pub fn assign(d: Display, role: Role) -> bool needs { Native } {
+    let t = snapshot()
+    if t.revision != d.revision || !valid(t) || (d.internal && role == .Audience) { return false }
+    let value: i32 = match role { .Private => 1, .Audience => 2, .Unassigned => 0 }
+    Native.assign(t.revision, d.id, value) == 1
+}
+
+@derive(std.Eq)
+pub struct Placement {
+    screen: str = "",
+    x: i32 = 0,
+    y: i32 = 0,
+    width: i32 = 0,
+    height: i32 = 0,
+}
+
+pub fn placement(handle: u64, generation: u64) -> Option<Placement> needs { Native } {
+    let t = snapshot()
+    if !valid(t) { return .None }
+    provide { std.mem.Arena } {
+        let data = std.slice.new<i32>(4, 0)
+        let id = Native.location(handle, generation, mut data)
+        for s in [t.one, t.two, t.three] {
+            if s.id == id && s.role == 1 {
+                return .Some(Placement { screen: identity(s), x: data[0], y: data[1], width: data[2], height: data[3] })
+            }
+        }
+    }
+    .None
+}
+
+/// Only the first concealed private host can initiate local setup. A saved
+/// destination can select among *currently confirmed* private displays only.
+pub fn bind_private(handle: u64, generation: u64, first: bool, p: Placement) -> bool needs { Native } {
+    let t = snapshot()
+    if !valid(t) || handle == 0 || generation == 0 { return false }
+    if first {
+        if Native.setup(t.revision, handle) != 1 { return false }
+        t = snapshot()
+        if !valid(t) { return false }
+    }
+    let display = confirmed(t, p)
+    display != 0 && Native.bind(t.revision, handle, generation, display, 0, p.x, p.y, p.width, p.height) == 1
+}
+
+priv fn confirmed(t: Topology, p: Placement) -> u32 {
+    let display: u32 = 0
+    for s in [t.one, t.two, t.three] {
+        if s.role != 1 { continue }
+        if display == 0 { display = s.id }
+        if p.screen == identity(s) { return s.id }
+    }
+    display
+}
+
+pub fn restore(handle: u64, generation: u64, p: Placement) -> bool needs { Native } {
+    let t = snapshot()
+    if !valid(t) || p.screen.is_empty() { return false }
+    let display = confirmed(t, p)
+    display != 0 && Native.restore(t.revision, handle, generation, display, p.x, p.y, p.width, p.height) == 1
+}
+
+pub fn retire(handle: u64, generation: u64) needs { Native } {
+    Native.release(handle, generation)
+}
+
 pub fn guard() -> bool needs { Native } {
-    let r = snapshot()
-    let kind: i32 = if r.player.id == 0 { 0 } else { 2 }
-    if safe(r, false) && Native.window(r.revision, r.gm.id, kind, 0) == 1 { return true }
+    let t = snapshot()
+    if valid(t) && Native.window(t.revision, 0, 0) == 1 { return true }
     Native.hide()
     false
 }
 
-/// A fresh Start requires exactly one independent, external player screen.
+/// Distinguish a settled topology with no remaining private role from a
+/// transient sleep/reconfiguration where guard already conceals all hosts.
+pub fn lost_private() -> bool needs { Native } {
+    let t = snapshot()
+    Native.session_lost() != 0 || (valid(t) && confirmed(t, Placement {}) == 0)
+}
+
+pub fn available(handle: u64, generation: u64) -> bool needs { Native } {
+    Native.available(handle, generation) == 1
+}
+
+/// A reconnection never bestows a role. Ask once on the original private
+/// screen, with every app surface still covered and no campaign text.
+pub fn recover(handle: u64) -> bool needs { Native } {
+    let t = snapshot()
+    handle != 0 && valid(t) && confirmed(t, Placement {}) == 0 &&
+        Native.setup(t.revision, handle) == 1 && guard()
+}
+
 pub fn preflight() -> Option<Route> needs { Native } {
-    let r = snapshot()
-    if safe(r, true) && Native.window(r.revision, r.gm.id, 2, 1) == 1 { .Some(r) } else { .None }
+    let r = target()
+    if r is .Some(current) && Native.window(current.revision, 0, 1) == 1 { return r }
+    .None
 }
 
 pub fn unchanged(r: Route) -> bool needs { Native } {
-    snapshot() == r && Native.window(r.revision, r.gm.id, 2, 1) == 1
+    assigned(snapshot()) == .Some(r.clone()) && Native.window(r.revision, 0, 1) == 1
 }
 
-/// The receiver obtains an independent observation. Its local revision is
-/// invalid forever after any reconfiguration, even if the same cable returns.
-pub fn target() -> Option<Route> needs { Native } {
-    let r = snapshot()
-    if safe(r, true) { .Some(r) } else { .None }
+priv fn match_target(t: Topology, expected: str) -> Option<Route> {
+    if expected.is_empty() || expected.len() > 4096 || !valid(t) { return .None }
+    for player in [t.one, t.two, t.three] {
+        if player.id == 0 || (player.flags & 16) != 0 { continue }
+        let r = Route { revision: t.revision, gm: Screen {}, player }
+        for screen in [t.one, t.two, t.three] {
+            if screen.id == 0 || screen.id == player.id { continue }
+            if r.gm.id == 0 { r.gm = screen } else { r.extra = screen }
+        }
+        if choice(r) == expected { return .Some(r) }
+        if r.extra.id != 0 {
+            let temp = r.extra
+            r.extra = r.gm
+            r.gm = temp
+            if choice(r) == expected { return .Some(r) }
+        }
+    }
+    .None
+}
+
+pub fn target_for(expected: str) -> Option<Route> needs { Native } {
+    match_target(snapshot(), expected)
+}
+
+pub fn bind_player(handle: u64, r: Route) -> bool needs { Native } {
+    handle != 0 && target_for(choice(r)) == .Some(r.clone()) &&
+        Native.bind(r.revision, handle, 1, r.player.id, 1, 0, 0, 0, 0) == 1
 }
 
 pub fn bounds(r: Route) -> (f32, f32, f32, f32) {
@@ -82,21 +334,18 @@ pub fn bounds(r: Route) -> (f32, f32, f32, f32) {
 }
 
 pub fn pixels(r: Route) -> (u32, u32) {
-    let p = r.player
-    ((p.width * p.scale).to_u32(), (p.height * p.scale).to_u32())
+    (r.player.pixelWidth.to_u32(), r.player.pixelHeight.to_u32())
 }
 
 pub fn positioned(r: Route, visible: bool) -> bool needs { Native } {
-    snapshot() == r &&
-        Native.window(r.revision, r.player.id, 1, if visible { 1 } else { 0 }) == 1
+    target_for(choice(r)) == .Some(r.clone()) &&
+        Native.window(r.revision, r.player.id, if visible { 1 } else { 0 }) == 1
 }
 
 /// Immediately conceal a lost surface before clearing retained GPU resources.
 pub fn conceal() needs { Native } { Native.hide() }
 
-pub fn close() needs { Native } {
-    Native.close()
-}
+pub fn close() needs { Native } { Native.close() }
 
 pub fn rgba(rgb: [u8]) -> Vec<u8> {
     if rgb.len % 3 != 0 { return [] }
@@ -109,4 +358,12 @@ pub fn rgba(rgb: [u8]) -> Vec<u8> {
         bytes.push(255)
     }
     bytes
+}
+
+/// A local decision is available to the private process only after role assignment.
+pub fn target() -> Option<Route> needs { Native } { assigned(snapshot()) }
+
+/// Only a key, verified private host can expose Preview to VoiceOver.
+pub fn link_actions(handle: u64, generation: u64, editor: u64, nodes: [u64]) -> u64 needs { Native } {
+    Native.links(handle, generation, editor, nodes)
 }

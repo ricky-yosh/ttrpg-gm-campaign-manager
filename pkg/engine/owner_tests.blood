@@ -4,6 +4,7 @@ namespace engine
 priv fn route(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    defer { reconcile_motion(mut owner, nowMs) }
     perform(mut owner, session, method, raw, nowMs, beforeCommit) catch {
         ConfirmedRollback {} => fail contract.Problem { kind: "storage.write_failed" }
         _ => ?
@@ -14,7 +15,16 @@ priv fn test_client(owner: Owner) -> wire.Session {
     wire.Session {
         id: 1, role: "data", caller: "local", generation: "1", editor: true,
         packageId: owner.identity.clone(), campaign: campaign(owner), epoch: epoch(owner), nonce: owner.nonce.clone(),
-        capabilities: ["state.read", "state.write", "history.query", "media.write"],
+        scope: wire.Scope { policy: policy(owner) },
+        capabilities: [
+            "state.read", "state.write", "state.watch", "state.continue", "state.changesSince", "state.head",
+            "history.query", "history.raw", "activity.list", "record.read", "record.write", "npc.update",
+            "receipt.get", "history.status", "history.undo", "history.redo", "media.write",
+            "media.attach", "media.metadata", "media.use", "media.read", "media.upload", "media.export", "map.replaceImage",
+            "map.create", "map.delete", "map.update", "map.rename", "map.recalibrate", "map.link", "map.unlink",
+            "pin.create", "pin.update", "pin.move", "pin.delete", "token.create", "token.move", "token.update",
+            "token.delete", "fog.create", "fog.delete", "fog.update", "fog.reveal", "fog.conceal",
+        ],
     }
 }
 

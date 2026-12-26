@@ -1,0 +1,175 @@
+namespace gmmap;
+
+priv struct Stroke {
+    brush: maps.PaintStroke,
+    masks: Map<str, Vec<u16>> = Map.new(),
+    changed: Set<str> = Set.new(),
+}
+
+priv fn swatch_data(source: maps.Source, data: [u8]) -> Vec<u8> fails { contract.Problem } {
+    let header = artwork.inspect(data)?
+    let rgba: Vec<u8> = Vec.with_capacity(128 * 64 * 4)
+    for y in 0..64 {
+        for x in 0..128 {
+            let index = (y % source.height) * source.width + x % source.width
+            let offset = header.offset + header.channels * index
+            let alpha: u8 = if header.channels == 4 { data[offset + 3] } else { 255 }
+            let color = artwork.rgba(data[offset], data[offset + 1], data[offset + 2], alpha)
+            let base: u8 = if (x / 8 + y / 8) % 2 == 0 { 236 } else { 188 }
+            let out = artwork.over(color, artwork.rgba(base, base, base, 255))
+            rgba.push(artwork.srgb(out.r))
+            rgba.push(artwork.srgb(out.g))
+            rgba.push(artwork.srgb(out.b))
+            rgba.push(255)
+        }
+    }
+    rgba
+}
+
+priv fn swatches(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fails { contract.Problem } {
+    let id = s.layers.source.clone()
+    let .Some(source) = s.board.art.sources.get_view(id) else { return }
+    if !require_asset(s.board.art, mut s.sheet, id)? { return }
+    let .Some(row) = s.board.art.rows.get_view(id) else { fail invalid() }
+    let version = "$id/${row.version}"
+    if s.sheet.swatchId == version { return }
+    w.release_image(s.sheet.swatch)
+    w.release_image(s.sheet.sample)
+    s.sheet.swatch = ui.ImageId.none()
+    s.sheet.sample = ui.ImageId.none()
+    s.sheet.swatchId = ""
+    let .Some(data) = s.sheet.assets.get_view(source.digest) else { fail invalid() }
+    let bytes = swatch_data(source, data.view_of())?
+    s.sheet.swatch = w.upload_image(bytes, 128, 64)
+    let full = artwork.preview(data.view_of(), source.width, source.height, MAP_GROUND)?
+    s.sheet.sample = w.upload_image(full, source.width, source.height)
+    if s.sheet.swatch.is_none() || s.sheet.sample.is_none() {
+        fail contract.Problem { kind: "image.unavailable" }
+    }
+    s.sheet.swatchId = version
+}
+
+priv fn layer_sample(s: State) -> maps.Sample fails { contract.Problem } {
+    let x = std.num.parse_f64(input_text(s.layers, "X")) catch { std.Malformed { .. } => fail invalid() }
+    let y = std.num.parse_f64(input_text(s.layers, "Y")) catch { std.Malformed { .. } => fail invalid() }
+    let p = maps.Sample { x, y }
+    if !inside(s.board.map, p) { fail invalid() }
+    p
+}
+
+priv fn check_tools(s: State, c: client.State, ctx: gmview.Context) fails { contract.Problem } {
+    if !s.trusted || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if !s.pending.method.is_empty() { fail contract.Problem { kind: "owner.busy" } }
+    if !s.sheet.error.is_empty() || !s.sheet.todo.is_empty() || !s.sheet.request.id.is_empty() ||
+        !s.art.error.is_empty() ||
+        (!s.board.map.image.is_empty() && s.art.canonical.is_empty()) { fail wait_media() }
+}
+
+priv fn wait_media() -> contract.Problem { contract.Problem { kind: "record.missing" } }
+
+priv fn start_stroke(s: State, ctx: gmview.Context) -> Stroke fails { contract.Problem } {
+    let texture = if s.tool == .Erase { "" } else { s.layers.source.clone() }
+    if s.tool == .Paint && !usable(s.board.art, s.sheet, texture) { fail wait_media() }
+    let diameter = contract.version(input_text(s.layers, "Diameter"))?
+    let softness = contract.version(input_text(s.layers, "Softness"))?
+    let brush = maps.PaintStroke {
+        campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: "", actor: "human",
+        map: s.board.id.clone(), leaf: s.layers.layer.clone(), points: [], expected: Map.new(),
+        source: texture, diameter, softness,
+    }
+    Stroke { brush }
+}
+
+priv fn blend(art: ArtBoard, assets: Map<str, Vec<u8>>, brush: maps.PaintStroke, tile: maps.Tile,
+    mask: Vec<u16>, original: [u8]) -> Vec<u8> fails { contract.Problem } {
+    if brush.source.is_empty() { return artwork.preview_tile(brush, tile, original, [], mask)? }
+    let .Some(src) = art.sources.get_view(brush.source) else { fail invalid() }
+    let .Some(data) = assets.get_view(src.digest) else { fail wait_media() }
+    artwork.preview_tile(brush, tile, original, data.view_of(), mask)?
+}
+
+priv fn blend_original(b: ArtBoard, sheet: Sheet, brush: maps.PaintStroke, id: str, tile: maps.Tile, mask: Vec<u16>)
+    -> Option<Vec<u8>> fails { contract.Problem } {
+    if b.tiles.get_view(id) is .Some(old) {
+        if !usable(b, sheet, id) { fail wait_media() }
+        let .Some(original) = sheet.assets.get_view(old.digest) else { fail wait_media() }
+        let bytes = blend(b, sheet.assets, brush, tile, mask, original.view_of())?
+        if std.bytes.eq(original.view_of(), bytes) { return .None }
+        return .Some(move bytes)
+    }
+    .Some(blend(b, sheet.assets, brush, tile, mask, [])?)
+}
+
+priv fn overlay_tile(b: ArtBoard, mut sheet: Sheet, mut stroke: Stroke, tile: maps.Tile, first: u64)
+    fails { contract.Problem } {
+    let id = maps.tile_id(tile.leaf, tile.x, tile.y)
+    if b.tiles.contains(id) && !require_asset(b, mut sheet, id)? { fail wait_media() }
+    let mask = stroke.masks.remove(id) ?? []
+    artwork.trace(mut mask, stroke.brush, tile, first)?
+    let data = blend_original(b, sheet, stroke.brush, id, tile, mask)?
+    stroke.masks.insert(id.clone(), move mask)
+    let _ = sheet.preview.dirty.insert(tile.y * 32 + tile.x)
+    let .Some(bytes) = move data else {
+        if b.rows.get_view(id) is .Some(original) { sheet.preview.rows.insert(id.clone(), original.to_owned()) }
+        let _ = stroke.changed.remove(id)
+        return
+    }
+    let occupied = for i in maps.TILE_HEADER..bytes.len() {
+        if bytes[i] != 0 { break true }
+    } else { false }
+    if !occupied && !b.tiles.contains(id) { return }
+    let _ = stroke.changed.insert(id.clone())
+    if !occupied {
+        let _ = sheet.preview.rows.remove(id)
+        return
+    }
+    let result = tile.clone()
+    result.digest = "preview:$id"
+    result.sources = if stroke.brush.source.is_empty() {
+        let .Some(old) = b.tiles.get_view(id) else { fail invalid() }
+        old.sources.clone()
+    } else { [stroke.brush.source.clone()] }
+    let _ = sheet.preview.temporary.insert(result.digest.clone())
+    sheet.assets.insert(result.digest.clone(), move bytes)
+    sheet.preview.rows.insert(id.clone(), contract.Row { id, body: std.json.encode(result) })
+}
+
+/// Quantize every event once. Accumulated coverage is a maximum over the
+/// path. Blend against the original, including after a self-intersection.
+priv fn stroke_sample(mut s: State, p: maps.Sample) fails { contract.Problem } {
+    let m = s.board.map
+    let point = maps.paint_point(m.width, m.height, p)?
+    let .Some(stroke) = std.mem.replace(mut s.gesture.stroke, .None) else { fail invalid() }
+    let first = stroke.brush.points.len()
+    let last = if first == 0 { point } else { stroke.brush.points[first - 1] }
+    if first == 0 || point != last {
+        stroke.brush.points.push(point)
+        let footprint = maps.footprint(m.width, m.height, stroke.brush)?
+        let cols = maps.paint_span(last.x, point.x, stroke.brush.diameter, m.width)
+        let rows = maps.paint_span(last.y, point.y, stroke.brush.diameter, m.height)
+        for tile in footprint.tiles {
+            if tile.x * 128 >= cols.end || (tile.x + 1) * 128 <= cols.start ||
+                tile.y * 128 >= rows.end || (tile.y + 1) * 128 <= rows.start { continue }
+            overlay_tile(s.board.art, mut s.sheet, mut stroke, tile, first)?
+        }
+    }
+    s.gesture.cursor = p
+    s.gesture.stroke = .Some(move stroke)
+}
+
+priv fn finish_stroke(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample)
+    -> gmview.Effect fails { contract.Problem } {
+    stroke_sample(mut s, p)?
+    let .Some(stroke) = std.mem.replace(mut s.gesture.stroke, .None) else { fail invalid() }
+    if stroke.changed.is_empty() {
+        s.status = "No paint changed."
+        return .None
+    }
+    let method = if stroke.brush.source.is_empty() { "terrain.erase" } else { "terrain.paint" }
+    stroke.brush.key = ctx.key.clone()
+    stroke.brush.expected = maps.brush_guards(s.board.art.rows, stroke.brush)?
+    verify_guards(c, stroke.brush.expected)?
+    submit_art(mut s, ctx, method, stroke.brush.leaf, std.json.encode(stroke.brush))
+}

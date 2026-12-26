@@ -368,7 +368,13 @@ class Trial:
         self.parts = []
 
     def gm(self, method, params=None):
+        if method in ("presenter.stage", "presenter.review", "presenter.publish", "presenter.resume",
+                      "presenter.pause", "presenter.continue", "presenter.blank",
+                      "presenter.discard", "presenter.return") and "sequence" not in params:
+            params = dict(params, sequence=self.sequence + 1)
         status = self.control.call(method, params)
+        if isinstance(status, dict) and "generation" in status and "pending" in status:
+            self.sequence = status["sequence"]
         if method == "presenter.start":
             if self.receiver is not None:
                 self.blank()
@@ -378,6 +384,13 @@ class Trial:
             # short ACK interval. Wait for the validated Start lease, then
             # include it in the first observed interval.
             self.started = self._capture(dict(generation=self.generation, deadline=self.deadline))
+            assert status["mode"] == "starting" and status["pending"] and status["action"] == "ready"
+            self.fence = 0
+            expected = dict(status, mode="blank", pending=False, action="")
+            while status["pending"]:
+                assert now() < self.deadline
+                status = self.control.call("presenter.status")
+            assert status == expected
         if method == "presenter.renew":
             self.deadline = params["deadline"]
         return status
@@ -400,6 +413,8 @@ class Trial:
                 matched = event["value"] == barrier
                 if "pixels" in event["value"] and event["value"].get("generation") == self.generation:
                     self.parts.append(event["value"]["pixels"])
+            if kind == "effect":
+                self.parts.clear()
             if kind == "swap":
                 if "rgbHash" in event:
                     self.record("receiver", "swap", event.copy())

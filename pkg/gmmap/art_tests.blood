@@ -1,0 +1,164 @@
+namespace gmmap;
+
+priv fn stock(mut f: Fixture, id: str, row: str, pixels: u64, color: [u8; 3]) fails { contract.Problem } {
+    let bytes = std.bytes.of_str("P6\n$row\n255\n")
+    for _ in 0..pixels {
+        for channel in color { bytes.push(channel) }
+    }
+    let hash = std.enc.hex_32(std.crypto.sha256(bytes))
+    let header = artwork.inspect(bytes)?
+    put(mut f.c.cache.rows, id, maps.Source { digest: hash.clone(), width: header.width, height: header.height })
+    f.s.sheet.used += bytes.len()
+    f.s.sheet.assets.insert(hash, move bytes)
+    f.s.sheet.checked.insert(id.clone(), "1")
+}
+
+priv fn watermill() -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    let paper = std.bytes.of_str("P6\n256 128\n255\n")
+    paper.push_bytes(Vec.filled<u8>(256 * 128 * 3, 255))
+    put(mut f.c.cache.rows, "map:m", maps.MapRecord {
+        name: "Town", width: 256, height: 128, fogWidth: 4, fogHeight: 4, image: std.enc.hex_32(std.crypto.sha256(paper)),
+    })
+    stock(mut f, "source:red", "16 16", 256, [255, 0, 0])?
+    stock(mut f, "source:blue", "32 4", 128, [0, 0, 255])?
+    put(mut f.c.cache.rows, "placement:mill", maps.Placement { source: "source:red", x: 8, y: 8 })
+    put(mut f.c.cache.rows, "placement:road", maps.Placement { source: "source:blue", x: 0, y: 12 })
+    put(mut f.c.cache.rows, "layer:mill", maps.Layer {
+        map: "map:m", name: "Watermill", kind: "artwork", children: ["placement:mill"],
+    })
+    put(mut f.c.cache.rows, "layer:road", maps.Layer {
+        map: "map:m", name: "Roads", kind: "artwork", locked: true, children: ["placement:road"],
+    })
+    put(mut f.c.cache.rows, "layer:paint", maps.Layer { map: "map:m", name: "Meadow", kind: "terrain" })
+    put(mut f.c.cache.rows, "stack:m", maps.Stack { map: "map:m", children: ["layer:paint", "layer:mill", "layer:road"] })
+    refresh(mut f.s, f.c, f.ctx)
+    f.s.art.canonical = move paper
+    f
+}
+
+priv fn art_action(mut f: Fixture, move action: ArtMsg) -> gmview.Effect fails { contract.Problem } {
+    update(mut f.s, mut f.c, f.ctx, .Art(move action))?
+}
+
+priv fn committed(mut f: Fixture, effect: gmview.Effect) fails { contract.Problem } {
+    let .Call { method, params, key } = effect else { fail invalid() }
+    let command = maps.art_edit(method, params, f.c.cache.rows)?
+    let versions: Map<str, str> = Map.new()
+    f.c.cache.cursor += 1
+    f.c.cache.latest = f.c.cache.cursor
+    let version = "${f.c.cache.cursor}"
+    for put in command.rows {
+        f.c.cache.rows.insert(put.id.clone(), contract.Row { id: put.id.clone(), version: version.clone(), body: put.body.clone() })
+        versions.insert(put.id.clone(), version.clone())
+    }
+    refresh(mut f.s, f.c, f.ctx)
+    let receipt = contract.Receipt { key: key.clone(), revision: version.clone(), versions, undoable: true }
+    reply(mut f.s, gmview.Reply { method: method.clone(), value: std.json.encode(receipt) })?
+    f.ctx.key = "edit$version"
+}
+
+priv fn perform(mut f: Fixture, move action: ArtMsg) fails { contract.Problem } {
+    let effect = art_action(mut f, move action)?
+    committed(mut f, effect)?
+}
+
+test "J2-M.7 Watermill passes locked Roads, hides, shows and refuses a locked canvas press" {
+    let f = watermill()?
+    let at: u64 = (13 * 128 + 10) * 4
+    let original = region_pixels(f.s, 0, false)?
+    assert original[at] == 255 && original[at + 2] == 0
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    perform(mut f, .Shift { id: "layer:mill", up: false })?
+    let moved = region_pixels(f.s, 0, false)?
+    assert moved[at + 2] == 255 && moved[at] == 0 && moved[(9 * 128 + 10) * 4] == 255
+    assert f.s.layers.layer == "layer:mill"
+    for hidden in [true, false] {
+        perform(mut f, .Toggle { id: "layer:mill", lock: false })?
+        let pixels = region_pixels(f.s, 0, false)?
+        assert (pixels[(9 * 128 + 10) * 4 + 1] == 255) == hidden
+    }
+    perform(mut f, .Toggle { id: "layer:mill", lock: true })?
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x: 10.0, y: 13.0 }, false)?
+    assert !f.s.gesture.active && f.s.status.contains("Locked") && f.s.status.contains("Watermill")
+    assert f.s.layers.layer == "layer:mill" && f.s.layers.copy.is_empty()
+    assert f.s.pending.method.is_empty() && f.c.drafts.is_empty()
+}
+
+test "J2-M.7 collapse preserves pixels, visibility inherits and stale rename cancels" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    let _ = art_action(mut f, .Group)?
+    let id = f.s.layers.form.id.clone()
+    let effect = art_action(mut f, .Confirm)?
+    assert f.s.layers.layer == "layer:mill" && !f.s.pending.method.is_empty()
+    committed(mut f, effect)?
+    assert f.s.layers.layer == id
+    let original = region_pixels(f.s, 0, false)?
+    let _ = art_action(mut f, .Fold(id.clone()))?
+    assert !visible_rows(f.s).contains("layer:mill") && original == region_pixels(f.s, 0, false)?
+    perform(mut f, .Toggle { id: id.clone(), lock: false })?
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    assert blocked(f.s.board.art.tree, "layer:mill").contains("Group")
+    perform(mut f, .Toggle { id: "layer:mill", lock: false })?
+    perform(mut f, .Toggle { id, lock: false })?
+    assert controlling(f.s.board.art.tree, "layer:mill", false) == "layer:mill"
+    let _ = art_action(mut f, .Rename)?
+    input_value(mut f.s.layers, "Name", "Old decision")
+    let old = f.c.cache.rows.get("layer:mill") catch { NotFound {} => fail invalid() }
+    old.version = "99"
+    f.c.cache.rows.insert("layer:mill", move old)
+    refresh(mut f.s, f.c, f.ctx)
+    assert f.s.layers.form.method.is_empty() && art_action(mut f, .Confirm)? is .None
+    assert f.s.layers.layer == "layer:mill"
+}
+
+test "placement preview stays local, requires confirmation, preserves peers and resets after rejection" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    let _ = art_action(mut f, .SelectSource("source:red"))?
+    let _ = art_action(mut f, .Place)?
+    input_value(mut f.s.layers, "Left", "70")
+    input_value(mut f.s.layers, "Top", "23")
+    let id = f.s.layers.form.id.clone()
+    assert art_action(mut f, .Confirm)? is .None
+    assert art_action(mut f, .Preview)? is .None
+    let at: u64 = 4 * (27 * 128 + 74)
+    assert region_pixels(f.s, 0, true)?[at + 1] == 0
+    assert region_pixels(f.s, 0, false)?[at + 1] == 255 && !f.c.cache.rows.contains(id)
+    f.s.sheet.preview.dirty = Set.new()
+    perform(mut f, .Confirm)?
+    assert f.s.layers.copy == id && f.s.board.art.tree.placements.len() == 3
+    let p = maps.Sample { x: 74.25, y: 27.5 }
+    begin(mut f.s, f.c, f.ctx, p, false)?
+    assert f.s.gesture.id == id
+    let effect = release(mut f.s, f.c, f.ctx, maps.Sample { x: 84.25, y: 28.5 })?
+    assert release(mut f.s, f.c, f.ctx, p)? is .None
+    committed(mut f, effect)?
+    let moved = f.s.board.art.tree.placements.get(id)?
+    let peer = f.s.board.art.tree.placements.get("placement:mill")?
+    assert moved.x == 80 && moved.y == 24 && peer.x == 8 && peer.y == 8
+    assert moved.source == peer.source && !moved.eligible
+    let _ = art_action(mut f, .Detach)?
+    let _ = art_action(mut f, .Confirm)?
+    reply(mut f.s, gmview.Reply { method: "placement.detach", error: "conflict.version" })?
+    assert f.s.pending.method.is_empty() && f.s.status.contains("changed") && f.s.board.art.tree.placements.contains(id)
+}
+
+test "J2-M.7 cancelling layer reorder by capture loss never emits a delayed edit" {
+    let f = watermill()?
+    let start = ui.InputEvent {
+        kind: .Down { button: .Left, clicks: 1 }, x: 9.0, y: 10.0,
+        rect: ui.Rect.new(0.0, 0.0, 32.0, 32.0), mods: ui.Mods {}, time_ns: 13,
+    }
+    let _ = art_action(mut f, .Drag { id: "layer:mill", event: start.clone() })?
+    start.kind = .Move
+    start.y = 56.0
+    let _ = art_action(mut f, .Drag { id: "layer:mill", event: start.clone() })?
+    assert f.s.layers.drag.over == "layer:road" && f.s.layers.drag.below
+    start.kind = .Cancel
+    let _ = art_action(mut f, .Drag { id: "layer:mill", event: start.clone() })?
+    start.kind = .Up { button: .Left }
+    assert art_action(mut f, .Drag { id: "layer:mill", event: start })? is .None
+    assert f.s.pending.method.is_empty() && f.c.cache.cursor == 1
+}

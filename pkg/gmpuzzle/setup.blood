@@ -16,7 +16,7 @@ priv struct Setup {
 priv fn conflict() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
 priv fn unavailable() -> contract.Problem { contract.Problem { kind: "puzzle.unavailable" } }
 
-priv fn choose(mut s: State, launch: puzzle.Launch) fails { contract.Problem } {
+priv fn choose(mut s: Page, launch: puzzle.Launch) fails { contract.Problem } {
     let .Some(definition) = puzzle.find(launch.digest) else { fail unavailable() }
     if launch.setting >= definition.settings.len() { fail unavailable() }
     s.definition = definition
@@ -33,11 +33,20 @@ priv fn field(value: str) -> ui.TextField {
     ui.TextField { value: value.clone(), selection: ui.FieldSelection { anchor: value.len(), caret: value.len() } }
 }
 
-priv fn load(mut s: State, c: client.State, ref: puzzle.Saved) fails { contract.Problem } {
+priv fn saved_setup(c: client.State, editor: u64, ref: puzzle.Saved) -> model.PuzzleSetup fails { contract.Problem } {
     let .Some(row) = c.cache.rows.get_view(ref.setup) else { fail conflict() }
     if !ref.setup.starts_with("puzzlesetup:") || row.version != ref.version || row.body == "null" ||
-        !client.ready(c) || c.drafts.contains(ref.setup) { fail conflict() }
-    let setup = std.json.decode<model.PuzzleSetup>(row.body) catch { std.json.Bad { .. } => fail unavailable() }
+        !client.ready(c) || client.draft(c, editor, ref.setup).is_some() { fail conflict() }
+    std.json.decode<model.PuzzleSetup>(row.body) catch { std.json.Bad { .. } => fail unavailable() }
+}
+
+priv fn inspecting(s: Page, saved: puzzle.Saved) -> bool {
+    s.inspecting is .Some(ref) && ref.setup == saved.setup && ref.version == saved.version
+}
+
+priv fn load(mut s: Page, c: client.State, ref: puzzle.Saved) fails { contract.Problem } {
+    let setup = saved_setup(c, s.editor, ref)?
+    let .Some(row) = c.cache.rows.get_view(ref.setup) else { fail conflict() }
     let .Some(d) = puzzle.find(setup.digest) else { fail unavailable() }
     if !matches(d, setup) { fail unavailable() }
     s.definition = d
@@ -47,7 +56,7 @@ priv fn load(mut s: State, c: client.State, ref: puzzle.Saved) fails { contract.
     }
 }
 
-priv fn stale(s: State, c: client.State) -> bool {
+priv fn stale(s: Page, c: client.State) -> bool {
     let base = s.setup.base
     if base.id.is_empty() { return false }
     let .Some(row) = c.cache.rows.get_view(base.id) else { return true }
@@ -58,7 +67,7 @@ priv fn composing(setup: Setup) -> bool {
     !setup.name.marked_line.is_empty() || !setup.clue.marked_line.is_empty() || !setup.answer.marked_line.is_empty()
 }
 
-priv fn setup_body(s: State) -> str {
+priv fn setup_body(s: Page) -> str {
     std.json.encode(model.PuzzleSetup {
         name: s.setup.name.value.trim(), clue: s.setup.clue.value.clone(), answer: s.setup.answer.value.clone(),
         packageId: s.definition.id.clone(), packageVersion: s.definition.version,
@@ -74,31 +83,32 @@ priv fn change(mut setup: Setup, key: Field, input: ui.FieldChange) {
     }
 }
 
-priv fn read_only(mut s: State, flag: bool) {
+priv fn read_only(mut s: Page, flag: bool) {
     s.text.read_only = flag
     s.setup.name.read_only = flag
     s.setup.clue.read_only = flag
     s.setup.answer.read_only = flag
 }
 
-priv fn owns_draft(s: State, c: client.State) -> bool {
-    let .Some(draft) = c.drafts.get_view(s.target) else { return false }
+priv fn owns_draft(s: Page, c: client.State) -> bool {
+    let .Some(draft) = client.draft(c, s.editor, s.target) else { return false }
     let version = if s.setup.editing { s.setup.base.version.clone() } else { "0" }
     draft.base.version == version && draft.local == s.submitted
 }
 
-priv fn write(mut s: State, mut c: client.State, ctx: gmview.Context, move id: str, version: str, move body: str)
+priv fn write(mut s: Page, mut c: client.State, ctx: gmview.Context, move id: str, version: str, move body: str)
     -> gmview.Effect fails { contract.Problem } {
-    if ctx.key.is_empty() || !client.ready(c) || !c.editor.composition.is_empty() {
+    if ctx.key.is_empty() || !client.ready(c) || client.composing(c, s.editor) {
         fail contract.Problem { kind: "invalid.params" }
     }
-    if c.drafts.get_view(id) is .Some(draft) && (draft.incoming.is_some() || s.target != id || !owns_draft(s, c)) {
+    if version == "0" && s.target != id && client.has_draft(c, id) { fail conflict() }
+    if client.draft(c, s.editor, id) is .Some(draft) && (draft.incoming.is_some() || s.target != id || !owns_draft(s, c)) {
         fail conflict()
     }
     let rows: Vec<contract.Put> = [contract.Put { id: id.clone(), body: body.clone() }]
     let expected = model.guards(rows, c.cache.rows)?
     if expected.get_view(id) != .Some(version) { fail conflict() }
-    client.edit(mut c, id, body)?
+    client.edit_for(mut c, s.editor, id, body)?
     s.target = id
     s.submitted = body
     s.saveKey = ctx.key.clone()
@@ -110,8 +120,13 @@ priv fn write(mut s: State, mut c: client.State, ctx: gmview.Context, move id: s
     })
 }
 
-priv fn save_setup(mut s: State, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
-    if composing(s.setup) { fail contract.Problem { kind: "invalid.params" } }
+priv fn valid_setup(setup: Setup) -> bool {
+    let name = setup.name.value.trim()
+    !name.is_empty() && name.len() <= 128 && setup.clue.value.len() <= 2048 && setup.answer.value.len() <= 2048
+}
+
+priv fn save_setup(mut s: Page, mut c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {
+    if composing(s.setup) || !valid_setup(s.setup) { fail contract.Problem { kind: "invalid.params" } }
     if stale(s, c) { fail conflict() }
     let body = setup_body(s)
     if body == s.setup.base.body { fail contract.Problem { kind: "invalid.params" } }

@@ -1,0 +1,272 @@
+namespace artwork;
+
+/// Owner-only. Keep geometry and masks, without GM names, references,
+/// nonselected markers, private pixels or a path back to changing sources.
+@derive(std.Json)
+pub struct Basis {
+    pub geometry: maps.MapRecord,
+    pub fogId: str,
+    pub fog: maps.Fog,
+    pub bounds: maps.Fog,
+    pub reveal: bool,
+    pub token: str,
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub radius: u64 = 0,
+}
+
+pub struct LiveSelection {
+    pub token: str = "",
+    pub reveal: bool = false,
+    pub bounds: Vec<Vec<u64>> = [],
+    pub art: Vec<str> = [],
+    pub omitImage: bool = false,
+}
+
+pub struct LiveMap {
+    pub basis: Basis,
+    pub exposed: str,
+    pub pixels: str,
+    pub dependencies: Map<str, str>,
+}
+
+priv fn mask_for(rows: Map<str, contract.Row>, id: str, mut deps: Map<str, str>)
+    -> (str, maps.Fog) fails { contract.Problem } {
+    guard(rows, "links$id", mut deps, true)?
+    for row in rows.values_view() {
+        if !row.id.starts_with("fog:") || row.body == "null" { continue }
+        let fog = parse<maps.Fog>(row.body)?
+        if fog.map != id { continue }
+        guard(rows, row.id, mut deps, false)?
+        return (row.id.clone(), maps.Fog { map: id.clone(), cells: fog.cells })
+    }
+    fail denied()
+}
+
+/// Approve exactly one actor or a reveal or both. No scan or lower layer
+/// is read unless selected. The second review shows the ground under the
+/// initial token too. Outside the selected region keep only opaque fill.
+pub fn live_map(
+    rows: Map<str, contract.Row>, id: str, selection: LiveSelection,
+    read: str -> Result<Vec<u8>, contract.Problem>,
+) -> LiveMap fails { contract.Problem } {
+    let token = selection.token
+    let reveal = selection.reveal
+    if !id.starts_with("map:") || (!reveal && token.is_empty()) { fail denied() }
+    let .Some(map) = rows.get_view(id) else { fail denied() }
+    maps.validate(rows)?
+    let m = parse<maps.MapRecord>(map.body)?
+    dimensions(m.width, m.height)?
+    let layer = structure.public_parts(rows, id)?
+    guard(rows, id, mut layer.dependencies, false)?
+    let (fogId, fog) = mask_for(rows, id, mut layer.dependencies)?
+    let b = Basis {
+        geometry: maps.MapRecord {
+            name: "", width: m.width, height: m.height, originX: m.originX, originY: m.originY,
+            gridSize: m.gridSize, snap: m.snap, fogWidth: m.fogWidth, fogHeight: m.fogHeight,
+        },
+        fogId, fog, bounds: maps.bounds(m, id, selection.bounds)?, reveal, token: token.clone(),
+    }
+    if !token.is_empty() {
+        if !token.starts_with("token:") { fail denied() }
+        guard(rows, token, mut layer.dependencies, false)?
+        let .Some(row) = rows.get_view(token) else { fail denied() }
+        let t = parse<maps.Token>(row.body)?
+        if t.map != id || t.hidden || !public_target(rows, t.target, mut layer.dependencies)? { fail denied() }
+        b.x = t.x
+        b.y = t.y
+        b.radius = std.num.min(m.width, m.height) / 80
+        footprint(b, maps.Point { x: t.x, y: t.y })?
+    }
+    let image = layered_base(rows, id, m, selection.omitImage, selection.art, layer.parts,
+        mut layer.dependencies, read)?
+    for y in 0..m.height {
+        for x in 0..m.width {
+            if (!b.bounds.cells.is_empty() && !open_pixel(m, b.bounds, x, y)) ||
+                (!reveal && !open_pixel(m, b.fog, x, y)) {
+                color(mut image.rgb, m.width, x, y, COVER)
+            }
+        }
+    }
+    let pixels = live_frame(b, image.rgb, .None)?
+    LiveMap { basis: b, exposed: std.text.to_hex(image.rgb), pixels, dependencies: layer.dependencies }
+}
+
+priv const COVER: u64 = 0x112c2d
+priv const INK: u64 = 0x00665e
+priv const LIGHT: u64 = 0xffffff
+
+priv fn color(mut rgb: Vec<u8>, width: u64, x: u64, y: u64, value: u64) {
+    let i = (y * width + x) * 3
+    rgb[i] = (value >> 16).to_u8()
+    rgb[i + 1] = ((value >> 8) & 255).to_u8()
+    rgb[i + 2] = (value & 255).to_u8()
+}
+
+priv fn allowed(b: Basis, x: u64, y: u64, w: u64, h: u64) -> bool {
+    let m = b.geometry
+    if x >= m.width || y >= m.height || w > m.width - x || h > m.height - y { return false }
+    // A source pixel can straddle multiple cells, even at unit zoom.
+    let left = x * m.fogWidth / m.width
+    let right = ((x + w) * m.fogWidth + m.width - 1) / m.width
+    let top = y * m.fogHeight / m.height
+    let bottom = ((y + h) * m.fogHeight + m.height - 1) / m.height
+    for row in top..bottom {
+        for col in left..right {
+            if !maps.revealed(m, b.fog, col, row) ||
+                (!b.bounds.cells.is_empty() && !maps.revealed(m, b.bounds, col, row)) { return false }
+        }
+    }
+    true
+}
+
+priv fn footprint(b: Basis, p: maps.Point) fails { contract.Problem } {
+    let r = b.radius
+    if p.x < r || p.y < r || !allowed(b, p.x - r, p.y - r, r * 2 + 1, r * 2 + 1) {
+        fail denied()
+    }
+}
+
+priv fn gap(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+pub fn center(p: maps.Point) -> maps.Sample {
+    maps.Sample { x: p.x.to_f64() + 0.5, y: p.y.to_f64() + 0.5 }
+}
+
+priv fn pixel(b: Basis, sample: maps.Sample) -> maps.Point fails { contract.Problem } {
+    if !(sample.x >= 0.0 && sample.y >= 0.0 && sample.x < b.geometry.width.to_f64() &&
+        sample.y < b.geometry.height.to_f64()) { fail denied() }
+    maps.Point { x: sample.x.to_u64(), y: sample.y.to_u64() }
+}
+
+/// Traverse the true pointer segment before snapping. Rounding first can
+/// move a crossing onto a different row. Recompute distances from the
+/// start to avoid accumulated error. At uncertain corners check both
+/// neighbors, while still advancing in boundary order.
+pub fn check_pointer(b: Basis, start: maps.Sample, end: maps.Sample) fails { contract.Problem } {
+    let p = pixel(b, start)?
+    let target = pixel(b, end)?
+    footprint(b, p)?
+    let dx = if start.x < end.x { end.x - start.x } else { start.x - end.x }
+    let dy = if start.y < end.y { end.y - start.y } else { start.y - end.y }
+    while p != target {
+        let next = p
+        if p.x != target.x { next.x = if p.x < target.x { p.x + 1 } else { p.x - 1 } }
+        if p.y != target.y { next.y = if p.y < target.y { p.y + 1 } else { p.y - 1 } }
+        if p.x != target.x && p.y != target.y {
+            let tx = dy * (if next.x > p.x { next.x.to_f64() - start.x } else { start.x - p.x.to_f64() })
+            let ty = dx * (if next.y > p.y { next.y.to_f64() - start.y } else { start.y - p.y.to_f64() })
+            let error = (tx + ty) * 1.0e-13
+            if tx <= ty + error && ty <= tx + error {
+                footprint(b, maps.Point { x: next.x, y: p.y })?
+                footprint(b, maps.Point { x: p.x, y: next.y })?
+            }
+            if tx > ty { next.x = p.x }
+            if ty > tx { next.y = p.y }
+        }
+        p = next
+        footprint(b, p)?
+    }
+}
+
+pub fn check_path(b: Basis, start: maps.Point, end: maps.Point) fails { contract.Problem } {
+    check_pointer(b, center(start), center(end))?
+}
+
+priv fn counter(b: Basis, mut rgb: Vec<u8>, text: str) {
+    let m = b.geometry
+    let scale = std.num.max(1, std.num.min(m.width, m.height) / 360)
+    let w = (text.len() * 6 + 3) * scale
+    let h = 11 * scale
+    if w > m.width || h > m.height { return }
+    let x = std.num.min(m.width - w, std.num.max(b.x, w / 2) - w / 2)
+    let offset = b.radius + 2 * scale
+    let y = if b.y >= h + offset { b.y - h - offset } else { b.y + offset }
+    if !allowed(b, x, y, w, h) { return }
+    for v in 0..h {
+        for u in 0..w { color(mut rgb, m.width, x + u, y + v, COVER) }
+    }
+    for i in 0..text.len() {
+        let bits = GLYPHS[text.byte(i).to_u64() - 32]
+        for v in 0..7 * scale {
+            for u in 0..5 * scale {
+                if ((bits >> ((6 - v / scale) * 8 + 4 - u / scale)) & 1) != 0 {
+                    color(mut rgb, m.width, x + (2 + i * 6) * scale + u, y + 2 * scale + v, LIGHT)
+                }
+            }
+        }
+    }
+}
+
+/// A clipped ruler in public map pixels, never an actor name, private
+/// scale or GM-provided measurement. Small planes retain the line alone.
+priv fn ruler(b: Basis, start: maps.Point, mut rgb: Vec<u8>) fails { contract.Problem } {
+    if start.x == b.x && start.y == b.y { return }
+    check_path(b, start, maps.Point { x: b.x, y: b.y })?
+    let dx = gap(start.x, b.x)
+    let dy = gap(start.y, b.y)
+    let steps = std.num.max(dx, dy)
+    for i in 0..steps {
+        let x = (start.x * (steps - i) + b.x * i + steps / 2) / steps
+        let y = (start.y * (steps - i) + b.y * i + steps / 2) / steps
+        let at = (y * b.geometry.width + x) * 3
+        let luma = 54 * rgb[at].to_u64() + 183 * rgb[at+1].to_u64() + 19 * rgb[at+2].to_u64()
+        color(mut rgb, b.geometry.width, x, y, if luma < 128 * 256 { LIGHT } else { COVER })
+    }
+    let length = ((dx * dx + dy * dy).to_f64().sqrt() + 0.5).to_u64()
+    counter(b, mut rgb, "$length px")
+}
+
+priv fn cover(b: Basis, mut rgb: Vec<u8>) fails { contract.Problem } {
+    let m = b.geometry
+    if rgb.len() != m.width * m.height * 3 { fail invalid() }
+    for y in 0..m.height {
+        for x in 0..m.width {
+            if !open_pixel(m, b.fog, x, y) { color(mut rgb, m.width, x, y, COVER) }
+        }
+    }
+}
+
+priv fn finish_frame(b: Basis, move rgb: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
+    let m = b.geometry
+    if !b.token.is_empty() {
+        footprint(b, maps.Point { x: b.x, y: b.y })?
+        if origin is .Some(p) { ruler(b, p, mut rgb)? }
+        let r = b.radius
+        for y in b.y - r..=b.y + r {
+            for x in b.x - r..=b.x + r {
+                let dx = gap(b.x, x)
+                let dy = gap(b.y, y)
+                let squared = dx * dx + dy * dy
+                if squared <= r * r {
+                    color(mut rgb, m.width, x, y, if squared * 4 > r * r * 3 { LIGHT } else { INK })
+                }
+            }
+        }
+    }
+    std.text.to_hex(rgb)
+}
+
+priv fn live_frame(b: Basis, exposed: Vec<u8>, origin: Option<maps.Point>) -> str fails { contract.Problem } {
+    let rgb = exposed.clone()
+    cover(b, mut rgb)?
+    finish_frame(b, move rgb, origin)?
+}
+
+/// A token gesture needs only the open pixels. Resolve its fixed mask
+/// once, before the first sample, and drop even eligible concealed art.
+pub struct Ground {
+    priv rgb: Vec<u8>,
+    priv moving: bool,
+}
+
+pub fn ground(b: Basis, exposed: str, moving: bool) -> Ground fails { contract.Problem } {
+    let rgb = std.text.from_hex(exposed) catch { std.Malformed { .. } => fail invalid() }
+    if moving { cover(b, mut rgb)? }
+    Ground { rgb, moving }
+}
+
+pub fn Ground.frame(g: Ground, b: Basis, origin: Option<maps.Point>) -> str fails { contract.Problem } {
+    if !g.moving { return live_frame(b, g.rgb, .None)? }
+    finish_frame(b, g.rgb.clone(), origin)?
+}

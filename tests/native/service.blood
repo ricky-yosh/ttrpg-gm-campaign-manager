@@ -190,6 +190,7 @@ priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env 
     let t = start_trial(root,.Lab,true)
     match name {
         "contract" => check_contract(mut t),
+        "preview" => preview_trial(mut t),
         "malformed" => malformed(mut t),
         "watch" => service_watch(mut t),
         "faults" => service_faults(mut t),
@@ -198,6 +199,8 @@ priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env 
         "cutoff" => service_cutoff(mut t),
         "expired" => expired_token(mut t),
         "fog-pages" => fog_pages(mut t),
+        "access" => access_trial(mut t),
+        "map-art" => map_art_trial(mut t),
         _ => { assert false },
     }
     assert t.stop().is_empty()

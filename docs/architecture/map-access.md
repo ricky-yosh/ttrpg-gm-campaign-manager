@@ -2,11 +2,50 @@
 
 [Architecture](README.md) · [Q14](matrix.md#q14) · [Q54](matrix.md#q54) · [Q55](matrix.md#q55) · [Source audit](../audit/maps.md)
 
-**Accepted, pending.** An authorized ordinary caller can inspect, edit and
-reverse private map work. Give each operation its own discoverable contract
-and enforce it in the [owner](owner.md). The beta's broad method grants and
-shared local identity cannot establish this narrower authority.
-The binding mechanism remains open. In particular the [current scan flag](../audit/maps.md#where-access-can-leak) is writable through ordinary edits.
+**Accepted, qualification pending.** An authorized ordinary caller can
+inspect, edit and reverse private map work. The [owner](owner.md) enforces
+each operation independently. See [private map permissions](../../cmd/campaign/README.md#private-map-permissions)
+for delegated CLI sessions and the [source audit](../audit/maps.md#where-access-can-leak)
+for the baseline.
+
+### Caller and policy
+
+The owner checks the local IPC peer and binds sessions to the private
+installation, package, campaign, epoch and owner instance. By default the
+local account is one caller. A client may request fewer capabilities.
+Other processes on that account retain the same local trust. This does
+not protect against code with direct access to the account or its files.
+
+Only inherited GM control with linked GM data can inspect or change the
+policy (`access.status`, `access.restrict`), issue a delegation
+(`access.grant`) or withdraw one (`access.revoke`). The package stores the
+mode and policy generation. Switching modes expires ordinary connections,
+pending replies, subscriptions, transfers, cursors and proofs. After a
+restricted restart only discovery and GM launch remain available without
+a fresh delegation. Every delegation is held by that owner until revoked,
+the mode changes or the owner exits.
+
+In the private GM window, Settings sends `access.status` with an empty
+object and `access.restrict` with the confirmed `restricted` boolean.
+`access.grant` carries a list of capability names, a list of rules and
+`handoff: true`. Check the reviewed request and the host generation before
+sending. The owner returns the caller ID and a one-use pipe path. The pipe
+lives under the account's protected runtime directory. The proof exists
+only in memory. Reading consumes its bytes. The owner closes and removes
+the pipe on delivery, revocation, policy change or exit. Unclaimed grants
+expire in two minutes or on control loss. A new lock winner retires stale
+names after a crash. An inherited controller that already has a private
+recipient can request the binding directly. `access.revoke` uses only the
+caller ID. No ordinary endpoint issues, revokes or restores grants.
+
+Use exact operation and stable target IDs in each rule. An omitted field
+covers that target's fields. An omitted version covers the history of that
+target. Media grants always name a version. A delegation cannot request
+control or a full feed. The owner binds retry receipts to the original
+caller, policy, negotiated grants and rules. Only the owner-issued binding
+may resume the same delegated caller on a new connection. The actor label
+is descriptive. Eligibility changes require an explicit trusted Save over
+the inherited channel and cannot be restored by reversing history.
 
 ## From discovery to commit
 

@@ -1,0 +1,183 @@
+namespace gmpuzzle
+
+/// One controller per GM. Pages belong to stable editor identities. Only
+/// the page that launched a game may play it, stage it or receive its result.
+pub struct State {
+    priv pages: Vec<Page>,
+    priv active: u64 = 0,
+}
+
+pub fn open() -> State { open_for(0) }
+pub fn open_for(editor: u64) -> State { State { pages: [Page { editor }] } }
+pub fn bound_editor(s: State) -> u64 { s.pages[s.active].editor }
+
+priv fn index_of(s: State, editor: u64) -> Option<u64> {
+    for i in 0..s.pages.len() {
+        if s.pages[i].editor == editor { return .Some(i) }
+    }
+    .None
+}
+
+priv fn blank(s: State, editor: u64) -> Page {
+    let current = s.pages[s.active]
+    Page { editor, online: current.online, revoked: current.revoked }
+}
+
+pub fn bind(mut s: State, editor: u64) {
+    if index_of(s, editor) is .Some(i) { s.active = i; return }
+    let page = blank(s, editor)
+    s.active = s.pages.len()
+    s.pages.push(move page)
+}
+
+priv fn in_play(p: Page) -> bool {
+    !p.game.session.is_empty() || p.pending.starts_with("puzzle.")
+}
+
+priv fn game_index(s: State) -> Option<u64> {
+    for i in 0..s.pages.len() {
+        if in_play(s.pages[i]) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn game_editor(s: State) -> u64 {
+    if game_index(s) is .Some(i) { return s.pages[i].editor }
+    bound_editor(s)
+}
+
+pub fn dirty(s: State) -> bool {
+    for p in s.pages { if page_dirty(p) { return true } }
+    false
+}
+
+pub fn dirty_for(s: State, editor: u64) -> bool {
+    index_of(s, editor) is .Some(i) && page_dirty(s.pages[i])
+}
+
+pub fn busy(s: State) -> bool {
+    for p in s.pages { if in_play(p) || !p.pending.is_empty() { return true } }
+    false
+}
+
+pub fn busy_for(s: State, editor: u64) -> bool {
+    index_of(s, editor) is .Some(i) && (in_play(s.pages[i]) || !s.pages[i].pending.is_empty())
+}
+
+pub fn composing_for(s: State, editor: u64) -> bool {
+    let .Some(i) = index_of(s, editor) else { return false }
+    let p = s.pages[i]
+    p.input.composing || composing(p.setup) || !p.text.marked_line.is_empty()
+}
+
+/// After the caller has obtained Save or Discard and checked client work.
+/// Native detach and return preserve the same editor and never call this.
+pub fn retire(mut s: State, editor: u64) {
+    let .Some(i) = index_of(s, editor) else { return }
+    if busy_for(s, editor) || composing_for(s, editor) { return }
+    if s.pages.len() == 1 {
+        s.pages[0] = blank(s, 0)
+        return
+    }
+    let .Ok(_) = try s.pages.swap_remove(i) else { return }
+    if s.active == i { s.active = 0 }
+    else if s.active == s.pages.len() { s.active = i }
+}
+
+pub fn selected(s: State) -> str { source(s.pages[s.active]) }
+
+pub fn selected_for(s: State, editor: u64) -> str {
+    let .Some(i) = index_of(s, editor) else { return "" }
+    source(s.pages[i])
+}
+
+pub fn lost(mut s: State) {
+    for p in mut s.pages { revoke(mut p) }
+}
+
+pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
+    if c.isolated || c.shielded { lost(mut s); return }
+    for p in s.pages {
+        if !p.campaign.is_empty() && (ctx.campaign != p.campaign || ctx.epoch != p.epoch) {
+            lost(mut s)
+            return
+        }
+    }
+    let online = !c.cache.stale && !c.cache.blocked && ctx.generation != 0 &&
+        !ctx.campaign.is_empty() && !ctx.epoch.is_empty()
+    for p in mut s.pages {
+        p.online = online && !p.revoked
+        if p.online && in_play(p) && stale(p, c) {
+            p.invalidated = p.pending.starts_with("puzzle.")
+            ended(mut p, "conflict.version")
+        }
+    }
+}
+
+pub fn suspend(mut s: State) -> gmview.Effect {
+    let .Some(i) = game_index(s) else { return .None }
+    suspend_page(mut s.pages[i])
+}
+
+pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
+    let .Some(i) = game_index(s) else { return .None }
+    poll_page(mut s.pages[i], nowMs)
+}
+
+pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg)
+    -> gmview.Effect fails { contract.Problem } {
+    refresh(mut s, c, ctx)
+    if (msg is .Start | .Launch(_) | .Play(_)) && game_index(s) is .Some(i) && i != s.active {
+        fail contract.Problem { kind: "puzzle.state" }
+    }
+    if msg is .SaveSetup | .Save { .. } {
+        for p in s.pages {
+            if p.editor != bound_editor(s) && p.pending == "campaign.edit" {
+                fail contract.Problem { kind: "owner.busy" }
+            }
+        }
+    }
+    update_page(mut s.pages[s.active], mut c, ctx, move msg)?
+}
+
+pub fn can_save_close(s: State, editor: u64) -> bool {
+    let .Some(i) = index_of(s, editor) else { return false }
+    let p = s.pages[i]
+    if !p.online || p.revoked || !p.pending.is_empty() || composing_for(s, editor) { return false }
+    if p.result { return !p.destination.is_empty() && !p.text.value.trim().is_empty() }
+    p.setup.editing && setup_body(p) != p.setup.base.body && valid_setup(p.setup)
+}
+
+/// A close prompt authorizes the same guarded write as Save. It never
+/// chooses a session for an optional result, or saves the active game.
+pub fn save_close(mut s: State, mut c: client.State, ctx: gmview.Context)
+    -> gmview.Effect fails { contract.Problem } {
+    if !can_save_close(s, bound_editor(s)) { fail contract.Problem { kind: "invalid.params" } }
+    let p = s.pages[s.active]
+    let msg = if p.result { Msg.Save { session: p.destination.clone(), version: p.version.clone() } }
+        else { Msg.SaveSetup }
+    update(mut s, mut c, ctx, move msg)?
+}
+
+pub fn reply_for(mut s: State, editor: u64, result: gmview.Reply) fails { contract.Problem } {
+    let .Some(i) = index_of(s, editor) else { return }
+    if result.method != s.pages[i].pending { return }
+    if result.method.starts_with("puzzle.") && (result.error == "access.denied" || result.error == "write.uncertain") {
+        lost(mut s)
+        return
+    }
+    receive(mut s.pages[i], result)?
+}
+
+/// The desktop serializes the private game and the campaign write channels.
+/// A late status for a cancelled game cannot retarget a different page.
+pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method.is_empty() { return }
+    for i in 0..s.pages.len() {
+        if result.method == s.pages[i].pending {
+            let editor = s.pages[i].editor
+            reply_for(mut s, editor, result)?
+            return
+        }
+    }
+}

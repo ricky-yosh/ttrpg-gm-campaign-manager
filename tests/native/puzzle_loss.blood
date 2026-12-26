@@ -36,7 +36,10 @@ priv fn puzzle_faults(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
             event("helper-exit",obj().s("reason",fault).put("reviewed",flag(reviewed)).n("elapsedMs",now()-started))
             assert t.control.get("puzzle.status") == puzzle_status("",0,0,false)
             t.control.deny("presenter.stage",t.token().s("source",source),"conflict.version")
-            if reviewed { t.control.deny("presenter.resume",proof,"presenter.state") }
+            if reviewed {
+                t.control.deny("presenter.resume",proof,"presenter.state")
+                paused = paused.n("sequence",paused.num("sequence")+2)
+            }
             assert t.status() == paused && t.state() == before
             t.quiet()
         }

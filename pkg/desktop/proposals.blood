@@ -1,0 +1,260 @@
+namespace desktop;
+
+/// Only this window constructs proposal requests. Neither form effects nor
+/// caller-provided JSON can invoke a decision on the inherited control link.
+priv enum ProposalMsg {
+    Inbox(u64, ui.Id)
+    Inspect(u64, contract.ProposalSummary, ui.Id)
+    Keep(u64, str)
+    Expand(u64, str)
+    Decide(u64, bool)
+    Refresh(u64)
+    Dismiss(u64)
+}
+
+@derive(std.Json)
+priv struct ProposalList { cursor: str }
+
+@derive(std.Json)
+priv struct Comparison {
+    offer: str,
+    version: str,
+    host: str,
+    editor: str,
+    excluded: Vec<str> = [],
+    close: bool = false,
+}
+
+@derive(std.Json)
+priv struct ProposalCommand {
+    campaign: str,
+    epoch: str,
+    key: str,
+    offer: str,
+    version: str,
+    @std.Json(omit_empty: true) host: str = "",
+    @std.Json(omit_empty: true) editor: str = "",
+    @std.Json(omit_empty: true) review: str = "",
+    @std.Json(omit_empty: true) digest: str = "",
+}
+
+@derive(std.Json)
+priv struct ProposalLookup {
+    key: str,
+    @std.Json(omit_empty: true) accepted: Option<bool> = .None,
+}
+
+priv struct ProposalPanel {
+    ticket: Ticket,
+    focus: ui.Id,
+    summary: Option<contract.ProposalSummary> = .None,
+    request: Option<Comparison> = .None,
+    issued: bool = false,
+    compare: bool = false,
+    detail: Option<contract.ProposalReview> = .None,
+    versions: Vec<str> = [],
+    expanded: Vec<str> = [],
+    message: str = "",
+}
+
+@derive(Copy, std.Eq)
+priv enum DecisionPhase { Queued, Sent, Unconfirmed, Checking, Applying }
+
+priv struct ProposalDecision {
+    command: ProposalCommand,
+    target: str,
+    dependencies: Vec<str>,
+    accepted: bool,
+    phase: DecisionPhase = .Queued,
+    before: u64 = 0,
+    revision: u64 = 0,
+    lookup: bool = false,
+}
+
+priv struct Proposals {
+    scope: str = "",
+    stored: str = "",
+    storeBlocked: bool = false,
+    connection: u64 = 0,
+    cursor: u64 = 0,
+    reload: bool = true,
+    page: contract.ProposalPage = contract.ProposalPage {},
+    offers: Vec<contract.ProposalSummary> = [],
+    unavailable: bool = false,
+    panel: Option<ProposalPanel> = .None,
+    close: Option<Comparison> = .None,
+    stamp: u64 = 0,
+    comparing: u64 = 0,
+    pending: Option<ProposalDecision> = .None,
+}
+
+priv fn proposal_online(s: State) -> bool {
+    s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated && !s.c.cache.blocked &&
+        !s.c.cache.stale && s.ctx.generation != 0 && !s.ctx.campaign.is_empty() && !s.ctx.epoch.is_empty()
+}
+
+priv fn proposal_host(s: State, t: Ticket) -> bool {
+    proposal_online(s) && t.editor != 0 && accepts(s, t) &&
+        gmlayout.binding(s.layout, t.editor).kind == .Records
+}
+
+/// Erase the comparison first, including any already queued intention.
+priv fn proposal_close(mut p: Proposals) {
+    if p.panel.take() is .Some(panel) && panel.issued && panel.request is .Some(request) {
+        p.close = .Some(Comparison { close: true, ..request })
+    }
+    if p.pending is .Some(d) && d.phase == .Queued { p.pending = .None }
+    p.stamp += 1
+}
+
+priv fn proposal_cancel(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    let .Some(panel) = s.proposals.panel else { return false }
+    let t = s.hosts.dispatch
+    if t.host != panel.ticket.host || t.generation != panel.ticket.generation ||
+        (t.editor == 0 && gmlayout.active(s.layout) != panel.ticket.editor) ||
+        (t.editor != 0 && t != panel.ticket) || !proposal_host(s, panel.ticket) ||
+        client.composing(s.c, panel.ticket.editor) { return false }
+    cmds.focus(panel.focus)
+    proposal_close(mut s.proposals)
+    true
+}
+
+priv fn proposal_long(field: contract.ProposalField) -> bool {
+    field.current.len() > 320 || field.proposed.len() > 320 || field.base.len() > 320 || field.result.len() > 320
+}
+
+priv fn proposal_valid(detail: contract.ProposalReview, excluded: Vec<str>) -> bool {
+    if detail.summary.blocked || !detail.dependencies.contains(detail.summary.target) ||
+        detail.fields.is_empty() || detail.fields.len() > 3 || detail.excluded.len() != excluded.len() ||
+        detail.selected.len() + detail.excluded.len() != detail.fields.len() { return false }
+    let seen: Vec<str> = []
+    let allowed: Vec<str> = ["name", "text", "links", "session", "affiliation"]
+    for field in detail.fields {
+        let name = field.name
+        if !allowed.contains(name) || seen.contains(name) ||
+            detail.excluded.contains(name) != excluded.contains(name) ||
+            detail.excluded.contains(name) == detail.selected.contains(name) { return false }
+        if !detail.stale && !detail.deleted {
+            if field.current != field.base || field.result != (if detail.selected.contains(name) {
+                field.proposed
+            } else { field.current }) { return false }
+        }
+        seen.push(name.clone())
+    }
+    true
+}
+
+priv fn proposal_ready(s: State, p: ProposalPanel, accept: bool) -> bool {
+    let .Some(offer) = p.summary else { return false }
+    if !proposal_host(s, p.ticket) || s.proposals.storeBlocked || s.proposals.scope.is_empty() ||
+        !client.ready(s.c) || client.composing(s.c, p.ticket.editor) ||
+        s.ctx.generation != s.proposals.connection || !s.proposals.offers.contains(offer) ||
+        s.writing || (s.ordinary is .Some(work) && writing(work.effect)) { return false }
+    if !accept { return true }
+    let .Some(detail) = p.detail else { return false }
+    if offer.blocked || detail.summary != offer || detail.stale || detail.deleted || detail.selected.is_empty() ||
+        detail.review.is_empty() || detail.digest.is_empty() || s.c.cache.cursor != s.proposals.cursor ||
+        client.overlaps(s.c, detail.dependencies) { return false }
+    for field in detail.fields {
+        if proposal_long(field) && !p.expanded.contains(field.name) { return false }
+    }
+    true
+}
+
+priv fn proposal_begin(mut s: State, move summary: contract.ProposalSummary, focus: ui.Id) {
+    proposal_close(mut s.proposals)
+    let t = s.hosts.dispatch
+    if s.notice == "Change accepted · Saved" || s.notice == "Proposal rejected" { s.notice = "" }
+    let panel = ProposalPanel { ticket: t, focus, summary: .Some(summary.clone()) }
+    if summary.blocked {
+        panel.message = "Author unavailable. Only rejection is allowed."
+    } else if client.has_draft(s.c, summary.target) {
+        panel.message = "Finish the overlapping draft, then review again."
+    } else {
+        panel.request = .Some(Comparison {
+            host: "${s.session}-${t.host}-${t.generation}",
+            editor: "${s.session}-${t.editor}-${s.serial}",
+            offer: summary.offer, version: summary.version,
+        })
+        panel.compare = true
+    }
+    s.proposals.panel = .Some(move panel)
+}
+
+priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg>) {
+    let t = s.hosts.dispatch
+    if !proposal_host(s, t) || s.proposals.connection != s.ctx.generation || client.composing(s.c, t.editor) { return }
+    if m is .Dismiss(stamp) {
+        if stamp == s.proposals.stamp { let _ = proposal_cancel(mut s, mut cmds) }
+        return
+    }
+    if m is .Refresh(stamp) {
+        if stamp != s.proposals.stamp { return }
+        s.proposals.reload = true
+        if s.proposals.pending is .Some(d) && d.phase == .Unconfirmed {
+            s.proposals.pending = .Some(ProposalDecision { lookup: true, ..d.clone() })
+        }
+        return
+    }
+    if s.proposals.pending.is_some() || !client.ready(s.c) { return }
+    if m is .Inbox(stamp, bar) {
+        if stamp != s.proposals.stamp { return }
+        let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("inbox") }
+        cmds.focus(bar.child("close"))
+        proposal_close(mut s.proposals)
+        s.proposals.panel = .Some(ProposalPanel { ticket: t, focus })
+        s.proposals.reload = true
+        return
+    }
+    if m is .Inspect(stamp, offer, bar) {
+        if stamp != s.proposals.stamp || !s.proposals.offers.contains(offer) { return }
+        let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("review") }
+        proposal_begin(mut s, offer.clone(), focus)
+        cmds.focus(bar.child("close"))
+        return
+    }
+    let .Some(panel) = s.proposals.panel.clone() else { return }
+    let .Some(summary) = panel.summary.clone() else { return }
+    if panel.ticket != t { return }
+    if m is .Decide(stamp, accept) {
+        if stamp != s.proposals.stamp || s.ctx.key.is_empty() || !s.proposals.stored.is_empty() ||
+            !proposal_ready(s, panel, accept) { return }
+        let command = ProposalCommand { campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(),
+            key: s.ctx.key.clone(), offer: summary.offer.clone(), version: summary.version.clone() }
+        let dependencies: Vec<str> = []
+        if accept {
+            let .Some(detail) = panel.detail else { return }
+            let .Some(request) = panel.request else { return }
+            command.host = request.host.clone()
+            command.editor = request.editor.clone()
+            command.review = detail.review.clone()
+            command.digest = detail.digest.clone()
+            dependencies = detail.dependencies.clone()
+        }
+        s.notice = ""
+        s.proposals.pending = .Some(ProposalDecision {
+            command, target: summary.target, dependencies, accepted: accept, before: s.c.cache.cursor,
+        })
+        return
+    }
+    let .Some(detail) = panel.detail else { return }
+    if m is .Expand(stamp, name) && stamp == s.proposals.stamp {
+        for field in detail.fields {
+            if field.name == name && proposal_long(field) && !panel.expanded.contains(name) {
+                panel.expanded.push(name.clone())
+            }
+        }
+    } else if m is .Keep(stamp, name) && stamp == s.proposals.stamp && !detail.stale && !detail.deleted {
+        let .Some(request) = panel.request.clone() else { return }
+        if detail.excluded.contains(name) {
+            request.excluded = detail.excluded.filter { field => field != name }
+        } else if detail.selected.contains(name) {
+            request.excluded.push(name.clone())
+        } else { return }
+        panel.request = .Some(move request)
+        panel.detail = .None
+        panel.compare = true
+    } else { return }
+    s.proposals.stamp += 1
+    s.proposals.panel = .Some(move panel)
+}

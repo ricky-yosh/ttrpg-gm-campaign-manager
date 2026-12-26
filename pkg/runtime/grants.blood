@@ -1,0 +1,203 @@
+namespace runtime;
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Mode { restricted: bool }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Delegate {
+    capabilities: Vec<str>,
+    rules: Vec<wire.Rule>,
+    handoff: bool = false,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Revoke { caller: str }
+
+@derive(std.Json)
+priv struct Issued {
+    caller: str,
+    binding: wire.Hello,
+}
+
+@derive(std.Json)
+priv struct Delivery { caller: str, pipe: str }
+
+@derive(std.Json)
+priv struct Status {
+    restricted: bool,
+    policy: str,
+    callers: Vec<str>,
+    @std.Json(omit_empty: true) awaiting: str = "",
+    @std.Json(omit_empty: true) pipe: str = "",
+}
+
+priv fn parameters<T: std.Json>(params: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(params) catch { std.json.Bad { .. } => fail problem("invalid.params") }
+}
+
+priv fn basic(grant: str) -> bool {
+    grant == "state.read" || grant == "state.write" || grant == "media.write" || grant == "catalog" ||
+        grant == "media.release"
+}
+
+priv fn issue(mut clients: Sessions, request: Delegate) -> Issued
+    needs { vault.Native } fails { contract.Problem } {
+    if !clients.restricted { fail problem("access.denied") }
+    if clients.scopes.len() >= 1024 || request.capabilities.len() > 128 || request.rules.len() > 1024 {
+        fail problem("limit.exceeded")
+    }
+    if request.capabilities.is_empty() || request.rules.is_empty() { fail problem("invalid.params") }
+    let ops: Set<str> = Set.new()
+    for rule in request.rules {
+        if !request.capabilities.contains(rule.operation) || basic(rule.operation) ||
+            rule.target.is_empty() || rule.target.len() > 129 || rule.field.len() > 64 {
+            fail problem("invalid.params")
+        }
+        if !rule.version.is_empty() { let _ = contract.version(rule.version)? }
+        if rule.operation.starts_with("media.") && rule.version.is_empty() {
+            fail problem("invalid.params")
+        }
+        let _ = ops.insert(rule.operation.clone())
+    }
+    let names: Set<str> = Set.new()
+    for cap in request.capabilities {
+        if !names.insert(cap.clone()) || !clients.owner.capabilities.contains(cap) ||
+            (!basic(cap) && !ops.contains(cap)) { fail problem("invalid.params") }
+        if contract.complete_access(cap) && !basic(cap) || cap == "record.preview" || cap == "terrain.tile" {
+            fail problem("access.denied")
+        }
+    }
+    let binding = clients.owner.clone()
+    binding.capabilities = request.capabilities.clone()
+    binding.proof = vault.nonce()
+    let caller = "delegate-${vault.nonce()}"
+    clients.scopes.insert(binding.proof.clone(), Scope {
+        caller: caller.clone(), grants: request.capabilities.clone(), rules: request.rules.clone(),
+    })
+    Issued { caller, binding }
+}
+
+/// Erase pending IPC output as well as owner-side readers and watches.
+/// Previously committed effects survive, but a queued reply cannot be
+/// delivered on a revoked connection.
+priv fn detach(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner, caller: str)
+    needs { ipc.Native, puzzlerun.Native } {
+    let ids: Vec<u64> = []
+    for session in clients.connections.values_view() {
+        if session.role == "data" && (caller.is_empty() || session.caller == caller) { ids.push(session.id) }
+    }
+    for id in ids {
+        ipc.drop_client(mut server, id)
+        disconnected(mut clients, mut server, mut owner, id)
+    }
+    if !caller.is_empty() { engine.forget_author(mut owner, caller) }
+}
+
+priv fn end_delivery(mut clients: Sessions, mut server: ipc.Server, cancel: bool) needs { ipc.Native } {
+    if clients.delivering.is_empty() { return }
+    let caller = std.mem.take(mut clients.delivering)
+    if cancel { clients.scopes.retain { _, scope => scope.caller != caller } }
+    ipc.end_binding(mut server)
+    clients.deliveryPipe = ""
+    clients.deliveryUntil = 0
+}
+
+priv fn expire_delivery(mut clients: Sessions, mut server: ipc.Server, now: u64) needs { ipc.Native } {
+    if clients.delivering.is_empty() { return }
+    let expired = now >= clients.deliveryUntil
+    if expired || !ipc.binding_pending(server) {
+        end_delivery(mut clients, mut server, expired)
+    }
+}
+
+priv fn manage(mut clients: Sessions, mut server: ipc.Server, mut owner: engine.Owner,
+    session: wire.Session, call: wire.Request) -> str
+    needs { ipc.Native, vault.Native, puzzlerun.Native, std.sys.Fs } fails { contract.Problem } {
+    engine.manage_access(owner, session)?
+    if call.method == "access.grant" {
+        let request = parameters<Delegate>(call.params)?
+        if request.handoff && !clients.delivering.is_empty() { fail problem("owner.busy") }
+        let grant = issue(mut clients, request)?
+        if !request.handoff { return std.json.encode(grant) }
+        let pipe = ipc.offer_binding(mut server, grant.caller, std.json.encode(grant.binding)) catch {
+            e => {
+                let _ = clients.scopes.remove(grant.binding.proof)
+                fail e
+            }
+        }
+        clients.delivering = grant.caller.clone()
+        clients.deliveryPipe = pipe.clone()
+        clients.deliveryUntil = ipc.now_ms().saturating_add(120000)
+        return std.json.encode(Delivery { caller: grant.caller, pipe })
+    }
+    if call.method == "access.revoke" {
+        let caller = parameters<Revoke>(call.params)?.caller
+        if !caller.starts_with("delegate-") { fail problem("invalid.params") }
+        if clients.delivering == caller { end_delivery(mut clients, mut server, true) }
+        clients.scopes.retain { _, scope => scope.caller != caller }
+        detach(mut clients, mut server, mut owner, caller)
+        return "{}"
+    }
+    if call.method == "access.restrict" {
+        let requested = parameters<Mode>(call.params)?.restricted
+        if requested != clients.restricted {
+            engine.set_restricted(mut owner, session, requested)?
+            clients.policy = engine.policy(owner)
+            clients.restricted = requested
+            end_delivery(mut clients, mut server, true)
+            clients.scopes.clear()
+            detach(mut clients, mut server, mut owner, "")
+        }
+    } else if call.method == "access.status" {
+        require_empty(call.params)?
+    } else {
+        fail problem("method.not_found")
+    }
+    // The trusted GM can recover an undelivered handoff after navigating
+    // away while a grant was in flight. This never returns proof bytes.
+    let status = Status {
+        restricted: clients.restricted, policy: clients.policy.clone(), callers: [],
+        awaiting: clients.delivering.clone(), pipe: clients.deliveryPipe.clone(),
+    }
+    for scope in clients.scopes.values_view() {
+        if scope.caller.starts_with("delegate-") { status.callers.push(scope.caller.clone()) }
+    }
+    std.json.encode(status)
+}
+
+priv fn exposed(session: wire.Session, method: str) -> bool {
+    if (method == "record.preview" || method == "terrain.tile") && session.role != "gm-data" { return false }
+    if session.role == "gm-data" && (method == "history.undo" || method == "history.redo" ||
+        method.starts_with("proposal.")) { return false }
+    if !wire.full(session) {
+        if contract.complete_access(method) { return false }
+        if method == "history.query" && (!session.capabilities.contains("state.read") ||
+            !session.capabilities.contains("record.read")) { return false }
+        if method == "npc.get" || method == "record.get" {
+            let whole = false
+            for rule in session.scope.rules {
+                if rule.operation == "record.read" && rule.field.is_empty() &&
+                    (method == "record.get" || rule.target.starts_with("npc:")) { whole = true; break }
+            }
+            if !whole { return false }
+        }
+    }
+    catalog.allowed(method, session.capabilities)
+}
+
+priv fn discovery(session: wire.Session, call: wire.Request) -> str fails { contract.Problem } {
+    if call.method == "catalog.methods" {
+        require_empty(call.params)?
+        let methods: Vec<str> = []
+        for name in catalog.methods() {
+            if exposed(session, name) { methods.push(name.clone()) }
+        }
+        return std.json.encode(methods)
+    }
+    let requested = parameters<Describe>(call.params)?
+    if !exposed(session, requested.method) { fail problem("method.not_found") }
+    catalog.describe(requested.method)?
+}

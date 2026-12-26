@@ -41,6 +41,8 @@ priv fn serve(mut session: remote.Session, generation: u64, input: std.sync.Chan
                 if work.method == "image.import" {
                     // The selected path never crosses the owner socket.
                     gmmedia.upload(mut session, work.params)?
+                } else if work.method == "image.thumbnail" {
+                    gmmedia.thumbnail(mut session, work.params)?
                 } else {
                     remote.request(mut session, work.method, work.params)?
                 }

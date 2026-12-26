@@ -1,0 +1,405 @@
+namespace engine
+
+priv struct Table {
+    gm: wire.Session,
+    data: wire.Session,
+    player: presenter.Receiver = presenter.Receiver.new(),
+}
+
+priv fn control_call<T: std.Json>(mut owner: Owner, gm: wire.Session, action: str, request: T) -> presenter.Status
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let result = route(mut owner, gm, "presenter.$action", std.json.encode(request), 100) { _key => .None }?
+    decode<presenter.Status>(result)?
+}
+
+/// The fixture fits one chunk. Check both the envelope and the actual
+/// applied plane before acknowledging through the owner entry point.
+priv fn apply_output(mut owner: Owner, mut table: Table) -> str needs { vault.Native } fails { contract.Problem } {
+    let frames = take_output(mut owner)
+    assert frames.len() == 1
+    let frame = frames[0]
+    assert !frame.contains("PRIVATE") && !frame.contains("token:") && !frame.contains("map:")
+    let display = presenter.receive(mut table.player, frame, 100) { value => vault.digest(value) }?
+    assert !display.ack.is_empty()
+    presenter.applied(mut table.player, display.ack, 100)?
+    ack(mut owner, display.ack, 100)?
+    presenter.image(table.player).pixels
+}
+
+priv fn authorize_map(mut owner: Owner) -> Table
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let gm = test_client(owner)
+    gm.role = "gm"
+    gm.caller = "gm-1"
+    gm.capabilities = ["gm.control"]
+    connected(mut owner, gm)?
+    let data = test_client(owner)
+    data.id = 2
+    data.caller = gm.caller.clone()
+    data.role = "gm-data"
+    connected(mut owner, data)?
+    let edit = test_edit(data, "setup", [
+        contract.Put { id: "map:m", body: r#"{"name":"PRIVATE","width":4,"height":4,"fogWidth":4,"fogHeight":4}"# },
+        contract.Put { id: "fog:f", body: r#"{"map":"map:m","cells":"f800"}"# },
+        contract.Put { id: "token:t", body: r#"{"map":"map:m","hidden":false,"x":0,"y":0,"label":"PRIVATE"}"# },
+        contract.Put { id: "token:trap", body: r#"{"map":"map:m","hidden":true,"x":1,"y":1,"label":"PRIVATE"}"# },
+    ])
+    let _ = submit(mut owner, data, edit)?
+    let table = Table { gm: gm.clone(), data }
+    let s = control_call(mut owner, gm, "start", presenter.Start { deadline: 5100 })?
+    assert s.mode == "starting" && apply_output(mut owner, mut table)?.is_empty()
+    let scope = presenter.LiveScope { token: "token:t", reveal: true, bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]] }
+    let stage = presenter.Stage {
+        source: "map:m", generation: s.generation.clone(), sequence: 1, scope: std.json.encode(scope),
+    }
+    let next = control_call(mut owner, gm, "stage", stage)?
+    assert !next.scopeDigest.is_empty()
+    let decision = presenter.Approval {
+        generation: s.generation.clone(), sequence: 2, stage: next.stage.clone(),
+        digest: next.digest.clone(), scopeDigest: next.scopeDigest.clone(),
+    }
+    for exposed in [false, true] {
+        let read = presenter.Read { generation: s.generation.clone(), stage: next.stage.clone(), offset: 0, exposed }
+        let preview = route(mut owner, gm, "presenter.preview", std.json.encode(read), 100) { _key => .None }?
+        let image = decode<presenter.Preview>(preview)?
+        if exposed {
+            assert image.pixels.starts_with("000000") && image.digest == next.exposedDigest
+        } else {
+            assert image.pixels.starts_with("00665e") && image.digest == next.digest
+            assert (try control_call(mut owner, gm, "review", decision)).is_err()
+        }
+    }
+    assert control_call(mut owner, gm, "review", decision)?.reviewed
+    decision.sequence += 1
+    assert control_call(mut owner, gm, "publish", decision)?.pending
+    let cover = std.text.repeat("112c2d", 11)
+    assert apply_output(mut owner, mut table)? == "00665e000000000000000000000000$cover"
+    table
+}
+
+priv fn press(owner: Owner, tool: str, key: str) -> presenter.Gesture {
+    let status = presenter.status(owner.display, owner.state.rows)
+    presenter.Gesture {
+        generation: status.generation, gesture: status.sequence + 1, frame: status.frame, digest: status.live,
+        tool: tool.clone(), host: "1.1.7.0", number: 0, key: key.clone(), x: 0.5, y: if tool == "move" { 0.5 } else { 1.5 },
+    }
+}
+
+test "J3-V.1 live movement saves only the final target and a duplicate cannot repeat the swap" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-move-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let req = press(owner, "move", "m1")
+        assert control_call(mut owner, table.gm, "live.begin", req)?.gesture == req.gesture
+        let cover = std.text.repeat("112c2d", 11)
+        for i in 1..=2 {
+            req.x += 1.0
+            req.number += 1
+            let status = control_call(mut owner, table.gm, "live.sample", req)?
+            assert status.pending && status.live == req.digest
+            let held = apply_output(mut owner, mut table)?
+            if i == 1 { assert held == "ffffff00665e000000000000000000$cover" }
+            else { assert held == "ffffffffffff00665e000000000000$cover" }
+            assert revision(owner) == 1 && owner.state.journal.len() == 1
+            assert history.keys(owner.stack, false) == ["setup"]
+            assert storage.lookup(mut owner.db, "m1")?.is_none()
+            assert (try control_call(mut owner, table.gm, "live.sample", req)).is_err()
+            assert take_output(mut owner).is_empty()
+        }
+        req.x += 1.0
+        req.number += 1
+        let pending = control_call(mut owner, table.gm, "live.release", req)?
+        assert pending.pending && pending.live == req.digest
+        assert revision(owner) == 2 && owner.state.journal.len() == 2
+        assert history.keys(owner.stack, false) == ["setup", "m1"]
+        assert decode<maps.Token>(owner.state.rows.get("token:t")?.body)?.x == 3
+        assert apply_output(mut owner, mut table)? == "00000000000000000000665e000000$cover"
+        assert (try control_call(mut owner, table.gm, "live.release", req)).is_err()
+        let result = route(mut owner, table.data, "receipt.get", r#"{"key":"m1"}"#, 100) { _key => .None }?
+        let .Some(saved) = decode<LookupResult>(result)?.receipt else { fail stale_motion() }
+        assert saved.revision == "2" && saved.undoable
+        assert take_output(mut owner).is_empty() && revision(owner) == 2
+        let back = press(owner, "move", "escape")
+        back.x = 3.5
+        let _ = control_call(mut owner, table.gm, "live.begin", back)?
+        back.x = 1.5
+        back.number = 1
+        let _ = control_call(mut owner, table.gm, "live.sample", back)?
+        let _ = apply_output(mut owner, mut table)?
+        let _ = control_call(mut owner, table.gm, "live.cancel", back)?
+        assert apply_output(mut owner, mut table)? == "00000000000000000000665e000000$cover"
+        assert storage.lookup(mut owner.db, "escape")?.is_none()
+    }
+}
+
+test "J3-V.2 progressive bridge edits one mask, Undo and Redo never advance the receiver" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-brush-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let initial = presenter.image(table.player).pixels
+        let canceled = press(owner, "reveal", "abort")
+        canceled.x = 1.5
+        let _ = control_call(mut owner, table.gm, "live.begin", canceled)?
+        assert apply_output(mut owner, mut table)? != initial
+        let _ = control_call(mut owner, table.gm, "live.cancel", canceled)?
+        assert apply_output(mut owner, mut table)? == initial
+        assert revision(owner) == 1 && storage.lookup(mut owner.db, "abort")?.is_none()
+        let req = press(owner, "reveal", "r1")
+        let _ = control_call(mut owner, table.gm, "live.begin", req)?
+        let _ = apply_output(mut owner, mut table)?
+        let first = "00665e000000000000000000000000"
+        for i in 1..=3 {
+            req.number += 1
+            if i == 3 { req.y += 1.0 } else { req.x += 1.0 }
+            let _ = control_call(mut owner, table.gm, "live.sample", req)?
+            let held = apply_output(mut owner, mut table)?
+            let rest = std.text.repeat("112c2d", 10)
+            if i == 1 { assert held == "${first}000000$rest" }
+            else if i == 2 { assert held == "${first}000000000000${rest[0..54]}" }
+            else { assert held == "${first}000000000000112c2d112c2d112c2d000000${rest[0..30]}" }
+            assert revision(owner) == 1 && storage.lookup(mut owner.db, "r1")?.is_none()
+        }
+        req.number += 1
+        req.y -= 1.0
+        let _ = control_call(mut owner, table.gm, "live.release", req)?
+        let final = apply_output(mut owner, mut table)?
+        assert final == "${first}000000000000112c2d112c2d112c2d000000112c2d112c2d112c2d112c2d112c2d"
+        assert revision(owner) == 2 && history.keys(owner.stack, false) == ["setup", "r1"]
+        assert decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells == "fe20"
+        for action in ["history.undo", "history.redo"] {
+            let undo = action == "history.undo"
+            let key = if undo { "undo" } else { "redo" }
+            let target = if undo { "r1" } else { "undo" }
+            assert (try reverse_key(mut owner, table.data, action, key, target)).is_err()
+            let raw = std.json.encode(history.Request {
+                campaign: campaign(owner), epoch: epoch(owner), key, target, reviewedHead: "${revision(owner)}",
+            })
+            let saved = route(mut owner, table.gm, action, raw, 100) { _ => .None }?
+            assert route(mut owner, table.gm, action, raw, 100) { _ => .None }? == saved
+            let cells = decode<maps.Fog>(owner.state.rows.get("fog:f")?.body)?.cells
+            assert cells == (if undo { "f800" } else { "fe20" })
+            assert take_output(mut owner).is_empty() && presenter.image(table.player).pixels == final
+        }
+        assert revision(owner) == 4
+        let stale = press(owner, "reveal", "stale")
+        assert (try control_call(mut owner, table.gm, "live.begin", stale)).is_err()
+        assert take_output(mut owner).is_empty()
+    }
+}
+
+test "J3-V.3 only a matched gesture advances, a missing sample or ineligible release rolls it back" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-reject-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let start = presenter.image(table.player).pixels
+        for host in ["main", "2.1.7.0", "1.0.7.0", "1.1.0.0", "1.1.7.-1", "1.1.7.0.1"] {
+            let req = press(owner, "move", "invalid-host")
+            req.host = host.clone()
+            assert (try control_call(mut owner, table.gm, "live.begin", req)).is_err()
+            assert take_output(mut owner).is_empty()
+        }
+        for reason in ["gap", "cross", "rollback", "no-op", "rights", "bounds", "disconnect"] {
+            let tool = if reason == "bounds" { "reveal" } else { "move" }
+            let req = press(owner, tool, reason)
+            assert (try control_call(mut owner, table.data, "live.begin", req)).is_err()
+            let _ = control_call(mut owner, table.gm, "live.begin", req)?
+            if tool == "reveal" { let _ = apply_output(mut owner, mut table)? }
+            req.number = 1
+            req.x = 1.5
+            let forged = req.clone()
+            forged.host = "1.1.7.1"
+            assert (try control_call(mut owner, table.gm, "live.sample", forged)).is_err()
+            assert (try control_call(mut owner, table.gm, "live.cancel", forged)).is_err()
+            forged = req.clone()
+            forged.generation = "old"
+            assert (try control_call(mut owner, table.gm, "live.release", forged)).is_err()
+            assert take_output(mut owner).is_empty()
+            let _ = control_call(mut owner, table.gm, "live.sample", req)?
+            assert apply_output(mut owner, mut table)? != start
+            req.number = if reason == "gap" { 3 } else { 2 }
+            req.x = if reason == "no-op" { 0.5 } else if reason == "bounds" { 3.5 } else { 2.5 }
+            if reason == "cross" { req.y = 2.5 }
+            if reason == "rights" {
+                let limited = table.data.clone()
+                limited.capabilities = ["state.read", "record.read", "state.write"]
+                owner.gmData.insert(limited.id, limited)
+            }
+            if reason == "disconnect" {
+                disconnect(mut owner, table.data)
+                let replacement = table.data.clone()
+                replacement.id = 3
+                connected(mut owner, replacement)?
+            }
+            let result = try route(mut owner, table.gm, "presenter.live.release", std.json.encode(req), 100) { key =>
+                if key == "rollback" { .Some(contract.Problem { kind: "storage.write_failed" }) } else { .None }
+            }
+            if reason == "rights" { owner.gmData.insert(table.data.id, table.data.clone()) }
+            if reason == "no-op" { assert result.is_ok() }
+            else { assert result.is_err() }
+            assert apply_output(mut owner, mut table)? == start
+            assert revision(owner) == 1 && storage.lookup(mut owner.db, reason)?.is_none()
+            assert history.keys(owner.stack, false) == ["setup"]
+            assert take_output(mut owner).is_empty()
+        }
+    }
+}
+
+test "J3-V.4 and J3-V.5 Pause and Blank supersede motion, an interrupted saved release stays private" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        for effect in ["pause", "blank"] {
+            for phase in ["before", "queued", "applied"] {
+                let submitted = phase != "before"
+                let tmp = std.r#test.TempDir.with_prefix("live-fence-")?
+                defer tmp.close()?
+                let path = tmp.join("test.campaign")?
+                lifecycle.create(path)?
+                let lock = ipc.acquire(path)?
+                defer ipc.release(move lock)
+                let owner = open(lock)?
+                defer close(move owner)?
+                let table = authorize_map(mut owner)?
+                let start = presenter.image(table.player).pixels
+                let req = press(owner, "move", "race")
+                let _ = control_call(mut owner, table.gm, "live.begin", req)?
+                req.number = 1
+                req.x = 1.5
+                let _ = control_call(mut owner, table.gm, "live.sample", req)?
+                assert apply_output(mut owner, mut table)? != start
+                req.number = 2
+                req.x = 3.5
+                if submitted { let _ = control_call(mut owner, table.gm, "live.release", req)? }
+                let delayed = ""
+                if phase == "applied" {
+                    let out = take_output(mut owner)
+                    assert out.len() == 1
+                    let d = presenter.receive(mut table.player, out[0], 100) { bytes => vault.digest(bytes) }?
+                    presenter.applied(mut table.player, d.ack, 100)?
+                    delayed = d.ack
+                    assert presenter.image(table.player).pixels.starts_with("00000000000000000000665e")
+                }
+                let fence = presenter.Control { generation: req.generation.clone(), sequence: req.gesture + 1 }
+                let _ = control_call(mut owner, table.gm, effect, fence)?
+                assert (try control_call(mut owner, table.gm, "live.release", req)).is_err()
+                let held = apply_output(mut owner, mut table)?
+                if !delayed.is_empty() { ack(mut owner, delayed, 100)? }
+                let status = presenter.status(owner.display, owner.state.rows)
+                if effect == "pause" {
+                    assert status.mode == "paused"
+                    if phase == "applied" { assert held.starts_with("00000000000000000000665e") && status.canContinue }
+                    else { assert held == start }
+                    if phase == "queued" { assert !status.canContinue }
+                } else {
+                    assert held.is_empty() && status.mode == "blank" && status.liveScope.is_empty()
+                }
+                assert (try control_call(mut owner, table.gm, "live.sample", req)).is_err()
+                assert revision(owner) == (if submitted { 2 } else { 1 })
+                assert storage.lookup(mut owner.db, "race")?.is_some() == submitted
+                assert take_output(mut owner).is_empty()
+            }
+        }
+    }
+}
+
+test "J3-V.3 an unrelated private edit survives the release but a changed dependency cancels" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        for affected in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("live-race-")?
+            defer tmp.close()?
+            let path = tmp.join("test.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let table = authorize_map(mut owner)?
+            let req = press(owner, "move", "drag")
+            let _ = control_call(mut owner, table.gm, "live.begin", req)?
+            req.number = 1
+            req.x = 1.5
+            let _ = control_call(mut owner, table.gm, "live.sample", req)?
+            let _ = apply_output(mut owner, mut table)?
+            let peer = test_client(owner)
+            peer.id = 3
+            connected(mut owner, peer)?
+            let id = if affected { "map:m" } else { "npc:other" }
+            let body = if affected {
+                r#"{"name":"Renamed","width":4,"height":4,"fogWidth":4,"fogHeight":4}"#
+            } else { r#"{"name":"PRIVATE"}"# }
+            let edit = test_edit(peer, "private", [contract.Put { id: id.clone(), body }])
+            if affected { edit.expected.insert(id.clone(), "1") }
+            let _ = submit(mut owner, peer, edit)?
+            req.number += 1
+            req.x = 2.5
+            let result = try control_call(mut owner, table.gm, "live.release", req)
+            if affected {
+                assert result.is_err() && revision(owner) == 2
+                assert apply_output(mut owner, mut table)?.starts_with("00665e")
+                assert storage.lookup(mut owner.db, "drag")?.is_none()
+            } else {
+                assert result.is_ok() && revision(owner) == 3
+                assert apply_output(mut owner, mut table)?.starts_with("00000000000000665e")
+                assert owner.state.rows.get(id)?.body.contains("PRIVATE")
+                assert !presenter.basis(owner.display).dependencies.contains(id)
+            }
+            assert take_output(mut owner).is_empty()
+        }
+    }
+}
+
+test "J3-V.4 an unacknowledged sample admits only the terminal result after a burst" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-burst-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let req = press(owner, "move", "burst")
+        let _ = control_call(mut owner, table.gm, "live.begin", req)?
+        req.number = 1
+        req.x = 1.5
+        let _ = control_call(mut owner, table.gm, "live.sample", req)?
+        let output = take_output(mut owner)
+        assert output.len() == 1
+        let first = presenter.receive(mut table.player, output[0], 100) { bytes => vault.digest(bytes) }?
+        presenter.applied(mut table.player, first.ack, 100)?
+        assert presenter.image(table.player).pixels.starts_with("ffffff00665e")
+        for i in 2..=120 {
+            req.number = i
+            req.x = if i % 2 == 0 { 2.5 } else { 1.5 }
+            let _ = control_call(mut owner, table.gm, "live.sample", req)?
+            assert take_output(mut owner).is_empty() && revision(owner) == 1
+        }
+        req.number += 1
+        req.x = 3.5
+        let _ = control_call(mut owner, table.gm, "live.release", req)?
+        assert take_output(mut owner).is_empty() && revision(owner) == 2
+        ack(mut owner, first.ack, 100)?
+        assert apply_output(mut owner, mut table)?.starts_with("00000000000000000000665e")
+        assert take_output(mut owner).is_empty()
+    }
+}

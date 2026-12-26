@@ -54,8 +54,10 @@ priv fn cli_offline(c: Cli, path: str) needs { OS, std.sys.Fs, std.sys.Env } {
     for name in ["media.getPart", "media.putPart", "media.release"] {
         assert meta.get("methods").list().contains(word(name))
         let spec = c.call(["describe", name.clone()])
-        let grant = if name == "media.putPart" { "media.write" } else { "state.read" }
-        assert spec.get("capabilities") == words([grant])
+        let grants = if name == "media.putPart" { words(["media.write","media.upload"]) }
+            else if name == "media.getPart" { words(["state.read","record.read","media.read"]) }
+            else { words(["media.release"]) }
+        assert spec.get("capabilities") == grants
         assert !spec.get("params").yes("additionalProperties")
     }
     c.deny(["describe", "media.collect"], "method.not_found")
@@ -85,12 +87,15 @@ priv fn cli_media(c: Cli) needs { OS, std.sys.Fs, std.sys.Env } {
     write_bytes(source, content)
     let digest = sha(content)
     c.deny(["--capability", "state.read", "media", "import", source.clone()], "access.denied")
-    let info = c.call(["--capability", "media.write", "media", "import", source])
+    c.deny(["--capability", "media.write", "media", "import", source.clone()], "access.denied")
+    let info = c.call(["--capability", "media.write", "--capability", "media.upload", "media", "import", source])
     let meta = obj().s("digest", digest).n("size", content.len())
     assert info == meta.n("width", 384).n("height", 256)
     c.deny(["--capability", "media.write", "media", "export", digest.clone(), dest.clone()], "access.denied")
     assert !exists(dest)
-    assert c.call(["--capability", "state.read", "media", "export", digest, dest.clone()]) == meta
+    c.deny(["--capability", "state.read", "media", "export", digest.clone(), dest.clone()], "access.denied")
+    assert c.call(["--capability", "state.read", "--capability", "record.read", "--capability", "media.export",
+        "media", "export", digest, dest.clone()]) == meta
     assert read_bytes(dest) == content && permissions(dest) == 384
 }
 

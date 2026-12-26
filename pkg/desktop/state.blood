@@ -10,7 +10,13 @@ priv struct ReturnTo {
 }
 
 priv enum Msg {
+    Native(Ticket, Msg)
+    Host(HostMsg)
     Open(Pane)
+    Page(bool)
+    SaveClose(u64)
+    DiscardClose(u64)
+    Layout(LayoutMsg)
     Changed(ui.WindowInfo)
     Find
     Recent
@@ -21,6 +27,8 @@ priv enum Msg {
     Authoring
     Notes
     Form(gmforms.Msg)
+    Proposal(ProposalMsg)
+    VisitLink
     Board(gmmap.Msg)
     Plan(gmauthor.Msg)
     Activity(gmactivity.Msg)
@@ -36,6 +44,9 @@ priv enum Msg {
 }
 
 priv struct Outgoing {
+    editor: u64 = 0,
+    space: u64 = 0,
+    ticket: Ticket = Ticket {},
     port: Port,
     method: str,
     effect: gmview.Effect,
@@ -43,15 +54,33 @@ priv struct Outgoing {
 }
 
 priv struct State {
+    hosts: Hosts = Hosts {},
+    active: u64 = 4,
+    space: u64 = 1,
+    panels: Map<u64, Activity> = Map.new(),
+    pendingEditor: u64 = 0,
+    askEditor: u64 = 0,
+    saveEditor: u64 = 0,
+    page: Option<bool> = .None,
+    pageOrigin: Ticket = Ticket {},
+    unavailable: bool = false,
+    mediaAfter: u64 = 0,
+    reader: u64 = 0,
+    editors: Map<u64, Editor> = Map.new(),
     c: client.State = client.open(),
+    layout: gmlayout.State = gmlayout.open(),
+    arrange: Arrangement = Arrangement {},
+    layoutIdentity: str = "",
+    layoutScope: str = "",
     ctx: gmview.Context = gmview.Context {},
-    forms: gmforms.State = gmforms.open(),
-    board: gmmap.State = gmmap.open(),
+    forms: gmforms.State = gmforms.open_for(4),
+    board: gmmap.State = gmmap.open_for(4),
+    links: LinkHost = LinkHost {},
     author: gmauthor.State = gmauthor.open(),
     activity: gmactivity.State = gmactivity.open(),
     puzzle: gmpuzzle.State = gmpuzzle.open(),
     files: launchpad.Browser,
-    clearing: u64 = 0,
+    importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
     query: ui.TextField = ui.TextField {},
     tab: Pane = .Records,
@@ -74,6 +103,7 @@ priv struct State {
     serial: u64 = 0,
     offersAt: u64 = 0,
     ctrl: Control = Control {},
+    proposals: Proposals = Proposals {},
     table: Table = Table { current: stopped() },
     press: Option<Press> = .None,
     privateCall: Option<Request> = .None,
@@ -82,6 +112,7 @@ priv struct State {
     copy: str = "",
     ordinary: Option<Outgoing> = .None,
     destination: Port = .Records,
+    destinationSpace: u64 = 0,
     writing: bool = false,
     ready: bool = false,
 }
@@ -94,25 +125,7 @@ priv fn plans(s: State) -> bool {
     s.tab == .Map && s.authoring
 }
 
-priv fn panel(s: State) -> bool {
-    s.c.panel.open && (!plans(s) || s.width >= 1280.0) && s.tab != .Import
-}
-
 priv fn notes(s: State) -> bool { s.tab == .Map && s.notes }
-
-/// Keep at least one map toolbar's width. On narrow windows the two
-/// auxiliary views can share one column without covering the editor.
-priv fn stack_notes(s: State) -> bool {
-    notes(s) && ((plans(s) && (s.width < 1280.0 || (panel(s) && s.width < 1612.0))) ||
-        (panel(s) && s.width < 1280.0))
-}
-
-priv fn resize(mut s: State) {
-    let reserved: f32 = if plans(s) { 332.0 } else { 0.0 }
-    if panel(s) { reserved += 332.0 }
-    if notes(s) && !stack_notes(s) { reserved += 332.0 }
-    gmmap.resize(mut s.board, s.width - 32.0 - reserved, s.height - 172.0)
-}
 
 priv fn display_plan(mut s: State) {
     if plans(s) { gmmap.overlay(mut s.board, gmauthor.preview(s.author)) }
@@ -120,8 +133,10 @@ priv fn display_plan(mut s: State) {
 }
 
 priv fn refresh(mut s: State) {
-    gmforms.refresh(mut s.forms, s.c, s.ctx)
-    gmmap.refresh(mut s.board, s.c, s.ctx)
+    if !s.unavailable {
+        gmforms.refresh(mut s.forms, s.c, s.ctx)
+        gmmap.refresh(mut s.board, s.c, s.ctx)
+    }
     s.ctx.map = gmmap.selected(s.board)
     gmauthor.refresh(mut s.author, s.c, s.ctx)
     display_plan(mut s)
@@ -131,15 +146,31 @@ priv fn refresh(mut s: State) {
 }
 
 priv fn navigate(mut s: State, pane: Pane) {
-    if s.tab == .Settings && pane != .Settings { s.copy = ""; gmactivity.leave_settings(mut s.activity) }
+    if s.tab != pane { let _ = cancel_reversal(mut s) }
+    if s.tab == .Settings && pane != .Settings {
+        if s.privateCall is .Some(queued) && queued.port == .Activity {
+            if s.privateCall.take() is .Some(req) { refused(mut s, req.port, req.method, "settings.cancelled") }
+        }
+        s.copy = ""
+        gmactivity.leave_settings(mut s.activity)
+    }
     if s.tab == .Map && pane != .Map { gmmap.cancel(mut s.board) }
     if s.tab == .Import && pane != .Import {
+        // A command or host transition can also dismiss the picker.
+        if s.importPort.take() is .Some(port) { refused(mut s, port, "image.import", "cancelled") }
         s.files = launchpad.open(s.home, true)
     }
+    if pane != .Import { s.unavailable = false }
+    if pane == .Puzzle {
+        gmpuzzle.bind(mut s.puzzle, s.active)
+        gmpuzzle.refresh(mut s.puzzle, s.c, s.ctx)
+    }
+    if pane != .Records { let _ = gmforms.dismiss_preview(mut s.forms) }
     s.tab = pane
     display_plan(mut s)
     s.c.mapOpen = pane == .Map
-    s.c.editor.route = match pane {
+    let input = client.input(s.c, s.active)
+    input.route = match pane {
         .Records => "Records"
         .Map => "Map"
         .Puzzle => "Puzzles"
@@ -147,6 +178,8 @@ priv fn navigate(mut s: State, pane: Pane) {
         .Import => "Import"
         .Table => "Presenter"
     }
+    client.set_input(mut s.c, s.active, move input)
+    bind_editor(mut s)
     resize(mut s)
 }
 
@@ -186,11 +219,13 @@ priv fn explain(kind: str) -> str {
         "invalid.response" => "Unexpected response. Reopen the campaign before trying again."
         "presenter.delivery" => "Player disconnected. Check the projector, then start again."
         "cancelled" => "Import cancelled."
+        "settings.cancelled" => "Settings action cancelled."
         "owner.busy" => "Another request is finishing. Try again."
         "access.denied" => "Unavailable. Check sharing and GM access."
-        "display.unsafe" => "Use a private main display and one extended external projector."
+        "display.unsafe" => "Confirm your private displays and one separate, extended player display."
         "conflict.version" => "This changed since you last saw it. Compare the latest version."
         "presenter.state" => "The player state changed. Check Live and Next before trying again."
+        "proposal.pending" => "Check the proposal receipt before saving related changes.",
         "write.uncertain" => "The save may have completed. Check the current campaign before retrying."
         "invalid.params" => "Check the fields and required links."
         "limit.exceeded" => "This change exceeds the supported size."
@@ -200,6 +235,7 @@ priv fn explain(kind: str) -> str {
 
 priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.Problem } {
     s.changed = true
+    if port == .Proposals { proposal_reply(mut s, result); return }
     if result.method == "media.collect" {
         if port != .Activity { fail issue("access.denied") }
         // Only show the bounded count or safe failure message in Settings.
@@ -207,14 +243,13 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
         return
     }
     if result.method == "history.clearActivity" && result.error.is_empty() {
-        s.clearing = s.c.cache.cursor
         client.dismiss(mut s.c)
         client.dismiss_summary(mut s.c)
-        let feedback = client.Feedback { follow: s.c.follow, reduced: s.c.reduced }
-        client.configure(mut s.c, client.Feedback {})
-        client.configure(mut s.c, feedback)
     }
-    if result.method == "history.clearUndo" && result.error.is_empty() { s.reverse = .None }
+    if result.method == "history.clearUndo" && result.error.is_empty() {
+        let _ = cancel_reversal(mut s)
+        gmauthor.clear_reversals(mut s.author)
+    }
     if !result.error.is_empty() {
         s.notice = explain(result.error)
     } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
@@ -223,15 +258,29 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     } else if result.method == "campaign.edit" { s.notice = "Saved" }
     match port {
         .History => history_reply(mut s, result)?
-        .Records => gmforms.reply(mut s.forms, result)?
-        .Map => gmmap.reply(mut s.board, result)?
+        .Records => {
+            if result.method == "image.import" {
+                gmforms.imported(mut s.forms, mut s.c, s.ctx, result)?
+            } else { gmforms.reply(mut s.forms, result)? }
+        }
+        .Map => {
+            let remaining: u64 = 134217728
+            for e in s.editors.values_view() {
+                remaining -= std.num.min(remaining, gmmap.bytes(e.board))
+            }
+            gmmap.budget(mut s.board, remaining)
+            gmmap.reply(mut s.board, result)?
+        }
         .Author => {
             gmauthor.reply(mut s.author, result)?
             display_plan(mut s)
         }
         .Activity => gmactivity.reply(mut s.activity, result)?
-        .Puzzle => gmpuzzle.reply(mut s.puzzle, result)?
-        .Table => fail issue("access.denied")
+        .Puzzle => {
+            if result.method == "campaign.edit" { gmpuzzle.reply_for(mut s.puzzle, s.active, result)? }
+            else { gmpuzzle.reply(mut s.puzzle, result)? }
+        }
+        .Table | .Proposals => fail issue("access.denied")
     }
 }
 
@@ -246,11 +295,13 @@ priv fn enqueue(mut s: State, port: Port, method: str, move effect: gmview.Effec
         refused(mut s, port, method, if s.ctrl.trusted { "owner.busy" } else { "access.denied" })
         return
     }
-    s.ordinary = .Some(Outgoing { port, method: method.clone(), effect: move effect, generation: s.ctx.generation })
+    s.ordinary = .Some(Outgoing { editor: s.active, space: s.space, ticket: s.hosts.dispatch, port, method: method.clone(), effect: move effect, generation: s.ctx.generation })
 }
 
 priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.Cmds<Msg>)
     fails { contract.Problem } {
+    if effect is .Call { method, .. } && method.starts_with("proposal.") { fail issue("access.denied") }
+    if proposal_blocks(s, effect) { fail issue("proposal.pending") }
     match move effect {
         .None => {}
         .Save(edit) => enqueue(mut s, port, "campaign.edit", .Save(move edit))
@@ -259,14 +310,21 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             enqueue(mut s, port, "campaign.edit", .CreateFog(move edit))
         }
         .Call { method, params, key } => {
-            if method == "media.collect" && (port != .Activity || params != "{}" || !key.is_empty() ||
-                s.tab != .Settings || !s.safe || !gmactivity.collection_ready(s.activity, s.c, s.ctx)) {
+            if method == "record.eligibility" || (method == "art.eligibility" && port != .Map) { fail issue("access.denied") }
+            if method == "history.undo" || method == "history.redo" { fail issue("access.denied") }
+            if method.starts_with("access.") && (port != .Activity || !key.is_empty() || s.tab != .Settings ||
+                !s.safe || !s.ctrl.trusted || !gmactivity.access_ready(s.activity, s.c, s.ctx, method, params)) {
+                fail issue("access.denied")
+            }
+            if (method == "media.collect" || method.starts_with("history.clear")) &&
+                (port != .Activity || params != "{}" || !key.is_empty() || s.tab != .Settings || !s.safe ||
+                    !gmactivity.settings_ready(s.activity, s.c, s.ctx, method)) {
                 fail issue("access.denied")
             }
             if privileged(port, method) {
                 if s.privateCall.is_some() || !s.ctrl.trusted {
                     refused(mut s, port, method, if s.ctrl.trusted { "owner.busy" } else { "access.denied" })
-                } else { s.privateCall = .Some(Request { port, method, params }) }
+                } else { s.privateCall = .Some(Request { editor: s.active, space: s.space, port, method, params }) }
             } else if method.starts_with("presenter.") || method.starts_with("puzzle.") ||
                 method.starts_with("debug.") || method.starts_with("history.clear") {
                 refused(mut s, port, method, "access.denied")
@@ -284,7 +342,7 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             gmmap.select(mut s.board, s.c, id) catch {
                 e => {
                     if s.back.is_none() {
-                        client.back(mut s.c)
+                        client.back_for(mut s.c, s.active)
                         s.c.mapOpen = s.tab == .Map
                     }
                     fail e
@@ -303,15 +361,19 @@ priv fn act(mut s: State, port: Port, move effect: gmview.Effect, mut cmds: ui.C
             s.copy = text
         }
         .PickImage => {
-            if port != .Map || s.tab != .Map { fail issue("access.denied") }
+            if !((port == .Map && s.tab == .Map) ||
+                (port == .Records && s.tab == .Records && gmforms.picking(s.forms))) {
+                fail issue("access.denied")
+            }
+            s.importPort = .Some(port)
             navigate(mut s, .Import)
         }
-        .ImportImage(_) => fail issue("access.denied")
+        .ImportImage(_) | .Thumbnail(_) => fail issue("access.denied")
     }
 }
 
 priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
-    client.back(mut s.c)
+    client.back_for(mut s.c, s.active)
     if s.back.take() is .Some(previous) {
         navigate(mut s, previous.pane)
         if !gmmap.restore(mut s.board, s.c, previous.board) {

@@ -2,7 +2,10 @@ namespace gmmap;
 
 priv struct Gesture {
     active: bool = false,
+    presenting: bool = false,
     keyboard: bool = false,
+    valid: bool = false,
+    stroke: Option<Stroke> = .None,
     id: str = "",
     version: str = "",
     origin: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
@@ -24,7 +27,7 @@ priv fn matches(c: client.State, id: str, version: str) -> bool {
 }
 
 priv fn current(s: State, c: client.State, ctx: gmview.Context) -> bool {
-    s.generation == ctx.generation && !c.cache.stale && !c.isolated &&
+    s.generation == ctx.generation && !c.cache.stale && !c.isolated && !c.shielded &&
         matches(c, s.board.id, s.board.version) &&
         (s.gesture.id.is_empty() || matches(c, s.gesture.id, s.gesture.version))
 }
@@ -59,8 +62,13 @@ priv fn preview(mut g: Gesture, p: maps.Sample, tool: Tool) fails { contract.Pro
 priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample, keyboard: bool) fails { contract.Problem } {
     cancel(mut s)
     if !inside(s.board.map, p) || !current(s, c, ctx) { return }
+    if s.tool != .Pan && !s.sheet.todo.is_empty() {
+        s.status = "Wait for the visible artwork to load."
+        return
+    }
     if s.tool != .Pan && !client.ready(c) { fail contract.Problem { kind: "conflict.version" } }
     s.status = ""
+    if map_tool(s.tool) { start_art(mut s, c, ctx, p, keyboard)?; return }
     let g = Gesture { active: true, keyboard, origin: p }
     if s.tool == .Move {
         let chosen = if keyboard { find(s.board, s.marker) } else { hit(s.board, p, transform(s.camera, s.board.map)) }
@@ -95,9 +103,10 @@ priv fn move_call(cmd: maps.Move) -> gmview.Effect {
 /// Take the local gesture before doing anything fallible. A second Up cannot
 /// resubmit it, even if the owner is still reconciling the first operation.
 priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample) -> gmview.Effect fails { contract.Problem } {
+    if map_tool(s.tool) { return release_art(mut s, c, ctx, p)? }
     let valid = current(s, c, ctx) && inside(s.board.map, p)
     let g = std.mem.replace(mut s.gesture, Gesture {})
-    if !g.active || !valid || s.tool == .Pan { return .None }
+    if !g.active || g.presenting || !valid || s.tool == .Pan { return .None }
     if s.tool == .Author {
         trace(mut g.points, p)
         s.path = move g.points

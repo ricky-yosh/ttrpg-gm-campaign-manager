@@ -8,20 +8,33 @@ priv fn registry() -> Map<str, str> {
     for method in [
         "state.head", "state.watch", "state.changesSince", "state.continue",
         "record.get", "npc.get", "roster.get", "receipt.get", "history.status", "activity.list",
-        "media.get", "media.getPart", "media.release",
+        "media.metadata", "media.get", "media.getPart", "media.exportPart",
+        "record.inspect", "record.version", "record.list",
     ] {
         entries.insert(method.clone(), "state.read")
     }
     for method in ["campaign.edit", "npc.update", "token.move", "pin.move", "fog.edit", "history.undo", "history.redo"] {
         entries.insert(method.clone(), "state.write")
     }
+    for method in contract.flat_edits() { entries.insert(method.clone(), "state.write") }
+    entries.insert("fog.reveal", "state.write")
+    entries.insert("fog.conceal", "state.write")
+    entries.insert("media.release", "media.release")
+    for method in art_methods() { entries.insert(method.clone(), "state.write") }
+    entries.insert("terrain.paint", "state.write")
+    entries.insert("terrain.erase", "state.write")
+    entries.insert("terrain.tile", "state.read")
     entries.insert("media.put", "media.write")
     entries.insert("media.putPart", "media.write")
     entries.insert("map.replaceImage", "media.write")
     for method in ["map.site", "assets.find", "map.propose", "map.inspect", "map.cancel"] {
         entries.insert(method.clone(), "structure.author")
     }
+    for method in ["proposal.submit", "proposal.get", "proposal.replace", "proposal.withdraw", "proposal.receipt"] {
+        entries.insert(method.clone(), "record.propose")
+    }
     entries.insert("history.query", "history.query")
+    entries.insert("record.preview", "record.preview")
     entries.insert("gm.launch", "gm.launch")
     entries
 }
@@ -36,8 +49,16 @@ pub fn methods() -> Vec<str> {
 pub fn capabilities() -> Vec<str> {
     let entries = registry()
     let grants: Vec<str> = []
-    entries.for_each { _, grant =>
+    entries.for_each { method, grant =>
         if !grants.contains(grant) { grants.push(grant.clone()) }
+        let operation = contract.operation(method)
+        if !operation.is_empty() && !grants.contains(operation) { grants.push(operation.clone()) }
+    }
+    for grant in ["media.use", "media.attach", "history.raw"] { grants.push(grant.clone()) }
+    for method in art_methods() {
+        for grant in art_requirements(method) {
+            if !grants.contains(grant) { grants.push(grant.clone()) }
+        }
     }
     grants
 }
@@ -46,13 +67,37 @@ pub fn capability(method: str) -> str { registry().get(method) ?? "" }
 
 pub fn has(method: str) -> bool { !capability(method).is_empty() }
 
-priv fn requirements(method: str) -> Vec<str> {
-    let grant = capability(method)
-    if grant.is_empty() { return [] }
-    if method == "map.replaceImage" { return ["media.write", "state.write", "state.read"] }
-    if grant == "state.write" { return ["state.write", "state.read"] }
-    if grant == "structure.author" { return ["structure.author", "state.read"] }
-    [grant]
+pub fn requirements(method: str) -> Vec<str> {
+    if art_methods().contains(method) { return art_requirements(method) }
+    if method == "terrain.tile" { return ["state.read", "record.read", "media.read", method.clone()] }
+    if method == "terrain.paint" || method == "terrain.erase" {
+        return ["state.read", "state.write", "record.read", "media.read", "media.use", "media.write", method.clone()]
+    }
+    if method == "record.preview" { return ["record.preview", "state.read", "record.read"] }
+    let base = capability(method)
+    if base.is_empty() { return [] }
+    if base == "record.propose" { return ["record.propose", "state.read", "record.read"] }
+    let required: Vec<str> = [base.clone()]
+    if base == "state.write" || base == "structure.author" || method == "map.replaceImage" {
+        required.push("state.read")
+    }
+    if method == "map.replaceImage" {
+        required.push("state.write")
+        required.push("media.use")
+        required.push("media.attach")
+    }
+    if base == "state.write" || base == "structure.author" || method == "map.replaceImage" ||
+        (base == "state.read" && method != "media.release") {
+        required.push("record.read")
+    }
+    if method.starts_with("state.") || method == "activity.list" {
+        required.push("history.raw")
+        required.push("media.metadata")
+    }
+    if method == "fog.edit" { required.append_cloned(["fog.reveal", "fog.conceal"]) }
+    let operation = contract.operation(method)
+    if !operation.is_empty() && !required.contains(operation) { required.push(operation) }
+    required
 }
 
 pub fn allowed(method: str, grants: Vec<str>) -> bool {
@@ -102,6 +147,7 @@ priv struct Spec {
 
 priv fn specification(method: str) -> Spec fails { contract.Problem } {
     match method {
+        _ if art_methods().contains(method) => art(method)
         "catalog.methods" => Spec { params: params([]), result: array(TEXT) }
         "catalog.describe" => Spec {
             params: params([field("method", REQUIRED_TEXT)]),
@@ -120,12 +166,17 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
             effects: "Request a GM window from the owner. The caller retains ordinary access.",
         }
         "record.get" | "npc.get" | "roster.get" | "receipt.get" | "history.status" | "activity.list" => read(method)?
-        "media.get" | "media.put" | "media.getPart" | "media.putPart" | "media.release" | "map.replaceImage" => media(method)?
+        "media.metadata" | "media.get" | "media.put" | "media.getPart" | "media.exportPart" | "media.putPart" | "media.release" | "map.replaceImage" => media(method)?
         "map.site" | "assets.find" | "map.propose" | "map.inspect" | "map.cancel" => structure(method)?
+        "record.inspect" | "record.version" | "record.list" => scoped_read(method)
+        "proposal.submit" | "proposal.get" | "proposal.replace" | "proposal.withdraw" | "proposal.receipt" => proposal(method)
+        "terrain.paint" | "terrain.erase" | "terrain.tile" => terrain(method)
         "history.query" => history()
+        "record.preview" => preview()
         "state.head" => Spec { params: params([]), result: result(head_fields()) }
         "state.watch" | "state.changesSince" | "state.continue" => transfer(method)
-        "campaign.edit" => edit()
+        "campaign.edit" => edit(method)
+        _ if contract.flat_edits().contains(method) => edit(method)
         "npc.update" => Spec {
             params: guarded([field("patch", params([field("id", typed_id("npc")), field("name", REQUIRED_TEXT)]))]),
             result: receipt(),
@@ -143,13 +194,14 @@ priv fn specification(method: str) -> Spec fails { contract.Problem } {
             effects: "Reverse a retained command with a guarded commit and new versions.",
             example: r#"{"campaign":"c","epoch":"e","key":"k2","target":"k1"}"#,
         }
-        "token.move" | "pin.move" | "fog.edit" => gesture(method)
+        "token.move" | "pin.move" | "fog.edit" | "fog.reveal" | "fog.conceal" => gesture(method)
         _ => fail contract.Problem { kind: "method.not_found" }
     }
 }
 
 /// A static CLI reference carries no claim about the caller's authority.
 pub fn reference(method: str) -> str fails { contract.Problem } {
+    if method == "record.preview" || method == "terrain.tile" { fail contract.Problem { kind: "method.not_found" } }
     description(method, "local")?
 }
 
@@ -162,8 +214,9 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
     if grant.is_empty() { fail contract.Problem { kind: "method.not_found" } }
     let spec = specification(method)?
     let errors: Vec<str> = ["invalid.params", "access.denied", "limit.exceeded"]
-    let write = grant == "state.write" || grant == "media.write"
-    if grant == "state.write" || method == "map.replaceImage" {
+    let write = grant == "state.write" || grant == "media.write" || proposal_write(method)
+    if grant == "record.propose" { errors.push("record.missing") }
+    if grant == "state.write" || method == "map.replaceImage" || proposal_write(method) {
         errors.push("conflict.version")
         errors.push("conflict.key")
         errors.push("storage.write_failed")
@@ -171,7 +224,12 @@ priv fn description(method: str, source: str) -> str fails { contract.Problem } 
         errors.push("write.uncertain")
     }
     if grant == "structure.author" { errors.push("conflict.version") }
-    if grant == "media.write" { errors.push("media.write_failed") }
+    if method == "terrain.paint" || method == "terrain.erase" { errors.push("owner.busy") }
+    if method.starts_with("terrain.") { errors.push("storage.corrupt") }
+    if grant == "media.write" || method == "terrain.paint" || method == "terrain.erase" {
+        errors.push("media.write_failed")
+    }
+    if method == "source.import" || method == "source.reimport" { errors.push("media.upload_required") }
     if method == "npc.get" || method == "record.get" || method == "map.replaceImage" || method == "media.getPart" {
         errors.push("record.missing")
     }

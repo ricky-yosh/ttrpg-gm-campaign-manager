@@ -1,0 +1,109 @@
+namespace runtime;
+
+priv fn one_grant() -> Delegate {
+    Delegate {
+        capabilities: ["catalog", "state.read", "state.write", "record.read", "pin.move"],
+        rules: [
+            wire.Rule { operation: "record.read", target: "pin:a" },
+            wire.Rule { operation: "record.read", target: "map:a" },
+            wire.Rule { operation: "pin.move", target: "pin:a" },
+        ],
+    }
+}
+
+test "J2-S.11 a locked owner admits no full reconnect and delegations cannot widen authority" {
+    provide { vault.Native } {
+        let clients = bindings()
+        assert (try issue(mut clients, one_grant())).is_err()
+        clients.restricted = true
+        clients.policy = "2"
+        clients.installation = "account"
+        let request = clients.owner.clone()
+        let peer = fresh(mut clients, 2, "data")
+        assert (try login(mut clients, peer, std.json.encode(request))).is_err()
+        request.capabilities = []
+        let freshLogin = login(mut clients, peer, std.json.encode(request))?
+        assert freshLogin.response.capabilities == ["catalog", "gm.launch"] && !freshLogin.session.editor
+        let grant = issue(mut clients, one_grant())?
+        let session = login(mut clients, peer, std.json.encode(grant.binding))?.session
+        assert session.caller == grant.caller && session.scope.restricted && session.scope.policy == "2"
+        assert wire.allows(session, "pin.move", "pin:a", "x", "1")
+        assert !wire.allows(session, "pin.move", "pin:b", "x", "1")
+        let check = discovery(session, wire.Request { id: "1", method: "catalog.methods", params: "{}" })?
+        assert check.contains("pin.move") && !check.contains("token.move") && !check.contains("state.head")
+        for method in ["access.status", "access.grant", "access.restrict", "access.revoke", "record.eligibility"] {
+            assert (try authorize(method, false, clients.owner.capabilities)).is_err()
+            authorize(method, true, ["gm.control"])?
+            assert !catalog.has(method)
+        }
+        let wrong = grant.binding.clone()
+        wrong.capabilities.push("token.move")
+        assert (try login(mut clients, peer, std.json.encode(wrong))).is_err()
+        wrong = grant.binding.clone()
+        wrong.epoch = "foreign"
+        assert (try login(mut clients, peer, std.json.encode(wrong))).is_err()
+        let _ = clients.scopes.remove(grant.binding.proof)
+        assert (try login(mut clients, peer, std.json.encode(grant.binding))).is_err()
+        clients.policy = "3"
+        assert (try validate_binding(clients, session, peer)).is_err()
+    }
+}
+
+test "delegation requires one exact target per operation and versioned media grants" {
+    provide { vault.Native } {
+        let clients = bindings()
+        clients.restricted = true
+        for operation in ["media.read", "history.raw", "gm.control", "state.head", "state.watch"] {
+            let grant = one_grant()
+            grant.capabilities.push(operation.clone())
+            assert (try issue(mut clients, grant)).is_err()
+            grant.rules.push(wire.Rule { operation: operation.clone(), target: "map:a" })
+            assert (try issue(mut clients, grant)).is_err()
+            if operation == "media.read" {
+                grant.rules[3].version = "1"
+                let _ = issue(mut clients, grant)?
+            }
+        }
+        assert clients.scopes.len() == 1
+    }
+}
+
+test "GM reversals require control while ordinary authorized CLI reversals remain discoverable" {
+    let clients = bindings()
+    let peer = wire.Session {
+        id: 2, role: "data", caller: "local", generation: "1", editor: true,
+        packageId: "fixture", campaign: "trial", epoch: "1", nonce: "owner",
+        capabilities: clients.owner.capabilities.clone(),
+    }
+    for method in ["history.undo", "history.redo"] {
+        peer.role = "data"
+        assert exposed(peer, method)
+        peer.role = "gm-data"
+        assert !exposed(peer, method)
+    }
+}
+
+test "pending delivery cannot authenticate, and the exact timeout closes it and withdraws the proof" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-access-expiry-")?
+        defer tmp.close()?
+        let path = vault.create(tmp.join("handoff.campaign")?, "trial")?
+        let server = ipc.acquire(path)?
+        defer ipc.release(move server)
+        let clients = bindings()
+        clients.restricted = true
+        let grant = issue(mut clients, one_grant())?
+        let pipe = ipc.offer_binding(mut server, grant.caller, std.json.encode(grant.binding))?
+        clients.delivering = grant.caller.clone()
+        clients.deliveryPipe = pipe.clone()
+        clients.deliveryUntil = 120000
+        let connection = fresh(mut clients, 7, "data")
+        expire_delivery(mut clients, mut server, 119999)
+        assert ipc.binding_pending(server) && clients.scopes.len() == 1
+        assert (try login(mut clients, connection, std.json.encode(grant.binding))).is_err()
+        expire_delivery(mut clients, mut server, 120000)
+        assert !ipc.binding_pending(server) && !std.sys.Fs.exists(pipe)?
+        assert clients.delivering.is_empty() && clients.deliveryPipe.is_empty() && clients.scopes.is_empty()
+        assert (try login(mut clients, connection, std.json.encode(grant.binding))).is_err()
+    }
+}

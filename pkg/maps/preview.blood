@@ -120,6 +120,7 @@ pub struct Brush {
     radius: u64,
     last: Option<Point> = .None,
     selected: Set<u64> = Set.new(),
+    bounds: Fog = Fog { map: "" },
 }
 
 /// Square brush, in raster cells. Radius zero touches just the center cell.
@@ -130,6 +131,23 @@ pub fn begin_brush(context: Context, rows: Map<str, contract.Row>, id: str, valu
     let c = capture(context, rows, id, base.map)?
     check_cells(c.geometry, base.cells)?
     Brush { capture: c, base: base, value: value, radius: radius }
+}
+
+/// Empty spans choose the entire raster. Nonempty regions use the same
+/// bounds and canonical form as a stroke but do not consult current fog.
+pub fn bounds(m: MapRecord, map: str, runs: Vec<Vec<u64>>) -> Fog fails { contract.Problem } {
+    let mask = Fog { map: map.clone() }
+    if !runs.is_empty() { mask.cells = painted(m, mask, 1, runs)? }
+    mask
+}
+
+pub fn begin_reveal(context: Context, rows: Map<str, contract.Row>, id: str, radius: u64, bounds: Fog)
+    -> Brush fails { contract.Problem } {
+    let brush = begin_brush(context, rows, id, 1, radius)?
+    if bounds.map != brush.capture.map { fail invalid() }
+    check_cells(brush.capture.geometry, bounds.cells)?
+    brush.bounds = bounds.clone()
+    brush
 }
 
 pub fn Brush.cancel(mut b: Brush) {
@@ -165,6 +183,11 @@ priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
             }
         }
         for x in start..end {
+            // Check the swept footprint before filtering already-open cells.
+            if !b.bounds.cells.is_empty() && !revealed(m, b.bounds, x, y) {
+                b.cancel()
+                fail contract.Problem { kind: "access.denied" }
+            }
             if revealed(m, b.base, x, y) != (b.value == 1) {
                 let _ = b.selected.insert(y * m.fogWidth + x)
                 if b.selected.len() > MAX_AREA {
@@ -244,4 +267,11 @@ pub fn Brush.release(mut b: Brush, context: Context, rows: Map<str, contract.Row
 pub fn Brush.preview(b: Brush) -> Vec<Vec<u64>> fails { contract.Problem } {
     if !b.capture.active { return [] }
     spans(b)?
+}
+
+/// Project just the same deduplicated selection that release will commit.
+pub fn Brush.coverage(b: Brush) -> str fails { contract.Problem } {
+    if !b.capture.active { fail invalid() }
+    if b.selected.is_empty() { return b.base.cells.clone() }
+    painted(b.capture.geometry, b.base, b.value, spans(b)?)?
 }

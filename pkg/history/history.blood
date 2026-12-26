@@ -19,6 +19,8 @@ pub struct Request {
     pub key: str,
     pub target: str,
     pub actor: str = "unknown",
+    @std.Json(omit_empty)
+    pub reviewedHead: str = "",
 }
 
 /// Never recovered from the journal. A single chronological list lets both
@@ -29,6 +31,7 @@ priv struct Reversal {
     priv expected: Map<str, str>,
     priv media: Map<str, u64>,
     priv structural: bool,
+    @std.Json(omit_empty: true) priv operation: str = "",
 }
 
 priv struct Entry {
@@ -142,6 +145,42 @@ priv fn conflicts(expected: Map<str, str>, current: Map<str, contract.Row>) -> c
     conflict
 }
 
+/// A redo targets an undo. Preserve the original operation through every
+/// reversal so both directions can check the underlying permissions.
+pub fn operation(session: Session, target: str) -> str {
+    for entry in session.entries {
+        if entry.data.group.key == target {
+            if entry.data.operation.is_empty() { return entry.data.group.method.clone() }
+            return entry.data.operation.clone()
+        }
+    }
+    ""
+}
+
+pub fn affected(session: Session, target: str) -> Vec<str> {
+    let result: Vec<str> = []
+    for entry in session.entries {
+        if entry.data.group.key == target {
+            for change in entry.data.group.changes { result.push(change.after.id.clone()) }
+            break
+        }
+    }
+    result
+}
+
+/// Check both retained images before an inverse. No historical payload
+/// leaves the stack, including on refusal of a mixed group.
+pub fn permitted(session: Session, target: str, allow: contract.Row -> bool) -> bool {
+    for entry in session.entries {
+        if entry.data.group.key != target { continue }
+        for change in entry.data.group.changes {
+            if !allow(change.before) || !allow(change.after) { return false }
+        }
+        return true
+    }
+    false
+}
+
 pub fn structural(session: Session, target: str) -> bool {
     for entry in session.entries {
         if entry.data.group.key == target { return entry.data.structural }
@@ -181,6 +220,15 @@ pub fn reverse(
         fail contract.Problem { kind: "access.denied" }
     }
     if request.key.is_empty() || request.key == request.target {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    // The GM confirmed this exact session head. Unrelated work arriving
+    // before its hint reaches the window must invalidate that decision too.
+    // Ordinary callers retain targeted, dependency-guarded reversals.
+    if trusted && request.reviewedHead != "${session.head}" {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    if !trusted && !request.reviewedHead.is_empty() {
         fail contract.Problem { kind: "invalid.params" }
     }
     let conflict = conflicts(data.expected, current)
@@ -230,6 +278,15 @@ pub fn prepare(
     session: Session, group: contract.Group, expected: Map<str, str>,
     media: Map<str, u64>, target: str, structural: bool,
 ) -> Pending fails { contract.Problem } {
+    prepare_variant(session, group, expected, media, target, structural, "")?
+}
+
+/// A shared envelope such as fog.edit records the selected operation
+/// before pricing the entry, so retention includes its complete payload.
+pub fn prepare_variant(
+    session: Session, group: contract.Group, expected: Map<str, str>,
+    media: Map<str, u64>, target: str, structural: bool, variant: str,
+) -> Pending fails { contract.Problem } {
     let head = revision(session, group)?
     let undo = group.method == "history.undo"
     let redo = group.method == "history.redo"
@@ -249,11 +306,15 @@ pub fn prepare(
     for change in group.changes {
         guards.insert(change.after.id.clone(), change.after.version.clone())
     }
-    let data = Reversal { group: group.clone(), expected: guards, media: assets, structural: requiresGm }
+    let original = if target.is_empty() { variant.clone() } else { operation(session, target) }
+    let data = Reversal { group: group.clone(), expected: guards, media: assets, structural: requiresGm, operation: original }
     let bytes = std.json.encode(data).len()
     let entry = Entry { data, bytes }
-    let keep = retained(session, entry, target)
-    if keep == 0 && (requiresGm || undo || redo || group.method == "token.move" || group.method == "fog.edit") {
+    // Approval cannot be resurrected by an inverse or an unrelated row
+    // in the same trusted Save. Do not advertise a forbidden reversal.
+    let approval = group.method == "record.eligibility" || group.method == "art.eligibility"
+    let keep: u64 = if approval { 0 } else { retained(session, entry, target) }
+    if keep == 0 && (requiresGm || undo || redo || group.method == "token.move" || group.method.starts_with("fog.") || group.method == "pin.move") {
         fail contract.Problem { kind: "limit.exceeded" }
     }
     let sizes = session.sizes.clone()

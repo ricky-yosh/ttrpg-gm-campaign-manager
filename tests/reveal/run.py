@@ -49,8 +49,10 @@ def counts(trace):
         event = entry["value"]
         kind = event["kind"]
         if kind == "wire":
-            kind = "chunk" if "pixels" in event["value"] else "lease"
+            kind = "chunk" if "pixels" in event["value"] else "fence" if "fence" in event["value"] else "lease"
             counters[kind + "Bytes"] += len(event["raw"].encode())
+        if kind == "ack" and "fence" in json.loads(event["raw"]):
+            kind = "fenceAck"
         if kind == "swap":
             counters["redraw"] += int(event["redraw"])
         counters[kind] += 1

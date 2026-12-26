@@ -152,6 +152,7 @@ priv fn access<T: std.Json>(body: T, visibility: str, shared: Vec<str>) fails { 
 
 /// The model checks ID syntax and dangling references before this pass.
 pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
+    validate_art(cache)?
     let layers: Set<str> = Set.new()
     for row in cache.values_view() {
         let id = row.id

@@ -25,14 +25,16 @@ priv fn run() needs { ipc.Native, vault.Native, ui.WindowHost, routing.Native } 
     defer ipc.close(move channel)
     let receiver = arm(mut channel)?
     defer routing.close()
-    let route = routing.target() ?? fail stopped()
+    if presenter.route(receiver).is_empty() { fail stopped() }
+    let route = routing.target_for(presenter.route(receiver)) ?? fail stopped()
     let (x, y, width, height) = routing.bounds(route)
     let window = ui.Window.open(width, height, "Campaign Player", .Dark,
         .OverlayHud { start_hidden: true, ignores_mouse: true })
     let output = Output { route, window: move window, width, height }
     defer output.window.close()
     if !output.window.is_open() || !output.window.set_dock_icon_visible(false) ||
-        !output.window.set_window_level(.ScreenSaver) || !output.window.set_panel_origin(x, y) {
+        !output.window.set_window_level(.ScreenSaver) || !output.window.set_panel_origin(x, y) ||
+        !routing.bind_player(output.window.host_handle(), output.route) {
         fail stopped()
     }
     serve(mut channel, mut output, move receiver)?

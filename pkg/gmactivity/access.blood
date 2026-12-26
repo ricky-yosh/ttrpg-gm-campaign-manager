@@ -1,0 +1,229 @@
+namespace gmactivity;
+
+pub enum AccessMsg {
+    Open
+    Back
+    Mode(bool)
+    Edit(ui.FieldChange)
+    Review
+    Revoke(str)
+    Cancel
+    Confirm
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct AccessStatus {
+    restricted: bool, policy: str, callers: Vec<str>,
+    awaiting: str = "", pipe: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Grant {
+    capabilities: Vec<str>,
+    rules: Vec<wire.Rule>,
+    handoff: bool = true,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Delivery { caller: str, pipe: str }
+
+@derive(std.Json)
+priv struct Revoke { caller: str }
+
+@derive(std.Eq)
+priv struct AccessIntent {
+    method: str,
+    params: str,
+    campaign: str,
+    epoch: str,
+    generation: u64,
+    head: u64,
+}
+
+priv struct Access {
+    open: bool = false,
+    status: Option<AccessStatus> = .None,
+    review: Option<AccessIntent> = .None,
+    active: Option<AccessIntent> = .None,
+    field: ui.TextField = ui.TextField {},
+    notice: str = "",
+    pipe: str = "",
+}
+
+priv fn access_intent(c: client.State, ctx: gmview.Context, name: str, params: str) -> AccessIntent {
+    AccessIntent { method: name.clone(), params: params.clone(), campaign: ctx.campaign.clone(),
+        epoch: ctx.epoch.clone(), generation: ctx.generation, head: c.cache.cursor }
+}
+
+/// Recheck the exact request from the private Settings confirmation, even
+/// if another control action delayed transmission or the host was replaced.
+pub fn access_ready(s: State, c: client.State, ctx: gmview.Context, name: str, params: str) -> bool {
+    s.access.open && !s.reports.open && controls(c, ctx) &&
+        s.access.active == .Some(access_intent(c, ctx, name, params))
+}
+
+priv fn send_access(mut a: Access, move request: AccessIntent) -> gmview.Effect {
+    a.notice = ""
+    a.pipe = ""
+    a.active = .Some(request.clone())
+    .Call { method: request.method, params: request.params }
+}
+
+priv fn parse_grant(text: str) -> Grant fails { contract.Problem } {
+    if text.len() > 65536 { fail contract.Problem { kind: "limit.exceeded" } }
+    let canonical = wire.canonical(text)?
+    let grant = std.json.decode<Grant>(canonical) catch {
+        std.json.Bad { .. } => fail contract.Problem { kind: "invalid.params" }
+    }
+    if !grant.handoff || grant.rules.is_empty() || grant.rules.len() > 1024 ||
+        grant.capabilities.is_empty() || grant.capabilities.len() > 128 {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    grant
+}
+
+priv fn access_update(mut s: State, c: client.State, ctx: gmview.Context, move msg: AccessMsg) -> gmview.Effect
+    fails { contract.Problem } {
+    if s.access.active.is_some() { fail stale() }
+    if msg is .Back { s.access = Access {}; return .None }
+    if !controls(c, ctx) || s.reports.open || s.active.is_some() { fail stale() }
+    if msg is .Open {
+        s.confirm = .None
+        s.access = Access { open: true }
+        return send_access(mut s.access, access_intent(c, ctx, "access.status", "{}"))
+    }
+    if !s.access.open { fail stale() }
+    let .Some(status) = s.access.status else { fail stale() }
+    if msg is .Cancel { s.access.review = .None; return .None }
+    if msg is .Confirm {
+        let .Some(intent) = s.access.review.take() else { fail stale() }
+        if intent != access_intent(c, ctx, intent.method, intent.params) { fail stale() }
+        return send_access(mut s.access, move intent)
+    }
+    if s.access.review.is_some() { fail stale() }
+    let request = match move msg {
+        .Mode(restricted) => {
+            if restricted == status.restricted { fail stale() }
+            let params = if restricted { r#"{"restricted":true}"# } else { r#"{"restricted":false}"# }
+            access_intent(c, ctx, "access.restrict", params)
+        },
+        .Revoke(caller) => {
+            if !status.restricted || !status.callers.contains(caller) { fail stale() }
+            access_intent(c, ctx, "access.revoke", std.json.encode(Revoke { caller }))
+        },
+        .Edit(change) => {
+            if !status.restricted { fail stale() }
+            let _ = s.access.field.apply_change(change)
+            s.access.notice = ""
+            return .None
+        },
+        .Review => {
+            if !status.restricted || !s.access.field.marked_line.is_empty() { fail stale() }
+            let grant = parse_grant(s.access.field.value) catch {
+                contract.Problem { .. } => {
+                    s.access.notice = "Enter a grant with capabilities and rules. Check its JSON and try again."
+                    return .None
+                }
+            }
+            access_intent(c, ctx, "access.grant", std.json.encode(grant))
+        },
+        _ => fail stale(),
+    }
+    s.access.review = .Some(move request)
+    .None
+}
+
+/// The Settings response contains a one-use pipe path. The proof travels
+/// directly from the owner to its recipient and never enters the GM view.
+priv fn access_reply(mut a: Access, response: gmview.Reply) fails { contract.Problem } {
+    if !a.open { return }
+    let .Some(request) = a.active.take() else { fail stale() }
+    if request.method != response.method { fail stale() }
+    if !response.error.is_empty() {
+        a.status = .None
+        a.notice = "Access could not be confirmed. Refresh before trying again."
+        return
+    }
+    if request.method == "access.status" || request.method == "access.restrict" {
+        let status = std.json.decode<AccessStatus>(response.value) catch { std.json.Bad { .. } => fail stale() }
+        if !status.pipe.is_empty() && status.callers.contains(status.awaiting) {
+            a.pipe = status.pipe.clone()
+            a.notice = "Waiting for ${status.awaiting}. Read the private pipe once before it expires. Any app on this account can read it first."
+        }
+        a.status = .Some(move status)
+        return
+    }
+    let .Some(status) = a.status.take() else { fail stale() }
+    if request.method == "access.grant" {
+        let delivery = std.json.decode<Delivery>(response.value) catch { std.json.Bad { .. } => fail stale() }
+        status.callers.push(delivery.caller)
+        a.pipe = delivery.pipe
+        a.field = ui.TextField {}
+        a.notice = "Read the private pipe once within two minutes. Anyone on this account can read it first."
+    } else if request.method == "access.revoke" {
+        let target = std.json.decode<Revoke>(request.params) catch { std.json.Bad { .. } => fail stale() }
+        status.callers.retain { caller => caller != target.caller }
+        a.notice = "Grant revoked and its connections closed."
+    } else { fail stale() }
+    a.status = .Some(move status)
+}
+
+priv fn access_view<M>(a: Access, theme: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
+    gmstyle.text(mut v, theme, "title", "Private CLI access", .Title)
+    gmstyle.action(mut v, theme, "back", "Back to Settings", gmstyle.Control { disabled: a.active.is_some() }, send(.Access(.Back)))
+    if !a.notice.is_empty() { gmstyle.text(mut v, theme, "notice", a.notice, .Status) }
+    if !a.pipe.is_empty() { gmstyle.text(mut v, theme, "pipe", a.pipe, .Text) }
+    if a.active.is_some() {
+        gmstyle.text(mut v, theme, "waiting", "Waiting for the campaign owner…", .Status)
+        return
+    }
+    if a.review is .Some(request) {
+        let label = if request.method == "access.grant" {
+            let .Ok(grant) = try parse_grant(request.params) else { return }
+            gmstyle.text(mut v, theme, "review", "Check these permissions before granting access.", .Text)
+            gmstyle.text(mut v, theme, "rights", std.text.join(grant.capabilities, ", "), .Text)
+            for i in 0..grant.rules.len() {
+                let rule = grant.rules[i]
+                let field = if rule.field.is_empty() { "all fields" } else { rule.field.clone() }
+                let version = if rule.version.is_empty() { "all versions" } else { "version ${rule.version}" }
+                gmstyle.text(mut v, theme, "rule-$i", "${rule.operation} · ${rule.target} · $field · $version", .Text)
+            }
+            "Grant access"
+        } else if request.method == "access.revoke" {
+            let .Ok(target) = try std.json.decode<Revoke>(request.params) else { return }
+            gmstyle.text(mut v, theme, "review", "Close all connections using ${target.caller}?", .Text)
+            "Revoke access"
+        } else if request.params == r#"{"restricted":true}"# {
+            gmstyle.text(mut v, theme, "review", "Close ordinary connections and require individual grants? This stays on after restart.", .Text)
+            "Restrict access"
+        } else {
+            gmstyle.text(mut v, theme, "review", "End all grants and let local apps on this account read and edit the whole campaign?", .Text)
+            "Restore shared access"
+        }
+        gmstyle.button(mut v, theme, "cancel", "Cancel", send(.Access(.Cancel)))
+        gmstyle.action(mut v, theme, "confirm", label, gmstyle.Control { role: .Danger, w: .Fill }, send(.Access(.Confirm)))
+        return
+    }
+    gmstyle.button(mut v, theme, "refresh", "Refresh access", send(.Access(.Open)))
+    let .Some(status) = a.status else { return }
+    if !status.restricted {
+        gmstyle.text(mut v, theme, "mode", "Shared access. Apps on this account can read and edit this campaign.", .Text)
+        gmstyle.button(mut v, theme, "restrict", "Restrict access…", send(.Access(.Mode(true))))
+        return
+    }
+    gmstyle.text(mut v, theme, "mode", "Restricted. Each grant lasts until revoked or the campaign owner exits.", .Text)
+    gmstyle.text(mut v, theme, "trust", "Only grant access to trusted local tools. This account can also access campaign files.", .Status)
+    gmstyle.text(mut v, theme, "heading", "Grant to a local tool", .Title)
+    gmstyle.text(mut v, theme, "instructions", "Paste the grant request as JSON. Leave out passwords, proofs and campaign data.", .Status)
+    gmstyle.field(mut v, theme, "grant", "Capabilities and rules", a.field) { move change => send(.Access(.Edit(move change))) }
+    gmstyle.button(mut v, theme, "review-grant", "Review grant", send(.Access(.Review)))
+    gmstyle.text(mut v, theme, "current", "Active grants", .Title)
+    if status.callers.is_empty() { gmstyle.text(mut v, theme, "none", "No active grants.", .Status) }
+    for caller in status.callers {
+        gmstyle.action(mut v, theme, caller, "Revoke $caller…", gmstyle.Control { w: .Fill }, send(.Access(.Revoke(caller.clone()))))
+    }
+    gmstyle.button(mut v, theme, "restore", "Restore shared access…", send(.Access(.Mode(false))))
+}

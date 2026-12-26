@@ -76,18 +76,22 @@ class Screen:
         frame = self.frame + 1 if pixels is not None else 0
         redraw = digest != self.live
         boundary = monotonic_ns()
-        events = sink.drain(self.t, pixels, frame, redraw, start=start, **self.size)
+        hold = None
+        if phase == "pause":
+            self.t.fence += 1
+            hold = (self.t.fence, self.frame, self.live)
+        events = sink.drain(self.t, pixels, frame, redraw, start=start, hold=hold, **self.size)
         finished = monotonic_ns()
-        leases = [e for e in events if e["kind"] == "wire" and "frame" not in e["value"]]
+        leases = [e for e in events if e["kind"] == "wire" and "frame" not in e["value"] and "fence" not in e["value"]]
         chunks = [e for e in events if e["kind"] == "wire" and "frame" in e["value"]]
-        acks = [e for e in events if e["kind"] == "ack"]
+        acks = [e for e in events if e["kind"] == "ack" and "fence" not in json.loads(e["raw"])]
         entry = dict(phase=phase, barrierNs=finished - boundary, leaseCount=len(leases),
                      leaseBytes=sum(len(e["raw"]) for e in leases),
                      frameBytes=sum(len(e["raw"]) for e in chunks),
                      ackBytes=sum(len(e["raw"]) for e in acks))
         if began is not None:
             ack = next(r["timeNs"] for r in self.t.trace if r["channel"] == "player"
-                       and r["value"]["kind"] == "ack")
+                       and r["value"]["kind"] == "ack" and "fence" not in json.loads(r["value"]["raw"]))
             entry["ackCaptureNs"] = ack - began
         if pixels is not None:
             self.live, self.frame = digest, frame

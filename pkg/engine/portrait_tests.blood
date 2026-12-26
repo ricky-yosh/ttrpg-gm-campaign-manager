@@ -1,0 +1,84 @@
+namespace engine
+
+test "Q61 portrait sources bind private GM data, one approved asset and a current NPC grant" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-portrait-")?
+        defer tmp.close()?
+        let path = tmp.join("portrait.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let hash = vault.put(path, "P6\n1 1\n255\nabc")?
+        let npc = model.Prep {
+            name: "Unpublished title", text: "Secret", publicLabel: "Mara", publicAlias: "Fox",
+            publicDescription: "Card only", portrait: hash.clone(), publicPortrait: hash.clone(),
+        }
+        let id = "npc:masked"
+        let row = contract.Row { id: id.clone(), version: "1", body: std.json.encode(npc) }
+        owner.state.rows.insert(id.clone(), row.clone())
+        let ordinary = test_client(owner)
+        let gm = wire.Session { id: 2, role: "gm", caller: "gm-2", capabilities: ["gm.control"], ..ordinary.clone() }
+        connected(mut owner, gm)?
+        let image = presenter.Stage { generation: "", source: id.clone(), version: "1", portrait: "image" }
+        assert (try portrait_candidate(owner, ordinary, image, false)).is_err()
+        assert (try portrait_candidate(owner, gm, image, false)).is_err()
+        let data = wire.Session {
+            id: 3, role: "gm-data", caller: gm.caller.clone(),
+            capabilities: ["state.read","state.write","record.read","media.read","media.use"], ..ordinary.clone()
+        }
+        data.scope.restricted = true
+        for field in ["portrait", "publicPortrait"] {
+            data.scope.rules.push(wire.Rule {
+                operation: "record.read", target: id.clone(), field: field.clone(), version: "1",
+            })
+        }
+        for operation in ["media.read", "media.use"] {
+            connected(mut owner, data)?
+            assert (try portrait_candidate(owner, gm, image, false)).is_err()
+            disconnect(mut owner, data)
+            data.scope.rules.push(wire.Rule {
+                operation: operation.clone(), target: id.clone(), field: "portrait", version: "1",
+            })
+        }
+        connected(mut owner, data)?
+        let anon = portrait_candidate(owner, gm, image, false)?
+        assert anon.kind == "portrait" && anon.portrait == "image" && anon.dependencies.len() == 1 && anon.dependencies.get(id)? == "1"
+        assert anon.media.len() == 1 && anon.media.contains(hash) && anon.basis.is_empty() && anon.scope.is_empty()
+        assert anon.pixels == std.enc.hex_str(artwork.portrait("P6\n1 1\n255\nabc","")?.rgb)
+        let name = presenter.Stage { portrait: "name", ..image.clone() }
+        let alias = presenter.Stage { portrait: "alias", ..image.clone() }
+        assert (try portrait_candidate(owner, gm, name, false)).is_err()
+        assert (try portrait_candidate(owner, gm, alias, false)).is_err()
+        disconnect(mut owner, data)
+        data.scope.restricted = false
+        connected(mut owner, data)?
+        assert portrait_candidate(owner, gm, name, false)?.pixels == std.enc.hex_str(artwork.portrait("P6\n1 1\n255\nabc","Mara")?.rgb)
+        assert portrait_candidate(owner, gm, alias, false)?.pixels == std.enc.hex_str(artwork.portrait("P6\n1 1\n255\nabc","Fox")?.rgb)
+        for bad in [
+            presenter.Stage { source: "item:masked", ..alias.clone() },
+            presenter.Stage { version: "", ..alias.clone() },
+            presenter.Stage { version: "2", ..alias.clone() },
+            presenter.Stage { scope: "other", ..alias.clone() },
+            presenter.Stage { portrait: "publicDescription", ..alias.clone() },
+        ] { assert (try portrait_candidate(owner, gm, bad, false)).is_err() }
+        let privateNpc = model.Prep { publicPortrait: "", ..npc.clone() }
+        owner.state.rows.insert(id.clone(), contract.Row { body: std.json.encode(privateNpc), ..row.clone() })
+        assert (try portrait_candidate(owner, ordinary, image, true)).is_err()
+        let privateImage = portrait_candidate(owner, gm, image, true)?
+        assert privateImage.previewOnly && privateImage.pixels == anon.pixels && !anon.previewOnly
+        assert (try portrait_candidate(owner, gm, image, false)).is_err()
+        for bad in [
+            model.Prep { publicAlias: "", ..npc.clone() },
+            model.Prep { publicPortrait: "", ..npc.clone() },
+            model.Prep { portrait: std.text.repeat("c",64), ..npc.clone() },
+            model.Prep { portrait: std.text.repeat("c",64), publicPortrait: std.text.repeat("c",64), ..npc.clone() },
+        ] {
+            owner.state.rows.insert(id.clone(), contract.Row { body: std.json.encode(bad), ..row.clone() })
+            assert (try portrait_candidate(owner, gm, alias, false)).is_err()
+            if !bad.publicPortrait.is_empty() { assert (try portrait_candidate(owner, gm, alias, true)).is_err() }
+        }
+        assert take_output(mut owner).is_empty() && revision(owner) == 0
+    }
+}

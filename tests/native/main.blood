@@ -55,16 +55,18 @@ priv fn cases(suite: str) -> Vec<str> {
         "recovery" => recovery_cases(),
         "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
         "campaign" => campaign_cases(),
+        "proposals" => ["lifecycle","decision","relations","recovery","scope","capacity","player"],
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
         "media" => ["transfer","readers","staged","backup","png","jpeg","ppm"],
         "collection" => ["cleanup-and-rollback"],
-        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages"],
+        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","map-art","preview"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
         "puzzle" => if mac() { ["J3-P.2","J3-P.2-pairs","J3-P.2-setups","J3-P.2-rejections",
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
-        "render" => ["lanes","fog","cards"],
+        "render" => ["lanes","fog","cards","portraits"],
         "gm" => if mac() { ["focus-save"] } else { [] },
+        "gm-visible" => if mac() { ["private-editing"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
         "incident" => if mac() { ["media-denial"] } else { [] },
@@ -85,6 +87,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "recovery" => recovery_trial(root, name),
         "debug" => debug_trial(root,name),
         "campaign" => campaign_trial(root,name),
+        "proposals" => proposal_trial(root,name),
         "history" => history_trial(root,name),
         "media" => media_trial(root,name),
         "collection" => collection_trial(root),
@@ -95,6 +98,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         },
         "render" => render_trial(root,name),
         "gm" => window_trial(root),
+        "gm-visible" => visible_trial(root),
         "player" => player_trial(root,name),
         "gate-r" => ui_trial(root,name),
         "incident" => incident_trial(root),
@@ -102,6 +106,14 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "driver" => check_driver(root),
         _ => { log_line("Unknown trial $name"); assert false },
     }
+}
+
+priv fn selects(suite: str, name: str, selector: str) -> bool {
+    if name == selector { return true }
+    if suite != "reveal" { return false }
+    let parts = name.split("-")
+    let group = if parts[0] == "J3" { "J3-${parts[1]}" } else { parts[0].clone() }
+    group == selector
 }
 
 priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
@@ -116,7 +128,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         if args[i] != "--case" || i + 1 == args.len() { return 2 }
         let before = selected.len()
         for name in options {
-            if name == args[i+1] || (suite == "reveal" && name.split("-")[0] == args[i+1]) {
+            if selects(suite,name,args[i+1]) {
                 if selected.contains(name) { return 2 }
                 selected.push(name.clone())
             }
@@ -137,7 +149,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         .put("releaseOverride",flag(!env("TRIAL_RELEASE").is_empty()))
     let sources = contents("${base()}/tests/native")
     inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
-    inputs = inputs.put("adapterSources",trial_sources(suite))
+    inputs = inputs.put("adapterSources",trial_sources(suite,selected))
     let manifest = "${release()}/manifest.json"
     if exists(manifest) {
         inputs = inputs.s("releaseManifestSha256", file_sha(manifest)).put("release", json(read(manifest)))
@@ -145,7 +157,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let hashes = obj()
     let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
     if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
-       suite == "collection" || suite == "storage" || suite == "gm" || suite == "player" {
+       suite == "collection" || suite == "storage" || suite == "gm" || suite == "gm-visible" || suite == "player" {
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
     }
@@ -168,7 +180,10 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     }
     if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
     if suite == "render" {
-        inputs = inputs.put("journeys",words(["J3-M.1","J3-M.2"])).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
+        let journeys: Vec<str> = []
+        if selected != ["portraits"] { journeys.append_cloned(["J3-M.1","J3-M.2"]) }
+        if selected.contains("portraits") { journeys.push("J3-V.6") }
+        inputs = inputs.put("journeys",words(journeys)).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
             .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",
                 "real window exposure","draws and presents","energy","other operating systems"]))
     }
@@ -188,7 +203,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     }
     assert passed == selected
     assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
-    assert inputs.get("adapterSources") == trial_sources(suite)
+    assert inputs.get("adapterSources") == trial_sources(suite,selected)
     for path in hashes.keys() { assert hashes.text(path) == file_sha(artifact_path(path)) }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
     if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
@@ -217,7 +232,7 @@ pub fn main() -> u8 {
         if args.is_empty() || args[0] != env("TRIAL_SUITE") { return 2 }
         let scratch = env("TRIAL_DIR")
         let output = env("TRIAL_LOG")
-        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" {
+        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" || args[0] == "proposals" {
             "/tmp"
         } else { "${base()}/build" }
         if !fresh_dir(scratch,"$location/cgm-test-") || !fresh_dir(output,"${base()}/build/evidence/native/run-") { return 2 }

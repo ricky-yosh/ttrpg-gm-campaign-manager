@@ -1,0 +1,206 @@
+namespace trial;
+
+// The only proof carrier outside the inherited GM channel is private stdin.
+// Keep all bindings, tokens, submitted bytes and secret fields out of events.
+priv fn access_rule(operation: str, id: str) -> J {
+    obj().s("operation",operation).s("target",id)
+}
+
+priv fn pin_grant() -> J {
+    let operations: Vec<str> = ["record.read","pin.move","receipt.get","history.status","history.undo","history.redo"]
+    let rules: Vec<J> = []
+    for operation in operations { rules.push(access_rule(operation,"pin:a")) }
+    rules.push(access_rule("record.read","map:a"))
+    rules.push(access_rule("record.inspect","map:a").s("field","name"))
+    rules.push(access_rule("media.read","map:a").s("version","1"))
+    operations.append_cloned(["catalog","state.read","state.write","record.inspect","media.read","media.release"])
+    obj().put("capabilities",words(operations)).put("rules",array(rules))
+}
+
+priv fn access_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let source = ppm_plane(2,2,A)
+    let _ = t.data.call("media.put",source)
+    let map = obj().s("name","Ford").n("width",2).n("height",2).s("image",source.text("digest"))
+    let pin = obj().s("map","map:a").n("x",1).n("y",0)
+    let rows = obj().put("map:a",map).put("map:b",map).put("pin:a",pin)
+    let _ = t.data.call("campaign.edit",seed_edit(t.binding,"seed",rows))
+    for action in ["access.restrict","access.grant","access.revoke","access.status","record.eligibility"] {
+        t.data.deny(action,obj(),"access.denied")
+        t.data.deny("catalog.describe",obj().s("method",action),"method.not_found")
+    }
+    let guarded = edit(t.binding,"hidden",guards(["map:a"],"1"),obj().put("map:a",map.put("publicImage",flag(true))))
+    t.data.deny("campaign.edit",guarded,"access.denied")
+    let broad = t.ordinary()
+    let _ = broad.call("hello",no_capabilities(t.binding).put("capabilities",words(["state.read","state.write"])))
+    broad.deny("pin.move",obj(),"access.denied")
+    broad.deny("state.watch",obj(),"access.denied")
+    broad.close()
+    t.disconnect()
+    t.ensure_editor()
+    let previous = t.subscriber()
+    let _ = previous.get("state.watch")
+    let locked = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    assert locked.yes("restricted")
+    expect_closed(previous,"\n")
+    previous.close()
+    let _ = t.machine(["head"],"access.denied")
+    let request = pin_grant().put("handoff",flag(true))
+    let unread = t.control.call("access.grant",request)
+    assert exists(unread.text("pipe"))
+    t.control.deny("access.grant",request,"owner.busy")
+    let _ = t.control.call("access.revoke",unread.only(["caller"]))
+    assert !exists(unread.text("pipe")) && !t.control.get("access.status").has("pipe")
+    let grant = t.control.call("access.grant",request)
+    assert !grant.has("binding")
+    let status = t.control.get("access.status")
+    assert status.text("awaiting") == grant.text("caller") && status.text("pipe") == grant.text("pipe")
+    let binding = json(read(grant.text("pipe")))
+    assert !exists(grant.text("pipe")) && !t.control.get("access.status").has("pipe")
+    let rights = strings(binding.get("capabilities"))
+    let peer = t.ordinary()
+    let _ = peer.call("hello",binding)
+    let help = audit_cli(t,["--help"],binding.raw(),rights,"")
+    assert peer.get("catalog.methods") == help.get("methods")
+    let names = strings(help.get("methods"))
+    assert names.contains("pin.move") && names.contains("history.undo")
+    for method in ["token.move","fog.edit","campaign.edit","state.watch","media.exportPart","gm.launch"] {
+        assert !names.contains(method)
+        peer.deny("catalog.describe",obj().s("method",method),"method.not_found")
+        peer.deny(method,obj(),"access.denied")
+    }
+    let query = obj().s("method","pin.move")
+    let spec = peer.call("catalog.describe",query)
+    assert spec == audit_cli(t,["describe","pin.move"],binding.raw(),rights,"")
+    let reference = command(t.root,[binary(),"describe","pin.move","--json"]).run().machine("")
+    assert reference.text("source") == "local" && reference.get("params") == spec.get("params")
+    let fields = by_id("map:a").put("fields",words(["name"]))
+    assert peer.call("record.inspect",fields).get("body") == obj().s("name","Ford")
+    peer.deny("record.inspect",fields.put("fields",words(["image"])),"access.denied")
+    let art = by_id("map:a").s("version","1").s("digest",source.text("digest"))
+    assert peer.call("media.get",art) == source
+    peer.deny("media.get",art.s("id","map:b"),"access.denied")
+    peer.deny("media.get",art.only(["digest"]),"access.denied")
+    let movePin = mutation(binding,"once",guards(["map:a","pin:a"],"1"))
+        .s("id","pin:a").s("map","map:a").n("x",0).n("y",0).s("actor","agent")
+    assert valid(spec.get("params"),movePin)
+    let receipt = audit_cli(t,["pin","move",movePin.raw()],binding.raw(),rights,"")
+    assert receipt.text("revision") == "2" && peer.call("pin.move",movePin) == receipt
+    peer.deny("pin.move",movePin.s("actor","human"),"conflict.key")
+    assert peer.call("receipt.get",by_key("once")).get("receipt") == receipt
+    let second = t.control.call("access.grant",pin_grant()).get("binding")
+    let other = t.ordinary()
+    let _ = other.call("hello",second)
+    other.deny("pin.move",movePin,"access.denied")
+    other.deny("receipt.get",by_key("once"),"access.denied")
+    other.close()
+    let undo = binding.only(["campaign","epoch"]).s("key","u").s("target","once")
+    assert peer.call("history.undo",undo).text("revision") == "3"
+    assert peer.call("history.redo",undo.s("key","r").s("target","u")).text("revision") == "4"
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(peer,"\n")
+    peer.close()
+    let _ = audit_cli(t,["receipt","once"],binding.raw(),rights,"access.denied")
+    assert t.editor.get("state.head").text("revision") == "4"
+    assert t.stop().is_empty()
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted")
+    let _ = t.machine(["head"],"access.denied")
+    let _ = audit_cli(t,["receipt","once"],binding.raw(),rights,"access.denied")
+    assert t.editor.get("state.head").text("revision") == "4"
+    flat_actions(mut t)
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
+    assert t.machine(["head"],"").text("revision") == "25"
+    event("scoped-map-access",obj().n("effects",23).n("flatActions",20).put("restart",flag(true)))
+}
+
+// One scoped caller per operation. A matching CLI command and direct RPC
+// must share the same guard contract, result and single durable revision.
+priv fn flat_case(mut t: Trial, method: str, id: str, body: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let link = method == "map.link" || method == "map.unlink"
+    let ids: Vec<str> = [id.clone()]
+    if id != "map:z" { ids.push("map:z") }
+    if method.ends_with(".delete") || method == "map.recalibrate" { ids.push("links$id") }
+    let expected = obj()
+    for target in ids {
+        let version = t.editor.call("record.version",by_id(target)).text("version")
+        expected = expected.s(target,version)
+    }
+    let value = if method.ends_with(".move") || method == "fog.reveal" || method == "fog.conceal" {
+        let action = mutation(t.binding,"case-$method",expected).s("id",id).s("map","map:z")
+        if method.ends_with(".move") { action.n("x",2).n("y",0) }
+        else { action.n("value",if method == "fog.reveal" { 1 } else { 0 }).put("runs",json("[[0,0,1]]")) }
+    } else { edit(t.binding,"case-$method",expected,obj().put(id,body)) }
+    let query = obj().s("method",method)
+    let baseline = t.editor.get("state.head")
+    for omitted in ["state.read","state.write","record.read",method.clone(),""] {
+        let grants: Vec<str> = ["catalog","state.read","state.write","record.read",method.clone()]
+        grants.retain { item => item != omitted }
+        let rules: Vec<J> = []
+        if omitted != "record.read" {
+            rules.push(access_rule("record.read",id))
+            if id != "map:z" { rules.push(access_rule("record.read","map:z")) }
+        }
+        if omitted != method {
+            rules.push(access_rule(method,id))
+            if link { rules.push(access_rule(method,"map:z")) }
+        }
+        let grant = t.control.call("access.grant",obj().put("capabilities",words(grants)).put("rules",array(rules)))
+        let peer = t.ordinary()
+        let binding = grant.get("binding")
+        let _ = peer.call("hello",binding)
+        let names = strings(peer.get("catalog.methods"))
+        if !omitted.is_empty() {
+            assert !names.contains(method)
+            peer.deny("catalog.describe",query,"method.not_found")
+            peer.deny(method,value,"access.denied")
+            assert t.editor.get("state.head") == baseline
+        } else {
+            assert names.contains(method)
+            let help = audit_cli(t,["--help"],binding.raw(),grants,"")
+            assert help.get("methods") == words(names)
+            let spec = peer.call("catalog.describe",query)
+            assert spec == audit_cli(t,["describe",method.clone()],binding.raw(),grants,"")
+            let reference = command(t.root,[binary(),"describe",method.clone(),"--json"]).run().machine("")
+            assert reference.text("source") == "local" && reference.get("params") == spec.get("params")
+            assert valid(spec.get("params"),value)
+            let args = method.split(".")
+            args.push(value.raw())
+            let result = audit_cli(t,args,binding.raw(),grants,"")
+            assert valid(spec.get("result"),result) && peer.call(method,value) == result
+            assert result.text("revision") == t.editor.get("state.head").text("revision")
+        }
+        peer.close()
+        let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    }
+    event("scoped-action",obj().s("method",method).n("refusals",4))
+}
+
+priv fn flat_actions(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let place = obj().s("name","Gate")
+    let _ = t.editor.call("campaign.edit",seed_edit(t.binding,"place",obj().put("location:z",place)))
+    let map = obj().s("name","Island").n("width",4).n("height",4).n("fogWidth",2).n("fogHeight",2)
+    flat_case(mut t,"map.create","map:z",map)
+    map = map.s("name","Cove")
+    flat_case(mut t,"map.rename","map:z",map)
+    map = map.n("gridSize",2)
+    flat_case(mut t,"map.recalibrate","map:z",map)
+    map = map.s("publicLabel","Cove")
+    flat_case(mut t,"map.update","map:z",map)
+    flat_case(mut t,"map.link","location:z",place.put("links",words(["map:z"])))
+    flat_case(mut t,"map.unlink","location:z",place)
+    for kind in ["pin","token"] {
+        let marker = obj().s("map","map:z").n("x",1).n("y",0)
+        flat_case(mut t,"$kind.create","$kind:z",marker)
+        flat_case(mut t,"$kind.update","$kind:z",marker.s("label","North"))
+        flat_case(mut t,"$kind.move","$kind:z",obj())
+        flat_case(mut t,"$kind.delete","$kind:z",J {})
+    }
+    let fog = obj().s("map","map:z")
+    flat_case(mut t,"fog.create","fog:z",fog)
+    flat_case(mut t,"fog.update","fog:z",fog.s("visibility","shared").put("shared",words(["map"])))
+    flat_case(mut t,"fog.reveal","fog:z",obj())
+    flat_case(mut t,"fog.conceal","fog:z",obj())
+    flat_case(mut t,"fog.delete","fog:z",J {})
+    flat_case(mut t,"map.delete","map:z",J {})
+}

@@ -8,6 +8,7 @@ pub enum Clear { Activity, Undo, Artwork }
 priv struct Collection { removed: u64 }
 
 pub enum Msg {
+    Access(AccessMsg)
     Pin(bool)
     Close
     Filter(str)
@@ -38,6 +39,10 @@ priv struct Intent {
 }
 
 pub struct State {
+    priv access: Access = Access {},
+    priv theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
+    priv width: f32 = 320.0,
+    priv height: f32 = 480.0,
     priv confirm: Option<Intent> = .None,
     priv active: Option<Intent> = .None,
     priv awaitingCutoff: Option<Intent> = .None,
@@ -47,6 +52,12 @@ pub struct State {
 }
 
 pub fn open() -> State { State {} }
+
+pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
+    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    s.width = width
+    s.height = height
+}
 
 priv fn stale() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
 
@@ -67,12 +78,12 @@ priv fn controls(c: client.State, ctx: gmview.Context) -> bool {
     client.ready(c) && !ctx.campaign.is_empty() && !ctx.epoch.is_empty() && ctx.generation != 0
 }
 
-priv fn bound(request: Intent, c: client.State, ctx: gmview.Context) -> bool {
-    !c.cache.stale && request.campaign == ctx.campaign && request.epoch == ctx.epoch &&
-        request.generation == ctx.generation
+priv fn replaced(request: Intent, ctx: gmview.Context) -> bool {
+    (!ctx.campaign.is_empty() && request.campaign != ctx.campaign) ||
+        (!ctx.epoch.is_empty() && request.epoch != ctx.epoch)
 }
 
-priv fn waiting(s: State, c: client.State) -> bool {
+pub fn waiting(s: State, c: client.State) -> bool {
     (s.awaitingCutoff is .Some(clear) && c.cache.cutoff < clear.head) ||
         (s.active is .Some(request) && request.which == .Activity)
 }
@@ -82,9 +93,14 @@ priv fn available(s: State, c: client.State, ctx: gmview.Context, which: Clear) 
         (which != .Activity || c.cache.cursor > c.cache.cutoff)
 }
 
-/// A queued removal may wait behind a control reply or a player lease renewal.
+/// A queued Settings action may wait behind a control reply or lease renewal.
+pub fn settings_ready(s: State, c: client.State, ctx: gmview.Context, name: str) -> bool {
+    let .Some(request) = s.active else { return false }
+    controls(c, ctx) && !s.reports.open && method(request.which) == name && request == intent(request.which, c, ctx)
+}
+
 pub fn collection_ready(s: State, c: client.State, ctx: gmview.Context) -> bool {
-    controls(c, ctx) && !s.reports.open && s.active == .Some(intent(.Artwork, c, ctx))
+    settings_ready(s, c, ctx, "media.collect")
 }
 
 /// Recheck authorization, current geometry and retention on each frame.
@@ -105,18 +121,23 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
     }
     if c.cache.stale || c.panel.selected == 0 { s.replay = false }
     if s.active is .Some(request) {
-        // A collection already sent on the control channel stays pending
-        // through data reconnects. Only its reply or control loss ends it.
-        if request.which != .Artwork && !bound(request, c, ctx) { s.active = .None }
+        // A sent Activity clear must hide rows through data reconnects,
+        // even before its control reply arrives. Unsent requests are
+        // still checked against the original generation by settings_ready.
+        if request.which != .Artwork && (replaced(request, ctx) ||
+            (request.which == .Undo && (c.cache.stale || request.generation != ctx.generation))) {
+            s.active = .None
+        }
     }
     if s.awaitingCutoff is .Some(request) {
         // The request head is only a lower bound. The owner may have cleared
         // additional edits. Wait for its new cutoff before drawing any rows.
-        if !bound(request, c, ctx) || c.cache.cutoff >= request.head { s.awaitingCutoff = .None }
+        if replaced(request, ctx) || c.cache.cutoff >= request.head { s.awaitingCutoff = .None }
     }
 }
 
 pub fn leave_settings(mut s: State) {
+    s.access = Access {}
     s.confirm = .None
     s.notice = ""
     s.reports = Reports { safe: s.reports.safe }
@@ -126,6 +147,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     fails { contract.Problem }
 {
     match move msg {
+        .Access(action) => return access_update(mut s, c, ctx, move action)?,
         .Pin(value) => client.pin(mut c, value),
         .Close => {
             client.dismiss(mut c)
@@ -222,6 +244,7 @@ priv fn collection_notice(result: gmview.Reply) -> str {
 }
 
 pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if result.method.starts_with("access.") { access_reply(mut s.access, result)?; return }
     let .Some(request) = s.active.clone() else { fail stale() }
     if result.method != method(request.which) { fail stale() }
     s.active = .None

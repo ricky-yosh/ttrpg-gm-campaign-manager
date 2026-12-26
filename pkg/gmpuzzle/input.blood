@@ -1,0 +1,85 @@
+namespace gmpuzzle
+
+priv struct Input {
+    field: str = "",
+    composing: bool = false,
+    panel: ui.Id = ui.Id.none(),
+    scroll: f32 = 0.0,
+}
+
+priv fn panel_key(p: Page) -> str {
+    if p.setup.editing { return "setup" }
+    if p.result { return "note" }
+    if p.game.session.is_empty() && (p.invalidated || p.pending != "puzzle.start") { return "library" }
+    "puzzle"
+}
+
+priv fn field_key(p: Page, panel: ui.Id, id: ui.Id) -> str {
+    if p.setup.editing {
+        for key in ["name", "clue", "answer"] {
+            if id == panel.child(key) { return key.clone() }
+        }
+    }
+    if p.result && id == panel.child("result") { return "result" }
+    ""
+}
+
+pub fn owns_focus(s: State, editor: u64, scope: ui.Id, id: ui.Id) -> bool {
+    let .Some(i) = index_of(s, editor) else { return false }
+    let p = s.pages[i]
+    !p.revoked && !field_key(p, scope.child(panel_key(p)), id).is_empty()
+}
+
+pub fn focused(s: State, editor: u64, scope: ui.Id) -> ui.Id {
+    let .Some(i) = index_of(s, editor) else { return ui.Id.none() }
+    let p = s.pages[i]
+    if p.revoked || p.input.field.is_empty() { return ui.Id.none() }
+    scope.child(panel_key(p)).child(p.input.field)
+}
+
+/// Native preedit belongs to the scene until Commit. A hidden sibling must
+/// never absorb the current field's composition or overwrite its own scroll.
+pub fn capture_input<M>(mut s: State, mut c: client.State, editor: u64, scope: ui.Id, scene: ui.Scene<M>) -> bool {
+    let .Some(i) = index_of(s, editor) else { return false }
+    if c.shielded || c.isolated || s.pages[i].revoked { return false }
+    let panel = scope.child(panel_key(s.pages[i]))
+    if scene.rect_of(panel).is_none() { return false }
+    s.pages[i].input.panel = panel
+    s.pages[i].input.scroll = scene.scroll_of(panel)
+    let id = scene.focused()
+    let key = field_key(s.pages[i], panel, id)
+    let was = s.pages[i].input.composing
+    if key.is_empty() && !was { return false }
+    let input = client.input(c, editor)
+    if !key.is_empty() {
+        s.pages[i].input.field = key.clone()
+        let selection = match key {
+            "name" => s.pages[i].setup.name.selection
+            "clue" => s.pages[i].setup.clue.selection
+            "answer" => s.pages[i].setup.answer.selection
+            _ => s.pages[i].text.selection
+        }
+        let base = s.pages[i].setup.base.id
+        input.focus = if base.is_empty() { "puzzle/$key" } else { "$base/$key" }
+        input.anchor = selection.anchor
+        input.caret = selection.caret
+    }
+    let field = focused(s, editor, scope)
+    input.composition = if scene.eph.preedit is .Some(marked) && marked.field == field {
+        std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
+    } else { "" }
+    let composing = !input.composition.is_empty()
+    s.pages[i].input.composing = composing
+    if input != client.input(c, editor) { client.set_input(mut c, editor, move input) }
+    was != composing
+}
+
+/// Restore once when transferring the editor to another trusted host.
+pub fn restore_scroll<M>(s: State, editor: u64, scope: ui.Id, mut scene: ui.Scene<M>, nowNs: u64) -> bool {
+    let .Some(i) = index_of(s, editor) else { return false }
+    let p = s.pages[i]
+    let panel = scope.child(panel_key(p))
+    if p.revoked || panel != p.input.panel { return false }
+    let previous = scene.eph.scroll_at(panel, nowNs).x
+    scene.eph.scroll_by(panel, p.input.scroll - previous, p.input.scroll, nowNs)
+}

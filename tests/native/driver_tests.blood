@@ -148,3 +148,12 @@ test "observer progress can precede a control reply without consuming or reorder
         assert control.line() == "denied\n"
     }
 }
+
+test "journey selectors distinguish still and live cases and preserve exact names" {
+    assert selects("reveal","J3.4-identical-resume","J3.4")
+    assert selects("reveal","J3-V.4-release-unswapped","J3-V.4")
+    assert selects("reveal","J3-V.4-release-unswapped","J3-V.4-release-unswapped")
+    assert !selects("reveal","J3-V.4-release-unswapped","J3")
+    assert !selects("reveal","J3-V.4-release-unswapped","J3.4")
+    assert !selects("service","map-art","map")
+}

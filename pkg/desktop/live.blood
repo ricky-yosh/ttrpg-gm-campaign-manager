@@ -1,0 +1,185 @@
+namespace desktop;
+
+@derive(Copy)
+priv struct Point {
+    x: f64,
+    y: f64,
+    end: bool,
+}
+
+/// Keep physical input in order. The owner can replace a rendered sample
+/// only after validating the entire path. Backpressure cancels safely.
+priv struct Motion {
+    tool: str = "",
+    token: str = "",
+    board: str = "",
+    data: u64 = 0,
+    editor: u64 = 0,
+    host: str = "",
+    packet: Option<presenter.Gesture> = .None,
+    sent: bool = false,
+    cancelled: bool = false,
+    ending: bool = false,
+    queue: Vec<Point> = [],
+    index: u64 = 0,
+}
+
+priv fn live_host(s: State) -> str {
+    let caller = ticket(s, 1, s.active)
+    if !accepts(s, caller) { return "" }
+    "${caller.host}.${caller.generation}.${caller.editor}.${caller.mount}"
+}
+
+priv fn reviewed_scope(raw: str) -> presenter.LiveScope {
+    std.json.decode<presenter.LiveScope>(raw) ?? presenter.LiveScope {}
+}
+
+priv fn readable_scope(raw: str) -> bool {
+    if raw.is_empty() { return true }
+    let allowed = reviewed_scope(raw)
+    allowed.map.starts_with("map:") && (allowed.token.is_empty() || allowed.token.starts_with("token:")) &&
+        (allowed.reveal || !allowed.token.is_empty())
+}
+
+priv fn available(s: State, tool: str) -> bool {
+    let x = s.table.current
+    if s.tab != .Map || !s.ctrl.trusted || !s.safe || !client.ready(s.c) || s.ctx.generation == 0 ||
+        !settled(x) || x.mode != "running" || x.liveScope.is_empty() || s.table.stop ||
+        s.writing || s.ordinary.is_some() || s.table.inspect.is_some() || s.table.check { return false }
+    let approved = reviewed_scope(x.liveScope)
+    if approved.map.is_empty() || approved.map != gmmap.selected(s.board) { return false }
+    if tool == "move" { return gmmap.can_reveal(s.board) && !approved.token.is_empty() && approved.token == gmmap.live_token(s.board) }
+    tool == "reveal" && approved.reveal && gmmap.can_reveal(s.board)
+}
+
+priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
+    if !available(s, tool) || !s.table.motion.tool.is_empty() || s.hosts.dispatch.host != 1 || !s.focused { fail blocked() }
+    let approved = reviewed_scope(s.table.current.liveScope)
+    let host = live_host(s)
+    if host.is_empty() { fail blocked() }
+    gmmap.authorize(mut s.board, tool)
+    s.table.motion = Motion {
+        tool: tool.clone(), board: approved.map, token: approved.token, host, data: s.ctx.generation, editor: s.active,
+    }
+    s.notice = "Live for one gesture. Drag or press Space on the map. Escape cancels."
+}
+
+priv fn clear_motion(mut s: State) {
+    if s.table.motion.tool.is_empty() { return }
+    if s.table.motion.editor == s.active { gmmap.cancel(mut s.board) }
+    s.table.motion = Motion {}
+    s.changed = true
+}
+
+priv fn cancel_motion(mut s: State) {
+    if s.table.motion.tool.is_empty() || s.table.motion.cancelled { return }
+    s.notice = "Live gesture cancelled."
+    if !s.table.motion.sent { clear_motion(mut s); return }
+    if s.table.motion.editor == s.active { gmmap.cancel(mut s.board) }
+    s.table.motion.queue.clear()
+    s.table.motion.index = 0
+    s.table.motion.cancelled = true
+    s.changed = true
+}
+
+priv fn same_map(s: State) -> bool {
+    let m = s.table.motion
+    s.active == m.editor && s.ctrl.trusted && s.safe && s.focused && client.ready(s.c) && s.tab == .Map &&
+        s.ctx.generation == m.data && m.host == live_host(s) && m.board == gmmap.selected(s.board) &&
+        (m.packet.is_none() || m.ending || gmmap.capturing(s.board))
+}
+
+priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Problem } {
+    if s.table.motion.tool.is_empty() { return false }
+    if s.active != s.table.motion.editor { cancel_motion(mut s); return false }
+    let .Input(e) = msg else { cancel_motion(mut s); return false }
+    if s.table.motion.cancelled || s.table.motion.ending { return true }
+    if !same_map(s) || s.hosts.dispatch.host != 1 {
+        cancel_motion(mut s)
+        return true
+    }
+    let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, e) catch {
+        err => { cancel_motion(mut s); fail err }
+    }
+    if p is .Ignore { return true }
+    if p is .Cancel { cancel_motion(mut s); return true }
+    if p is .Begin { x, y, radius } {
+        let status = s.table.current
+        if s.table.motion.packet.is_some() || !settled(status) || status.mode != "running" || s.ctx.key.is_empty() {
+            cancel_motion(mut s)
+            fail blocked()
+        }
+        s.table.motion.packet = .Some(presenter.Gesture {
+            generation: status.generation.clone(), gesture: status.sequence + 1, host: s.table.motion.host.clone(),
+            frame: status.frame, digest: status.live.clone(), tool: s.table.motion.tool.clone(),
+            number: 0, x, y, radius, key: s.ctx.key.clone(),
+        })
+        return true
+    }
+    if s.table.motion.queue.len() - s.table.motion.index >= 64 {
+        cancel_motion(mut s)
+        fail issue("owner.busy")
+    }
+    if p is .Release { x, y } {
+        s.table.motion.ending = true
+        s.table.motion.queue.push(Point { x, y, end: true })
+    } else if p is .Sample { x, y } {
+        s.table.motion.queue.push(Point { x, y, end: false })
+    }
+    true
+}
+
+/// Called only after a correlated reply. No private effect is resubmitted,
+/// including when the terminal control response is lost or refused.
+priv fn stream(mut s: State) -> Option<Request> {
+    if s.table.motion.tool.is_empty() { return .None }
+    if !same_map(s) { cancel_motion(mut s) }
+    next_motion(mut s)
+}
+
+priv fn next_motion(mut s: State) -> Option<Request> {
+    let .Some(packet) = s.table.motion.packet.take() else { return .None }
+    let x = s.table.current
+    if !s.table.motion.sent {
+        if x.generation != packet.generation || !settled(x) || x.mode != "running" ||
+            packet.gesture != x.sequence + 1 || packet.frame != x.frame || packet.digest != x.live {
+            clear_motion(mut s)
+            return .None
+        }
+        s.table.motion.sent = true
+        let params = std.json.encode(packet)
+        s.table.motion.packet = .Some(move packet)
+        return .Some(Request { method: "presenter.live.begin", params })
+    }
+    if x.generation != packet.generation || x.gesture != packet.gesture {
+        clear_motion(mut s)
+        return .None
+    }
+    if s.table.motion.cancelled {
+        clear_motion(mut s)
+        return .Some(Request { method: "presenter.live.cancel", params: std.json.encode(packet) })
+    }
+    if s.table.motion.queue.is_empty() {
+        s.table.motion.packet = .Some(move packet)
+        return .None
+    }
+    let point = s.table.motion.queue[s.table.motion.index]
+    packet.number += 1
+    packet.x = point.x
+    packet.y = point.y
+    if point.end {
+        clear_motion(mut s)
+        return .Some(Request { method: "presenter.live.release", params: std.json.encode(packet) })
+    }
+    s.table.motion.index += 1
+    if s.table.motion.index == s.table.motion.queue.len() {
+        s.table.motion.index = 0
+        s.table.motion.queue.clear()
+    } else if s.table.motion.index == 64 {
+        s.table.motion.queue = s.table.motion.queue.slice(64, s.table.motion.queue.len())
+        s.table.motion.index = 0
+    }
+    let params = std.json.encode(packet)
+    s.table.motion.packet = .Some(move packet)
+    .Some(Request { method: "presenter.live.sample", params })
+}

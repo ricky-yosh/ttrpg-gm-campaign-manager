@@ -1,90 +1,104 @@
 namespace gmforms;
 
-priv fn reference<M>(s: State, c: client.State, key: str, id: str, mut v: ui.View<M>, send: |move Msg| -> M) {
-    if kinds().contains(kind(id)) {
-        row_button(mut v, key, label(s, c, id), send(.Open(id.clone())))
-        return
-    }
-    v.label("Map reference · $id")
+priv fn reference<M>(s: State, c: client.State, key: str, id: str, relation: str, revoked: bool,
+                     mut v: ui.View<M>, send: |move Msg| -> M) {
+    if !kinds().contains(kind(id)) { v.label("Map reference · $id"); return }
+    let node = v.scope_id().child(key)
+    let link = Link { source: selected(s), target: id.clone(), relation: relation.clone(), node }
+    let local = !s.catalog.names.contains(id) && client.draft(c, s.editor, id) is .Some(d) && d.base.version == "0"
+    let inspectable = link_kind(kind(id)) && !local
+    let description = if card_node(s) == node { card_text(s, c) } else { "" }
+    let disabled = inspectable && (revoked || !s.catalog.names.contains(id) || c.cache.stale || c.shielded || c.isolated ||
+        (s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(node)))
+    let spec = gmstyle.Control { role: .List, w: .Fill, name: description, disabled }
+    let action = if inspectable { Msg.Follow(link) } else { Msg.Open(id.clone()) }
+    gmstyle.action(mut v, s.theme, key, if disabled { "Record unavailable" } else { label(s, c, id) }, spec, send(action))
 }
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    v.label("Linked records")
+    gmstyle.text(mut v, s.theme, "linked-heading", "Linked records", .Title)
+    let current = row(c, selected(s))
+    let changed = current.version != s.form.base.version
     for target in s.form.links {
-        v.row("link/$target", ui.Box { gap: 5.0 }) { mut v =>
-            reference(s, c, "record", target, mut v, send)
-            v.button("unlink", "Unlink", send(.Unlink(target.clone())))
+        let removed = changed && committed_link(s.form.base, target) && !committed_link(current, target)
+        v.row("link/$target", ui.Box { gap: s.theme.gap }) { mut v =>
+            reference(s, c, "record", target, "links", removed, mut v, send)
+            if !s.form.reading.contains("document") {
+                gmstyle.button(mut v, s.theme, "unlink", "Unlink", send(.Unlink(target.clone())))
+            }
         }
     }
-    v.button("link", "Add a link", send(.Pick(.Link)))
+    if !s.form.reading.contains("document") {
+        gmstyle.button(mut v, s.theme, "link", "Add a link", send(.Pick(.Link)))
+    }
 }
 
 priv fn incoming<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let id = selected(s)
     if kind(id) == "faction" {
-        v.label("Committed members")
-        if s.members.is_empty() { v.label("No membership affiliations") }
-        for person in s.members { reference(s, c, "member/$person", person, mut v, send) }
+        gmstyle.text(mut v, s.theme, "members", "Committed members", .Title)
+        if s.members.is_empty() { gmstyle.text(mut v, s.theme, "no-members", "No membership affiliations", .Status) }
+        for person in s.members { reference(s, c, "member/$person", person, "member", false, mut v, send) }
     }
     if s.catalog.incoming.get_view(id) is .Some(ids) {
-        v.label("Linked from")
-        for source in ids.view_of() { reference(s, c, "from/$source", source, mut v, send) }
+        gmstyle.text(mut v, s.theme, "incoming", "Linked from", .Title)
+        for source in ids.view_of() { reference(s, c, "from/$source", source, "incoming", false, mut v, send) }
     }
 }
 
 priv fn affiliation<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let f = s.form
-    row_button(mut v, "npc", "NPC · ${label(s, c, f.npc)}", send(.Pick(.Npc)))
-    row_button(mut v, "faction", "Faction · ${label(s, c, f.faction)}", send(.Pick(.Faction)))
-    v.label("Only membership adds the NPC to the roster.")
+    row_button(s, mut v, "npc", "NPC · ${label(s, c, f.npc)}", send(.Pick(.Npc)))
+    row_button(s, mut v, "faction", "Faction · ${label(s, c, f.faction)}", send(.Pick(.Faction)))
+    gmstyle.text(mut v, s.theme, "rule", "Only membership adds the NPC to the roster.", .Status)
     for relation in relations() {
-        v.toggle_on(relation, relation, f.relation == relation) { _ => send(.Relation(relation.clone())) }
+        gmstyle.check(mut v, s.theme, relation, relation, f.relation == relation, send(.Relation(relation.clone())))
     }
-    input(f, "role", "Role", mut v, send)
+    input(s, "role", "Role", mut v, send)
 }
 
 priv fn encounter<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let f = s.form
-    row_button(mut v, "map", "Map · ${label(s, c, f.map)}", send(.Pick(.Map)))
-    if !f.map.is_empty() { v.button("open-map", "Show on Map", send(.ShowMap(f.map.clone()))) }
-    v.row("turn", ui.Box { gap: 6.0 }) { mut v =>
-        v.button("actor", "Add participant", send(.Pick(.Actor)))
-        if !f.people.is_empty() { v.button("next", "Next turn", send(.Next)) }
+    row_button(s, mut v, "map", "Map · ${label(s, c, f.map)}", send(.Pick(.Map)))
+    if !f.map.is_empty() { gmstyle.button(mut v, s.theme, "open-map", "Show on Map", send(.ShowMap(f.map.clone()))) }
+    {
+        let turn = actions(s, "turn", mut v)
+        defer v.end(move turn)
+        gmstyle.button(mut v, s.theme, "actor", "Add participant", send(.Pick(.Actor)))
+        if !f.people.is_empty() { gmstyle.button(mut v, s.theme, "next", "Next turn", send(.Next)) }
     }
     if f.turn < f.people.len() {
-        v.label("Current turn · ${label(s, c, f.people[f.turn].actor)}")
+        gmstyle.text(mut v, s.theme, "current", "Current turn · ${label(s, c, f.people[f.turn].actor)}", .Text)
     }
     for i in 0..f.people.len() {
         let p = f.people[i]
         let actor = p.actor.clone()
-        v.label("${i+1} · ${label(s, c, actor)}")
-        v.row("order/$actor", ui.Box { gap: 5.0 }) { mut v =>
-            if i > 0 { v.button("up", "Up", send(.Move { actor: actor.clone(), up: true })) }
-            if i+1 < f.people.len() { v.button("down", "Down", send(.Move { actor: actor.clone(), up: false })) }
-            if i != f.turn { v.button("turn", "Set turn", send(.Turn(actor.clone()))) }
-            v.button("remove", "Remove", send(.RemoveActor(actor.clone())))
+        let mark = if i == f.turn { "Current · " } else { "" }
+        gmstyle.text(mut v, s.theme, "actor/$actor", "${i+1} · $mark${label(s, c, actor)}", .Text)
+        {
+            let order = actions(s, "order/$actor", mut v)
+            defer v.end(move order)
+            if i > 0 { gmstyle.button(mut v, s.theme, "up", "Up", send(.Move { actor: actor.clone(), up: true })) }
+            if i+1 < f.people.len() { gmstyle.button(mut v, s.theme, "down", "Down", send(.Move { actor: actor.clone(), up: false })) }
+            if i != f.turn { gmstyle.button(mut v, s.theme, "turn", "Set turn", send(.Turn(actor.clone()))) }
+            gmstyle.button(mut v, s.theme, "remove", "Remove", send(.RemoveActor(actor.clone())))
         }
         if !f.map.is_empty() {
-            row_button(mut v, "token/$actor", "Token · ${label(s, c, p.token)}", send(.Pick(.Token(actor.clone()))))
+            row_button(s, mut v, "token/$actor", "Token · ${label(s, c, p.token)}", send(.Pick(.Token(actor.clone()))))
         }
-        input(f, "stats/$actor", "Private GM statistics", mut v, send)
-        for key in p.conditions {
-            input(f, key, "Condition", mut v, send)
-            v.button("remove/$key", "Remove condition", send(.RemoveCondition { actor: actor.clone(), key: key.clone() }))
-        }
-        v.button("add/$actor", "Add condition", send(.AddCondition(actor)))
+        input(s, "stats/$actor", "Private GM statistics", mut v, send)
+        condition_fields(s, p, mut v, send)
     }
 }
 
 priv fn access<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    v.label("Activity access")
-    v.toggle_on("visibility", "Share selected history fields", s.form.visibility == "shared") { checked =>
-        send(.Visibility(checked))
-    }
+    gmstyle.text(mut v, s.theme, "activity", "Activity access", .Text)
+    let shared = s.form.visibility == "shared"
+    setting(s, "visibility", "Share selected history fields", shared, mut v, send(.Visibility(!shared)))
     if s.form.visibility == "shared" {
         for key in shareable(s.form) {
-            v.toggle_on("share/$key", key, s.form.shared.contains(key)) { _ => send(.Share(key.clone())) }
+            gmstyle.check(mut v, s.theme, "share/$key", key, s.form.shared.contains(key), send(.Share(key.clone())))
         }
     }
-    v.label("History access never publishes to players.")
+    gmstyle.text(mut v, s.theme, "private", "History access never publishes to players.", .Status)
 }

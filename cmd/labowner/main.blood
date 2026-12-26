@@ -3,7 +3,7 @@ namespace labowner;
 /// The harness creates a disposable root. No path can be selected through
 /// arguments or the Debug protocol. Check its pinned directory identity
 /// before opening any database, including on an intentional restart.
-priv fn launch() needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random }
+priv fn launch() needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.sys.Random, std.tasks.Tasks }
     fails { contract.Problem } {
     let startup = ipc.channel(21)?
     defer { ipc.close(move startup) }
@@ -24,7 +24,7 @@ pub fn main() -> u8 {
         let args = std.os.args()
         try {
             if args.is_empty() {
-                provide { puzzlerun.Native } { launch()? }
+                provide { puzzlerun.Native, std.tasks.PoolTasks } { launch()? }
             } else if args.len() == 1 && (args[0] == "--receiver" || args[0] == "--render-receiver") {
                 capture(args[0] == "--render-receiver")?
             } else {

@@ -115,7 +115,41 @@ impl verify.Judge for RaceJudge {
     }
 }
 
+// Exercise those serializations against both production endpoints too.
+// Use explicit outcomes for each cut. The applied replacement and its
+// confirmation are deliberately separated by a retained raw ACK.
+priv fn production_order(ackFirst: bool, terminal: Action) {
+    let runtime = fresh()
+    let steps: Vec<Action> = [.Start, .StageA, .Review, .Publish, .Ack, .Pause, .StageB, .Review, .Resume]
+    for step in steps {
+        apply_action(mut runtime, step)
+        assert !runtime.observation.violation && runtime.observation.reply is .Ok
+    }
+    assert runtime.frame == 2 && runtime.confirmed == 1 && runtime.seenDigest == digest(.B)
+    assert runtime.observation == Observation {
+        view: View { mode: .Running, live: .B, pending: true }, delivery: .B,
+    }
+    if ackFirst {
+        apply_action(mut runtime, .Ack)
+        assert runtime.observation == Observation { view: View { mode: .Running, live: .B } }
+        assert runtime.confirmed == 2
+    }
+    apply_action(mut runtime, terminal)
+    assert runtime.ack.is_empty()
+    if terminal is .Pause {
+        assert runtime.observation == Observation { view: View { mode: .Paused, live: .B } }
+        assert runtime.confirmed == 2 && runtime.confirmedDigest == digest(.B)
+    } else {
+        assert runtime.observation == Observation {}
+        assert runtime.confirmed == 0 && runtime.confirmedDigest.is_empty()
+    }
+}
+
 test "Both serialization orders match the expected Presenter events" {
+    for ackFirst in [false, true] {
+        production_order(ackFirst, .Pause)
+        production_order(ackFirst, .Loss)
+    }
     for loss in [false, true] {
         let tag = if loss { "loss.revived" } else { "stale.resumed" }
         for mutant in [false, true] {

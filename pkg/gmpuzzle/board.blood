@@ -6,53 +6,82 @@ priv fn color(hex: str) -> ui.Color {
     ui.Color.srgb(rgb[0], rgb[1], rgb[2], 1.0)
 }
 
-/// A glyph is a decoration. Every tile keeps one native button and one
-/// accessible name, including tiles that differ by more than their color.
-priv fn glyph<M>(mut v: ui.View<M>, rows: Vec<str>, ink: ui.Color) {
+/// Glyphs are decorative. Each tile has one native name, button and focus
+/// target, including tiles that differ by more than their color.
+priv fn glyph<M>(mut v: ui.View<M>, rows: Vec<str>, ink: ui.Color, unit: f32) {
     let layer = v.open_stack("glyph", ui.Box.fill())
     defer v.end(move layer)
+    v.decorative()
     for y in 0..rows.len() {
         for x in 0..rows[y].len() {
             if rows[y].byte(x) != '#' { continue }
-            let at = ui.Rect.new(x.to_f32() * 4.0 - 10.0, 10.0 + y.to_f32() * 4.0, 4.0, 4.0)
+            let at = ui.Rect.new((x.to_f32() - 2.5) * unit, 8.0 + y.to_f32() * unit, unit, unit)
             let _ = v.paint_rect(ui.PaintRect { at, pin_x: .Center, fill: ink })
         }
     }
 }
 
-priv fn board<M>(s: State, enabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn board<M>(s: Page, t: gmstyle.Theme, pane: Pane, enabled: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
     let d = s.definition
     let playable = enabled && !s.game.solved && s.game.turn < puzzle.TURNS
-    v.label("Move ${s.game.turn} of ${puzzle.TURNS}")
+    gmstyle.text(mut v, t, "move", "Move ${s.game.turn} of ${puzzle.TURNS}", .Status)
+    let columns = d.columns.to_f32()
+    let width = std.num.min(pane.width, columns * 136.0 * t.scale)
+    let cellWidth = (width - t.gap * (columns - 1.0)) / columns
+    let compact = cellWidth < 104.0 * t.scale
+    let unit = std.f32.clamp((cellWidth - 12.0) / 6.0, 1.0, 4.0 * t.scale)
+    let height = 24.0 + 24.0 * t.scale + 6.0 * unit
+    let legend = ""
     for row in 0..d.rows {
-        let line = v.open_row_ix(row, ui.Box { w: .Fill, max_w: d.columns.to_f32() * 124.0, gap: 8.0 })
+        let line = v.open_row_ix(row, ui.Box { w: .Fill, max_w: width, gap: t.gap })
         defer v.end(move line)
         for col in 0..d.columns {
             let cell = row * d.columns + col
             let tile = puzzle.tile(d, s.game.lights, cell)
             let ink = color(tile.ink)
             let bg = color(tile.color)
-            let style = v.style(ui.Style {
-                bg: .Some(bg), color: .Some(ink), border_w: 2.0, border: .Some(bg), hover_border: .Some(ink),
-                radius: 10.0, font: ui.Font.sized(14.0, ui.FACE_MEDIUM),
-                pad: ui.Insets { top: if tile.glyph.is_empty() { 0.0 } else { 32.0 } },
-            })
-            let group = v.open_stack("cell-$cell", ui.Box { w: .Fill, h: .Fixed(72.0) })
+            let group = v.open_stack("cell-$cell", ui.Box { w: .Fill, h: .Fixed(height) })
             defer v.end(move group)
-            let action = puzzle.Move { session: s.game.session.clone(), turn: s.game.turn, cell }
-            v.button_box("press", "${cell + 1}  ${tile.label}", .Fill, .Fill, style, send(.Press(move action)))
-            v.describe(if playable { 0 } else { ui.DISABLED }, "${d.button} ${cell + 1}, ${tile.label}")
-            if !tile.glyph.is_empty() { glyph(mut v, tile.glyph, ink) }
+            let st = ui.Style {
+                bg: .Some(bg), color: .Some(ink), border_w: if t.prefs.contrast { 3.0 } else { 2.0 },
+                border: .Some(bg), hover_border: .Some(ink), pressed_border: .Some(ink),
+                hover_bg: .Some(bg), pressed_bg: .Some(bg), pressed_color: .Some(ink),
+                focus_for: if playable { v.scope_id().child("press") } else { ui.Id.none() },
+                pad: ui.Insets { top: if tile.glyph.is_empty() { 0.0 } else { 6.0 * unit + 8.0 } },
+                ..gmstyle.appearance(t, .Button)
+            }
+            let style = v.style(st)
+            let name = "${d.button} ${cell + 1}, ${tile.label}"
+            let label = if compact { "${cell + 1}" } else { "${cell + 1}  ${tile.label}" }
+            if compact {
+                if !legend.is_empty() { legend.push(" · ") }
+                legend.push("${cell + 1} ${tile.label}")
+            }
+            if playable {
+                let action = puzzle.Move { session: s.game.session.clone(), turn: s.game.turn, cell }
+                v.button_box("press", label, .Fill, .Fill, style, send(.Press(move action)))
+            } else { v.text_box("press", label, .Fill, .Fill, style) }
+            v.describe(if playable { 0 } else { ui.DISABLED }, name)
+            if !tile.glyph.is_empty() { glyph(mut v, tile.glyph, ink, unit) }
         }
     }
-    if s.game.solved { v.label("Solved!") }
-    else if s.game.turn == puzzle.TURNS { v.label("Move limit reached.") }
-    v.button("finish", "Finish game", send(.Finish { session: s.game.session.clone(), turn: s.game.turn }))
-    if !enabled { v.describe(ui.DISABLED, "") }
-    if !s.setup.clue.value.is_empty() { v.label("Private clue · ${s.setup.clue.value}") }
-    if !s.setup.answer.value.is_empty() { v.label("Private answer · ${s.setup.answer.value}") }
+    if compact { gmstyle.text(mut v, t, "legend", legend, .Text) }
+    if s.game.solved { gmstyle.text(mut v, t, "solved", "Solved!", .Text) }
+    else if s.game.turn == puzzle.TURNS { gmstyle.text(mut v, t, "limit", "Move limit reached.", .Status) }
+    if s.pending == "puzzle.finish" { gmstyle.text(mut v, t, "closing", "Closing game…", .Pending) }
+    else if s.pending == "puzzle.press" { gmstyle.text(mut v, t, "moving", "Waiting for the next board…", .Pending) }
+    gmstyle.action(mut v, t, "finish", "Finish game", gmstyle.Control {
+        role: .Command, disabled: !enabled,
+    }, send(.Finish { session: s.game.session.clone(), turn: s.game.turn }))
+    private_fields(s.setup.clue.value, s.setup.answer.value, t, mut v)
     if s.game.turn > 0 {
-        v.label("Use Stage puzzle still to preview just the board. Later moves leave Next and Live unchanged.")
-        v.label("Finishing clears this puzzle’s unpublished still. You can save a private note afterward.")
+        gmstyle.text(mut v, t, "stage", "Stage puzzle still previews only the board. Later moves leave Next and Live unchanged.", .Status)
+        gmstyle.text(mut v, t, "end", "Finishing clears this puzzle’s unpublished still. You can save a private note afterward.", .Status)
     }
+}
+
+priv fn private_fields<M>(clue: str, answer: str, t: gmstyle.Theme, mut v: ui.View<M>) {
+    if !clue.is_empty() { gmstyle.text(mut v, t, "clue", "Private clue · $clue", .Text) }
+    if !answer.is_empty() { gmstyle.text(mut v, t, "answer", "Private answer · $answer", .Text) }
 }

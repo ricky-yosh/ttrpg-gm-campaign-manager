@@ -159,6 +159,17 @@ invalidate another caller's page. Ignore late replies.
 On loss suspend decisions and clear reviews. Preserve drafts and input state. Reconcile
 receipts and catch up privately before fresh review. Data reconnect grants no control.
 
+The [Mac window](../../pkg/desktop/proposals_store.blood) records a private receipt
+query before sending a decision. The file holds only an opaque scope, the key and
+whether this was an acceptance. It sits outside the package and diagnostics. The
+scope binds the package, campaign, epoch, installation, OS account and GM role.
+A fresh trusted window [asks the owner](../../pkg/desktop/proposals_control.blood)
+for that receipt under current grants. It never resends the decision. A stale
+query can confirm an earlier result. A confirmed absence requires fresh review.
+A denied lookup stays **Unconfirmed**. Without the file the window starts with
+the authorized inbox. An unreadable or mismatched file disables decisions and
+leaves the file and drafts intact.
+
 Rollback preserves offer and content. On a lost reply show **Unconfirmed** and suspend dependent edits.
 On unknown storage outcomes stop and [recover exclusively](save.md#failure-semantics)
 with sidecars intact. Validate offers, decisions and receipt links before serving. Only

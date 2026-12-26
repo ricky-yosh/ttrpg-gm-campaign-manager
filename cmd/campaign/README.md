@@ -4,15 +4,74 @@
 
 Keep `campaign` beside `campaign-owner`. Use `campaign --help` for a local
 reference. Add `--package PATH` for the commands the connected owner grants.
-Add `--json` for a machine-readable result or error. Current help groups
-some methods under representative grants. Verify individual methods with
-connected discovery. See [current gaps](../../docs/audit/maps.md#where-access-can-leak).
+Add `--json` for a machine-readable result or error. Connected help and descriptions reflect the permissions on this
+connection. Local descriptions are static. The owner checks each target,
+field, reference and version again when it handles the request.
 
-**Target only.** [Scoped map access](../../docs/architecture/map-access.md)
-includes private layers, paint and each authorized inverse. These new
-commands are pending. Never use broad grants to emulate limited access.
-An ordinary editor cannot publish, direct public gestures or approve a
-structural change.
+## Private map permissions
+
+A normal local campaign gives one shared account access. Clients running
+under that account can request fewer capabilities, but this choice does
+not isolate them from other processes on the account. In restricted mode
+a new ordinary connection can discover commands and launch the GM app.
+Only inherited GM control can change this policy or delegate additional
+access. Restricted mode survives restart. Delegations expire on revocation,
+owner restart or a policy change. Keep the binding private.
+
+### Issue and use a grant
+
+1. In the private GM window, open **Settings → Manage CLI access**.
+   Choose **Restrict access** and confirm. Existing ordinary connections
+   close immediately. The GM connection stays open.
+2. Enter a grant request, choose **Review grant**, check each operation,
+   target, field and version, then choose **Grant access**. For example,
+   this request permits inspection of one map's name across versions.
+
+   ```json
+   {"capabilities":["catalog","state.read","record.read","record.inspect"],"rules":[{"operation":"record.read","target":"map:gate","field":"name"},{"operation":"record.inspect","target":"map:gate","field":"name"}]}
+   ```
+
+3. The GM window gives the path of a private, one-use pipe. Read it within
+   two minutes. Any process on this account can read the pipe first, so use
+   a trusted machine. The example below uses a local shell variable with
+   tracing off. Never export the variable or include a binding in command
+   arguments, a saved request or a transcript.
+
+   ```sh
+   set +x
+   IFS= read -r campaign_grant < "/path/shown/in/Settings"
+   printf '%s\n' "$campaign_grant" | campaign --package "$package" \
+     --proof-stdin --capability catalog --capability state.read \
+     --capability record.read --capability record.inspect \
+     record inspect '{"id":"map:gate","fields":["name"]}'
+   unset campaign_grant
+   ```
+
+   Supply every granted capability exactly once. Reuse the binding only on
+   the same package, campaign, owner and epoch. For `stdio`, the first
+   private stdin line carries the complete binding. Send subsequent requests
+   over that same connection when an upload must stay pinned for attachment.
+4. Use **Refresh access** to check active caller IDs. Choose **Revoke** for
+   the intended caller and confirm to disconnect it. **Restore shared access**
+   ends all delegations and enables shared local access again.
+
+Use `record list '{"kind":"map"}'`, `record version '{"id":"map:gate"}'`
+or `record inspect '{"id":"map:gate","fields":["name"]}'` for bounded
+reads. Full snapshots, feeds, search and broad activity require complete
+access. A narrow grant can read only its permitted fields and link targets.
+`media metadata '{"id":"map:gate","version":"3"}'` returns the digest,
+dimensions and byte length. Pixel reads and export require separate grants.
+Give the record ID and version on each scoped upload or read.
+
+Use connected `describe map.rename` or the corresponding action to find
+its guarded JSON input. Each map, pin, token and fog edit has an independent
+permission. An `edit` batch also needs the permission for each operation
+it contains. Recalibration guards the map, its incoming-link collection
+and each dependent. Undo and Redo need the corresponding history permission
+and current authority over every affected operation, retained image,
+reference and media source. A retry must preserve the exact request and
+binding. Private edits never publish or change eligibility. See
+[scoped map access](../../docs/architecture/map-access.md).
 
 ## Start an empty campaign
 
@@ -81,6 +140,41 @@ After an uncertain write, check `receipt remove-oak` in the original campaign
 and epoch. For an exact retry, reuse the saved JSON unchanged. The owner
 checks all guards and permissions at submission.
 
+## Offer a private record change
+
+Use [record proposals](../../docs/architecture/record-proposals.md) to leave
+one change for later GM review. These commands require `record.propose`,
+`state.read` and `record.read`. A proposal grants no direct editing rights.
+Full local clients on this installation and OS account share one author.
+A narrower client needs its original proof and the same running owner.
+
+Try this after the rename above, before deleting Oak. The example assumes
+version 2 and no links. Substitute the versions from a single snapshot.
+Use a new key for each command.
+
+```sh
+offer=$(printf '{"campaign":"%s","epoch":"%s","key":"oak-offer","actor":"agent","target":"npc:oak","expected":{"npc:oak":"2"},"changes":{"text":"Knows the north ford"}}' "$C" "$E")
+campaign --package "$package" proposal submit "$offer" --json
+campaign --package "$package" proposal receipt oak-offer
+campaign --package "$package" proposal get OFFER_ID
+```
+
+The receipt repeats the original result after a lost reply. Only `null`
+confirms absence. Use `proposal get` with the returned offer ID for current
+status. A GM can accept or reject on the trusted control channel.
+
+Use `proposal replace JSON` for a fresh complete change against current
+versions. Include the same target, `offer` and pending `version`. Omitted
+fields keep their base values. Empty text or an empty ordered links list
+clears that field. Notes can also change `session`. Submit affiliations as
+one `affiliation` object with `npc`, `faction`, `kind` and `role`.
+
+Guard the record, all old and new references and any affected
+`links<id>` and `members:<faction-slug>` collections. Inspect the schema with
+`describe proposal.submit`. To withdraw a pending version, use
+`proposal withdraw JSON` with `campaign`, `epoch`, a fresh `key`, `offer`
+and `version`. Pending and withdrawn proposals leave content unchanged.
+
 ## Attach artwork to a new map
 
 ```sh
@@ -122,3 +216,57 @@ To recover alpha, import the original PNG and explicitly replace each intended u
 Paths stay in the CLI. Each command transfers all parts on one connection.
 For raw [JSON-RPC](../../docs/architecture/rpc.md), use one
 `campaign --package "$package" stdio` connection for the whole transfer.
+
+## Edit private map art
+
+Use connected `--help` and `describe layer.create --json` to check the
+available operations, schemas and required grants. Each command accepts
+the same guarded JSON as its RPC method. Read only authorized targets with
+`record list`, `record inspect` and `record version`. Keep the original
+versions while preparing the edit. The owner checks each target and
+dependency again at submission.
+
+For example, start with a fresh 256 × 128 map `map:mill` at version 1 and
+no layer stack. Use your campaign and epoch from `hello`. This example
+assumes no other writes and a drawing up to 248 × 120 pixels. Substitute
+versions from your receipts when they differ.
+
+```sh
+base=$(printf '"campaign":"%s","epoch":"%s"' "$C" "$E")
+campaign --package "$package" source import \
+  "{$base,"'"key":"scan","id":"source:red","expected":{"source:red":"0"}}' "Red.png"
+
+campaign --package "$package" layer create \
+  "{$base,"'"key":"mill","map":"map:mill","id":"layer:mill","name":"Watermill","kind":"artwork","expected":{"map:mill":"1","stack:mill":"0","layer:mill":"0"}}'
+
+campaign --package "$package" placement place \
+  "{$base,"'"key":"place","map":"map:mill","id":"placement:red","parent":"layer:mill","source":"source:red","x":8,"y":8,"expected":{"map:mill":"1","stack:mill":"3","layer:mill":"3","source:red":"2","placement:red":"0"}}'
+```
+
+- `source import JSON FILE` and `source reimport JSON FILE` read the file
+  locally and add its digest and dimensions. Omit these three fields from
+  the JSON. Import requires an addressed upload grant for the new ID at
+  version `0`. Reimport also names the previous ID in `source` and guards
+  its exact version. Existing copies keep the old drawing until an explicit
+  `placement adopt`. The CLI uploads and admits the new version on one
+  connection. For direct RPC, keep all parts and admission on a single
+  `stdio` connection. A prior `media import` has already disconnected.
+- The stack ID shares the map suffix. `stack:mill` lists the front row first.
+  Omit `parent` to insert at the root and `after` to insert at the front.
+  Guard both paths, the insertion sibling, carried layers and all affected
+  placements and sources. Use whole map pixels from the top left for
+  placement coordinates. Hiding or locking a row changes the private editor.
+- `terrain paint JSON` takes a visible, unlocked terrain leaf and an admitted
+  texture. `terrain erase JSON` omits `source`. Both require media write
+  and access to retained textures. Supply ordered points in 1/256 map
+  pixels, a diameter of 1–512 whole pixels and softness of 0–100 percent.
+  Guard the map, stack, path, texture versions and each footprint tile,
+  including empty space. Use the version of a cleared tile and `0` only
+  for one never painted. See [stroke limits](../../docs/architecture/terrain.md#bound-the-work).
+- After a lost response use `receipt KEY` before retrying the identical
+  request in its original campaign and epoch. Keep the same file for a
+  file-based retry. `undo KEY` takes a fresh key. `redo` targets that Undo
+  key. Both require the original rights, their own direction and a running
+  owner that still retains the change.
+
+Only the GM can clear art for the player display. These commands never publish.

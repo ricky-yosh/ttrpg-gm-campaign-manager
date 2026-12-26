@@ -1,6 +1,6 @@
 namespace gmpuzzle
 
-pub struct State {
+priv struct Page {
     priv definition: puzzle.Definition = puzzle.classic(),
     priv setting: u64 = 0,
     priv setup: Setup = Setup {},
@@ -18,6 +18,11 @@ pub struct State {
     priv target: str = "",
     priv submitted: str = "",
     priv saveKey: str = "",
+    priv editor: u64 = 0,
+    priv input: Input = Input {},
+    priv inspecting: Option<puzzle.Saved> = .None,
+    priv destination: str = "",
+    priv version: str = "",
 }
 
 pub enum Msg {
@@ -26,6 +31,7 @@ pub enum Msg {
     Play(puzzle.Saved)
     NewSetup(puzzle.Launch)
     OpenSetup(puzzle.Saved)
+    Inspect(puzzle.Saved)
     Choose(puzzle.Launch)
     Change { pub field: Field, pub change: ui.FieldChange }
     SaveSetup
@@ -34,25 +40,26 @@ pub enum Msg {
     Press(puzzle.Move)
     Finish { pub session: str, pub turn: u64 }
     Edit(ui.FieldChange)
+    Destination { pub session: str, pub version: str }
     Save { pub session: str, pub version: str }
     Discard
 }
 
-pub fn open() -> State { State {} }
-
-pub fn dirty(s: State) -> bool {
-    s.result || (s.setup.editing && (composing(s.setup) || setup_body(s) != s.setup.base.body))
+priv fn page_dirty(s: Page) -> bool {
+    s.result || s.input.composing || (s.setup.editing && (composing(s.setup) || !s.submitted.is_empty() ||
+        s.setup.name.value != s.setup.name.value.trim() || setup_body(s) != s.setup.base.body))
 }
 
 /// Only the GM strip may use this ID, on an explicit Stage action. The owner
 /// rechecks the exact session and turn before constructing the public still.
-pub fn selected(s: State) -> str {
+priv fn source(s: Page) -> str {
     if !s.online || s.revoked || !s.pending.is_empty() { return "" }
     puzzle.source(s.game)
 }
 
-pub fn lost(mut s: State) {
+priv fn revoke(mut s: Page) {
     s.revoked = true
+    s.online = false
     if !s.setup.editing { s.setup = Setup {} }
     read_only(mut s, true)
     s.game = puzzle.Status {}
@@ -60,20 +67,7 @@ pub fn lost(mut s: State) {
     s.notice = "GM controls disconnected. Reopen the GM window to play."
 }
 
-pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
-    if c.isolated || (!s.campaign.is_empty() && (ctx.campaign != s.campaign || ctx.epoch != s.epoch)) {
-        lost(mut s)
-    }
-    s.online = !c.cache.stale && !c.cache.blocked && !ctx.campaign.is_empty() && !ctx.epoch.is_empty()
-    // The owner revokes play on a setup change. Drop the local board too,
-    // and drain any outstanding reply before accepting another start.
-    if s.online && !s.revoked && !s.setup.editing && !s.result && stale(s, c) {
-        s.invalidated = s.pending.starts_with("puzzle.")
-        ended(mut s, "conflict.version")
-    }
-}
-
-priv fn call(mut s: State, method: str, move params: str, nowMs: u64) -> gmview.Effect {
+priv fn call(mut s: Page, method: str, move params: str, nowMs: u64) -> gmview.Effect {
     s.pending = method.clone()
     s.checked = nowMs
     gmview.Effect.Call { method: method.clone(), params }
@@ -82,7 +76,7 @@ priv fn call(mut s: State, method: str, move params: str, nowMs: u64) -> gmview.
 /// The GM display became unsafe. Drop the board before requesting cleanup
 /// so a late move or Finish cannot restore it or create a result. If Start
 /// is in flight, desktop calls suspend again when the session ID arrives.
-pub fn suspend(mut s: State) -> gmview.Effect {
+priv fn suspend_page(mut s: Page) -> gmview.Effect {
     if s.game.session.is_empty() { return .None }
     let finish = puzzle.Finish { session: s.game.session.clone() }
     s.game = puzzle.Status {}
@@ -92,7 +86,7 @@ pub fn suspend(mut s: State) -> gmview.Effect {
 }
 
 /// Expiry and helper loss can happen while the GM is on another tab.
-pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
+priv fn poll_page(mut s: Page, nowMs: u64) -> gmview.Effect {
     let interval: u64 = if s.game.starting { 200 } else { 2000 }
     if s.game.session.is_empty() || !s.pending.is_empty() || nowMs < s.checked || nowMs - s.checked < interval {
         return .None
@@ -100,7 +94,7 @@ pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
     call(mut s, "puzzle.status", "{}", nowMs)
 }
 
-priv fn save(mut s: State, mut c: client.State, ctx: gmview.Context, session: str, version: str)
+priv fn save(mut s: Page, mut c: client.State, ctx: gmview.Context, session: str, version: str)
     -> gmview.Effect fails { contract.Problem } {
     if !s.result || !s.text.marked_line.is_empty() || s.text.value.trim().is_empty() || !session.starts_with("session:") {
         fail contract.Problem { kind: "invalid.params" }
@@ -108,22 +102,29 @@ priv fn save(mut s: State, mut c: client.State, ctx: gmview.Context, session: st
     let id = if s.target.is_empty() { "note:${ctx.key}" } else { s.target.clone() }
     let .Some(target) = c.cache.rows.get_view(session) else { fail contract.Problem { kind: "conflict.version" } }
     if target.body == "null" || target.version != version || c.cache.rows.contains(id) { fail conflict() }
+    s.destination = session.clone()
+    s.version = version.clone()
     let body = std.json.encode(model.Note { session: session.clone(), text: s.text.value.clone() })
     write(mut s, mut c, ctx, id, "0", body)?
 }
 
-pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg)
+priv fn update_page(mut s: Page, mut c: client.State, ctx: gmview.Context, move msg: Msg)
     -> gmview.Effect fails { contract.Problem } {
-    refresh(mut s, c, ctx)
     // Cancel can supersede an in-flight status check. Desktop serializes the
     // calls, and the obsolete status reply cannot make the board playable.
     let cancel = s.game.starting && s.pending == "puzzle.status" && msg is .Finish { .. }
     if !s.pending.is_empty() && !cancel { return .None }
+    if s.input.composing && !(msg is .Change { .. } | .Edit(_)) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
     if (msg is .Discard && s.result) || (msg is .DiscardSetup && s.setup.editing) {
-        if !c.isolated && ctx.campaign == s.campaign && ctx.epoch == s.epoch && owns_draft(s, c) {
-            client.discard(mut c, s.target)?
+        if client.composing(c, s.editor) || composing(s.setup) || !s.text.marked_line.is_empty() {
+            fail contract.Problem { kind: "invalid.params" }
         }
-        s = State { online: s.online, revoked: s.revoked }
+        if !c.isolated && !c.shielded && ctx.campaign == s.campaign && ctx.epoch == s.epoch && owns_draft(s, c) {
+            client.discard_for(mut c, s.editor, s.target)?
+        }
+        s = Page { editor: s.editor, online: s.online, revoked: s.revoked }
         return .None
     }
     if s.revoked || (!s.online && !(msg is .Edit(_) || msg is .Change { .. })) {
@@ -131,7 +132,15 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     }
     let idle = s.game.session.is_empty() && !s.result && !s.setup.editing
     if idle {
-        let next = State { campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), online: true }
+        if msg is .Inspect(saved) {
+            let setup = saved_setup(c, s.editor, saved)?
+            if puzzle.find(setup.digest) is .Some(d) {
+                if matches(d, setup) { fail conflict() }
+            }
+            s.inspecting = if inspecting(s, saved) { .None } else { .Some(saved.clone()) }
+            return .None
+        }
+        let next = Page { editor: s.editor, campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), online: true }
         let launch: Option<str> = match msg {
             .Start => .Some("{}")
             .Launch(choice) => { choose(mut next, choice)?; .Some(std.json.encode(choice)) }
@@ -148,8 +157,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .Choose(launch) if s.setup.editing => { choose(mut s, launch)?; .None }
         .Change { field, change: input } if s.setup.editing => { change(mut s.setup, field, input); .None }
         .SaveSetup if s.setup.editing => save_setup(mut s, mut c, ctx)?
-        .CopySetup if s.setup.editing && stale(s, c) && client.ready(c) => {
-            if owns_draft(s, c) { client.discard(mut c, s.target)? }
+        .CopySetup if s.setup.editing && stale(s, c) && client.ready(c) &&
+            !composing(s.setup) && !client.composing(c, s.editor) => {
+            if owns_draft(s, c) { client.discard_for(mut c, s.editor, s.target)? }
             s.setup.base = contract.Row { id: "" }
             s.target = ""
             s.submitted = ""
@@ -167,14 +177,21 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             let _ = s.text.apply_change(change)
             .None
         }
+        .Destination { session, version } if s.result => {
+            let .Some(row) = c.cache.rows.get_view(session) else { fail conflict() }
+            if !session.starts_with("session:") || row.body == "null" || row.version != version { fail conflict() }
+            s.destination = session.clone()
+            s.version = version.clone()
+            .None
+        }
         .Save { session, version } => save(mut s, mut c, ctx, session, version)?
         _ => fail contract.Problem { kind: "puzzle.state" }
     }
 }
 
-priv fn ended(mut s: State, reason: str) {
+priv fn ended(mut s: Page, reason: str) {
     s.notice = match reason {
-        "conflict.version" => "The saved setup changed. Check the latest version before playing again."
+        "conflict.version" if !s.setup.base.id.is_empty() => "The saved setup changed. Check the latest version before playing again."
         "puzzle.unavailable" => "${s.definition.title} couldn’t start on this Mac. Check the installation and try again."
         "puzzle.timeout" if s.game.starting => "${s.definition.title} took too long to start. Try again."
         "puzzle.timeout" => "The puzzle timed out. Start a new game to play again."
@@ -185,7 +202,7 @@ priv fn ended(mut s: State, reason: str) {
     s.setup = Setup {}
 }
 
-pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+priv fn receive(mut s: Page, result: gmview.Reply) fails { contract.Problem } {
     if s.pending.is_empty() || result.method != s.pending { return }
     s.pending = ""
     if s.invalidated { s.invalidated = false; return }
@@ -205,12 +222,11 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
             fail contract.Problem { kind: "conflict.version" }
         }
         let notice = if s.setup.editing { "Saved a private puzzle setup." } else { "Saved a private session note." }
-        s = State { online: s.online, revoked: s.revoked, notice }
+        s = Page { editor: s.editor, online: s.online, revoked: s.revoked, notice }
         return
     }
     if !result.error.is_empty() {
-        if result.error == "access.denied" || result.error == "write.uncertain" { lost(mut s) }
-        else if result.error == "display.unsafe" {
+        if result.error == "display.unsafe" {
             // An unsent action was refused. Keep only the ID for suspend.
             s.game = puzzle.Status { session: s.game.session.clone() }
         }

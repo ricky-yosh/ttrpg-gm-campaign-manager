@@ -4,10 +4,15 @@ priv struct Fixture {
     s: State = open(),
     c: client.State,
     calls: Vec<gmview.Effect> = [],
+    prefs: gmstyle.Preferences = gmstyle.Preferences {},
+    shortcuts: bool = true,
 }
 
 priv fn render(f: Fixture, mut v: ui.View<Msg>) {
-    draw(f.s, f.c, context(), mut v) { move message => message }
+    let width = v.width()
+    draw_for(f.s, bound_editor(f.s), f.c, context(), gmstyle.sea_glass(f.prefs), width, f.shortcuts, mut v) {
+        move message => message
+    }
 }
 
 priv fn dispatch(mut f: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -38,10 +43,10 @@ test "Rune setup controls select a release, change its preset and type without s
     assert scene.rect_of(library.child(puzzle.classic().digest).index(0).child("start")).is_some()
     click(mut scene, mut f, library.child(d.digest).index(0).child("new"))
     let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
-    assert f.s.setup.editing && f.s.setting == 0 && f.s.definition.digest == d.digest
+    assert f.s.pages[0].setup.editing && f.s.pages[0].setting == 0 && f.s.pages[0].definition.digest == d.digest
     let editor = ui.key("setup")
     click(mut scene, mut f, editor.child(d.digest).index(1).child("choose"))
-    assert f.s.setting == 1
+    assert f.s.pages[0].setting == 1
     scene.input_with(mut f, .Focus(editor.child("name")), render, dispatch)
     scene.input_with(mut f, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, render, dispatch)
     refresh(mut f.s, f.c, context())
@@ -90,4 +95,173 @@ test "Rune library and glyphs route saved version and tile clicks without leakin
     assert f.calls.len() == 3
     let .Call { params: action, .. } = f.calls[2] else { assert false; return }
     assert action == std.json.encode(puzzle.Move { session: "pairs", turn: 1, cell: 0 })
+}
+
+test "narrow high contrast boards expose one labeled keyboard action per cell and no glyph action" {
+    let f = Fixture { c: connected()?, prefs: gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true } }
+    install(mut f.c, gate()?, "1")
+    let _ = update(mut f.s, mut f.c, context(), .Play(saved()))?
+    reply(mut f.s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+    let scene = ui.Scene.open<Msg>(256, 260.0, 2000.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let board = ui.key("puzzle")
+    let first = board.index(0).child("cell-0").child("press")
+    for cell in 0..8 {
+        let id = board.index(cell / 4).child("cell-$cell").child("press")
+        let .Some(rect) = scene.rect_of(id) else { assert false; return }
+        assert rect.w > 24.0 && rect.x >= 0.0 && rect.x + rect.w <= 260.0
+        let .Some(item) = scene.a11y.node(id) else { assert false; return }
+        assert item.role is .Button && scene.a11y.speak(id).contains("Card ${cell + 1}, Hidden")
+    }
+    scene.input_with(mut f, .Focus(first), render, dispatch)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(anchor) = scene.slab.shown.find(first) else { assert false; return }
+    assert scene.focused() == first && scene.slab.shown.style[anchor].focus_for == first
+    assert scene.slab.shown.style[anchor].transition is .Snap
+    scene.input_with(mut f, .Key { key: .Space }, render, dispatch)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert f.calls.len() == 1 && selected(f.s).is_empty()
+    scene.input_with(mut f, .Activate(first), render, dispatch)
+    assert f.calls.len() == 1
+    reply(mut f.s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(first).contains("Card 1, Gem")
+    assert scene.a11y.node(board.index(0).child("cell-0").child("glyph")).is_none()
+    assert scene.a11y.speak(board.child("legend")).contains("1 Gem")
+    assert selected(f.s) == "puzzle:pairs_1" && f.c.drafts.is_empty()
+}
+
+test "a sibling can still edit a setup while play and staging are bound to their original page" {
+    let f = Fixture { c: connected()?, s: open_for(4) }
+    install(mut f.c, gate()?, "1")
+    let _ = update(mut f.s, mut f.c, context(), .Start)?
+    bind(mut f.s, 9)
+    let scene = ui.Scene.open<Msg>(256, 290.0, 1800.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let group = ui.key("library").child("puzzlesetup:g")
+    let .Some(button) = scene.a11y.node(group.child("play")) else { assert false; return }
+    assert (button.flags & ui.DISABLED) != 0 && scene.a11y.speak(ui.key("library").child("busy")).contains("another editor")
+    scene.input_with(mut f, .Activate(group.child("play")), render, dispatch)
+    scene.input_with(mut f, .Activate(group.child("edit")), render, dispatch)
+    assert f.calls.is_empty() && !dirty(f.s)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let setup = ui.key("setup")
+    let name = setup.child("name")
+    scene.input_with(mut f, .Focus(name), render, dispatch)
+    scene.input_with(mut f, .Commit { text: "B", composed: false }, render, dispatch)
+    f.prefs = gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true }
+    f.shortcuts = false
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.focused() == name && dirty_for(f.s, 9)
+    let .Some(bounds) = scene.rect_of(setup.child("actions").child("save")) else { assert false; return }
+    assert bounds.x >= 0.0 && bounds.x + bounds.w <= 290.0
+    scene.input_with(mut f, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, render, dispatch)
+    assert f.calls.is_empty() && f.c.drafts.is_empty()
+    f.shortcuts = true
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    scene.input_with(mut f, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, render, dispatch)
+    assert f.calls.len() == 1 && client.draft_ids(f.c, 9) == ["puzzlesetup:g"]
+    assert game_editor(f.s) == 4 && selected(f.s).is_empty()
+}
+
+test "a result session choice is private and only the next explicit Save requests a guarded note" {
+    let f = Fixture { c: connected()?, s: playing() }
+    let _ = update(mut f.s, mut f.c, context(), .Finish { session: "private", turn: 1 })?
+    reply(mut f.s, response("puzzle.finish", puzzle.Status {}))?
+    let scene = ui.Scene.open<Msg>(128, 310.0, 900.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let session = ui.key("note").child("session:s").child("session")
+    scene.input_with(mut f, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, render, dispatch)
+    assert f.calls.is_empty() && !can_save_close(f.s, 0)
+    scene.input_with(mut f, .Activate(session), render, dispatch)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(row) = scene.a11y.node(session) else { assert false; return }
+    assert (row.flags & ui.SELECTED) != 0 && can_save_close(f.s, 0) && f.calls.is_empty()
+    scene.input_with(mut f, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, render, dispatch)
+    assert f.calls.len() == 1 && dirty(f.s) && busy(f.s)
+    let .Save(edit) = f.calls[0] else { assert false; return }
+    assert edit.rows.len() == 1 && edit.rows[0].id == "note:k1" && edit.expected.get("session:s")? == "1"
+}
+
+priv fn scoped(f: Fixture, mut v: ui.View<Msg>) {
+    v.col("puzzles", ui.Box.fill()) { mut body => render(f, mut body) }
+}
+
+test "native puzzle composition belongs to one mounted editor and survives a sibling refresh" {
+    let f = Fixture { c: connected()?, s: open_for(8) }
+    install(mut f.c, gate()?, "1")
+    let _ = update(mut f.s, mut f.c, context(), .OpenSetup(saved()))?
+    let scene = ui.Scene.open<Msg>(256, 420.0, 300.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, scoped)
+    let scope = ui.key("puzzles")
+    let panel = scope.child("setup")
+    let field = panel.child("name")
+    scene.input_with(mut f, .Focus(field), scoped, dispatch)
+    scene.input_with(mut f, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, scoped, dispatch)
+    assert capture_input(mut f.s, mut f.c, 8, scope, scene)
+    assert composing_for(f.s, 8) && client.composing(f.c, 8) && dirty_for(f.s, 8)
+    assert client.input(f.c, 8).composition == "ゆき" && client.input(f.c, 8).focus == "puzzlesetup:g/name"
+    assert owns_focus(f.s, 8, scope, field) && focused(f.s, 8, scope) == field
+    assert !owns_focus(f.s, 9, scope, field) && !can_save_close(f.s, 8)
+    assert (try update(mut f.s, mut f.c, context(), .DiscardSetup)).is_err()
+    bind(mut f.s, 9)
+    refresh(mut f.s, f.c, context())
+    assert !capture_input(mut f.s, mut f.c, 9, ui.key("other"), scene)
+    assert !client.composing(f.c, 9) && !dirty_for(f.s, 9) && !composing_for(f.s, 9)
+    bind(mut f.s, 8)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, scoped)
+    scene.input_with(mut f, .Commit { text: "雪", composed: true }, scoped, dispatch)
+    assert capture_input(mut f.s, mut f.c, 8, scope, scene)
+    assert !client.composing(f.c, 8) && !composing_for(f.s, 8) && can_save_close(f.s, 8)
+    let _ = scene.eph.scroll_by(panel, 80.0, 100.0, 1)
+    let _ = capture_input(mut f.s, mut f.c, 8, scope, scene)
+    let target = scene.scroll_of(panel)
+    assert target > 0.0
+    let destination = ui.Scene.open<Msg>(256, 420.0, 300.0)
+    defer destination.close()
+    let _ = destination.step_with(f, mut host, ui.OutlineText {}, scoped)
+    assert !restore_scroll(f.s, 9, scope, mut destination, 1)
+    assert restore_scroll(f.s, 8, scope, mut destination, 1)
+    assert destination.scroll_of(panel) == target
+    assert f.calls.is_empty() && f.c.drafts.is_empty()
+    let .Save(edit) = save_close(mut f.s, mut f.c, context())? else { assert false; return }
+    assert std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?.name == "Gate雪"
+}
+
+test "a missing release still allows private inspection of the exact saved row without play or a write" {
+    let f = Fixture { c: connected()? }
+    let setup = gate()?
+    setup.packageVersion = 7
+    install(mut f.c, setup, "1")
+    refresh(mut f.s, f.c, context())
+    let scene = ui.Scene.open<Msg>(256, 500.0, 900.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let group = ui.key("library").child("puzzlesetup:g")
+    assert scene.rect_of(group.child("play")).is_none() && scene.rect_of(group.child("edit")).is_none()
+    assert scene.rect_of(group.child("answer")).is_none()
+    scene.input_with(mut f, .Activate(group.child("details")), render, dispatch)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(group.child("clue")).contains("Private clue")
+    assert scene.a11y.speak(group.child("answer")).contains("Private answer")
+    assert scene.a11y.speak(group.child("pin")).contains(setup.digest)
+    install(mut f.c, setup, "2")
+    refresh(mut f.s, f.c, context())
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.rect_of(group.child("answer")).is_none()
+    assert (try update(mut f.s, mut f.c, context(), .Inspect(saved()))).is_err()
+    assert !dirty(f.s) && !busy(f.s) && selected(f.s).is_empty() && f.calls.is_empty() && f.c.drafts.is_empty()
 }

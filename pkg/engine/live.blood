@@ -1,0 +1,271 @@
+namespace engine
+
+/// Only the confirmed publication may supply a working surface. Keep it
+/// separate from the approved original so cancel can restore exact bytes.
+priv struct Motion {
+    data: u64 = 0,
+    active: Option<Gesture> = .None,
+}
+
+priv struct Gesture {
+    start: presenter.Gesture,
+    number: u64 = 0,
+    basis: artwork.Basis,
+    ground: artwork.Ground,
+    origin: maps.Point,
+    previous: maps.Sample,
+    drag: Option<maps.Drag> = .None,
+    brush: Option<maps.Brush> = .None,
+}
+
+priv fn refused() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+priv fn stale_motion() -> contract.Problem { contract.Problem { kind: "conflict.version" } }
+
+priv fn live_data(owner: Owner, session: wire.Session) -> wire.Session fails { contract.Problem } {
+    let data = linked_data(owner, session)?
+    if !wire.full(data) || !data.editor || !data.capabilities.contains("state.read") ||
+        !data.capabilities.contains("record.read") || !data.capabilities.contains("state.write") {
+        fail refused()
+    }
+    data
+}
+
+priv fn authorize_live(owner: Owner, data: wire.Session, image: presenter.Candidate, b: artwork.Basis,
+    tool: str) fails { contract.Problem } {
+    for id in image.dependencies.keys_view() {
+        let expected = image.dependencies.get(id) ?? ""
+        let current = if owner.state.rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if expected != current { fail stale_motion() }
+        wire.require_access(data, "record.read", id, "", expected)?
+        if !image.media.is_empty() && (id.starts_with("map:") || id.starts_with("source:") || id.starts_with("tile:")) {
+            wire.require_access(data, "media.use", id, "", expected)?
+            wire.require_access(data, "media.read", id, "", expected)?
+        }
+    }
+    if tool == "move" || (tool.is_empty() && !b.token.is_empty()) {
+        if b.token.is_empty() { fail refused() }
+        wire.require_access(data, "token.move", b.token, "", image.dependencies.get(b.token) ?? "")?
+    }
+    if tool == "reveal" || (tool.is_empty() && b.reveal) {
+        if !b.reveal { fail refused() }
+        wire.require_access(data, "fog.reveal", b.fogId, "", image.dependencies.get(b.fogId) ?? "")?
+    }
+}
+
+priv fn live_candidate(owner: Owner, session: wire.Session, request: presenter.Stage) -> presenter.Candidate
+    needs { vault.Native, artwork.Native } fails { contract.Problem } {
+    let data = live_data(owner, session)?
+    let scope = decode<presenter.LiveScope>(wire.canonical(request.scope)?)?
+    if !request.portrait.is_empty() ||
+        (!scope.map.is_empty() && scope.map != request.source) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    scope.map = request.source.clone()
+    let media: Set<str> = Set.new()
+    let choice = artwork.LiveSelection {
+        token: scope.token.clone(), reveal: scope.reveal, bounds: scope.bounds.clone(),
+        art: request.art.clone(), omitImage: request.omitImage,
+    }
+    let art = artwork.live_map(owner.state.rows, request.source, choice) { hash =>
+        if !data.capabilities.contains("media.use") || !data.capabilities.contains("media.read") {
+            .Err(refused())
+        } else {
+            let _ = media.insert(hash.clone())
+            try vault.read(owner.path, hash)
+        }
+    }?
+    let image = presenter.Candidate {
+        kind: "map", width: art.basis.geometry.width, height: art.basis.geometry.height,
+        pixels: art.pixels, media, dependencies: art.dependencies, scope: std.json.encode(scope),
+        exposed: art.exposed, basis: std.json.encode(art.basis),
+    }
+    authorize_live(owner, data, image, art.basis, "")?
+    image
+}
+
+priv fn live_context(data: wire.Session) -> maps.Context {
+    maps.Context { campaign: data.campaign.clone(), epoch: data.epoch.clone(), generation: data.id }
+}
+
+priv fn point(request: presenter.Gesture, b: artwork.Basis) -> maps.Sample fails { contract.Problem } {
+    if !(request.x >= 0.0 && request.y >= 0.0 && request.x < b.geometry.width.to_f64() &&
+        request.y < b.geometry.height.to_f64()) { fail refused() }
+    maps.Sample { x: request.x, y: request.y }
+}
+
+priv fn begin_motion(mut owner: Owner, data: wire.Session, request: presenter.Gesture, now: u64)
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    if request.host.len() > 128 || request.gesture == 0 || request.number != 0 ||
+        request.key.is_empty() || request.key.len() > 128 || request.radius > 4096 ||
+        !(request.tool == "reveal" || (request.tool == "move" && request.radius == 0)) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    // Desktop validates its active editor ticket before each control packet.
+    // Bind the entire lifetime, including mount zero on a first attachment.
+    let ticket = request.host.split(".")
+    if ticket.len() != 4 || ticket[0] != "1" || contract.version(ticket[1])? == 0 ||
+        contract.version(ticket[2])? == 0 {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let _ = contract.version(ticket[3])?
+    for c in request.key.chars() {
+        if c < 32 || c == 127 { fail contract.Problem { kind: "invalid.params" } }
+    }
+    let image = presenter.basis(owner.display)
+    if image.kind != "map" || image.scope.is_empty() { fail refused() }
+    let basis = decode<artwork.Basis>(image.basis)?
+    authorize_live(owner, data, image, basis, request.tool)?
+    let p = point(request, basis)?
+    let origin = maps.Point { x: basis.x, y: basis.y }
+    let active = Gesture {
+        start: request.clone(), origin, previous: p,
+        ground: artwork.ground(basis, image.exposed, request.tool == "move")?,
+        basis,
+    }
+    if request.tool == "move" {
+        if p.x.to_u64() != origin.x || p.y.to_u64() != origin.y { fail refused() }
+        active.drag = .Some(maps.begin_drag(live_context(data), owner.state.rows, active.basis.token)?)
+    } else {
+        active.brush = .Some(maps.begin_reveal(live_context(data), owner.state.rows,
+            active.basis.fogId, request.radius, active.basis.bounds)?)
+    }
+    let lookup = std.json.encode(ReceiptKey { key: request.key.clone() })
+    let result = read(mut owner, data, "receipt.get", lookup, now)?
+    if decode<LookupResult>(result)?.receipt.is_some() { fail contract.Problem { kind: "conflict.key" } }
+    presenter.begin(mut owner.display, request.generation, request.gesture, request.frame, request.digest,
+        owner.state.rows, now)?
+    owner.motion = Motion { data: data.id, active: .Some(move active) }
+}
+
+priv fn same_gesture(start: presenter.Gesture, next: presenter.Gesture) -> bool {
+    start.generation == next.generation && start.gesture == next.gesture && start.host == next.host &&
+        start.frame == next.frame && start.digest == next.digest && start.key == next.key &&
+        start.tool == next.tool && start.radius == next.radius
+}
+
+/// Move validates both the pointer and the snapped pose. A sample cannot
+/// cross fog just because a later coalesced image would cover its tracks.
+priv fn advance(mut g: Gesture, request: presenter.Gesture, finish: bool, ctx: maps.Context,
+    rows: Map<str, contract.Row>) -> str fails { contract.Problem } {
+    let p = point(request, g.basis)?
+    if std.mem.replace(mut g.drag, .None) is .Some(drag) {
+        drag.sample(p)
+        let .Some(next) = drag.ghost() else { fail refused() }
+        artwork.check_pointer(g.basis, g.previous, p)?
+        artwork.check_path(g.basis, maps.Point { x: g.basis.x, y: g.basis.y }, next)?
+        artwork.check_pointer(g.basis, p, artwork.center(next))?
+        g.previous = p
+        g.basis.x = next.x
+        g.basis.y = next.y
+        if finish {
+            let .Some(cmd) = drag.release(ctx, rows, request.key, p) else { return "" }
+            return std.json.encode(cmd)
+        }
+        g.drag = .Some(move drag)
+    } else {
+        let .Some(brush) = std.mem.replace(mut g.brush, .None) else { fail refused() }
+        brush.sample(p)?
+        g.basis.fog.cells = brush.coverage()?
+        if finish {
+            let .Some(cmd) = brush.release(ctx, rows, request.key, p)? else { return "" }
+            return std.json.encode(cmd)
+        }
+        g.brush = .Some(move brush)
+    }
+    ""
+}
+
+priv fn process_motion(mut owner: Owner, session: wire.Session, request: presenter.Gesture,
+    finish: bool, now: u64, beforeCommit: str -> Option<contract.Problem>)
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {
+    let data = live_data(owner, session)?
+    let .Some(g) = std.mem.replace(mut owner.motion.active, .None) else { fail stale_motion() }
+    if data.id != owner.motion.data || request.number == std.u64.MAX ||
+        (request.number > 0 && request.number != g.number + 1) { fail stale_motion() }
+    // A press is input zero and may already reveal the first cell. Receiver
+    // samples start at one, independently of the GM control decision sequence.
+    let number = request.number + 1
+    presenter.check_motion(mut owner.display, request.gesture, number, now)?
+    authorize_live(owner, data, presenter.basis(owner.display), g.basis, request.tool)?
+    let command = advance(mut g, request, finish, live_context(data), owner.state.rows)?
+    if finish && command.is_empty() {
+        presenter.cancel(mut owner.display, request.gesture, now)?
+        return
+    }
+    let origin: Option<maps.Point> = if finish || request.tool != "move" { .None } else { .Some(g.origin) }
+    let pixels = g.ground.frame(g.basis, origin)?
+    if !finish {
+        presenter.sample(mut owner.display, request.gesture, number, pixels, now) { data => vault.digest(data) }?
+        g.number = request.number
+        owner.motion.active = .Some(move g)
+        return
+    }
+    let method = if request.tool == "move" { "token.move" } else { "fog.edit" }
+    let id = if request.tool == "move" { g.basis.token.clone() } else { g.basis.fogId.clone() }
+    let prior = presenter.basis(owner.display)
+    let next = presenter.Candidate {
+        kind: "map", width: prior.width, height: prior.height, scope: prior.scope.clone(), pixels,
+        dependencies: prior.dependencies.clone(), media: prior.media.clone(),
+        exposed: prior.exposed.clone(), basis: std.json.encode(g.basis),
+    }
+    // A receipt can reconcile a lost reply but can never authorize another
+    // swap. A competing write that consumed this key must not look like ours.
+    let before = revision(owner)
+    let _ = write(mut owner, data, method, command, now, beforeCommit)?
+    if revision(owner) == before { fail contract.Problem { kind: "conflict.key" } }
+    next.dependencies.insert(id, "${revision(owner)}")
+    presenter.settle(mut owner.display, request.gesture, number, move next, now) { bytes =>
+        vault.digest(bytes)
+    } catch {
+        contract.Problem { .. } => {
+            presenter.player_lost(mut owner.display)
+            fail contract.Problem { kind: "presenter.delivery" }
+        }
+    }
+}
+
+priv fn live_control(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem, ConfirmedRollback } {
+    if !context(owner, session).trusted { fail refused() }
+    if presenter.tick(mut owner.display, nowMs) {
+        owner.motion = Motion {}
+        fail contract.Problem { kind: "presenter.delivery" }
+    }
+    let request = decode<presenter.Gesture>(raw)?
+    let begin = method == "presenter.live.begin"
+    let finish = method == "presenter.live.release"
+    let cancel = method == "presenter.live.cancel"
+    if !begin && !finish && !cancel && method != "presenter.live.sample" {
+        fail contract.Problem { kind: "method.not_found" }
+    }
+    if request.generation != presenter.live_generation(owner.display) { fail stale_motion() }
+    if begin {
+        let data = live_data(owner, session)?
+        begin_motion(mut owner, data, request, nowMs)?
+        if request.tool == "move" { return std.json.encode(presenter.status(owner.display, owner.state.rows)) }
+    } else {
+        if request.gesture == 0 || presenter.active(owner.display) != request.gesture { fail stale_motion() }
+        let .Some(g) = owner.motion.active else { fail stale_motion() }
+        if !same_gesture(g.start, request) { fail refused() }
+        if cancel {
+            presenter.cancel(mut owner.display, request.gesture, nowMs)?
+            owner.motion = Motion {}
+            return std.json.encode(presenter.status(owner.display, owner.state.rows))
+        }
+        if request.number <= g.number { fail stale_motion() }
+    }
+    // Only a correctly bound, newer event can cancel this gesture. Replayed
+    // events or a different host cannot disturb the current publication.
+    errdefer {
+        owner.motion = Motion {}
+        if presenter.active(owner.display) == request.gesture {
+            if (try presenter.cancel(mut owner.display, request.gesture, nowMs)).is_err() {
+                presenter.player_lost(mut owner.display)
+            }
+        }
+    }
+    process_motion(mut owner, session, request, finish, nowMs, beforeCommit)?
+    if finish { owner.motion = Motion {} }
+    std.json.encode(presenter.status(owner.display, owner.state.rows))
+}

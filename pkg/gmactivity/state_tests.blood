@@ -83,10 +83,14 @@ test "history confirmation binds the action and connection and hides covered det
     let .Call { method, params, .. } = update(mut s, mut c, ctx, .Confirm(.Activity))? else { assert false; return }
     assert method == "history.clearActivity" && params == "{}"
     assert detail(s, c, ctx.view).is_none()
+    ctx.generation += 1
+    refresh(mut s, c, ctx)
+    assert !settings_ready(s, c, ctx, method) && waiting(s, c) && detail(s, c, ctx.view).is_none()
     reply(mut s, gmview.Reply { method, value: "{}" })?
     assert detail(s, c, ctx.view).is_none()
+    ctx.generation += 1
     refresh(mut s, c, ctx)
-    assert waiting(s, c)
+    assert waiting(s, c) && detail(s, c, ctx.view).is_none()
     let head = sync.head(sync.Request { binding: binding(), allowed: true, nowMs: 2 }, 2, 2)?
     client.observe(mut c, binding(), head)?
     refresh(mut s, c, ctx)
@@ -95,7 +99,7 @@ test "history confirmation binds the action and connection and hides covered det
     let _ = update(mut s, mut c, ctx, .Ask(.Undo))?
     let .Call { method: undo, .. } = update(mut s, mut c, ctx, .Confirm(.Undo))? else { assert false; return }
     assert undo == "history.clearUndo"
-    ctx.generation = 3
+    ctx.generation += 1
     refresh(mut s, c, ctx)
     assert (try reply(mut s, gmview.Reply { method: undo, value: "{}" })).is_err()
     assert c.editor.composition == "書" && c.cache.cursor == 2

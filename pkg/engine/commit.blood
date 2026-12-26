@@ -12,6 +12,8 @@ priv struct Mutation {
     edit: contract.Edit,
     target: str = "",
     structural: bool = false,
+    variant: str = "",
+    tiles: Map<str, Vec<u8>> = Map.new(),
 }
 
 priv fn intent(owner: Owner, raw: str) -> Intent fails { contract.Problem } {
@@ -35,19 +37,27 @@ priv fn prepare(owner: Owner, session: wire.Session, method: str, raw: str, nowM
     if method == "history.undo" || method == "history.redo" {
         let request = decode<history.Request>(raw)?
         let edit = history.reverse(owner.stack, rows, request, method, ctx.trusted)?
+        maps.privatize_reversal(mut edit)?
         return Mutation { edit, target: request.target.clone(), structural: history.structural(owner.stack, request.target) }
     }
     if method == "map.apply" {
         return Mutation { edit: structure.apply(owner.plans, ctx, raw, rows, nowMs)?, structural: true }
     }
+    if painting(method) { return terrain_mutation(owner, session, method, raw)? }
     let edit = match method {
-        "campaign.edit" => model.edit(raw, rows)?,
+        _ if maps.art_method(method) => prepare_art(session, method, raw, rows)?,
+        "campaign.edit" | "record.eligibility" => model.edit(raw, rows)?,
+        _ if contract.flat_edits().contains(method) => model.edit(raw, rows)?,
+        "fog.reveal" | "fog.conceal" => maps.edit("fog.edit", raw, rows)?,
         "npc.update" => model.rename(raw, rows)?,
         "pin.move" | "token.move" | "fog.edit" => maps.edit(method, raw, rows)?,
         "map.replaceImage" => replace_image(owner, raw)?,
         _ => fail contract.Problem { kind: "method.not_found" },
     }
-    Mutation { edit }
+    let variant = if method == "fog.edit" {
+        if decode<maps.Stroke>(raw)?.value == 1 { "fog.reveal" } else { "fog.conceal" }
+    } else { "" }
+    Mutation { edit, variant }
 }
 
 priv fn classify(row: contract.Row, rows: Map<str, contract.Row>) -> contract.Access fails { contract.Problem } {
@@ -95,6 +105,7 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
     if owner.state.head == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
     let edit = mutation.edit
     check_guards(edit, owner.state.rows)?
+    maps.guard_art_geometry(owner.state.rows, edit)?
     if mutation.structural { structure.guard(owner.state.rows, edit)? }
     let writes = edit.rows.clone()
     for extra in model.collections(owner.state.rows, edit)? { writes.push(extra.clone()) }
@@ -112,6 +123,8 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
     sync.admit(next, owner.streamLimits)?
     let changes: Vec<contract.Change> = []
     let media: Map<str, u64> = Map.new()
+    let original = if mutation.target.is_empty() { method.clone() } else { history.operation(owner.stack, mutation.target) }
+    if maps.art_method(original) { art_media(owner, edit, mut media)? }
     let changedPolicy = false
     for put in writes {
         let before = owner.state.rows.lookup(put.id) ?? contract.Row { id: put.id.clone() }
@@ -125,7 +138,7 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
             changedPolicy = true
         }
         lifecycle.media(owner.path, before, mut media)?
-        lifecycle.media(owner.path, after, mut media)?
+        pending_media(owner.path, after, mutation.tiles, mut media)?
         let geo = if after.body == "null" { geometry(before, owner.state.rows)? } else { geometry(after, next)? }
         changes.push(contract.Change { before, after: after.to_owned(), oldAccess, newAccess, geometry: geo })
     }
@@ -134,7 +147,39 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         origin: if session.role == "data" { "cli" } else { "gm" },
         actor: edit.actor.clone(), method: method.clone(), changes,
     }
-    let pending = history.prepare(owner.stack, group, edit.expected, media, mutation.target, mutation.structural)?
+    if painting(method) {
+        // Every version requires its own grant, even when the same texture
+        // was admitted many times. Verify the immutable bytes once per hash.
+        let checked: Map<str, maps.Source> = Map.new()
+        for id in edit.expected.keys_view() {
+            if !id.starts_with("source:") { continue }
+            let .Some(texture) = owner.state.rows.get_view(id) else { fail denied() }
+            let source = decode<maps.Source>(texture.body)?
+            if checked.get_view(source.digest) is .Some(first) {
+                if first.width != source.width || first.height != source.height {
+                    fail contract.Problem { kind: "storage.corrupt" }
+                }
+                continue
+            }
+            lifecycle.media(owner.path, texture, mut media)?
+            checked.insert(source.digest.clone(), move source)
+        }
+    }
+    let guards = edit.expected.clone()
+    // A new source has no incoming links yet. A later use and removal
+    // must still invalidate an inverse that would retire the source.
+    if method == "source.import" || method == "source.reimport" {
+        let links = "links${edit.rows[0].id}"
+        let version = if owner.state.rows.get_view(links) is .Some(row) { row.version.clone() } else { "0" }
+        guards.insert(links, version)
+    }
+    let pending = history.prepare_variant(owner.stack, group, guards, media, mutation.target, mutation.structural, mutation.variant)?
+    if maps.art_method(method) && method != "art.eligibility" && !pending.undoable {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    if painting(method) && (!pending.undoable || pending.pruneThrough == owner.state.head + 1) {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
     let receipt = contract.Receipt { key: edit.key.clone(), revision: version, versions, undoable: pending.undoable }
     if std.json.encode(receipt).len() > 1048000 { fail contract.Problem { kind: "limit.exceeded" } }
     Commit { group, receipt, pending, changedPolicy }
@@ -146,10 +191,10 @@ priv struct ConfirmedRollback {}
 
 /// Never install a prepared group in the cache or the reversal stack until the
 /// database has acknowledged the entire tuple. A failed finish fences the owner.
-priv fn persist(mut db: storage.Db, commit: Commit, digest: str, beforeCommit: str -> Option<contract.Problem>)
+priv fn persist(mut db: storage.Db, commit: Commit, digest: str, authority: str, beforeCommit: str -> Option<contract.Problem>)
     needs { std.sys.Fs } fails { contract.Problem, ConfirmedRollback } {
     storage.begin(mut db)?
-    storage.write(mut db, commit.group, digest, commit.receipt, commit.pending.pruneThrough) catch {
+    storage.write_authorized(mut db, commit.group, digest, commit.receipt, commit.pending.pruneThrough, authority) catch {
         contract.Problem { .. } => {
             storage.finish(mut db, false)?
             fail ConfirmedRollback {}
@@ -168,22 +213,36 @@ priv fn write(mut owner: Owner, session: wire.Session, method: str, raw: str, no
     needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {
     let i = intent(owner, raw)?
     let trusted = session.role == "gm"
-    // Binding and method authority precede durable receipt lookup. Include
-    // authority class so an ordinary caller cannot retry a privileged inverse.
+    let data = if trusted { linked_data(owner, session)? } else { session.clone() }
+    current_access(owner, data)?
+    let authority = receipt_authority(data)
     let digest = vault.digest("$trusted/$method/$raw")
     if storage.lookup(mut owner.db, i.key)? is .Some(saved) {
+        if saved.authority != authority { fail denied() }
         if saved.digest != digest { fail contract.Problem { kind: "conflict.key" } }
         return std.json.encode(saved.receipt)
     }
+    preflight_write(owner, data, method, raw)?
     let mutation = prepare(owner, session, method, raw, nowMs)?
+    authorize_edit(owner, data, method, raw, mutation)?
+    authorize_art(owner, session, method, mutation)?
+    if painting(method) || (!mutation.target.is_empty() && painting(history.operation(owner.stack, mutation.target))) {
+        terrain_access(owner, data, method, mutation)?
+    }
     let commit = plan(owner, session, method, mutation)?
-    persist(mut owner.db, commit, digest, beforeCommit)?
+    install_tiles(owner.path, mutation.tiles)?
+    current_access(owner, data)?
+    persist(mut owner.db, commit, digest, authority, beforeCommit)?
+    if method == "map.apply" { structure.retire(mut owner.plans, raw) }
+    install(mut owner, move commit)
+}
+
+priv fn install(mut owner: Owner, move commit: Commit) -> str {
     for change in commit.group.changes {
         owner.state.rows.insert(change.after.id.clone(), change.after.clone())
     }
     owner.state.head += 1
     if commit.changedPolicy { audit.invalidate(mut owner.registry) }
-    if method == "map.apply" { structure.retire(mut owner.plans, raw) }
     let result = std.json.encode(commit.receipt)
     history.accept(mut owner.stack, mut owner.state.journal, move commit.group, move commit.pending)
     result

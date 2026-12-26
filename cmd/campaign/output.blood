@@ -8,58 +8,94 @@ priv struct Help {
     notes: Vec<str>,
 }
 
-priv fn help(opts: Options, methods: Vec<str>) -> str {
+priv fn help(opts: Options, published: Vec<str>) -> str {
+    let methods = published.clone()
+    methods.retain { name => ordinary_method(name) }
     let local = opts.path.is_empty()
     let source = if local { "local" } else { "owner" }
-    let usage: Vec<str> = [
-        "campaign create PATH.campaign",
-        "campaign backup SOURCE.campaign DEST.campaign",
-        "campaign restore SOURCE.campaign DEST.campaign",
-        "campaign diagnostics list | diagnostics export REF  (local, read only)",
-        "campaign describe METHOD --json  (static schema reference)",
-        "campaign --package PATH [--capability NAME]... [--proof-stdin] COMMAND [--json]",
-        "  hello | rpc METHOD PARAMS_JSON | stdio",
-    ]
+    let usage: Vec<str> = []
+    if local {
+        usage.push("campaign create PATH.campaign")
+        usage.push("campaign backup SOURCE.campaign DEST.campaign")
+        usage.push("campaign restore SOURCE.campaign DEST.campaign")
+        usage.push("campaign diagnostics list | diagnostics export REF  (local, read only)")
+        usage.push("campaign describe METHOD --json  (static schema reference)")
+    }
+    usage.push("campaign --package PATH [--capability NAME]... [--proof-stdin] COMMAND [--json]")
+    usage.push("  hello | rpc METHOD PARAMS_JSON | stdio")
     if methods.contains("catalog.methods") { usage.push("  methods | describe METHOD") }
-    if methods.contains("state.changesSince") && methods.contains("state.continue") {
-        usage.push("  types | list [--type TYPE] | search TEXT [--type TYPE]")
-    }
+    let snapshot = methods.contains("state.changesSince") && methods.contains("state.continue")
+    if snapshot { usage.push("  types | list [--type TYPE] | search TEXT [--type TYPE]") }
     if methods.contains("campaign.edit") {
-        usage.push("  put ID BODY_JSON | delete ID  --expect VERSION --campaign C --epoch E --key KEY [--actor ACTOR] [--prepare]")
+        if snapshot {
+            usage.push("  put ID BODY_JSON | delete ID  --expect VERSION --campaign C --epoch E --key KEY [--actor ACTOR] [--prepare]")
+        }
+        usage.push("  edit JSON")
     }
-    if methods.contains("record.get") {
-        usage.push("  head | get ID | npc get ID | roster ID | receipt KEY | activity [--before REV] | history status")
-    }
+    if methods.contains("state.head") { usage.push("  head") }
+    if methods.contains("record.get") { usage.push("  get ID") }
+    if methods.contains("npc.get") { usage.push("  npc get ID") }
+    if methods.contains("roster.get") { usage.push("  roster ID") }
+    if methods.contains("receipt.get") { usage.push("  receipt KEY") }
+    if methods.contains("activity.list") { usage.push("  activity [--before REV]") }
+    if methods.contains("history.status") { usage.push("  history status") }
     if methods.contains("npc.update") {
         usage.push("  npc update ID --name NAME --expect VERSION --campaign C --epoch E --key KEY [--actor ACTOR]")
-        usage.push("  edit JSON | token move JSON | pin move JSON | fog edit JSON")
-        usage.push("  undo TARGET_KEY | redo TARGET_KEY  --campaign C --epoch E --key KEY [--actor ACTOR]")
+    }
+    for direction in ["undo", "redo"] {
+        if methods.contains("history.$direction") {
+            usage.push("  $direction TARGET_KEY --campaign C --epoch E --key KEY [--actor ACTOR]")
+        }
+    }
+    for method in methods {
+        if contract.flat_edits().contains(method) || method == "token.move" || method == "pin.move" ||
+            method.starts_with("fog.") || method == "record.list" || method == "record.inspect" ||
+            method == "record.version" || method == "map.site" || method == "assets.find" ||
+            method == "map.propose" || method == "map.inspect" || method == "map.cancel" ||
+            method.starts_with("layer.") || method.starts_with("placement.") ||
+            method == "terrain.paint" || method == "terrain.erase" ||
+            method == "source.import" || method == "source.reimport" {
+            let verb = method.replace(".", " ")
+            usage.push("  $verb JSON")
+            if method.starts_with("source.") && methods.contains("media.putPart") {
+                usage.push("  $verb JSON FILE  (derive digest and dimensions locally)")
+            }
+        }
+    }
+    if methods.contains("proposal.submit") {
+        usage.push("  proposal submit JSON | proposal replace JSON | proposal withdraw JSON")
+        usage.push("  proposal get OFFER | proposal receipt KEY")
     }
     if methods.contains("history.query") {
         usage.push("  history --target ID [--related] [--limit 1..50] [--since REV | --cursor TOKEN | --checkpoint TOKEN]")
     }
-    if methods.contains("media.putPart") { usage.push("  media import FILE  (PNG, JPEG or binary P6 PPM)") }
-    if methods.contains("media.getPart") { usage.push("  media export DIGEST NEW.ppm|NEW.png  (P6 for opaque P6 sources, PNG for RGBA, never overwrites)") }
+    if methods.contains("media.putPart") { usage.push("  media import FILE | media import ID VERSION FILE  (PNG, JPEG or binary P6 PPM)") }
+    if methods.contains("media.exportPart") {
+        usage.push("  media export DIGEST NEW.ppm|NEW.png | media export DIGEST ID VERSION NEW.ppm|NEW.png  (P6 for opaque P6 sources, PNG for RGBA, never overwrites)")
+        usage.push("  media export-part JSON")
+    }
+    if methods.contains("media.metadata") { usage.push("  media metadata JSON") }
     if methods.contains("media.get") { usage.push("  media get JSON") }
     if methods.contains("media.getPart") { usage.push("  media get-part JSON") }
     if methods.contains("media.release") { usage.push("  media release JSON") }
     if methods.contains("media.put") { usage.push("  media put JSON") }
     if methods.contains("media.putPart") { usage.push("  media put-part JSON") }
     if methods.contains("map.replaceImage") { usage.push("  map replace-image JSON") }
-    if methods.contains("map.site") {
-        usage.push("  map site JSON | assets find JSON | map propose JSON | map inspect JSON | map cancel JSON")
-    }
     if methods.contains("gm.launch") { usage.push("  open  (request a GM window)") }
     let notes: Vec<str> = [
         "Use hello to discover campaign and epoch. IDs use kind:slug. Versions are decimal strings.",
         "Use --json for a result or structured error. rpc emits JSON by default.",
         "stdio negotiates hello first, then forwards one JSON-RPC 2.0 object per LF-terminated line.",
-        "For scoped paging, pipe the hello proof to --proof-stdin with the same capabilities and live owner.",
+        "For scoped paging, pipe the proof and request the same grants. For delegated access, pipe the bound hello to --proof-stdin.",
+        "With stdio, send that binding on its own first line. Keep it out of arguments and logs.",
         "After an uncertain write, check its receipt in the original campaign and epoch before retrying.",
     ]
-    if methods.contains("campaign.edit") {
+    if snapshot && methods.contains("campaign.edit") {
         notes.push("Put replaces the whole record. Expect 0 only for a never-used ID. Use the version from get for edits or deletion.")
         notes.push("Use --prepare --json with put or delete to print the exact guarded edit for submission with edit JSON.")
+    }
+    if methods.contains("proposal.submit") {
+        notes.push("Offer one private record change for GM review. Use proposal receipt KEY after an uncertain offer and proposal get OFFER for current status.")
     }
     if methods.contains("media.getPart") || methods.contains("media.putPart") {
         notes.push("Media import and export keep file paths local. For raw RPC parts use one stdio connection and byte offsets.")

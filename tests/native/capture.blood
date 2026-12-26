@@ -82,6 +82,7 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
                 t.parts.push(packet.text("pixels"))
             }
         }
+        if kind == "effect" { t.parts = "" }
         if kind == "swap" {
             if observation.has("rgbHash") {
                 t.swaps.push(observation.clone())
@@ -143,12 +144,17 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     if t.receiver.pid > 0 { assert t.blank() == [blank_event()] }
     t.generation = status.text("generation")
     t.deadline = deadline
+    t.fence = 0
     t.attach_receiver()
     // Wait for Start before sending content. Include the unconsumed lease
     // in the first drain so a slow fork never eats the delivery ACK window.
     let initial = lease(t.generation,t.deadline)
     t.started = t.capture(initial)
-    status
+    assert status.text("mode") == "starting" && status.yes("pending") && status.text("action") == "ready"
+    let ready = t.status()
+    while ready.yes("pending") { assert now() < deadline; ready = t.status() }
+    assert ready == status.s("mode","blank").put("pending",flag(false)).s("action","")
+    ready
 }
 // A readable control socket can still contain only part of a reply. Leave
 // all control bytes in its stream for the normal bounded RPC decoder.
@@ -200,6 +206,7 @@ pub struct Plane {
     redraw: bool = true,
     width: u64 = 2,
     height: u64 = 2,
+    motion: J = J {},
 }
 priv fn plane(pixels: str, frame: u64) -> Plane { Plane { pixels: pixels.clone(), frame } }
 priv fn header(generation: str, plane: Plane, limit: u64) -> J {
@@ -219,6 +226,7 @@ priv fn check_delivery(events: Vec<J>, generation: str, start: u64, view: Plane)
     let offset: u64 = 0
     while offset < view.pixels.len() {
         let packet = head.n("offset",offset).s("pixels",chunk_at(view.pixels,offset))
+        if !view.motion.value.is_null() { packet = packet.put("motion",view.motion) }
         assert events[i] == wire(packet)
         i += 1
         offset += CHUNK
@@ -227,15 +235,51 @@ priv fn check_delivery(events: Vec<J>, generation: str, start: u64, view: Plane)
         .s("pixels",view.pixels).put("redraw",flag(view.redraw))
     assert events[i] == swap
     let ack = head.only(["generation","frame","digest"])
+    if !view.motion.value.is_null() { ack = ack.put("motion",view.motion) }
     assert events[i+1] == obj().s("kind","ack").s("raw","${ack.raw()}\n")
     i+2
+}
+priv fn fence_reply(generation: str, effect: str, sequence: u64, frame: u64, digest: str) -> J {
+    obj().s("generation",generation).s("fence",effect).n("sequence",sequence).n("frame",frame).s("digest",digest)
+}
+priv fn effect_event(effect: str, redraw: bool) -> J {
+    obj().s("kind","effect").s("effect",effect).put("redraw",flag(redraw))
+}
+priv fn ack_event(reply: J) -> J { obj().s("kind","ack").s("raw","${reply.raw()}\n") }
+priv fn check_ready(events: Vec<J>, generation: str, i: u64) -> u64 {
+    assert events[i] == effect_event("ready",false)
+    assert events[i+1] == ack_event(fence_reply(generation,"ready",0,0,""))
+    i+2
+}
+priv fn check_fence(events: Vec<J>, i: u64, through: u64, reply: J, redraw: bool) -> u64 needs { OS } {
+    let until = events[i].get("value").num("deadline")
+    assert until > 0 && until <= now()+2000
+    let marker = reply.only(["generation","fence","sequence"]).n("through",through).n("deadline",until)
+    assert events[i] == wire(marker)
+    let effect = effect_event(reply.text("fence"),redraw)
+    if redraw && reply.text("fence") != "blank" {
+        let restored = events[i+1].only(["width","height","rgbHash"])
+        assert restored.len() == 3 && restored.text("rgbHash").len() == 64
+        effect = effect.merge(restored)
+    }
+    assert events[i+1] == effect
+    assert events[i+2] == ack_event(reply)
+    i+3
+}
+pub fn Trial.expect_hold(mut t: Trial, frame: u64, digest: str) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let events = t.drain()
+    t.fence += 1
+    let hold = fence_reply(t.generation,"pause",t.fence,frame,digest)
+    let i = check_fence(events,0,frame,hold,false)
+    assert i+1 == events.len() && events[i] == wire(lease(t.generation,t.deadline))
+    events
 }
 priv fn check_events(events: Vec<J>, generation: str, deadline: u64, initial: u64, view: Plane) needs { OS } {
     assert generation.len() == 32 && lowercase_hex(generation)
     let i: u64 = 0
     if initial > 0 {
         assert initial < deadline && events[i] == wire(lease(generation,initial))
-        i += 1
+        i = check_ready(events,generation,i+1)
     }
     if !view.pixels.is_empty() {
         i = check_delivery(events,generation,i,view)

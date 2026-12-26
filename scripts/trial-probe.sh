@@ -81,14 +81,21 @@ EOF
         "$blood" build subscriber.main -o "$target/service"
         exit
         ;;
-    gm)
+    gm|gm-visible)
         cp "$root/workspace.blood" .
         cp -R "$root/pkg/." pkg/
         mkdir cmd/gm
         cp "$root/cmd/gm/package.blood" "$root/tests/gm/main.blood" cmd/gm/
-        cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
-        cp "$root/tests/gm/route.m" pkg/routing/route.m
-        "$blood" build --dev gm.main -o "$target/gm"
+        if [ "$1" = gm-visible ]; then
+            # Keep production display safety. Only the hidden probe fakes a route.
+            cp "$root/tests/gm/visible.blood" pkg/desktop/smoke.blood
+            "$blood" check cmd/gm pkg/desktop/smoke.blood
+            "$blood" lint cmd/gm pkg/desktop/smoke.blood
+        else
+            cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
+            cp "$root/tests/gm/route.m" pkg/routing/route.m
+        fi
+        "$blood" build --dev gm.main -o "$target/$1"
         exit
         ;;
     player)

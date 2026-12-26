@@ -1,0 +1,164 @@
+namespace artwork;
+
+// A separate unbounded reference. It visits every map pixel, projects in
+// map-space floats, takes one minimum distance, then evaluates the ramp.
+// The production raster uses clipped fixed point boxes and wide products.
+priv fn reference_level(path: maps.PaintStroke, x: u64, y: u64) -> u64 {
+    let px = x.to_f64() + 0.5
+    let py = y.to_f64() + 0.5
+    let best = std.f64.INFINITY
+    let prev = path.points[0]
+    for p in path.points {
+        let ax = prev.x.to_f64() / 256.0
+        let ay = prev.y.to_f64() / 256.0
+        let dx = p.x.to_f64() / 256.0 - ax
+        let dy = p.y.to_f64() / 256.0 - ay
+        let d2 = dx * dx + dy * dy
+        let t = if d2 == 0.0 { 0.0f64 } else {
+            std.f64.clamp(((px - ax) * dx + (py - ay) * dy) / d2, 0.0, 1.0)
+        }
+        let ex = px - (ax + t * dx)
+        let ey = py - (ay + t * dy)
+        best = std.f64.min(best, std.f64.sqrt(ex * ex + ey * ey))
+        prev = p
+    }
+    let r = path.diameter.to_f64() / 2.0
+    let core = std.f64.max(0.0, r * (100 - path.softness).to_f64() / 100.0 - 0.5)
+    let outer = r + 0.5
+    let level = std.f64.clamp((outer - best) / (outer - core), 0.0, 1.0)
+    (65535.0 * level + 0.5).to_u64()
+}
+
+priv fn shore() -> maps.PaintStroke {
+    maps.PaintStroke {
+        campaign: "c", epoch: "e", key: "edge", expected: Map.new(), map: "map:m", leaf: "layer:meadow",
+        diameter: 4, softness: 50, source: "source:colors",
+        points: [maps.PaintPoint { x: 125 * 256 + 128, y: 2560 }, maps.PaintPoint { x: 131 * 256 + 128, y: 2560 }],
+    }
+}
+
+priv fn strip() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_str("P6\n3 1\n255\n")
+    for i in 0..9 { bytes.push(if i % 4 == 0 { 255 } else { 0 }) }
+    bytes
+}
+
+priv fn blue(tile: maps.Tile) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bytes.push_str("CGMTILE1")
+    bytes.push(tile.width.to_u8())
+    bytes.push(tile.height.to_u8())
+    for _i in 0..tile.width * tile.height { bytes.push_u64_be(4294967295) }
+    bytes
+}
+
+test "terrain tile seam, RGB phase, source over and erase match an independent full raster" {
+    let brush = shore()
+    let work = maps.footprint(256, 128, brush)?
+    assert work.tiles.len() == 2
+    let rows: Vec<u64> = [0, 32768, 65535, 65535, 32768, 0]
+    for tile in work.tiles {
+        let initial = blue(tile)
+        let clear: Vec<u8> = []
+        let paint = paint_tile(brush, tile, clear, strip())?
+        let overBlue = paint_tile(brush, tile, initial, strip())?
+        let erase = maps.PaintStroke { source: "", ..brush.clone() }
+        let erased = paint_tile(erase, tile, initial, clear)?
+        for i in 0..tile.width * tile.height {
+            let x = tile.x * 128 + i % tile.width
+            let y = i / tile.width
+            let a = reference_level(brush, x, y)
+            if x >= 126 && x <= 129 && y >= 7 && y <= 12 { assert a == rows[y - 7] }
+            let red = if x % 3 == 0 { a } else { 0 }
+            let green = if x % 3 == 1 { a } else { 0 }
+            let blueValue = if x % 3 == 2 { a } else { 0 }
+            assert tile_pixel(paint, i) == Linear { r: red, g: green, b: blueValue, a }
+            assert tile_pixel(overBlue, i) == Linear { r: red, g: green, b: blueValue + 65535 - a, a: 65535 }
+            assert tile_pixel(erased, i) == Linear { r: 0, g: 0, b: 65535 - a, a: 65535 - a }
+        }
+    }
+}
+
+test "retraces, extra vertices and preview batches build once and a new stroke builds again" {
+    let brush = shore()
+    let tile = maps.footprint(256, 128, brush)?.tiles[0]
+    let clear: Vec<u8> = []
+    let first = paint_tile(brush, tile, clear, strip())?
+    let last = brush.points[1]
+    let start = brush.points[0]
+    let middle = maps.PaintPoint { x: 128 * 256, y: 2560 }
+    brush.points = [start, middle, middle, last, middle, start]
+    assert paint_tile(brush, tile, clear, strip())? == first
+    let mask: Vec<u16> = []
+    let partial = maps.PaintStroke { points: [start], ..brush.clone() }
+    trace(mut mask, partial, tile, 0)?
+    partial.points = [start, middle, middle]
+    trace(mut mask, partial, tile, 1)?
+    trace(mut mask, brush, tile, 3)?
+    assert blend_tile(brush, tile, clear, strip(), mask)? == first
+    assert preview_tile(brush, tile, clear, strip(), mask)? == first
+    let second = blend_tile(brush, tile, first, strip(), mask)?
+    assert tile_pixel(first, 8 * 128 + 126).a == 32768
+    assert tile_pixel(second, 8 * 128 + 126).a == 49152
+    brush.softness = 0
+    let sharp = paint_tile(brush, tile, clear, strip())?
+    for y in 8..12 { assert tile_pixel(sharp, y * 128 + 126).a == 65535 }
+}
+
+test "terrain resolves half coverage and the nearest representable paths on either side" {
+    let brush = shore()
+    let tile = maps.footprint(256, 128, brush)?.tiles[0]
+    // Distances of 383, 384 and 385 units yield exactly 257, 256
+    // and 255 parts of 512. The middle sample is a half-step tie.
+    let expected: Vec<u16> = [32895, 32768, 32640]
+    for i in 0..3 {
+        for point in mut brush.points { point.y = 2559 + i }
+        let mask: Vec<u16> = []
+        trace(mut mask, brush, tile, 0)?
+        assert mask[8 * 128 + 126] == expected[i]
+    }
+}
+
+test "transparent texture texels preserve lower samples and partial alpha rounds only once" {
+    let brush = shore()
+    let tile = maps.footprint(256, 128, brush)?.tiles[0]
+    let texture: Vec<u8> = []
+    texture.push_str("CGMRGBA1")
+    texture.push_u32_be(3)
+    texture.push_u32_be(1)
+    texture.push_u32_be(0)
+    texture.push_u32_be(0xff000080)
+    texture.push_u32_be(0x080604ff)
+    let painted = paint_tile(brush, tile, blue(tile), texture)?
+    let mask: Vec<u16> = []
+    trace(mut mask, brush, tile, 0)?
+    assert preview_tile(brush, tile, blue(tile), texture, mask)? == painted
+    assert (try preview_tile(brush, tile, blue(tile), texture[0..27], mask)).is_err()
+    let invalid = texture.clone()
+    invalid[8] = 255
+    assert (try preview_tile(brush, tile, blue(tile), invalid, mask)).is_err()
+    assert tile_pixel(painted, 9 * 128 + 126) == Linear { r: 0, g: 0, b: 65535, a: 65535 }
+    assert tile_pixel(painted, 9 * 128 + 127) == Linear { r: 32896, g: 0, b: 32639, a: 65535 }
+    assert tile_pixel(painted, 8 * 128 + 127) == Linear { r: 16448, g: 0, b: 49087, a: 65535 }
+    let more = maps.footprint(256, 128, brush)?.tiles[1]
+    let opaque = paint_tile(brush, more, blue(more), texture)?
+    assert tile_pixel(opaque, 9 * 128) == Linear { r: 159, g: 119, b: 80, a: 65535 }
+}
+
+test "generated lines at both tile axes, corners and partial extents match direct projection" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let brush = shore()
+    brush.diameter = if rng.below(2) == 0 { 1 + rng.below(16) } else { 512 }
+    brush.softness = if rng.below(2) == 0 { rng.below(101) } else { 100 }
+    brush.points = [maps.PaintPoint { x: 0, y: 0 }, maps.PaintPoint { x: 131 * 256, y: 130 * 256 }]
+    for _i in 0..5 { brush.points.push(maps.PaintPoint { x: rng.below(132 * 256), y: rng.below(131 * 256) }) }
+    let tile = maps.Tile {
+        map: "map:m", leaf: "layer:meadow", x: 1, y: 1, width: 4, height: 3, digest: "", sources: [],
+    }
+    let mask: Vec<u16> = []
+    trace(mut mask, brush, tile, 0)?
+    for i in 0..12 {
+        assert mask[i].to_u64() == reference_level(brush, 128 + i % 4, 128 + i / 4)
+    }
+}

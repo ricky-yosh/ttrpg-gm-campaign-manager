@@ -1,0 +1,165 @@
+namespace desktop;
+
+priv fn preview_id() -> ui.Id {
+    ui.key("root").child("arrangement").child("preview").child("card")
+}
+
+priv fn inspect_choice(t: Table, move candidate: presenter.Stage) -> Msg {
+    let id = if t.inspect is .Some(i) { i.status.stage.clone() } else { "" }
+    .Show(Press { action: .Inspect(move candidate), seen: t.current.clone(), inspected: id })
+}
+
+priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut v: ui.View<Msg>) {
+    let t = s.table
+    let live = reviewed_scope(choice.scope)
+    let selected = gmmap.live_token(s.board)
+    if !live.token.is_empty() || (!selected.is_empty() && gmmap.can_reveal(s.board)) {
+        let subject = if live.token.is_empty() { selected.clone() } else { live.token.clone() }
+        let pick = live.clone()
+        pick.token = if live.token.is_empty() { selected } else { "" }
+        let change = choice.clone()
+        change.scope = if pick.token.is_empty() && !pick.reveal { "" } else { std.json.encode(pick) }
+        gmstyle.action(mut v, theme, "move", "Allow $subject and distance",
+            gmstyle.Control { selected: !live.token.is_empty(), w: .Fill }, inspect_choice(t, move change))
+    }
+    if live.reveal || gmmap.can_reveal(s.board) {
+        let pick = live.clone()
+        pick.reveal = !live.reveal
+        let change = choice.clone()
+        change.scope = if pick.token.is_empty() && !pick.reveal { "" } else { std.json.encode(pick) }
+        gmstyle.action(mut v, theme, "reveal", "Allow public reveal",
+            gmstyle.Control { selected: live.reveal, w: .Fill }, inspect_choice(t, move change))
+    }
+    if !choice.scope.is_empty() {
+        let limited = !live.bounds.is_empty()
+        let bounds = if limited { [] } else { gmmap.live_bounds(s.board, s.c) }
+        let text = if limited { "Limit to selected area" } else { "Limit to cells fully inside this view" }
+        let change = choice.clone()
+        let pick = live.clone()
+        pick.bounds = bounds.clone()
+        change.scope = std.json.encode(pick)
+        gmstyle.action(mut v, theme, "bounds", text, gmstyle.Control {
+            selected: limited, disabled: !limited && bounds.is_empty(), w: .Fill,
+        }, inspect_choice(t, move change))
+        let coverage = if limited { "Only the selected area." } else { "The entire map." }
+        gmstyle.text(mut v, theme, "coverage", coverage, .Status)
+    }
+    if gmmap.public_base(s.board) {
+        let change = choice.clone()
+        change.omitImage = !choice.omitImage
+        gmstyle.action(mut v, theme, "base", "Include approved base image",
+            gmstyle.Control { selected: !choice.omitImage, w: .Fill }, inspect_choice(t, move change))
+    }
+    for item in gmmap.art_choices(s.c, choice.source) {
+        let change = choice.clone()
+        let picked = choice.art.contains(item.id)
+        if picked { change.art.retain { id => id != item.id } } else { change.art.push(item.id.clone()) }
+        gmstyle.action(mut v, theme, item.id, item.label, gmstyle.Control { selected: picked, w: .Fill },
+            inspect_choice(t, move change))
+    }
+}
+
+priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut v: ui.View<Msg>) {
+    for option in ["image", "name", "alias"] {
+        let change = choice.clone()
+        change.portrait = option.clone()
+        let label = caption(s, change) catch { contract.Problem { .. } => continue }
+        gmstyle.action(mut v, theme, option, label, gmstyle.Control {
+            selected: choice.portrait == option, disabled: !s.table.current.stage.is_empty(), w: .Fill,
+        }, inspect_choice(s.table, move change))
+    }
+}
+
+/// Placed last inside the workspace stack. The canvas keeps its geometry.
+/// Never cover the global Pause, Blank and Stop controls or block their keys.
+priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
+    let t = s.table
+    if !s.safe || !s.ctrl.trusted || (!t.check && t.inspect.is_none()) { return }
+    let theme = layout_theme(s)
+    let width = std.num.min(s.width - 60.0, 344.0 * theme.scale)
+    let height = std.num.min(s.height - 196.0, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
+    let left = std.num.max(0.0, s.width - width - 44.0)
+    let place = v.open_col("preview", ui.Box {
+        w: .Fixed { pt: left + width }, h: .Fixed { pt: height + 12.0 }, pad: ui.Insets { top: 12.0, left },
+    })
+    defer v.end(move place)
+    let base = gmstyle.appearance(theme, .Panel)
+    let card = v.open_col("card", ui.Box { style: v.style(ui.Style {
+        overlay: true, blocks_input: false, clip_children: true,
+        shadow_blur: 18.0, shadow_dy: 3.0, shadow_alpha: 0.24, radius: 10.0, ..base
+    }), h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) })
+    defer v.end(move card)
+    gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
+    let room = width - 24.0
+    if t.check {
+        gmstyle.text(mut v, theme, "title", "Last publication · Frame ${t.current.frame}", .Pending)
+        if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status) }
+        else { image(t.live, room, height - 78.0 * theme.scale, mut v) }
+        return
+    }
+    let .Some(i) = t.inspect else { return }
+    gmstyle.text(mut v, theme, "title", "Player preview · Private", .Pending)
+    if i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none()) {
+        gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
+        return
+    }
+    if !valid_selection(s, i.source) { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
+    if i.picture.id.is_none() {
+        gmstyle.text(mut v, theme, "error", "Preview unavailable. Check the selection and its permissions.", .Error)
+    } else {
+        image(i.picture, room, height * 0.40, mut v)
+    }
+    if private_portrait(s, i.source) {
+        gmstyle.text(mut v, theme, "private", "Private only · Allow review and save first.", .Status)
+        return
+    }
+    v.scroll("options", ui.Box.fill().with_gap(4.0)) { mut v =>
+        if !i.source.portrait.is_empty() { portrait_options(s, theme, i.source, mut v) }
+        if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
+    }
+    if !t.current.stage.is_empty() {
+        gmstyle.button(mut v, theme, "discard", "Discard existing Next", press(t, .Discard))
+    } else if t.current.mode == "stopped" {
+        gmstyle.text(mut v, theme, "off", "Output off · Start blank in Presenter.", .Status)
+    } else if settled(t.current) && !i.picture.id.is_none() {
+        gmstyle.action(mut v, theme, "stage", "Stage for review", gmstyle.Control { role: .Confirm, w: .Fill },
+            .Show(Press {
+                action: .Stage(i.source.source.clone()), seen: t.current.clone(), inspected: i.status.stage.clone(),
+            }))
+    }
+}
+
+/// Fit shows the composition. Large frames also support stepping through
+/// the uploaded texture at one point per pixel without re-rasterizing.
+priv fn review_image(t: Table, theme: gmstyle.Theme, pic: Picture, w: f32, h: f32, mut v: ui.View<Msg>) {
+    let width = std.num.max(1u64, w.to_u64())
+    let height = std.num.max(1u64, h.to_u64())
+    let cols = (pic.width + width - 1) / width
+    let rows = (pic.height + height - 1) / height
+    let pages = cols * rows
+    if pages < 2 || t.detail == 0 {
+        image(pic, w, h, mut v)
+        if pages > 1 { gmstyle.button(mut v, theme, "detail", "Inspect at full size", press(t, .Detail(1))) }
+        return
+    }
+    let page = std.num.min(t.detail, pages)
+    let x = (page - 1) % cols * width
+    let y = (page - 1) / cols * height
+    v.stack("area", ui.Box {
+        w: .Fixed { pt: width.to_f32() }, h: .Fixed { pt: height.to_f32() },
+        style: v.style(ui.Style { clip_children: true }),
+    }) { mut area =>
+        area.col("source", ui.Box {
+            w: .Fixed { pt: (pic.width - x).to_f32() }, h: .Fixed { pt: (pic.height - y).to_f32() },
+            align: .End, justify: .End,
+        }) { mut source =>
+            source.image("raster", ui.Size { w: pic.width.to_f32(), h: pic.height.to_f32() }, pic.id)
+        }
+    }
+    gmstyle.text(mut v, theme, "page", "Area $page of $pages", .Status)
+    let actions = v.open_row("view", ui.Box.row(4.0))
+    defer v.end(move actions)
+    gmstyle.button(mut v, theme, "fit", "Fit", press(t, .Detail(0)))
+    if page > 1 { gmstyle.button(mut v, theme, "previous", "Back", press(t, .Detail(page - 1))) }
+    if page < pages { gmstyle.button(mut v, theme, "forward", "Next area", press(t, .Detail(page + 1))) }
+}

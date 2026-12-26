@@ -1,5 +1,17 @@
 namespace trial;
 
+// Ordinary reversals and receipt retries require an ordinary, reversible
+// first group. Use the same hidden tokens and media without granting display.
+priv fn history_seed(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let recipe = clue_recipe()
+    let records = recipe.at(0)
+    for image in recipe.at(1).list() {
+        let _ = t.data.call("media.put",obj().put("digest",image.at(0)).put("hex",image.at(1)))
+    }
+    for id in ["map:a","map:b"] { records = records.put(id,records.get(id).without(["publicImage"])) }
+    t.data.call("campaign.edit",seed_edit(t.binding,"history-seed",records))
+}
+
 priv fn token_move(t: Trial, key: str, version: str, y: u64) -> J {
     mutation(t.binding,key,obj().s("map:a","1").s("token:a",version))
         .s("id","token:a").s("map","map:a").n("x",0).n("y",y).s("actor","agent")
@@ -27,12 +39,12 @@ priv fn history_replay(mut t: Trial, method: str, params: J, receipt: J) needs {
     assert t.data.get("state.head") == head
 }
 priv fn independent_undo(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let _ = t.clue()
+    let _ = history_seed(mut t)
     let first = token_move(t,"move","1",0)
     let before = t.data.call("record.get",by_id("token:a")).get("body")
     let saved = t.cli("token.move",first)
     assert saved.text("revision") == "2" && saved.yes("undoable")
-    assert t.cli("history.status",obj()) == stacks(["clue-v1","move"],[])
+    assert t.cli("history.status",obj()) == stacks(["history-seed","move"],[])
     let changed = t.data.call("record.get",by_id("token:a")).get("body")
     assert changed == before.n("x",0).n("y",0)
     let body = obj().s("session","session:one").s("text","Keep")
@@ -42,9 +54,9 @@ priv fn independent_undo(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert expected.get("note:one").get("body").text("text") == "Keep"
     for i in 0..2 {
         let (key,target,rev,token,latest) = if i == 0 {
-            ("undo","move","4",before.clone(),stacks(["clue-v1","note"],["undo"]))
+            ("undo","move","4",before.clone(),stacks(["history-seed","note"],["undo"]))
         } else {
-            ("redo","undo","5",changed.clone(),stacks(["clue-v1","note","redo"],[]))
+            ("redo","undo","5",changed.clone(),stacks(["history-seed","note","redo"],[]))
         }
         let request = reversal(t,key,target)
         let method = "history.$key"
@@ -56,11 +68,11 @@ priv fn independent_undo(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         assert t.snapshot() == expected
     }
     let groups = activity(mut t).get("groups")
-    assert groups.column("key") == words(["clue-v1","move","note","undo","redo"])
+    assert groups.column("key") == words(["history-seed","move","note","undo","redo"])
     event("history",obj().put("revisions",groups.column("revision")).n("exactRetries",2).n("changedKeysRejected",2))
 }
 priv fn overlapping(mut t: Trial, redo: bool) needs { OS, std.sys.Fs, std.sys.Env } {
-    let _ = t.clue()
+    let _ = history_seed(mut t)
     let first = token_move(t,"move","1",0)
     let _ = t.data.call("token.move",first)
     if redo { let undo = reversal(t,"undo","move"); let _ = t.data.call("history.undo",undo) }
@@ -86,12 +98,12 @@ priv fn history_watch(t: Trial, cursor: J, revision: str, cutoff: str, groups: J
     assert part.text("revision") == revision && part.text("cutoff") == cutoff
 }
 priv fn history_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let seed = t.clue()
+    let seed = history_seed(mut t)
     let cursor = t.binding.only(["epoch"]).s("after","1")
     history_watch(t,cursor,"1","0",array([]))
     let params = token_move(t,"move","1",0)
     let saved = t.cli("token.move",params)
-    let keys: Vec<str> = ["clue-v1","move","undo"]
+    let keys: Vec<str> = ["history-seed","move","undo"]
     let state = history_state(mut t,keys)
     assert state.get("receipts") == array([seed.clone(),saved.clone(),J {}])
     let groups = state.get("activity").get("groups")
@@ -113,7 +125,7 @@ priv fn history_controls(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let receipt = t.cli("history.undo",undo)
     assert receipt.text("revision") == "3"
     state = history_state(mut t,keys)
-    assert state.get("stacks") == stacks(["clue-v1"],["undo"])
+    assert state.get("stacks") == stacks(["history-seed"],["undo"])
     assert state.get("activity").get("groups").column("key") == words(["undo"])
     assert state.get("receipts") == array([seed,saved.clone(),receipt.clone()])
     assert state.get("rows").get("token:a").get("body") == hidden.get("changes").at(0).get("before").get("body")
@@ -151,8 +163,8 @@ priv fn recent(keys: Vec<str>, cap: u64) -> Vec<str> {
     keys.slice(keys.len()-std.num.min(keys.len(),cap),keys.len())
 }
 priv fn count_expiry(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let seed = t.clue()
-    let keys: Vec<str> = ["clue-v1"]
+    let seed = history_seed(mut t)
+    let keys: Vec<str> = ["history-seed"]
     let visible = J {}
     let journal = J {}
     let early = J {}
@@ -184,13 +196,13 @@ priv fn count_expiry(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         }
         event("checkpoint",obj().n("revision",rev).n("undo",std.num.min(100,rev)).n("activity",visible.len()).n("journal",journal.len()))
     }
-    let expired = reversal(t,"expired","clue-v1")
+    let expired = reversal(t,"expired","history-seed")
     t.data.deny("history.undo",expired,"history.expired")
     assert t.data.call("receipt.get",by_key("expired")) == obj().put("receipt",J {})
     for i in 0..2 {
         if i == 1 { t.restart() }
-        assert t.data.call("receipt.get",by_key("clue-v1")) == obj().put("receipt",seed)
-        assert t.clue() == seed
+        assert t.data.call("receipt.get",by_key("history-seed")) == obj().put("receipt",seed)
+        assert history_seed(mut t) == seed
         history_replay(mut t,"campaign.edit",early,original)
         assert t.data.get("history.status") == (if i == 1 { empty_history() } else { stacks(recent(keys,100),[]) })
         assert activity(mut t).get("groups") == visible

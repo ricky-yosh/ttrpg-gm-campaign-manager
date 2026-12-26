@@ -1,0 +1,165 @@
+namespace client;
+
+/// Editor 0 is the original single-editor client. Layout editors keep their
+/// input across tab, pane and native host moves. None of this is serialized.
+pub fn input(state: State, editor: u64) -> Editor {
+    if editor == 0 { return state.editor.clone() }
+    state.inputs.lookup(editor) ?? Editor {}
+}
+
+pub fn set_input(mut state: State, editor: u64, move value: Editor) {
+    if editor == 0 { state.editor = value }
+    else { state.inputs.insert(editor, value) }
+}
+
+pub fn composing(state: State, editor: u64) -> bool {
+    if editor == 0 { return !state.editor.composition.is_empty() }
+    if state.inputs.get_view(editor) is .Some(value) { return !value.composition.is_empty() }
+    false
+}
+
+/// Committed IDs and the owner protocol never use this private map key.
+/// NUL is not a valid row ID character, including for the unscoped editor.
+priv fn draft_key(editor: u64, id: str) -> str {
+    if id.contains("\u{0}") { return "" }
+    if editor == 0 { return id.clone() }
+    "$editor\u{0}$id"
+}
+
+pub fn draft(state: State, editor: u64, id: str) -> Option<view Draft> {
+    state.drafts.get_view(draft_key(editor, id))
+}
+
+pub fn draft_ids(state: State, editor: u64) -> Vec<str> {
+    let result: Vec<str> = []
+    for d in state.drafts.values_view() {
+        if d.editor == editor { result.push(d.base.id.clone()) }
+    }
+    result
+}
+
+/// Enumerate dirty destinations without disclosing any unsaved bodies.
+pub fn draft_editors(state: State, id: str) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for d in state.drafts.values_view() {
+        if d.base.id == id { result.push(d.editor) }
+    }
+    result.sort()
+    result
+}
+
+/// Fresh IDs must not collide with new, unsaved rows in hidden editors.
+pub fn has_draft(state: State, id: str) -> bool {
+    for d in state.drafts.values_view() {
+        if d.base.id == id { return true }
+    }
+    false
+}
+
+pub fn pending_for(state: State, editor: u64) -> bool {
+    if state.pending is .Some(p) { return p.editor == editor }
+    false
+}
+
+pub fn can_close_editor(state: State, editor: u64) -> bool {
+    if pending_for(state, editor) || composing(state, editor) { return false }
+    for d in state.drafts.values_view() {
+        if d.editor == editor { return false }
+    }
+    true
+}
+
+pub fn close_editor(mut state: State, editor: u64) fails { contract.Problem } {
+    if !can_close_editor(state, editor) { fail conflict() }
+    if editor == 0 { state.editor = Editor {} }
+    else { let _ = state.inputs.remove(editor) }
+    let _ = state.returnTo.remove(editor)
+}
+
+/// Only for an explicit Discard on docked close. An accepted command
+/// belongs to its editor until receipt and feed reconciliation finish.
+pub fn discard_editor(mut state: State, editor: u64) fails { contract.Problem } {
+    if pending_for(state, editor) || composing(state, editor) { fail conflict() }
+    for id in draft_ids(state, editor) {
+        let _ = state.drafts.remove(draft_key(editor, id))
+    }
+    close_editor(mut state, editor)?
+}
+
+priv fn composing_target(value: Editor, ids: Vec<str>) -> bool {
+    if value.composition.is_empty() { return false }
+    for id in ids {
+        if value.focus.starts_with("$id/") { return true }
+    }
+    false
+}
+
+/// Empty names, incomplete encounters and unfinished marker coordinates
+/// cannot pass save validation. Still honor explicit references, never
+/// matches inside free text. These fields are only for local comparison.
+@derive(std.Json)
+priv struct DraftLinks {
+    links: Vec<str> = [],
+    npc: str = "",
+    faction: str = "",
+    session: str = "",
+    map: str = "",
+    target: str = "",
+    participants: Vec<model.Participant> = [],
+    typed: str = "",
+}
+
+priv fn partial_overlap(body: str, previous: Vec<str>, ids: Vec<str>) -> bool {
+    let .Ok(value) = try std.json.decode<DraftLinks>(body) else { return false }
+    if !value.typed.is_empty() {
+        let .Ok(marker) = try std.json.decode<DraftLinks>(value.typed) else { return false }
+        value = marker
+    }
+    if value.faction.starts_with("faction:") && ids.contains("members:${value.faction[8..value.faction.len()]}") { return true }
+    let next = value.links.clone()
+    for id in [value.session, value.npc, value.faction, value.map, value.target] { next.push(id.clone()) }
+    for person in value.participants { next.push(person.actor.clone()); next.push(person.token.clone()) }
+    for id in next {
+        if !id.is_empty() && (ids.contains(id) || (!previous.contains(id) && ids.contains("links$id"))) { return true }
+    }
+    for id in previous {
+        if !next.contains(id) && ids.contains("links$id") { return true }
+    }
+    false
+}
+
+/// Check the offer's guards against unsent and submitted work across all
+/// hosts. This is local conflict detection; it grants no owner permission.
+pub fn overlaps(state: State, dependencies: Vec<str>) -> bool {
+    if composing_target(state.editor, dependencies) { return true }
+    for value in state.inputs.values_view() {
+        if composing_target(value, dependencies) { return true }
+    }
+    if state.pending is .Some(p) {
+        for id in p.guards {
+            if dependencies.contains(id) { return true }
+        }
+    }
+    for d in state.drafts.values_view() {
+        if dependencies.contains(d.base.id) { return true }
+        let previous = model.references(d.base) ?? []
+        for id in previous {
+            if dependencies.contains(id) { return true }
+        }
+        let rows: Vec<contract.Put> = [contract.Put { id: d.base.id.clone(), body: d.local.clone() }]
+        let .Ok(expected) = try model.guards(rows, state.cache.rows) else {
+            if partial_overlap(d.local, previous, dependencies) { return true }
+            continue
+        }
+        for id in expected.keys_view() {
+            if dependencies.contains(id) { return true }
+        }
+        let edit = contract.Edit {
+            campaign: state.binding.campaign.clone(), epoch: state.binding.epoch.clone(), key: "", rows, expected,
+        }
+        for change in (model.collections(state.cache.rows, edit) ?? []) {
+            if dependencies.contains(change.id) { return true }
+        }
+    }
+    false
+}

@@ -1,0 +1,295 @@
+namespace gmmap;
+
+/// The camera and the terrain store use the same 128-pixel boundaries. Only
+/// visible cells allocate textures. A preview cannot mutate the saved pixels.
+priv struct Region {
+    sources: Vec<str> = [],
+    signature: Vec<str> = [],
+    texture: ui.ImageId = ui.ImageId.none(),
+}
+
+priv struct Preview {
+    rows: Map<str, contract.Row> = Map.new(),
+    tree: maps.Tree = maps.Tree { root: maps.Stack { map: "", children: [] } },
+    dirty: Set<u64> = Set.new(),
+    textures: Map<u64, ui.ImageId> = Map.new(),
+    temporary: Set<str> = Set.new(),
+    isolated: bool = false,
+    inputs: Vec<str> = [],
+}
+
+priv struct Sheet {
+    camera: Camera = Camera {},
+    rebuild: bool = true,
+    regions: Map<u64, Region> = Map.new(),
+    todo: Vec<u64> = [],
+    preview: Preview = Preview {},
+    retired: Vec<ui.ImageId> = [],
+    assets: Map<str, Vec<u8>> = Map.new(),
+    checked: Map<str, str> = Map.new(),
+    used: u64 = 0,
+    limit: u64 = ART_CACHE,
+    pinned: Set<str> = Set.new(),
+    request: LayerRequest = LayerRequest {},
+    release: str = "",
+    error: str = "",
+    swatch: ui.ImageId = ui.ImageId.none(),
+    sample: ui.ImageId = ui.ImageId.none(),
+    swatchId: str = "",
+}
+
+priv fn discard_preview(mut sheet: Sheet) {
+    for texture in sheet.preview.textures.values_view() { sheet.retired.push(texture) }
+    for digest in sheet.preview.temporary.items_view() { let _ = sheet.assets.remove(digest) }
+    sheet.preview = Preview {}
+}
+
+priv fn retire_regions(mut sheet: Sheet) {
+    discard_preview(mut sheet)
+    for cell in sheet.regions.values_view() {
+        if !cell.texture.is_none() { sheet.retired.push(cell.texture) }
+    }
+    if !sheet.swatch.is_none() { sheet.retired.push(sheet.swatch) }
+    if !sheet.sample.is_none() { sheet.retired.push(sheet.sample) }
+    sheet.regions = Map.new()
+    sheet.swatch = ui.ImageId.none()
+    sheet.sample = ui.ImageId.none()
+    sheet.swatchId = ""
+    sheet.todo = []
+    sheet.rebuild = true
+}
+
+priv fn clear_sheet(mut s: State) {
+    interrupt_layers(mut s)
+    retire_regions(mut s.sheet)
+    let retired = std.mem.replace(mut s.sheet.retired, [])
+    let release = std.mem.replace(mut s.sheet.release, "")
+    s.sheet = Sheet { retired, release }
+}
+
+priv fn flush_images(mut sheet: Sheet, mut w: ui.Window) needs { ui.WindowHost } {
+    for texture in sheet.retired { w.release_image(texture) }
+    sheet.retired = []
+}
+
+priv fn release_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    retire_regions(mut s.sheet)
+    flush_images(mut s.sheet, mut w)
+}
+
+priv fn visible_cell(c: Camera, m: maps.MapRecord, index: u64) -> bool {
+    let t = transform(c, m)
+    let at = box(t, ((index % 32) * 128).to_f64(), ((index / 32) * 128).to_f64(), 128.0, 128.0)
+    at.right() > 0.0 && at.bottom() > 0.0 && at.x < c.w && at.y < c.h
+}
+
+priv fn cover(x: u64, y: u64, width: u64, height: u64) -> Vec<u64> {
+    let result: Vec<u64> = []
+    for row in y / 128..=(y + height - 1) / 128 {
+        for col in x / 128..=(x + width - 1) / 128 { result.push(row * 32 + col) }
+    }
+    result
+}
+
+priv fn require_cell(mut cells: Map<u64, Region>, index: u64, source: str, signature: str) {
+    let cell = cells.remove(index) ?? Region {}
+    if !cell.sources.contains(source) { cell.sources.push(source.clone()) }
+    cell.signature.push(signature.clone())
+    cells.insert(index, move cell)
+}
+
+priv fn visible_art(board: Board, camera: Camera) -> Map<u64, Region> fails { contract.Problem } {
+    let cells: Map<u64, Region> = Map.new()
+    for id in board.art.tree.order {
+        let .Some(layer) = board.art.tree.layers.get_view(id) else { fail invalid() }
+        if !controlling(board.art.tree, id, false).is_empty() { continue }
+        if layer.kind == "artwork" {
+            for copy in layer.children {
+                let .Some(p) = board.art.tree.placements.get_view(copy) else { fail invalid() }
+                let .Some(source) = board.art.sources.get_view(p.source) else { fail invalid() }
+                let .Some(row) = board.art.rows.get_view(p.source) else { fail invalid() }
+                for index in cover(p.x, p.y, source.width, source.height) {
+                    if visible_cell(camera, board.map, index) {
+                        require_cell(mut cells, index, p.source, "$copy/${p.source}/${row.version}/${p.x}/${p.y}")
+                    }
+                }
+            }
+        } else if layer.kind == "terrain" {
+            for tile in board.art.tiles.values_view() {
+                if tile.leaf != id { continue }
+                let index = tile.y * 32 + tile.x
+                if !visible_cell(camera, board.map, index) { continue }
+                let key = maps.tile_id(id, tile.x, tile.y)
+                let .Some(row) = board.art.rows.get_view(key) else { fail invalid() }
+                require_cell(mut cells, index, key, "$key/${row.version}")
+            }
+        }
+    }
+    cells
+}
+
+priv fn plan_regions(mut s: State) fails { contract.Problem } {
+    let cells = visible_art(s.board, s.camera)?
+    let previous = std.mem.replace(mut s.sheet.regions, Map.new())
+    s.sheet.todo = []
+    s.sheet.pinned = Set.new()
+    for index in cells.keys_view() {
+        let .Some(cell) = cells.get_view(index) else { fail invalid() }
+        let next = cell.to_owned()
+        if previous.remove(index) is .Some(old) {
+            if old.signature == next.signature { next.texture = old.texture }
+            else if !old.texture.is_none() { s.sheet.retired.push(old.texture) }
+        }
+        if next.texture.is_none() { s.sheet.todo.push(index) }
+        s.sheet.regions.insert(index, move next)
+    }
+    for cell in previous.values_view() {
+        if !cell.texture.is_none() { s.sheet.retired.push(cell.texture) }
+    }
+    s.sheet.camera = s.camera
+    s.sheet.rebuild = false
+}
+
+priv fn parchment(m: maps.MapRecord, index: u64) -> artwork.Raster {
+    let width = std.num.min(128, m.width - 128 * (index % 32))
+    let height = std.num.min(128, m.height - 128 * (index / 32))
+    let rgb: Vec<u8> = Vec.with_capacity(3 * width * height)
+    for _ in 0..width * height {
+        rgb.push(MAP_GROUND[0])
+        rgb.push(MAP_GROUND[1])
+        rgb.push(MAP_GROUND[2])
+    }
+    artwork.Raster { width, height, rgb }
+}
+
+priv fn region_pixels(s: State, index: u64, preview: bool) -> Vec<u8> fails { contract.Problem } {
+    let left = 128 * (index % 32)
+    let top = 128 * (index / 32)
+    let image = parchment(s.board.map, index)
+    if preview && s.sheet.preview.isolated {
+        artwork.composite_region(s.sheet.preview.rows, s.sheet.preview.tree, left, top, mut image, s.sheet.assets)?
+    } else {
+        let parts = s.author ?? s.board.parts.clone()
+        if preview {
+            artwork.private_region(s.sheet.preview.rows, s.sheet.preview.tree, left, top, mut image,
+                s.sheet.assets, s.art.canonical, parts)?
+        } else {
+            artwork.private_region(s.board.art.rows, s.board.art.tree, left, top, mut image,
+                s.sheet.assets, s.art.canonical, parts)?
+        }
+    }
+    let pixels: Vec<u8> = Vec.with_capacity(4 * image.width * image.height)
+    for i in 0..image.width * image.height {
+        pixels.push(image.rgb[3 * i])
+        pixels.push(image.rgb[3 * i + 1])
+        pixels.push(image.rgb[3 * i + 2])
+        pixels.push(255)
+    }
+    pixels
+}
+
+priv fn upload_region(s: State, index: u64, preview: bool, mut w: ui.Window)
+    -> ui.ImageId needs { ui.WindowHost } fails { contract.Problem } {
+    let bytes = region_pixels(s, index, preview)?
+    let width = std.num.min(128, s.board.map.width - 128 * (index % 32))
+    let height = std.num.min(128, s.board.map.height - 128 * (index / 32))
+    let texture = w.upload_image(bytes, width, height)
+    if texture.is_none() { fail contract.Problem { kind: "image.unavailable" } }
+    texture
+}
+
+priv fn region_ready(b: ArtBoard, mut sheet: Sheet, index: u64) -> bool fails { contract.Problem } {
+    let .Some(cell) = sheet.regions.get_view(index) else { fail invalid() }
+    let ids = cell.sources.clone()
+    for id in ids {
+        if !require_asset(b, mut sheet, id)? { return false }
+        if b.sources.get_view(id) is .Some(src) { let _ = sheet.pinned.insert(src.digest.clone()) }
+        if b.tiles.get_view(id) is .Some(tile) { let _ = sheet.pinned.insert(tile.digest.clone()) }
+    }
+    true
+}
+
+/// Retain the complete original through cancellation. Coalesce redraw work,
+/// never input samples. A new saved revision replaces dirty textures only.
+priv fn render_layers(mut s: State, mut w: ui.Window) needs { ui.WindowHost } fails { contract.Problem } {
+    if s.sheet.rebuild || s.camera != s.sheet.camera { plan_regions(mut s)? }
+    flush_images(mut s.sheet, mut w)
+    if !s.trusted || !s.sheet.error.is_empty() { return }
+    if !s.board.map.image.is_empty() && s.art.canonical.is_empty() { return }
+    if !s.sheet.request.id.is_empty() { return }
+    for _ in 0..8 {
+        if s.sheet.todo.is_empty() { break }
+        let index = s.sheet.todo[s.sheet.todo.len() - 1]
+        if !region_ready(s.board.art, mut s.sheet, index)? { return }
+        let image = upload_region(s, index, false, mut w)?
+        let .Some(cell) = s.sheet.regions.remove(index) else { fail invalid() }
+        cell.texture = image
+        s.sheet.regions.insert(index, move cell)
+        s.sheet.pinned = Set.new()
+        let _ = s.sheet.todo.pop() catch { NotFound {} => fail invalid() }
+    }
+    if !s.sheet.todo.is_empty() { return }
+    swatches(mut s, mut w)?
+    if s.sheet.preview.isolated {
+        let count = s.sheet.preview.inputs.len()
+        for i in 0..count {
+            let id = s.sheet.preview.inputs[i].clone()
+            if !require_asset(s.board.art, mut s.sheet, id)? { return }
+        }
+    }
+    for _ in 0..8 {
+        if s.sheet.preview.dirty.is_empty() { break }
+        let index = s.sheet.preview.dirty.items_view()[0]
+        if !s.sheet.preview.isolated {
+            if !visible_cell(s.camera, s.board.map, index) {
+                let _ = s.sheet.preview.dirty.remove(index)
+                continue
+            }
+            if s.sheet.regions.contains(index) && !region_ready(s.board.art, mut s.sheet, index)? { return }
+        }
+        let image = upload_region(s, index, true, mut w)?
+        let _ = s.sheet.preview.dirty.remove(index)
+        s.sheet.pinned = Set.new()
+        if s.sheet.preview.textures.remove(index) is .Some(old) { w.release_image(old) }
+        s.sheet.preview.textures.insert(index, image)
+    }
+}
+
+priv fn layer_resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    render_layers(mut s, mut w) catch {
+        e => {
+            cancel(mut s)
+            s.sheet.error = e.kind.clone()
+        }
+    }
+}
+
+pub fn pending_resources(s: State) -> bool {
+    s.trusted && s.sheet.error.is_empty() && s.sheet.request.id.is_empty() &&
+        (s.board.map.image.is_empty() || !s.art.canonical.is_empty()) &&
+        (s.sheet.rebuild || s.sheet.camera != s.camera || !s.sheet.todo.is_empty() || !s.sheet.preview.dirty.is_empty())
+}
+
+priv fn draw_cell<M>(mut v: ui.View<M>, s: State, t: Transform, index: u64, texture: ui.ImageId) {
+    let x = (index % 32) * 128
+    let y = (index / 32) * 128
+    let width = std.num.min(128, s.board.map.width - x)
+    let height = std.num.min(128, s.board.map.height - y)
+    let at = box(t, x.to_f64(), y.to_f64(), width.to_f64(), height.to_f64())
+    if at.right() <= 0.0 || at.bottom() <= 0.0 || at.x >= s.camera.w || at.y >= s.camera.h { return }
+    if texture.is_none() {
+        fill(mut v, at, ui.Color.srgb(67, 79, 85, 1.0))
+    } else { image(mut v, "cell-$index", at, texture) }
+}
+
+priv fn draw_regions<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    if !s.sheet.preview.isolated {
+        for index in s.sheet.regions.keys_view() {
+            if s.sheet.preview.textures.contains(index) { continue }
+            if s.sheet.regions.get_view(index) is .Some(cell) { draw_cell(mut v, s, t, index, cell.texture) }
+        }
+    }
+    for index in s.sheet.preview.textures.keys_view() {
+        if s.sheet.preview.textures.get_view(index) is .Some(texture) { draw_cell(mut v, s, t, index, texture) }
+    }
+}

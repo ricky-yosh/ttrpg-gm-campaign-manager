@@ -1,0 +1,443 @@
+namespace trial;
+
+// Use the GM data stream as an independent witness. Compare the actual
+// records, excluding generated incoming-link guards and deletion tombstones.
+priv fn art_rows(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = t.editor.get("state.changesSince")
+    assert first.yes("resyncRequired")
+    let rows = std.json.object()
+    for page in transfer(mut t.editor,first,false).pages {
+        for item in page.get("rows").list() {
+            let id = item.text("id")
+            if !id.starts_with("links") && !item.get("body").value.is_null() {
+                rows.push(id,item.get("body").value)
+            }
+        }
+    }
+    J { value: rows.finish() }
+}
+
+priv fn art_request(t: Trial, versions: J, key: str, body: J, dependencies: Vec<str>) -> J {
+    let expected = obj()
+    let targets = dependencies.clone()
+    for name in ["id","map","leaf","after","parent","source"] {
+        if body.has(name) { targets.push(body.text(name)) }
+    }
+    if body.has("map") { targets.push("stack:mill") }
+    if body.has("children") { targets.append_cloned(strings(body.get("children"))) }
+    for id in targets { expected = expected.put(id,versions.or(id,word("0"))) }
+    mutation(t.binding,key,expected).merge(body)
+}
+
+priv fn art_requirements(method: str) -> Vec<str> {
+    let caps: Vec<str> = ["state.read","state.write","record.read",method.clone()]
+    if method.starts_with("source.") { caps.append_cloned(["media.write","media.upload"]) }
+    if method == "source.reimport" || method.starts_with("placement.") { caps.push("media.use") }
+    if method.starts_with("terrain.") { caps.append_cloned(["media.read","media.use","media.write"]) }
+    caps
+}
+
+// No state feed, raw history, other edits or inherited roles. Include read
+// access to the sibling IDs carried by the old and new children lists.
+priv fn art_grant(method: str, params: J, before: J, omit: str) -> J {
+    let caps = art_requirements(method)
+    let admission = method.starts_with("source.")
+    caps.append_cloned(["catalog","receipt.get","history.undo","history.redo"])
+    let rules: Vec<J> = []
+    let guards = params.get("expected")
+    let target = if params.has("leaf") { params.text("leaf") } else { params.text("id") }
+    let reads = guards.keys()
+    for id in guards.keys() {
+        if before.has(id) && before.get(id).has("children") {
+            for child in strings(before.get(id).get("children")) {
+                if !reads.contains(child) { reads.push(child.clone()) }
+            }
+        }
+        for op in [method.clone(),"receipt.get","history.undo","history.redo"] {
+            rules.push(access_rule(op,id))
+        }
+        if id.starts_with("source:") && id != target {
+            for op in ["media.use","media.read"] {
+                if caps.contains(op) { rules.push(access_rule(op,id).s("version",guards.text(id))) }
+            }
+        }
+    }
+    if admission { rules.push(access_rule("media.upload",target).s("version","0")) }
+    for id in reads { rules.push(access_rule("record.read",id)) }
+    if !omit.is_empty() {
+        caps.retain { cap => cap != omit }
+        rules.retain { rule => rule.text("operation") != omit }
+    }
+    obj().put("capabilities",words(caps)).put("rules",array(rules))
+}
+
+priv fn art_alias(method: str, params: J, root: str) -> Vec<str> {
+    let args = method.split(".")
+    if method.starts_with("source.") {
+        args.push(params.without(["digest","width","height"]).raw())
+        args.push("$root/${params.text("digest")}.image")
+    } else { args.push(params.raw()) }
+    args
+}
+
+priv fn check_art_scope(mut t: Trial, method: str, params: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    // Keep the advertised action but withhold the target or destination.
+    let target = if method.starts_with("terrain.") {
+        let leaf = params.text("leaf")
+        "tile:${leaf[6..leaf.len()]}_0_0"
+    } else if method == "placement.transfer" {
+        params.text("parent")
+    } else if method == "layer.reparent" {
+        "stack:mill"
+    } else { params.text("id") }
+    let scope = art_grant(method,params,before,"")
+    let rules = scope.get("rules").list()
+    for rule in mut rules {
+        if rule.text("operation") == method && rule.text("target") == target {
+            rule = rule.s("field","unavailable")
+        }
+    }
+    let limited = t.control.call("access.grant",scope.put("rules",array(rules)))
+    let proof = limited.get("binding")
+    let rights = strings(proof.get("capabilities"))
+    let help = audit_cli(t,["--help"],proof.raw(),rights,"")
+    assert strings(help.get("methods")).contains(method)
+    let _ = audit_cli(t,art_alias(method,params,t.root),proof.raw(),rights,"access.denied")
+    let _ = t.control.call("access.revoke",limited.only(["caller"]))
+
+    let required = art_requirements(method)
+    for omit in required {
+        let grant = t.control.call("access.grant",art_grant(method,params,before,omit))
+        let binding = grant.get("binding")
+        let p = t.ordinary()
+        let _ = p.call("hello",binding)
+        denied(mut p,method,params)
+        assert !strings(p.get("catalog.methods")).contains(method)
+        p.deny("catalog.describe",obj().s("method",method),"method.not_found")
+        if omit == method || omit == "media.write" {
+            let _ = audit_cli(t,art_alias(method,params,t.root),binding.raw(),
+                strings(binding.get("capabilities")),"access.denied")
+        }
+        p.close()
+        let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    }
+}
+
+priv fn art_reversal(t: Trial, mut p: Peer, binding: J, direction: str, target: str) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = "$direction-$target"
+    let args: Vec<str> = [direction.clone(),target.clone(),"--campaign",binding.text("campaign"),
+        "--epoch",binding.text("epoch"),"--key",key.clone()]
+    let request = binding.only(["campaign","epoch"]).s("key",key).s("target",target)
+    let saved = audit_cli(t,args,binding.raw(),strings(binding.get("capabilities")),"")
+    assert p.call("history.$direction",request) == saved
+    assert p.call("receipt.get",by_key(key)).get("receipt") == saved
+    saved
+}
+
+priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, refs: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let params = art_request(t,versions,key,body,refs)
+    let before = art_rows(mut t)
+    let head = decimal(t.editor.get("state.head").text("revision"))
+    check_art_scope(mut t,method,params,before)
+    let grant = t.control.call("access.grant",art_grant(method,params,before,""))
+    let binding = grant.get("binding")
+    let rights = strings(binding.get("capabilities"))
+    let p = t.ordinary()
+    let _ = p.call("hello",binding)
+    let help = audit_cli(t,["--help"],binding.raw(),rights,"")
+    assert help.get("methods") == p.get("catalog.methods")
+    assert strings(help.get("usage")).contains("  ${method.replace(".", " ")} JSON")
+    for hidden in ["art.eligibility","map.apply","terrain.tile","state.watch","campaign.edit"] {
+        assert !strings(help.get("methods")).contains(hidden)
+    }
+    let spec = p.call("catalog.describe",obj().s("method",method))
+    let reference = command(t.root,[binary(),"describe",method.clone(),"--json"]).run().machine("")
+    assert reference.text("source") == "local" && reference.without(["source"]) == spec.without(["source"])
+    assert spec == audit_cli(t,["describe",method.clone()],binding.raw(),rights,"")
+    assert sorted(strings(spec.get("capabilities"))) == sorted(art_requirements(method))
+    assert valid(spec.get("params"),params) && !valid(spec.get("params"),params.s("role","gm"))
+    let args = art_alias(method,params,t.root)
+    if method == "placement.adopt" {
+        // Disconnect after a witnessed commit, without consuming its reply.
+        let lost = t.ordinary()
+        let _ = lost.call("hello",binding)
+        let _ = lost.send_request(method,params,"lost-adoption")
+        let until = now()+10000
+        while decimal(t.editor.get("state.head").text("revision")) == head {
+            assert now() < until
+            OS.sleep(1)
+        }
+        lost.close()
+        assert p.call("receipt.get",by_key(key)).get("receipt").text("revision") == "${head+1}"
+    }
+    let receipt = audit_cli(t,args,binding.raw(),rights,"")
+    assert valid(spec.get("result"),receipt) && receipt.yes("undoable")
+    assert receipt.text("revision") == "${head+1}" && receipt.text("key") == key
+    assert p.call(method,params) == receipt && p.call("receipt.get",by_key(key)).get("receipt") == receipt
+    p.deny(method,params.s("actor","human"),"conflict.key")
+    if method.starts_with("source.") { assert audit_cli(t,args,binding.raw(),rights,"") == receipt }
+    let after = art_rows(mut t)
+    assert before != after
+    if method.starts_with("terrain.") {
+        let limited = t.control.call("access.grant",art_grant(method,params,before,"media.write"))
+        let blocked = t.ordinary()
+        let _ = blocked.call("hello",limited.get("binding"))
+        denied(mut blocked,"history.undo",reversal(t,"no-media",key))
+        blocked.close()
+        let _ = t.control.call("access.revoke",limited.only(["caller"]))
+    }
+    let undo = art_reversal(t,mut p,binding,"undo",key)
+    assert undo.text("revision") == "${head+2}" && art_rows(mut t) == before
+    let redo = art_reversal(t,mut p,binding,"redo",undo.text("key"))
+    assert redo.text("revision") == "${head+3}" && art_rows(mut t) == after
+    assert sorted(receipt.get("versions").keys()) == sorted(redo.get("versions").keys())
+    versions = versions.merge(redo.get("versions"))
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(p,"\n")
+    p.close()
+    let _ = audit_cli(t,args,binding.raw(),rights,"access.denied")
+    assert t.editor.get("state.head").text("revision") == "${head+3}"
+    event("map-art-action",obj().s("method",method).n("head",head+3).n("changed",receipt.get("versions").len()))
+}
+
+priv fn on_mill(id: str) -> J { by_id(id).s("map","map:mill") }
+
+priv fn mill_layer(id: str, kind: str, name: str) -> J {
+    on_mill(id).s("kind",kind).s("name",name)
+}
+
+priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, bytes: Vec<u8>,
+    canonical: Vec<u8>, width: u64, height: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let digest = sha(canonical)
+    let input = "${t.root}/$digest.image"
+    let params = by_id(id).s("digest",digest).n("width",width).n("height",height)
+    if !previous.is_empty() { params = params.s("source",previous) }
+    write_bytes(input,bytes)
+    let method = if previous.is_empty() { "source.import" } else { "source.reimport" }
+    art_step(mut t,mut versions,method,id,params,[])
+    remove(input)
+    assert read_bytes("${t.path}/assets/$digest") == canonical
+}
+
+priv fn mill_layers(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let roads = on_mill("layer:roads")
+    let mill = on_mill("layer:mill")
+    let group = on_mill("layer:g")
+    let spare = mill_layer("layer:a","artwork","Stalls")
+    art_step(mut t,mut versions,"layer.create","roads",mill_layer("layer:roads","artwork","Roads"),[])
+    art_step(mut t,mut versions,"layer.create","mill",mill_layer("layer:mill","artwork","Watermill"),[])
+    art_step(mut t,mut versions,"layer.create","left",spare.s("after","layer:roads"),[])
+    art_step(mut t,mut versions,"layer.create","right",spare.s("id","layer:b").s("after","layer:a"),[])
+    art_step(mut t,mut versions,"layer.rename","rename",on_mill("layer:a").s("name","Market"),[])
+    let red = on_mill("placement:red").s("parent","layer:mill").s("source","source:red").n("x",8).n("y",8)
+    let blue = on_mill("placement:blue").s("parent","layer:roads").s("source","source:blue").n("x",0).n("y",12)
+    art_step(mut t,mut versions,"placement.place","red",red,[])
+    art_step(mut t,mut versions,"placement.place","blue",blue,[])
+    art_step(mut t,mut versions,"layer.lock","lock",roads,[])
+    let moveBlue = on_mill("placement:blue").n("x",1).n("y",12)
+    let locked = art_request(t,versions,"locked",moveBlue,["layer:roads","source:blue"])
+    t.editor.deny("placement.move",locked,"access.denied")
+    art_step(mut t,mut versions,"layer.reorder","reorder",mill.s("after","layer:roads"),[])
+    let children = words(["layer:mill","layer:a","layer:b"])
+    let ordered = art_rows(mut t)
+    assert ordered.get("stack:mill").get("children") == words(["layer:roads","layer:mill","layer:a","layer:b"])
+    let nested = group.s("name","Buildings").put("children",children)
+    art_step(mut t,mut versions,"layer.group","group",nested,[])
+    art_step(mut t,mut versions,"layer.hide","hide",group,[])
+    art_step(mut t,mut versions,"layer.hide","hide-b",on_mill("layer:b"),["layer:g"])
+    art_step(mut t,mut versions,"layer.show","show",group,[])
+    let shown = art_rows(mut t)
+    assert shown.get("layer:g").yes("shown") && !shown.get("layer:b").yes("shown")
+    assert shown.get("layer:roads").yes("locked") && shown.get("layer:g").get("children") == children
+    let change = on_mill("placement:red").n("x",9).n("y",8)
+    let path: Vec<str> = ["layer:g","layer:mill","source:red"]
+    let pending = art_request(t,versions,"prior",change,path)
+    art_step(mut t,mut versions,"layer.lock","lock-parent",group,[])
+    art_step(mut t,mut versions,"layer.unlock","unlock-parent",group,[])
+    t.editor.deny("placement.move",pending,"conflict.version")
+    let copy = on_mill("placement:copy")
+    let duplicate = copy.s("parent","layer:mill").s("source","placement:red").n("x",80).n("y",40)
+    art_step(mut t,mut versions,"placement.duplicate","duplicate",duplicate,["layer:g","source:red"])
+    art_step(mut t,mut versions,"placement.move","move",copy.n("x",85).n("y",44),path)
+    art_step(mut t,mut versions,"placement.transfer","transfer",copy.s("parent","layer:a"),path)
+    art_step(mut t,mut versions,"placement.adopt","adopt",copy.s("source","source:again"),["layer:g","layer:a","source:red"])
+    art_step(mut t,mut versions,"layer.reparent","reparent",on_mill("layer:a").s("after","layer:g"),["layer:g"])
+    let moved = art_rows(mut t)
+    assert moved.get("placement:copy").only(["x","y","source"]) == obj().n("x",85).n("y",44).s("source","source:again")
+    assert moved.get("placement:red") == shown.get("placement:red") && moved.get("placement:blue") == shown.get("placement:blue")
+    let nonempty = art_request(t,versions,"nonempty",on_mill("layer:a"),[])
+    t.editor.deny("layer.remove",nonempty,"access.denied")
+    art_step(mut t,mut versions,"placement.detach","detach",copy,["layer:a","source:again"])
+    art_step(mut t,mut versions,"layer.remove","remove",on_mill("layer:a"),[])
+    art_step(mut t,mut versions,"layer.ungroup","ungroup",group,["layer:mill","layer:b"])
+    assert art_rows(mut t).get("stack:mill").get("children") == words(["layer:roads","layer:mill","layer:b"])
+}
+
+priv fn seam_stroke(leaf: str) -> J {
+    let points = array([obj().n("x",32128).n("y",2560),obj().n("x",33664).n("y",2560)])
+    obj().s("map","map:mill").s("leaf",leaf).n("diameter",4).n("softness",50).put("points",points)
+}
+
+priv fn mill_terrain(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    art_step(mut t,mut versions,"layer.create","grass",mill_layer("layer:grass","terrain","Grass"),[])
+    art_step(mut t,mut versions,"layer.create","bank",mill_layer("layer:bank","terrain","Bank"),[])
+    let grass = seam_stroke("layer:grass")
+    let bank = seam_stroke("layer:bank")
+    let red = grass.s("source","source:red")
+    let tiles: Vec<str> = ["tile:grass_0_0","tile:grass_1_0"]
+    let peers: Vec<str> = ["tile:bank_0_0","tile:bank_1_0"]
+    let elsewhere = red.put("points",array([obj().n("x",2560).n("y",24000)]))
+    let pending = art_request(t,versions,"disjoint",elsewhere,["tile:grass_0_0"])
+    art_step(mut t,mut versions,"terrain.paint","paint",red,tiles)
+    t.editor.deny("terrain.paint",pending,"conflict.version")
+    art_step(mut t,mut versions,"terrain.paint","paint-bank",bank.s("source","source:red"),peers)
+    let first = art_rows(mut t)
+    for i in 0..2 {
+        assert first.get(tiles[i]).text("digest") == first.get(peers[i]).text("digest")
+        assert first.get(tiles[i]).get("sources") == words(["source:red"])
+    }
+    let painted = tiles.clone()
+    painted.push("source:red")
+    art_step(mut t,mut versions,"terrain.paint","repaint",grass.s("source","source:again"),painted)
+    let mixed = art_rows(mut t)
+    for id in tiles { assert sorted(strings(mixed.get(id).get("sources"))) == ["source:again","source:red"] }
+    painted.push("source:again")
+    let erase = grass.n("diameter",8).n("softness",0)
+    art_step(mut t,mut versions,"terrain.erase","erase",erase,painted)
+    let cleared = art_rows(mut t)
+    for id in tiles { assert !cleared.has(id) }
+    assert cleared.only(peers) == first.only(peers)
+    art_step(mut t,mut versions,"terrain.paint","repaint-cleared",grass.s("source","source:alpha"),tiles)
+    let fresh = art_rows(mut t)
+    for id in tiles { assert fresh.get(id).get("sources") == words(["source:alpha"]) }
+    assert fresh.only(peers) == first.only(peers)
+}
+
+priv fn read_art_scope(mut t: Trial, records: J, versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fields = obj().s("stack:mill","map").s("layer:mill","name").s("placement:red","x")
+        .s("source:red","width").s("tile:grass_0_0","x")
+    let ops: Vec<str> = ["record.read","record.list","record.version","record.inspect"]
+    let rules: Vec<J> = [access_rule("record.read","map:mill")]
+    for id in fields.keys() {
+        for operation in ops { rules.push(access_rule(operation,id)) }
+    }
+    let caps = ops.clone()
+    caps.append_cloned(["catalog","state.read"])
+    let grant = t.control.call("access.grant",obj().put("capabilities",words(caps)).put("rules",array(rules)))
+    let input = grant.get("binding").raw()
+    for id in fields.keys() {
+        let version = by_id(id).s("version",versions.text(id))
+        let kind = obj().s("kind",id.split(":")[0])
+        assert audit_cli(t,["record","list",kind.raw()],input,caps,"") == array([version.clone()])
+        assert audit_cli(t,["record","version",by_id(id).raw()],input,caps,"") == version
+        let names: Vec<str> = [fields.text(id)]
+        let query = by_id(id).put("fields",words(names))
+        let result = audit_cli(t,["record","inspect",query.raw()],input,caps,"")
+        assert result == version.put("body",records.get(id).only(names))
+    }
+    let _ = audit_cli(t,["record","version",by_id("layer:roads").raw()],input,caps,"access.denied")
+    let digest = by_id("source:red").put("fields",words(["digest"]))
+    let _ = audit_cli(t,["record","inspect",digest.raw()],input,caps,"access.denied")
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    let _ = audit_cli(t,["record","version",by_id("layer:mill").raw()],input,caps,"access.denied")
+}
+
+// Two ordinary connections captured the same version. Either may win,
+// but only the winner can reconcile a receipt, and only before revocation.
+priv fn race_art(mut t: Trial, versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = art_rows(mut t)
+    let first = art_request(t,versions,"east",on_mill("layer:mill").s("name","East"),[])
+    let second = first.s("key","west").s("name","West")
+    let grant = t.control.call("access.grant",art_grant("layer.rename",first,before,""))
+    let binding = grant.get("binding")
+    let a = t.ordinary()
+    let b = t.ordinary()
+    let _ = a.call("hello",binding)
+    let _ = b.call("hello",binding)
+    let head = decimal(t.editor.get("state.head").text("revision"))
+    let _ = a.send_request("layer.rename",first,"east")
+    let _ = b.send_request("layer.rename",second,"west")
+    let east = a.read()
+    let west = b.read()
+    assert east.text("id") == "east" && west.text("id") == "west"
+    assert east.has("result") != west.has("result")
+    let (winner,loser,reply,error) = if east.has("result") { (first,second,east,west) } else { (second,first,west,east) }
+    assert error_kind(error) == "access.denied"
+    assert reply.get("result").text("revision") == "${head+1}"
+    assert art_rows(mut t) == before.put("layer:mill",before.get("layer:mill").s("name",winner.text("name")))
+    denied(mut a,"receipt.get",loser.only(["key"]))
+    let rights = strings(binding.get("capabilities"))
+    assert audit_cli(t,["layer","rename",winner.raw()],binding.raw(),rights,"") == reply.get("result")
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(a,"\n")
+    expect_closed(b,"\n")
+    a.close()
+    b.close()
+    let _ = audit_cli(t,["receipt",winner.text("key")],binding.raw(),rights,"access.denied")
+    assert t.editor.get("state.head").text("revision") == "${head+1}"
+    event("map-art-race",obj().n("effects",1).n("contenders",2))
+}
+
+priv fn map_art_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let white = asset(256,128,"ffffff")
+    white.upload(mut t.data)
+    let map = obj().s("name","Ford").n("width",256).n("height",128).s("image",white.digest)
+        .n("fogWidth",2).n("fogHeight",2)
+    let pin = obj().s("map","map:mill").n("x",75).n("y",60)
+    let seed = obj().put("map:mill",map).put("pin:mill",pin).put("token:mill",pin.n("x",90))
+        .put("fog:mill",obj().s("map","map:mill").s("cells","e"))
+    let versions = t.data.call("campaign.edit",seed_edit(t.binding,"town",seed)).get("versions")
+    for method in ["terrain.tile","record.preview","art.eligibility"] {
+        let _ = command(t.root,[binary(),"describe",method.clone(),"--json"]).run().machine("method.not_found")
+        t.data.deny("catalog.describe",obj().s("method",method),"method.not_found")
+        t.data.deny(method,obj(),"access.denied")
+    }
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    let fixed = art_rows(mut t)
+    let red = unhex(asset(16,16,"ff0000").data)
+    let blue = unhex(asset(32,4,"0000ff").data)
+    let (input,canonical,width) = media_sample("png")
+    admit_source(mut t,mut versions,"source:red","",red,red,16,16)
+    admit_source(mut t,mut versions,"source:blue","",blue,blue,32,4)
+    admit_source(mut t,mut versions,"source:alpha","",input,canonical,width,1)
+    admit_source(mut t,mut versions,"source:again","source:alpha",input,canonical,width,1)
+    let sources = art_rows(mut t)
+    assert sources.get("source:again").text("digest") == sources.get("source:alpha").text("digest")
+    assert sources.get("source:again").text("previous") == "source:alpha"
+    mill_layers(mut t,mut versions)
+    mill_terrain(mut t,mut versions)
+    let current = art_rows(mut t)
+    read_art_scope(mut t,current,versions)
+    race_art(mut t,versions)
+    let saved = art_rows(mut t)
+    assert saved.only(seed.keys()) == fixed
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
+    let files = inventory(t.path)
+    let head = t.editor.get("state.head")
+    assert t.stop().is_empty()
+    let backup = "${t.root}/art-backup.campaign"
+    let restored = "${t.root}/art-restored.campaign"
+    offline(t.root,"backup",[t.path.clone(),backup.clone()],"")
+    offline(t.root,"restore",[backup,restored.clone()],"")
+    let copy = Cli { root: t.root.clone(), path: restored.clone() }
+    let fresh = copy.call(["head"])
+    assert fresh.text("campaign") == head.text("campaign") && fresh.text("epoch") != head.text("epoch")
+    assert copy.call(["get","placement:red"]).get("body") == saved.get("placement:red")
+    let old = art_request(t,versions,"old",on_mill("layer:roads").s("name","Bridge"),[])
+    copy.deny(["layer","rename",old.raw()],"binding.mismatch")
+    t.launch()
+    t.ensure_editor()
+    assert t.data.get("state.head") == head && t.data.get("history.status") == empty_history()
+    assert art_rows(mut t) == saved && inventory(t.path) == files
+    for id in ["tile:grass_0_0","tile:grass_1_0","tile:bank_0_0","tile:bank_1_0"] {
+        let row = saved.get(id)
+        assert file_sha("${restored}/assets/${row.text("digest")}") == row.text("digest")
+        t.data.deny("media.get",row.only(["digest"]),"access.denied")
+        t.data.deny("media.getPart",row.only(["digest"]).n("offset",0),"access.denied")
+    }
+    event("map-art-reopen",obj().n("tiles",4).n("assets",files.len()).s("revision",head.text("revision")))
+}

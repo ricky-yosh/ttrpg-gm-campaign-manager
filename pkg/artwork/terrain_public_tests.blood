@@ -1,0 +1,91 @@
+namespace artwork;
+
+priv fn painted_view(privateColor: u8, sharedSource: bool, clearLeaf: bool, alpha: bool, fog: bool)
+    -> Candidate needs { Native } fails { contract.Problem } {
+    let rows: Map<str, contract.Row> = Map.new()
+    let files: Map<str, Vec<u8>> = Map.new()
+    let water: Vec<u8> = []
+    water.push_str("P6\n256 128\n255\n")
+    for _i in 0..32768 { water.push_u24_be(255) }
+    let ground = std.enc.hex_32(std.crypto.sha256(water))
+    files.insert(ground.clone(), move water)
+    set_row(mut rows, "map:m", std.json.encode(maps.MapRecord {
+        name: "Private meadow", width: 256, height: 128, publicImage: true,
+        image: ground, fogWidth: 2, fogHeight: 1,
+    }))
+    set_row(mut rows, "linksmap:m", "{}")
+    set_row(mut rows, "fog:f", std.json.encode(maps.Fog { map: "map:m", cells: if fog { "8" } else { "c" } }))
+    set_row(mut rows, "stack:m", std.json.encode(maps.Stack {
+        map: "map:m", children: ["layer:meadow", "layer:private"],
+    }))
+    let brush = shore()
+    let texture = strip()
+    if alpha {
+        texture.clear()
+        texture.push_str("CGMRGBA1")
+        texture.push_u32_be(3)
+        texture.push_u32_be(1)
+        texture.push_u32_be(0)
+        texture.push_u32_be(0xff000080)
+        texture.push_u32_be(0x080604ff)
+    }
+    let secret: Vec<u8> = []
+    secret.push_str("P6\n1 1\n255\n")
+    secret.push(privateColor)
+    secret.push(255)
+    secret.push(255 - privateColor)
+    set_row(mut rows, "source:colors", std.json.encode(maps.Source {
+        width: 3, height: 1, eligible: true, digest: std.enc.hex_32(std.crypto.sha256(texture)),
+    }))
+    set_row(mut rows, "source:private", std.json.encode(maps.Source {
+        width: 1, height: 1, digest: std.enc.hex_32(std.crypto.sha256(secret)),
+    }))
+    for hidden in [false, true] {
+        brush.leaf = if hidden { "layer:private" } else { "layer:meadow" }
+        brush.source = if hidden { "source:private" } else { "source:colors" }
+        let layer = maps.Layer {
+            map: "map:m", name: "Ground", kind: "terrain", shown: hidden, eligible: !hidden && clearLeaf,
+        }
+        set_row(mut rows, brush.leaf, std.json.encode(layer))
+        let clear: Vec<u8> = []
+        let work = maps.footprint(256, 128, brush)?
+        for tile in mut work.tiles {
+            let data = if hidden {
+                paint_tile(brush, tile, clear, secret)?
+            } else {
+                paint_tile(brush, tile, clear, texture)?
+            }
+            tile.digest = std.enc.hex_32(std.crypto.sha256(data))
+            tile.sources.push(brush.source.clone())
+            if !hidden && !sharedSource { tile.sources.push("source:private") }
+            if !hidden { files.insert(tile.digest.clone(), move data) }
+            set_row(mut rows, maps.tile_id(tile.leaf, tile.x, tile.y), std.json.encode(tile))
+        }
+    }
+    // No GM-only texture, source or tile is available to the pixel reader.
+    stage(rows, "map:m", ["layer:meadow"], false) { digest =>
+        if files.lookup(digest) is .Some(bytes) { .Ok(bytes) } else { .Err(invalid()) }
+    }?
+}
+
+test "public terrain excludes private pixels and checks retained permissions before opaque fog" {
+    provide { Native } {
+        let a = painted_view(0, true, true, false, true)?
+        let b = painted_view(255, true, true, false, true)?
+        assert a.width == 256 && a.height == 128 && a.pixels == b.pixels && a.dependencies == b.dependencies
+        let edge: u64 = 6 * (256 * 8 + 126)
+        let core: u64 = 6 * (256 * 9 + 126)
+        assert a.pixels[edge..edge + 6] == "bc00bc"
+        assert a.pixels[core..core + 24] == "ff000000ff000000ff0000ff"
+        for id in ["layer:meadow", "tile:meadow_0_0", "tile:meadow_1_0", "source:colors", "fog:f"] {
+            assert a.dependencies.contains(id)
+        }
+        for id in ["layer:private", "source:private", "tile:private_0_0"] { assert !a.dependencies.contains(id) }
+        assert (try painted_view(255, false, true, false, true)).is_err()
+        assert (try painted_view(255, true, false, false, true)).is_err()
+        let alpha = painted_view(0, true, true, true, false)?
+        assert alpha.pixels[core..core + 18] == "0000ffbc00bb080604"
+        let concealed = painted_view(255, true, true, true, true)?
+        assert concealed.pixels[core..core + 18] == "0000ffbc00bb0000ff"
+    }
+}

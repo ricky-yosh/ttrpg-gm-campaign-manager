@@ -119,7 +119,7 @@ priv fn safe(s: View, a: Action, out: Observation) -> bool {
 }
 
 @derive(Copy)
-pub struct Model { pub premature: bool = false }
+pub struct Model { pub premature: bool = false, pub fences: bool = false }
 
 impl verify.Model<Observation, Action> for Model {
     fn init(_m: Self, mut out: Vec<Observation>) { out.push(Observation {}) }
@@ -137,6 +137,12 @@ impl verify.Model<Observation, Action> for Model {
 
     fn step(m: Self, s: Observation, a: Action) -> Option<Observation> {
         let out = advance(s.view, a)
+        // The still adapter applies an entire plane before withholding
+        // its ACK. In this schedule a Pause fence must confirm that swap.
+        if m.fences && s.view.pending {
+            if a is .Pause { out = Observation { view: View { mode: .Paused, live: s.view.live } } }
+            if a is .WrongGeneration { out = reject(s.view, .Conflict) }
+        }
         if m.premature && a is .StageB && out.reply is .Ok { out.delivery = .B }
         out.violation = !safe(s.view, a, out)
         .Some(out)

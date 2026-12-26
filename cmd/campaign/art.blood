@@ -1,0 +1,52 @@
+namespace campaign;
+
+/// Complete the guarded operation locally. Preserve the caller's original
+/// guards and optional fields so a retry has the same request identity.
+priv fn source_params(raw: str, asset: imageimport.Asset) -> (str, str) fails { contract.Problem } {
+    let body = std.json.Value.parse(wire.canonical(raw)?) catch { _ => fail invalid() }
+    let .Object { keys, values } = body else { fail invalid() }
+    let .Some(target) = body.get_view("id") else { fail invalid() }
+    let .Some(id) = target.as_str() else { fail invalid() }
+    if !id.starts_with("source:") { fail invalid() }
+    let fields: Vec<str> = ["campaign", "epoch", "key", "actor", "expected", "id", "source"]
+    let request = std.json.object()
+    for i in 0..keys.len() {
+        let field = keys.get(i)
+        if !fields.contains(field) { fail invalid() }
+        request.push(field, values.get(i))
+    }
+    request.push("digest", .Str { value: asset.digest.clone() })
+    request.push("width", std.json.Value.from_u64(asset.width))
+    request.push("height", std.json.Value.from_u64(asset.height))
+    (id, request.finish().encode())
+}
+
+priv fn local_source(opts: Options) -> str
+    needs { std.sys.Stdio, std.sys.Fs, ipc.Native } fails { contract.Problem } {
+    let call = request(opts.words.slice(0, 3))?
+    let path = opts.words[3]
+    if path.is_empty() || (call.method != "source.import" && call.method != "source.reimport") { fail invalid() }
+    let session = connect(opts)?
+    defer remote.close(move session)
+    if !catalog.allowed(call.method, session.hello.capabilities) ||
+        !catalog.allowed("media.putPart", session.hello.capabilities) {
+        fail contract.Problem { kind: "access.denied" }
+    }
+    let asset = imageimport.load(path) catch {
+        e => {
+            if e.kind == "invalid.params" { fail contract.Problem { kind: "media.import_failed" } }
+            fail e
+        }
+    }
+    let (id, params) = source_params(call.params, asset)?
+    // An exact retry can already have a receipt. Never upload on a denial,
+    // conflict or uncertain reply, or retry an upload across connections.
+    let answer = remote.request(mut session, call.method, params) catch {
+        e => {
+            if e.kind != "media.upload_required" { fail e }
+            remote.upload_for(mut session, asset.digest, asset.bytes, id, "0")?
+            remote.request(mut session, call.method, params)?
+        }
+    }
+    render(answer, opts.json)
+}

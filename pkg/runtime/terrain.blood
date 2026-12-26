@@ -1,0 +1,64 @@
+namespace runtime;
+
+/// Single-owner queue, one admitted raster at a time. This bounds the
+/// worker's immutable input and completed tile buffers independently of
+/// the number of local connections.
+priv linear struct PaintQueue {
+    input: std.sync.Sink<engine.PaintJob>,
+    output: std.sync.Channel<engine.Painted>,
+    waiting: Option<ipc.Event> = .None,
+}
+
+priv fn raster(input: std.sync.Channel<engine.PaintJob>, output: std.sync.Sink<engine.Painted>) {
+    while !input.is_closed() {
+        let job = input.recv() catch { std.sync.ChannelClosed { .. } => return }
+        if output.send(engine.render_paint(move job)).is_err() { return }
+    }
+}
+
+priv fn close_queue(move queue: PaintQueue) {
+    let PaintQueue { input, output, .. } = move queue
+    input.close()
+    output.close()
+    std.sync.Sink.release(move input)
+    std.sync.Channel.release(move output)
+}
+
+priv fn serve<H: Host>(mut server: ipc.Server, mut owner: engine.Owner, mut clients: Sessions, mut host: H)
+    needs { ipc.Native, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log, std.sys.Fs, std.tasks.Tasks }
+    fails { contract.Problem } {
+    let input = std.sync.Channel.new<engine.PaintJob>(1)
+    let output = std.sync.Channel.new<engine.Painted>(1)
+    let sender = output.sink()
+    let queue = PaintQueue { input: input.sink(), output: move output }
+    defer std.sync.Channel.release(move input)
+    defer std.sync.Sink.release(move sender)
+    let foreground = std.perf.thread_id()
+    scope {
+        let task = fork {
+            // A saturated pool may inline a fork. Fail closed instead
+            // of ever blocking the owner on an inline receiver.
+            if std.perf.thread_id() == foreground { input.close() }
+            else { raster(input, sender) }
+        }
+        defer {
+            close_queue(move queue)
+            let _ = std.tasks.Task.join(move task)
+        }
+        serve_loop(mut server, mut owner, mut clients, mut host, mut queue)?
+    }
+}
+
+priv fn queue_paint(mut queue: PaintQueue, server: ipc.Server, mut owner: engine.Owner,
+    clients: Sessions, event: ipc.Event, call: wire.Request) -> bool
+    needs { ipc.Native, vault.Native, std.sys.Fs } fails { contract.Problem } {
+    ipc.verify(server)?
+    let .Some(session) = clients.connections.get_view(event.id) else { fail problem("access.denied") }
+    validate_binding(clients, session, event)?
+    authorize(call.method, session.role == "gm", session.capabilities)?
+    let busy = queue.waiting.is_some()
+    let .Some(job) = engine.begin_paint(mut owner, session, call.method, call.params, busy)? else { return false }
+    if queue.input.try_send(move job).is_err() { fail problem("owner.busy") }
+    queue.waiting = .Some(event.clone())
+    true
+}

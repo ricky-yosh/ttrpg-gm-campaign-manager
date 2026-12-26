@@ -78,11 +78,15 @@ pub fn create(destination: str, campaign: str) -> str needs { Native } fails { c
     defer Native.close(root)
     let lock = require(open_file(root, "owner.lock", 1), "storage.write_failed")?
     defer Native.close(lock)
+    write_manifest(root, campaign)?
+    stage
+}
+
+priv fn write_manifest(root: i32, campaign: str) needs { Native } fails { contract.Problem } {
     let file = require(open_file(root, "manifest.json", 1), "storage.write_failed")?
     defer Native.close(file)
-    let manifest = Manifest { format: 1, campaign: campaign.clone(), database: "campaign.db" }
+    let manifest = Manifest { format: 2, campaign: campaign.clone(), database: "campaign.db" }
     check(Native.write(file, std.json.encode(manifest)), "storage.write_failed")?
-    stage
 }
 
 priv fn parse(file: i32) -> Manifest needs { Native } fails { contract.Problem } {
@@ -93,7 +97,7 @@ priv fn parse(file: i32) -> Manifest needs { Native } fails { contract.Problem }
     let manifest = std.json.decode<Manifest>(raw) catch {
         std.json.Bad { .. } => fail problem("package.invalid")
     }
-    if manifest.format != 1 || !valid_id(manifest.campaign) || manifest.database != "campaign.db" {
+    if (manifest.format != 1 && manifest.format != 2) || !valid_id(manifest.campaign) || manifest.database != "campaign.db" {
         fail problem("package.invalid")
     }
     manifest
@@ -209,6 +213,28 @@ pub fn copy(source: str, destination: str) -> str needs { Native } fails { contr
     // Catch changes to earlier files while later sidecars or media were copied.
     if copied != inventory(root, -1, false)? { fail problem("storage.corrupt") }
     stage
+}
+
+/// Only the private, fully verified restore clone can be re-provisioned.
+/// Discard its entire database set together. Never edit a selected source,
+/// checkpoint its sidecars or carry obsolete private pages to the new epoch.
+pub fn prepare_restore(stage: str, manifest: Manifest) needs { Native } fails { contract.Problem } {
+    let name = std.path.file_name(stage) ?? ""
+    if !stage_name(name) { fail problem("package.invalid") }
+    let dir = parent(stage)?
+    defer Native.close(dir)
+    let root = require(Native.child(dir, name), "package.invalid")?
+    defer Native.close(root)
+    if resolve(root)? != stage { fail problem("package.invalid") }
+    let file = require(open_file(root, "manifest.json", 0), "package.invalid")?
+    defer Native.close(file)
+    if parse(file)? != manifest { fail problem("package.invalid") }
+    for entry in files(root)? {
+        if database_file(entry) || entry == "manifest.json" {
+            check(Native.unlink(root, entry, 0), "storage.write_failed")?
+        }
+    }
+    write_manifest(root, manifest.campaign)?
 }
 
 pub fn install(stage: str, destination: str) needs { Native } fails { contract.Problem } {

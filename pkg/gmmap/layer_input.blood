@@ -1,0 +1,166 @@
+namespace gmmap;
+
+priv fn art_pane(mut s: State, pane: ArtPane) {
+    cancel(mut s)
+    s.status = ""
+    s.more = false
+    s.layers.pane = pane
+    if pane == .Drawing { s.tool = .Artwork }
+    if pane == .Brush && s.tool != .Erase { s.tool = .Paint }
+    let width = s.width
+    let height = s.height
+    resize(mut s, width, height)
+}
+
+priv fn layer_form(mut s: State, c: client.State, kind: str, group: bool) {
+    cancel(mut s)
+    let id = unique(c, "layer")
+    let title = if kind == "terrain" { "Terrain" } else if kind == "group" { "Group" } else { "Artwork" }
+    let number = s.board.art.tree.order.len() + 1
+    input_value(mut s.layers, "Name", "$title $number")
+    let form = Form { method: if group { "layer.group" } else { "layer.create" }, id, kind: kind.clone() }
+    if !group && !s.layers.layer.is_empty() {
+        form.destination = s.layers.layer.clone()
+        form.position = .Above
+    }
+    s.layers.form = move form
+}
+
+priv fn copy_form(mut s: State, c: client.State, method: str) {
+    cancel(mut s)
+    let fresh = method == "placement.place" || method == "placement.duplicate"
+    let id = if fresh { unique(c, "placement") } else { s.layers.copy.clone() }
+    if method == "placement.place" {
+        input_value(mut s.layers, "Left", "0")
+        input_value(mut s.layers, "Top", "0")
+    } else if s.board.art.tree.placements.get_view(s.layers.copy) is .Some(p) {
+        input_value(mut s.layers, "Left", "${p.x}")
+        input_value(mut s.layers, "Top", "${p.y}")
+    }
+    s.layers.form = Form { method: method.clone(), id }
+}
+
+priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg: ArtMsg)
+    -> gmview.Effect fails { contract.Problem } {
+    if msg is .Cancel {
+        cancel(mut s)
+        s.status = ""
+        return .None
+    }
+    if msg is .Retry {
+        interrupt_layers(mut s)
+        s.sheet.error = ""
+        s.sheet.rebuild = true
+        s.status = ""
+        return .None
+    }
+    if msg is .Pane(pane) {
+        art_pane(mut s, pane)
+        return .None
+    }
+    if !client.ready(c) || !current(s, c, ctx) || !s.pending.method.is_empty() { return .None }
+    s.status = ""
+    match move msg {
+        .Select(id) => {
+            if !id.is_empty() && !s.board.art.tree.layers.contains(id) { fail invalid() }
+            pick_layer(mut s, id)
+        }
+        .SelectCopy(id) => {
+            cancel(mut s)
+            pick_copy(mut s, id)
+        }
+        .SelectSource(id) => {
+            cancel(mut s)
+            if !s.board.art.sources.contains(id) { fail invalid() }
+            s.layers.source = move id
+        }
+        .Fold(id) => {
+            cancel(mut s)
+            if !s.layers.collapsed.remove(id) { let _ = s.layers.collapsed.insert(id) }
+        }
+        .Shift { id, up } => return shift(mut s, c, ctx, id, up)?
+        .Drag { id, event } => return drag_row(mut s, c, ctx, id, event)?
+        .Toggle { id, lock } => {
+            let .Some(layer) = s.board.art.tree.layers.get_view(id) else { fail invalid() }
+            let method = if lock { if layer.locked { "layer.unlock" } else { "layer.lock" } }
+                else if layer.shown { "layer.hide" } else { "layer.show" }
+            let cmd = art_command(s, ctx, id)
+            return submit_edit(mut s, c, ctx, method, move cmd)?
+        }
+        .Create(kind) => layer_form(mut s, c, kind, false)
+        .Group => layer_form(mut s, c, "group", true)
+        .Extend(more) => {
+            let ids = siblings(s.board.art.tree, s.board.art.tree.parents.get(s.layers.layer) ?? "")
+            let i = offset(ids, s.layers.layer)
+            if more && i + s.layers.form.count < ids.len() { s.layers.form.count += 1 }
+            if !more && s.layers.form.count > 1 { s.layers.form.count -= 1 }
+        }
+        .Rename => {
+            cancel(mut s)
+            let .Some(layer) = s.board.art.tree.layers.get_view(s.layers.layer) else { fail invalid() }
+            input_value(mut s.layers, "Name", layer.name)
+            s.layers.form = Form { method: "layer.rename", id: s.layers.layer.clone() }
+        }
+        .Move => {
+            cancel(mut s)
+            s.layers.form = Form { method: "layer.reorder", id: s.layers.layer.clone() }
+        }
+        .Destination { id, at } => {
+            discard_preview(mut s.sheet)
+            s.layers.form.previewed = false
+            s.layers.form.destination = move id
+            s.layers.form.position = at
+        }
+        .Remove => {
+            cancel(mut s)
+            let .Some(layer) = s.board.art.tree.layers.get_view(s.layers.layer) else { fail invalid() }
+            if !layer.children.is_empty() {
+                s.status = "Move or detach the ${layer.children.len()} contents first."
+                return .None
+            }
+            for tile in s.board.art.tiles.values_view() {
+                if tile.leaf == s.layers.layer {
+                    s.status = "Erase the remaining terrain on this layer before removing it."
+                    return .None
+                }
+            }
+            s.layers.form = Form { method: "layer.remove", id: s.layers.layer.clone() }
+        }
+        .Ungroup => {
+            cancel(mut s)
+            s.layers.form = Form { method: "layer.ungroup", id: s.layers.layer.clone() }
+        }
+        .Import(replace) => return source_import(mut s, c, ctx, replace)?
+        .Place => copy_form(mut s, c, "placement.place")
+        .MoveCopy => copy_form(mut s, c, "placement.move")
+        .Duplicate => copy_form(mut s, c, "placement.duplicate")
+        .Transfer => copy_form(mut s, c, "placement.transfer")
+        .Adopt => copy_form(mut s, c, "placement.adopt")
+        .Detach => copy_form(mut s, c, "placement.detach")
+        .Clearance(id) => {
+            cancel(mut s)
+            clearance(mut s, id)?
+        }
+        .Field { id, change } => edit_input(mut s, id, change)
+        .Preview => preview_copy(mut s, ctx)?
+        .Confirm => return confirm_art(mut s, c, ctx)?
+        .Points => {
+            cancel(mut s)
+            s.layers.points = !s.layers.points
+        }
+        .Point => {
+            let p = layer_sample(s)?
+            add_point(mut s, c, ctx, p)?
+        }
+        .Finish if point_mode(s) && s.gesture.active => {
+            let p = s.gesture.cursor
+            return release_art(mut s, c, ctx, p)?
+        }
+        .Size(n) => {
+            cancel(mut s)
+            input_value(mut s.layers, "Diameter", "$n")
+        }
+        _ => ()
+    }
+    .None
+}

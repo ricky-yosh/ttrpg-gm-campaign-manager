@@ -1,6 +1,8 @@
 namespace gmdata;
 
 priv struct Pending {
+    editor: u64 = 0,
+    controlled: bool = false,
     method: str = "",
     key: str = "",
     cursor: u64 = 0,
@@ -15,14 +17,18 @@ priv struct Found { receipt: Option<contract.Receipt> }
 
 priv fn validate_call(binding: sync.Binding, method: str, params: str, key: str) fails { contract.Problem } {
     if !catalog.has(method) || method == "gm.launch" || method.starts_with("state.") ||
-        method == "campaign.edit" || method == "receipt.get" || method == "activity.list" {
+        method == "record.preview" || method == "campaign.edit" || method == "record.eligibility" || method == "art.eligibility" ||
+        method == "receipt.get" || method == "activity.list" {
         fail problem("access.denied")
     }
-    let mutation = catalog.capability(method) == "state.write" || method == "map.replaceImage"
-    if !mutation {
+    if !catalog.requirements(method).contains("state.write") {
         if !key.is_empty() { fail problem("invalid.params") }
         return
     }
+    validate_key(binding, params, key)?
+}
+
+priv fn validate_key(binding: sync.Binding, params: str, key: str) fails { contract.Problem } {
     let value = std.json.Cursor.new(params)
     let matches = try {
         !key.is_empty() && value.field("key")?.as_str()? == key &&
@@ -32,23 +38,44 @@ priv fn validate_call(binding: sync.Binding, method: str, params: str, key: str)
     if !matches { fail problem("invalid.params") }
 }
 
+/// Include non-draft commands such as marker moves. A disconnected editor
+/// still owns an uncertain save until its original receipt is reconciled.
+pub fn pending_editor(link: Link) -> u64 {
+    if link.state.pending.key.is_empty() { return 0 }
+    link.state.pending.editor
+}
+
+pub fn pending_for(link: Link, editor: u64) -> bool {
+    !link.state.pending.key.is_empty() && link.state.pending.editor == editor
+}
+
 pub fn submit(mut link: Link, mut c: client.State, move effect: gmview.Effect) fails { contract.Problem } {
+    submit_for(mut link, mut c, 0, move effect)?
+}
+
+pub fn submit_for(mut link: Link, mut c: client.State, editor: u64, move effect: gmview.Effect) fails { contract.Problem } {
     if !ready(link, c) { fail problem("owner.busy") }
-    let pending = Pending { cursor: c.cache.cursor }
+    let pending = Pending { editor, cursor: c.cache.cursor }
     let body = match move effect {
         .Save(edit) => {
+            if client.eligibility(c, edit)? { fail problem("access.denied") }
             pending.key = edit.key.clone()
             pending.method = "campaign.edit"
             let params = wire.canonical(std.json.encode(edit))?
-            client.submit(mut c, edit)?
+            client.submit_for(mut c, editor, edit)?
             params
         }
         .CreateFog(edit) => {
             pending.key = edit.key.clone()
             pending.method = "campaign.edit"
             let params = wire.canonical(std.json.encode(edit))?
-            client.submit_fog(mut c, edit)?
+            client.submit_fog_for(mut c, editor, edit)?
             params
+        }
+        .Thumbnail(digest) => {
+            if digest.len() != 64 || !std.enc.is_lower_hex(digest) { fail problem("invalid.params") }
+            pending.method = "image.thumbnail"
+            digest
         }
         .ImportImage(path) => {
             if !path.starts_with("/") || path.len() > 4096 || path.contains("\u{0}") {
@@ -73,6 +100,48 @@ pub fn submit(mut link: Link, mut c: client.State, move effect: gmview.Effect) f
         }
     }
     link.state.pending = pending
+}
+
+/// An explicit image eligibility change uses the inherited GM channel.
+/// Only the ordinary client tracks the draft, feed and eventual receipt.
+pub fn controlled(mut link: Link, mut c: client.State, editor: u64, edit: contract.Edit) -> str fails { contract.Problem } {
+    if !ready(link, c) { fail problem("owner.busy") }
+    if edit.actor != "human" || !client.eligibility(c, edit)? { fail problem("access.denied") }
+    let params = wire.canonical(std.json.encode(edit))?
+    client.submit_for(mut c, editor, edit)?
+    link.state.pending = Pending {
+        editor, controlled: true, method: "campaign.edit", key: edit.key.clone(), cursor: c.cache.cursor,
+    }
+    params
+}
+
+/// Unlike record edits this command has no unsent form body. Keep the
+/// originating editor and operation key through data reconnect and feed.
+pub fn controlled_art(mut link: Link, c: client.State, editor: u64, params: str, key: str) -> str fails { contract.Problem } {
+    if !ready(link, c) { fail problem("owner.busy") }
+    let body = wire.canonical(params)?
+    validate_key(link.state.binding, body, key)?
+    let value = std.json.Cursor.new(body)
+    let human = try { value.field("actor")?.as_str()? == "human" } catch { std.json.Bad { .. } => false }
+    if !human { fail problem("access.denied") }
+    link.state.pending = Pending {
+        editor, controlled: true, method: "art.eligibility", key: key.clone(), cursor: c.cache.cursor,
+    }
+    body
+}
+
+/// The inherited channel correlates its own reply. Never look up an
+/// absence while that command could still be waiting to reach the owner.
+pub fn settle_control(mut link: Link, mut c: client.State, result: gmview.Reply) fails { contract.Problem } {
+    let expected = if link.state.pending.method == "campaign.edit" { "record.eligibility" } else { "art.eligibility" }
+    if result.method != expected || !link.state.pending.controlled { fail problem("invalid.response") }
+    link.state.pending.controlled = false
+    if transport(result.error) || !link.state.attached || c.cache.stale { return }
+    let event = Event {
+        generation: link.state.binding.connection, method: result.method.clone(),
+        value: result.value.clone(), error: result.error.clone(),
+    }
+    let _ = resolve(mut link, mut c, event)?
 }
 
 /// Never retry a write. A rewatch only asks for its original receipt.

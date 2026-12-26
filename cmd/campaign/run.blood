@@ -19,22 +19,34 @@ priv fn proof() -> str needs { std.sys.Stdio } fails { contract.Problem } {
     while true {
         let n = std.sys.Stdio.read_in(mut bytes) catch { std.sys.IoError { .. } => fail invalid() }
         if n == 0 { break }
-        if bytes.len() > 129 { fail invalid() }
+        if bytes.len() > 32769 { fail invalid() }
     }
     let value = bytes.to_str() catch { std.Malformed { .. } => fail invalid() }
     if value.ends_with("\n") { value = value[0..value.len() - 1].clone() }
-    if value.is_empty() || value.len() > 128 || value.contains("\n") { fail invalid() }
+    if value.is_empty() || value.len() > 32768 || value.contains("\n") { fail invalid() }
     value
 }
 
 priv fn connect(opts: Options) -> remote.Session needs { std.sys.Stdio, ipc.Native } fails { contract.Problem } {
     if opts.path.is_empty() { fail invalid() }
-    let token = if opts.proofStdin { proof()? } else { "" }
-    remote.attach_scoped(opts.path, ipc.sibling("campaign-owner")?, opts.capabilities, token)?
+    let exe = ipc.sibling("campaign-owner")?
+    let token = if !opts.proofStdin { "" } else if opts.words == ["stdio"] { ipc.proof_line()? } else { proof()? }
+    if token.starts_with("{") {
+        let binding = wire.parse_hello(token)?
+        if !opts.capabilities.is_empty() {
+            if opts.capabilities.len() != binding.capabilities.len() { fail contract.Problem { kind: "access.denied" } }
+            for cap in opts.capabilities {
+                if !binding.capabilities.contains(cap) { fail contract.Problem { kind: "access.denied" } }
+            }
+        }
+        return remote.resume(opts.path, exe, binding)?
+    }
+    if opts.proofStdin && (token.len() != 32 || opts.capabilities.is_empty()) { fail invalid() }
+    remote.attach_scoped(opts.path, exe, opts.capabilities, token)?
 }
 
 priv fn bridge(opts: Options) needs { std.sys.Stdio, ipc.Native } fails { contract.Problem } {
-    if opts.words.len() != 1 || opts.proofStdin { fail invalid() }
+    if opts.words.len() != 1 { fail invalid() }
     let session = connect(opts)?
     defer remote.close(move session)
     ipc.bridge(mut session.client)?
@@ -45,7 +57,9 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
     if words.is_empty() || (words.len() == 1 && (words[0] == "--help" || words[0] == "help" || words[0] == "-h")) {
         if opts.path.is_empty() {
             if opts.proofStdin || !opts.capabilities.is_empty() { fail invalid() }
-            return help(opts, catalog.methods())
+            let methods = catalog.methods()
+            methods.retain { method => ordinary_method(method) }
+            return help(opts, methods)
         }
         let session = connect(opts)?
         defer remote.close(move session)
@@ -62,6 +76,7 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
     }
     if opts.path.is_empty() && words[0] == "describe" && words.len() == 2 {
         if opts.proofStdin || !opts.capabilities.is_empty() { fail invalid() }
+        if !ordinary_method(words[1]) { fail contract.Problem { kind: "method.not_found" } }
         let reference = catalog.reference(words[1])?
         if opts.json { return reference }
         return "Static schema reference. Use --package PATH for authorized discovery.\n${render(reference, false)}"
@@ -71,7 +86,9 @@ priv fn execute(opts: Options) -> str needs { std.sys.Stdio, ipc.Native, diagnos
     let session = connect(opts)?
     defer remote.close(move session)
     let value = if call.method == "hello" {
-        std.json.encode(session.hello)
+        let hello = session.hello.clone()
+        if opts.proofStdin { hello.proof = "" }
+        std.json.encode(hello)
     } else {
         remote.request(mut session, call.method, call.params)?
     }

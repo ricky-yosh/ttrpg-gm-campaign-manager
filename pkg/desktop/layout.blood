@@ -1,0 +1,400 @@
+namespace desktop;
+
+@derive(Copy)
+priv enum LayoutPanel {
+    Closed
+    Navigation
+    Create
+    Tools(u64)
+    Tabs(u64)
+    NewTab(u64)
+    Divider(u64)
+    Dock(u64)
+}
+
+priv enum LayoutMsg {
+    Menu(LayoutPanel)
+    Name(ui.FieldChange)
+    Icon(gmlayout.Icon)
+    Create
+    Switch(u64)
+    Edge(gmlayout.Edge)
+    Retract
+    Select(u64)
+    Add { pane: u64, kind: gmlayout.Kind }
+    Duplicate(u64)
+    Close(u64)
+    Detach(u64)
+    Dock { editor: u64, target: u64, generation: u64 }
+    Maximize(bool)
+    Focus
+    Neighbor(gmlayout.Edge)
+    Move { editor: u64, whole: bool }
+    Split(gmlayout.Edge)
+    Target(u64)
+    Zone(Option<gmlayout.Edge>)
+    Before(u64)
+    Accept
+    TabDrag { editor: u64, whole: bool, event: ui.DragEvent }
+    DividerDrag { id: u64, event: ui.DragEvent }
+    Nudge { id: u64, delta: f32 }
+}
+
+@derive(Copy)
+priv struct Preview {
+    request: gmlayout.Move,
+    area: gmlayout.Rect,
+    split: bool = false,
+    pointer: bool = false,
+    moved: bool = false,
+}
+
+priv struct Arrangement {
+    panel: LayoutPanel = .Closed,
+    dockTarget: u64 = 0,
+    generation: u64 = 0,
+    name: ui.TextField = ui.TextField {},
+    icon: gmlayout.Icon = .Book,
+    focus: ui.Id = ui.Id.none(),
+    preview: Option<Preview> = .None,
+    resize: gmlayout.Resize = gmlayout.Resize {},
+}
+
+priv fn layout_kind_name(kind: gmlayout.Kind) -> str {
+    match kind {
+        .Records => "Records"
+        .Map => "Map"
+        .Puzzle => "Puzzles"
+        .Table => "Presenter"
+        .Settings => "Settings"
+    }
+}
+
+priv fn layout_command(s: State, q: str) -> str {
+    if q.is_empty() || s.tab == .Import { return "" }
+    for name in ["Maximize", "Restore Layout", "Focus mode", "New workspace", "Workspace navigation",
+            "New tab", "Move tab", "Move pane", "Split right", "Split below", "Detach tab", "Close tab"] {
+        if std.text.lower(name).contains(q) { return name.clone() }
+    }
+    ""
+}
+
+priv fn layout_run(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) -> bool {
+    let id = gmlayout.active(s.layout)
+    let m: LayoutMsg = match name {
+        "Maximize" => .Maximize(true)
+        "Restore Layout" => .Maximize(false)
+        "Focus mode" => .Focus
+        "New workspace" => .Menu(.Create)
+        "Workspace navigation" => .Menu(.Navigation)
+        "New tab" => .Menu(.NewTab(gmlayout.current_pane(s.layout)))
+        "Move tab" => .Move { editor: id, whole: false }
+        "Move pane" => .Move { editor: id, whole: true }
+        "Split right" => .Split(.Right)
+        "Split below" => .Split(.Bottom)
+        "Detach tab" => .Detach(id)
+        "Close tab" => .Close(id)
+        _ => return false
+    }
+    layout_update(mut s, move m, mut cmds)
+    true
+}
+
+priv fn layout_pending(s: State) -> bool {
+    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0
+}
+
+priv fn layout_lost(mut s: State) {
+    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 {
+        s.arrange = Arrangement {}
+        s.changed = true
+    }
+}
+
+priv fn layout_cancel(mut s: State, mut cmds: ui.Cmds<Msg>) -> bool {
+    if !layout_pending(s) { return false }
+    if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
+    s.arrange = Arrangement {}
+    s.changed = true
+    true
+}
+
+priv fn layout_choose(mut s: State, panel: LayoutPanel) {
+    if !layout_pending(s) {
+        s.arrange.focus = s.focus
+        s.arrange.generation = s.layout.generation
+    }
+    s.arrange.panel = panel
+}
+
+priv fn layout_preview(mut s: State, editor: u64, whole: bool, edge: Option<gmlayout.Edge>, pointer: bool) {
+    let id = gmlayout.pane(s.layout, editor)
+    if id == 0 || s.layout.maximized != 0 || gmlayout.home(s.layout, id) != s.layout.tree.current {
+        s.notice = "Restore Layout and choose an open tab first."
+        return
+    }
+    let target = id
+    if edge.is_none() && !pointer {
+        for p in s.layout.tree.panes {
+            if p.id != id { target = p.id; break }
+        }
+    }
+    layout_choose(mut s, .Closed)
+    s.arrange.preview = .Some(Preview {
+        request: gmlayout.Move { editor, target, generation: s.layout.generation, whole, edge },
+        area: layout_area(s), pointer, split: edge.is_some(),
+    })
+}
+
+priv fn layout_permitted(s: State, request: gmlayout.Move) -> bool {
+    if !layout_access(s, request.editor) { return false }
+    let source = gmlayout.pane(s.layout, request.editor)
+    for p in s.layout.tree.panes {
+        if p.id != request.target && !(p.id == source && request.whole) { continue }
+        for tab in p.tabs { if !layout_access(s, tab.editor) { return false } }
+    }
+    true
+}
+
+priv fn layout_accept(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let .Some(preview) = s.arrange.preview.take() else { return }
+    let m = preview.request
+    let area = layout_area(s)
+    let accepted = false
+    if m.generation == s.layout.generation && area == preview.area && layout_permitted(s, m) {
+        if preview.split {
+            if m.edge is .Some(edge) && gmlayout.pane(s.layout, m.editor) == m.target {
+                let binding = gmlayout.binding(s.layout, m.editor)
+                accepted = gmlayout.split(mut s.layout, m.target, edge, move binding, area)
+            }
+        } else { accepted = gmlayout.relocate(mut s.layout, m, area) }
+    }
+    if !accepted {
+        if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
+        s.notice = "That destination is unavailable. Choose another pane or enlarge the window."
+    }
+    s.arrange = Arrangement {}
+}
+
+priv fn layout_drop_zone(r: gmlayout.Rect, x: f32, y: f32) -> Option<gmlayout.Edge> {
+    let u = (x - r.x) / r.w
+    let v = (y - r.y) / r.h
+    if u < 0.24 { return .Some(.Left) }
+    if u > 0.76 { return .Some(.Right) }
+    if v < 0.28 { return .Some(.Top) }
+    if v > 0.72 { return .Some(.Bottom) }
+    .None
+}
+
+priv fn layout_tab_drag(mut s: State, editor: u64, whole: bool, event: ui.DragEvent, mut cmds: ui.Cmds<Msg>) {
+    if event.kind is .Start {
+        if s.layout.maximized != 0 {
+            if whole { layout_choose(mut s, .Tools(editor)) }
+            else { let _ = gmlayout.activate(mut s.layout, editor) }
+            return
+        }
+        if !layout_pending(s) { layout_preview(mut s, editor, whole, .None, true) }
+        return
+    }
+    let .Some(preview) = s.arrange.preview.take() else { return }
+    if !preview.pointer || preview.request.editor != editor || preview.request.whole != whole {
+        s.arrange.preview = .Some(preview)
+        return
+    }
+    if event.kind is .Cancel || s.layout.generation != preview.request.generation {
+        if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
+        s.arrange = Arrangement {}
+        return
+    }
+    if !preview.moved && event.dx * event.dx + event.dy * event.dy < 16.0 {
+        if event.kind is .End {
+            s.arrange = Arrangement {}
+            let changed = gmlayout.active(s.layout) != editor
+            let _ = gmlayout.activate(mut s.layout, editor)
+            if whole {
+                if changed { layout_changed(mut s, mut cmds) }
+                layout_choose(mut s, .Tools(editor))
+            }
+        } else { s.arrange.preview = .Some(preview) }
+        return
+    }
+    preview.moved = true
+    let x = event.x - 16.0
+    let y = event.y - 76.0
+    preview.request.target = 0
+    preview.request.before = 0
+    let t = layout_theme(s)
+    for tile in gmlayout.visible(s.layout, preview.area, gmlayout.Resize {}) {
+        let r = tile.bounds
+        if tile.divider.is_some() || !gmlayout.contains(r, x, y) { continue }
+        preview.request.target = tile.id
+        if !whole && y < r.y + layout_header(t) {
+            preview.request.edge = .None
+            preview.request.before = layout_before(s, t, tile.id, r, x)
+        } else {
+            preview.request.edge = layout_drop_zone(r, x, y)
+        }
+        break
+    }
+    let outside = preview.request.target == 0
+    s.arrange.preview = .Some(preview)
+    if event.kind is .End {
+        if outside { let _ = layout_cancel(mut s, mut cmds) }
+        else { layout_accept(mut s, mut cmds) }
+    }
+}
+
+priv fn layout_divider(mut s: State, id: u64, event: ui.DragEvent, mut cmds: ui.Cmds<Msg>) {
+    if event.kind is .Start {
+        if layout_pending(s) { return }
+        s.arrange.focus = s.focus
+        s.arrange.generation = s.layout.generation
+        s.arrange.resize.id = id
+    }
+    if s.arrange.resize.id != id { return }
+    if event.kind is .Cancel { let _ = layout_cancel(mut s, mut cmds); return }
+    for tile in gmlayout.visible(s.layout, layout_area(s), gmlayout.Resize {}) {
+        if tile.id != id { continue }
+        let .Some(b) = tile.divider else { continue }
+        let delta = if b.across { event.dx } else { event.dy }
+        s.arrange.resize = gmlayout.adjusted(s.layout, tile, delta)
+        if event.kind is .End {
+            let resize = s.arrange.resize
+            s.arrange = Arrangement {}
+            if delta == 0.0 { layout_choose(mut s, .Divider(id)) }
+            else { let _ = gmlayout.resize(mut s.layout, resize) }
+        }
+        return
+    }
+    let _ = layout_cancel(mut s, mut cmds)
+}
+
+priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || s.c.isolated || s.closeAsked || s.tab == .Import { return }
+    if layout_pending(s) && s.arrange.generation != s.layout.generation {
+        let _ = layout_cancel(mut s, mut cmds)
+        s.notice = "The layout changed. Choose a destination again."
+        return
+    }
+    if layout_composing(s) && !(m is .Name(_)) {
+        s.notice = "Finish composing text before changing the layout."
+        layout_lost(mut s)
+        return
+    }
+    let active = gmlayout.active(s.layout)
+    let generation = s.layout.generation
+    let divider: u64 = 0
+    let expanded = s.layout.tree.expanded
+    let currentEdge = s.layout.tree.edge
+    let focus = s.layout.focus
+    match move m {
+        .Menu(panel) => {
+            if panel is .Create {
+                cmds.focus(ui.key("root").child("arrangement").child("choices").child("list").child("name"))
+            }
+            if panel is .Tools(id) && id != active {
+                let pane = gmlayout.pane(s.layout, id)
+                if gmlayout.home(s.layout, pane) != s.layout.tree.current || s.layout.maximized != 0 { return }
+                if !gmlayout.activate(mut s.layout, id) { return }
+                layout_changed(mut s, mut cmds)
+            }
+            if panel is .Dock(_) { s.arrange.dockTarget = gmlayout.current_pane(s.layout) }
+            layout_choose(mut s, panel)
+            s.changed = true
+            return
+        }
+        .Name(change) => if s.arrange.panel is .Create { let _ = s.arrange.name.apply_change(change) }
+        .Icon(icon) => s.arrange.icon = icon
+        .Create => {
+            if !(s.arrange.panel is .Create) { return }
+            if !gmlayout.create(mut s.layout, s.arrange.name.value, s.arrange.icon) {
+                s.notice = "Enter a short workspace name."
+            }
+        }
+        .Edge(edge) => gmlayout.navigation(mut s.layout, edge, expanded)
+        .Retract => gmlayout.navigation(mut s.layout, currentEdge, !expanded)
+        .Switch(id) => if gmlayout.switch_to(mut s.layout, id) { s.arrange = Arrangement {} }
+        .Select(id) => {
+            let pane = gmlayout.pane(s.layout, id)
+            if gmlayout.home(s.layout, pane) != s.layout.tree.current ||
+                (s.layout.maximized != 0 && s.layout.maximized != pane) { return }
+            let _ = gmlayout.activate(mut s.layout, id)
+            s.arrange = Arrangement {}
+        }
+        .Neighbor(edge) => {
+            let next = gmlayout.neighbor(s.layout, layout_area(s), edge)
+            if next != 0 { let _ = gmlayout.activate(mut s.layout, next) }
+        }
+        .Add { pane, kind } => {
+            if !gmlayout.add(mut s.layout, pane, gmlayout.Binding { kind }) { s.notice = "Cannot add this tab." }
+        }
+        .Duplicate(id) => {
+            if !layout_access(s, id) { return }
+            let copy = gmlayout.binding(s.layout, id)
+            let pane = gmlayout.pane(s.layout, id)
+            if !gmlayout.add(mut s.layout, pane, move copy) { s.notice = "Cannot add this tab." }
+        }
+        .Close(id) => {
+            if id == 0 || id != active { return }
+            s.arrange = Arrangement {}
+            layout_close(mut s, id, mut cmds)
+            return
+        }
+        .Detach(id) => {
+            if id == 0 || id != active || !layout_access(s, id) { return }
+            s.arrange = Arrangement {}
+            layout_detach(mut s, id, mut cmds)
+            return
+        }
+        .Dock { editor, target, generation: seen } => {
+            if !(s.arrange.panel is .Dock(id) && id == editor) || s.arrange.dockTarget != target ||
+                seen != generation || !layout_access(s, editor) || gmlayout.host(s.layout, editor) <= 1 { return }
+            s.arrange = Arrangement {}
+            layout_dock(mut s, editor, target, mut cmds)
+            return
+        }
+        .Maximize(yes) => gmlayout.maximize(mut s.layout, yes)
+        .Focus => gmlayout.focus_mode(mut s.layout, !focus)
+        .Split(edge) => layout_preview(mut s, active, false, .Some(edge), false)
+        .Move { editor, whole } => layout_preview(mut s, editor, whole, .None, false)
+        .Target(id) => if s.arrange.panel is .Dock(_) {
+            s.arrange.dockTarget = id
+        } else if s.arrange.preview is .Some(p) && !p.split && !p.pointer {
+            let next = p
+            next.request.target = id
+            next.request.before = 0
+            s.arrange.preview = .Some(next)
+        }
+        .Zone(edge) => if s.arrange.preview is .Some(p) && !p.pointer && (!p.split || edge.is_some()) {
+            let next = p
+            next.request.edge = edge
+            next.request.before = 0
+            s.arrange.preview = .Some(next)
+        }
+        .Before(id) => if s.arrange.preview is .Some(p) && !p.pointer && !p.split && !p.request.whole {
+            let next = p
+            next.request.before = id
+            s.arrange.preview = .Some(next)
+        }
+        .Accept => layout_accept(mut s, mut cmds)
+        .TabDrag { editor, whole, event } => {
+            layout_tab_drag(mut s, editor, whole, event, mut cmds)
+            if s.arrange.panel is .Tools(_) { return }
+        }
+        .DividerDrag { id, event } => layout_divider(mut s, id, event, mut cmds)
+        .Nudge { id, delta } => {
+            for tile in gmlayout.visible(s.layout, layout_area(s), gmlayout.Resize {}) {
+                if tile.id != id { continue }
+                let ratio = gmlayout.adjusted(s.layout, tile, delta)
+                if gmlayout.resize(mut s.layout, ratio) { divider = id }
+                break
+            }
+        }
+    }
+    if s.layout.generation != generation {
+        s.arrange = Arrangement {}
+        layout_changed(mut s, mut cmds)
+        if divider != 0 { cmds.focus(ui.key("root").child("arrangement").child("divider").index(divider).child("resize")) }
+    }
+    s.changed = true
+}

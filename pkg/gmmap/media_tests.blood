@@ -71,6 +71,21 @@ test "Add concealed fog retries the same available ID without creating a hidden 
     assert retry.key != first.key && retry.rows == first.rows && f.c.drafts == draft
 }
 
+test "an imported map save belongs to its editor and avoids IDs reserved in hidden drafts" {
+    let f = fixture()?
+    f.s = open_for(4)
+    refresh(mut f.s, f.c, f.ctx)
+    client.edit_for(mut f.c, 9, "map:sheet-1", "Hidden")?
+    assert update(mut f.s, mut f.c, f.ctx, .Pick)? is .PickImage
+    let item = Imported { digest: std.text.repeat("a", 64), width: 64, height: 32 }
+    reply(mut f.s, gmview.Reply { method: "image.import", value: std.json.encode(item) })?
+    let .Save(cmd) = update(mut f.s, mut f.c, f.ctx, .Create)? else { fail invalid() }
+    assert cmd.rows[0].id == "map:sheet-2" && client.draft_ids(f.c, 9) == ["map:sheet-1"]
+    assert view(f.s, f.c).editor == 4 && (try client.submit_for(mut f.c, 9, cmd)).is_err()
+    client.submit_for(mut f.c, 4, cmd)?
+    assert client.pending_for(f.c, 4) && !client.pending_for(f.c, 9)
+}
+
 test "private map texture uses the canvas background, preserves source identity and rejects hidden RGB" {
     let hex = "43474d5247424131000000030000000100000000ff000080080604ff"
     let digest = "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"

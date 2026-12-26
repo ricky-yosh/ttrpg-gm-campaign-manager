@@ -1,10 +1,11 @@
 namespace gmmap;
 
 @derive(Copy, std.Eq)
-pub enum Tool { Move, Pan, Reveal, Conceal, Author }
+pub enum Tool { Move, Pan, Reveal, Conceal, Author, Artwork, Paint, Erase }
 
 pub enum Msg {
     Input(ui.InputEvent)
+    Art(ArtMsg)
     Map(bool)
     Choose(Tool)
     Marker(bool)
@@ -13,6 +14,9 @@ pub enum Msg {
     Zoom(bool)
     Fit
     Grid
+    Orientation
+    More
+    Adjust(ui.KeyIn)
     Radius(bool)
     Retry
     Pick
@@ -33,12 +37,14 @@ priv struct Marker {
 priv struct Board {
     id: str = "",
     version: str = "",
+    revision: u64 = 0,
     map: maps.MapRecord = maps.MapRecord { name: "", width: 1, height: 1 },
     markers: Vec<Marker> = [],
     fog: str = "",
     fogVersion: str = "",
     cells: maps.Fog = maps.Fog { map: "" },
     parts: Vec<structure.Part> = [],
+    art: ArtBoard = ArtBoard {},
 }
 
 /// GM-only state. A preview never lives in the committed rows or editor drafts.
@@ -46,6 +52,12 @@ pub struct State {
     board: Board = Board {},
     ids: Vec<str> = [],
     camera: Camera = Camera {},
+    theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
+    width: f32 = 560.0,
+    height: f32 = 380.0,
+    trusted: bool = true,
+    vertical: bool = false,
+    more: bool = false,
     grid: bool = true,
     tool: Tool = .Move,
     radius: u64 = 0,
@@ -54,6 +66,9 @@ pub struct State {
     author: Option<Vec<structure.Part>> = .None,
     path: Vec<maps.Point> = [],
     art: Art = Art {},
+    sheet: Sheet = Sheet {},
+    layers: Selection = Selection {},
+    pending: PendingArt = PendingArt {},
     imported: Option<Imported> = .None,
     pickedMap: str = "",
     pickedVersion: str = "",
@@ -61,9 +76,11 @@ pub struct State {
     fog: Shade = Shade {},
     status: str = "",
     generation: u64 = 0,
+    editor: u64 = 0,
 }
 
 pub fn open() -> State { State {} }
+pub fn open_for(editor: u64) -> State { State { editor } }
 pub fn selected(s: State) -> str { s.board.id.clone() }
 
 /// Only private navigation state. Never retain historical map data, a texture,
@@ -85,7 +102,7 @@ pub fn bookmark(s: State) -> Bookmark {
 pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
     cancel(mut s)
     if mark.id.is_empty() { return s.board.id.is_empty() }
-    if c.cache.stale || c.isolated { return false }
+    if c.cache.stale || c.isolated || c.shielded { return false }
     select(mut s, c, mark.id) catch { contract.Problem { .. } => return false }
     if s.board.version != mark.version {
         fit(mut s.camera)
@@ -101,9 +118,21 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
     true
 }
 
-pub fn cancel(mut s: State) { s.gesture = Gesture {} }
+pub fn cancel(mut s: State) {
+    s.gesture = Gesture {}
+    s.layers.drag = Organizing {}
+    s.layers.hover = .None
+    s.layers.form = Form {}
+    discard_preview(mut s.sheet)
+}
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
-pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) { s.author = parts.clone() }
+pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {
+    if s.author != parts {
+        cancel(mut s)
+        retire_regions(mut s.sheet)
+        s.author = parts.clone()
+    }
+}
 
 priv fn invalid() -> contract.Problem { contract.Problem { kind: "invalid.params" } }
 
@@ -131,8 +160,8 @@ priv fn project(c: client.State, id: str) -> Board fails { contract.Problem } {
     let .Some(base) = c.cache.rows.get_view(id) else { fail invalid() }
     if !id.starts_with("map:") || base.body == "null" { fail invalid() }
     let b = Board {
-        id: id.clone(), version: base.version.clone(), map: decode<maps.MapRecord>(base.body)?,
-        parts: structure.gm_parts(c.cache.rows, id)?,
+        id: id.clone(), version: base.version.clone(), revision: c.cache.cursor, map: decode<maps.MapRecord>(base.body)?,
+        parts: structure.gm_parts(c.cache.rows, id)?, art: layer_board(c.cache.rows, id)?,
     }
     for row in c.cache.rows.values_view() {
         if row.body == "null" { continue }
@@ -166,6 +195,7 @@ priv fn find(b: Board, id: str) -> Option<u64> {
 }
 
 priv fn install(mut s: State, move next: Board) {
+    art_install(mut s, next)
     if s.board.id != next.id {
         cancel(mut s)
         s.author = .None
@@ -182,9 +212,11 @@ priv fn install(mut s: State, move next: Board) {
         s.marker = if next.markers.is_empty() { "" } else { next.markers[0].id.clone() }
     }
     s.board = move next
+    settle_art(mut s)
 }
 
 pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
+    if c.shielded || c.isolated { fail contract.Problem { kind: "access.denied" } }
     let next = project(c, id)?
     s.ids = maps_in(c)
     install(mut s, move next)
@@ -193,14 +225,16 @@ pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem }
 /// Install a complete synchronized snapshot. The pointer capture stays valid
 /// through unrelated writes, including a Save on the other side of the window.
 pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
-    if s.generation != ctx.generation || c.cache.stale || c.isolated {
+    if s.generation != ctx.generation || c.cache.stale || c.isolated || c.shielded {
         cancel(mut s)
         reset_reader(mut s.art)
+        clear_sheet(mut s)
         discard_import(mut s)
         s.created = ""
     }
     s.generation = ctx.generation
-    if c.isolated {
+    if c.isolated || c.shielded {
+        s.pending = PendingArt {}
         install(mut s, Board {})
         s.ids = []
         return
@@ -248,6 +282,14 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
         } else if result.error != "cancelled" {
             s.status = "Select a readable PNG, JPEG or binary P6 PPM image."
         }
+        return
+    }
+    if result.method == "terrain.tile" || (result.method == "media.getPart" && s.sheet.request.sent) {
+        layer_reply(mut s, result)?
+        return
+    }
+    if maps.art_method(result.method) || result.method == "terrain.paint" || result.method == "terrain.erase" {
+        art_result(mut s, result)?
         return
     }
     if result.method.starts_with("media.") {
