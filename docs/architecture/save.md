@@ -31,7 +31,7 @@ The session lasts from [owner open to package close](owner.md). A client reconne
 
 Commit each confirmed [layer change](map-layers.md#guard-each-change) or
 changed [terrain stroke](terrain.md#commit-or-cancel) as one group. Guard
-the target again after preparing immutable media. Commit all changed tile
+the target and [caller rights](map-access.md) again after preparing immutable media. Bind retries to the original scope. Verify [canonical bytes](source-art.md#one-immutable-source) before referencing an install. Commit all changed tile
 references together. Exclude ongoing strokes from other saves. A reopened
 map needs the saved bytes and versions, never a replay of pointer events.
 

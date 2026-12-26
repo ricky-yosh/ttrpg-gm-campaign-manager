@@ -31,21 +31,26 @@ the same grants for that owner. [Session tests](../../pkg/runtime/sessions_tests
 check proof and binding. [authorize](../../pkg/runtime/policy.blood) and
 [catalog requirements](../../pkg/catalog/catalog.blood) separate inherited
 control and ordinary method grants. [Policy tests](../../pkg/runtime/policy_tests.blood)
-check that split. This does not establish a revocable per-object permission.
+check that split. [Discovery](../../pkg/runtime/owner.blood) and its
+[catalog tests](../../pkg/catalog/catalog_tests.blood) filter whole methods.
+The state stream still serves full rows. This does not establish a revocable
+per-object permission.
 
-- [`validate_edit`](../../pkg/maps/edits.blood) prevents swapping an existing digest, yet an ordinary guarded `campaign.edit` with `state.write` can change `publicImage` on that scan. [Replacement](../../pkg/engine/media.blood) adds restrictions. Neither path grants [review or publication](presentation.md#follow-a-reveal).
+- [`validate_edit`](../../pkg/maps/edits.blood) prevents swapping an existing digest, yet an ordinary guarded `campaign.edit` with `state.read` and `state.write` can change `publicImage` on that scan. [Replacement](../../pkg/engine/media.blood) adds restrictions. Neither path grants [review or publication](presentation.md#follow-a-reveal).
 - CLI [help](../../cmd/campaign/output.blood) groups moves, fog and reversals
   under `npc.update`, and structure tools under `map.site`. Check every
   advertised command independently before splitting rights.
 - Ordinary `state.read` covers [receipt.get and history.status](../../pkg/engine/reads.blood).
   The former looks up a key. [write](../../pkg/engine/commit.blood) hashes
   trusted class, method and raw request for retries. Neither alone binds
-  the saved effect to an individual caller's current rights.
+  the saved effect to an individual caller's current rights. [Reversal tests](../../pkg/engine/reversals_tests.blood)
+  and [owner retry tests](../../pkg/engine/owner_tests.blood) need cross-caller
+  status, receipt, Undo and Redo denials after revocation.
 - [media_get and replace_image](../../pkg/engine/media.blood) resolve
   bytes by digest. [get_part](../../pkg/engine/chunks.blood) checks offset
   and reader continuity. A connection pin protects retention. It cannot
   prove access to a specific placement, texture or tile. Close all three
-  gaps before granting [scoped map operations](../architecture/rpc.md#catalog-boundaries).
+  gaps before granting [scoped map operations](../architecture/map-access.md).
 
 ## Where transparency disappears
 
@@ -58,9 +63,9 @@ validates the referenced map image on reopen.
 
 Changing decode alone would strand large images. [MEDIA_BYTES](../../pkg/catalog/writes.blood),
 [remote upload](../../pkg/remote/media.blood), [owner chunks](../../pkg/engine/chunks.blood)
-and [GM append](../../pkg/gmmap/media.blood) enforce the P6 budget. Extend
+and [GM append](../../pkg/gmmap/media.blood) enforce the P6 budget. Replace the white-PNG expectation in a future implementation. Retain JPEG, P6 identity and path checks. Extend
 [chunk tests](../../pkg/engine/chunks_tests.blood), [GM media tests](../../pkg/gmmap/media_tests.blood)
-and [media_trial](../../tests/native/media.blood) through [import checks](../architecture/storage-checks.md#cli-artwork-and-backup).
+and [media_trial](../../tests/native/media.blood) through [alpha checks](../architecture/source-art.md#transparent-import-checks) and [backup](../architecture/storage-checks.md#cli-artwork-and-backup).
 Recheck collection, replacement and backup with shared bytes and separate rights.
 
 ## Two boundaries to preserve
@@ -83,7 +88,7 @@ opaque fog and clipped dots. [Projection tests](../../pkg/artwork/projection_tes
 check hidden routes and partial concealment. [render_trial](../../tests/native/render.blood)
 and [Presenter](../../pkg/presenter/owner.blood) are starting points for
 [paired pixel checks](../architecture/map-art-checks.md#player-pixels).
-Neither a private draft nor a saved edit publishes. [Live Play](../design/ux-live.md)
+Neither a private draft nor a saved edit publishes. [Live Play](../architecture/live-play.md)
 needs separate gesture authority and evidence for pre-drop public token movement
 with measurement or continuous reveal inside an approved region. Only the
 pinned safe scene may supply pixels. No mirroring or newly fetched private art.

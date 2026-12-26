@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · **Preview privately by default.** Release sends one guarded [JSON-RPC command](rpc.md#wire-contract) per changed gesture. A committed move or batch of changed fog rows gets one revision and one Undo entry. An edit does not grant publication. [Authorized Live gestures](live-play.md) can show intermediate results on an approved scene. That path is pending.
 
-For new GM artwork, [layer operations](map-layers.md#choose-an-edit-target)
+For each CLI and GM data operation enforce [map permissions](map-access.md), including inverses. For new GM artwork, [layer operations](map-layers.md#choose-an-edit-target)
 commit on explicit action. [Terrain](terrain.md#commit-or-cancel) commits a
 changed stroke on release or explicit finish. Neither changes a fog cell,
 pin, token, grid or encounter. The live tools below remain independent.

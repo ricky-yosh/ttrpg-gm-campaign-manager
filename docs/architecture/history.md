@@ -35,14 +35,14 @@ with a different command.
 
 `history.status` lists retained keys in order. The [desktop](../../pkg/desktop/history.blood) requests `eligibleOnly: true` so the [owner](../../pkg/history/history.blood) skips stale version guards in either direction. A newer version with identical content still conflicts. Confirm one explicit key at the reviewed head and owner generation. Recheck all guards and constraints on submission. Reject a stale selection without substituting another target. Bind every GM entry point to this rule, including [Plans reversals](../audit/settings.md#reversal). Distinguish field-local text Undo and optional local arrangement history from campaign Undo. Only the campaign action submits a reversal. Never consume it for a [layout operation](workspaces.md). [J1-H.1](journeys.md#j1-history-controls) covers the sequence.
 
-For layers and terrain require the same [trusted GM authority](rpc.md#trusted-gm-calls)
-in either direction. Recheck locks, target identity, membership, media and
+For private layers and terrain require [scoped authorization](map-access.md)
+for each reversal through either client, including every part of a group. Recheck locks, target identity, membership, media and
 version guards. Reversing a lock changes only that setting. Reversing
 content never restores permission to publish or a prior review.
 
 ## Structural map edits
 
-Proposed [Apply](map-apply.md#apply-once) retains exact before and after parts, links, fits, protected details, patches and media references in one reversal. Undo the selected edit and its repairs together without regenerating art or restoring a whole map. Redo uses the same recorded choices. Each successful reversal is a fresh guarded commit with its own retry key.
+Structural reversals stay on the trusted GM channel, even when an ordinary client can undo unrelated map edits. Proposed [Apply](map-apply.md#apply-once) retains exact before and after parts, links, fits, protected details, patches and media references in one reversal. Undo the selected edit and its repairs together without regenerating art or restoring a whole map. Redo uses the same recorded choices. Each successful reversal is a fresh guarded commit with its own retry key.
 
 Recheck affected versions, dependencies and occupancy against the state being reversed. If a shop now relies on that path or a token occupies a returning footprint, show the conflict and refuse the whole reversal. Offer a separate corrective plan. Preserve unrelated work. Neither reversal changes Live, restores an old approval or erases what players saw.
 

@@ -16,6 +16,8 @@ Extend this denial pattern in [J3-V.3](live-checks.md#ordering-and-loss) for new
 
 ## Scope and visibility
 
+For every map action add [J2-S.11](map-access.md#scoped-map-checks). The method-level cases below do not establish per-object grants.
+
 - **J2-S.4** Use the [history privacy fixture](journeys.md#j2-history-privacy). With only the fixture’s limited query permissions, request the raw feed, head, snapshot, someone else’s receipt and GM controls. Require no disclosure of the requested data, campaign effect or control authority. With access to current values but no access to one predecessor, deny raw history replay as well. In a separate trial, commit an authorized edit. Revoke access before an exact retry and require no receipt disclosure or duplicate commit. From authorized clients repeat edits with human, agent and absent declarations. Expect those labels and unknown respectively, independent of transport and privileges. Record the proposed [caller binding](audit.md#filter-before-paging) and keep the owner alive. Reuse a query token in another CLI process with proof of continuity, then without it. Require only the matching caller and scope to continue. Without a testable binding this case stays blocked.
 - **J2-S.5** Clear Activity at revision H. Drop only the visibility update. With no new commits, require the next successful head check to carry the cutoff. Delay an older status and replay reply until afterward. Neither may revive a covered comparison. A disconnected subscriber behind H must still receive all retained revisions on watch. Compare its final cache with a fresh snapshot. Verify covered groups stay absent from [history queries](audit.md).
 

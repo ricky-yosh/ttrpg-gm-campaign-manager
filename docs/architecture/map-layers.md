@@ -22,7 +22,7 @@ shown and unlocked subject to parent settings. Select the row after success.
 | GM action | Result |
 | --- | --- |
 | Name or rename | Offer a numbered default. Require a single line with visible text. Reject controls and overlong input without truncation. Distinguish repeated names by path and position. Renaming preserves IDs. |
-| Add artwork | Choose an [image already admitted to this campaign](../../cmd/campaign/README.md#attach-artwork-to-a-new-map). Preview its stored pixels at native size. The current import flattens PNG transparency onto white. Confirm the top-left map pixel with the whole image in bounds. |
+| Add artwork | Choose an [admitted version](source-art.md) in this campaign. Preview its native pixels with alpha over the intended background. Confirm the top-left map pixel with the whole image in bounds. |
 | Reuse a drawing | Place each copy at the front of its layer with a fresh ID. Share only immutable bytes by digest. Move one copy on the map or transfer it to the front of another artwork layer without changing its source or siblings. |
 | Organize | Group stalls to hide the market at once. Move contiguous siblings into a new group in place or move a row to a chosen position. Moving a group preserves IDs, internal order, child settings and map coordinates. Move its children out to empty it. |
 | Remove | Confirm detaching a selected image. Erase paint through the terrain tool. Remove only empty, unreferenced rows. List blocking contents or dependencies. Never cascade or collect media. |
@@ -78,7 +78,10 @@ The GM may inspect hidden game pieces privately. The [public renderer](presenter
 uses its own safe base and clips visible markers to revealed pixels.
 An excluded scan can never become the backdrop for transparent paint.
 
-Composite visible leaves bottom to top using normal
+Decode [source art](source-art.md#where-alpha-ends) to linear RGB16. Expand
+alpha bytes by 257 and premultiply color by alpha, dividing by 65535 with
+nearest rounding, ties up. Treat P6 as fully opaque. Composite visible
+leaves bottom to top using normal
 [source-over (§9.1.4)](https://www.w3.org/TR/compositing-1/).
 Use premultiplied linear sRGB with 16-bit RGBA channels. For each channel,
 including alpha, compute `S + round(D × (65535 − A) / 65535)` using wide
@@ -107,19 +110,11 @@ changing what the audience may see.
 
 ## Guard each change
 
-Require the [trusted GM channel](rpc.md#trusted-gm-calls) for layer edits and
-reversals. Check the linked data session's current read and write authority
-and rights to every affected asset. Recheck before receipt lookup or retry.
-Omit these actions from ordinary discovery. Deny forged roles, direct requests,
-generic writes, batches and history calls that would bypass this rule.
-Include layers in dependency checks on map deletion, recalibration and
-[image replacement](rpc.md#private-image-replacement). Preserve unrelated edits.
-
-**Delegation remains open.** Keep artwork changes with the GM. An
-alternative would let a CLI submit a bounded placement or paint plan for
-review. Revisit only with a separate decision on preview fidelity, target
-guards and agent limits. Existing [map tools](map-tools.md) grant no such
-authority.
+Use [scoped map operations](map-access.md) for both the GM data client and
+ordinary CLI, including each reversal. Check every affected path and asset.
+Generic writes cannot bypass locks or permissions. Include the stack in
+dependency checks on map deletion, recalibration and [image replacement](rpc.md#private-image-replacement).
+Only the GM can decide public eligibility. Keep [proposed structural Apply](map-apply.md) separate.
 
 1. Capture IDs and expected versions at the start. The [owner](owner.md)
    rechecks effective state along both paths, membership and absence, order,
@@ -181,7 +176,7 @@ alone cannot identify a secret.
 
 Keep a private, versioned eligibility decision per placement or painted
 leaf, scoped to its exact saved content and media versions. A separate
-guarded GM action can include or exclude a reviewed input. Check asset
+[trusted GM action](rpc.md#trusted-gm-calls) can include or exclude a reviewed input. Check asset
 rights and the saved bounds, position, content and source versions. A
 move or content change returns that use to private. Visibility and
 stack order alone preserve eligibility, never a captured review. Copies
@@ -191,6 +186,7 @@ removed drawing. Follow [the rules for exposed ground](presenter.md#editable-map
 Record the membership, order, geometry, eligibility, content, media and fog
 consulted during construction, including absence. A changed dependency
 invalidates approval even after Undo.
-Only [Publish or Resume](presenter.md#serialized-transitions) can deliver the
-reviewed flat frame. Edits cause zero player deliveries or redraws.
+[Publish or Resume](presenter.md#serialized-transitions) delivers a reviewed
+flat frame. [Live Play](live-play.md) uses only the pinned approved scene.
+With no active gesture, a layer edit causes zero player deliveries or redraws. A conflicting edit can [cancel a gesture](live-delivery.md#cancel-fence-or-stop), never provide its pixels.
 [Safety stops](presenter.md#idle-and-reconnect) still override Pause.

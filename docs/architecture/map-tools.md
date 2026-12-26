@@ -4,7 +4,7 @@
 
 ## Describe the selected site
 
-The GM selects a plot and the permitted examples. `map.site` returns a versioned brief for that selection. Resolve opaque references inside the authenticated campaign and epoch. Here is a synthetic request for an editable stone inn.
+Apply [separate map scopes](map-access.md). The GM selects a plot and the permitted examples. `map.site` returns a versioned brief for that selection. Resolve opaque references inside the authenticated campaign and epoch. Here is a synthetic request for an editable stone inn.
 
 | Typed field | Example |
 | --- | --- |

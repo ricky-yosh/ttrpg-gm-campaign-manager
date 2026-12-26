@@ -48,15 +48,12 @@ GM data authority. Bind both connections to the same trusted GM client, owner an
 An ordinary writer may still submit a direct guarded edit. It cannot mark
 an offer accepted. Never route proposals through structural Apply.
 
-Use that same trusted pairing for [layers](map-layers.md#guard-each-change),
-[paint](terrain.md#commit-or-cancel), artwork eligibility and their reversals.
-Require current `state.read` on all inputs and `state.write` on the affected
-records. Require `media.write` for importing bytes and for painting, erasing
-or reversing a stroke, even when deduplication avoids a file write.
-Reordering existing artwork requires no upload. A media grant confers no eligibility or control.
-Use authorized, bounded GM data reads for private tiles. Ordinary lookup by
-digest, generic row edits, receipts and history calls cannot bypass these
-boundaries. Preserve the [ordinary live commands](map-edits.md).
+Use [operation-specific access](map-access.md) on the ordinary data path
+for private layers, paint, assets, map edits and their reversals. Apply
+the same policy to GM data calls. Keep artwork **eligibility** on trusted
+GM control with current data rights. Ordinary membership, label,
+`publicImage`, digest, receipt and history writes can confer no clearance.
+Test [each command](map-access.md#scoped-map-checks) including grouped edits.
 
 ## Proposed map tools
 
@@ -66,11 +63,11 @@ Reserve structural [Apply and reversal](map-apply.md#apply-once) for GM confirma
 
 ## Private image replacement
 
-The [distribution failure trial](diagnostic-checks.md#offline-report) uses the ordinary [`map.replaceImage` operation](../../pkg/catalog/writes.blood). Require media-write and state read/write authority, map ID, expected image digest, new bounded content or a prior upload with matching digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
+The [distribution failure trial](diagnostic-checks.md#offline-report) uses the ordinary [`map.replaceImage` operation](../../pkg/catalog/writes.blood). Require the [specific replacement rights](map-access.md), including media-write and state read/write authority, map ID, expected image digest, new bounded content or a prior upload with matching digest, and the usual [key and version guards](save.md#commit-protocol). Check inside the transaction that the map is still private and unlinked, with identical dimensions, unchanged calibration and no dependent parts, registration or patches. Only the image reference changes. Return the normal receipt on success. Require reviewed Apply for structural changes.
 
 Once layers are supported, reject ordinary replacement under a dependent
 stack. Preserve the existing path on independent flat maps. A replacement
-can never retarget another use of the old digest.
+can never retarget another use of the old digest. Verify [source format](source-art.md), exact version, use rights and digest independently.
 
 ## Local CLI boundaries
 

@@ -6,8 +6,9 @@
 
 **Accepted ownership rule.** Each use has a campaign-local identity and
 independent editable state. The [layer](map-layers.md) and [paint](terrain.md)
-contracts apply this rule to image placements and texture use. A campaign
-can deduplicate immutable bytes by digest. Never share a mutable record,
+contracts apply this rule to image placements and texture use. Deduplicate
+[canonical source bytes](source-art.md) by digest within a campaign. Check
+[access](map-access.md) separately for every use. Never share a mutable record,
 permission, history or live path back to a library or another campaign.
 Reimport or repair creates a new version. Adopting it elsewhere requires
 a separate explicit change to that copy. Keep prior versions while needed.

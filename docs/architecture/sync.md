@@ -46,7 +46,7 @@ and recorded versions. Recheck access, generation and current need before
 display. Never mix revisions or allow hits on stale pixels. Invalidate
 affected regions and selections together. On an unavailable version, retire
 late replies and resync. On denied access, clear protected content. Keep
-unrelated drafts and the camera in place. Cancel an invalid gesture locally.
+unrelated drafts and the camera in place. Cancel invalid private gestures locally. Fence any affected [public gesture](live-delivery.md#cancel-fence-or-stop) through the owner. Apply [per-use access](map-access.md) even to cached or deduplicated sources.
 
 ## Proposed map updates
 

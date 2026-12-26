@@ -4,7 +4,15 @@
 
 Keep `campaign` beside `campaign-owner`. Use `campaign --help` for a local
 reference. Add `--package PATH` for the commands the connected owner grants.
-Add `--json` for a machine-readable result or error.
+Add `--json` for a machine-readable result or error. Current help groups
+some methods under representative grants. Verify individual methods with
+connected discovery. See [current gaps](../../docs/audit/maps.md#where-access-can-leak).
+
+**Target only.** [Scoped map access](../../docs/architecture/map-access.md)
+includes private layers, paint and each authorized inverse. These new
+commands are pending. Never use broad grants to emulate limited access.
+An ordinary editor cannot publish, direct public gestures or approve a
+structural change.
 
 ## Start an empty campaign
 
@@ -93,7 +101,7 @@ campaign --package "$package" media export "$digest" "North Gate.ppm"
 
 - Import requires `media.write`. Choose a regular PNG, JPEG or canonical P6
   file up to 64 MiB, 4,096 pixels on either axis and 8,388,608 pixels in total.
-  PNG transparency is flattened onto white. JPEG keeps its stored orientation.
+  This beta flattens PNG transparency onto white. JPEG keeps its stored orientation.
   Both convert locally to RGB8 P6. Canonical P6 bytes stay unchanged.
 - Import stores private artwork. Unreferenced artwork can be collected after
   import. For an existing private map, check `describe map.replaceImage --json`
@@ -101,6 +109,8 @@ campaign --package "$package" media export "$digest" "North Gate.ppm"
 - Export requires `state.read`. Choose a new filename outside campaign folders
   on a local filesystem that supports hard links. The CLI verifies the bytes
   and creates an owner-only P6 PPM. Existing entries remain untouched.
+
+Save the original PNG if you need alpha. [Transparent source support](../../docs/architecture/source-art.md) is pending. Previously flattened P6 cannot recover the missing channel.
 
 Paths stay in the CLI. Each command transfers all parts on one connection.
 For raw [JSON-RPC](../../docs/architecture/rpc.md), use one

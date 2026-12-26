@@ -41,7 +41,7 @@ Neither action erases backups.
 
 Use **Map → Import image**, choose a PNG, JPEG or binary P6 PPM, then choose
 **New map**. The original stays untouched. The [image limits and conversions](../cmd/campaign/README.md#attach-artwork-to-a-new-map)
-also apply in the GM window. For an existing, unlinked private map, **Replace
+also apply in the GM window. This beta flattens PNG onto white. Keep the source for [future reimport](architecture/source-art.md). For an existing, unlinked private map, **Replace
 image** requires matching dimensions. Save any intended attachments before
 using **Settings → Remove unused artwork**. That permanent operation can
 remove imported files that were never attached.
