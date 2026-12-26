@@ -225,3 +225,18 @@ test "a public marker cannot disclose a private target's location" {
         assert project(rows, original)?.pixels == "123456ff00001234560000ff"
     }
 }
+
+test "transparent underlay uses black ground, opaque fog and only flat public RGB" {
+    provide { Native } {
+        let rows = clue()
+        let bytes = std.text.from_hex("43474d5247424131000000020000000200000000ff000080080604ff010203ff")?
+        let a = build(rows, "map:m", { _hash => .Ok(bytes.clone()) })?
+        assert a.width == 2 && a.height == 2 && a.pixels == "000000bc00000806040000ff"
+        bytes[28] = 255
+        bytes[31] = 1
+        let b = build(rows, "map:m", { _hash => .Ok(bytes.clone()) })?
+        assert a.pixels == b.pixels && a.dependencies == b.dependencies
+        bytes[16] = 2
+        assert (try build(rows, "map:m", { _hash => .Ok(bytes.clone()) })).is_err()
+    }
+}

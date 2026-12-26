@@ -44,6 +44,7 @@ pub fn download(mut session: Session, digest: str) -> Vec<u8> needs { ipc.Native
         let raw = request(mut session, "media.getPart", std.json.encode(query))?
         let part = std.json.decode<Part>(raw) catch { std.json.Bad { .. } => fail malformed() }
         if size != 0 && part.size != size { fail malformed() }
+        if size == 0 { bytes = std.bytes.Bytes.with_capacity(part.size) }
         size = part.size
         let block = std.enc.hex_decode_vec(part.hex) catch { _ => fail malformed() }
         bytes.push_bytes(block)

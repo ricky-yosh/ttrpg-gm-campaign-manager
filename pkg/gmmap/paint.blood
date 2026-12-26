@@ -1,5 +1,7 @@
 namespace gmmap;
 
+priv const MAP_GROUND: [u8; 3] = [224, 217, 188]
+
 priv fn box(t: Transform, x: f64, y: f64, w: f64, h: f64) -> ui.Rect {
     ui.Rect.new((t.x + x * t.scale).to_f32(), (t.y + y * t.scale).to_f32(),
         (w * t.scale).to_f32(), (h * t.scale).to_f32())
@@ -131,7 +133,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
     let m = s.board.map
     let t = transform(s.camera, m)
     let at = box(t, 0.0, 0.0, m.width.to_f64(), m.height.to_f64())
-    fill(mut v, at, ui.Color.srgb(224, 217, 188, 1.0))
+    fill(mut v, at, ui.Color.srgb(MAP_GROUND[0], MAP_GROUND[1], MAP_GROUND[2], 1.0))
     if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
     let terrain = v.open_stack("terrain", ui.Box.fill())
     if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }

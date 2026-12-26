@@ -76,8 +76,7 @@ priv fn base(
         .Ok(data) => data
         .Err(problem) => fail problem
     }
-    validate(bytes, m.width, m.height)?
-    unpack(bytes, m.width, m.height)
+    unpack(matching(bytes, m.width, m.height)?, bytes)
 }
 
 @derive(Copy)

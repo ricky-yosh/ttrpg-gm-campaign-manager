@@ -70,3 +70,23 @@ test "Add concealed fog retries the same available ID without creating a hidden 
     let .CreateFog(retry) = update(mut f.s, mut f.c, f.ctx, .AddFog)? else { fail invalid() }
     assert retry.key != first.key && retry.rows == first.rows && f.c.drafts == draft
 }
+
+test "private map texture uses the canvas background, preserves source identity and rejects hidden RGB" {
+    let hex = "43474d5247424131000000030000000100000000ff000080080604ff"
+    let digest = "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"
+    let m = maps.MapRecord { name: "Map", width: 3, height: 1, image: digest.clone() }
+    let part = Chunk { digest: digest.clone(), offset: 0, size: 28, hex }
+    let a = Art { digest: digest.clone() }
+    append(mut a, std.json.encode(part), m)?
+    assert a.digest == digest && a.release == digest && a.bytes.is_empty()
+    assert std.text.to_hex(a.pixels) == "e0d9bcfff09f89ff080604ff"
+    part.hex = part.hex.replace("00000000ff00", "00130000ff00")
+    part.digest = std.enc.hex_32(std.crypto.sha256(std.text.from_hex(part.hex)?))
+    reset_art(mut a, part.digest)
+    assert (try append(mut a, std.json.encode(part), m)).is_err()
+    assert a.pixels.is_empty()
+    reset_art(mut a, part.digest)
+    part.size = contract.MEDIA_BYTES + 1
+    assert (try append(mut a, std.json.encode(part), m)).is_err()
+    assert a.bytes.is_empty() && a.size == 0
+}

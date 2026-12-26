@@ -146,7 +146,7 @@ priv fn media_part(method: str, params: str, value: str) -> bool fails { std.jso
     let offset = input.field("offset")?.as_u64()?
     if method == "media.getPart" {
         let size = reply.field("size")?.as_u64()?
-        if offset >= size || reply.field("offset")?.as_u64()? != offset { return false }
+        if size > catalog.MEDIA_BYTES || offset >= size || reply.field("offset")?.as_u64()? != offset { return false }
         return reply.field("hex")?.as_str()?.len() == std.num.min(catalog.PART_BYTES, size - offset) * 2
     }
     let size = input.field("size")?.as_u64()?
