@@ -57,6 +57,15 @@ priv fn preview_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         let value = read_card(mut t,query,"GM only · $words")
         assert valid(spec.get("params"),query) && valid(spec.get("result"),value)
     }
+    let actor = link.s("source","encounter:bridge").s("relation","participants").s("target","npc:n7")
+    let parent = link.s("source","note:clue").s("relation","session").s("target","session:ferry")
+    assert valid(spec.get("params"),actor) && valid(spec.get("params"),parent)
+    let _ = read_card(mut t,actor,"GM only · ${checks[0].1}")
+    let _ = read_card(mut t,parent,"GM only · Session\nThe Last Ferry\nMara Venn\nOld Watermill")
+    for wrong in [actor.s("target","npc:twin"),actor.s("relation","links"),parent.s("relation","participants"),
+        parent.s("expected","2"),actor.s("source","session:ferry")] {
+        let _ = read_card(mut t,wrong,"Record unavailable")
+    }
     let inverse = link.s("source","npc:n7").s("relation","incoming").s("target","session:ferry")
     let _ = read_card(mut t,inverse,"GM only · Session\nThe Last Ferry\nMara Venn\nOld Watermill")
     let member = link.s("source","faction:guild").s("relation","member")

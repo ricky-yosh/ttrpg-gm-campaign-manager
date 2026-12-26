@@ -130,7 +130,11 @@ test "J2-C.3 one deadline during repeated commits and no stale card after IME or
     a.c.editor.composition = "よみ"
     assert inspecting(mut a, 3014, "npc:ash", false)
     let link = preview_links(a.s)[0].clone()
+    let input = a.c.editor.clone()
     local(mut a, .Follow(link))?
+    local(mut a, .ReturnLink)?
+    local(mut a, .ResumeLink(7))?
+    assert a.c.editor == input && a.s.inspect.back.is_none() && !awaiting_visit(a.s)
     assert !dismiss_preview(mut a.s) && a.c.editor.composition == "よみ" && selected(a.s) == "session:s"
     a.c.editor.composition = ""
     let _ = inspecting(mut a, 3015, "npc:ash", false)
@@ -356,4 +360,91 @@ test "J2-C.3 an opaque scoped handle cannot activate or populate an editor bound
     assert preview_reply(mut a.s, mut a.c, context(), host, read.ticket, read.request, hidden)?
     assert card_text(a.s, a.c) == "Record unavailable" && !a.s.inspect.denied.is_empty()
     assert selected(a.s) == "session:s" && a.s.inspect.back.is_none() && !awaiting_visit(a.s)
+}
+
+test "J2-C.2 inline note parents and actors expose a saved Preview without changing focus or editing the relationship" {
+    for reading in [false, true] {
+        for encounter in [false, true] {
+            let a = fixture()?
+            let source = if encounter { "encounter:ford" } else { "note:one" }
+            let target = if encounter { "npc:ash" } else { "session:s" }
+            let relation = if encounter { "participants" } else { "session" }
+            let body = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:ash"},{"actor":"npc:fern"}],"turn":0}"# }
+                else { r#"{"text":"Private note","session":"session:s"}"# }
+            feed(mut a,source,body)?
+            local(mut a,.Open(source.clone()))?
+            if reading { local(mut a,.Document)? }
+            let scene = ui.Scene.open<Msg>(1024,940.0,1000.0)
+            defer scene.close()
+            let window = ui.Window.headless(ui.tokens.Theme.Dark)
+            let _ = scene.step_with(a,mut window,ui.OutlineText {},scene_draw)
+            let root = link_body(a.s)
+            let node = root.child(if encounter { "actor/npc:ash" } else { "parent" })
+            assert scene.a11y.node(node) is .Some(button) && button.role is .Button
+            if encounter {
+                assert scene.a11y.node(root.child("current")) is .Some(current) && current.role is .Button
+            } else if !reading {
+                assert scene.a11y.node(root.child("session")) is .Some(change) && change.role is .Button
+            }
+            let input = preview_input(a,10)
+            input.focus = node
+            assert inspect_links(mut a.s,a.c,input)
+            let read = issue_card(mut a)?
+            assert read.request == contract.PreviewRequest { source: source.clone(), target, relation, expected: "2" }
+            assert reply_card(mut a,read,"GM only · Saved",11)?
+            assert card_node(a.s) == node && a.c.drafts.is_empty() && a.s.picker.is_none()
+            assert selected(a.s) == source && a.s.form.reading.contains("document") == reading
+            assert dismiss_preview(mut a.s)
+        }
+    }
+}
+
+test "J2-C.3 inline note parents and actors lose a revoked edge without releasing a private draft" {
+    for encounter in [false, true] {
+        let a = fixture()?
+        let source = if encounter { "encounter:ford" } else { "note:one" }
+        let target = if encounter { "npc:ash" } else { "session:s" }
+        feed(mut a, "session:other", r#"{"name":"Second"}"#)?
+        let initial = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:ash"},{"actor":"npc:fern"}],"turn":0}"# }
+            else { r#"{"text":"A line","session":"session:s"}"# }
+        feed(mut a, source, initial)?
+        local(mut a, .Open(source.clone()))?
+        local(mut a, type_text(if encounter { "name" } else { "text" }, "Private draft"))?
+        assert inspecting(mut a, 1, target, false)
+        let read = issue_card(mut a)?
+        let remote = if encounter { r#"{"name":"Ford","participants":[{"actor":"npc:fern"}],"turn":0}"# }
+            else { r#"{"text":"A line","session":"session:other"}"# }
+        feed(mut a, source, remote)?
+        let _ = reply_card(mut a, read, "Old link", 2)?
+        let stale = preview_links(a.s)[0].clone()
+        assert stale.target == target && link_request(a.s, a.c, stale).is_none()
+        assert card_text(a.s, a.c).is_empty()
+        let scene = ui.Scene.open<Msg>(1024, 940.0, 1000.0)
+        defer scene.close()
+        let window = ui.Window.headless(ui.tokens.Theme.Dark)
+        let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+        assert scene.a11y.speak(stale.node).contains("Record unavailable")
+        scene.input_with(mut a, .Activate(stale.node), scene_draw, scene_update)
+        assert selected(a.s) == source && !has_preview(a.s)
+        assert client.draft(a.c, a.s.editor, source) is .Some(draft) && draft.local.contains("Private draft")
+    }
+}
+
+test "J2-C.2 inline note parents and actors use target only for a new draft relationship" {
+    for encounter in [false, true] {
+        let a = fixture()?
+        local(mut a, .New(if encounter { "encounter" } else { "note" }))?
+        let id = if encounter { "npc:fern" } else { "session:s" }
+        local(mut a, .Pick(if encounter { .Actor } else { .Session }))?
+        local(mut a, .Choose(id.clone()))?
+        assert inspecting(mut a, 1, id, false)
+        let read = issue_card(mut a)?
+        let expected = contract.PreviewRequest { target: id.clone() }
+        assert read.request == expected && std.json.encode(read.request) == std.json.encode(expected)
+        if encounter {
+            local(mut a, .RemoveActor(id.clone()))?
+            let _ = reply_card(mut a, read, "Late card", 2)?
+            assert card_text(a.s, a.c).is_empty()
+        }
+    }
 }

@@ -87,7 +87,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             if s.form.reading.contains("document") {
                 if k == "encounter" { initiative(s, c, mut v, send) }
                 else {
-                    read_session(s, c, mut v)
+                    read_session(s, c, mut v, send)
                     linked(s, c, mut v, send)
                 }
                 incoming(s, c, mut v, send)
@@ -103,7 +103,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             affiliation(s, c, mut v, send)
         } else {
             if k == "note" {
-                row_button(s, mut v, "session", "Session · ${label(s, c, s.form.session)}", send(.Pick(.Session)))
+                note_parent(s, c, mut v, send)
+                let change = if s.form.session.is_empty() { "Choose session" } else { "Change session" }
+                row_button(s, mut v, "session", change, send(.Pick(.Session)))
             }
             input(s, "text", "Private notes", mut v, send)
             reading(s, "text", "notes", mut v, send)

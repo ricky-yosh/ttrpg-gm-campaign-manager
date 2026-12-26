@@ -181,3 +181,43 @@ test "J2-C.1 a direct NPC link to a location requires its own visible edge and n
         assert resolve_preview(rows, 2, peer, query).summary == "GM only · Location\nOld Watermill\nMara Venn"
     }
 }
+
+test "J2-C.1 inline note parents and encounter actors require the exact committed readable edge" {
+    provide { vault.Native } {
+        let rows = preview_rows()
+        let peer = preview_peer()
+        let cases: Vec<(str,str,str,str)> = [
+            ("note:one","session","session:crossing","Session\nThe Midnight Crossing"),
+            ("encounter:bridge","participants","npc:nell","NPC\nNell"),
+        ]
+        for item in cases {
+            let (source, relation, id, saved) = item.clone()
+            let req = contract.PreviewRequest { source, relation, target: id, expected: "1" }
+            let accepted = resolve_preview(rows,1,peer,req)
+            assert accepted.validity.is_some() && accepted.summary.starts_with("GM only · $saved")
+            assert !accepted.summary.contains("hidden stats") && !accepted.summary.contains("hidden condition")
+            let wrong = req.clone()
+            wrong.relation = "links"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong = req.clone()
+            wrong.expected = "2"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong = req.clone()
+            wrong.target = "npc:twin"
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            wrong.source = req.target.clone()
+            wrong.target = req.source.clone()
+            assert resolve_preview(rows,1,peer,wrong) == contract.Preview {}
+            let scoped = preview_peer()
+            scoped.scope = wire.Scope { restricted: true, policy: "read" }
+            scoped.scope.rules.push(wire.Rule { operation: "record.preview", target: req.target.clone(), version: "1" })
+            scoped.scope.rules.push(wire.Rule { operation: "record.read", target: req.target.clone(), version: "1" })
+            scoped.scope.rules.push(wire.Rule { operation: "record.read", target: req.source.clone(), field: "id", version: "1" })
+            assert resolve_preview(rows,1,scoped,req) == contract.Preview {}
+            scoped.scope.rules.push(wire.Rule {
+                operation: "record.read", target: req.source.clone(), field: req.relation.clone(), version: "1",
+            })
+            assert resolve_preview(rows,1,scoped,req).validity.is_some()
+        }
+    }
+}

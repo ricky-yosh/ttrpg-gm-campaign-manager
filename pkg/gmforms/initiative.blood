@@ -15,7 +15,8 @@ priv fn initiative<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move 
     let f = s.form
     let current = f.people[f.turn]
     let name = label(s, c, current.actor)
-    gmstyle.text(mut v, s.theme, "current", "Current turn · $name", .Title)
+    inline_reference(s, c, InlineReference { key: "current", target: current.actor.clone(),
+        relation: "participants", text: "Current turn · $name", role: .Title }, mut v, send)
     gmstyle.action(mut v, s.theme, "next", "Next turn", gmstyle.Control { role: .Confirm, w: .Fill }, send(.Next))
     for i in 0..f.people.len() {
         let p = f.people[i]
@@ -25,8 +26,9 @@ priv fn initiative<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move 
             let condition = value(f, key)
             if !condition.is_empty() { text.push(" · $condition") }
         }
-        gmstyle.text(mut v, s.theme, "actor/${p.actor}", text, if i == f.turn { .Active } else { .Text })
+        inline_reference(s, c, InlineReference { key: "actor/${p.actor}", target: p.actor.clone(),
+            relation: "participants", text, role: if i == f.turn { .Active } else { .List } }, mut v, send)
     }
-    gmstyle.text(mut v, s.theme, "conditions", "Conditions · $name", .Text)
+    gmstyle.text(mut v, s.theme, "conditions", "Current turn conditions", .Text)
     condition_fields(s, current, mut v, send)
 }
