@@ -5,7 +5,8 @@ set -eu
 unset CDPATH BLOOD_DB
 umask 077
 cd "$(dirname "$0")/.."
-export TRIAL_BASE="$(pwd -P)"
+TRIAL_BASE=$(pwd -P)
+export TRIAL_BASE
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$TRIAL_BASE/$BLOOD_BIN" ;; esac ;;
@@ -55,16 +56,18 @@ esac
 export TRIAL_BIN="$TRIAL_BASE/build/trials"
 mkdir -p "$TRIAL_BIN" build/evidence/native
 TRIAL_COMPILER=$(scripts/blood --compiler-path)
-export TRIAL_COMPILER
-export TRIAL_PRESENTER_BLOB="$(git hash-object docs/architecture/presenter-checks.md)"
-export TRIAL_PUZZLE_BLOB="$(git hash-object docs/architecture/puzzles.md)"
-export TRIAL_BLOOD="$(scripts/blood --version)"
-export TRIAL_PLATFORM="$(uname -smr)"
-TRIAL_REVISION=$(git rev-parse HEAD 2>/dev/null || echo archive)
-if [ -n "$(git status --porcelain --untracked-files=normal 2>/dev/null)" ]; then
-    TRIAL_REVISION="$TRIAL_REVISION-dirty"
+TRIAL_PRESENTER_BLOB=$(git hash-object docs/architecture/presenter-checks.md)
+TRIAL_PUZZLE_BLOB=$(git hash-object docs/architecture/puzzles.md)
+TRIAL_BLOOD=$(scripts/blood --version)
+TRIAL_PLATFORM=$(uname -smr)
+TRIAL_REVISION=archive
+if [ -e .git ]; then
+    TRIAL_REVISION=$(git rev-parse --verify HEAD)
+    changes=$(git status --porcelain --untracked-files=normal)
+    if [ -n "$changes" ]; then TRIAL_REVISION="$TRIAL_REVISION-dirty"; fi
 fi
-export TRIAL_REVISION
+export TRIAL_COMPILER TRIAL_PRESENTER_BLOB TRIAL_PUZZLE_BLOB
+export TRIAL_BLOOD TRIAL_PLATFORM TRIAL_REVISION
 (
     cd tests
     ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
@@ -119,6 +122,8 @@ if [ "$mode" = integration ]; then
     # The larger run adds card delivery and 2048² fog correctness.
     run_trial render --large
     scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
+    # The ordinary app selection skips the cold reopen of eight 4096² fog masks.
+    scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120
     if [ "$(uname -s)" = Darwin ]; then
         run_trial incident
         run_trial puzzle

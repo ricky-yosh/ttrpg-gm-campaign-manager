@@ -21,7 +21,11 @@ against existing binaries. `--trial SUITE` builds the driver and any necessary
 [test probe](../../scripts/trial-probe.sh). Omit `--case` to run that suite.
 See [case names](main.blood) and the linked sources below. For a
 [full integration run](../../docs/builds.md#reproduce-the-checks), use
-`scripts/test.sh --integration`. It runs the smoke cases within the full suites.
+`scripts/test.sh --integration`. It runs the smoke cases within the full suites. It also runs the extended
+[storage crash simulation](../../pkg/storage/write_tests.blood) and
+[cold fog reopen](../../pkg/engine/stream_tests.blood) separately from
+the process cases. For just the latter use the [original timeout](../../PROGRESS/beta-audit.md)
+with `BLOOD_NO_VERDICT_CACHE=1 scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120`.
 
 For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
 before `--case` to select trusted alternate binary directories. Paths resolve
@@ -77,6 +81,8 @@ Pin the new protocol, fixture, driver and build separately.
 No existing manifest proves those additions.
 
 ## Evidence
+
+The driver wrapper stops if it cannot fingerprint either specification, the compiler or the host. In a Git checkout it must also establish the revision and whether the source is dirty. A source archive is labeled `archive`.
 
 Require exit zero, `complete: true` and every requested case in the run’s
 `manifest.json` under `build/evidence/native/run-*`. Check `inputs.json`,

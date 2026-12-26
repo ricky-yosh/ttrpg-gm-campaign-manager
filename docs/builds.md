@@ -194,7 +194,7 @@ run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 | --- | --- | --- |
 | `focused` | Every pull request | Toolchain and dependency checks, app check, lint, native tests including properties, three focused Presenter model checks, dev and optimized builds, real process smoke |
 | `package` | Manual only | Focused work plus packaging and verification of the downloaded archives |
-| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, supported native probes, packaging and download verification |
+| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
 
 Superseded PR runs cancel. Each platform can produce a verified download
 while the other is still running. Releases require both. If a runner was
@@ -256,7 +256,8 @@ Both suites use the existing dev and release builds. Keep the same
 sequentially on disposable fixtures, including create/save/reopen, recovery,
 owner races, permissions, private output, Pause, reconnect, blanking and rollback.
 Full runs check [evidence hashes](../scripts/ci/integration.py), both render sizes,
-the extended storage simulation and applicable Mac comparisons. See the
+the extended storage simulation, [cold reopen with eight large fog masks](architecture/service-checks.md#contract-and-delivery)
+and applicable Mac comparisons. See the
 [model bounds](../tests/verification/README.md). Run just the affected boundary
 with e.g. `scripts/test.sh --trial ipc` while developing.
 
