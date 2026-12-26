@@ -38,9 +38,10 @@ and [check physical output](../../docs/architecture/display.md) independently.
 - [Schedules](schedules_tests.blood) check both orders of each two-step race
   with zero preemptions. All events conflict on one owner queue. Canceled
   acknowledgements take a final guard step. The pair-specific helper reruns
-  the recognized conflict in reverse. It must match the explicit traces,
-  including both planted failures. Despite the historical test name it
-  prunes nothing. `verify.shrink` locks each failure ID and drops the forced second
+  the recognized conflict in reverse and prunes nothing. Each trace must
+  also match hand-written expectations for both events, including actor,
+  action, cancellation, reply, delivery and post-state. Check both planted
+  failures. `verify.shrink` locks each failure ID and drops the forced second
   choice. Replay must match the enabled actors and every event. These
   are pure schedules. See the [migration comparison](../../docs/audit/concurrency.md)
   for the retained assertions and loss of independent scheduler coverage.

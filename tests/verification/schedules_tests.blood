@@ -3,7 +3,7 @@ namespace verification;
 // Both one-shot actors are enabled initially. Neither blocks, and even a
 // canceled ACK finishes its guard. The second actor is therefore forced.
 @derive(Copy, Eq, Show)
-priv struct Event { priv actor: u64, priv action: Action, priv canceled: bool, priv after: View }
+priv struct Event { priv actor: u64, priv action: Action, priv canceled: bool, priv after: Observation }
 
 @derive(Eq, Show)
 priv struct Schedule { priv enabled_at: Vec<Vec<u64>>, priv events: Vec<Event>, priv failure: str }
@@ -33,8 +33,10 @@ priv fn race(first: u64, loss: bool, mutant: bool) -> Schedule {
                 view.reviewed = true
             }
         }
-        if !canceled || mutant { view = advance(view, a).view }
-        events.push(Event { actor, action: a, canceled, after: view })
+        // Record a canceled guard as a no-op with no delivered frame.
+        let after = if !canceled || mutant { advance(view, a) } else { Observation { view } }
+        view = after.view
+        events.push(Event { actor, action: a, canceled, after })
     }
     let expected = if loss {
         View {}
@@ -47,9 +49,45 @@ priv fn race(first: u64, loss: bool, mutant: bool) -> Schedule {
     Schedule { enabled_at, events, failure }
 }
 
-// Backtrack only when the observed operations conflict on the owner queue.
-// For these two pairs no equivalent ordering can be pruned.
-priv fn reduced_orders(loss: bool, mutant: bool) -> Vec<Schedule> {
+// Hand-specified outcomes, independent of advance and the pair rerun. Check
+// both steps, including the planted failure, so a transient leak cannot hide
+// behind the correct final state or agreement between two identical runs.
+priv fn expected_events(loss: bool, mutant: bool) -> Vec<Vec<Event>> {
+    let promoted = View { mode: .Running, live: .B, pending: true }
+    let acknowledged = View { mode: .Running, live: .B }
+    let stale = View { mode: .Paused, live: .A, next: .B, stale: true }
+    if loss {
+        return [
+            [
+                Event { actor: 0, action: .Ack, canceled: false, after: Observation { view: acknowledged } },
+                Event { actor: 1, action: .Loss, canceled: false, after: Observation {} },
+            ],
+            [
+                Event { actor: 1, action: .Loss, canceled: false, after: Observation {} },
+                Event { actor: 0, action: .Ack, canceled: true,
+                    after: Observation { view: if mutant { acknowledged } else { View {} } } },
+            ],
+        ]
+    }
+    [
+        [
+            Event { actor: 0, action: .Resume, canceled: false, after: Observation { view: promoted, delivery: .B } },
+            Event { actor: 1, action: .CliDependency, canceled: false, after: Observation { view: promoted } },
+        ],
+        [
+            Event { actor: 1, action: .CliDependency, canceled: false, after: Observation { view: stale } },
+            Event { actor: 0, action: .Resume, canceled: false, after: if mutant {
+                Observation { view: promoted, delivery: .B }
+            } else {
+                Observation { view: stale, reply: .Conflict }
+            } },
+        ],
+    ]
+}
+
+// Rerun the reverse order only for the two recognized owner conflicts.
+// This comparison prunes no order and does not schedule threads.
+priv fn rerun_conflicts(loss: bool, mutant: bool) -> Vec<Schedule> {
     let runs: Vec<Schedule> = [race(0, loss, mutant)]
     let a = runs[0].events[0]
     let b = runs[0].events[1]
@@ -77,12 +115,15 @@ impl verify.Judge for RaceJudge {
     }
 }
 
-test "Both serialization orders preserve privacy with and without schedule reduction" {
+test "Both serialization orders match the expected Presenter events" {
     for loss in [false, true] {
         let tag = if loss { "loss.revived" } else { "stale.resumed" }
         for mutant in [false, true] {
             let full: Vec<Schedule> = [race(0, loss, mutant), race(1, loss, mutant)]
-            assert full == reduced_orders(loss, mutant)
+            assert full == rerun_conflicts(loss, mutant)
+            let expected = expected_events(loss, mutant)
+            assert full[0].events == expected[0]
+            assert full[1].events == expected[1]
             assert full[0].enabled_at == [[0, 1], [1]]
             assert full[1].enabled_at == [[0, 1], [0]]
             assert full[0].failure.is_empty()
