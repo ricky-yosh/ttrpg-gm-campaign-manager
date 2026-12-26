@@ -21,6 +21,31 @@ priv fn prepare_art(session: wire.Session, method: str, raw: str, rows: Map<str,
     }
 }
 
+/// Keep the original action as well as the permission for the exact
+/// change Undo will make. Redo repeats the original action, including
+/// after a prior Undo/Redo pair. Self-inverse actions need no second rule.
+priv fn undo_art_action(original: str) -> str {
+    match original {
+        "layer.create" => "layer.remove"
+        "layer.remove" => "layer.create"
+        "layer.group" => "layer.ungroup"
+        "layer.ungroup" => "layer.group"
+        "layer.show" => "layer.hide"
+        "layer.hide" => "layer.show"
+        "layer.lock" => "layer.unlock"
+        "layer.unlock" => "layer.lock"
+        "placement.place" | "placement.duplicate" => "placement.detach"
+        "placement.detach" => "placement.place"
+        _ => ""
+    }
+}
+
+priv fn require_art_change(data: wire.Session, original: str, inverse: str, id: str, field: str, version: str)
+    fails { contract.Problem } {
+    wire.require_access(data, original, id, field, version)?
+    if !inverse.is_empty() { wire.require_access(data, inverse, id, field, version)? }
+}
+
 /// Authorization follows both the retained and current change, including
 /// source versions no longer referenced by a moved or detached placement.
 priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation: Mutation)
@@ -50,25 +75,26 @@ priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation
         wire.require_access(data, "media.use", id, "digest", version)?
         if approval { wire.require_access(data, "media.read", id, "digest", version)? }
     }
+    let inverse = if method == "history.undo" { undo_art_action(original) } else { "" }
     for put in edit.rows {
         let .Some(version) = edit.expected.get_view(put.id) else { fail art_denied() }
         if approval { continue }
         let old = owner.state.rows.lookup(put.id) ?? contract.Row { id: put.id.clone() }
         if put.body == "null" || old.body == "null" {
-            wire.require_access(data, original, put.id, "", version)?
+            require_art_change(data, original, inverse, put.id, "", version)?
             if original == "layer.group" || original == "layer.ungroup" {
                 let body = if put.body == "null" { old.body.clone() } else { put.body.clone() }
                 let group = decode<maps.Layer>(body)?
                 for child in group.children {
                     let .Some(base) = edit.expected.get_view(child) else { fail art_denied() }
-                    wire.require_access(data, original, child, "parent", base)?
+                    require_art_change(data, original, inverse, child, "parent", base)?
                 }
             }
         } else if put.id.starts_with("placement:") && original == "placement.move" {
             let a = decode<maps.Placement>(old.body)?
             let b = decode<maps.Placement>(put.body)?
-            if a.x != b.x { wire.require_access(data, original, put.id, "x", version)? }
-            if a.y != b.y { wire.require_access(data, original, put.id, "y", version)? }
+            if a.x != b.x { require_art_change(data, original, inverse, put.id, "x", version)? }
+            if a.y != b.y { require_art_change(data, original, inverse, put.id, "y", version)? }
         } else {
             let field = if put.id.starts_with("placement:") {
                 if original == "placement.adopt" { "source" } else { "parent" }
@@ -82,7 +108,7 @@ priv fn authorize_art(owner: Owner, session: wire.Session, method: str, mutation
                     _ => "children"
                 }
             }
-            wire.require_access(data, original, put.id, field, version)?
+            require_art_change(data, original, inverse, put.id, field, version)?
         }
     }
     if admission && mutation.target.is_empty() {

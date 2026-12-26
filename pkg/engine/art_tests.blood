@@ -3,7 +3,7 @@ namespace engine
 priv fn art_peer(owner: Owner) -> wire.Session {
     let peer = test_client(owner)
     for grant in ["record.read", "record.write", "media.use", "media.read", "media.upload", "media.attach",
-        "map.create", "layer.create", "layer.rename", "layer.lock", "layer.hide", "source.import",
+        "map.create", "layer.create", "layer.remove", "layer.rename", "layer.lock", "layer.hide", "source.import",
         "source.reimport", "placement.place", "placement.move", "placement.detach", "history.undo", "history.redo"] {
         if !peer.capabilities.contains(grant) { peer.capabilities.push(grant.clone()) }
     }
@@ -83,8 +83,14 @@ test "J1-M.11 rollback, exact retry, missing action, stale inverse and map prote
         resize.expected.insert("map:m", "1")
         assert (try submit(mut owner, peer, resize)).is_err()
         assert (try reverse_key(mut owner, missing, "history.undo", "no", "mill")).is_err()
+        let noUndo = peer.clone()
+        noUndo.capabilities.retain { grant => grant != "history.undo" }
+        assert (try reverse_key(mut owner, noUndo, "history.undo", "undo", "mill")).is_err()
         assert reverse_key(mut owner, peer, "history.undo", "undo", "mill")?.revision == "3"
         assert owner.state.rows.get("stack:m")?.body == "null"
+        let noRedo = peer.clone()
+        noRedo.capabilities.retain { grant => grant != "history.redo" }
+        assert (try reverse_key(mut owner, noRedo, "history.redo", "redo", "undo")).is_err()
         assert reverse_key(mut owner, peer, "history.redo", "redo", "undo")?.revision == "4"
         let _ = save_art(mut owner, peer, "layer.lock", mill_cmd(peer, "lock", "layer:mill"))?
         assert (try reverse_key(mut owner, peer, "history.undo", "stale", "redo")).is_err()
@@ -271,7 +277,7 @@ test "J1-M.11 each named art command restores exact logical rows once in each di
         defer close(move owner)?
         let peer = art_peer(owner)
         peer.capabilities.append_cloned(["layer.reorder", "layer.reparent", "layer.group", "layer.ungroup",
-            "layer.remove", "layer.unlock", "layer.show", "placement.duplicate", "placement.adopt", "placement.transfer"])
+            "layer.unlock", "layer.show", "placement.duplicate", "placement.adopt", "placement.transfer"])
         mill_map(mut owner, peer)?
         let bytes = "P6\n1 1\n255\nabc"
         let digest = vault.digest(bytes)
@@ -448,5 +454,79 @@ test "J1-M.10 identical drawings and row IDs on two maps in each of two campaign
             let _ = collect(owner)?
             assert vault.digest(vault.read(path, hash)?) == hash && take_output(mut owner).is_empty()
         }
+    }
+}
+
+test "J2-S.11 a lock grant cannot unlock through Undo or recover a revoked inverse receipt" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-art-rights-")?
+        defer tmp.close()?
+        let path = tmp.join("watermill.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let local = art_peer(owner)
+        mill_map(mut owner, local)?
+        let create = mill_cmd(local, "mill", "layer:mill")
+        create.name = "Watermill"
+        create.kind = "artwork"
+        let _ = save_art(mut owner, local, "layer.create", create)?
+        let gm = gm_authority(mut owner)?
+        set_restricted(mut owner, gm, true)?
+        let forward = test_client(owner)
+        forward.id = 3
+        forward.caller = "delegate-lock"
+        forward.scope.restricted = true
+        forward.capabilities = ["state.read", "state.write", "record.read", "layer.lock", "history.undo", "history.redo", "receipt.get"]
+        for id in ["map:m", "stack:m", "layer:mill"] {
+            forward.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone() })
+        }
+        for action in ["history.undo", "history.redo", "receipt.get"] {
+            forward.scope.rules.push(wire.Rule { operation: action.clone(), target: "layer:mill" })
+        }
+        forward.scope.rules.push(wire.Rule { operation: "layer.lock", target: "layer:mill", field: "locked" })
+        connected(mut owner, forward)?
+        let _ = save_art(mut owner, forward, "layer.lock", mill_cmd(forward, "lock", "layer:mill"))?
+        let locked = owner.state.rows.clone()
+        let both = forward.clone()
+        both.id = 4
+        both.caller = "delegate-both"
+        both.capabilities.push("layer.unlock")
+        both.scope.rules.push(wire.Rule { operation: "layer.unlock", target: "layer:mill", field: "locked", version: "3" })
+        connected(mut owner, both)?
+        for missing in ["layer.unlock", "layer.lock", "field", "version", "history.undo"] {
+            let peer = both.clone()
+            peer.id = 5
+            peer.caller = "delegate-$missing"
+            if missing == "field" || missing == "version" {
+                let index = peer.scope.rules.len() - 1
+                if missing == "field" { peer.scope.rules[index].field = "shown" }
+                else { peer.scope.rules[index].version = "2" }
+            } else {
+                peer.capabilities.retain { grant => grant != missing }
+                peer.scope.rules.retain { rule => rule.operation != missing }
+            }
+            connected(mut owner, peer)?
+            let .Err(refusal) = try reverse_key(mut owner, peer, "history.undo", "u", "lock") else { assert false; return }
+            assert refusal.kind == "access.denied" && refusal.current.is_empty() && refusal.affected.is_empty()
+            assert revision(owner) == 3 && owner.state.rows == locked && storage.lookup(mut owner.db, "u")?.is_none()
+            assert history.keys(owner.stack, false).contains("lock") && history.keys(owner.stack, true).is_empty()
+            disconnect(mut owner, peer)
+            forget_author(mut owner, peer.caller)
+        }
+        let saved = reverse_key(mut owner, both, "history.undo", "u", "lock")?
+        assert saved.revision == "4" && !maps.tree(owner.state.rows, "map:m")?.layers.get("layer:mill")?.locked
+        assert std.json.encode(reverse_key(mut owner, both, "history.undo", "u", "lock")?) == std.json.encode(saved)
+        assert reverse_key(mut owner, forward, "history.redo", "r", "u")?.revision == "5"
+        assert maps.tree(owner.state.rows, "map:m")?.layers.get("layer:mill")?.locked
+        assert (try reverse_key(mut owner, forward, "history.undo", "again", "r")).is_err()
+        assert (try reverse_key(mut owner, both, "history.undo", "again", "r")).is_err()
+        assert std.json.encode(reverse_key(mut owner, both, "history.undo", "u", "lock")?) == std.json.encode(saved)
+        forget_author(mut owner, both.caller)
+        assert (try reverse_key(mut owner, both, "history.undo", "u", "lock")).is_err()
+        assert (try access_call(mut owner, both, "receipt.get", r#"{"key":"u"}"#)).is_err()
+        assert revision(owner) == 5 && take_output(mut owner).is_empty()
     }
 }
