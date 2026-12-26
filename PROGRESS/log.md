@@ -354,7 +354,8 @@ Power interruption, extensive fault sweeps, energy and performance measurements
 need dedicated fixtures. A loaded 2048-square synthetic transfer once timed
 out before acknowledgement. The receiver stayed blank. The Darwin owner now
 requests a larger socket send buffer without extending the safety deadlines.
-This is no performance or hardware guarantee.
+This is no performance or hardware guarantee. A later [Linux reproduction](render-observer.md)
+separates the lab receiver and capture costs from those hardware checks.
 
 Extended model, schedule and replay work stays outside the routine beta loop.
 The finite Blood model is independent of OS behavior. Generated external

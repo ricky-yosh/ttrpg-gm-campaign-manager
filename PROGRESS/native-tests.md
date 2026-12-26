@@ -6,7 +6,8 @@
 on disposable packages on Linux and [Apple Silicon](#apple-silicon-comparisons).
 The [manual gates](../docs/architecture/gates.md) remain open.
 
-See the [native puzzle migration](native-puzzles.md) for later Mac helper and GM coverage.
+Later runs cover the [large Linux frame](render-observer.md) and the
+[Mac puzzle helper and GM](native-puzzles.md).
 
 ## Comparison
 
