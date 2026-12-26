@@ -19,6 +19,11 @@ workspace. Production manifests have no dependency on the tests or
 
 ## Evidence boundary
 
+The finite still model does not cover public drag or reveal samples, deliberate
+Blank, portrait return or native display loss. Keep these fixtures and tapes
+reproducible. Use a separately pinned extension for [J3-T.5](../../docs/architecture/presenter-checks.md#qualification-and-replay)
+and [check physical output](../../docs/architecture/display.md) independently.
+
 - [The model](model.blood) uses the two opaque 2×2 images from
   [clue-v1](../../docs/architecture/presenter-checks.md). A generation and a
   stage can be absent, current or stale. Dependencies can match or have
@@ -32,11 +37,14 @@ workspace. Production manifests have no dependency on the tests or
   [separate integration checks](../../docs/architecture/presenter-checks.md#test-channels).
 - [Schedules](schedules_tests.blood) check both orders of each two-step race
   with zero preemptions. All events conflict on one owner queue. Canceled
-  acknowledgements take a final guard step. Backtracking on each observed
-  conflict must reproduce both explicit orders, including the two planted
+  acknowledgements take a final guard step. The pair-specific helper reruns
+  the recognized conflict in reverse and prunes nothing. Each trace must
+  also match hand-written expectations for both events, including actor,
+  action, cancellation, reply, delivery and post-state. Check both planted
   failures. `verify.shrink` locks each failure ID and drops the forced second
   choice. Replay must match the enabled actors and every event. These
-  are pure schedules.
+  are pure schedules. See the [migration comparison](../../docs/audit/concurrency.md)
+  for the retained assertions and loss of independent scheduler coverage.
 - [Walks](walk_tests.blood) supplement 128 model trials of at most 64 steps
   with 1,024 in-memory trials from seeds 0 through 1,023, each with at most
   16 actions after an acknowledged A. Every accepted promotion waits for

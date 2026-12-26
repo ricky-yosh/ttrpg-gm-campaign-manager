@@ -3,6 +3,12 @@
 [Process trials](README.md) · [Manual gates](../../docs/architecture/gates.md)
 
 See [local Apple Silicon results](../../PROGRESS/native-tests.md#apple-silicon-comparisons).
+These nine pairs preserve migration evidence for hidden or synthetic runs.
+No pair qualifies [multi-host routing](../../docs/architecture/audience-route.md),
+active gestures, portrait return or a visible frame. Keep the old comparisons
+reproducible. Add [new cases](../../docs/architecture/live-checks.md) under
+their own IDs and pair them with [physical observations](../../docs/architecture/display.md#physical-checks).
+
 Keep each reference until its replacement
 agrees on the same checkout, compiler, app builds and synthetic inputs.
 Use an unprivileged account with Metal and both [builds](../../docs/builds.md#build-and-run).

@@ -57,7 +57,7 @@ separately. Apple explains why Tab alone can miss elements on a Mac.
   ring, accessible link name and the same summary or status as a description.
   Provide a VoiceOver **Preview** action independent of pointer position.
   Never take focus. The card has no controls or extra tab stop.
-- **Stay.** Keep one card inside the private GM window. Preserve a continuous
+- **Stay.** Keep one card inside the originating private GM host. Bind it to the tab, editor and host generation. Dismiss on transfer, concealment or workspace change. Ignore stale callbacks. Preserve a continuous
   pointer path onto it. Keep it open without a reading timeout while hovered
   or focused. Reposition or shorten it before covering the trigger, focus
   ring or caret. Keep text legible at enlarged sizes. Use no motion or fades
@@ -70,14 +70,14 @@ separately. Apple explains why Tab alone can miss elements on a Mac.
   access and opens the record directly, even before the card appears.
   **Back** returns to the source, restoring its draft, focus, selection,
   caret and scroll. If the source disappeared, keep any conflict for review
-  and fall back to Records. Keep one [return point](../design/README.md#d30).
+  and fall back to Records. Keep one [return point](../design/README.md#d30) for the initiating editor. A [destination chooser](../design/ux-editors.md#ux34) is proposed.
 
 Preview never changes the route, focus, scroll, group selection, draft bytes
 or guards. During input method composition hide the card, let the input
 method handle Return and Escape and defer navigation until a fresh action.
 Keep [local and incoming edits](sync.md#protect-the-draft) distinct. For a
 dirty target label the preview **Saved version**. Opening it resumes the
-existing draft. Draft-only records stay available through the draft editor.
+existing draft in the chosen editor. With several dirty copies, identify the destination before changing focus. Preserve all other buffers. Draft-only records stay available through the draft editor.
 
 ## Resolve against one committed state
 

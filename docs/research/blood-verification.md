@@ -1,7 +1,7 @@
 # Does released Blood cover the planned Tear pilot?
 
 [Verification plan](../architecture/verification.md) · **Blood replaced the proposed Tear host.**
-These Mac probes cover the released testing primitives. See [native process trials](../../tests/native/README.md)
+The Mac and Linux probes cover the released testing primitives. See [native process trials](../../tests/native/README.md)
 for the app and [Gate E](../architecture/presenter-checks.md#qualification-and-replay)
 for the separate generated replay requirement.
 
@@ -14,11 +14,12 @@ for the separate generated replay requirement.
 | Reduce and replay external failures | [ShrinkCursor](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/std/tape/shrink.blood#L94-L155) proposes and accepts simpler tapes. The caller must check failure identity, [strict consumption](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/std/tape.blood#L130-L148) and fresh external state. The [native child test](blood-process.md) demonstrated this separation on a short sequence. |
 | Host setup, cleanup, real actions and fault injection | One [integration driver](../architecture/presenter-checks.md#drive-real-processes) launches real clients and owner. Keep [test-only Debug](../architecture/debug.md) separate. No token recreates a database or verifies the audience display. |
 
-Blood also supports [history checking](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/verify/linear.blood#L3-L31). The old
-`pkg/verify/conc.blood` explorers are absent in v0.0.23. Our
+Blood also supports [history checking](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/verify/linear.blood#L3-L31). The [v0.0.23 API diff](https://github.com/anomalyco/blood/releases/download/v0.0.23/api-diff.txt)
+removes `verify.explore_dfs`, `verify.explore_dpor` and `verify.shrink_choices`.
+The SDK no longer includes `pkg/verify/conc.blood`. Our
 [Presenter schedules](../../tests/verification/schedules_tests.blood) enumerate both
 orders of each conflicting pair and use `verify.shrink` on the planted failures.
-Backtracking covers only the two named conflicts. It prunes no orders and
+The reverse-order check covers only the two named conflicts. It prunes no orders and
 does not qualify a general partial-order reduction algorithm. Use
 [process trials](../../tests/native/README.md) for actual concurrency.
 Inspect the
@@ -45,8 +46,9 @@ if the Blood driver fails. This comparison used Tear source, without running it.
 
 ## Reproduce the release checks
 
-On 2026-12-26 UTC with the [macOS arm64 setup](blood-macos.md), Blood
-`0.0.23 (#d1b78d0b, store vintage #ce5d0f30)`, use a new disposable directory.
+Use a fresh disposable directory. The 2026-12-26 UTC runs used Blood 0.0.23,
+store `ce5d0f30`, on [macOS arm64](blood-macos.md) (`d1b78d0b`) and
+[Linux x86-64](blood-linux.md#observed-on-2026-12-26) (`304e45c1`).
 The [release](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
 pins the source. Copy the package with its [test manifest](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/verify/package.blood)
 into a small workspace. Use the installed standard library for this check.
@@ -70,10 +72,10 @@ cd "$work"
 )
 ```
 
-Default, forced native and release each executed and passed the same 299
+On each host, default, forced native and release each executed and passed 299
 upstream tests with zero skips or refusals. The [interactive pipe test](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/std/sys/process/io_tests.blood#L106-L159)
-passed 1/1. The [Linux starter](blood-linux.md) and [Linux application trials](../../PROGRESS/native-tests.md)
-do not qualify the [Linux runner](../../PROGRESS/queue.md#blood-verification).
+passed 1/1. The [Linux record](../../PROGRESS/log.md#linux-toolchain-and-race-controls)
+separates local probes from [CI and process qualification](../../PROGRESS/queue.md#blood-verification).
 
 For a negative control, run `blood new hello` here. Append the
 [pagination example](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/README.md#find-a-pagination-error)
@@ -86,7 +88,7 @@ blood test --replay 'bt1_31_hello.all rows fit on the pages_0_535' --engine vm
 blood test --replay 'bt1_31_hello.all rows fit on the pages_0_1' --engine vm
 ```
 
-The VM found `525 < 535` and reduced the input in 14 of 192 probes.
+On both hosts the VM found `525 < 535` and reduced the input in 14 of 192 probes.
 The unseeded greeting was skipped by the seed filter. The printed rerun
 used the reduced token. The reduced token reproduced `0 < 1` twice.
 

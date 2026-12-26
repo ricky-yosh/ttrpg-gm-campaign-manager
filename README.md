@@ -51,12 +51,14 @@ and [process trials](tests/native/README.md). Maintainers can
   [Undo and Redo](docs/architecture/history.md) last for one campaign owner
   session. Bounded Activity can survive reopening.
 - Run encounters on [maps](docs/architecture/map-edits.md) with grids, pins,
-  tokens and fog. Preview token drags locally and commit one undoable move
-  on release. Send one batch of changed row spans per fog stroke.
+  tokens and fog. Keep private gestures local until release. Commit one
+  undoable move or one batch of changed fog rows per changed gesture.
 - [Planned native editing](docs/architecture/matrix.md#native-editing)
-  adds independent map layers, terrain painting, linked-record previews
-  and private proposals for GM review. These workflows await implementation.
-- Extend the same [Map tab](docs/architecture/map-authoring.md) so GMs and
+  adds [private workspaces](docs/architecture/workspaces.md), independent
+  editors, detached windows, linked-record previews and private proposals.
+  [Scoped CLI editing](docs/architecture/map-access.md), transparent PNGs,
+  independent map layers and terrain painting also await implementation.
+- Extend the same [Map editor](docs/architecture/map-authoring.md) so GMs and
   agents can build, revise and clean up maps. The [proposed design](docs/architecture/map-decision.md)
   keeps buildings editable, refits modular roads and separates accepting a
   change from publishing it to the table.
@@ -65,9 +67,17 @@ and [process trials](tests/native/README.md). Maintainers can
   without moving focus, losing drafts or publishing. [Follow](docs/architecture/follow.md)
   controls feedback.
 - Keep GM data private by default. [Pause](docs/architecture/presenter.md)
-  holds Live while the GM stages Next. Resume reveals only the reviewed frame.
+  holds the last published frame while the GM stages Next. Resume reveals
+  only the reviewed frame.
   An unchanged player frame requires no app redraws. Safety stops override Pause.
-  After display loss or restart, stay blank until the GM re-arms and publishes.
+  After unsafe routing or restart, stay blank until the GM re-arms and publishes.
+- The [Live Play target](docs/architecture/live-play.md) adds deliberate
+  public motion, measurement and progressive reveal on a reviewed scene.
+  Deliberate Blank keeps the session open and requires fresh review and Publish.
+  [NPC portraits](docs/architecture/npc-projection.md) start image-only. A public
+  name or alias requires explicit approval.
+  These controls and [two private displays plus a projector](docs/architecture/audience-route.md)
+  are pending. The beta publishes stills.
 - Play [Nine Lanterns or Rune Pairs](docs/beta.md#run-a-private-puzzle)
   privately. Reuse a [Blood puzzle package](docs/puzzle-authoring.md) with
   different clues and presets across campaigns. Only the GM can stage a still.
@@ -81,7 +91,9 @@ Start with the [queue](PROGRESS/queue.md#requirements). Click a title or run
 `python3 scripts/check-coverage.py --focus Q18` with that Q ID. The
 [matrix](docs/architecture/matrix.md) links the owner, [design references](docs/design/README.md),
 code, tests and [acceptance cases](docs/architecture/journeys.md).
-Use the [progress guide](PROGRESS/README.md) to find and record evidence.
+Compare the [source audit](docs/audit/README.md) with the
+[studio decisions](docs/design/revisions.md). Use the [progress guide](PROGRESS/README.md)
+to find and record evidence.
 
 [Architecture](docs/architecture/README.md) · [Milestones](docs/architecture/milestones.md) · [Open choices](docs/architecture/matrix.md#open-choices) · [Agent guide](AGENTS.md)
 

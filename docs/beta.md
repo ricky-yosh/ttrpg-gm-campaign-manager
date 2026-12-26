@@ -2,6 +2,8 @@
 
 [Download](builds.md#download-a-build) · [Build from source](../README.md#build-from-source) · [CLI examples](../cmd/campaign/README.md) · [Coverage and limits](../PROGRESS/README.md)
 
+This guide describes the [current application](audit/README.md). [Workspaces](architecture/workspaces.md), detached editors and [public gesture feedback](architecture/live-play.md) are future changes.
+
 ## Open a new table
 
 Start with one private display and a disposable campaign on local storage.
@@ -41,14 +43,14 @@ Neither action erases backups.
 
 Use **Map → Import image**, choose a PNG, JPEG or binary P6 PPM, then choose
 **New map**. The original stays untouched. The [image limits and conversions](../cmd/campaign/README.md#attach-artwork-to-a-new-map)
-also apply in the GM window. For an existing, unlinked private map, **Replace
+also apply in the GM window. This beta flattens PNG onto white. Keep the source for [future reimport](architecture/source-art.md). For an existing, unlinked private map, **Replace
 image** requires matching dimensions. Save any intended attachments before
 using **Settings → Remove unused artwork**. That permanent operation can
 remove imported files that were never attached.
 
 - Use **Details** for map settings. Create pins and tokens in **Records**.
   Choose their map, position and linked record. **Move** previews a drag.
-  Release commits the move. Escape cancels a pending gesture.
+  The drag preview stays private. Release commits the move. Escape cancels a pending gesture.
 - Choose **Reveal** or **Conceal** and add a concealed fog layer if needed.
   Release commits the changed cells as one stroke. Check the fog at the
   intended zoom. A revealed cell can expose anything painted into the image.
@@ -92,18 +94,23 @@ keeps the cues static. Changes still arrive with Follow off.
 audience. Use the main display for the GM and exactly one independent external
 display in extended mode. Turn off mirroring and notifications. Leave a neutral
 desktop underneath the player window. The beta refuses ambiguous routing,
-including mirrored and extra displays, even during setup.
+including mirrored and extra displays, even during setup. It assumes the main
+screen is private. Verify that yourself before opening a package. The beta
+cannot confirm physical black or shield a private desktop under the player.
+[Three-display routing](architecture/audience-route.md) is pending.
 
 1. In **Presenter**, check the display arrangement and choose **Start blank**.
+   Visually confirm black on the actual receiver. Stop if the route is wrong.
 2. Select a saved record or map with eligible public content. Choose **Stage
    saved selection**. Inspect **Next** for private text and baked-in map
    details. If anything is wrong, change the source and stage again.
-3. Choose **I reviewed these pixels**, then **Publish Next**. The separate
-   player process receives the approved image.
-4. **Pause** holds Live. Prepare a new Next, review it and **Resume with Next**.
+3. Choose **I reviewed these pixels**, then **Publish Next** to queue the
+   approved image. Wait for **Awaiting player** to clear and check the
+   receiver. A [GM thumbnail](audit/presentation.md#follow-a-reveal) can change before delivery.
+4. In this beta **Pause** holds the last acknowledged image. Prepare a new Next, review it and **Resume with Next**.
    **Continue current** discards Next. If a source edit makes Next stale,
    stage and review a fresh copy.
-5. **Stop** blanks output. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
+5. **Stop** ends output. The planned [**Blank** control](architecture/presenter.md#serialized-transitions) will keep the session open and require fresh review and Publish. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
    clears Live, Next and approvals, even during Pause. After a stop, reopening
    or reconnecting leaves the player blank. Restore GM control if needed,
    check the displays and repeat steps 1–3.

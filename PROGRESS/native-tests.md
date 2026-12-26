@@ -6,7 +6,8 @@
 on disposable packages on Linux and [Apple Silicon](#apple-silicon-comparisons).
 The [manual gates](../docs/architecture/gates.md) remain open.
 
-See the [native puzzle migration](native-puzzles.md) for later Mac helper and GM coverage.
+Later runs cover the [Blood 0.0.23 Linux suite](linux-native.md),
+[large frame failures](render-observer.md) and [Mac puzzle helper and GM](native-puzzles.md).
 
 ## Comparison
 
@@ -74,6 +75,10 @@ of bsqlite. Neither adapter ships. Existing [models](../tests/verification/READM
 keep their own evidence requirements.
 
 ## Apple Silicon comparisons
+
+These are the original driver comparisons. For the subsequent v0.0.23
+rerun see [the upgrade record](log.md#blood-v0023). Neither run exercises
+[authorized motion](../docs/architecture/live-checks.md) or proves physical safety.
 
 On macOS 27.3.1 arm64 with Metal, Blood v0.0.19 `54f5e63e`, one job and
 verdict caching off, the [paired trials](../tests/native/mac-comparison.md)

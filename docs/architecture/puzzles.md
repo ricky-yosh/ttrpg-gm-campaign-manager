@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · [Author a package](../puzzle-authoring.md) · [GM workflow](../beta.md#run-a-private-puzzle)
 
-**The GM chooses a puzzle and operates it privately.** The Mac helper runs one game per process. Only a separate explicit [Presenter action](presenter.md#serialized-transitions) can deliver a reviewed board. A campaign can store setups and private results. It never stores executable code or game progress.
+**The GM chooses a puzzle and operates it privately.** The Mac helper runs one game per process. Only a separate explicit [Presenter action](presenter.md#serialized-transitions) can deliver a reviewed board. [Live Play](live-play.md) grants no authority to stream puzzle moves. A campaign can store setups and private results. It never stores executable code or game progress.
 
 ## Beta runtime
 

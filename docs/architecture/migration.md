@@ -23,12 +23,13 @@ The [older headless contract](https://github.com/ricky-yosh/ttrpg-gm-campaign-ma
 
 ### Future native editing data
 
-[Saved layers and tiles](model.md#saved-map-artwork) and [durable offers](record-proposals.md#save-once)
+[Alpha-capable sources](source-art.md), [saved layers and tiles](model.md#saved-map-artwork) and [durable offers](record-proposals.md#save-once)
 require explicit format and schema admission. The [current writer](../../pkg/storage/state.blood)
 checks exact tables. Fence out older writers before they can change a new
 package. Test wrong versions, unknown tables, broken offer and receipt links,
 invalid trees and damaged tile inventories on closed synthetic copies.
 Require refusal or quarantine without silently dropping unknown data.
+Keep original P6 bytes and hashes. A flattened image stays opaque. Never guess which white pixels were transparent. Only explicit reimport from a surviving source can restore alpha.
 No upgrade path gains approval through these requirements.
 
 On ordinary reopen validate saved copy identities, order, lock and visibility,

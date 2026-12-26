@@ -4,7 +4,7 @@
 
 ## Open and pin Activity
 
-Click the visible search at the top of the GM window or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one panel or focus the existing one. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work in the current window. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restoration, pin persistence across launches and Zoom](../research/workspace.md) remain research.
+Click the visible search at the top of the GM window or focus it with the keyboard, type **Agent Activity**, then choose the result or press Enter. Open one Activity panel in the invoking workspace or move native focus to its existing instance. There is no dedicated Activity button. **Pin Activity** keeps the live, filtered list beside the work in this workspace only. It never follows the GM to another workspace. New matching entries keep arriving while the GM writes. Pinning never freezes a comparison. [Layout restore](windows.md#window-lifetime-and-restart) and [Maximize](workspaces.md#navigate-and-change-shape) are accepted targets. Automatic Activity pin recall remains [research](../research/workspace.md).
 
 The panel reads [retained Activity](history.md) with human, agent and unfiltered views. Unknown actors remain visible unfiltered. Respect the current filter, scroll position and selected change. Check [both sides of retained changes](history.md#historical-access) before displaying any details or calculating a ghost. Recheck on replay and dismiss details on lost access or clear.
 
@@ -24,7 +24,7 @@ Leave keyboard focus, search text, selection, caret, scroll, camera and layout u
 
 Proposed [map drafts](map-apply.md) stay outside Activity. Offer review through command search in the same Map. Once accepted, show one retained transaction for the edit and its repairs. Reuse [history filtering](audit.md#filter-before-paging). Never recreate a proposal from a historical summary.
 
-The GM can inspect a row and explicitly choose **Show on Map**. Reuse the canonical Map tab or open it once if closed. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If either footprint is clipped or offscreen, show the coordinates as text.
+The GM can inspect a row and explicitly choose **Show on Map**. Use the invoking workspace’s selected Map view, else its last active eligible Map, else open one on request. If the destination is ambiguous, let the GM choose. Reuse that tab on repeated replay. Other [Map instances](workspaces.md) keep their own framing and selections. Preserve the draft and return position. Never recenter automatically. Replay the retained origin and destination as labeled, temporary overlays at the existing framing. If either footprint is clipped or offscreen, show the coordinates as text.
 
 **Back** restores the original pane, focus, map, selected marker and framing from the first replay. Repeated replay keeps the same return position. [Revalidate against current records](../../pkg/gmmap/state.blood), clamp pan after a resize and fit changed geometry. If the original board is unavailable, warn the GM and use the current valid view. Never resurrect deleted rows or restore an old player frame.
 

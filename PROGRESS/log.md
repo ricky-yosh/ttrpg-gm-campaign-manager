@@ -9,6 +9,50 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Linux toolchain and race controls
+
+**Local observations, 2026-12-26 UTC.** Debian 13 x86-64-v3, glibc 2.41,
+Clang and LLD 19.1.7, OpenSSL 3.5.7 and Python 3.12.14.
+The [missing pin](#audit-baseline-after-pr-28) was an unprepared checkout.
+The [project bootstrap](../docs/research/blood-linux.md#observed-on-2026-12-26)
+and `scripts/prepare.sh` succeeded from upstream and from verified archive
+cache. No dependency changes. At `c372a696` and `a44048f9` both offline locks
+remained empty and byte-identical. The five package trees matched the SDK,
+including all 18 [verification pins](../tests/verification/verify.sha256).
+
+| Blood 0.0.23 input | SHA-256 |
+| --- | --- |
+| [Linux x86-64 release](../scripts/bootstrap-blood.sh) | `22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a` |
+| Compiler `304e45c1`, store `ce5d0f30` | `94a976eface5c6d2aa6e47ecc67791e0efbd041c6cc01b56c430428855e3d654` |
+| [SDK f3fc22cb](../scripts/blood-sources.sh) | `c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9` |
+
+The run used one worker and disabled verdict caching. The runner and child
+probes used the disposable examples from `c372a696`.
+
+- [Runner](../docs/research/blood-verification.md#reproduce-the-release-checks)
+  passed 299/299 in each of default, native and release, plus native pipe 1/1.
+  The seed 0 pagination fault and exact replays exited 1 as expected.
+  Original `525 < 535`, reduced `0 < 1` twice. The seed filter excluded only
+  the unrelated greeting. The linked commands retain both tokens.
+- [Child](../docs/research/blood-process.md) passed 1/1 native and 1/1 release.
+  Each replayed `bt1_4_echo_0_2_1_2` twice. A runner tape parameter plus
+  process effects was refused in both modes (exit 2), as documented.
+  This runner constraint leaves [generated app replay](../docs/architecture/gates.md) separate.
+- For the [schedule control](../docs/audit/concurrency.md) at `a44048f9`,
+  we injected a duplicate B on `s.pending && a is .CliDependency` in disposable copies.
+  Old focused tests at `c372a696` passed 3/3 despite the fault. The new
+  forward event check failed as required (2/3 passed). On unmodified inputs
+  `scripts/verify-models.sh --focused` passed 3/3 and the full script passed 7/7.
+  This recovers independent event expectations for two pairs only.
+
+The [full local runs](linux-native.md) cover the Linux application, both CLIs,
+fixed Presenter cases and extracted packages. See the [large frame failure](render-observer.md)
+and [linked libraries](linux-dependencies.md) before reusing these results.
+
+Local logs are retained outside the checkout under `gm-blood23-evidence/log`
+(`environment`, `lib`, `pins`, `races`). [Matching CI](../docs/architecture/verification.md#what-counts),
+recorded histories and physical output remain open.
+
 ## Blood v0.0.23
 
 Local upgrade from `fee80628` on 2026-12-26 UTC, macOS 27.3.1 arm64,
@@ -63,6 +107,57 @@ both here and on the unchanged base. The design catalog omits 69 tracked
 media files. A disposable copy containing just the 61 catalogued assets
 passed the validator and all 13 tests. The original media and validator
 were unchanged.
+
+## Audit baseline after PR 28
+
+At `11a7071` (Linux x86-64), the [hosted plan](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51871620798/job/160369941586)
+stopped before either platform suite on the design inventory. Local links passed,
+coverage rejected 267 unindexed paths and the two focus tests failed out of 13.
+The earlier 69 count above describes the earlier working set. The [race audit](../docs/audit/concurrency.md)
+compares `b6cb04b` and `11a7071` by source. The Mac totals above belong to the
+reported build. At that time the audit checkout lacked its reports, the v0.0.23 compiler and SDK.
+`scripts/blood --version` stopped at that missing pin. [Subsequent Linux setup](#linux-toolchain-and-race-controls) used the required release.
+`python3 -I scripts/puzzles.py --check` and 28 Python checks under `scripts/ci`
+passed on the baseline. Neither exercises the application.
+The isolated audit follows the merged v0.0.23 pin. Do not reuse an older
+worktree’s v0.0.19 wrapper, prepared SDK or verdicts.
+
+## Approved player controls
+
+**GM decision, 2026-12-26 UTC.** [Pause](../docs/architecture/presenter.md#serialized-transitions)
+holds the last publication. Deliberate Blank hides it without ending the
+session. Fresh review and explicit Publish are required to show content again.
+[NPC portraits](../docs/architecture/npc-projection.md) start image-only.
+A public name or alias requires separate opt-in and approval with the image.
+
+This resolves `return-policy` and `name-default` for [Q26](queue.md#q26),
+[Q60](queue.md#q60) and [Q61](queue.md#q61). [J3-V.4–6](../docs/architecture/live-checks.md#ordering-and-loss)
+and [J3-D.10–11](../docs/architecture/display.md#live-map-checks) remain
+pending. Existing still-scene tests cannot verify these additions.
+
+## Pre-implementation UI audit
+
+**2026-12-26 UTC, Linux x86-64.** [Application source](../docs/audit/README.md)
+at `11a7071`. The [concurrency comparison](../docs/audit/concurrency.md),
+[catalog](../docs/design/inventory.md), private layout, presentation and
+map contracts through `fcd77c11` change documentation and its checks only.
+
+- Compared all 328 input paths to their tracked bytes and the separate
+  recovery copy. [Full decode](../docs/design/inventory.md#review-beyond-hashes)
+  with Pillow 13.0.0 and FFmpeg/ffprobe 7.1.5 found 240 distinct readable
+  files. [Disposition and provenance](../docs/design/sources.tsv) preserve
+  all inputs, including the 88 aliases. No product archive was built.
+- Python 3.12.14, Git 2.56.1. The [three documentation checks](../docs/builds.md#reproduce-the-checks)
+  passed at `fcd77c11` with 61 requirements, 125 explicit cases, seven
+  clue steps, six gates, 260 queue rows, 118 design IDs, 240 media files,
+  105 Markdown files and 20 validator tests. This resolves the two local
+  validator regressions recorded above. It says nothing about a new CI run.
+- [Private workspace checks](../docs/architecture/workspace-checks.md),
+  [authorized public movement and portrait tests](../docs/architecture/live-checks.md),
+  [scoped map editing](../docs/architecture/map-access.md#scoped-map-checks) and
+  [alpha tests](../docs/architecture/source-art.md#transparent-import-checks)
+  are plans. No new app execution, physical projector, battery, VoiceOver or
+  distribution result. Preserve earlier evidence only at its original scope.
 
 ## Native Blood puzzles
 
@@ -263,7 +358,8 @@ Power interruption, extensive fault sweeps, energy and performance measurements
 need dedicated fixtures. A loaded 2048-square synthetic transfer once timed
 out before acknowledgement. The receiver stayed blank. The Darwin owner now
 requests a larger socket send buffer without extending the safety deadlines.
-This is no performance or hardware guarantee.
+This is no performance or hardware guarantee. A later [Linux reproduction](render-observer.md)
+separates the lab receiver and capture costs from those hardware checks.
 
 Extended model, schedule and replay work stays outside the routine beta loop.
 The finite Blood model is independent of OS behavior. Generated external

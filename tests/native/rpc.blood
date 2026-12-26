@@ -10,6 +10,14 @@ priv fn hello() -> J {
     json(r#"{"major":1,"minor":0,"packageId":"","nonce":"","campaign":"","epoch":"","capabilities":[],"proof":""}"#)
 }
 priv fn error_kind(reply: J) -> str { reply.get("error").get("data").text("kind") }
+priv fn render_failure(method: str, error: str) -> J {
+    let methods: Vec<str> = ["presenter.start","presenter.status","presenter.renew","presenter.stage","presenter.preview",
+        "presenter.review","presenter.publish","presenter.pause","presenter.resume","presenter.continue","presenter.stop"]
+    let errors: Vec<str> = ["presenter.state","presenter.delivery","presenter.pending","conflict.version",
+        "access.denied","invalid.params","limit.exceeded","method.not_found"]
+    obj().s("method",if methods.contains(method) { method } else { "unknown" })
+        .s("error",if error.is_empty() { "none" } else if errors.contains(error) { error } else { "unknown" })
+}
 priv fn decode(line: str, cap: u64) -> J {
     assert line.ends_with("\n") && line.len() <= cap+1 && !line.contains("\r") && line.lines().len() == 1
     json(line)
@@ -47,6 +55,7 @@ pub struct Peer {
     immediate: bool = false,
     media_id: str = "",
     presenter_id: str = "",
+    presenter_method: str = "",
 }
 priv fn peer(fd: i32, role: str) -> Peer {
     Peer { reader: Stream { fd }, role: role.clone() }
@@ -84,6 +93,7 @@ pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> st
             // Keep approval identity and scheduling. Never retain the source
             // record, private preview plane or arbitrary rejected parameters.
             p.presenter_id = id.clone()
+            p.presenter_method = method.clone()
             let safe = observed_fields(params,["generation","stage","digest","deadline","offset"])
             event("gm-command",safe.s("method",method).s("id",id))
         }
@@ -112,7 +122,11 @@ pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.
             }
         }
         if id == p.presenter_id {
+            if got != error && env("TRIAL_SUITE") == "render" {
+                event("render-presenter-failure",render_failure(p.presenter_method,got))
+            }
             p.presenter_id = ""
+            p.presenter_method = ""
             let fields: Vec<str> = ["generation","mode","frame","live","pending","stage","digest","width","height","reviewed","stale","offset"]
             event("presenter",observed_fields(reply.or("result",obj()),fields).s("id",id).s("error",got))
         }

@@ -21,7 +21,11 @@ against existing binaries. `--trial SUITE` builds the driver and any necessary
 [test probe](../../scripts/trial-probe.sh). Omit `--case` to run that suite.
 See [case names](main.blood) and the linked sources below. For a
 [full integration run](../../docs/builds.md#reproduce-the-checks), use
-`scripts/test.sh --integration`. It runs the smoke cases within the full suites.
+`scripts/test.sh --integration`. It runs the smoke cases within the full suites. It also runs the extended
+[storage crash simulation](../../pkg/storage/write_tests.blood) and
+[cold fog reopen](../../pkg/engine/stream_tests.blood) separately from
+the process cases. For just the latter use the [original timeout](../../PROGRESS/beta-audit.md)
+with `BLOOD_NO_VERDICT_CACHE=1 scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120`.
 
 For comparisons such as `--trial history`, put `--dev DIR` and `--release DIR`
 before `--case` to select trusted alternate binary directories. Paths resolve
@@ -64,7 +68,36 @@ revokes play before a fresh game and a separate private note save.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
+## Future Live trials
+
+Keep the existing [clue cases](reveal.blood), [lease](lease.blood),
+[card and map pixels](render.blood) and [hidden puzzle sequence](mac.blood)
+as controls. The [ordered receiver](screen.blood) and [capture](capture.blood)
+need independent observations of black readiness, sample sequence,
+applied holds, cancellation and ambiguous swaps before
+[J3-V.1–6](../../docs/architecture/live-checks.md) can run.
+Preserve the seven still steps and their historical capture format.
+Pin the new protocol, fixture, driver and build separately.
+No existing manifest proves those additions.
+
+## Large render captures
+
+[The lab receiver](../../cmd/labowner/receiver.blood) emits inline pixels
+through one chunk. Above that threshold it hashes the decoded RGB bytes.
+It checks the original frame and lease limit across the simulated swap.
+[The driver](capture.blood) reads ahead at most one bounded frame of full
+chunk pairs in render trials. It checks every line in order, reconstructs
+the pixels and independently verifies the hash. A blank while waiting for
+delivery still fails. Timestamps mark reads on the observation channel.
+`ackCaptureNs` starts just before Publish or Resume, after preparing the
+expected plane, and ends when the driver reads the ACK. A mismatched
+Presenter reply records a timestamp and allowlisted method and error kind
+before the assertion. Unknown values stay private. These observations
+cannot establish physical display latency or a hardware ACK.
+
 ## Evidence
+
+The driver wrapper stops if it cannot fingerprint either specification, the compiler or the host. In a Git checkout it must also establish the revision and whether the source is dirty. A source archive is labeled `archive`.
 
 Require exit zero, `complete: true` and every requested case in the run’s
 `manifest.json` under `build/evidence/native/run-*`. Check `inputs.json`,

@@ -70,7 +70,8 @@ The pinned [Rune package](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
-puzzle delivery are unsupported. The headless tests give no desktop evidence.
+puzzle delivery are unsupported. The [optional offscreen tests](../PROGRESS/rune-linux.md)
+exercise GM logic and the chooser. They give no desktop qualification.
 
 ## Development checkout
 
@@ -80,7 +81,7 @@ and `scripts/blood --version`. Use Python 3 and **Blood v0.0.23**.
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
   with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
 - **Linux headless** — On x86-64-v3 or ARM64, use Clang, OpenSSL headers
-  and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-22).
+  and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-26).
   [Ubuntu 24.04 CI](../.github/workflows/campaign.yml) uses Clang 18, LLD 18,
   `libssl-dev` and `/usr/lib/llvm-18/bin` first on PATH.
 
@@ -194,7 +195,7 @@ run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 | --- | --- | --- |
 | `focused` | Every pull request | Toolchain and dependency checks, app check, lint, native tests including properties, three focused Presenter model checks, dev and optimized builds, real process smoke |
 | `package` | Manual only | Focused work plus packaging and verification of the downloaded archives |
-| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, supported native probes, packaging and download verification |
+| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
 
 Superseded PR runs cancel. Each platform can produce a verified download
 while the other is still running. Releases require both. If a runner was
@@ -229,7 +230,7 @@ python3 -B scripts/test-coverage.py
 The [coverage check](../scripts/check-coverage.py) compares requirement IDs,
 scope, acceptance links and queue dependencies. It checks both directions
 between the [matrix](architecture/matrix.md) and [catalog](design/README.md),
-including the PNG and MP4 inventory. Use `--focus Q18` with a requirement ID
+including each PNG and MP4, its [original mapping](design/inventory.md) and its digest. The catalog is development evidence. Keep it outside all [distribution archives](../scripts/ci/distribution.py). Media decoding is a separate audit check. Use `--focus Q18` with a requirement ID
 to print one feature after validation. These checks give no runtime credit.
 
 For focused app checks, start with a clean [development checkout](#development-checkout).
@@ -256,7 +257,8 @@ Both suites use the existing dev and release builds. Keep the same
 sequentially on disposable fixtures, including create/save/reopen, recovery,
 owner races, permissions, private output, Pause, reconnect, blanking and rollback.
 Full runs check [evidence hashes](../scripts/ci/integration.py), both render sizes,
-the extended storage simulation and applicable Mac comparisons. See the
+the extended storage simulation, [cold reopen with eight large fog masks](architecture/service-checks.md#contract-and-delivery)
+and applicable Mac comparisons. See the
 [model bounds](../tests/verification/README.md). Run just the affected boundary
 with e.g. `scripts/test.sh --trial ipc` while developing.
 
@@ -314,6 +316,7 @@ remain separate from automated results.
   and the Ubuntu packages providing the linked Linux libraries. The runner
   explicitly updates glibc and OpenSSL before building and scanning. The native
   scan reports findings and blocks high or critical issues with available fixes.
+  See the [local Ubuntu and Debian results](../PROGRESS/linux-dependencies.md).
 - Blood packages and vendored native code have no comprehensive advisory
   coverage here. Apple system frameworks and a user's installed Linux libraries
   are outside the hosted scan. Review upstream changes and OS security updates

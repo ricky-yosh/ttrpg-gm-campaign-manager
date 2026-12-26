@@ -19,6 +19,14 @@ by ID and timestamp where available. List exploratory ideas and unsupported
 controls separately. If a reference is missing, flag the gap, leave that
 comparison open and still test the approved behavior.
 
+For every affected state, record expected initial, intermediate and final
+observations. Include a failing or denied path and recovery. Vary pointer and
+keyboard input, width, scale, reduced motion and permission during use.
+Check focus, drafts, caret, selection and camera. For durable changes add
+reopen, lost reply, Undo and Redo. Explain inapplicable checks. Capture
+private and audience states separately. No screenshot proves silence between
+frames. Use the [delivery oracle](live-checks.md) for active public input.
+
 1. **Compare screenshots.** Capture the running Mac app in each approved
    state. Match each reference’s exact state at a comparable viewport.
    Record the build, OS, viewport dimensions, scale, disposable synthetic
@@ -94,15 +102,18 @@ Keep them independent of app transitions, serializers and sanitizers.
 - For longer walks, use `Spec.walk` or `Spec.campaign` over the same model.
   Track mandatory paths before generation and check hits after observation.
   A pure walk establishes model reachability. Only generated trials on the
-  real system count for [J3-T.2, J3-T.3 and J3-T.4](presenter-checks.md#qualification-and-replay).
+  real system count for [J3-T.2–5](presenter-checks.md#qualification-and-replay).
+  Keep the proposed structural case separate from the accepted ones.
 
 ## Concurrency
 
-Explore both orders of dependency edit and Resume, and loss racing an
+The [v0.0.23 audit](../audit/concurrency.md) bounds the existing result to two
+one-shot pairs. Explore both orders of dependency edit and Resume, and loss racing an
 acknowledgement. Enumerate the [two possible serializations](../../tests/verification/schedules_tests.blood)
-of each pair. Both actors conflict on the owner queue. Compare the reverse
-order selected for each conflict against the exhaustive traces, including
-planted faults. Neither order may be pruned. Validate any future reduction
+of each pair. Both actors conflict on the owner queue. Compare the pair-specific
+rerun with the two explicit orders, including planted faults. Independently
+specify each step’s actor, action, cancellation, reply, delivery and post-state.
+An extra delivery must fail even when final state agrees. Neither order may be pruned. Validate any future reduction
 against exhaustive runs before relying on it. Retain the failure identity
 through shrinking and replay. Declare conflicts,
 blocked and cancelled actions, deadlock detection and all bounds. Repeat

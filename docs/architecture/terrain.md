@@ -16,10 +16,9 @@ can adjust neighbors to match connections. Here a stroke stops at its footprint.
 - **Target.** Select one drawable terrain leaf in the [map tree](map-layers.md#choose-an-edit-target).
   The leaf and every ancestor must be visible to the GM and unlocked in saved
   state. Groups pass through. Name the target and any block. Never switch silently.
-- **Texture.** Pick a named [admitted RGB8 P6 image](../../cmd/campaign/README.md#attach-artwork-to-a-new-map).
-  Preview the stored repeat. PNG transparency has already been flattened
-  onto white at import. Pin the campaign version, dimensions, digest, origin
-  and use restrictions.
+- **Texture.** Pick an [admitted source](source-art.md). Preview its repeat
+  with transparency intact. Pin the campaign version, dimensions, format,
+  digest, origin and use restrictions.
   Reject missing or corrupt textures. Erase needs no selected texture.
 - **Ownership.** Keep immutable bytes in each package. Replacements create
   versions for future strokes. Give copies independent IDs and permissions.
@@ -55,21 +54,24 @@ transition at zero softness. Use exact distance until rounding. Following
 apply coverage once per stroke. Only a new stroke builds on that paint.
 
 **Paint or erase.** Repeat [as in GIMP](https://docs.gimp.org/3.0/en/gimp-tool-clone.html).
-Anchor at map zero across tiles and strokes. Take opaque color `T` at
-`(x mod width, y mod height)` using texture dimensions.
-Decode [sRGB](https://www.w3.org/TR/css-color-4/) to linear light. For
-premultiplied leaf RGBA `P` at press, use [Porter–Duff compositing](https://www.w3.org/TR/compositing-1/).
+Anchor at map zero across tiles and strokes. Sample straight linear
+RGB `T` with alpha `t` at `(x mod width, y mod height)` using texture
+dimensions. Opaque P6 has `t = 1`. For premultiplied leaf RGBA `P` at
+press use [Porter–Duff compositing](https://www.w3.org/TR/compositing-1/).
 
 | Operation | New premultiplied sample | Effect |
 | --- | --- | --- |
-| Paint · source-over | `a × (T,1) + (1−a) × P` | Full coverage replaces the pixel. |
+| Paint · source-over | `b × (T,1) + (1−b) × P`, where `b = a × t` | A transparent texel contributes nothing. |
 | Erase · destination-out | `(1−a) × P` | Reveal lower layers without touching them. |
 
-Quantize coverage and decoded color to integers in 0–65535, nearest with ties
-up. For each result channel evaluate the weighted sum in wide integers and
-round once after dividing by 65535. Zero alpha requires zero RGB. Use
-[the same composition and conversions](map-layers.md#draw-in-a-reproducible-order)
-in preview, commit and reopen.
+Quantize coverage and decoded straight color to integers in 0–65535,
+nearest with ties up. Expand alpha bytes by 257. Compute effective Paint
+coverage by multiplying quantized coverage by expanded alpha and rounding
+after division by 65535. For each result channel evaluate the weighted sum
+in wide integers and round once after dividing by 65535. Use the same
+rounding throughout. Zero alpha requires zero RGB. Follow the [same conversions](map-layers.md#draw-in-a-reproducible-order) in preview, commit
+and reopen. Check [partial alpha](source-art.md#transparent-import-checks)
+separately from the opaque example below.
 
 <details>
 <summary>How to settle a rounding tie</summary>
@@ -145,11 +147,11 @@ typical path gives no credit for those cases. Timing remains unqualified.
 
 Keep previews out of Save, Stage, Activity and owner traffic. Cancel on Escape,
 loss of capture, focus or connection, leaving the map, changed settings,
-tool, transform or target, invalid release or no net pixel change. Submit once
-via [trusted GM control](rpc.md#trusted-gm-calls) with the same current
-[target checks](map-layers.md#guard-each-change) as layers and the
-[required media grant](rpc.md#private-editing-access). Deny ordinary CLI discovery
-and execution of paint, erase and their reversals. Block generic write bypasses.
+tool, transform or target, invalid release or no net pixel change. Submit once.
+The GM data client and authorized ordinary CLI share [target checks](map-layers.md#guard-each-change)
+and [scoped operations](map-access.md) for Paint, Erase and each reversal.
+Require media write even when reusing installed bytes. Accept bounded
+paths, never caller-supplied tile replacements.
 
 1. The [owner](owner.md) checks authority and [receipts](save.md#commit-protocol)
    before versions. Return the original result only for exact retries.
@@ -188,5 +190,6 @@ for changed content. Keep exposed ground opaque until eligible. Apply
 opaque fog and [raster limits](../../pkg/artwork/raster.blood).
 Recheck versions, order, coverage and eligibility on [Publish or Resume](presenter.md#serialized-transitions).
 Send only reviewed flattened pixels. Changed dependencies invalidate Next.
-Live stays fixed until approved delivery or a [safety stop](presenter.md#idle-and-reconnect).
+Painting never supplies new Live content. Cancel any affected active gesture [safely](live-delivery.md#cancel-fence-or-stop). [Live Play](live-play.md) uses only pinned
+approved material. [Safety stops](presenter.md#idle-and-reconnect) override Pause.
 Keep paths, strokes, textures and previews out of [diagnostics](diagnostics.md).

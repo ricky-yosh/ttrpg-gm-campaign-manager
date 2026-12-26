@@ -2,6 +2,8 @@
 """Check the progress graph, design catalog and local architecture contracts."""
 
 import argparse
+import csv
+import hashlib
 from graphlib import TopologicalSorter
 from pathlib import Path
 import re
@@ -96,65 +98,201 @@ def compare(label, actual, expected):
             f"{label} missing {sorted(expected - actual)}, unexpected {sorted(actual - expected)}")
 
 
-def design_catalog(folder):
-    """Index media and backlinks from the catalog without a second asset list."""
-    entries, routes, media = {}, set(), set()
-    for key, stills, clip, note in rows(folder / "README.md", "ID", 4):
-        anchor = f'<a name="d{key}"></a>'
-        require(re.fullmatch(r"\d{2,}", key) and key not in entries and stills.startswith(anchor),
-                f"Invalid or duplicate design ID or anchor: {key}")
-        stills = stills.removeprefix(anchor)
-        require((stills, clip) != ("—", "—"), f"Design {key} has no media")
-        for cell, directory, suffix in ((stills, "ui-images", "png"), (clip, "ux-videos", "mp4")):
-            if cell == "—":
-                continue
-            files = LINK.findall(cell)
-            require(files and not LINK.sub("", cell).strip(" ·"),
-                    f"Design {key} needs linked {suffix} media")
-            for _, asset in files:
-                path = folder / asset
-                require(re.fullmatch(rf"{directory}/[^/]+/{key}[a-z]?-[^/]+\.{suffix}", asset)
-                        and path.resolve() == path and path.is_file() and asset not in media,
-                        f"Design {key} missing, mismatched or repeated asset: {asset}")
-                media.add(asset)
-        links, _, limits = note.partition("<br>")
-        targets = LINK.findall(links)
-        require(targets and not LINK.sub("", links).strip(" ·") and limits.strip(),
-                f"Design {key} needs a route and limits")
-        for label, dest in targets:
-            if label == "Explore":
-                require(LINK.fullmatch(links), f"Design {key} cannot also map to a requirement")
-                fragment = "references-awaiting-review"
+# Immutable path, size and SHA-256 triples of the 328 imports at 11a7071.
+# Catalog routes, scope and locations can change without rewriting this witness.
+IMPORTS = "10ccfa2447babed9e9ce9c443dd7adde89b06ce743dd97066fa11018ee889d0b"
+DISPOSITIONS = {"approved", "proposed", "superseded", "conflict", "evidence pending"}
+SHARED = "ui-images/live/Shell-live-projector.png"
+
+
+NUMBERED = "ux-videos/02 UX videos/Numbered studies/"
+
+
+def check_motion(source, key, revision, label):
+    number = re.search(r"UX-?(\d{2})\b", Path(source).name)
+    require(number and key == "UX-" + number[1] and label.endswith(" · " + revision),
+            f"Wrong interaction or edition for {source}")
+
+
+def provenance(folder, media, fingerprint=IMPORTS, motions=None):
+    """Check every import against the actual canonical bytes, including aliases."""
+    path = folder / "sources.tsv"
+    require(path.resolve() == path and path.is_file(), "Missing regular design provenance file")
+    originals, primary, hashes, aliases = {}, {}, {}, {}
+    with path.open(encoding="utf-8", newline="") as stream:
+        table = csv.reader(stream, delimiter="\t")
+        fields = "original bytes sha256 revision canonical mapping references disposition reason"
+        require(next(table, []) == fields.split(), "Invalid design provenance header")
+        for row in table:
+            require(len(row) == 9 and all(s.strip() == s and s for s in row),
+                    f"sources.tsv:{table.line_num} malformed disposition")
+            source, size, digest, revision, asset, mapping, refs, status, _ = row
+            require(source not in originals and asset in media, f"Ambiguous or unknown source: {source}")
+            require(mapping in {"keep", "alias"} and status in DISPOSITIONS,
+                    f"Invalid disposition for {source}")
+            require(size.isdecimal() and int(size) > 0 and re.fullmatch("[0-9a-f]{64}", digest),
+                    f"Invalid source size or digest: {source}")
+            require(refs == " ".join(sorted(media[asset])), f"Wrong reference scope for {source}")
+            require(hashes.setdefault(digest, asset) == asset, f"Duplicate canonical bytes: {asset}")
+            originals[source] = size, digest
+            if mapping == "keep":
+                require(asset not in primary, f"Ambiguous canonical source: {asset}")
+                primary[asset] = size, digest
             else:
-                require(re.fullmatch(r"Q\d+", label), f"Design {key} invalid route {label}")
-                fragment = label.lower()
-            require(dest == f"../architecture/matrix.md#{fragment}" and (label, key) not in routes,
-                    f"Design {key} invalid or repeated link to {label}")
-            routes.add((label, key))
-        entries[key] = stills, clip, limits
-    inventory = {path.relative_to(folder).as_posix() for path in folder.rglob("*")
-                 if path.suffix.lower() in {".png", ".mp4"}}
-    compare("Design assets", media, inventory)
+                aliases[source] = asset
+            if source.startswith(("ui-images/01 UI images/", NUMBERED)):
+                expected = Path(source).parent.name
+            elif source.startswith("ux-videos/02 UX videos/Original motion studies/"):
+                expected = "Original"
+            else:
+                expected = "v3 loose" if source.startswith("ui-images/0") else "catalog"
+            require(revision == expected, f"Wrong edition for {source}")
+            if source.startswith(NUMBERED):
+                check_motion(source, refs, revision, (motions or {}).get(asset, ""))
+            elif revision == "catalog":
+                require(source == asset and mapping == "keep", f"Moved original deep link: {source}")
+            if revision in {"v6", "v6.1 NPC"} and source.endswith(".png"):
+                require(Path(source).name == Path(asset).name, f"Wrong Live state for {source}")
+    compare("Canonical sources", primary.keys(), media.keys())
+    for source, asset in aliases.items():
+        require(originals[source] == primary[asset], f"Alias bytes differ from {asset}: {source}")
+    for asset, (size, digest) in primary.items():
+        data = (folder / asset).read_bytes()
+        require(len(data) == int(size) and hashlib.sha256(data).hexdigest() == digest,
+                f"Design bytes differ from source: {asset}")
+    baseline = "".join(f"{p}\t{n}\t{h}\n" for p, (n, h) in sorted(originals.items()))
+    require(hashlib.sha256(baseline.encode()).hexdigest() == fingerprint,
+            "Original design inventory differs from the verified import")
+
+
+def catalog_media(folder, key, study, stills, clip, media):
+    for cell, directory, suffix in ((stills, "ui-images", "png"), (clip, "ux-videos", "mp4")):
+        if cell == "—":
+            continue
+        files = LINK.findall(cell)
+        require(files and not LINK.sub("", cell).strip(" ·"),
+                f"Design {key} needs linked {suffix} media")
+        for label, asset in files:
+            path = folder / asset
+            prefix = key + r"[a-z]?-" if not study else ""
+            if study and suffix == "mp4":
+                prefix = ("UX81" if key == "UX-81" else key) + "-"
+            require(re.fullmatch(rf"{directory}/[\w-]+/{prefix}[\w-]+\.{suffix}", asset)
+                    and path.resolve() == path and path.is_file() and path.stat().st_mode & 0o444,
+                    f"Design {key} missing or mismatched asset: {asset}")
+            require(key not in media.get(asset, set()) and (asset not in media or asset == SHARED),
+                    f"Design {key} repeated asset: {asset}")
+            media.setdefault(asset, set()).add(key)
+            if study and suffix == "png":
+                check_state(key, label, path.name)
+
+
+def design_catalog(folder):
+    """Original IDs and UX IDs are separate. A shared state needs an explicit scope."""
+    entries, routes, media, motions = {}, set(), {}, {}
+    pages = [folder / "README.md", *sorted(folder.glob("ux-*.md"))]
+    for page in pages:
+        study = page.name != "README.md"
+        for key, stills, clip, note in rows(page, "ID", 4):
+            number = r"(?:0[1-9]|[1-9][0-9]+)"
+            valid = "UX-" + number if study else number
+            slug = key.lower().replace("-", "") if study else "d" + key
+            anchor = f'<a name="{slug}"></a>'
+            require(re.fullmatch(valid, key) and key not in entries and stills.startswith(anchor),
+                    f"Invalid or duplicate design ID or anchor: {key}")
+            stills = stills.removeprefix(anchor)
+            require((stills, clip) != ("—", "—"), f"Design {key} has no media")
+            if study:
+                motion = LINK.fullmatch(clip)
+                require(motion, f"{key} needs one motion study")
+                motions[motion[2]] = motion[1]
+            catalog_media(folder, key, study, stills, clip, media)
+            links, _, limits = note.partition("<br>")
+            targets = LINK.findall(links)
+            require(targets and not LINK.sub("", links).strip(" ·") and limits.strip(),
+                    f"Design {key} needs a route and limits")
+            for label, dest in targets:
+                if label == "Explore":
+                    require(LINK.fullmatch(links), f"Design {key} cannot also map to a requirement")
+                    fragment = "references-awaiting-review"
+                else:
+                    require(re.fullmatch(r"Q\d+", label), f"Design {key} invalid route {label}")
+                    fragment = label.lower()
+                require(dest == f"../architecture/matrix.md#{fragment}" and (label, key) not in routes,
+                        f"Design {key} invalid or repeated link to {label}")
+                routes.add((label, key))
+            entries[key] = stills, clip, limits, page.name
+    inventory = set()
+    for path in folder.rglob("*"):
+        asset = path.relative_to(folder)
+        require(not path.is_symlink(), f"Symlink in design library: {asset}")
+        if path.is_file() and (asset.parts[0] in {"ui-images", "ux-videos"}
+                               or path.suffix.lower() in {".png", ".mp4", ".zip", ".pdf"}):
+            inventory.add(asset.as_posix())
+    compare("Design assets", media.keys(), inventory)
+    if folder == DESIGN or (folder / "sources.tsv").exists():
+        expected = {f"{i:02}" for i in range(1, 38)} | {f"UX-{i:02}" for i in range(1, 82)}
+        require(expected <= entries.keys(), f"Missing stable designs {sorted(expected - entries.keys())}")
+        compare("Shared village", media.get(SHARED, set()), {"UX-50", "UX-52", "UX-55"})
+        provenance(folder, media, motions=motions)
+        check_pairs(media)
     return entries, routes, len(media)
 
 
-def design_ids(name, cell):
+def check_pairs(media):
+    pairs = {"73": "v2-18", "77": "v2-19", "54": "v2-28", "75": "Pause-proof",
+             "78": "Distance", "79": "Area", "80": "Rally"}
+    for number, stem in pairs.items():
+        for suffix in ("", "-projector"):
+            path = f"ui-images/live/{stem}{suffix}.png"
+            require(media.get(path) == {f"UX-{number}"}, f"Missing or mismatched pair: {path}")
+    for number, stem in (("50", "v3-50"), ("52", "v2-21"), ("55", "Shell-live"),
+                         ("81", "UX81-GM"), ("81", "UX81-Portrait"), ("81", "UX81-Named")):
+        require(media.get(f"ui-images/live/{stem}.png") == {f"UX-{number}"},
+                f"Missing or mismatched Live state: {stem}")
+
+
+def check_state(key, label, file):
+    """A blank output is a positive assertion. GM and audience cannot trade places."""
+    exact = {"v2-28-projector.png": "Audience blank", "UX81-Portrait.png": "Audience portrait only",
+             "UX81-Named.png": "Audience named", "UX81-GM.png": "GM preview"}
+    if file in exact:
+        require(label == exact[file], f"{key} mislabeled {file}")
+    elif file.endswith("-projector.png"):
+        require(label == ("Audience shared" if key in {"UX-50", "UX-52"} else "Audience"),
+                f"{key} mislabeled projector")
+    elif file in {"v2-18.png", "v2-19.png", "v2-21.png", "v2-28.png", "v3-50.png",
+                  "Pause-proof.png", "Shell-live.png", "Area.png", "Distance.png", "Rally.png"}:
+        require(label == f"GM {Path(file).stem}", f"{key} mislabeled GM state")
+    else:
+        require(not label.lower().startswith("audience"), f"{key} mislabeled private state")
+
+
+def design_ids(name, cell, catalog=None):
     ids = set()
+    require(not re.search(r"\bUX-\d+\b", LINK.sub("", cell)), f"{name} needs linked UX references")
     for key, dest in LINK.findall(cell):
-        if key.isdecimal() or dest.startswith("../design/README.md#d"):
-            require(key.isdecimal() and dest == f"../design/README.md#d{key}" and key not in ids,
+        if key.isdecimal() or key.startswith("UX-") or dest.startswith("../design/"):
+            require(catalog is None or key in catalog, f"{name} unknown design ID: {key}")
+            page = catalog[key][3] if catalog is not None else "README.md"
+            fragment = key.lower().replace("-", "") if key.startswith("UX-") else f"d{key}"
+            require(re.fullmatch(r"(?:UX-)?[0-9]{2,}", key)
+                    and dest == f"../design/{page}#{fragment}" and key not in ids,
                     f"{name} invalid or repeated design link: {key} → {dest}")
             ids.add(key)
     return ids
 
 
-def exploratory_ids(path):
-    review = False
+def exploratory_ids(path, catalog=None):
+    review, seen = False, set()
     for _, line in lines(path):
         if line.startswith("#"):
             review = line == "### References awaiting review"
         if review and line.startswith("- "):
-            yield from design_ids("Explore", line)
+            for key in design_ids("Explore", line, catalog):
+                require(key not in seen, f"Repeated Explore link: {key}")
+                seen.add(key)
+                yield key
 
 
 def queue_title(name, cell):
@@ -210,10 +348,10 @@ def show_requirement(name, selected, queue, designs):
     print(f"[Scope](docs/architecture/matrix.md#{name.lower()}) {scope} · "
           f"[Queue](PROGRESS/queue.md#{name.lower()}) {state}")
     print("\n## Contract and references\n\n" + relative_links(matrix, owner))
-    for key in sorted(design_ids(name, owner)):
-        stills, clip, limits = designs[key]
+    for key in sorted(design_ids(name, owner, designs)):
+        stills, clip, limits, page = designs[key]
         assets = " · ".join(cell for cell in (stills, clip) if cell != "—")
-        print(relative_links(DESIGN / "README.md", f"\n- {key} · {assets} — {limits}"))
+        print(relative_links(DESIGN / page, f"\n- {key} · {assets} — {limits}"))
     if has_gui(surfaces):
         print("\n[UI completion procedure](docs/architecture/verification.md#ui-completion)")
     print("\n## Implementation and tests\n")
@@ -271,7 +409,7 @@ def check(focus=None):
 
     matrix_path = DOCS / "matrix.md"
     designs, backlinks, media = design_catalog(DESIGN)
-    routes = {("Explore", key) for key in exploratory_ids(matrix_path)}
+    routes = {("Explore", key) for key in exploratory_ids(matrix_path, designs)}
     matrix, covered = set(), set()
     selected = None
     for first, owner, surfaces, checks, tests in rows(matrix_path, "Requirement", 5):
@@ -283,7 +421,7 @@ def check(focus=None):
         if name == focus:
             selected = title, owner, surfaces, checks, tests
         check_row(name, scope, route, owner, surfaces)
-        refs = design_ids(name, owner)
+        refs = design_ids(name, owner, designs)
         if has_gui(surfaces):
             require(bool(refs) != owner.endswith(("<br>No reference", "<br>No visual target")),
                     f"{name} must link designs or identify a reference gap")

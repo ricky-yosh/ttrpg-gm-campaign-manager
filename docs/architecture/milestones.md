@@ -24,6 +24,8 @@ and [artwork, backup and restore](storage-checks.md#cli-artwork-and-backup)
 in regular CLI acceptance on both targets. Keep these results separate from
 the Mac window checks below.
 
+**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and [Pause and Blank fences](presenter.md#serialized-transitions). Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and then qualify [image-only portraits, opt-in captions and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
+
 **Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.
 After E require [generated paths](presenter-checks.md#qualification-and-replay)
@@ -38,28 +40,16 @@ connects it to the owner. Keep manual acceptance separate from implementation.
 
 - **Mac editing.** After both CLIs, headless Presenter and R, check the [launcher, Records, Map, encounter, reversal and cleanup workflows](journeys.md#j1-mac-editing). Record [visual comparisons and behavior tests](verification.md#ui-completion) for each affected UI, including proposed workflows under review. Keep their scope unchanged.
 - **Shared editing.** With the same prerequisites run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat [Pause, edits and Resume](journeys.md#gm-publication) with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
-- **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
+- **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Include [three displays, visible motion and portrait return](display.md#live-map-checks) after the new host and sink checks. Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
 - **Puzzle and Copy acceptance.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 
 Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.
 
 ### Native UI foundation
 
-[Q58](matrix.md#q58) is a requirement for the **next UI run**. Give the GM
-window semantic design tokens for color, typography, spacing, radii and
-motion. Let screens customize reusable primitives by role, content and state.
-Keep keyboard operation, accessible names, focus, contrast, non-color cues
-and reduced motion consistent under theming and local customization.
-Cover default, hover, focus, pressed, selected, disabled, pending, error
-and conflict states where applicable. Appearance changes must preserve
-drafts and permissions and leave reviewed player pixels alone.
-
-Use [theme contexts](https://www.designtokens.org/tr/2025.10/resolver/) and
-[Mac accessibility preferences](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor)
-as references. Choose values, component APIs, tooling and visual direction
-during that run. No catalog image specifies the foundation or promises a
-theme editor. [Compare two running workflows](journeys.md#j2-native-ui)
-before claiming reuse. This work leaves the current GUI and its gates intact.
+1. Preserve the [existing source paths](../audit/README.md). Probe [R](gates.md) with two hosts and late callbacks before integration. Before detaching replace the fixed window binding with a [private host registry](windows.md) and prove safe placement while hidden. Never loosen the two-screen limit on its own.
+2. Apply [shared primitives and accessible roles](visuals.md) across Records and Map for [Q58](matrix.md#q58). Run [J2-U.1](journeys.md#j2-native-ui) before claiming reuse. Connect stable editor identities and the shared client before allowing independent drafts on one row.
+3. Exercise [Q59 workspaces](workspaces.md) and [Q03 native hosts](windows.md) in [J2-U.2–8](workspace-checks.md). The [host registry](../../PROGRESS/queue.md#prerequisites) and J2-U.6 precede detach. Q03 and Q59 share the resulting witnesses. A single-window split can proceed independently. Repeat command search, conflict review, replay and private editing with hidden and detached siblings. Keep the [physical display gate](display.md) separate.
 
 ## Linked records and review
 
@@ -77,13 +67,14 @@ These accepted workflows can proceed independently. Keep the existing
 
 ## Layers and terrain
 
-1. With the trusted test GM, prove [Q54](matrix.md#q54) on flat maps.
+1. Qualify caller binding, per-operation discovery, guards, media rights and [scoped ordinary commands](map-access.md#scoped-map-checks) as each becomes available. Check [alpha admission, transfer and reopen](source-art.md#transparent-import-checks) before depending on transparent inputs.
+2. With the CLI and trusted test GM, prove [Q54](matrix.md#q54) on flat maps.
    Verify [ordering, independent copies, rollback and recovery](map-art-checks.md#watermill-fixture).
-   Deny ordinary writes to layers and keep live map commands working.
-2. Build [Q55](matrix.md#q55) on those targets. Compare with the
+   Permit authorized private edits. Deny ungranted changes, public eligibility and structural Apply through the ordinary path.
+3. Build [Q55](matrix.md#q55) on those targets. Compare with the
    [independent raster](map-art-checks.md#stroke-oracle), including
    clipping, mixed textures, lost replies and offline reopen.
-3. For each workflow, check [public pixels](map-art-checks.md#player-pixels)
+4. For each workflow, check [public pixels](map-art-checks.md#player-pixels)
    at the ordered sink before [Mac interaction and performance](map-art-checks.md#visible-map-editing).
    Layers can qualify separately from paint. Neither depends on structural
    authoring or a library.

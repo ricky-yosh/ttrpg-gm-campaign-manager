@@ -1,0 +1,40 @@
+namespace labowner;
+
+test "inline one chunk and independently hash larger decoded planes" {
+    provide { std.mem.Arena, vault.Native } {
+        let widths: Vec<u64> = [255, 256, 257]
+        for width in widths {
+            let rgb = std.slice.new<u8>(width * 128 * 3, 171)
+            let swap = swap_record(width, 128, rgb, false)
+            assert swap.width == width && swap.height == 128 && !swap.redraw
+            if width <= 256 {
+                assert swap.rgbHash.is_empty() && swap.pixels == std.enc.hex_str(rgb)
+            } else {
+                assert swap.pixels.is_empty() && swap.rgbHash == std.enc.hex_32(std.crypto.sha256(rgb))
+            }
+        }
+    }
+}
+
+priv fn test_digest(s: str) -> str { std.enc.hex_32(std.crypto.sha256(s)) }
+
+test "the display handoff guard rejects the first instant of frame or lease expiry" {
+    let leases: Vec<u64> = [1500, 5100]
+    for until in leases {
+        let receiver = presenter.Receiver.new()
+        let token = "00000000000000000000000000000001"
+        let lease = presenter.Lease { generation: token.clone(), deadline: until }
+        let chunk = presenter.Chunk {
+            generation: token, frame: 1, deadline: 2100, digest: test_digest("RGB8/1/1/0000ff"),
+            width: 1, height: 1, offset: 0, pixels: "0000ff",
+        }
+        let _ = presenter.receive(mut receiver, "${std.json.encode(lease)}\n", 100, test_digest)?
+        let show = presenter.receive(mut receiver, "${std.json.encode(chunk)}\n", 100, test_digest)?
+        assert !show.ack.is_empty()
+        let limit = presenter.deadline(receiver)
+        assert limit == std.num.min(until, 2100)
+        assert timely(mut receiver, limit, limit - 1)
+        assert presenter.deadline(receiver) == until
+        assert !timely(mut receiver, limit, limit)
+    }
+}

@@ -54,9 +54,18 @@ def check(root, files):
     failures = []
     for path in files:
         path = path.resolve()
+        row_ids = set()
         for number, line in markdown_lines(path):
+            if line.startswith("|"):
+                for anchor in ROW_ANCHOR.findall(line):
+                    if anchor in row_ids:
+                        failures.append((path.relative_to(root), number, "#" + anchor, "duplicate row anchor"))
+                    row_ids.add(anchor)
             for raw in LINK.findall(line):
                 url = urlsplit(raw)
+                if url.scheme == "file" or url.path.startswith("/") and not (url.scheme or url.netloc):
+                    failures.append((path.relative_to(root), number, raw, "absolute local path"))
+                    continue
                 if url.scheme or url.netloc:
                     continue
                 dest = (path.parent / unquote(url.path)).resolve() if url.path else path

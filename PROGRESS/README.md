@@ -6,12 +6,19 @@
 
 1. Find the feature in the [dependency queue](queue.md#requirements). Read its scope, state, prerequisites and evidence by target. A missing qualification limits what you can claim. Independent beta work can continue.
 2. Click the title to open its [matrix row](../docs/architecture/matrix.md), or run `python3 scripts/check-coverage.py --focus Q18` with that Q ID. Follow the owning contract, design references, implementation and tests to the acceptance cases. For UI work, use the [comparison procedure](../docs/architecture/verification.md#ui-completion).
-3. Choose a [focused check](../docs/architecture/verification.md) for the change. For a process boundary, use the [native trial index](../tests/native/README.md) with matching builds. Use disposable synthetic fixtures only.
+3. Read the [source walk](../docs/audit/README.md) and [edition decisions](../docs/design/revisions.md) before copying a layout or changing an old test. For example, [Q33](queue.md#q33) is still private. [Q60](queue.md#q60) adds a distinct public path.
+4. Choose a [focused check](../docs/architecture/verification.md) for the change. For a process boundary, use the [native trial index](../tests/native/README.md) with matching builds. Use disposable synthetic fixtures only.
 
 ## Find a run
 
 | Question | Evidence |
 | --- | --- |
+| Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
+| What passed on both x86-64 Linux targets? | [Native tests, process trials, archives and limits](linux-native.md) |
+| Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
+| What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
+| Which extra Rune tests ran offscreen? | [Linux prerequisites, first failures and rerun](rune-linux.md) |
+| What did the UI audit establish? | [Source and design checks](log.md#pre-implementation-ui-audit) · [Blood migration limits](../docs/audit/concurrency.md) |
 | Which regressions did the beta audit reproduce? | [Linux fixes, checks and an unexplained refusal](beta-audit.md) |
 | Did the native process drivers reproduce earlier observations? | [Linux trials](native-tests.md) · [Apple Silicon comparisons](native-tests.md#apple-silicon-comparisons) |
 | What did the Mac helper and hidden GM window exercise? | [Native puzzle checks](native-puzzles.md#integrated-mac-checks) · [Qualification limits](native-puzzles.md#qualification-limits) |

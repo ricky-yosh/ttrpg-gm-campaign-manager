@@ -30,7 +30,7 @@ On submission, offer the attached trusted GM window a separate review bound to o
 
 ## Apply once
 
-Propose GM confirmation over the trusted channel for structural Apply and reversals, even with no player display attached. An agent may propose, never self-approve. Ordinary writes and generic batches must not bypass this check. Map approval grants no Presenter rights.
+Propose GM confirmation over the trusted channel for structural Apply and reversals, even with no player display attached. An agent may propose, never self-approve. [Ordinary layer and paint authority](map-access.md) grants no structural approval. Ordinary writes and generic batches must not bypass this check. Map approval grants no Presenter rights.
 
 1. Require current GM authority and check the [operation receipt](save.md#commit-protocol) first, even after a lost reply or expired plan. Bind the key to the exact reviewed command, version and digest. Return only the original commit result on an exact retry. Never replay the edit or revive the proposal. Reject changed input under that key. After owner restart, a missing receipt requires a new plan and review.
 2. For a new write, require a live matching plan. Inside the serialized transaction recheck owner-derived guards on both sites, geometry, parts, assets, links, junctions, occupancy, exclusions and gate state. Guard membership and absence as well as existing rows. A shop attaching halfway along the old approach must invalidate its removal even if neither endpoint changed. An unrelated note need not conflict.

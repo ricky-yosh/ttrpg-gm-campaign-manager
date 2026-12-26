@@ -45,10 +45,7 @@ pub fn Screen.finish(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     event("render-complete",report)
     report
 }
-pub fn Screen.observe(mut s: Screen, phase: str, pixels: str, start: bool, began: u64, digest: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    let frame = if pixels.is_empty() { 0 } else { s.frame+1 }
-    let redraw = digest != s.live
-    let view = Plane { frame, pixels: pixels.clone(), width: s.width, height: s.height, redraw }
+pub fn Screen.observe(mut s: Screen, phase: str, view: Plane, start: bool, began: u64, digest: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let boundary = OS.ns()
     let seen = s.trial.expect(view,start)
     let done = OS.ns()
@@ -71,10 +68,10 @@ pub fn Screen.observe(mut s: Screen, phase: str, pixels: str, start: bool, began
     let entry = obj().s("fixture",s.label).s("phase",phase).n("barrierNs",done-boundary)
         .n("leaseCount",leases).n("leaseBytes",lease_bytes).n("frameBytes",frame_bytes).n("ackBytes",ack_bytes)
     if began != 0 { assert ack >= began; entry = entry.n("ackCaptureNs",ack-began) }
-    if !pixels.is_empty() {
+    if !view.pixels.is_empty() {
         s.live = digest.clone()
-        s.frame = frame
-        s.deliveries.push(obj().s("phase",phase).n("frame",frame).s("digest",digest).n("chunks",chunks).put("redraw",flag(redraw)))
+        s.frame = view.frame
+        s.deliveries.push(obj().s("phase",phase).n("frame",view.frame).s("digest",digest).n("chunks",chunks).put("redraw",flag(view.redraw)))
     }
     s.record(phase,seen)
     let status = s.trial.status()
@@ -83,7 +80,7 @@ pub fn Screen.observe(mut s: Screen, phase: str, pixels: str, start: bool, began
     event("render-phase",entry)
     status
 }
-pub fn Screen.check(mut s: Screen, phase: str) -> J needs { OS, std.sys.Fs, std.sys.Env } { s.observe(phase,"",false,0,"") }
+pub fn Screen.check(mut s: Screen, phase: str) -> J needs { OS, std.sys.Fs, std.sys.Env } { s.observe(phase,Plane {},false,0,"") }
 pub fn Screen.start(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
     let status = s.trial.start()
     assert status.text("generation") != s.generation
@@ -91,7 +88,7 @@ pub fn Screen.start(mut s: Screen) needs { OS, std.sys.Fs, std.sys.Env } {
     s.frame = 0
     s.live = ""
     s.previous = ""
-    let _ = s.observe("start","",true,0,"")
+    let _ = s.observe("start",Plane {},true,0,"")
 }
 pub fn Screen.preview(mut s: Screen, source: str, expected: str) -> (J,str) needs { OS, std.sys.Fs, std.sys.Env } {
     let began = OS.ns()
@@ -128,10 +125,13 @@ pub fn Screen.stage(mut s: Screen, source: str, pixels: str) -> J needs { OS, st
     proof
 }
 pub fn Screen.promote(mut s: Screen, method: str, proof: J, pixels: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    // Prepare the expected plane before the receiver starts writing to the observation socket.
+    let digest = proof.text("digest")
+    let view = Plane { frame: s.frame+1, pixels: pixels.clone(), width: s.width, height: s.height, redraw: digest != s.live }
     let began = OS.ns()
     let result = s.trial.control.call("presenter.$method",proof)
     assert result.yes("pending") && result.text("stage") == ""
-    assert s.observe(method,pixels,false,began,proof.text("digest")).text("mode") == "running"
+    assert s.observe(method,view,false,began,digest).text("mode") == "running"
 }
 pub fn Screen.approve(mut s: Screen, method: str, source: str, pixels: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let proof = s.stage(source,pixels)

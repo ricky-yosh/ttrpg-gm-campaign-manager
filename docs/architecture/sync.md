@@ -18,6 +18,8 @@ The [owner checks the post-state](../../pkg/engine/commit.blood) against the sam
 
 The [old pull journal](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/state_events.rs) illustrates bounded history. Push reduces idle polling latency. Unlike [SQLite data_version](https://github.com/sqlite/sqlite/blob/master/src/pragma.c), a durable application revision identifies a semantic commit and supports replay. Database file watching cannot say which edit landed.
 
+[Transient public gestures](live-delivery.md) never enter watch or catch-up. Apply a committed release once through the usual stream. Receiving that event cannot grant permission to redraw the player.
+
 ## Committed changes
 
 Keep hints small. The private journal read returns typed changes with campaign, epoch, revision, operation key, origin channel, declared actor type (human, agent or unknown), target kind and ID, changed field and committed before/after values. For a pin move include map ID, both coordinates and a geometry version covering the coordinate system, grid and map transform. A CLI can be operated by a person. Treat the actor label as a declaration for filtering. It proves no identity or permission. Missing attribution is unknown. The GUI chooses [how to show the difference](follow.md) from visibility, motion settings and Follow preference.
@@ -44,7 +46,7 @@ and recorded versions. Recheck access, generation and current need before
 display. Never mix revisions or allow hits on stale pixels. Invalidate
 affected regions and selections together. On an unavailable version, retire
 late replies and resync. On denied access, clear protected content. Keep
-unrelated drafts and the camera in place. Cancel an invalid gesture locally.
+unrelated drafts and the camera in place. Cancel invalid private gestures locally. Fence any affected [public gesture](live-delivery.md#cancel-fence-or-stop) through the owner. Apply [per-use access](map-access.md) even to cached or deduplicated sources.
 
 ## Proposed map updates
 
@@ -55,6 +57,8 @@ After Apply or reversal, install the complete group with its changed parts, road
 ## Protect the draft
 
 At 20 the GM types in session S. CLI operation k9 changes NPC n7. At 21 refresh its name and linked summaries in place. For this live change and for same-epoch catch-up, including full snapshot replacement, preserve S’s bytes, base version, input composition, focus, caret, selection, scroll and route. Keep the camera for unchanged geometry. Restore no stale overlays.
+
+Apply a committed change once to the shared cache and refresh every authorized [editor instance](workspaces.md#keep-identities-through-a-layout-change). Index draft, submitted value and return point by editor and campaign identity. Never overwrite a sibling draft for the same row. On access loss close comparisons, revoke preview handles and shield affected buffers from display or submission pending reauthorization. A layout restore cannot replay commands.
 
 Track submitted text and operation key separately. On matching receipt advance the draft base to the committed version, preserving later keystrokes as dirty. Reconcile any intervening external changes against that base.
 
