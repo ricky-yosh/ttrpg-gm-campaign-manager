@@ -12,7 +12,7 @@ clue-v1
 presenter-v1
 host-v1
 pkg/verify/
-verify.ShrinkCursor
+std.tape.ShrinkCursor
 verification.advance
 campaign-tear
 test-inspector

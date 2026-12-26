@@ -3,8 +3,8 @@
 set -eu
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
-revision=2d107f137191b2c89b36998034017627a48fbf34
-digest=aac3f00958fc688548b9e7a66cdfa21f4eee339b04891795dd5c960d8e649b3d
+revision=f3fc22cb0beab5bef698feaf274a7d472deb61af
+digest=c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9
 
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/blood-src.XXXXXXXX")

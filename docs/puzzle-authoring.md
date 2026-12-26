@@ -8,7 +8,7 @@ For a working example, see [Nine Lanterns](../pkg/gamelanterns/game.blood) for t
 
 ## Make a game
 
-Use a [prepared checkout](../README.md#build-from-source) with Blood v0.0.19. Create `build/author/gamethreekeys`. Put exactly the following four UTF-8 files there. Save each with LF line endings and a final newline. This example opens a lock when the GM presses three keys in order.
+Use a [prepared checkout](../README.md#build-from-source) with Blood v0.0.23. Create `build/author/gamethreekeys`. Put exactly the following four UTF-8 files there. Save each with LF line endings and a final newline. This example opens a lock when the GM presses three keys in order.
 
 ### package.blood
 

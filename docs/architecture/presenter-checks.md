@@ -10,7 +10,7 @@ Apply [distribution exclusions](debug.md#one-named-fault) and
 
 Keep fixture **clue-v1**, test **presenter-v1**, adapter contract **host-v1**
 and protocol **1.0**. Use this page’s Git blob ID as the fixture and test
-specification revision. These names describe contracts. Pin [Blood v0.0.19 and its matching verify sources](../research/blood-verification.md).
+specification revision. These names describe contracts. Pin [Blood v0.0.23 and its matching verify sources](../../tests/verification/README.md).
 
 Refuse execution until an immutable manifest identifies fixture bytes and
 hash, generator and action schema, model and adapter commits and hashes,
@@ -44,7 +44,7 @@ Keep an independent model of mode, approved pixels, stage identity, dependency v
 ## Drive real processes
 
 Use an ordinary native test with a local `std.Tape` and test-only
-`verify.ShrinkCursor`. Generate the entire bounded sequence from model state
+`std.tape.ShrinkCursor`. Generate the entire bounded sequence from model state
 before issuing the first request in it. Record draw spans per action.
 Keep symbolic IDs stable across fresh fixtures and bind them to actual replies. A missing binding,
 unexpected response or observation gap must never silently skip a step.

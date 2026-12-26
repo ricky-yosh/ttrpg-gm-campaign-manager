@@ -10,10 +10,21 @@ test "replacing an admitted main file or WAL invalidates the transition" {
         let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
         defer tmp.close()?
         let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
-        create(path, "test", "epoch")?
+        // The last writer checkpoints and retires the WAL. Snapshot a committed
+        // epoch change before close and replace files only on the detached copy.
+        let source = std.sys.Fs.resolve(tmp.join("source.db")?)?
+        create(source, "test", "initial")?
+        let db = open(source, "test", "initial")?
+        defer close(move db)?
+        begin(mut db)?
+        let result = try rebase(mut db, "epoch")
+        complete(mut db, result)?
+        for suffix in ["", "-wal"] {
+            let _ = std.sys.Fs.copy_file_with("$source$suffix", "$path$suffix", std.sys.CopyOptions {})?
+        }
         for target in [path.clone(), "$path-wal"] {
             let files = inventory(path)?
-            let _ = inspect(path, "test", "")?
+            let _ = inspect(path, "test", "epoch")?
             let replacement = tmp.join("replacement")?
             let original = std.sys.Fs.read(target)?
             std.sys.Fs.write(replacement, original)?

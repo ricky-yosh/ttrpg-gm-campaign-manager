@@ -66,7 +66,7 @@ Keep `campaign-owner` beside `campaign` so the CLI can start it. Follow the
 [guarded editing examples](../cmd/campaign/README.md#edit-with-version-checks)
 on disposable data. Linux ARM64 remains a local headless development target.
 
-The pinned [Rune package](https://github.com/anomalyco/blood/blob/2d107f137191b2c89b36998034017627a48fbf34/pkg/ui/package.blood)
+The pinned [Rune package](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/package.blood)
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
@@ -75,10 +75,10 @@ puzzle delivery are unsupported. The headless tests give no desktop evidence.
 ## Development checkout
 
 Run commands from the repository root. Check `uname -sm`, `python3 --version`
-and `scripts/blood --version`. Use Python 3 and **Blood v0.0.19**.
+and `scripts/blood --version`. Use Python 3 and **Blood v0.0.23**.
 
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
-  with Xcode Command Line Tools. Puzzle trials use `/usr/bin/sandbox-exec`.
+  with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
 - **Linux headless** — On x86-64-v3 or ARM64, use Clang, OpenSSL headers
   and [`ld.lld` on PATH](research/blood-linux.md#observed-on-2026-12-22).
   [Ubuntu 24.04 CI](../.github/workflows/campaign.yml) uses Clang 18, LLD 18,
@@ -86,10 +86,19 @@ and `scripts/blood --version`. Use Python 3 and **Blood v0.0.19**.
 
 Install missing dependencies only with authorization.
 
+**Upgrading a prepared checkout?** Use a fresh checkout or move older
+`build/blood`, `build/blood-src` and the five ignored SDK copies listed below
+outside the workspace together. Preserve any local edits. Bootstrap and
+preparation refuse to overwrite differing files. Rebuild both modes before
+running process trials. The shared Blood default can stay unchanged.
+
 1. [`scripts/blood`](../scripts/blood) checks the host compiler build and store
-   vintage. It defaults to `~/.blood/toolchains/v0.0.19/blood`. If missing,
-   run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once and
-   `export BLOOD_BIN="$PWD/build/blood/blood"` in each shell.
+   vintage. It selects an explicit `BLOOD_BIN`, then the project compiler
+   `build/blood/blood`, then `~/.blood/toolchains/v0.0.23/blood` if the project
+   compiler is absent. Any mismatch stops the command. Unset stale overrides.
+   The wrapper sets `BLOOD_TOOLCHAIN=local` to keep Blood on that executable.
+   Run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once if
+   needed. Check the selected executable with `scripts/blood --compiler-path`.
    [`scripts/check-blood.sh`](../scripts/check-blood.sh) tests the toolchain
    alone with a disposable starter in dev and release modes.
 2. On a fresh checkout, run [`scripts/prepare.sh`](../scripts/prepare.sh).
@@ -106,7 +115,7 @@ and the matching source archive to `scripts/prepare.sh`. Both scripts
 
 Read `share/skill/SKILL.md` under the selected compiler directory. Check
 features against its `share/skill/references/language.md` or run
-`scripts/blood guide language`. Blood v0.0.19 has no formatter.
+`scripts/blood guide language`. Use the pinned release for language and API checks.
 Follow adjacent code and the capabilities in
 `package.blood`. Borrow by default, use `mut` for exclusive access and `move`
 for transfer. Declare services and failures with `needs` and `fails`. Use
@@ -234,7 +243,7 @@ git diff --exit-code HEAD -- package.lock tests/package.lock
 python3 -I scripts/puzzles.py --check
 python3 -B -m unittest discover -s scripts/ci
 scripts/test.sh
-BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused
+scripts/verify-models.sh --focused
 BLOOD_JOBS=1 scripts/build.sh dev
 BLOOD_JOBS=1 scripts/build.sh release
 scripts/test.sh --smoke

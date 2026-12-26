@@ -24,12 +24,13 @@ and private review.
 ### Build from source
 
 Use an Apple Silicon Mac with Xcode Command Line Tools and Python 3.
-The scripts check Blood v0.0.19 and its package sources. If you already
-have that version under `~/.blood/toolchains/v0.0.19`, skip the first two commands.
+Campaign GM requires [Blood v0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23)
+and the matching SDK. For an existing checkout, [check for older SDK copies](docs/builds.md#development-checkout) first.
+Skip bootstrap if the pinned compiler is already installed.
 
 ```sh
 scripts/bootstrap-blood.sh
-export BLOOD_BIN="$PWD/build/blood/blood"
+scripts/blood --version
 scripts/prepare.sh
 BLOOD_JOBS=1 scripts/build.sh release
 open "build/Campaign GM.app"

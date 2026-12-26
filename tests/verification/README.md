@@ -1,10 +1,9 @@
 # Presenter model checks
 
-Use focused privacy regressions for routine changes. Set
-`BLOOD_SRC` to the unpacked [Blood v0.0.19 source](https://github.com/anomalyco/blood/tree/2d107f137191b2c89b36998034017627a48fbf34).
+Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.23 source](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af).
 
 ```sh
-BLOOD_SRC="$PWD/build/blood-src" scripts/verify-models.sh --focused
+scripts/verify-models.sh --focused
 ```
 
 This is the [PR selection](../../docs/builds.md#choose-a-run) after preparation.
@@ -12,7 +11,8 @@ It runs the two-order schedules, bounded model walks and strict shrink/replay
 control. Omit `--focused` for all seven native checks, including exact
 exploration and implementation conformance on the small fixture.
 
-The script checks the [pinned compiler](../../scripts/blood) and the SHA-256
+The script uses `build/blood-src` unless `BLOOD_SRC` selects another copy of
+the same release. It checks the [pinned compiler](../../scripts/blood) and the SHA-256
 of every copied upstream file, disables verdict caches and runs a temporary
 workspace. Production manifests have no dependency on the tests or
 `pkg/verify`. Retain its output with the commit under test.
@@ -32,8 +32,11 @@ workspace. Production manifests have no dependency on the tests or
   [separate integration checks](../../docs/architecture/presenter-checks.md#test-channels).
 - [Schedules](schedules_tests.blood) check both orders of each two-step race
   with zero preemptions. All events conflict on one owner queue. Canceled
-  acknowledgements take a final guard step. DFS and DPOR must agree on
-  successful runs and on the two planted failures. These are pure schedules.
+  acknowledgements take a final guard step. Backtracking on each observed
+  conflict must reproduce both explicit orders, including the two planted
+  failures. `verify.shrink` locks each failure ID and drops the forced second
+  choice. Replay must match the enabled actors and every event. These
+  are pure schedules.
 - [Walks](walk_tests.blood) supplement 128 model trials of at most 64 steps
   with 1,024 in-memory trials from seeds 0 through 1,023, each with at most
   16 actions after an acknowledged A. Every accepted promotion waits for

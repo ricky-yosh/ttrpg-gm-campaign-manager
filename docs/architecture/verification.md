@@ -99,9 +99,12 @@ Keep them independent of app transitions, serializers and sanitizers.
 ## Concurrency
 
 Explore both orders of dependency edit and Resume, and loss racing an
-acknowledgement. Use `explore_dfs` on tiny deterministic schedules. Before
-using `explore_dpor` to reduce equivalent schedules, check its results
-against the exhaustive search, including planted faults. Declare conflicts,
+acknowledgement. Enumerate the [two possible serializations](../../tests/verification/schedules_tests.blood)
+of each pair. Both actors conflict on the owner queue. Compare the reverse
+order selected for each conflict against the exhaustive traces, including
+planted faults. Neither order may be pruned. Validate any future reduction
+against exhaustive runs before relying on it. Retain the failure identity
+through shrinking and replay. Declare conflicts,
 blocked and cancelled actions, deadlock detection and all bounds. Repeat
 the actual queue orders, loss and deadlines in [J3](journeys.md#j3-reveal-a-clue).
 

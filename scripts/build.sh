@@ -93,7 +93,7 @@ with tempfile.TemporaryDirectory(prefix=f".{mode}-", dir="build") as work:
     stage.mkdir()
     source_dir = Path.cwd()
     if mode == "release":
-        # v0.0.19 has no build-constant flag. Never edit the live checkout,
+        # Stamp a private source copy. Never edit the live checkout,
         # read a manifest at runtime or accept a build number from a caller.
         source_dir = Path(work) / "src"
         source_dir.mkdir()

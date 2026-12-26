@@ -3,7 +3,6 @@ import argparse
 from collections import Counter
 import hashlib
 import json
-import os
 from pathlib import Path
 import platform
 import subprocess
@@ -77,7 +76,7 @@ def main():
     suite = {"J3-P.2": steps.lanterns}
     if not args.specification:
         args.specification = ROOT / "docs/architecture/puzzles.md"
-    compiler = Path(os.environ.get("BLOOD_BIN", Path.home() / ".blood/toolchains/v0.0.19/blood"))
+    compiler = Path(subprocess.check_output([ROOT / "scripts/blood", "--compiler-path"], text=True).strip())
     version = subprocess.check_output([ROOT / "scripts/blood", "--version"], text=True).strip()
     spec = subprocess.check_output(["git", "hash-object", args.specification], text=True).strip()
     artifacts = [args.dev / "campaign-lab-owner", args.release / "campaign",
