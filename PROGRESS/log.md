@@ -9,6 +9,44 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Apple Silicon integration
+
+**In progress, 2026-12-26 UTC.** Commit `0ba8d2d7` joins verified
+`main` (`ffb2755a`) and the previous local `dev` (`1bb39f3a`).
+The resulting tree matches `main`. [PR 29](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/29)
+landed by squash, with the same tree as `133078ef`. Its source branch
+was left untouched. The old local development tree was already present
+at `82e2dc9`. No older pass transfers to a changed target.
+
+The [queue](queue.md#requirements) still distinguishes 49 accepted,
+10 proposed and two deferred requirements. Each of the 61 focused checks,
+the full coverage walk, 110-file documentation scan and 20 coverage
+tests passed on this baseline. The walk includes 125 cases, seven J3
+steps and six gates. It confers no runtime credit.
+
+### Mac baseline
+
+macOS 27.3.1 (26C91), arm64, Xcode SDK 27.3, Blood 0.0.23
+(`d1b78d0b`, store `ce5d0f30`), pinned SDK `f3fc22cb`, Python 3.14.4.
+Used the [project wrappers](../docs/builds.md#reproduce-the-checks)
+with verified cached inputs and disposable synthetic data only.
+Local logs live outside the product in `/private/tmp/cgm26-runs/base`.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Offline app and driver locks, CI helper tests | No lock changes, test suite passes | Unchanged, 28 tests passed in `ci.log` |
+| `scripts/test.sh` in the sandbox | All selected tests pass | 390/392 in `test.log`. The first desktop and launcher window mounts failed in `pkg/desktop/window_tests.blood` and `cmd/launcher/main_tests.blood`. The failing assertions do not isolate the cause. |
+| `scripts/test.sh` with graphics access | Same sources and suite, with the Mac graphics host | 392/392 app and 8/8 driver tests passed in `native-test.log`. No visible UX credit. |
+| `scripts/verify-models.sh` | All pinned model and paired schedule checks pass | 7/7 passed in `models.log`. No general schedule exploration. |
+
+Only the built-in display was connected during initial discovery. Physical
+extended-display checks need the [audience fixture](../docs/architecture/audience-route.md)
+and an independent observer. No x86-64 Debian or Ubuntu runner was available
+in this checkout. Repeat the [Linux runs](linux-native.md) and
+[offscreen checks](rune-linux.md) on the integrated revision.
+The original large-fog failure remains open. A later successful frame alone
+cannot explain the earlier refusal.
+
 ## Linux toolchain and race controls
 
 **Local observations, 2026-12-26 UTC.** Debian 13 x86-64-v3, glibc 2.41,
