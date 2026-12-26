@@ -25,7 +25,7 @@ The final decode completed **37 ms before expiry**. The lab receiver then
 spent **87 ms** constructing a full hex string that the multi-chunk path
 discarded. Hashing took another 8 ms. It blanked without a swap or ACK,
 with more than two seconds of lease left. This isolates one failing path.
-It does not identify every earlier timeout.
+It does not identify every earlier timeout or the [later Ubuntu renewal failure](render-renewal.md).
 
 ## What changed
 
