@@ -17,7 +17,10 @@ priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.P
     forget(mut s, id)
     s.started.insert(next.clone(), start)
     s.form.base = contract.Row { id: next }
-    if !s.form.publicPortrait.is_empty() {
+    // A new record keeps its private source, never the original record's
+    // eligibility for player previews. Clear both the form and its draft.
+    if s.form.publicImage || !s.form.publicPortrait.is_empty() {
+        s.form.publicImage = false
         s.form.publicPortrait = ""
         remember(mut s, mut c)?
     }

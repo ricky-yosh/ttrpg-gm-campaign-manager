@@ -192,21 +192,25 @@ test "a clean editor retains directional selections across sibling edits and ign
 }
 
 test "saving a map draft as new copies the private image without transferring its approval" {
-    let a = fixture()?
-    a.s = open_for(9)
-    let id = "map:mill"
-    let source = maps.MapRecord {
-        name: "Mill", width: 64, height: 64, image: std.text.repeat("a", 64), publicImage: true,
+    for publicImage in [true, false] {
+        let a = fixture()?
+        a.s = open_for(9)
+        let id = "map:mill"
+        let source = maps.MapRecord {
+            name: "Mill", width: 64, height: 64, image: std.text.repeat("a", 64), publicImage,
+        }
+        feed(mut a, id, std.json.encode(source))?
+        local(mut a, .Open(id.clone()))?
+        local(mut a, type_text("name", "New "))?
+        local(mut a, .SaveAs)?
+        assert !a.s.form.publicImage && a.s.form.image == source.image
+        let copy = command(mut a, .Save)?
+        let map = decode<maps.MapRecord>(copy.rows[0].body)?
+        assert copy.rows[0].id != id && map.name == "New Mill"
+        assert !map.publicImage && map.image == source.image
+        assert !client.eligibility(a.c, copy)? && row(a.c, id).body == std.json.encode(source)
+        local(mut a, .PublicImage(true))?
+        let requested = command(mut a, .Save)?
+        assert client.eligibility(a.c, requested)?
     }
-    feed(mut a, id, std.json.encode(source))?
-    local(mut a, .Open(id.clone()))?
-    local(mut a, type_text("name", "New "))?
-    local(mut a, .SaveAs)?
-    let copy = command(mut a, .Save)?
-    let map = decode<maps.MapRecord>(copy.rows[0].body)?
-    assert copy.rows[0].id != id && !map.publicImage && map.image == source.image
-    assert !client.eligibility(a.c, copy)? && row(a.c, id).body == std.json.encode(source)
-    local(mut a, .PublicImage(true))?
-    let requested = command(mut a, .Save)?
-    assert client.eligibility(a.c, requested)?
 }
