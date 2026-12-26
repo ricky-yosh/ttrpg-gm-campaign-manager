@@ -1,0 +1,105 @@
+namespace trial;
+
+// Select seeded walks that add a declared site. This is a plan only.
+// Each selected walk starts from a new published fixture and must finish.
+priv const SEARCH_BOUND: u64 = 1024
+
+priv fn eligible(actions: Vec<verification.Action>) -> Vec<str> {
+    let view = verification.View { mode: .Running, live: .A }
+    let paths: Vec<str> = []
+    for i in 0..actions.len() {
+        let out = verification.advance(view,actions[i])
+        for path in verification.covered(actions,i,view,out) {
+            if !paths.contains(path) { paths.push(path.clone()) }
+        }
+        view = out.view
+        if view.pending { view = verification.advance(view,.Ack).view }
+    }
+    paths
+}
+
+priv fn coverage_plan() -> J {
+    let required = verification.expected_paths()
+    let selected: Vec<J> = []
+    let filtered: u64 = 0
+    let found: Vec<str> = []
+    let scanned: u64 = 0
+    for seed in 0..SEARCH_BOUND {
+        scanned += 1
+        let tape = std.tape.fresh(seed)
+        tape.set_draw_limit(verification.MAX_ACTIONS+1)
+        let .Some(actions) = verification.generate(mut tape) else { assert false; return J {} }
+        let paths = eligible(actions)
+        let prior = found.len()
+        for path in paths {
+            assert required.contains(path)
+            if !found.contains(path) { found.push(path.clone()) }
+        }
+        if prior == found.len() { filtered += 1; continue }
+        let walk = walk_record(seed,tape,actions)
+        let entry = obj().put("walk",walk).put("sites",words(paths))
+        selected.push(entry.s("variant","clue"))
+        if paths.contains("dependent") && !found.contains("fog undo") {
+            selected.push(entry.s("variant","fog"))
+            found.push("fog undo")
+        }
+        if found.len() == required.len()+1 { break }
+    }
+    required.push("fog undo")
+    assert found.len() == required.len() && !selected.is_empty()
+    obj().put("required",words(required)).put("selected",array(selected))
+        .n("seedBound",SEARCH_BOUND).n("scanned",scanned).n("filtered",filtered)
+}
+
+// In the map variant the dependency action consists of two real ordinary
+// requests. Drain and check stale review at both boundaries. The restored
+// raster has a new version and cannot make the old approval usable.
+priv fn pilot_fog(mut t: Trial, i: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fog = t.data.call("record.get",by_id("fog:b"))
+    let map = t.data.call("record.get",by_id("map:b"))
+    let key = "conceal-$i"
+    let guards = obj().s("map:b",map.text("version")).s("fog:b",fog.text("version"))
+    let request = mutation(t.binding,key,guards).s("map","map:b").s("id","fog:b")
+        .n("value",0).put("runs",json("[[0,0,1]]"))
+    let written = t.cli("fog.edit",request)
+    assert written.yes("undoable") && t.body("fog:b").text("cells") == "6"
+    let stale = t.status()
+    assert stale.text("mode") == "paused" && stale.yes("stale") && !stale.yes("reviewed")
+    t.quiet()
+    let undone = t.cli("history.undo",reversal(t,"undo-$i",key))
+    let restored = t.data.call("record.get",by_id("fog:b"))
+    assert restored.get("body") == fog.get("body") && restored.text("version") == undone.text("revision")
+    assert decimal(undone.text("revision")) > decimal(written.text("revision"))
+    assert t.status() == stale
+    t.quiet()
+    event("fog-undo",obj().put("before",fog).put("write",written).put("undo",undone).put("after",restored))
+}
+
+priv fn run_coverage(root: str, plan: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let traces: Vec<J> = []
+    let reached: Vec<str> = []
+    let accepted: u64 = 0
+    let attempts: u64 = 0
+    for entry in plan.get("selected").list() {
+        let fog = entry.text("variant") == "fog"
+        let saved = entry.get("walk")
+        let name = "path-$accepted"
+        attempts += 1
+        let result = walk_attempt(root,name,saved,false,fog)
+        assert result.get("failure").value.is_null()
+        assert result.get("trace").len() == saved.get("actions").len()
+        let paths = strings(result.get("reached"))
+        assert paths == strings(entry.get("sites"))
+        for path in paths {
+            if !reached.contains(path) { reached.push(path.clone()) }
+        }
+        if fog { assert paths.contains("dependent") && result.yes("fogUndo"); reached.push("fog undo") }
+        traces.push(obj().put("entry",entry).put("result",result))
+        accepted += 1
+    }
+    let required = strings(plan.get("required"))
+    for path in required { assert reached.contains(path) }
+    assert reached.len() == required.len() && accepted > 0 && accepted == plan.get("selected").len()
+    obj().put("traces",array(traces)).put("reached",words(reached))
+        .n("attempts",attempts).n("accepted",accepted).n("rejected",attempts-accepted)
+}

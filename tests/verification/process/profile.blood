@@ -2,13 +2,21 @@ namespace trial;
 
 priv const DRIVER: str = "generated-trial"
 
-priv fn generated_cases() -> Vec<str> { ["stage-leak"] }
+priv fn generated_cases() -> Vec<str> { ["stage-leak","coverage"] }
 
 priv fn generated_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
-    pilot_inputs(inputs,hashes)
+    let prepared = pilot_inputs(inputs,hashes)
+    if strings(inputs.get("cases")).contains("coverage") { prepared.put("coverage",coverage_plan()) } else { prepared }
 }
 
 priv fn generated_trial(root: str, name: str, replay: str, record: J) needs { OS, std.sys.Fs, std.sys.Env } {
-    assert name == "stage-leak"
-    if replay.is_empty() { qualify_leak(root) } else { replay_leak(root,replay,record) }
+    let archive = if replay.is_empty() { obj() } else { replay_inputs(replay,record) }
+    if name == "stage-leak" {
+        if replay.is_empty() { qualify_leak(root) } else { replay_leak(root,archive.get("generated-witness")) }
+    } else {
+        assert name == "coverage"
+        let result = run_coverage(root,record.get("coverage"))
+        if !replay.is_empty() { assert result == archive.get("coverage-witness") }
+        event("coverage-witness",result)
+    }
 }

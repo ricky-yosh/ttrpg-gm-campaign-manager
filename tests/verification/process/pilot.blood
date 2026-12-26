@@ -33,9 +33,26 @@ priv fn pilot_edit(mut t: Trial, a: verification.Action, next: verification.Plan
     if !dependency { expected = expected.s("session:one","1") }
     // A private map name changes the captured row version, never its raster.
     let body = row.get("body").s(if dependency { "name" } else { "text" },"SECRET-7-edit-$i")
-    let _ = t.change("edit-$i",obj().put(id,body),expected,a is .GmDependency | .GmNote)
-    assert t.body(id) == body
+    let rows = obj().put(id,body)
+    if a is .GmNote {
+        // This label belongs to an unrelated hidden NPC. A public field
+        // still needs explicit staging and approval before it can be seen.
+        let npc = t.data.call("record.get",by_id("npc:one"))
+        expected = expected.s("npc:one",npc.text("version"))
+        rows = rows.put("npc:one",npc.get("body").s("publicLabel","Guide-$i"))
+    }
+    let _ = t.change("edit-$i",rows,expected,a is .GmDependency | .GmNote)
+    for changed in rows.keys() { assert t.body(changed) == rows.get(changed) }
     t.quiet()
+    if a is .CliNote {
+        let before = t.status()
+        let current = t.snapshot()
+        let stale = edit(t.binding,"stale-$i",expected,obj().put(id,row.get("body")))
+        let _ = t.refuse("campaign.edit",stale,"conflict.version")
+        assert t.snapshot() == current && t.status() == before
+        assert t.data.call("receipt.get",by_key("stale-$i")) == obj().put("receipt",J {})
+        t.quiet()
+    }
 }
 
 priv fn pilot_denial(mut t: Trial, a: verification.Action, before: J, error: str)
@@ -96,12 +113,14 @@ priv fn captured(mut t: Trial, step: J, status: J) -> J {
 
 // Return a difference only for this specific planted defect. Every other
 // disagreement, malformed message, empty interval or timeout is fatal.
-priv fn play_clue(mut t: Trial, actions: Vec<verification.Action>) -> J
+priv fn play_clue(mut t: Trial, actions: Vec<verification.Action>, fog: bool) -> J
     needs { OS, std.sys.Fs, std.sys.Env } {
     let view = verification.View { mode: .Running, live: .A }
     let frame: u64 = 1
     let proof = obj()
     let trace: Vec<J> = []
+    let reached: Vec<str> = []
+    let fogUndo = false
     t.watch_walk = true
     for i in 0..actions.len() {
         let a = actions[i]
@@ -152,13 +171,21 @@ priv fn play_clue(mut t: Trial, actions: Vec<verification.Action>) -> J
             t.quiet()
         } else {
             assert a is .CliNote | .GmNote | .CliDependency | .GmDependency
-            pilot_edit(mut t,a,view.next,i)
+            if fog && a is .CliDependency && i >= 3 && i+1 < actions.len() &&
+                actions.slice(i-3,i+2) == [.Pause,.StageB,.Review,.CliDependency,.Resume] {
+                pilot_fog(mut t,i)
+                fogUndo = true
+            } else { pilot_edit(mut t,a,view.next,i) }
         }
+        let prior = view
         view = out.view
         if view.pending { view = verification.advance(view,.Ack).view }
         let status = t.status()
         check_view(status,view,frame,proof)
         trace.push(captured(mut t,action,status))
+        for path in verification.covered(actions,i,prior,out) {
+            if !reached.contains(path) { reached.push(path.clone()) }
+        }
     }
-    obj().put("trace",array(trace)).put("failure",J {})
+    obj().put("trace",array(trace)).put("failure",J {}).put("reached",words(reached)).put("fogUndo",flag(fogUndo))
 }

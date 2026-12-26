@@ -34,6 +34,16 @@ original local run name, matching builds and unchanged inputs. Keep
 `build/trials` with the [native evidence](../native/README.md). A single
 counterexample qualifies neither general exploration nor physical output.
 
+The separate [coverage case](process/coverage.blood) scans up to 1,024 seeds
+for new named sites. Its manifest fixes the complete plan before launch.
+Each selected seed runs to completion on a clean owner. A map variant
+repeats the dependent path with a private fog edit and guarded Undo.
+Count only checked traces. Keep filtered seeds separate from failed trials
+and expected RPC denials. A skipped site or mismatch fails the run.
+Filter with `--case coverage` or `--case stage-leak`. On replay repeat the
+same selection after `--replay run-XXXXXXXX`. These still-scene walks leave
+artwork, proposals and transient motion to [separate variants](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+
 ## Evidence boundary
 
 The finite still model does not cover public drag or reveal samples, deliberate

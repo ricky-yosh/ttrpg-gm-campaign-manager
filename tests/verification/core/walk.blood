@@ -56,3 +56,34 @@ pub fn replay(token: str, seed: u64, recorded: Vec<Action>) -> bool {
     let .Some(actions) = generate(mut t) else { return false }
     actions == recorded
 }
+
+// Use the same named sites for model exploration and real-process walks.
+// The driver records a hit only after checking the complete operation.
+pub fn expected_paths() -> Vec<str> {
+    ["unrelated", "dependent", "repeat", "replacement", "publish", "continue",
+        "wrong live", "agent stage", "agent reveal", "GM dependency", "GM note"]
+}
+
+pub fn covered(actions: Vec<Action>, i: u64, before: View, out: Observation) -> Vec<str> {
+    let paths: Vec<str> = []
+    let a = actions[i]
+    if a is .Resume && i >= 4 {
+        let recent = actions.slice(i - 4, i + 1)
+        if recent == [.Pause, .StageB, .Review, .CliNote, .Resume] && out.delivery is .B {
+            paths.push("unrelated")
+        }
+        if recent == [.Pause, .StageB, .Review, .CliDependency, .Resume] && out.reply is .Conflict {
+            paths.push("dependent")
+        }
+    }
+    if a is .Pause && before.mode is .Paused && out.reply is .Ok { paths.push("repeat") }
+    if a is .StageA | .StageB && before.next != .Blank && out.reply is .Ok { paths.push("replacement") }
+    if a is .Publish && out.reply is .Ok { paths.push("publish") }
+    if a is .Continue && out.reply is .Ok { paths.push("continue") }
+    if a is .WrongLive && out.reply is .Conflict { paths.push("wrong live") }
+    if a is .AgentStage && out.reply is .Denied { paths.push("agent stage") }
+    if a is .AgentReveal && out.reply is .Denied { paths.push("agent reveal") }
+    if a is .GmDependency && out.view.stale { paths.push("GM dependency") }
+    if a is .GmNote && out.reply is .Ok { paths.push("GM note") }
+    paths
+}
