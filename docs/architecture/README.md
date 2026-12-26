@@ -16,7 +16,8 @@ Read the [source audit](../audit/README.md) for current paths and gaps. Choose a
 | Run a map | [Token, fog and pin edits](map-edits.md) → [Player recovery](presenter.md#idle-and-reconnect) | [Gestures](map-checks.md) · [Mac workload](map-checks.md#workload-budget) |
 | Organize and paint a map | [Layers](map-layers.md) → [Terrain](terrain.md) · [Independent copies](map-assets.md#originals-and-placed-copies) | [Watermill and tile checks](map-art-checks.md) |
 | Build or revise a map | [Mill Lane walkthrough](map-authoring.md) · [Decision record](map-decision.md) · [Agent tools](map-tools.md) | [Authoring checks](map-authoring-checks.md) · [Matrix](matrix.md#map-authoring) |
-| Reveal a clue | [Presenter](presenter.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
+| Reveal a clue | [Presenter](presenter.md) · [Trusted displays](audience-route.md) | [J3](journeys.md#j3-reveal-a-clue) · [Generated replay](presenter-checks.md) · [Physical output](display.md) |
+| Act on a published scene | [Live Play](live-play.md) · [Delivery](live-delivery.md) · [NPC portrait](npc-projection.md) | [Positive and negative cases](live-checks.md) · [Physical evidence](display.md#live-map-checks) |
 | Run a private puzzle | [Mac helper and private play](puzzles.md) · [Authoring](../puzzle-authoring.md) | [Confinement and reviewed stills](puzzles.md#puzzle-checks) |
 
 [Milestones](milestones.md) · [Verification](verification.md) · [Stack gates](gates.md) · [Open choices](matrix.md#open-choices) · [Research and audits](../research/README.md)

@@ -18,6 +18,8 @@ The [beta owner](../../pkg/ipc/ownership.blood) takes two OS-held locks in fixed
 
 Recheck directory and lock identities before advertising, attaching or accepting work. On mismatch stop admission and writes, [blank output](presenter.md#idle-and-reconnect) and close safely. Reconcile in-flight writes [by receipt](save.md#failure-semantics) after recovery. Reject unsupported filesystems or an untrustworthy runtime directory.
 
+The owner orders [public controls and durable releases](live-delivery.md) against campaign writes. Keep transient samples out of history, bound pending frame work and reserve capacity for leases, fences and safety stops.
+
 ## Why a process?
 
 The [old stdio host](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/docs/headless-development.md) is convenient for scripts, but one private host per invocation splits history and subscriptions. GUI ownership forces a window for automation. Independent database writers would need to coordinate undo, validation and publication outside the database. [bsqlite’s file locks](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/bsqlite/README.md#file-access-and-limits) govern database access. The campaign also needs one serialized command queue, trusted control channel and authoritative publication state. Keep one live database handle in the elected owner. All clients use IPC.

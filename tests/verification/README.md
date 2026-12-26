@@ -19,6 +19,11 @@ workspace. Production manifests have no dependency on the tests or
 
 ## Evidence boundary
 
+The finite still model does not cover public drag or reveal samples, deliberate
+Blank, portrait return or native display loss. Keep these fixtures and tapes
+reproducible. Use a separately pinned extension for [J3-T.5](../../docs/architecture/presenter-checks.md#qualification-and-replay)
+and [check physical output](../../docs/architecture/display.md) independently.
+
 - [The model](model.blood) uses the two opaque 2×2 images from
   [clue-v1](../../docs/architecture/presenter-checks.md). A generation and a
   stage can be absent, current or stale. Dependencies can match or have

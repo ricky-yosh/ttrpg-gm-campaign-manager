@@ -9,8 +9,8 @@ Apply [distribution exclusions](debug.md#one-named-fault) and
 ## Reproducible trial
 
 Keep fixture **clue-v1**, test **presenter-v1**, adapter contract **host-v1**
-and protocol **1.0**. Use this page’s Git blob ID as the fixture and test
-specification revision. These names describe contracts. Pin [Blood v0.0.23 and its matching verify sources](../../tests/verification/README.md).
+and protocol **1.0**. Pin the page’s Git blob ID for each fixture and test
+specification revision. Replay historical captures only with their original blob. These names describe contracts. Pin [Blood v0.0.23 and its matching verify sources](../../tests/verification/README.md).
 
 Refuse execution until an immutable manifest identifies fixture bytes and
 hash, generator and action schema, model and adapter commits and hashes,
@@ -68,7 +68,7 @@ establish a smaller action trace.
 The existing J3-T IDs continue to identify the same checks across the runner change.
 
 - **J3-T.1** Qualify [gate E](gates.md) by planting premature Stage delivery in a test build. Start with removable unrelated actions. Require detection, a shorter action sequence and two fresh reproductions of the reduced trace with the same failure identity, expected pixels and offending interval. Reject a changed manifest or drifting token. Run the minimized sequence on the clean build and require a pass. Compare build manifests and allow only the declared change for the clean control. Require a separate [release check](diagnostic-checks.md#release-boundary) for distribution.
-- **J3-T.2** Require generated coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Include GM edits, replacement, repeat Pause, accepted and rejected Continue current, forbidden agent operations and successful running Publish. In a map variant use a [fog change](map-edits.md) and its guarded Undo as edits. Restoring cells still leaves the old approval stale because versions advanced. Predeclare every required path. Count completed generated paths with matching observations, including denials. Report attempts, accepted and rejected trials and a trace for each required path. A missing path or zero accepted trials makes the run incomplete. Run races and channel loss separately under [J3](journeys.md#j3-reveal-a-clue).
+- **J3-T.2** Require generated coverage of Pause → Stage B → unrelated CLI edit → successful Resume to B and Pause → Stage B → dependent edit → rejected Resume. Include GM edits, replacement, repeat Pause, accepted and rejected Continue current, forbidden agent operations and successful running Publish. In a map variant use a private [fog change](map-edits.md) and its guarded Undo as edits. Restoring cells still leaves the old approval stale because versions advanced. Predeclare every required path. Count completed generated paths with matching observations, including denials. Report attempts, accepted and rejected trials and a trace for each required path. A missing path or zero accepted trials makes the run incomplete. Run races and channel loss separately under [J3](journeys.md#j3-reveal-a-clue).
 
 - **J3-T.3** Proposed follow-up after E. Pin a separate [Mill Lane fixture](map-authoring-checks.md#player-artwork) and model revision. Generate propose, add shop, confirm, cancel, Undo and Redo alongside Pause, Stage and reveal. Require a stale rejection, a successful repair, preservation of an unrelated edit and refusal of stale Resume after reversal. Compare every private candidate intended for players and every delivery to the independent public fixture. Require a successful fresh reveal. Keep the original clue pilot independent.
 
@@ -76,6 +76,8 @@ The existing J3-T IDs continue to identify the same checks across the runner cha
   - Reorder, hide, lock, move, paint over a tile edge, erase and reverse. Try a forbidden ordinary edit and a stale retry. Change a private image under transparent pixels in a paired run. Require identical public candidates and deliveries across the pair.
   - Resolve a link, revoke the requesting reader’s access and attempt a second read. In a fresh authorized run submit and replace an offer as an ordinary caller, then reject or accept it as GM. Check missing and revoked reads, stale decisions and direct writes independently. Test the GM data request here. Test actual hover and dismissal [on Mac](record-checks.md#preview-a-saved-link).
   - Require zero deliveries on edits, reads and denials. Preserve A and approval for unrelated changes. Invalidate approval on a captured change even if reversed. Reject stale promotion. Require a successful fresh Stage, Review and Publish or Resume with exactly the independently predicted pixels and no private bytes.
+
+- **J3-T.5** After E, version the [Live Play fixture](live-checks.md), action schema, adapter and model together. Extend the one Presenter model. Keep v1 tapes unchanged. Generate deliberate public motion, cumulative reveal, private edits, cancel, duplicate release, Pause, Blank, Stop, stale samples, re-arm and both portrait choices. Vary receiver barriers and acknowledgement order explicitly. Require observed positive and denied paths, exact held planes and at most one durable release per key. Seed an out-of-region pixel and a post-fence swap separately in test builds. Shrink and replay against fresh fixtures as for J3-T.1. This cannot establish native frame timing.
 
 Retain the original and reduced actions **and** draws, `bt1_` tokens, seed,
 failure identity, exact driver invocation, manifest, expected and actual

@@ -94,7 +94,7 @@ Keep them independent of app transitions, serializers and sanitizers.
 - For longer walks, use `Spec.walk` or `Spec.campaign` over the same model.
   Track mandatory paths before generation and check hits after observation.
   A pure walk establishes model reachability. Only generated trials on the
-  real system count for [J3-T.2, J3-T.3 and J3-T.4](presenter-checks.md#qualification-and-replay).
+  real system count for [J3-T.2–5](presenter-checks.md#qualification-and-replay).
 
 ## Concurrency
 

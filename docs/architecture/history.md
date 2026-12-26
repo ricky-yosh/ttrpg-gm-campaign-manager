@@ -4,7 +4,7 @@
 
 ## One journal, different lifetimes
 
-Keep current records, one durable change journal, the Activity cutoff and a separate receipt table in the campaign's local bsqlite database. The owner keeps reversal data in memory. No second Activity log.
+Keep current records, one durable change journal, the Activity cutoff and a separate receipt table in the campaign's local bsqlite database. The owner keeps reversal data in memory. No second Activity log. [Public samples](live-delivery.md) leave no journal entry. One changed release uses the same history as a private edit. Undo and Redo cannot publish or revive a gesture.
 
 ### Historical access
 

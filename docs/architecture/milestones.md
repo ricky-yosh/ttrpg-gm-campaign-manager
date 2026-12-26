@@ -24,6 +24,8 @@ and [artwork, backup and restore](storage-checks.md#cli-artwork-and-backup)
 in regular CLI acceptance on both targets. Keep these results separate from
 the Mac window checks below.
 
+**Expanded presentation.** Extend the trusted channel and ordered sink for reviewed interaction bounds, black readiness and receiver fences. Recheck the seven still-scene steps. After guarded map edits exercise [J3-V.1–5](live-checks.md) and independently qualify [portrait reveal and return](npc-projection.md). Require [J3-T.5](presenter-checks.md#qualification-and-replay) only for full generated qualification after E.
+
 **Deferred generated qualification.** Once B/T, the owner, CLI, trusted GM and
 ordered sink are ready, qualify E with the planted leak on both targets.
 After E require [generated paths](presenter-checks.md#qualification-and-replay)
@@ -38,7 +40,7 @@ connects it to the owner. Keep manual acceptance separate from implementation.
 
 - **Mac editing.** After both CLIs, headless Presenter and R, check the [launcher, Records, Map, encounter, reversal and cleanup workflows](journeys.md#j1-mac-editing). Record [visual comparisons and behavior tests](verification.md#ui-completion) for each affected UI, including proposed workflows under review. Keep their scope unchanged.
 - **Shared editing.** With the same prerequisites run [J2](journeys.md#j2-observe-an-agent), [Follow](journeys.md#j2-live-comparisons), [gestures and sampling](map-checks.md#gm-gestures) and the Settings UI for [J1-H.2–3](journeys.md#j1-history-controls). Repeat [Pause, edits and Resume](journeys.md#gm-publication) with the ordered sink. Capture J2-L.7 messages here and repeat on physical D.
-- **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
+- **In-person play.** Recheck [distribution exclusions](diagnostic-checks.md#release-boundary) and run [physical D](display.md#physical-checks) on a distribution build, including [independent blanking and timing](display.md#loss-and-timing), [J2-L.7 and any inspector routing](journeys.md#j2-live-comparisons). Include [three displays, visible motion and portrait return](display.md#live-map-checks) after the new host and sink checks. Measure [idle, reveal and recovery](map-checks.md#workload-budget) separately.
 - **Puzzle and Copy acceptance.** Qualify the [puzzle helper](puzzles.md#puzzle-checks) under H before testing a puzzle still on the projector after D. Verify the [Copy button](diagnostic-checks.md#copy-in-the-gm-window) against CLI export with the same physical safeguards.
 
 Neither deterministic J3 nor Mac checks need to wait for E. Keep all three [evidence streams](matrix.md#evidence-rules) separate. [Representative campaign review](migration.md#representative-campaign-review) requires separate authorization.

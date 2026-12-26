@@ -1,6 +1,6 @@
 # What actually changes the player image?
 
-[Audit](README.md) · [Q26](../architecture/matrix.md#q26) · [Q37](../architecture/matrix.md#q37) · **Source at `11a7071`.** Publish and Resume send complete reviewed stills. A map gesture, CLI commit or watch reconnect has no path to send a player frame.
+[Audit](README.md) · [Q26](../architecture/matrix.md#q26) · [Q37](../architecture/matrix.md#q37) · [Q60](../architecture/live-play.md) · [Q61](../architecture/npc-projection.md) · **Source at `11a7071`.** Publish and Resume send complete reviewed stills. A map gesture, CLI commit or watch reconnect has no path to send a player frame.
 
 ## Follow a reveal
 
@@ -19,5 +19,7 @@
 ## Evidence boundary
 
 The [GM test](../../pkg/desktop/window_tests.blood) “private Next needs this preview and explicit action, pause never publishes” injects a texture ID. [Projection tests](../../pkg/artwork/projection_tests.blood) cover concealed edges and clean tracings. [Owner J3.2–5](../../pkg/presenter/owner_tests.blood) and [process cases](../../tests/native/reveal.blood) include stale dependencies, both promotion orders, rejection and loss. [Hidden puzzle controls](../../tests/gm/window.blood) leave [the combined GUI and CLI Pause trial](../architecture/journeys.md#gm-publication) open. Compare confirmed, pending and visible pixels separately.
+
+For [new witnesses](../architecture/live-checks.md), retain the [private gestures](../../pkg/gmmap/draw_tests.blood) and [receiver guards](../../pkg/presenter/receiver_tests.blood). Add independent public controls, hold and delivery races to the owner and receiver tests. Revise the [still model and schedules](concurrency.md) under separate pins. Extend the [native observations](../../tests/native/README.md#future-live-trials) before claiming any new coverage.
 
 Next → [Routing and delivery](routing.md) · [Presenter](../architecture/presenter.md) · [Physical checks](../architecture/display.md)

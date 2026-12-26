@@ -2,6 +2,8 @@
 
 [Codec research](rpc-codecs.md) · **Proposed measurement plan.** [B, T and R](../architecture/gates.md) are prerequisites for [workload qualification](../architecture/map-checks.md#workload-budget). Replay the same 20 minutes for every [wire profile](codec-wire.md). A faster result with missing work, disturbed typing or changed player content fails.
 
+Keep public input off during this private editing comparison. Measure [intentional public movement](live-map-benchmark.md#matched-trials) separately with a fixed trace and the same eligibility checks.
+
 ## Freeze the inputs
 
 Use a fresh clone of one [disposable synthetic fixture](../architecture/debug.md) per run. Pin its hash, schema, seed 17, starting head H, guards and handles. Include a 2048 × 2048 pixel gridded map, private Mill pin at B3, opaque fog over a secret marker, empty session S, 1,024 background notes of `café ` repeated 1,024 times each and a separate public clue card B. Give private text and hidden pixels distinctive sentinels.

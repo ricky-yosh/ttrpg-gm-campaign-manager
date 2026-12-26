@@ -64,6 +64,18 @@ revokes play before a fresh game and a separate private note save.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
+## Future Live trials
+
+Keep the existing [clue cases](reveal.blood), [lease](lease.blood),
+[card and map pixels](render.blood) and [hidden puzzle sequence](mac.blood)
+as controls. The [ordered receiver](screen.blood) and [capture](capture.blood)
+need independent observations of black readiness, sample sequence,
+applied holds, cancellation and ambiguous swaps before
+[J3-V.1–6](../../docs/architecture/live-checks.md) can run.
+Preserve the seven still steps and their historical capture format.
+Pin the new protocol, fixture, driver and build separately.
+No existing manifest proves those additions.
+
 ## Evidence
 
 Require exit zero, `complete: true` and every requested case in the run’s

@@ -18,6 +18,8 @@ The [owner checks the post-state](../../pkg/engine/commit.blood) against the sam
 
 The [old pull journal](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/blob/62e02f8ddfca2eb692be29b30b48768d8997f488/crates/campaign-core/src/campaign/state_events.rs) illustrates bounded history. Push reduces idle polling latency. Unlike [SQLite data_version](https://github.com/sqlite/sqlite/blob/master/src/pragma.c), a durable application revision identifies a semantic commit and supports replay. Database file watching cannot say which edit landed.
 
+[Transient public gestures](live-delivery.md) never enter watch or catch-up. Apply a committed release once through the usual stream. Receiving that event cannot grant permission to redraw the player.
+
 ## Committed changes
 
 Keep hints small. The private journal read returns typed changes with campaign, epoch, revision, operation key, origin channel, declared actor type (human, agent or unknown), target kind and ID, changed field and committed before/after values. For a pin move include map ID, both coordinates and a geometry version covering the coordinate system, grid and map transform. A CLI can be operated by a person. Treat the actor label as a declaration for filtering. It proves no identity or permission. Missing attribution is unknown. The GUI chooses [how to show the difference](follow.md) from visibility, motion settings and Follow preference.

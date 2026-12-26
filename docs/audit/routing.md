@@ -20,4 +20,6 @@ Replace singleton binding with verified display roles and per-window identity, g
 
 [Route tests](../../pkg/routing/routing_tests.blood) include “reject a one-point intersection on every side”. [Mac probes](../../tests/native/mac.blood) use [synthetic GM geometry](../../tests/gm/route.m) and [offscreen player swaps](../../tests/player/hidden.blood). The [Mac build 98745495 observations](../../PROGRESS/log.md#blood-v0023) concern hidden windows. Check real callbacks, teardown, mixed scale, mirroring, cold role reversal and unplug during pending, paused and idle states. Observe desktop exposure, first returning pixels and [the 250 ms screening budget](../architecture/display.md#loss-and-timing) independently of ACKs.
 
+Preserve the rejection of unsafe placements. Extend the route tests to distinguish two trusted GM hosts plus one audience from an unknown third display. Challenge stale roles, mixed scales and pre-move concealment. Pair [new host checks](../architecture/workspace-checks.md#native-hosts) with [J3-D.9](../architecture/display.md#physical-checks).
+
 Next → [Publication](presentation.md) · [Physical checks](../architecture/display.md#physical-checks)
