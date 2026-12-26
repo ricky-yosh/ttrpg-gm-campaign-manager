@@ -64,6 +64,18 @@ media files. A disposable copy containing just the 61 catalogued assets
 passed the validator and all 13 tests. The original media and validator
 were unchanged.
 
+## Audit baseline after PR 28
+
+At `11a7071` (Linux x86-64), the [hosted plan](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/actions/runs/51871620798/job/160369941586)
+stopped before either platform suite on the design inventory. Local links passed,
+coverage rejected 267 unindexed paths and the two focus tests failed out of 13.
+The earlier 69 count above describes the earlier working set. The [race audit](../docs/audit/concurrency.md)
+compares `b6cb04b` and `11a7071` by source. The Mac totals above belong to the
+reported build. This checkout lacks its reports, the v0.0.23 compiler and SDK.
+`scripts/blood --version` stopped at that missing pin. No older release was used.
+`python3 -I scripts/puzzles.py --check` and 28 Python checks under `scripts/ci`
+passed on the baseline. Neither exercises the application.
+
 ## Native Blood puzzles
 
 See the [migration record](native-puzzles.md) for the pre-port baseline, source pins,

@@ -32,11 +32,13 @@ workspace. Production manifests have no dependency on the tests or
   [separate integration checks](../../docs/architecture/presenter-checks.md#test-channels).
 - [Schedules](schedules_tests.blood) check both orders of each two-step race
   with zero preemptions. All events conflict on one owner queue. Canceled
-  acknowledgements take a final guard step. Backtracking on each observed
-  conflict must reproduce both explicit orders, including the two planted
-  failures. `verify.shrink` locks each failure ID and drops the forced second
+  acknowledgements take a final guard step. The pair-specific helper reruns
+  the recognized conflict in reverse. It must match the explicit traces,
+  including both planted failures. Despite the historical test name it
+  prunes nothing. `verify.shrink` locks each failure ID and drops the forced second
   choice. Replay must match the enabled actors and every event. These
-  are pure schedules.
+  are pure schedules. See the [migration comparison](../../docs/audit/concurrency.md)
+  for the retained assertions and loss of independent scheduler coverage.
 - [Walks](walk_tests.blood) supplement 128 model trials of at most 64 steps
   with 1,024 in-memory trials from seeds 0 through 1,023, each with at most
   16 actions after an acknowledged A. Every accepted promotion waits for

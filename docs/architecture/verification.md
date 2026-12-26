@@ -98,11 +98,11 @@ Keep them independent of app transitions, serializers and sanitizers.
 
 ## Concurrency
 
-Explore both orders of dependency edit and Resume, and loss racing an
+The [v0.0.23 audit](../audit/concurrency.md) bounds the existing result to two
+one-shot pairs. Explore both orders of dependency edit and Resume, and loss racing an
 acknowledgement. Enumerate the [two possible serializations](../../tests/verification/schedules_tests.blood)
-of each pair. Both actors conflict on the owner queue. Compare the reverse
-order selected for each conflict against the exhaustive traces, including
-planted faults. Neither order may be pruned. Validate any future reduction
+of each pair. Both actors conflict on the owner queue. Compare the pair-specific
+rerun with the two explicit orders, including planted faults. Neither order may be pruned. Validate any future reduction
 against exhaustive runs before relying on it. Retain the failure identity
 through shrinking and replay. Declare conflicts,
 blocked and cancelled actions, deadlock detection and all bounds. Repeat

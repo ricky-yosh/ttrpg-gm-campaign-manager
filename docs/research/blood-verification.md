@@ -18,7 +18,7 @@ Blood also supports [history checking](https://github.com/anomalyco/blood/blob/f
 `pkg/verify/conc.blood` explorers are absent in v0.0.23. Our
 [Presenter schedules](../../tests/verification/schedules_tests.blood) enumerate both
 orders of each conflicting pair and use `verify.shrink` on the planted failures.
-Backtracking covers only the two named conflicts. It prunes no orders and
+The reverse-order check covers only the two named conflicts. It prunes no orders and
 does not qualify a general partial-order reduction algorithm. Use
 [process trials](../../tests/native/README.md) for actual concurrency.
 Inspect the
