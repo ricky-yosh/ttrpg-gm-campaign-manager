@@ -8,6 +8,7 @@ priv enum Interaction {
     Save(ui.Id,u64)
     Press(ui.Id)
     Hover(ui.Id)
+    TabTo(ui.Id)
     Type(str)
     Key(i32,u32)
     Resize(u32,u32)
@@ -127,6 +128,10 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             "Accessibility press $label"
         }
         .Hover(id) => pointer(w, id, false)?
+        .TabTo(_) => {
+            post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
+            "Tab"
+        }
         .Type(text) => {
             for c in text.chars() { post(w.sh, ui.engine.EV_TEXT, 0, 0, c.to_i32())? }
             "Type $text"
@@ -208,11 +213,12 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     if !name.is_empty() {
         if w.sh.mode is .Headless || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
-        if name == "record-card" || name == "record-dismissed" {
+        if name == "record-card" || name == "record-dismissed" ||
+            name == "record-key-card" || name == "record-key-dismissed" {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
             let shown = scene.a11y.speak(node).contains("Miller")
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
-            if shown != (name == "record-card") || scene.rect_of(card).is_some() != shown {
+            if shown != (name == "record-card" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
                 fail issue("probe.link-description")
             }
         }
@@ -336,6 +342,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     resize(mut s)
     let revision: u64 = 0
     let saved: Option<client.Editor> = .None
+    let drafts: Map<str,client.Draft> = Map.new()
     let original = ui.Id.none()
     let camera: Option<gmmap.Bookmark> = .None
     let first = wire.parse_request(ipc.read(mut driver, 20000)?)?
@@ -349,6 +356,26 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
         } else { handshake_step(mut driver, method)? }
         let steps: Vec<Observation> = []
         for action in phase.actions {
+            if action is .TabTo(target) {
+                // Drive normal keyboard traversal. The recorded node cannot
+                // be focused directly by the test or supplied by the driver.
+                let order: Vec<u64> = []
+                loop {
+                    let input = send_input(mut r, action)?
+                    advance(mut r, mut s, mut link, mut channel, revision, 0, "")?
+                    let sample = observe(mut r, s, input, "", directory)?
+                    if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
+                        order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
+                    if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
+                        fail issue("probe.tab-input")
+                    }
+                    let reached = sample.focus == target.bits
+                    order.push(sample.focus)
+                    steps.push(move sample)
+                    if reached { break }
+                }
+                continue
+            }
             let input = send_input(mut r, action)?
             if action is .Until(target) { revision = target }
             if action is .Save(_,target) { revision = target }
@@ -360,6 +387,14 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
             if name == "notes" || name == "record-writing" {
                 saved = .Some(client.input(s.c, s.active))
                 original = s.focus
+                drafts = s.c.drafts.clone()
+            }
+            if name == "record-key-card" || name == "record-key-dismissed" {
+                let .Some(editor) = saved else { fail issue("probe.no-input") }
+                if editor != client.input(s.c, s.active) || sample.editor != editor.focus ||
+                    sample.caret != editor.caret || sample.anchor != editor.anchor || drafts != s.c.drafts {
+                    fail issue("probe.input-$name")
+                }
             }
             if name == "record-card" || name == "record-dismissed" || name == "record-arrival" {
                 if s.focus != original || sample.focus != original.bits || saved != .Some(client.input(s.c, s.active)) {

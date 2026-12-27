@@ -102,11 +102,13 @@ Use `--case record-review` for the [second campaign](record_review.blood).
 Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 [the proposal](../../docs/design/README.md#d16). The [window](../gm/records.blood)
 keeps a dirty session, its selection and focus across pointer preview,
-Escape and an incoming offer. Review and accept the edit to Mara, return to
+Escape and an incoming offer. Move the pointer away, Tab to the link, and
+check that Escape removes the description and card without moving keyboard
+focus. Review and accept the edit to Mara, return to
 the draft and check the saved result after reopen. Run the same owner fixture
 with `scripts/test.sh --trial proposals --case record-review` on either host.
 That case checks the missing link guard, receipt and duplicate decision.
-Keep [keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
+Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
 
 Inspect `gm-interaction` events in `events.jsonl` and the corresponding

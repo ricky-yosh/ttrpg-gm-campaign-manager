@@ -34,7 +34,8 @@ priv fn record_review_trial(root: str, visible: bool) needs { OS, std.sys.Fs, st
     assert offer.text("outcome") == "pending" && offer.text("target") == "npc:mara"
     assert t.cli("proposal.submit",request) == offer && t.state() == before
     if visible {
-        visible_steps(mut t,"record-review",["record-arrival","record-offer","record-comparison"])
+        visible_steps(mut t,"record-review",["record-arrival","record-key-card","record-key-dismissed",
+            "record-offer","record-comparison"])
         assert t.state() == before
         visible_steps(mut t,"record-accept",["record-accepted","record-return"])
     } else {
