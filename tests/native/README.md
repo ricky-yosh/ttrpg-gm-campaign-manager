@@ -18,6 +18,7 @@ scripts/test.sh --trial proposals --case recovery
 scripts/test.sh --trial service --case fog-pages
 scripts/test.sh --trial service --case map-art
 scripts/test.sh --trial service --case preview
+scripts/test.sh --trial generated --case watermill
 scripts/test-debug.sh --case one-write
 scripts/test.sh --smoke
 ```
@@ -52,7 +53,7 @@ smoke and distribution checks to this checkout’s own builds.
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
 | [reveal](reveal.blood), [render](render.blood) | Ordered [receiver](capture.blood) events and public pixels |
-| [generated](../verification/README.md#process-witness) | Isolated process walk, planted Stage leak, shrink and strict replay |
+| [generated](../verification/README.md#process-witness) | Planted Stage leak and shrink, private Ferry reads and offers, paired Watermill outputs and strict replay |
 | [driver](process.blood) | Pipes, sockets, process lifetime and private fixtures |
 
 `render --large` covers 2048² fog and adds delivery of 960×540 cards.

@@ -59,3 +59,24 @@ test "ferry replay binds the enabled order, fixture, branch, seed, spans and ful
     }
     assert sites.len() == 6
 }
+
+test "Watermill covers each held mode, both textures, private pairs and exact tape consumption" {
+    let plan = mill_plan()
+    let sites: Vec<str> = []
+    for entry in plan.get("selected").list() {
+        let saved = entry.get("walk")
+        let .Some(steps) = decode_mill(saved) else { assert false; return }
+        let site = entry.text("site")
+        assert steps.contains(.Pause) == site.starts_with("paused") && steps.contains(.Alpha) == site.ends_with("alpha")
+        assert steps.contains(.OpenAlpha) == site.ends_with("open")
+        assert !sites.contains(site) && entry.text("first") != entry.text("twin")
+        sites.push(site.clone())
+        for action in [MillStep.Reorder,.RestoreOrder,.Hide,.Show,.Lock,.BlockedMove,.Unlock,.StaleMove,.Move,.Paint,.Review,
+            .Erase,.Reverse,.StaleReveal,.Renew,.Reveal] { assert steps.contains(action) }
+        assert decode_mill(saved.put("actions",array([]))).is_none() && decode_ferry(saved).is_none()
+        let token = std.tape.decode_token(saved.text("token"))?
+        token.draws.push(0)
+        assert decode_mill(saved.s("token",std.tape.replay_token(MILL_SUITE,token.seed,token.draws))).is_none()
+    }
+    assert sites.len() == 6
+}

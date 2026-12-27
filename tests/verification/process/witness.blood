@@ -127,7 +127,7 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
         if line.is_empty() { continue }
         let record = json(line)
         let kind = record.text("kind")
-        if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" {
+        if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" || kind == "mill-witness" {
             assert !archive.has(kind)
             archive = archive.put(kind,record.get("value"))
         }
@@ -142,6 +142,19 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
         for i in 0..selected.len() {
             assert traces.at(i).get("entry") == selected.at(i)
             let .Some(steps) = decode_ferry(selected.at(i).get("walk")) else { assert false; return J {} }
+            let events = traces.at(i).get("trace")
+            assert events.len() == steps.len()
+            for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }
+        }
+    }
+    if cases.contains("watermill") {
+        let traces = archive.get("mill-witness").get("traces")
+        let plan = inputs.get("watermill")
+        let selected = plan.get("selected")
+        assert plan == mill_plan() && traces.len() == selected.len()
+        for i in 0..selected.len() {
+            assert traces.at(i).get("entry") == selected.at(i) && traces.at(i).yes("matched")
+            let .Some(steps) = decode_mill(selected.at(i).get("walk")) else { assert false; return J {} }
             let events = traces.at(i).get("trace")
             assert events.len() == steps.len()
             for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }

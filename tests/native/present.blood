@@ -23,9 +23,16 @@ pub fn Trial.preview(mut t: Trial, proof: J, view: Plane) needs { OS, std.sys.Fs
     }
 }
 pub fn Trial.stage_plane(mut t: Trial, source: str, view: Plane, review: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    t.stage_art(source,view,review,[])
+}
+pub fn Trial.stage_art(mut t: Trial, source: str, view: Plane, review: bool, selected: Vec<str>) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
     let before = t.status()
     let token = t.token()
-    let staged = t.control.call("presenter.stage",token.s("source",source))
+    // Never seed the owner with the oracle. Request IDs only and compare all returned pixels.
+    let request = token.s("source",source)
+    if !selected.is_empty() { request = request.put("art",words(selected)) }
+    let staged = t.control.call("presenter.stage",request)
     let key = staged.text("stage")
     assert key != "" && key != before.text("stage")
     let proof = token.s("stage",key).s("digest",fingerprint(view.pixels,view.width,view.height))

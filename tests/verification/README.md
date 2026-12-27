@@ -49,9 +49,17 @@ write after rejection and the reversal after each changed record. Separately
 and scoped field read use different grants. Retry both. Drain the receiver
 after each step and compare the final publication with the hand-authored plane.
 
-Filter with `--case coverage`, `--case stage-leak` or `--case ferry`. Repeat
-the same selection after `--replay run-XXXXXXXX`. Watermill and Live Play
-need [separate variants](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+The [Watermill variant](process/mill_walk.blood) pairs private underlays
+for opaque, alpha and uncovered alpha strokes in both modes. Each
+[trial](process/mill_trial.blood) sends only IDs to Stage. Compare every
+owner preview chunk and delivered plane against the [independent pixels](process/mill_fixture.blood).
+The private placement may move without staling review. Reordering the
+included leaves invalidates it even after Undo restores the stack. Reverse
+the erasure, renew eligibility, review again and deliver exactly once.
+
+Filter with `--case coverage`, `--case stage-leak`, `--case ferry` or
+`--case watermill`. Repeat the same selection after `--replay run-XXXXXXXX`.
+See the [process criteria](../../docs/architecture/presenter-checks.md#qualification-and-replay).
 
 ## Evidence boundary
 
