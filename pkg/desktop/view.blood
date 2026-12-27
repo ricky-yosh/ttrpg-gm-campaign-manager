@@ -71,15 +71,34 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     }
     if s.askEditor != 0 {
         let id = s.askEditor
-        let hint = gmpuzzle.close_hint(s.puzzle, s.c, id)
-        let prompt = if hint.is_empty() { "Save changes to ${layout_title(s, id)} before closing?" }
-            else { "Close this puzzle draft? $hint" }
+        let choice = close_choice(s, id)
+        let hint = if choice.plan { "Finish the plan in its editor before closing." }
+            else { gmpuzzle.close_hint(s.puzzle, s.c, id) }
+        let prompt = if hint.is_empty() { "Save record changes before closing?" } else { hint.clone() }
+        let label = "Save"
+        let count = choice.drafts.len()
+        if choice.plan { count += 1 }
+        if choice.puzzle is .Some(p) {
+            if !p.retained { count += 1 }
+            label = if p.result { "Save note" } else { "Save setup" }
+            prompt = if !hint.is_empty() {
+                if p.result { "Close this puzzle result? $hint" } else { "Close this puzzle setup? $hint" }
+            } else if count > 1 {
+                if p.result { "Save a private puzzle note? Other edits stay open." }
+                else { "Save the puzzle setup? Other edits stay open." }
+            } else if p.result { "Save the result as a private note and close?" }
+            else { "Save the puzzle setup and close?" }
+        }
         gmstyle.text(mut v, t, "dirty", prompt, .Conflict)
         gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
-        gmstyle.action(mut v, t, "discard", "Discard", gmstyle.Control { role: .Danger }, .DiscardClose(id))
-        gmstyle.action(mut v, t, "save", "Save", gmstyle.Control {
-            role: .Confirm, disabled: !hint.is_empty() || !layout_access(s, id) || close_busy(s, id) || s.ordinary.is_some(),
-        }, .SaveClose(id))
+        let discard = if count > 1 { "Discard all" } else { "Discard" }
+        let busy = close_busy(s, id)
+        gmstyle.action(mut v, t, "discard", discard, gmstyle.Control {
+            role: .Danger, disabled: busy, name: if count > 1 { "Discard all edits in this editor" } else { "" },
+        }, .DiscardClose(choice.clone()))
+        gmstyle.action(mut v, t, "save", label, gmstyle.Control {
+            role: .Confirm, disabled: !hint.is_empty() || !layout_access(s, id) || busy || s.ordinary.is_some() || s.saveEditor != 0,
+        }, .SaveClose(move choice))
         return
     }
     if s.reverse is .Some(action) && !action.target.is_empty() && action.submitted.is_empty() {

@@ -26,6 +26,7 @@ pub struct State {
     pub panel: Panel = Panel {},
     pub mapOpen: bool = false,
     priv inputs: Map<u64, Editor> = Map.new(),
+    priv draftRevisions: Map<u64, u64> = Map.new(),
     priv returnTo: Map<u64, Editor> = Map.new(),
     pub drafts: Map<str, Draft> = Map.new(),
     pub follow: bool = false,

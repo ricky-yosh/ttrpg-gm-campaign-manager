@@ -7,7 +7,21 @@ pub fn input(state: State, editor: u64) -> Editor {
     state.inputs.lookup(editor) ?? Editor {}
 }
 
+/// An in-memory version for UI decisions about unsaved work. A revision
+/// covers the editor’s parked drafts too. It is never a campaign revision.
+pub fn draft_revision(state: State, editor: u64) -> u64 {
+    state.draftRevisions.get(editor) ?? 0
+}
+
+/// Setup, result and plan fields can change before any row draft exists.
+pub fn advance_draft(mut state: State, editor: u64) {
+    let next = draft_revision(state, editor) + 1
+    state.draftRevisions.insert(editor, next)
+}
+
 pub fn set_input(mut state: State, editor: u64, move value: Editor) {
+    if (!value.composition.is_empty() || composing(state, editor)) &&
+        input(state, editor).composition != value.composition { advance_draft(mut state, editor) }
     if editor == 0 { state.editor = value }
     else { state.inputs.insert(editor, value) }
 }
@@ -73,6 +87,7 @@ pub fn close_editor(mut state: State, editor: u64) fails { contract.Problem } {
     if !can_close_editor(state, editor) { fail conflict() }
     if editor == 0 { state.editor = Editor {} }
     else { let _ = state.inputs.remove(editor) }
+    let _ = state.draftRevisions.remove(editor)
     let _ = state.returnTo.remove(editor)
 }
 

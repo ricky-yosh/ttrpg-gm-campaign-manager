@@ -14,8 +14,8 @@ priv enum Msg {
     Host(HostMsg)
     Open(Pane)
     Page(bool)
-    SaveClose(u64)
-    DiscardClose(u64)
+    SaveClose(CloseChoice)
+    DiscardClose(CloseChoice)
     Layout(LayoutMsg)
     Changed(ui.WindowInfo)
     Find
@@ -60,6 +60,7 @@ priv struct State {
     panels: Map<u64, Activity> = Map.new(),
     pendingEditor: u64 = 0,
     askEditor: u64 = 0,
+    closeSerial: u64 = 0,
     saveEditor: u64 = 0,
     page: Option<bool> = .None,
     pageOrigin: Ticket = Ticket {},
@@ -272,6 +273,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
             gmmap.reply(mut s.board, result)?
         }
         .Author => {
+            if result.method != "map.offers" { client.advance_draft(mut s.c, s.active) }
             gmauthor.reply(mut s.author, result)?
             display_plan(mut s)
         }

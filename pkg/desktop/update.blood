@@ -69,8 +69,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             s.pageOrigin = s.hosts.dispatch
             s.page = .Some(down)
         }
-        .SaveClose(id) => if !s.closeAsked { save_close(mut s, id, mut cmds)? }
-        .DiscardClose(id) => if !s.closeAsked && id != 0 && s.askEditor == id { finish_close(mut s, id, true) }
+        .SaveClose(choice) => if !choice.plan && current_close(s, choice) { save_close(mut s, choice.origin.editor, mut cmds)? }
+        .DiscardClose(choice) => if current_close(s, choice) { finish_close(mut s, choice.origin.editor, true) }
         .Open(pane) => {
             if s.active == 0 {
                 if !gmlayout.add(mut s.layout, gmlayout.current_pane(s.layout),
@@ -135,12 +135,16 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             let path = gmmap.drawn(mut s.board)
             if !path.is_empty() {
                 s.authoring = true
+                client.advance_draft(mut s.c, s.active)
                 gmauthor.stroke(mut s.author, s.c, s.ctx, path)?
                 display_plan(mut s)
             }
             act(mut s, .Map, move effect, mut cmds)?
         }
-        .Plan(m) => plan_action(mut s, move m, mut cmds)?
+        .Plan(m) => {
+            client.advance_draft(mut s.c, s.active)
+            plan_action(mut s, move m, mut cmds)?
+        }
         .Activity(m) => {
             if m is .Access(_) && (s.tab != .Settings || !s.safe || !s.ctrl.trusted) { fail issue("access.denied") }
             if (m is .Ask(_) || m is .Confirm(_)) &&

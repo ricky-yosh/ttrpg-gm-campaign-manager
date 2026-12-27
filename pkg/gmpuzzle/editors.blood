@@ -137,6 +137,10 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
     }
+    if msg is .NewSetup(_) | .OpenSetup(_) | .Choose(_) | .Change { .. } | .CopySetup | .DiscardSetup |
+        .Edit(_) | .Destination { .. } | .Discard {
+        client.advance_draft(mut c, bound_editor(s))
+    }
     update_page(mut s.pages[s.active], mut c, ctx, move msg)?
 }
 
@@ -168,6 +172,28 @@ pub fn can_save_close(s: State, editor: u64) -> bool {
 priv fn destination_changed(p: Page, c: client.State) -> bool {
     !p.destination.is_empty() && !(c.cache.rows.get_view(p.destination) is .Some(row) &&
         row.body != "null" && row.version == p.version)
+}
+
+/// A refused submission can leave a client draft for this same puzzle.
+/// The close bar must count it only once. Keep the destination guard for
+/// delayed actions without copying draft text into the button messages.
+@derive(std.Eq)
+pub struct CloseDraft {
+    pub result: bool,
+    pub retained: bool,
+    priv target: str,
+    priv version: str,
+}
+
+pub fn close_draft(s: State, c: client.State, editor: u64) -> Option<CloseDraft> {
+    let .Some(i) = index_of(s, editor) else { return .None }
+    let p = s.pages[i]
+    if !page_dirty(p) { return .None }
+    .Some(CloseDraft {
+        result: p.result, retained: owns_draft(p, c),
+        target: if p.result { p.destination.clone() } else { p.setup.base.id.clone() },
+        version: if p.result { p.version.clone() } else { p.setup.base.version.clone() },
+    })
 }
 
 /// The desktop close bar also serves other editor types. Give it a reason
