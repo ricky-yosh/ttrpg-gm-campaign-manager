@@ -1,0 +1,100 @@
+namespace gmstyle;
+
+priv fn symbol_names() -> Vec<str> {
+    [
+        "arrow.uturn.backward", "arrow.uturn.forward", "arrow.uturn.backward.circle",
+        "globe", "book", "map", "person.2", "house",
+        "magnifyingglass", "magnifyingglass.plus", "magnifyingglass.minus", "plus", "minus",
+        "lock", "lock.fill", "lock.open", "eye", "eye.slash", "eye.slash.circle",
+        "pause.circle", "stop.circle", "display", "rectangle.on.rectangle", "person.crop.square",
+        "square.and.arrow.up", "square.and.pencil", "paintbrush", "arrow.up.and.down.and.arrow.left.and.right",
+        "chevron.left", "chevron.right", "chevron.up", "chevron.down", "ellipsis",
+        "arrow.up.left.and.arrow.down.right", "arrow.down.right.and.arrow.up.left",
+    ]
+}
+
+priv fn symbol_row(side: f32, mut v: ui.View<u64>) {
+    let row = v.open_row("row", ui.Box { gap: 2.0 })
+    defer v.end(move row)
+    let ink = ui.Color.from_rgb(0x003f36, 1.0)
+    for name in symbol_names() { symbol(mut v, name, name, side, ink) }
+    symbol(mut v, "native", "star", side, ink)
+}
+
+test "GM symbols use one decorative square and bounded static strokes on Linux, with host fallback" {
+    let scene = ui.Scene.open<u64>(128, 1500.0, 80.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    for side in [16.0f32, 28.0] {
+        scene.invalidate()
+        let _ = scene.step_with(side, mut host, ui.OutlineText {}, symbol_row)
+        let names = symbol_names()
+        names.push("native")
+        for name in names {
+            let id = ui.key("row").child(name)
+            let .Some(rect) = scene.rect_of(id) else { assert false; return }
+            assert rect.w == side && rect.h == side
+            assert scene.control(id).is_none() && scene.a11y.node(id).is_none()
+        }
+        let d = scene.slab.v.decl
+        if std.os.linux() {
+            assert d.canvases.len() == names.len() - 1 && d.icons.len() == 1
+            for rec in d.canvases {
+                assert rec.dropped == 0 && rec.pure && !rec.overlay && !rec.drifts
+                assert rec.to > rec.from && rec.to - rec.from <= 16
+                for i in rec.from.to_u64()..rec.to.to_u64() {
+                    assert d.canvas_clip[i] == ui.Rect.new(0.0, 0.0, side, side)
+                    assert !ui.canvas.stroke_is_overlay(d.strokes[i])
+                }
+            }
+        } else {
+            assert d.canvases.is_empty() && d.icons.len() == names.len()
+        }
+    }
+}
+
+test "Linux Undo and Redo point in opposite directions and zoom in adds a vertical stroke" {
+    if !std.os.linux() { return }
+    let v = ui.View.empty<u64>(200.0, 40.0)
+    for name in ["arrow.uturn.backward", "arrow.uturn.forward", "magnifyingglass.minus", "magnifyingglass.plus"] {
+        symbol(mut v, name, name, 24.0, ui.Color.from_rgb(0x003f36, 1.0))
+    }
+    assert v.decl.canvases.len() == 4
+    let undo = v.decl.canvases[0]
+    let redo = v.decl.canvases[1]
+    assert undo.to - undo.from == redo.to - redo.from
+    for i in 0..(undo.to - undo.from).to_u64() {
+        let a = std.simd.f32x4.to_array(v.decl.strokes[undo.from.to_u64() + i].ctrl)
+        let b = std.simd.f32x4.to_array(v.decl.strokes[redo.from.to_u64() + i].ctrl)
+        assert a[0] + b[0] == 24.0 && a[1] == b[1]
+    }
+    let minus = v.decl.canvases[2]
+    let plus = v.decl.canvases[3]
+    assert plus.to - plus.from == minus.to - minus.from + 1
+    let vertical = v.decl.strokes[plus.to.to_u64() - 1]
+    let a = std.simd.f32x4.to_array(vertical.ctrl)
+    let b = std.simd.f32x4.to_array(vertical.end_w)
+    assert a[0] == b[0] && a[1] != b[1]
+}
+
+test "Linux safety controls distinguish the two Pause bars from the solid Stop square" {
+    if !std.os.linux() { return }
+    let v = ui.View.empty<u64>(96.0, 48.0)
+    for name in ["pause.circle", "stop.circle"] {
+        symbol(mut v, name, name, 24.0, ui.Color.from_rgb(0x003f36, 1.0))
+    }
+    assert v.decl.canvases.len() == 2
+    let pause = v.decl.canvases[0]
+    let stop = v.decl.canvases[1]
+    assert pause.to - pause.from == 3 && stop.to - stop.from == 2
+    for i in (pause.from.to_u64() + 1)..pause.to.to_u64() {
+        let a = std.simd.f32x4.to_array(v.decl.strokes[i].ctrl)
+        let b = std.simd.f32x4.to_array(v.decl.strokes[i].end_w)
+        assert a[0] == b[0] && a[1] < b[1] && (a[0] - 12.0).abs() > b[2]
+    }
+    let square = v.decl.strokes[stop.to.to_u64() - 1]
+    let a = std.simd.f32x4.to_array(square.ctrl)
+    let b = std.simd.f32x4.to_array(square.end_w)
+    assert a[1] == b[1] && b[0] - a[0] == 2.0 * b[2]
+    assert std.simd.u32x4.to_array(square.meta)[2] & ui.CAP_ROUND == 0
+}
