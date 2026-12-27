@@ -69,8 +69,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             s.pageOrigin = s.hosts.dispatch
             s.page = .Some(down)
         }
-        .SaveClose(id) => save_close(mut s, id, mut cmds)?
-        .DiscardClose(id) => if id != 0 && s.askEditor == id { finish_close(mut s, id, true) }
+        .SaveClose(id) => if !s.closeAsked { save_close(mut s, id, mut cmds)? }
+        .DiscardClose(id) => if !s.closeAsked && id != 0 && s.askEditor == id { finish_close(mut s, id, true) }
         .Open(pane) => {
             if s.active == 0 {
                 if !gmlayout.add(mut s.layout, gmlayout.current_pane(s.layout),
@@ -165,8 +165,21 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .Show(press) => present(mut s, move press, mut cmds)?
         .Stop => stop_presenting(mut s)
         .Cancel => {
-            if s.askEditor != 0 { s.askEditor = 0; return }
+            // The Quit warning is displayed above a pending draft close.
             if s.closeAsked { s.closeAsked = false; return }
+            if s.askEditor != 0 {
+                let id = std.mem.replace(mut s.askEditor, 0)
+                // Cancel may have keyboard focus. Return it only to the same
+                // visible puzzle field, leaving other hosts and IME alone.
+                if s.hosts.dispatch.host == 1 && s.active == id && gmlayout.active(s.layout) == id &&
+                    puzzle_editor(s, id) && s.ctrl.trusted && !s.c.isolated && !s.c.shielded &&
+                    !s.hosts.focus.contains(id) && !layout_composing(s) && !close_busy(s, id) &&
+                    accepts(s, ticket(s, 1, id)) {
+                    let field = editor_focus(s, id)
+                    if gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), field) { cmds.focus(field) }
+                }
+                return
+            }
             if layout_cancel(mut s, mut cmds) || cancel_presenter(mut s, mut cmds) ||
                 proposal_cancel(mut s, mut cmds) { return }
             cancel(mut s)
