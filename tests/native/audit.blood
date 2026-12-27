@@ -27,6 +27,10 @@ priv fn audit_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>, error:
     if !proof.is_empty() { send(child.input,proof) }
     let result = child.finish()
     assert result.err == ""
+    if error.is_empty() && result.code != 0 && result.out.lines().len() == 1 {
+        let kind = json(result.out).get("error").get("data").text("kind")
+        event("limited-refusal",obj().s("verb",args[0]).s("kind",kind))
+    }
     let body = result.machine(error)
     if !error.is_empty() { assert body.keys() == ["error"] && body.get("error").get("data") == audit_error(error) }
     event("limited-cli",obj().s("verb",args[0]).s("error",error))

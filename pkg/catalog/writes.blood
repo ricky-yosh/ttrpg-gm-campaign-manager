@@ -69,7 +69,9 @@ priv fn edit(method: str) -> Spec {
         let matching: Vec<str> = if method == "map.link" || method == "map.unlink" {
             linked.clone()
         } else if kind == "map" { [map.clone()] } else if kind == "fog" { [fog.clone()] } else { [marker(kind)] }
-        let example = if method == "map.link" || method == "map.unlink" {
+        let example = if method == "map.unlink" {
+            r#"{"campaign":"c","epoch":"e","key":"u","expected":{"note:n":"3","session:s":"1","map:m":"1"},"rows":[{"id":"note:n","body":{"session":"session:s","text":"","links":[]}}]}"#
+        } else if method == "map.link" {
             r#"{"campaign":"c","epoch":"e","key":"k","expected":{"note:n":"2","session:s":"1","map:m":"1"},"rows":[{"id":"note:n","body":{"session":"session:s","text":"","links":["map:m"]}}]}"#
         } else {
             let item = if method.ends_with(".delete") { "null" }

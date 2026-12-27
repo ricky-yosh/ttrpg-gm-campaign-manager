@@ -14,6 +14,26 @@ test "every advertised method has parseable discovery and a supported authority"
     }
 }
 
+test "map link and unlink discovery give opposite edits with the same guarded endpoints" {
+    for method in ["map.link", "map.unlink"] {
+        let entry = std.json.decode<Description>(describe(method)?)?
+        let example = std.json.Cursor.new(entry.example)
+        let expected = example.field("expected")?
+        assert expected.field("map:m")?.as_str()? == "1"
+        assert expected.field("session:s")?.as_str()? == "1"
+        let rows = example.field("rows")?
+        let .Some(row) = rows.next_elem()? else { assert false; return }
+        assert row.field("id")?.as_str()? == "note:n"
+        let links = row.field("body")?.field("links")?
+        if method == "map.link" {
+            let .Some(link) = links.next_elem()? else { assert false; return }
+            assert link.as_str()? == "map:m"
+        }
+        assert links.next_elem()?.is_none()
+        assert rows.next_elem()?.is_none()
+    }
+}
+
 test "unavailable methods grant nothing and are not described" {
     for method in ["", "debug.arm", "gm.publish", "settings.clearActivity", "map.apply", "sql"] {
         assert !has(method)

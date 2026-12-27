@@ -23,6 +23,10 @@ values on its guarded base. Show an explicit empty string or empty list as a cle
 | Session note | Text, session reference and complete links list. Require a session. |
 | Affiliation | The complete NPC, faction, kind and role together. Show the resulting roster change. |
 
+A links replacement covers the [ordinary record types](../../pkg/catalog/proposals.blood).
+If either list includes a map, use the [guarded map operations](map-access.md)
+instead. Other proposal fields still preserve the entire saved list.
+
 Apply [model](model.md) and [link checks](../../pkg/model/links.blood) to the entire result.
 Reject blank names, repeated or foreign links, missing or mistyped endpoints and duplicate
 NPC/faction pairs. Derive rosters from membership edges alone. Reject no-ops, duplicate or unknown

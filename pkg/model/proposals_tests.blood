@@ -111,3 +111,21 @@ test "proposal reference budget includes the old and new endpoints, even a retai
     let .Err(problem) = try proposal_guards(base, overflow, rows) else { assert false; return }
     assert problem.kind == "limit.exceeded"
 }
+
+test "record proposals preserve existing map links without creating, dropping or reordering them" {
+    let base = contract.Row { id: "location:l", version: "2",
+        body: r#"{"name":"Mill","links":["map:m","npc:n","map:o"]}"# }
+    for raw in [r#"{"links":[]}"#, r#"{"links":["map:o","map:m"]}"#,
+        r#"{"links":["map:m","map:o","map:extra"]}"#, r#"{"links":["npc:n","map:m"]}"#] {
+        assert (try candidate(base, replacements(raw)?, [])).is_err()
+    }
+    let rename = candidate(base, replacements(r#"{"name":"Watermill"}"#)?, [])?
+    assert decode<Prep>(rename.body)?.links == ["map:m","npc:n","map:o"]
+    let unlinked = contract.Row { id: "location:l", version: "1", body: r#"{"name":"Mill"}"# }
+    let new_map = replacements(r#"{"links":["map:m"]}"#)?
+    assert (try candidate(unlinked, new_map, [])).is_err()
+    let mixed = replacements(r#"{"links":["map:m","map:o","npc:o"]}"#)?
+    assert (try candidate(base, mixed, [])).is_err()
+    let clear = replacements(r#"{"links":["npc:o"]}"#)?
+    assert (try candidate(base, clear, [])).is_err()
+}
