@@ -93,6 +93,51 @@ test "an optional result requires an explicit current session and never follows 
     assert !dirty_for(s, 9) && dirty_for(s, 0)
 }
 
+test "an unsent Press cancels only its page and never revives an invalidated setup" {
+    let c = connected()?
+    install(mut c, gate()?, "1")
+    let s = open_for(9)
+    let _ = update(mut s, mut c, context(), .Play(saved()))?
+    reply_for(mut s, 9, response("puzzle.start", puzzle.Status { session: "pairs" }))?
+    let tile = Msg.Press(puzzle.Move { session: "pairs", turn: 0, cell: 0 })
+    let _ = update(mut s, mut c, context(), tile.clone())?
+    bind(mut s, 7)
+    assert !cancel_unsent(mut s, 7, "puzzle.press") && !cancel_unsent(mut s, 9, "puzzle.finish")
+    assert cancel_unsent(mut s, 9, "puzzle.press") && !cancel_unsent(mut s, 9, "puzzle.press")
+    assert s.pages[0].game.session == "pairs" && s.pages[0].game.turn == 0 && bound_editor(s) == 7
+    bind(mut s, 9)
+    let _ = update(mut s, mut c, context(), move tile)?
+    assert dispatchable(s, 9, "puzzle.press")
+    install(mut c, gate()?, "2")
+    refresh(mut s, c, context())
+    assert !dispatchable(s, 9, "puzzle.press")
+    assert s.pages[0].invalidated && cancel_unsent(mut s, 9, "puzzle.press")
+    assert !s.pages[0].invalidated && !busy(s) && s.pages[0].notice.contains("changed")
+    assert selected(s).is_empty() && !dirty(s) && c.drafts.is_empty()
+    let _ = update(mut s, mut c, context(), .Start)?
+    reply_for(mut s, 9, response("puzzle.start", puzzle.Status { session: "fresh" }))?
+    assert s.pages[0].game.session == "fresh"
+}
+
+test "a denied status still revokes access after Cancel and a change to the starting setup" {
+    let c = connected()?
+    install(mut c, gate()?, "1")
+    let s = open_for(9)
+    let _ = update(mut s, mut c, context(), .Play(saved()))?
+    reply_for(mut s, 9, response("puzzle.start", puzzle.Status { session: "boot", starting: true }))?
+    assert poll(mut s, 300) is .Call { method: "puzzle.status", .. }
+    let _ = update(mut s, mut c, context(), .Finish { session: "boot", turn: 0 })?
+    install(mut c, gate()?, "2")
+    refresh(mut s, c, context())
+    assert s.pages[0].invalidated && s.pages[0].pending == "puzzle.finish"
+    assert !dispatchable(s, 9, "puzzle.finish")
+    reply_for(mut s, 9, gmview.Reply { method: "puzzle.status", error: "access.denied" })?
+    assert s.pages[0].pending.is_empty() && !dispatchable(s, 9, "puzzle.finish")
+    assert !cancel_unsent(mut s, 9, "puzzle.finish") && !busy(s)
+    assert s.pages[0].revoked && selected(s).is_empty() && c.drafts.is_empty()
+    assert (try update(mut s, mut c, context(), .Start)).is_err()
+}
+
 test "losing control conceals all parked fields and cannot reopen play by changing editors" {
     let c = connected()?
     install(mut c, gate()?, "1")

@@ -159,9 +159,41 @@ pub fn save_close(mut s: State, mut c: client.State, ctx: gmview.Context)
     update(mut s, mut c, ctx, move msg)?
 }
 
+priv fn queued_action(s: State, editor: u64, method: str) -> Option<u64> {
+    if method != "puzzle.start" && method != "puzzle.press" && method != "puzzle.finish" { return .None }
+    let .Some(i) = index_of(s, editor) else { return .None }
+    if s.pages[i].revoked || s.pages[i].pending != method { return .None }
+    .Some(i)
+}
+
+/// A pending method can still need an in-flight reply after its setup
+/// changed. Only a current, connected page can send a new user action.
+pub fn dispatchable(s: State, editor: u64, method: str) -> bool {
+    queued_action(s, editor, method) is .Some(i) && s.pages[i].online && !s.pages[i].invalidated
+}
+
+/// A private host or campaign changed before transmission. The owner
+/// still holds the last confirmed turn. Only a fresh action may change it.
+pub fn cancel_unsent(mut s: State, editor: u64, method: str) -> bool {
+    let .Some(i) = queued_action(s, editor, method) else { return false }
+    s.pages[i].pending = ""
+    if s.pages[i].invalidated {
+        // refresh already ended this game and explained the setup conflict.
+        s.pages[i].invalidated = false
+        return true
+    }
+    if method == "puzzle.start" { s.pages[i].setup = Setup {} }
+    s.pages[i].notice = if s.pages[i].online { "The window changed before the puzzle action was sent. Try again." }
+        else { "The puzzle action wasn’t sent. Try again after reconnecting." }
+    true
+}
+
 pub fn reply_for(mut s: State, editor: u64, result: gmview.Reply) fails { contract.Problem } {
     let .Some(i) = index_of(s, editor) else { return }
-    if result.method != s.pages[i].pending { return }
+    // Cancel can supersede an in-flight startup poll. Ignore its old board,
+    // but a denial from that poll still revokes the game and private fields.
+    let superseded = result.method == "puzzle.status" && s.pages[i].pending == "puzzle.finish"
+    if result.method != s.pages[i].pending && !superseded { return }
     if result.method.starts_with("puzzle.") && (result.error == "access.denied" || result.error == "write.uncertain") {
         lost(mut s)
         return

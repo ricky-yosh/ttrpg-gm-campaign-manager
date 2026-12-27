@@ -310,6 +310,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match move msg {
         .Native(t, action) => {
             if !accepts(s, t) || (action is .Native(_, _)) { return }
+            if action is .Panel(space, _) && (t.host != 1 || t.editor != 0 || space != s.space || !panel(s)) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 !(action is .Show(_) || action is .Stop || action is .Host(_)) {
                 if !editor_activate(mut s, gmlayout.active(s.layout)) { return }

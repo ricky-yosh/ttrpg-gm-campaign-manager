@@ -74,6 +74,163 @@ test "mounted puzzle fields route composition to the pane with focus and protect
 
 priv fn puzzle_side(s: State, mut v: ui.View<Msg>) { draw(2, s, mut v) }
 
+test "an unsent Start cannot follow the puzzle to another window or revoke its sibling" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let old = ticket(s, 1, editor)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(old, .Puzzle(.Start)), mut cmds)
+    assert s.privateCall is .Some(req) && req.method == "puzzle.start" && s.hosts.control == old
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    remount(mut s.hosts, editor)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    materialize(mut s)
+    open_puzzle_setup(mut s)
+    assert s.active == 4 && gmpuzzle.dirty_for(s.puzzle, 4) && !mounted(s, old)
+    assert take_private(mut s, false)?.is_none()
+    assert s.privateCall.is_none() && s.hosts.control == Ticket {} && !gmpuzzle.busy(s.puzzle)
+    on(mut s, .Native(old, .Puzzle(.Start)), mut cmds)
+    assert s.active == 4 && gmpuzzle.dirty_for(s.puzzle, 4) && s.privateCall.is_none()
+    let view = ui.View.empty<Msg>(640.0, 680.0)
+    draw(2, s, mut view)
+    let text = std.text.from_utf8_lossy(view.decl.bytes.view_of())
+    assert text.contains("Try again") && text.contains("Start private game")
+    let side = ticket(s, 2, editor)
+    on(mut s, .Native(side, .Puzzle(.Start)), mut cmds)
+    assert s.privateCall is .Some(retry) && retry.method == "puzzle.start" && s.hosts.control == side
+    assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty()
+}
+
+test "Close during an unsent Finish keeps the last confirmed turn and a separate private write" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    remount(mut s.hosts, editor)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    materialize(mut s)
+    let main = ticket(s, 1, 4)
+    let side = ticket(s, 2, editor)
+    let cmds = ui.Cmds.new<Msg>()
+    open_puzzle_setup(mut s)
+    on(mut s, .Native(main, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
+        operation: .Type, selection: ui.FieldSelection {}, text: "Sibling",
+    } })), mut cmds)
+    on(mut s, .Native(main, .Puzzle(.SaveSetup)), mut cmds)
+    assert s.ordinary is .Some(write) && write.editor == 4 && write.method == "campaign.edit"
+    let drafts = s.c.drafts.clone()
+    on(mut s, .Native(side, .Puzzle(.Start)), mut cmds)
+    let .Some(start) = take_private(mut s, true)? else { assert false; return }
+    editor_reply(mut s, editor, start.space, start.port, gmview.Reply {
+        method: start.method, value: r#"{"session":"board","turn":0,"lights":0,"solved":false}"#,
+    })
+    let view = ui.View.empty<Msg>(640.0, 680.0)
+    draw(2, s, mut view)
+    for msg in view.msgs {
+        if msg is .Native(t, .Puzzle(.Press(action))) && t == side && action.cell == 4 {
+            on(mut s, msg.clone(), mut cmds)
+            break
+        }
+    }
+    let .Some(turn) = take_private(mut s, true)? else { assert false; return }
+    editor_reply(mut s, editor, turn.space, turn.port, gmview.Reply {
+        method: turn.method, value: r#"{"session":"board","turn":1,"lights":186,"solved":false}"#,
+    })
+    assert selected(s) == "puzzle:board_1"
+    on(mut s, .Native(side, .Puzzle(.Finish { session: "board", turn: 1 })), mut cmds)
+    on(mut s, .Host(.Close(side)), mut cmds)
+    assert !mounted(s, side) && s.hosts.entries[1].phase == .Returning
+    let .Some(finish) = s.privateCall else { assert false; return }
+    assert finish.method == "puzzle.finish" && selected(s).is_empty()
+    let reused = side
+    reused.generation += 1
+    assert !puzzle_moved(s, reused, finish) && !puzzle_moved(s, main, finish)
+    s.c.shielded = true
+    assert !puzzle_moved(s, side, finish)
+    s.c.shielded = false
+    assert take_private(mut s, false)?.is_none()
+    assert s.hosts.control == Ticket {} && s.privateCall.is_none()
+    assert selected(s) == "puzzle:board_1" && !gmpuzzle.dirty_for(s.puzzle, editor)
+    on(mut s, .Native(side, .Puzzle(.Finish { session: "board", turn: 1 })), mut cmds)
+    assert s.privateCall.is_none() && s.endPuzzle.is_none() && s.ctrl.trusted
+    assert s.ordinary is .Some(queued) && queued.editor == 4 && queued.method == "campaign.edit"
+    assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.table.current == held && s.press.is_none()
+    let .Some(status) = idle_call(mut s, 4000) else { assert false; return }
+    assert status.method == "puzzle.status" && status.editor == editor
+    editor_reply(mut s, status.editor, status.space, status.port,
+        gmview.Reply { method: status.method, error: "access.denied" })
+    assert selected(s).is_empty() && !gmpuzzle.busy_for(s.puzzle, editor)
+    assert gmpuzzle.dirty_for(s.puzzle, 4) && s.c.drafts == drafts && s.table.current == held
+}
+
+test "a still mounted puzzle drops an unsent Start on disconnect and never replays it" {
+    for stale in [true, false] {
+        let s = puzzle_split()?
+        let held = s.table.current.clone()
+        let origin = ticket(s, 1, s.active)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
+        assert s.privateCall is .Some(req) && req.method == "puzzle.start" && s.hosts.control == origin
+        s.c.cache.stale = stale
+        s.c.cache.blocked = !stale
+        assert mounted(s, origin) && take_private(mut s, true)?.is_none()
+        assert !gmpuzzle.busy(s.puzzle) && s.privateCall.is_none() && s.hosts.control == Ticket {}
+        s.c.cache.stale = false
+        s.c.cache.blocked = false
+        refresh(mut s)
+        assert take_private(mut s, true)?.is_none() && idle_call(mut s, 4000).is_none()
+        on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
+        let .Some(retry) = take_private(mut s, true)? else { assert false; return }
+        assert retry.method == "puzzle.start"
+        editor_reply(mut s, retry.editor, retry.space, retry.port, gmview.Reply {
+            method: retry.method, value: r#"{"session":"retry","turn":0,"lights":0,"solved":false}"#,
+        })
+        // Display cleanup has its own queue even offline.
+        s.c.cache.stale = true
+        s.safe = false
+        refresh(mut s)
+        suspend(mut s)
+        assert s.endPuzzle is .Some(cleanup) && cleanup.method == "puzzle.finish" && cleanup.editor == origin.editor
+        assert s.privateCall.is_none() && !gmpuzzle.dirty(s.puzzle)
+        assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty()
+    }
+}
+
+test "an outstanding startup poll can revoke a queued Cancel on a still mounted host" {
+    for error in ["access.denied", "write.uncertain", ""] {
+        let s = puzzle_split()?
+        let held = s.table.current.clone()
+        let origin = ticket(s, 1, s.active)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
+        let .Some(start) = take_private(mut s, true)? else { assert false; return }
+        editor_reply(mut s, start.editor, start.space, start.port, gmview.Reply {
+            method: start.method, value: r#"{"session":"boot","turn":0,"lights":0,"solved":false,"starting":true}"#,
+        })
+        let .Some(status) = idle_call(mut s, 300) else { assert false; return }
+        s.ctrl = Control { editor: status.editor, port: status.port, method: status.method }
+        on(mut s, .Native(origin, .Puzzle(.Finish { session: "boot", turn: 0 })), mut cmds)
+        assert s.ctrl.method == "puzzle.status" && s.hosts.control == origin
+        assert s.privateCall is .Some(cancel) && cancel.method == "puzzle.finish"
+        let method = std.mem.replace(mut s.ctrl.method, "")
+        let reply = gmview.Reply { method, error: error.clone() }
+        if error.is_empty() { reply.value = r#"{"session":"boot","turn":0,"lights":0,"solved":false}"# }
+        response(mut s, reply, 310)?
+        assert accepts(s, origin)
+        let next = take_private(mut s, true)?
+        if error.is_empty() {
+            assert next is .Some(finish) && finish.editor == origin.editor && finish.method == "puzzle.finish"
+        } else {
+            assert !gmpuzzle.busy(s.puzzle) && s.notice == explain(error)
+            assert next.is_none()
+            on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
+        }
+        assert s.privateCall.is_none() && s.hosts.control == Ticket {} && s.endPuzzle.is_none()
+        assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && s.c.drafts.is_empty()
+    }
+}
+
 test "a detached puzzle owns its replies and result while a sibling keeps its unsent setup" {
     let s = puzzle_split()?
     let held = s.table.current.clone()

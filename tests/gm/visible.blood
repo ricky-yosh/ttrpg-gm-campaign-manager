@@ -18,7 +18,7 @@ priv enum Interaction {
     Capture(str)
 }
 
-priv struct Phase {
+priv struct WalkPhase {
     name: str,
     actions: Vec<Interaction>,
 }
@@ -27,47 +27,47 @@ priv fn records_root() -> ui.Id {
     layout_parent(4).child("workspace").child("forms").child("records")
 }
 
-priv fn walk() -> Vec<Phase> {
+priv fn walk() -> Vec<WalkPhase> {
     let records = records_root()
     let index = records.child("browser").child("index")
     let npc = records.child("npc:n7")
     let actions = npc.child("status").child("actions")
-    let bar = ui.key("root").child("toolbar")
-    let panel = activity_parent().child("activity")
+    let panel = activity_parent(1).child("activity")
     let status = ui.key("root").child("status")
     let note = records.child("session:twelve").child("body").child("text").child("line/0")
-    let show = panel.child("comparison").child("show")
+    let group = panel.child("group").index(2)
+    let show = group.child("show")
     [
-        Phase { name: "draft", actions: [
+        WalkPhase { name: "draft", actions: [
             .Until(1), .Click(index.child("npc:n7")), .Hover(records.child("browser").child("new")),
-            .Capture("records"), .Click(bar.child("Map")), .Hover(layout_parent(4).child("workspace")
-                .child("map").child("panel").child("picker").child("import")), .Capture("map"),
+            .Capture("records"), .Key('k',1), .Type("Map"), .Key(13,0), .Hover(layout_parent(4).child("workspace")
+                .child("map").child("panel").child("options").child("picker").child("import")), .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
-            .Click(bar.child("Records")), .Click(index.child("session:twelve")),
+            .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve")),
             .Key('k',1), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
-            .Click(panel.child("feedback").child("follow")), .Click(panel.child("pin")),
-            .Press(panel.child("actors").child("Agents")), .Click(note), .Type("Meet Mara before dawn."),
+            .Click(panel.child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
+            .Press(panel.child("actors").child("Agent")), .Click(note), .Type("Meet Mara before dawn."),
             .Capture("notes"), .Resize(960,660), .Capture("narrow"), .Resize(1180,760),
             .Scale(1250), .Capture("scaled"), .Scale(1000), .Capture("restored"),
         ] },
-        Phase { name: "cue", actions: [
+        WalkPhase { name: "cue", actions: [
             .Until(2), .Capture("quiet"), .Hover(cue_id()), .Delay(2250), .Capture("held"),
             .Hover(note), .Delay(1000), .Capture("released"), .Delay(1250), .Capture("expired"),
         ] },
-        Phase { name: "replay", actions: [
+        WalkPhase { name: "replay", actions: [
             .Until(4), .Capture("filtered"), .Press(panel.child("feedback").child("motion")), .Capture("reduced"),
-            .Click(panel.child("changes").child("group").index(2).child("inspect")),
+            .Click(group.child("inspect")),
             .Capture("movement"), .Click(show), .Click(show), .Capture("replay"),
-            .Click(panel.child("actions").child("back")), .Capture("back"),
-            .Click(panel.child("header").child("close")), .Click(index.child("npc:n7")),
+            .Click(group.child("back")), .Capture("back"),
+            .Click(activity_parent(1).child("header").child("actions").child("close")), .Click(index.child("npc:n7")),
             .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("East Ferry"),
             .Capture("npc-draft"),
         ] },
-        Phase { name: "conflict", actions: [
+        WalkPhase { name: "conflict", actions: [
             .Until(5), .Key('s',1), .Capture("blocked"), .Click(actions.child("compare")), .Capture("comparison"),
             .Click(npc.child("body").child("rebase")), .Capture("resolved"),
         ] },
-        Phase { name: "save", actions: [
+        WalkPhase { name: "save", actions: [
             .Save(actions.child("save"),6), .Capture("saved"), .Close, .Capture("close"),
             .Click(status.child("keep")), .Capture("cancel"),
         ] },

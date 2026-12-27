@@ -26,3 +26,22 @@ test "delete keeps incoming-link guards and never refreshes a stale target" {
     let .Err(issue) = try prepared(draft, cache) else { assert false; return }
     assert issue.kind == "conflict.version" && issue.current.get("npc:x")? == "3"
 }
+
+test "a standalone create can repeat its exact zero guard without refreshing other dependencies" {
+    let cache = sync.cache()
+    let create = change(["put", "npc:x", r#"{"name":"Oak"}"#,
+        "--campaign","c","--epoch","e","--key","add","--expect","0"])?
+    let first = submission(create, cache)?
+    cache.rows.insert("npc:x", contract.Row { id: "npc:x", version: "7", body: r#"{"name":"Willow"}"# })
+    assert std.json.encode(submission(create, cache)?) == std.json.encode(first)
+    create.prepare = true
+    let .Err(stale) = try submission(create, cache) else { assert false; return }
+    assert stale.kind == "conflict.version" && stale.current.get("npc:x")? == "7"
+
+    let linked = change(["put","note:n",r#"{"session":"session:x","text":"Dock"}"#,
+        "--campaign","c","--epoch","e","--key","note","--expect","0"])?
+    cache.rows.insert("note:n", contract.Row { id: "note:n", version: "8", body: linked.put.body.clone() })
+    cache.rows.insert("session:x", contract.Row { id: "session:x", version: "9", body: r#"{"name":"Renamed"}"# })
+    let .Err(conflict) = try submission(linked,cache) else { assert false; return }
+    assert conflict.kind == "conflict.version" && conflict.current.get("note:n")? == "8"
+}

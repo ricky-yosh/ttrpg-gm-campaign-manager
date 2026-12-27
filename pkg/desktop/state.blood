@@ -31,6 +31,7 @@ priv enum Msg {
     VisitLink
     Board(gmmap.Msg)
     Plan(gmauthor.Msg)
+    Panel(u64, gmactivity.Msg)
     Activity(gmactivity.Msg)
     Puzzle(gmpuzzle.Msg)
     File(launchpad.Msg)

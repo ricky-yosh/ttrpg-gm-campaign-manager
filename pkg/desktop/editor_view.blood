@@ -26,7 +26,10 @@ priv fn body_size(t: gmstyle.Theme, w: f32, h: f32, tab: Pane, note: bool, autho
     b.notes = note
     b.plans = author
     b.side = std.num.min(332.0 * t.scale, w * 0.46)
-    if w < 610.0 * t.scale {
+    // Two editors below the map can leave no room for even one line
+    // of Notes. Keep them beside it when both fit a narrow column.
+    let minimum = if note && author { 470.0 } else { 610.0 }
+    if w < minimum * t.scale {
         b.below = true
         b.side = h * 0.46
         b.h = std.num.max(1.0, h - b.side - b.gap)
@@ -44,7 +47,10 @@ priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
     gmforms.primary(mut forms, primary)
     gmmap.accessible(mut board, eligible)
     let fw = if body.notes && !body.below { body.side } else { body.w }
-    let fh = if body.notes && body.below { body.side } else if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) } else { body.h }
+    let side = if body.below { body.side } else { body.h }
+    let fh = if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) }
+        else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
+        else { side }
     gmforms.configure(mut forms, t, fw, fh)
     gmmap.configure(mut board, t, body.w, body.h)
 }
@@ -76,16 +82,17 @@ priv fn panel(s: State) -> bool {
     s.c.panel.open && !s.c.shielded && !s.c.isolated && s.tab != .Import
 }
 
-priv fn activity_parent() -> ui.Id {
-    ui.key("root").child("arrangement").child("history")
+// Each workspace keeps its own scroll position in the primary scene.
+priv fn activity_parent(space: u64) -> ui.Id {
+    ui.key("root").child("arrangement").child("history").index(space)
 }
 
 priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
     if !panel(s) { return }
     let width = activity_width(s)
     let x = std.num.max(0.0, s.width - 32.0 - width)
-    v.col("history", ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
-        gmactivity.draw(s.activity, s.c, s.ctx, mut body) { move m => .Activity(move m) }
+    v.col_at("history", s.space, ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
+        gmactivity.draw(s.activity, s.c, s.ctx, mut body) { move m => .Panel(s.space, move m) }
     }
 }
 

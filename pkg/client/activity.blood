@@ -36,7 +36,6 @@ priv struct Activity {
 pub fn command(mut state: State, name: str) -> bool {
     if name != "Agent Activity" { return false }
     state.panel.open = true
-    state.editor.focus = "Agent Activity"
     true
 }
 

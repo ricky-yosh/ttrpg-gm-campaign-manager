@@ -147,7 +147,9 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
         origin: if session.role == "data" { "cli" } else { "gm" },
         actor: edit.actor.clone(), method: method.clone(), changes,
     }
-    if painting(method) {
+    // Undo and Redo restore tile references without rasterizing. They
+    // still need the complete set of textures and a retained group.
+    if painting(original) {
         // Every version requires its own grant, even when the same texture
         // was admitted many times. Verify the immutable bytes once per hash.
         let checked: Map<str, maps.Source> = Map.new()
@@ -177,7 +179,7 @@ priv fn plan(owner: Owner, session: wire.Session, method: str, mutation: Mutatio
     if maps.art_method(method) && method != "art.eligibility" && !pending.undoable {
         fail contract.Problem { kind: "limit.exceeded" }
     }
-    if painting(method) && (!pending.undoable || pending.pruneThrough == owner.state.head + 1) {
+    if painting(original) && (!pending.undoable || pending.pruneThrough == owner.state.head + 1) {
         fail contract.Problem { kind: "limit.exceeded" }
     }
     let receipt = contract.Receipt { key: edit.key.clone(), revision: version, versions, undoable: pending.undoable }
