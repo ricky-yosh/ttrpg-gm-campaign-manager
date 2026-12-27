@@ -71,6 +71,11 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     }
     if s.askEditor != 0 {
         let id = s.askEditor
+        if !close_visible(s) {
+            gmstyle.text(mut v, t, "dirty", "Return to the original editor to finish closing it.", .Conflict)
+            if layout_picker(s).is_none() { gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel) }
+            return
+        }
         let choice = close_choice(s, id)
         let hint = if choice.plan { "Finish the plan in its editor before closing." }
             else { gmpuzzle.close_hint(s.puzzle, s.c, id) }

@@ -179,21 +179,25 @@ priv fn private_count(h: Hosts) -> u64 {
 
 // Recovery is reachable from every primary workspace, including while
 // a presenter is running. Never resolve a delayed dock in a different pane.
-priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
-    if s.closeAsked || !s.ctrl.trusted { return false }
+priv fn recovery_host(s: State) -> Option<Host> {
+    if s.closeAsked || !s.ctrl.trusted { return .None }
     for h in s.hosts.entries {
-        if h.phase != .Unavailable { continue }
-        let original = ticket(s, h.id, h.editor)
-        let target = gmlayout.current_pane(s.layout)
-        let seen = s.layout.generation
-        v.row("recover-${h.id}", ui.Box.row(8.0)) { mut row =>
-            row.label("Private editor needs a window")
-            row.button("retry", "Retry window", .Host(.Retry(original, 0, seen)))
-            if target != 0 { row.button("dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
-        }
-        return true
+        if h.phase == .Unavailable { return .Some(h) }
     }
-    false
+    .None
+}
+
+priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
+    let .Some(h) = recovery_host(s) else { return false }
+    let original = ticket(s, h.id, h.editor)
+    let target = gmlayout.current_pane(s.layout)
+    let seen = s.layout.generation
+    v.row("recover-${h.id}", ui.Box.row(8.0)) { mut row =>
+        row.label("Private editor needs a window")
+        row.button("retry", "Retry window", .Host(.Retry(original, 0, seen)))
+        if target != 0 { row.button("dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
+    }
+    true
 }
 
 priv fn display_picker(s: State, mut v: ui.View<Msg>) {
@@ -292,7 +296,12 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let press = s.press.is_none()
     let control = s.privateCall.is_none()
     let copy = s.copy.is_empty()
+    let asking = s.askEditor
+    let visible = close_visible(s)
     update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
+    // These buttons belong to the primary window. A tab change, Maximize
+    // or Quit can hide and reveal the same draft without remounting it.
+    if asking != 0 && s.askEditor == asking && visible != close_visible(s) { s.closeSerial += 1 }
     if press && s.press.is_some() { s.hosts.intent = s.hosts.dispatch }
     if control && s.privateCall.is_some() { s.hosts.control = s.hosts.dispatch }
     if copy && !s.copy.is_empty() { s.hosts.copy = s.hosts.dispatch }

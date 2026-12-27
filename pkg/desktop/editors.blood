@@ -306,10 +306,13 @@ priv fn close_choice(s: State, id: u64) -> CloseChoice {
     }
 }
 
+priv fn close_visible(s: State) -> bool {
+    s.askEditor != 0 && !s.closeAsked && !s.c.shielded && !s.c.isolated &&
+        layout_picker(s).is_none() && recovery_host(s).is_none() && accepts(s, ticket(s, 1, s.askEditor))
+}
+
 priv fn current_close(s: State, choice: CloseChoice) -> bool {
-    let id = choice.origin.editor
-    !s.closeAsked && !s.c.shielded && !s.c.isolated && id != 0 && id == s.askEditor &&
-        mounted(s, choice.origin) && choice == close_choice(s, id)
+    choice.origin.editor == s.askEditor && close_visible(s) && choice == close_choice(s, s.askEditor)
 }
 
 priv fn close_busy(s: State, id: u64) -> bool {
@@ -329,8 +332,10 @@ priv fn finish_close(mut s: State, editor: u64, discard: bool) {
     } else { let _ = try client.close_editor(mut s.c, editor) }
     gmpuzzle.retire(mut s.puzzle, editor)
     remount(mut s.hosts, editor)
-    s.askEditor = 0
-    s.saveEditor = 0
+    // A sibling can close while a save is pending or ask for its own
+    // decision before that save’s receipt arrives.
+    if s.askEditor == editor { s.askEditor = 0 }
+    if s.saveEditor == editor { s.saveEditor = 0 }
     materialize(mut s)
     if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms) }
 }
