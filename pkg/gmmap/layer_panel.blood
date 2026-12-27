@@ -166,11 +166,15 @@ priv fn sources_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         eligibility(s, mut v, s.layers.source, source.eligible, send)
         gmstyle.text(mut v, s.theme, "private", "Texture eligibility applies only to paint. Each placement needs its own review.", .Status)
     }
+    source_choices(s, mut v, send)
+}
+
+priv fn source_choices<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     for id in s.board.art.sourceIds {
         let .Some(src) = s.board.art.sources.get_view(id) else { continue }
         gmstyle.action(mut v, s.theme, id, "$id · ${src.width} × ${src.height}", gmstyle.Control {
             role: .List, selected: id == s.layers.source, w: .Fill,
-        }, send(.Art(.SelectSource(id.clone()))))
+        }, send(.Art(if s.layers.choosingTexture { .Texture(id.clone()) } else { .SelectSource(id.clone()) })))
     }
 }
 
@@ -206,7 +210,17 @@ priv fn terrain_panel<M>(s: State, layer: maps.Layer, mut v: ui.View<M>, send: |
     }
     art_button(s, mut v, "points", if s.layers.points { "Use drags" } else { "Use points" }, .Points, send)
     v.end(move row)
-    if s.tool == .Paint { source_view(s, mut v, send) }
+    if s.tool == .Paint {
+        if !s.layers.source.is_empty() { source_view(s, mut v, send) }
+        if s.board.art.sourceIds.is_empty() {
+            art_button(s, mut v, "import", "Import from Sources…", .Pane(.Sources), send)
+        } else if !s.gesture.active {
+            let title = if s.layers.choosingTexture { "Close textures" }
+                else if s.layers.source.is_empty() { "Choose texture" } else { "Change texture" }
+            art_button(s, mut v, "textures", title, .Textures, send)
+            if s.layers.choosingTexture { source_choices(s, mut v, send) }
+        }
+    }
     art_field(s, mut v, "Diameter", "Diameter · 1–512 map pixels", send)
     let sizes = group(s, "sizes", mut v)
     for n in [144u64, 72u64] { art_button(s, mut v, "$n", "$n px", .Size(n), send) }

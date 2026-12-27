@@ -86,7 +86,10 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "confirm", verb, gmstyle.Control { role: .Confirm }, .Reverse(action.clone()))
         return
     }
-    if s.back.is_some() && s.tab != .Import { gmstyle.button(mut v, t, "back", "Back", .Back) }
+    let active = gmlayout.active(s.layout)
+    if map_return(s, 1, active) {
+        gmstyle.button(mut v, t, "back", "Back", .Native(ticket(s, 1, active), .Back))
+    }
     if s.tab == .Map {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)

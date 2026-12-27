@@ -365,5 +365,8 @@ pub fn target() -> Option<Route> needs { Native } { assigned(snapshot()) }
 
 /// Only a key, verified private host can expose Preview to VoiceOver.
 pub fn link_actions(handle: u64, generation: u64, editor: u64, nodes: [u64]) -> u64 needs { Native } {
+    // AppKit owns custom accessibility actions. A headless Rune scene
+    // still processes focus, hover and keyboard input without AppKit.
+    if std.os.target_os() != 1u8 { return 0 }
     Native.links(handle, generation, editor, nodes)
 }

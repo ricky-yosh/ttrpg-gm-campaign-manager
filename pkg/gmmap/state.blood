@@ -122,6 +122,7 @@ pub fn cancel(mut s: State) {
     s.gesture = Gesture {}
     s.layers.drag = Organizing {}
     s.layers.hover = .None
+    s.layers.choosingTexture = false
     s.layers.form = Form {}
     discard_preview(mut s.sheet)
 }
@@ -215,6 +216,11 @@ priv fn install(mut s: State, move next: Board) {
     settle_art(mut s)
 }
 
+/// Validate a requested Map before the shell changes the active tab.
+pub fn available(c: client.State, id: str) -> bool {
+    !c.shielded && !c.isolated && !c.cache.stale && (try project(c, id)).is_ok()
+}
+
 pub fn select(mut s: State, c: client.State, id: str) fails { contract.Problem } {
     if c.shielded || c.isolated { fail contract.Problem { kind: "access.denied" } }
     let next = project(c, id)?
@@ -265,6 +271,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         }
     }
     if !current(s, c, ctx) { cancel(mut s) }
+    if !client.ready(c) { leave_brush(mut s) }
     install(mut s, move next)
 }
 

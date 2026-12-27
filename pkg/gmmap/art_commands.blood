@@ -23,6 +23,7 @@ priv fn edit_input(mut s: State, id: str, change: ui.FieldChange) {
     if change.text.contains("\n") || change.text.contains("\r") || change.text.contains("\t") {
         s.status = "Use a single line without control characters."
     } else if field.apply_change(change) is .Changed {
+        leave_brush(mut s)
         if s.gesture.active && !(point_mode(s) && (id == "X" || id == "Y")) { cancel(mut s) }
         if s.layers.form.previewed {
             discard_preview(mut s.sheet)

@@ -254,7 +254,15 @@ priv fn check_frame(s: State, observation: Observation) -> bool {
     }
     if name == "search" { return s.focus == query_id() && s.query.value == "Agent Activity" }
     if name == "activity" { return s.c.panel.open && !s.c.follow }
-    let .Some(note) = client.draft(s.c, s.active, "session:twelve") else { return false }
+    // The source draft stays in its Records editor while the private
+    // comparison uses a distinct Map tab.
+    let origin = if name == "replay" {
+        let .Some(point) = s.back else { return false }
+        if point.origin.host != 1 || point.space != s.space || point.origin.editor == s.active ||
+            point.destination.editor != s.active { return false }
+        point.origin.editor
+    } else { s.active }
+    let .Some(note) = client.draft(s.c, origin, "session:twelve") else { return false }
     if !note.local.contains("Meet Mara before dawn.") || note.base.version != "1" || note.incoming.is_some() {
         return false
     }
@@ -340,6 +348,10 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
             if name == "narrow" || name == "scaled" || name == "restored" || name == "quiet" ||
                 name == "filtered" || name == "back" {
                 if s.focus != original || saved != .Some(client.input(s.c, s.active)) { fail issue("probe.input-$name") }
+            }
+            if name == "replay" {
+                let .Some(point) = s.back else { fail issue("probe.navigation") }
+                if saved != .Some(client.input(s.c, point.origin.editor)) { fail issue("probe.input-replay") }
             }
             if name == "filtered" { camera = .Some(gmmap.bookmark(s.board)) }
             if name == "back" && (s.back.is_some() || camera != .Some(gmmap.bookmark(s.board))) {

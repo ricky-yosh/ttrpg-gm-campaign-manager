@@ -75,9 +75,9 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
     let p = sample(t, e.x, e.y)
     match e.kind {
         .Move if !s.gesture.active && (s.tool is .Paint | .Erase) => {
-            s.layers.hover = if inside(s.board.map, p) { .Some(p) } else { .None }
+            hover_brush(mut s, c, ctx, p)
         }
-        .Leave => s.layers.hover = .None
+        .Leave => leave_brush(mut s)
         .Down { button: .Left, .. } if point_mode(s) => add_point(mut s, c, ctx, p)?
         .Down { button: .Left, .. } => begin(mut s, c, ctx, p, false)?
         .Move if s.gesture.active && !s.gesture.keyboard => {
@@ -99,9 +99,12 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
             }
             return release(mut s, c, ctx, p)?
         }
-        .Wheel { dx, dy, .. } if !s.gesture.active => pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+        .Wheel { dx, dy, .. } if !s.gesture.active => {
+            leave_brush(mut s)
+            pan(mut s.camera, s.board.map, -dx.to_f64(), -dy.to_f64())
+        }
         .Key { key: k, .. } => return key(mut s, c, ctx, k)?
-        .Blur if point_mode(s) => ()
+        .Blur if point_mode(s) => leave_brush(mut s)
         .Cancel | .Blur => cancel(mut s)
         _ => ()
     }

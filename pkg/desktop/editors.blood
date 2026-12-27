@@ -104,6 +104,11 @@ priv fn exchange(mut s: State, id: u64) -> bool {
 priv fn editor_activate(mut s: State, editor: u64) -> bool {
     if editor == s.active { return true }
     if !s.editors.contains(editor) || client.composing(s.c, s.active) { return false }
+    remember_map(mut s)
+    // A parked editor may still be visible in a split. Historical
+    // comparisons are recomputed for the active editor only.
+    s.ctx.detail = .None
+    s.ctx.frame = client.Frame { animated:false }
     cancel_motion(mut s)
     gmmap.cancel(mut s.board)
     dismiss(mut s.table)
@@ -225,6 +230,9 @@ priv fn materialize(mut s: State) {
     }
     let _ = editor_activate(mut s, id)
     switch_activity(mut s)
+    if gmactivity.replay_editor(s.activity) is .Some(target) && !has_return(s, 1, target) {
+        end_replay(mut s)
+    }
     resize(mut s)
     s.changed = true
 }
@@ -235,6 +243,8 @@ priv fn layout_loaded(mut s: State) {
     s.active = 0
     s.editors = Map.new()
     s.panels = Map.new()
+    s.lastMap = Map.new()
+    s.back = .None
     s.space = s.layout.tree.current
     s.forms = gmforms.open_for(0)
     s.board = gmmap.open_for(0)

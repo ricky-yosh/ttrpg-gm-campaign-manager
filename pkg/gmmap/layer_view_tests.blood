@@ -101,3 +101,61 @@ test "J2-M.8 large high-contrast text retains numeric fields, source selection a
     assert f.s.layers.source == "source:rgb" && f.s.layers.layer == "layer:paint"
     assert f.calls.is_empty() && f.errors.is_empty()
 }
+
+test "J2-M.8 choose an admitted texture inside Terrain, keep the selected leaf and use it for a single stroke" {
+    let f = watermill()?
+    resize(mut f.s, 900.0, 720.0)
+    let _ = art_action(mut f, .Select("layer:paint"))?
+    art_pane(mut f.s, .Brush)
+    let scene = ui.Scene.open<Msg>(2048, 900.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let options = ui.key("panel").child("options")
+    let panel = options.child("layers")
+    let open = panel.child("textures")
+    assert scene.a11y.speak(open).contains("Choose texture")
+    for id in ["source:blue", "source:red"] {
+        reveal(mut scene, mut f, options, open)?
+        event(mut scene, mut f, .Activate(open))
+        let item = panel.child(id)
+        reveal(mut scene, mut f, options, item)?
+        assert scene.a11y.speak(item).contains(id)
+        if id == "source:red" {
+            let .Some(r) = scene.rect_of(item) else { fail invalid() }
+            let x = r.x + r.w / 2.0
+            let y = r.y + r.h / 2.0
+            event(mut scene, mut f, .Down { x, y })
+            event(mut scene, mut f, .Up { x, y })
+        } else {
+            event(mut scene, mut f, .Focus(item))
+            assert scene.focused() == item
+            event(mut scene, mut f, .Key { key: .Space })
+        }
+        assert f.s.layers.source == id && f.s.layers.layer == "layer:paint" && f.s.layers.pane == .Brush
+        assert scene.rect_of(item).is_none() && scene.a11y.speak(open).contains("Change texture")
+        assert f.calls.is_empty() && f.errors.is_empty() && f.c.drafts.is_empty()
+    }
+    event(mut scene, mut f, .Activate(open))
+    assert scene.a11y.speak(open).contains("Close textures")
+    event(mut scene, mut f, .Activate(open))
+    assert !f.s.layers.choosingTexture
+    event(mut scene, mut f, .Activate(open))
+    assert f.s.layers.choosingTexture
+    let delayed = ArtMsg.Texture("source:blue")
+    let p = maps.Sample { x: 126.5, y: 9.5 }
+    begin(mut f.s, f.c, f.ctx, p, false)?
+    assert !f.s.layers.choosingTexture
+    let _ = art_action(mut f, .Textures)?
+    let _ = art_action(mut f, move delayed)?
+    // Even a stale open flag cannot authorize changing an in-flight brush.
+    f.s.layers.choosingTexture = true
+    let _ = art_action(mut f, .Texture("source:blue"))?
+    assert f.s.layers.source == "source:red" && f.s.gesture.active
+    f.s.layers.choosingTexture = false
+    assert !f.s.layers.choosingTexture && f.s.layers.source == "source:red" && f.s.gesture.active
+    let .Call { method, params, .. } = release(mut f.s, f.c, f.ctx, p)? else { fail invalid() }
+    let stroke = decode<maps.PaintStroke>(params)?
+    assert method == "terrain.paint" && stroke.source == "source:red" && stroke.leaf == "layer:paint"
+}

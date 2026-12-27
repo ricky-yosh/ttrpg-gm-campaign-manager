@@ -311,6 +311,10 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
         .Native(t, action) => {
             if !accepts(s, t) || (action is .Native(_, _)) { return }
             if action is .Panel(space, _) && (t.host != 1 || t.editor != 0 || space != s.space || !panel(s)) { return }
+            if action is .Panel(_, .Replay { revision, id }) &&
+                (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
+            if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
+            if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 !(action is .Show(_) || action is .Stop || action is .Host(_)) {
                 if !editor_activate(mut s, gmlayout.active(s.layout)) { return }
@@ -367,7 +371,12 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
     v.col("root", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut body =>
-        body.label(layout_title(s, editor))
+        if map_return(s, id, editor) {
+            body.row("navigation", ui.Box.row(8.0)) { mut row =>
+                gmstyle.button(mut row, layout_theme(s), "back", "Back", .Back)
+                row.label(layout_title(s, editor))
+            }
+        } else { body.label(layout_title(s, editor)) }
         layout_dock_bar(s, editor, mut body)
         // Match layout_parent(editor) on both hosts. A field keeps its
         // editor-local identity across a detach, dock or native Close.

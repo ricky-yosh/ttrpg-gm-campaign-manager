@@ -29,7 +29,7 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
 {
     let t = s.theme
     let revision = selected.revision
-    if s.replay { gmstyle.button(mut v, t, "back", "Back", send(.Back)) }
+    if s.replay.is_some() { gmstyle.button(mut v, t, "back", "Back", send(.Back)) }
     gmstyle.button(mut v, t, "dismiss", "Dismiss comparison", send(.Dismiss))
     if entry.targets.len() > 1 {
         for index in 0..entry.targets.len() {
@@ -48,7 +48,7 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
     if selected.removed { gmstyle.text(mut v, t, "removed", "Removed", .Status) }
     if selected.movement is .Some(path) {
         gmstyle.text(mut v, t, "coordinates", position(path), .Text)
-        if s.replay && !selected.overlay {
+        if s.replay.is_some() && !selected.overlay {
             gmstyle.text(mut v, t, "outside", "Outside this view or map geometry changed.", .Status)
         }
         gmstyle.action(mut v, t, "show", "Show on Map", gmstyle.Control { role: .Command },

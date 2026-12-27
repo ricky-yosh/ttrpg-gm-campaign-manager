@@ -237,7 +237,8 @@ test "closing guards pending map writes while ignoring background reads" {
 }
 
 test "Show on Map twice and Back restore private notes, focus and the original board without publication" {
-    let s = connected()?
+    let s = arranged()?
+    s.hosts.entries[0].phase = .Mounted
     let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
     let rows = s.c.cache.rows.clone()
     for id in ["map:a", "map:b"] {

@@ -65,6 +65,21 @@ pub fn preview_links(s: State) -> Vec<Link> {
     let body = link_body(s)
     let links: Vec<Link> = []
     if !s.form.deleting {
+        if source.starts_with("note:") && !s.form.session.is_empty() {
+            links.push(Link { source: source.clone(), relation: "session", target: s.form.session.clone(),
+                node: body.child("parent") })
+        }
+        if source.starts_with("encounter:") {
+            for i in 0..s.form.people.len() {
+                let id = s.form.people[i].actor
+                if i == s.form.turn {
+                    links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
+                        node: body.child("current") })
+                }
+                links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
+                    node: body.child("actor/$id") })
+            }
+        }
         for target in s.form.links {
             links.push(Link { source: source.clone(), relation: "links", target: target.clone(),
                 node: body.child("link/$target").child("record") })
@@ -85,9 +100,9 @@ pub fn preview_links(s: State) -> Vec<Link> {
     links
 }
 
-priv fn committed_link(row: contract.Row, target: str) -> bool {
+priv fn committed_link(row: contract.Row, relation: str, target: str) -> bool {
     let fields = model.links(row) ?? Map.new()
-    fields.get_view("links") is .Some(ids) && ids.contains(target)
+    fields.get_view(relation) is .Some(ids) && ids.contains(target)
 }
 
 // Recheck at issue, display and activation. A removed saved edge must
@@ -96,8 +111,9 @@ priv fn link_request(s: State, c: client.State, link: Link) -> Option<contract.P
     if selected(s) != link.source || !preview_links(s).contains(link) ||
         !link_kind(kind(link.target)) || !s.catalog.names.contains(link.target) { return .None }
     let source = row(c, link.source)
-    if link.relation == "links" && !committed_link(source, link.target) {
-        if committed_link(s.form.base, link.target) || client.draft(c, s.editor, link.source).is_none() {
+    if (link.relation == "links" || link.relation == "session" || link.relation == "participants") &&
+        !committed_link(source, link.relation, link.target) {
+        if committed_link(s.form.base, link.relation, link.target) || client.draft(c, s.editor, link.source).is_none() {
             return .None
         }
         return .Some(contract.PreviewRequest { target: link.target.clone() })
