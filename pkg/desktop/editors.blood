@@ -196,7 +196,7 @@ priv fn resolve_theme(mut hosts: Hosts, reduced: bool) {
     let prefs = gmstyle.Preferences {
         scale: p.scale, contrast: p.contrast || p.differentiate, reduced: p.reduced || reduced,
     }
-    if prefs != hosts.theme.prefs { hosts.theme = gmstyle.sea_glass(prefs) }
+    if prefs != hosts.theme.prefs { hosts.theme = gmstyle.themed(prefs, hosts.theme.metrics) }
 }
 
 priv fn switch_activity(mut s: State) {

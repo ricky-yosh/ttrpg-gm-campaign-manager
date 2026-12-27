@@ -54,7 +54,7 @@ pub struct State {
 pub fn open() -> State { State {} }
 
 pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
-    if s.theme.prefs != theme.prefs { s.theme = theme.clone() }
+    gmstyle.sync(mut s.theme, theme)
     s.width = width
     s.height = height
 }

@@ -203,6 +203,7 @@ priv fn run(args: Vec<str>, home: str) -> u8
     }
     Finder.start()
     let runner = ui.app.Runner.open<u64, Msg>()
+    runner.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer runner.close()
     defer routing.close()
     let bound = false

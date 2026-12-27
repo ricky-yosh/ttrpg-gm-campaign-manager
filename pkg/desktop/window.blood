@@ -208,6 +208,7 @@ priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
     fails { contract.Problem } {
     let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
     let r = ui.app.Runner.open<u64, Msg>()
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
     defer { routing.close() }
     defer {
