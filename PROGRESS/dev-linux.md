@@ -76,6 +76,26 @@ compilation, the swap was 234 ms late. The receiver blanked. See
 `fastframe1.log` and the two attempts in `fastframe2.log`. Retest matched builds under
 load and alone. **Q38 remains open.** No timing or power claim for Mac.
 
+In `run-d6k0pJVm` on the matched pair below, the receiver acknowledged
+the first 128 chunks in time. The observer subsequently lost the lease.
+Separate diagnostic runs using a timing-only driver also caught a real
+two-second safety stop during transfer. In `run-wBZq0iXo`, with other
+compilers idle, the receiver blanked after 107 complete chunks. See
+`large-timing5.log`. Preserve both deadlines and check both planes.
+
+In `run-r8nTH88O`, the observer missed its next status request
+after an in-budget acknowledgement. Capturing took 464 ms, the pixel
+oracle 409 ms and writing the archive 1,767 ms, including 1,516 ms
+serializing the wire (`large-timing6.log`). Moving archival after Stop
+in dev-map `d8d22c68` passed four standard cases (`run-xh3ztdeg`,
+`archive1.log`). Both large attempts still failed on Resume.
+`run-CmtNK1nd` stopped after 62 chunks. In `run-SZpolaNo` Publish
+swapped within budget (`swappedMs` 432673193). After Pause the
+second 128 chunks reached the receiver, but Resume stopped at
+`before-swap` after 2,380 ms (`readyMs` 432681395, deadline 432681017,
+`swappedMs` 0). See `profile-archive2.log` and the final event in
+`events.jsonl`. Keep both observer and receiver checks.
+
 ## Combined run
 
 The precommit merge `4ea99583` (tree committed as `c9db575b`) passed
@@ -83,10 +103,25 @@ Presenter 31/31, models
 7/7, native driver 10/10 and generated driver 2/2. Campaign 7/7 in
 `run-CBRJD1VH` used the `88aeeb4d-dirty` driver and earlier binary pair. See `driver-join-case.log`.
 [The following merge](dev-interactions.md#private-editors) passed its focused selection.
-On Debian 13, `bb4d3425` passed `scripts/test.sh` (451 app and 10 driver
-checks), `scripts/verify-models.sh` (7/7) and `BLOOD_JOBS=1 scripts/build.sh dev`.
-See `dev-evidence/pass1`. Qualify integration and distribution separately on
-a fresh development and release pair from the same tree.
+On Debian 13, `bb4d3425` passed the [build sequence](../docs/builds.md#reproduce-the-checks)
+through 451/451 app, 10/10 driver, 7/7 model checks and both builds.
+Smoke and the distribution archive and extraction checks passed.
+**Integration failed.** See `dev-evidence/pass1/{status,binaries,integration,rest-status}`
+and the adjacent command logs.
+
+The matched run passed driver, CLI, 34 recovery cases including
+J1-S.6-restore, runtime, 10 Debug, 62 reveal, seven campaign, seven
+proposals, ten audit, five history, seven media and nine service cases.
+After the access failure, separate runs against the same binaries passed
+nine diagnostics, IPC, six vault, four render and four extended storage,
+fog and terrain checks. Generated cases did not run on this pair.
+
+| ID | Failure and focused rerun |
+| --- | --- |
+| Q14, Q54 | `run-5EHXfQMU` rejected an admitted map link. The first fix still allowed a grouped edit with no source grant (`link-red6.log`). With the owner from `e93d3031` and the above release, dev-service `run-KWngyPuJ` passed access and map-art (`link-green7.log`). Five permission tests passed (`link-native7.log`). |
+| Q09, Q12 | `run-QgO0VeJd` expected collection of a held upload. `e5007e05` proves retention first, then releases and checks fault and rollback. `run-4lfugfbr` passed on the staged owner with the original probe and release (`collection4.log`). |
+| Q02 | The storage probe called the retired write API. `09fee6ed` uses authorized writes and checks receipt identity. All three crash and future-WAL cases passed in dev-map `run-bsiUMpUa` (`storage1.log`). |
+| Q38 | [Large fog](#large-fog) remains unqualified. |
 
 Repeat affected dependents on the joined revision. No
 offscreen run qualifies a visible Mac, native window transport, VoiceOver,
