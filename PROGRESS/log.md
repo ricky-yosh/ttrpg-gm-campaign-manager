@@ -1,6 +1,6 @@
 # Integration log
 
-[Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run)
+[Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run) · [Private editors and generated walks](dev-interactions.md)
 
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 

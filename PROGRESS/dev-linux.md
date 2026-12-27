@@ -4,7 +4,8 @@
 
 **Linux evidence only.** Started from `3ec78849`, preserving each
 uncommitted tree before review. Use [the current run](#combined-run)
-for integration status. An earlier pass covers only the recorded slice.
+for integration status and the [follow-up checks](dev-interactions.md) for
+reviewed branches. An earlier pass covers only the recorded slice.
 
 ## Baseline
 
@@ -46,7 +47,7 @@ Seven selected walks plus a fog Undo variant completed all 12 required
 sites. The driver rejected input and token drift before launching.
 See `coverage4.log`, `coverage5.log` and `run-j92dg32y`. Repeat on the
 combined revision. [Gate E](../docs/architecture/gates.md) needs both
-targets and distribution checks. No credit for other generated variants.
+targets and distribution checks. See [Ferry and Watermill](dev-interactions.md#generated-process-checks) for J3-T.4.
 
 ## Mounted editors
 
@@ -56,7 +57,7 @@ at `46a9f472` (47/47, `studio1.log`). Save As clears image eligibility.
 Puzzle transfer initially lost preedit. `ece2a101` passed 36 focused checks
 (`dev-games/recover-focused.log`). Expanding to window tests passed
 46/48. Activity failed on initial focus and at the wide layout. The
-separate studio run reproduced both (10/12). Keep these failures open.
+separate studio run reproduced both (10/12). See [the subsequent focus fix](dev-interactions.md#private-editors).
 
 The precommit merge `4813d4ee` (tree committed as `88aeeb4d`) passed
 50/50 in `puzzles-joined.log`. This covered desktop appearance, hosts and
@@ -81,7 +82,11 @@ The precommit merge `4ea99583` (tree committed as `c9db575b`) passed
 Presenter 31/31, models
 7/7, native driver 10/10 and generated driver 2/2. Campaign 7/7 in
 `run-CBRJD1VH` used the `88aeeb4d-dirty` driver and earlier binary pair. See `driver-join-case.log`.
-The next qualifying run requires a fresh pair from the same tree.
+[The following merge](dev-interactions.md#private-editors) passed its focused selection.
+On Debian 13, `bb4d3425` passed `scripts/test.sh` (451 app and 10 driver
+checks), `scripts/verify-models.sh` (7/7) and `BLOOD_JOBS=1 scripts/build.sh dev`.
+See `dev-evidence/pass1`. Qualify integration and distribution separately on
+a fresh development and release pair from the same tree.
 
 Repeat affected dependents on the joined revision. No
 offscreen run qualifies a visible Mac, native window transport, VoiceOver,
