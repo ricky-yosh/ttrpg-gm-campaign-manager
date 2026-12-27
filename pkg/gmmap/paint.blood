@@ -100,32 +100,75 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
     }
 }
 
-priv fn caption<M>(mut v: ui.View<M>, c: Camera, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
-    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return }
+priv fn caption_box(c: Camera, at: ui.Rect, text: str) -> ui.Rect {
+    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return ui.Rect.zero() }
     let w = std.f32.min(104.0, std.f32.max(42.0, 8.0 + text.len().to_f32() * 7.0))
     let x = if at.x + w + 12.0 <= c.w { at.x + 12.0 } else { std.f32.max(0.0, at.x - 12.0 - w) }
     let y = std.f32.max(0.0, std.f32.min(c.h - 18.0, at.y - 9.0))
-    let label = v.open_stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } })
-    // Text nodes paint only the glyphs. Draw the backing on their parent.
-    let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(x, y, w, 18.0), fill: ui.Color.srgb(21, 31, 45, 0.92), radius: 4.0,
-    })
-    v.text_box("label", text, .Fixed { pt: w }, .Fixed { pt: 18.0 }, style)
-    v.end(move label)
+    ui.Rect.new(x, y, w, 18.0)
+}
+
+priv fn caption<M>(mut v: ui.View<M>, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
+    if at.w == 0.0 { return }
+    let pad = ui.Insets { left: at.x, top: at.y }
+    v.stack(key, ui.Box { h: .Fill, pad }) { mut v =>
+        // Text nodes paint only the glyphs. Draw the backing on their parent.
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.srgb(21, 31, 45, 0.92), radius: 4.0 })
+        v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
+    }
+}
+
+priv fn badge_box(at: ui.Rect, radius: f32) -> ui.Rect {
+    ui.Rect.new(at.x - radius, at.y - radius, 2.0 * radius, 2.0 * radius)
+}
+
+// Move only historical captions. Try both sides of the endpoint before
+// stepping a line away. Keep the real marker and its hit area fixed.
+priv fn comparison_box(c: Camera, at: ui.Rect, text: str, avoid: [ui.Rect; 5]) -> ui.Rect {
+    let label = caption_box(c, at, text)
+    if label.w == 0.0 { return label }
+    for line in [0.0f32, -1.0f32, 1.0f32, -2.0f32, 2.0f32] {
+        let y = label.y + line * (label.h + 2.0)
+        if y < 0.0 || y + label.h > c.h { continue }
+        for x in [at.x + 16.0, at.x - 16.0 - label.w] {
+            if x < 0.0 || x + label.w > c.w { continue }
+            let clear = true
+            for r in avoid {
+                if r.w > 0.0 && x < r.right() + 1.0 && x + label.w + 1.0 > r.x &&
+                    y < r.bottom() + 1.0 && y + label.h + 1.0 > r.y {
+                    clear = false
+                    break
+                }
+            }
+            if clear { return ui.Rect.new(x, y, label.w, label.h) }
+        }
+    }
+    label
 }
 
 priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
-    if path.map != s.board.id || path.geometry != s.board.version || find(s.board, id).is_none() { return }
+    if path.map != s.board.id || path.geometry != s.board.version { return }
+    let .Some(index) = find(s.board, id) else { return }
     let token = id.starts_with("token:")
     let a = center(s.board.map, token, path.before)
     let b = center(s.board.map, token, path.after)
     let border = ui.Color.srgb(64, 232, 219, 1.0)
     let layer = v.style(ui.Style { opacity })
     let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
-    badge(mut v, t, a, token, border.with_alpha(0.24), border, 10.0)
-    badge(mut v, t, b, token, ui.Color.clear(), border, 13.0)
-    caption(mut v, s.camera, box(t, a.x, a.y, 0.0, 0.0), "before", "Before", style)
-    caption(mut v, s.camera, box(t, b.x, b.y, 0.0, 0.0), "after", "After", style)
+    badge(mut v, t, a, token, border.with_alpha(0.24), border, BEFORE_RADIUS.to_f32())
+    badge(mut v, t, b, token, ui.Color.clear(), border, AFTER_RADIUS.to_f32())
+    let marker = s.board.markers[index]
+    let p = center(s.board.map, token, marker.point)
+    let current = box(t, p.x, p.y, 0.0, 0.0)
+    let start = box(t, a.x, a.y, 0.0, 0.0)
+    let end = box(t, b.x, b.y, 0.0, 0.0)
+    let avoid = [
+        badge_box(start, BEFORE_RADIUS.to_f32()), badge_box(end, AFTER_RADIUS.to_f32()),
+        badge_box(current, 12.0), caption_box(s.camera, current, short(marker.name, 14)), ui.Rect.zero(),
+    ]
+    avoid[4] = comparison_box(s.camera, start, "Before", avoid)
+    caption(mut v, avoid[4], "before", "Before", style)
+    caption(mut v, comparison_box(s.camera, end, "After", avoid), "after", "After", style)
     v.end(move ghost)
 }
 
@@ -161,7 +204,8 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
     })
     for a in s.board.markers {
         let p = center(m, a.id.starts_with("token:"), a.point)
-        caption(mut v, s.camera, box(t, p.x, p.y, 0.0, 0.0), a.id, short(a.name, 14), style)
+        let name = short(a.name, 14)
+        caption(mut v, caption_box(s.camera, box(t, p.x, p.y, 0.0, 0.0), name), a.id, name, style)
     }
     v.end(move figures)
     draw_brush(mut v, s, t, at)

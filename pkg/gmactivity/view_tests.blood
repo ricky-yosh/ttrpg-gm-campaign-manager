@@ -88,10 +88,10 @@ test "pinned movement feedback uses reserved space only and hidden data cannot r
     assert ctx.view.reserved.is_empty() && row_text(c, ctx, entries[0]) == first
     let _ = update(mut s, mut c, ctx, .Inspect { revision: 2, id: "pin:a" })?
     let _ = update(mut s, mut c, ctx, .Replay { revision: 2, id: "pin:a" })?
-    ctx.view.right = 5
+    ctx.view.right = 5.0
     let .Some(text) = detail(s, c, ctx.view) else { assert false; return }
     assert !text.overlay && text.movement.is_some()
-    ctx.view.right = 64
+    ctx.view.right = 64.0
     ctx.view.geometry = ""
     let .Some(missing) = detail(s, c, ctx.view) else { assert false; return }
     assert !missing.overlay && missing.movement.is_some()

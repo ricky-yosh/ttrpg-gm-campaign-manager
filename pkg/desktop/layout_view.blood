@@ -9,8 +9,12 @@ priv fn layout_frame(s: State) -> gmlayout.Rect {
 priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + 4.0 }
 
 priv fn layout_regions(s: State, t: gmstyle.Theme) -> (gmlayout.Rect, gmlayout.Rect) {
+    workspace_regions(s, t, panel(s))
+}
+
+priv fn workspace_regions(s: State, t: gmstyle.Theme, history: bool) -> (gmlayout.Rect, gmlayout.Rect) {
     let body = layout_frame(s)
-    if panel(s) { body.w -= activity_width(s) + t.gap }
+    if history { body.w -= activity_width(s) + t.gap }
     let bar = body
     if s.layout.focus { return (body, bar) }
     let edge = s.layout.tree.edge

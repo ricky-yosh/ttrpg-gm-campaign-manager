@@ -1,0 +1,273 @@
+namespace desktop;
+
+test "J2-L.8 a snapped historical marker must fit its entire badge before showing either endpoint" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        for scale in [12.0f32, 14.0f32] {
+            let s = activity_desk(1760.0)?
+            s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1",
+                body:std.json.encode(maps.MapRecord { name:"Mill", width:64, height:64, gridSize:2, snap:true }) })
+            s.c.cache.rows.insert("token:t", contract.Row { id:"token:t", version:"1",
+                body:std.json.encode(maps.Token { map:"map:m", label:"Guard", x:9, y:9 }) })
+            activity_change(mut s, "agent", "token.move", "token:t",
+                std.json.encode(maps.Token { map:"map:m", label:"Guard", x:9, y:1 }), "1")?
+            assert client.command(mut s.c, "Agent Activity")
+            navigate(mut s, .Map)
+            let .Some(box) = editor_area(s, s.active) else { fail mismatch() }
+            s.height += 64.0 * scale + layout_theme(s).control * 4.0 - box.h
+            resize(mut s)
+            let h = hold_display(mut s)?
+            let camera = gmmap.bookmark(s.board)
+            let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            scene.prefer(.Instant)
+            replay_view(mut s, mut scene, mut host, mut runner)
+            let board = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+            let .Some(canvas) = scene.rect_of(board) else { fail mismatch() }
+            assert canvas.h == 64.0 * scale && canvas.w >= canvas.h
+            let group = activity_parent(s.space).child("activity").child("group").index(2)
+            activity_click(mut s, mut scene, group.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            activity_click(mut s, mut scene, group.child("show"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            // Snapping puts the center exactly one map unit from the
+            // top edge. The destination badge extends 13 pt either side.
+            let visible = scale == 14.0
+            assert s.ctx.detail is .Some(detail) && detail.overlay == visible && detail.movement.is_some()
+            assert gmmap.bookmark(s.board) == camera && replay_count(s) == 1
+            assert replay_label(scene, group.child("coordinates")) == "Before (9, 9) · After (9, 1)"
+            assert scene.a11y.speak(group.child("outside")).contains("Outside this view") == !visible
+            let ghost = board.child("comparison-token:t")
+            assert scene.rect_of(ghost.child("before").child("label")).is_some() == visible
+            assert scene.rect_of(ghost.child("after").child("label")).is_some() == visible
+            assert scene.control(ghost).is_none() && scene.rect_of(board.child("figures").child("token:t")).is_some()
+            assert_held(s, mut h)
+
+            // Reverse the clipped move. The smaller 10 pt origin now
+            // fits at y=1. Also check the symmetric bottom edge at y=63.
+            activity_click(mut s, mut scene, group.child("back"))?
+            let y: u64 = if visible { 63 } else { 9 }
+            activity_change(mut s, "agent", "token.move", "token:t",
+                std.json.encode(maps.Token { map:"map:m", label:"Guard", x:9, y }), "1")?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            let next = activity_parent(s.space).child("activity").child("group").index(3)
+            activity_click(mut s, mut scene, next.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            activity_click(mut s, mut scene, next.child("show"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            assert s.ctx.detail is .Some(detail) && detail.overlay && detail.revision == 3
+            assert gmmap.bookmark(s.board) == camera && replay_count(s) == 1
+            assert replay_label(scene, next.child("coordinates")) == "Before (9, 1) · After (9, $y)"
+            assert scene.rect_of(ghost.child("before").child("label")).is_some()
+            assert scene.rect_of(ghost.child("after").child("label")).is_some()
+            assert_held(s, mut h)
+        }
+    }
+}
+
+test "J2-L.8 only the current Mill at F6 is selectable through the mounted replay" {
+    provide { ui.WindowHost } {
+        let s = replay_fixture()?
+        // Another pin starts selected, so a change of selection is visible
+        // even without committing a move.
+        s.c.cache.rows.insert("pin:other", contract.Row { id:"pin:other", version:"1",
+            body:std.json.encode(maps.Pin { map:"map:m", label:"Bridge", x:33, y:17 }) })
+        let h = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+        for _ in 0..2 { replay_show(mut s, mut cmds) }
+        update(mut s, .Board(.Choose(.Move)), mut cmds)?
+        assert s.tab == .Map && s.ctx.map == "map:m" && replay_count(s) == 1
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        scene.prefer(.Instant)
+        replay_view(mut s, mut scene, mut host, mut runner)
+        let board = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+        let .Some(area) = scene.rect_of(board) else { fail mismatch() }
+        let unit = std.f32.min(area.w, area.h) / 64.0
+        let origin = gmmap.bookmark(s.board)
+        let ghost = board.child("comparison-pin:p")
+        assert scene.rect_of(ghost.child("before").child("label")).is_some()
+        assert scene.rect_of(ghost.child("after").child("label")).is_some()
+        for p in [maps.Point { x:2, y:3 }, maps.Point { x:5, y:5 }, maps.Point { x:6, y:6 }] {
+            let x = area.x + area.w / 2.0 + unit * (p.x.to_f32() - 31.5)
+            let y = area.y + area.h / 2.0 + unit * (p.y.to_f32() - 31.5)
+            scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+            scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+            replay_view(mut s, mut scene, mut host, mut runner)
+            assert (gmmap.bookmark(s.board) != origin) == (p.x == 6)
+            assert s.ctx.detail is .Some(detail) && detail.overlay && s.c.cache.cursor == 4
+            assert_held(s, mut h)
+        }
+        // A later deletion can keep the retained coordinates readable, but
+        // there is no longer a real Mill at which to anchor a comparison.
+        activity_change(mut s, "human", "campaign.edit", "pin:p", "null", "")?
+        replay_view(mut s, mut scene, mut host, mut runner)
+        assert scene.rect_of(board.child("figures").child("pin:p")).is_none()
+        assert scene.rect_of(ghost.child("before").child("label")).is_none()
+        assert scene.rect_of(ghost.child("after").child("label")).is_none()
+        assert s.ctx.detail is .Some(detail) && !detail.overlay && detail.movement.is_some()
+        let group = activity_parent(s.space).child("activity").child("group").index(2)
+        assert replay_label(scene, group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+        assert scene.a11y.speak(group.child("outside")).contains("marker unavailable")
+        assert s.c.cache.cursor == 5 && s.ctx.map == "map:m"
+        assert_held(s, mut h)
+    }
+}
+
+test "J2-L.8 unavailable geometry, changed transform with cached artwork and offscreen moves stay textual" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        for fault in ["missing", "transform", "offscreen"] {
+            let s = activity_desk(1760.0)?
+            s.height = 1120.0
+            let bytes = std.bytes.of_str("P6\n64 64\n255\n")
+            bytes.push_bytes(Vec.filled<u8>(64 * 64 * 3, 127))
+            let digest = std.enc.hex_32(std.crypto.sha256(bytes))
+            let map = maps.MapRecord { name:"Mill", width:64, height:64, image:digest.clone() }
+            s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1", body:std.json.encode(map) })
+            let pin = maps.Pin { map:"map:m", label:"Mill", x:5, y:5 }
+            activity_change(mut s, "agent", "pin.move", "pin:p", std.json.encode(pin),
+                if fault == "missing" { "" } else { "1" })?
+            assert client.command(mut s.c, "Agent Activity")
+            navigate(mut s, .Map)
+            let h = hold_display(mut s)?
+            let cmds = ui.Cmds.new<Msg>()
+            if fault == "transform" {
+                assert gmmap.media(mut s.board, s.c) is .Call { method:"media.getPart", .. }
+                let hex = std.enc.hex_str(bytes)
+                let count = bytes.len()
+                let value = "{\"digest\":\"$digest\",\"offset\":0,\"size\":$count,\"hex\":\"$hex\"}"
+                gmmap.reply(mut s.board, gmview.Reply { method:"media.getPart", value })?
+                assert gmmap.media(mut s.board, s.c) is .Call { method:"media.release", .. }
+                map.originX = 1
+                map.gridSize = 2
+                activity_change(mut s, "human", "campaign.edit", "map:m", std.json.encode(map), "")?
+                assert gmmap.media(mut s.board, s.c) is .None
+                let old = h.status
+                h.status = presenter.status(h.owner, s.c.cache.rows)
+                assert !h.status.reviewed && h.status.stale && h.status.live == old.live && h.status.frame == old.frame
+                status_update(mut s.table, "presenter.status", h.status)?
+            }
+            if fault == "offscreen" { update(mut s, .Board(.Zoom(true)), mut cmds)? }
+            let camera = gmmap.bookmark(s.board)
+            let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            scene.prefer(.Instant)
+            replay_view(mut s, mut scene, mut host, mut runner)
+            let group = activity_parent(s.space).child("activity").child("group").index(2)
+            activity_click(mut s, mut scene, group.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            activity_click(mut s, mut scene, group.child("show"))?
+            replay_view(mut s, mut scene, mut host, mut runner)
+            let board = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+            let ghost = board.child("comparison-pin:p")
+            assert s.ctx.detail is .Some(detail) && !detail.overlay && detail.movement.is_some()
+            assert s.back.is_some() && gmmap.bookmark(s.board) == camera && replay_count(s) == 1
+            assert replay_label(scene, group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+            assert scene.a11y.speak(group.child("outside")).contains("Outside this view")
+            assert scene.rect_of(ghost.child("before").child("label")).is_none()
+            assert scene.rect_of(ghost.child("after").child("label")).is_none()
+            assert_held(s, mut h)
+        }
+    }
+}
+
+test "J2-L.8 Back revalidates the original board, the selected marker and current geometry" {
+    for fault in ["marker", "board", "transform"] {
+        let s = replay_fixture()?
+        let h = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        gmmap.select(mut s.board, s.c, "map:a")?
+        navigate(mut s, .Map)
+        refresh(mut s)
+        update(mut s, .Board(.Zoom(true)), mut cmds)?
+        update(mut s, .Board(.Choose(.Pan)), mut cmds)?
+        update(mut s, .Board(.More), mut cmds)?
+        update(mut s, .Board(.Adjust(.Left)), mut cmds)?
+        let first = gmmap.bookmark(s.board)
+        update(mut s, .Board(.Marker(true)), mut cmds)?
+        let selected = gmmap.bookmark(s.board)
+        assert selected != first && s.ctx.map == "map:a"
+        update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+        for _ in 0..2 { replay_show(mut s, mut cmds) }
+        let current = gmmap.bookmark(s.board)
+        assert s.back.is_some() && s.ctx.map == "map:m"
+        if fault == "transform" {
+            let changed = maps.MapRecord { name:"Village", width:64, height:64, originX:1, gridSize:2 }
+            activity_change(mut s, "human", "campaign.edit", "map:a", std.json.encode(changed), "")?
+        } else {
+            activity_change(mut s, "human", "campaign.edit", "pin:b", "null", "")?
+            if fault == "board" {
+                activity_change(mut s, "human", "campaign.edit", "pin:a", "null", "")?
+                activity_change(mut s, "human", "campaign.edit", "map:a", "null", "")?
+            }
+        }
+        let head = s.c.cache.cursor
+        update(mut s, .Back, mut cmds)?
+        let restored = gmmap.bookmark(s.board)
+        assert restored != selected && s.back.is_none() && s.tab == .Map && s.c.cache.cursor == head
+        if fault == "marker" {
+            assert restored == first && s.ctx.map == "map:a"
+            update(mut s, .Board(.Marker(true)), mut cmds)?
+            assert gmmap.bookmark(s.board) == first
+        } else if fault == "board" {
+            assert restored == current && s.ctx.map == "map:m" && s.notice.contains("unavailable")
+        } else {
+            assert s.ctx.map == "map:a" && s.notice.contains("changed")
+            update(mut s, .Board(.Fit), mut cmds)?
+            assert gmmap.bookmark(s.board) == restored
+        }
+        assert_held(s, mut h)
+    }
+}
+
+test "J2-L.8 adjacent replay captions leave the current Mill readable at 1380 pt" {
+    provide { ui.WindowHost } {
+        let s = replay_fixture()?
+        s.width = 1380.0
+        s.height = 840.0
+        resize(mut s)
+        let drafts = s.c.drafts.clone()
+        let origin = s.active
+        let h = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+        replay_show(mut s, mut cmds)
+        let camera = gmmap.bookmark(s.board)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        scene.prefer(.Instant)
+        replay_view(mut s, mut scene, mut host, mut runner)
+        let board = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+        let ghost = board.child("comparison-pin:p")
+        let .Some(canvas) = scene.rect_of(board) else { fail mismatch() }
+        let .Some(before) = scene.rect_of(ghost.child("before").child("label")) else { fail mismatch() }
+        let .Some(after) = scene.rect_of(ghost.child("after").child("label")) else { fail mismatch() }
+        let .Some(marker) = scene.rect_of(board.child("figures").child("pin:p").child("label")) else { fail mismatch() }
+        for label in [before, after] {
+            assert label.w > 0.0 && label.h > 0.0 && label.x >= canvas.x && label.y >= canvas.y
+            assert label.right() <= canvas.right() && label.bottom() <= canvas.bottom()
+            assert label.right() <= marker.x || marker.right() <= label.x ||
+                label.bottom() <= marker.y || marker.bottom() <= label.y
+        }
+        assert before.right() <= after.x || after.right() <= before.x ||
+            before.bottom() <= after.y || after.bottom() <= before.y
+        assert scene.control(ghost).is_none() && s.c.drafts == drafts
+        assert gmmap.bookmark(s.board) == camera && s.c.cache.cursor == 4
+        assert_held(s, mut h)
+        update(mut s, .Back, mut cmds)?
+        assert s.active == origin && s.tab == .Records && s.c.drafts == drafts
+        assert_held(s, mut h)
+    }
+}

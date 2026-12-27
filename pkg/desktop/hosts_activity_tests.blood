@@ -1,0 +1,499 @@
+namespace desktop;
+
+priv fn mara_host(mut s: State) -> u64 fails { contract.Problem } {
+    let lines = std.text.repeat("At the mill\n", 24)
+    s.c.cache.rows.insert("npc:mara", contract.Row { id:"npc:mara", version:"1",
+        body:std.json.encode(model.Prep { name:"Mara Venn", text:lines }) })
+    gmforms.select(mut s.forms, s.c, "npc:mara")?
+    navigate(mut s, .Records)
+    let home = s.active
+    let area = layout_area(s)
+    let pane = gmlayout.current_pane(s.layout)
+    assert gmlayout.split(mut s.layout, pane, .Right, gmlayout.Binding { kind:.Records, target:"npc:mara" }, area)
+    let other = gmlayout.active(s.layout)
+    materialize(mut s)
+    assert gmlayout.detach(mut s.layout, other, 2)
+    declare(mut s.hosts, 2, other, .Mounted)
+    remount(mut s.hosts, other)
+    s.hosts.entries[1].info.w = 820.0
+    s.hosts.entries[1].info.h = 800.0
+    materialize(mut s)
+    assert s.active == home && s.tab == .Records && gmforms.selected(s.forms) == "npc:mara"
+    assert gmlayout.host(s.layout, other) == 2 && other != home
+    other
+}
+
+priv fn mara_body(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("records").child("npc:mara").child("body")
+}
+
+priv fn mara_save(mut s: State, host: u64, editor: u64) -> contract.Edit fails { contract.Problem } {
+    let origin = ticket(s, host, editor)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(origin, .Form(.Save)), mut cmds)
+    let .Some(item) = s.ordinary.take() else { fail mismatch() }
+    assert item.editor == editor && item.ticket == origin && item.port == .Records && item.method == "campaign.edit"
+    let .Save(edit) = move item.effect else { fail mismatch() }
+    assert edit.rows.len() == 1 && edit.rows[0].id == "npc:mara" && !edit.key.is_empty()
+    client.submit_for(mut s.c, editor, edit)?
+    edit
+}
+
+priv fn mara_commit(mut s: State, edit: contract.Edit, reconnect: bool) fails { contract.Problem } {
+    let binding = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:s.ctx.generation }
+    let next = s.c.cache.cursor + 1
+    let receipt = contract.Receipt { key:edit.key.clone(), revision:"$next", versions:Map.new(), undoable:true }
+    receipt.versions.insert("npc:mara", "$next")
+    if reconnect {
+        let rows = s.c.cache.rows.clone()
+        rows.insert("npc:mara", contract.Row { id:"npc:mara", version:"$next", body:edit.rows[0].body.clone() })
+        client.disconnect(mut s.c, binding, false)?
+        assert !client.ready(s.c)
+        let newer = binding.clone()
+        newer.connection += 1
+        let now = next + 100
+        let cursor = client.attach(mut s.c, newer, now)?
+        let stream = sync.stream()
+        let request = sync.Request { binding:newer.clone(), allowed:true, nowMs:now }
+        let part = sync.start(mut stream, request, true, cursor, next, 0, rows, [], sync.Limits {})?
+        let applied = client.accept(mut s.c, newer, part, now, sync.Limits {})?
+        assert applied.done && applied.quiet && !client.ready(s.c)
+        assert (try client.received(mut s.c, binding, receipt)).is_err()
+        client.received(mut s.c, newer, receipt)?
+        assert (try client.received(mut s.c, newer, receipt)).is_err()
+        s.ctx.generation += 1
+        refresh(mut s)
+        editor_refresh(mut s)
+        resize(mut s)
+    } else {
+        client.received(mut s.c, binding, receipt)?
+        activity_edit(mut s, "human", "gm", edit.key, "campaign.edit", "npc:mara", edit.rows[0].body, "")?
+    }
+    assert client.ready(s.c) && s.c.cache.cursor == next
+}
+
+// A multi-line comparison can extend well below the scrolled note.
+// Reveal the actual action before using the accessibility route.
+priv fn reveal_side(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, panel: ui.Id, action: ui.Id)
+    fails { contract.Problem } {
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    assert scene.rect_of(panel).is_some() && scene.rect_of(action).is_some()
+    let .Some(area) = scene.rect_of(panel) else { fail mismatch() }
+    let .Some(button) = scene.rect_of(action) else { fail mismatch() }
+    if button.y < area.y || button.bottom() > area.bottom() {
+        scene.input_with(mut s, .Wheel { x:area.x+6.0, y:area.y+6.0, dy:button.y-area.y-2.0 },
+            replay_side, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    }
+    let .Some(shown) = scene.rect_of(action) else { fail mismatch() }
+    assert shown.y >= area.y && shown.bottom() <= area.bottom() && scene.control(action).is_some()
+}
+
+test "J2-U.8 a mounted sibling Save and rewatch retain the detached Mara selection through explicit resolution" {
+    for reconnect in [false, true] {
+        let s = activity_desk(1760.0)?
+        s.height = 1120.0
+        let main = s.active
+        let copy = mara_host(mut s)?
+        let h = hold_display(mut s)?
+        let root = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer root.close()
+        let side = ui.Scene.open<Msg>(2048, 820.0, 800.0)
+        defer side.close()
+        root.prefer(.Instant)
+        side.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        let field = mara_body(copy).child("text").child("line/5")
+        let .Some(view) = side.rect_of(mara_body(copy)) else { fail mismatch() }
+        let .Some(line) = side.rect_of(field) else { fail mismatch() }
+        side.input_with(mut s, .Wheel { x:view.x + 8.0, y:view.y + 8.0, dy:line.y - view.y - 8.0 },
+            replay_side, command_input)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        side.input_with(mut s, .Focus(field), replay_side, command_input)
+        side.input_with(mut s, .Commit { text:"Side雪X", composed:false }, replay_side, command_input)
+        side.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        assert s.active == copy && !gmforms.capture_input(mut s.forms, mut s.c, side)
+        let frozen = client.input(s.c, copy)
+        let .Some(draft) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
+        let original = draft.to_owned()
+        assert frozen.anchor == 19 && frozen.caret == 18 && frozen.scroll > 0
+        assert original.local.contains("At the millSide雪X") && original.incoming.is_none()
+        let primary = mara_body(main).child("text").child("line/0")
+        root.input_with(mut s, .Focus(primary), command_view, command_input)
+        root.input_with(mut s, .Commit { text:"Main", composed:false }, command_view, command_input)
+        let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.active == main && !gmforms.capture_input(mut s.forms, mut s.c, root)
+        let edit = mara_save(mut s, 1, main)?
+        assert edit.expected.get("npc:mara")? == "1" && edit.rows[0].body.contains("At the millMain")
+        assert client.pending_for(s.c, main) && !client.pending_for(s.c, copy)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Host(.Changed(ticket(s, 2, copy), ui.WindowInfo { focused:true, w:820.0, h:800.0 })), mut cmds)
+        assert s.active == copy && cmds.is_empty()
+        side.input_with(mut s, .Preedit { text:"はる", cursor_start:0, cursor_end:6 }, replay_side, command_input)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, side)
+        let composing = client.input(s.c, copy)
+        assert composing.composition == "はる" && composing.anchor == frozen.anchor && composing.caret == frozen.caret
+        let stamp = s.serial
+        on(mut s, .Native(ticket(s, 2, copy), .Find), mut cmds)
+        assert s.serial == stamp && cmds.is_empty() && client.input(s.c, copy) == composing
+        mara_commit(mut s, edit, reconnect)?
+        side.invalidate()
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        assert s.active == copy && side.focused() == field && !client.pending_for(s.c, main)
+        assert side.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
+        assert side.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 19 && sel.head == 18
+        assert !gmforms.capture_input(mut s.forms, mut s.c, side)
+        assert client.input(s.c, copy) == composing && client.draft(s.c, main, "npc:mara").is_none()
+        let .Some(conflict) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
+        assert conflict.base == original.base && conflict.local == original.local && s.c.drafts.len() == 1
+        assert conflict.incoming == s.c.cache.rows.lookup("npc:mara")
+        // The save has settled. Composition alone still defers command focus.
+        on(mut s, .Native(ticket(s, 2, copy), .Find), mut cmds)
+        assert s.serial == stamp && cmds.is_empty() && client.input(s.c, copy) == composing
+        let actions = mara_body(copy)
+        side.input_with(mut s, .Commit { text:"春", composed:true }, replay_side, command_input)
+        assert gmforms.capture_input(mut s.forms, mut s.c, side)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        let status = layout_parent(copy).child("workspace").child("forms").child("records").child("npc:mara")
+            .child("status")
+        let controls = status.child("actions")
+        assert side.a11y.speak(controls.child("compare")).contains("Resolve conflict")
+        on(mut s, .Native(ticket(s, 2, copy), .Form(.Save)), mut cmds)
+        assert s.ordinary.is_none() && !client.pending_for(s.c, copy)
+        reveal_side(mut s, mut side, mut host, status, controls.child("compare"))?
+        side.input_with(mut s, .Activate(controls.child("compare")), replay_side, command_input)
+        let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        assert side.rect_of(actions.child("incoming-title")).is_some()
+        reveal_side(mut s, mut side, mut host, actions, actions.child("rebase"))?
+        assert side.control(actions.child("rebase")).is_some()
+        side.input_with(mut s, .Activate(actions.child("rebase")), replay_side, command_input)
+        let .Some(merged) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
+        let expected = merged.local.clone()
+        assert merged.incoming.is_none() && merged.base.version == "2" && expected.contains("At the millSide雪春")
+        let resolution = mara_save(mut s, 2, copy)?
+        assert resolution.expected.get("npc:mara")? == "2" && resolution.rows[0].body == expected
+        assert resolution.key != edit.key && client.pending_for(s.c, copy)
+        mara_commit(mut s, resolution, false)?
+        assert s.c.cache.cursor == 3 && s.c.drafts.is_empty() && !client.pending_for(s.c, copy)
+        assert s.c.cache.rows.get("npc:mara")?.body == expected
+        assert_held(s, mut h)
+    }
+}
+
+priv fn side_view(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell,
+                  mut runner: ui.app.Runner<u64, Msg>) {
+    redraw(mut s, mut runner, 240)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
+}
+
+test "J2-U.8 a private host explicitly invokes its home Activity and returns to the detached Mara draft" {
+    provide { ui.WindowHost } {
+        let s = replay_fixture()?
+        let main = s.active
+        let copy = mara_host(mut s)?
+        let primary = ticket(s, 1, 0)
+        let other = ticket(s, 2, copy)
+        let h = hold_display(mut s)?
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        let root = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer root.close()
+        let side = ui.Scene.open<Msg>(2048, 820.0, 800.0)
+        defer side.close()
+        root.prefer(.Instant)
+        side.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let pin = gmactivity.focus_id(activity_parent(1))
+        let list = activity_parent(1).child("activity")
+        let group = list.child("group").index(2)
+        let cmds = ui.Cmds.new<Msg>()
+        s.query.set("Primary query")
+        replay_view(mut s, mut root, mut host, mut runner)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert root.control(pin).is_some() && side.control(pin).is_none()
+        assert side.control(query_id()).is_some()
+        side.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert side.focused() == query_id() && s.active == copy && s.query.value == "Primary query"
+        side.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, replay_side, command_input)
+        side.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        replay_view(mut s, mut root, mut host, mut runner)
+        // The primary panel is already open. A command can focus that
+        // same instance, never move it to a different window.
+        assert root.control(pin).is_some() && side.control(pin).is_none() && s.c.panel.pinned
+        assert s.c.panel.actor == "agent" && s.query.value == "Primary query"
+        root.input_with(mut s, .Activate(activity_parent(1).child("header").child("actions").child("close")),
+            command_view, command_input)
+        replay_view(mut s, mut root, mut host, mut runner)
+        assert !s.c.panel.open && !s.c.panel.pinned && root.control(pin).is_none()
+        side.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        side.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, replay_side, command_input)
+        side.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert side.focused() == pin && side.control(pin).is_some() && side.a11y.speak(pin).contains("Pin Activity")
+        side.input_with(mut s, .Key { key:.Space }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        replay_view(mut s, mut root, mut host, mut runner)
+        assert root.control(pin).is_none() && s.query.value == "Primary query" && s.c.panel.pinned
+        assert s.c.panel.actor == "agent" && gmlayout.active(s.layout) == main
+        let body = mara_body(copy)
+        let .Some(area) = side.rect_of(body) else { fail mismatch() }
+        let .Some(panel) = side.rect_of(list) else { fail mismatch() }
+        assert area.right() <= panel.x && panel.right() <= 820.0 && panel.h > 0.0
+        let field = body.child("text").child("line/5")
+        let .Some(line) = side.rect_of(field) else { fail mismatch() }
+        side.input_with(mut s, .Wheel { x:area.x + 8.0, y:area.y + 8.0, dy:line.y-area.y-8.0 },
+            replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        side.input_with(mut s, .Focus(field), replay_side, command_input)
+        side.input_with(mut s, .Commit { text:"Side雪X", composed:false }, replay_side, command_input)
+        side.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, side)
+        let inputs = client.input(s.c, copy)
+        let drafts = s.c.drafts.clone()
+        let scroll = side.scroll_of(body)
+        let before = side.rect_of(field)
+        assert inputs.anchor == 19 && inputs.caret == 18 && inputs.scroll == scroll.to_u64() && scroll > 0.0
+        assert inputs.route == "Records"
+        let .Some(parked) = s.editors.get_view(main) else { fail mismatch() }
+        let camera = gmmap.bookmark(parked.board)
+        let serial = s.serial
+        on(mut s, .Native(primary, .Panel(1, .Close)), mut cmds)
+        assert s.serial == serial && s.active == copy && s.c.panel.pinned
+        side.input_with(mut s, .Activate(group.child("inspect")), replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert replay_label(side, group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+        for _ in 0..2 {
+            side.input_with(mut s, .Activate(group.child("show")), replay_side, command_input)
+            side_view(mut s, mut side, mut host, mut runner)
+            assert s.active == copy && s.tab == .Map && s.ctx.map == "map:m" && s.back.is_some()
+            assert s.ctx.detail is .Some(detail) && detail.revision == 2 && detail.movement.is_some()
+            assert gmlayout.active(s.layout) == main && gmlayout.host(s.layout, copy) == 2 && replay_count(s) == 0
+            assert s.editors.get_view(main) is .Some(p) && gmmap.bookmark(p.board) == camera && p.back.is_none()
+            assert s.c.drafts == drafts && s.query.value == "Primary query"
+            assert_held(s, mut h)
+        }
+        side.input_with(mut s, .Activate(group.child("back")), replay_side, command_input)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert s.active == copy && s.tab == .Records && s.back.is_none() && gmforms.selected(s.forms) == "npc:mara"
+        assert side.focused() == field && side.rect_of(field) == before && side.scroll_of(body) == scroll
+        assert side.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 19 && sel.head == 18
+        assert client.input(s.c, copy) == inputs
+        assert s.c.drafts == drafts && s.c.cache.cursor == 4
+        assert s.c.panel.open && s.c.panel.pinned && s.c.panel.selected == 0 && s.c.panel.actor == "agent"
+        assert gmlayout.create(mut s.layout, "Prep", .Book)
+        materialize(mut s)
+        side_view(mut s, mut side, mut host, mut runner)
+        assert s.space != 1 && !s.c.panel.open && side.control(pin).is_none() && side.control(query_id()).is_none()
+        let current = s.active
+        let stamp = s.serial
+        on(mut s, .Native(other, .Panel(1, .Close)), mut cmds)
+        on(mut s, .Native(other, .Find), mut cmds)
+        assert s.active == current && s.serial == stamp && cmds.is_empty() && !s.c.panel.open
+        assert gmlayout.switch_to(mut s.layout, 1)
+        materialize(mut s)
+        side_view(mut s, mut side, mut host, mut runner)
+        replay_view(mut s, mut root, mut host, mut runner)
+        assert side.control(pin).is_some() && root.control(pin).is_none() && s.c.panel.pinned
+        assert s.c.drafts == drafts && client.input(s.c, copy) == inputs
+        assert s.query.value == "Primary query" && gmlayout.active(s.layout) == main
+        remount(mut s.hosts, copy)
+        materialize(mut s)
+        side_view(mut s, mut side, mut host, mut runner)
+        replay_view(mut s, mut root, mut host, mut runner)
+        on(mut s, .Native(other, .Panel(1, .Close)), mut cmds)
+        assert side.control(pin).is_none() && root.control(pin).is_some() && s.c.panel.pinned
+        assert s.c.drafts == drafts && s.c.cache.cursor == 4
+        assert_held(s, mut h)
+    }
+}
+
+test "J2-U.7 private Activity keeps a keyboard target beside a compact detached record and safety controls" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        for small in [false, true] {
+            let s = activity_desk(1760.0)?
+            activity_move(mut s, "agent", 5, 5)?
+            let copy = mara_host(mut s)?
+            let t = ticket(s, 2, copy)
+            let w: f32 = if small { 400.0 } else { 640.0 }
+            let h: f32 = if small { 420.0 } else { 680.0 }
+            let cmds = ui.Cmds.new<Msg>()
+            on(mut s, .Host(.Changed(t, ui.WindowInfo { focused:true, w, h })), mut cmds)
+            if small { appearance_changed(mut s, routing.Preferences { scale:1.5, contrast:true, reduced:true }) }
+            let held = hold_display(mut s)?
+            let scene = ui.Scene.open<Msg>(2048, w, h)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let host = ui.FakeShell {}
+            side_view(mut s, mut scene, mut host, mut runner)
+            let .Some(query) = scene.rect_of(query_id()) else { fail mismatch() }
+            assert query.w > 0.0 && query.h > 0.0 && query.x >= 0.0 && query.right() <= w
+            scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } }, replay_side, command_input)
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert scene.focused() == query_id()
+            scene.input_with(mut s, .Commit { text:"Agent Activity", composed:false }, replay_side, command_input)
+            scene.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
+            side_view(mut s, mut scene, mut host, mut runner)
+            let pin = gmactivity.focus_id(activity_parent(s.space))
+            let .Some(toggle) = scene.rect_of(pin) else { fail mismatch() }
+            let .Some(body) = scene.rect_of(mara_body(copy)) else { fail mismatch() }
+            let first = mara_body(copy).child("name").child("line/0")
+            let .Some(line) = scene.rect_of(first) else { fail mismatch() }
+            let .Some(list) = scene.rect_of(activity_parent(s.space).child("activity")) else { fail mismatch() }
+            let .Some(bar) = scene.rect_of(ui.key("root").child("player")) else { fail mismatch() }
+            assert scene.focused() == pin && scene.control(pin).is_some() && scene.a11y.speak(pin).contains("Pin Activity")
+            assert toggle.x >= body.right() && toggle.right() <= w && toggle.y >= query.bottom()
+            assert toggle.w > 0.0 && toggle.h > 0.0 && toggle.bottom() <= list.y
+            assert body.w > 0.0 && body.h >= line.h && body.right() <= list.x && body.bottom() <= bar.y
+            assert list.w > 0.0 && list.h >= layout_theme(s).control && list.right() <= w && list.bottom() <= bar.y
+            assert bar.bottom() <= h && bar.w > 0.0 && bar.h > 0.0
+            scene.input_with(mut s, .Key { key:.Space }, replay_side, command_input)
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert s.c.panel.pinned && scene.focused() == pin && scene.rect_of(pin) == .Some(toggle)
+            let .Some(trigger) = scene.rect_of(cue_id()) else { fail mismatch() }
+            assert query.right() <= trigger.x && trigger.right() <= w && trigger.w > 0.0
+            // An inbound move may add a quiet cue to this host's toolbar.
+            // Activating the cue fills its query, without touching the other one.
+            s.query.set("Keep this query")
+            let root = ui.Scene.open<Msg>(2048, s.width, s.height)
+            defer root.close()
+            root.prefer(.Instant)
+            let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let primaryCue = root.a11y.speak(cue_id())
+            let primaryBox = root.rect_of(query_id())
+            assert !primaryCue.is_empty() && !primaryCue.contains("Recent changes") && primaryBox.is_some()
+            client.configure(mut s.c, client.Feedback { follow:true, reduced:small })
+            activity_move(mut s, "agent", 6, 6)?
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert scene.focused() == pin && scene.rect_of(pin) == .Some(toggle)
+            assert scene.rect_of(mara_body(copy)) == .Some(body) && scene.a11y.speak(cue_id()).contains("Recent changes")
+            assert scene.rect_of(cue_id()) == .Some(trigger) && scene.rect_of(query_id()) == .Some(query)
+            root.invalidate()
+            let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert root.a11y.speak(cue_id()) == primaryCue && root.rect_of(query_id()) == primaryBox
+            scene.input_with(mut s, .Activate(cue_id()), replay_side, command_input)
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert scene.focused() == query_id() && scene.a11y.speak(cue_id()).contains("Agent Activity")
+            scene.input_with(mut s, .Key { key:.Enter }, replay_side, command_input)
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert scene.focused() == pin && s.c.panel.pinned && s.query.value == "Keep this query"
+            assert_held(s, mut held)
+            // This is a UI permission input only. A real route loss goes
+            // through the independent safety service before the next draw.
+            let serial = s.serial
+            s.c.shielded = true
+            side_view(mut s, mut scene, mut host, mut runner)
+            assert scene.control(pin).is_none() && scene.control(query_id()).is_none()
+            on(mut s, .Native(t, .Panel(s.space, .Close)), mut cmds)
+            on(mut s, .Native(t, .Find), mut cmds)
+            assert s.c.panel.pinned && s.serial == serial
+            assert_held(s, mut held)
+        }
+    }
+}
+
+test "a detached command can only focus an existing Activity panel on the same trusted home" {
+    let s = replay_fixture()?
+    let copy = mara_host(mut s)?
+    let h = hold_display(mut s)?
+    let other = ticket(s, 2, copy)
+    let primary = ticket(s, 1, 0)
+    let cmds = ui.Cmds.new<Msg>()
+    // Use the native shell's initial dimensions in both headless slots.
+    on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:1180.0, h:760.0 })), mut cmds)
+    on(mut s, .Host(.Changed(other, ui.WindowInfo { focused:true, w:640.0, h:680.0 })), mut cmds)
+    let query = ui.TextField {}
+    query.set("Agent Activity")
+    s.hosts.queries.insert(copy, move query)
+    on(mut s, .Native(other, .Run), mut cmds)
+    let .Some(request) = s.hosts.activityFocus else { fail mismatch() }
+    assert request.space == 1 && request.origin == other && request.target == primary
+    assert focus_allowed(s, request) && has_panel(s, primary) && !has_panel(s, other) && cmds.is_empty()
+    // The user moved to a different editor before the delayed raise.
+    assert editor_activate(mut s, gmlayout.active(s.layout)) && !focus_allowed(s, request)
+    assert editor_activate(mut s, copy) && focus_allowed(s, request)
+    let stamp = s.serial
+    on(mut s, .Native(other, .Activity(.Close)), mut cmds)
+    on(mut s, .Native(other, .Panel(1, .Close)), mut cmds)
+    on(mut s, .Native(primary, .Panel(1, .Reports)), mut cmds)
+    assert s.c.panel.pinned && s.c.panel.open && s.serial == stamp && cmds.is_empty()
+    s.safe = false
+    assert !focus_allowed(s, request)
+    s.safe = true
+    s.table.motion.tool = "move"
+    assert !focus_allowed(s, request)
+    s.table.motion.tool = ""
+    s.ctrl.trusted = false
+    assert !focus_allowed(s, request)
+    s.ctrl.trusted = true
+    s.c.shielded = true
+    assert !focus_allowed(s, request)
+    s.c.shielded = false
+    s.c.cache.stale = true
+    assert !focus_allowed(s, request)
+    on(mut s, .Native(other, .Find), mut cmds)
+    on(mut s, .Native(other, .Run), mut cmds)
+    assert s.serial == stamp && s.c.panel.pinned && cmds.is_empty()
+    s.c.cache.stale = false
+    assert focus_allowed(s, request)
+    provide { ui.WindowHost } {
+        // Exercise Rune delivery in both actual host slots. A headless
+        // handle cannot order windows or verify a native display.
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, on)
+        assert runner.is_open(1) && runner.is_open(2)
+        assert focus_allowed(s, request)
+        let handle = runner.window_handle(1)
+        let side = runner.window_handle(2)
+        assert handle != 0 && side != 0 && handle != side
+        s.hosts.entries[1].handle = side
+        // A slot whose handle disagrees with the registry cannot receive
+        // a focus request, even with the right ticket and visible panel.
+        s.hosts.entries[0].handle = side
+        let stampBefore = s.serial
+        focus_verified_panel(mut s, mut runner, request.target)
+        assert s.serial == stampBefore
+        s.hosts.entries[0].handle = handle
+        let pin = gmactivity.focus_id(activity_parent(s.space))
+        let .Some(first) = runner.find_slot(1) else { fail mismatch() }
+        let mountedSlot = runner.take_slot(first)
+        let .Some(main) = move mountedSlot else { fail mismatch() }
+        assert main.sh.host_handle() == s.hosts.entries[0].handle
+        assert main.session.scene.control(pin).is_some() && main.session.scene.eph.preedit.is_none()
+        runner.restore_slot(first, move main)
+        let serial = s.serial
+        focus_verified_panel(mut s, mut runner, request.target)
+        assert s.serial == serial + 1
+        assert runner.next(mut s, shell, draw, on)
+        for id in 1..3 {
+            let .Some(index) = runner.find_slot(id) else { fail mismatch() }
+            let slot = runner.take_slot(index)
+            let .Some(w) = move slot else { fail mismatch() }
+            let scene = w.session.scene
+            assert scene.control(pin).is_some() == (id == 1)
+            assert (scene.focused() == pin) == (id == 1)
+            runner.restore_slot(index, move w)
+        }
+    }
+    assert gmlayout.create(mut s.layout, "Prep", .Book)
+    materialize(mut s)
+    assert !focus_allowed(s, request) && s.hosts.activityFocus.is_none()
+    assert gmlayout.switch_to(mut s.layout, 1)
+    materialize(mut s)
+    remount(mut s.hosts, copy)
+    assert !focus_allowed(s, request) && s.c.panel.pinned && has_panel(s, primary)
+    assert_held(s, mut h)
+}

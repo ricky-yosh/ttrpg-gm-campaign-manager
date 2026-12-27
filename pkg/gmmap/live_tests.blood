@@ -69,3 +69,21 @@ test "an explicit viewing restriction freezes only complete fog cells, including
     assert live_bounds(f.s, f.c).is_empty()
     assert chosen.len() == 2
 }
+
+test "fractional pan never expands a Live viewing restriction into a clipped fog cell" {
+    let f = fixture()?
+    resize(mut f.s, 260.0, 260.0 + f.s.theme.control * 4.0)
+    assert f.s.camera.w == 260.0 && f.s.camera.h == 260.0
+    zoom(mut f.s, true)
+    // Each map unit is 65 pt, and each fog cell is two map units.
+    // Visible map bounds [1.5,5.5] on each axis contain one whole cell.
+    pan(mut f.s.camera, f.s.board.map, 32.5, 32.5)
+    let first = live_bounds(f.s, f.c)
+    assert first == [[1u64, 1u64, 2u64]]
+    // Shift both clipped edges by one unit to [2.5,6.5].
+    pan(mut f.s.camera, f.s.board.map, -65.0, -65.0)
+    assert live_bounds(f.s, f.c) == [[2u64, 2u64, 3u64]]
+    assert first == [[1u64, 1u64, 2u64]]
+    f.c.cache.stale = true
+    assert live_bounds(f.s, f.c).is_empty()
+}

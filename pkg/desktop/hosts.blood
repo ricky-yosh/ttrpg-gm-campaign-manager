@@ -51,6 +51,8 @@ priv struct Hosts {
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     mounts: Map<u64, u64> = Map.new(),
     focus: Map<u64, Input> = Map.new(),
+    queries: Map<u64, ui.TextField> = Map.new(),
+    activityFocus: Option<PanelFocus> = .None,
     quit: bool = false,
     restored: bool = false,
 }
@@ -82,11 +84,15 @@ priv fn ticket(s: State, host: u64, editor: u64) -> Ticket {
 priv fn remount(mut h: Hosts, editor: u64) {
     h.serial += 1
     h.mounts.insert(editor, h.serial)
+    let _ = h.queries.remove(editor)
+    if h.activityFocus is .Some(p) && (p.origin.editor == editor || p.target.editor == editor) {
+        h.activityFocus = .None
+    }
 }
 
 priv fn mounted(s: State, t: Ticket) -> bool {
     let .Some(h) = host_at(s.hosts, t.host) else { return false }
-    s.safe && h.phase == .Mounted && h.generation == t.generation &&
+    s.safe && h.phase == .Mounted && h.generation == t.generation && (h.id == 1 || h.editor == t.editor) &&
         (t.editor == 0 || ((s.hosts.mounts.get(t.editor) ?? 0) == t.mount &&
             gmlayout.host(s.layout, t.editor) == t.host))
 }
@@ -219,7 +225,8 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
     match move event {
         .Changed(t, info) => {
             let .Some(host) = host_at(s.hosts, t.host) else { return }
-            if host.generation != t.generation || host.phase == .Retired || host.phase == .Unavailable { return }
+            if host.editor != t.editor || ticket(s, t.host, t.editor) != t ||
+                host.phase == .Retired || host.phase == .Unavailable { return }
             if info.focused && !host.info.focused {
                 s.checking = true
                 let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
@@ -273,10 +280,12 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
                 if h.phase != .Unavailable || h.generation != t.generation || h.id != t.host || h.editor != t.editor { continue }
                 if target != 0 && gmlayout.dock(mut s.layout, h.editor, target) {
                     h.phase = .Retired
+                    let _ = s.hosts.queries.remove(h.editor)
                     s.hosts.serial += 1
                     s.hosts.mounts.insert(h.editor, s.hosts.serial)
                     cmds.send(.Host(.Reconcile))
                 } else if target == 0 {
+                    let _ = s.hosts.queries.remove(h.editor)
                     s.hosts.serial += 1
                     h.generation = s.hosts.serial
                     h.phase = .Restoring
@@ -304,13 +313,20 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
 priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if msg is .Host(.Changed(t, _)) {
         let .Some(h) = host_at(s.hosts, t.host) else { return }
-        if h.generation != t.generation || h.phase == .Retired || h.phase == .Unavailable { return }
+        if h.editor != t.editor || ticket(s, t.host, t.editor) != t ||
+            h.phase == .Retired || h.phase == .Unavailable { return }
     }
     if msg is .Host(.Close(t)) && !mounted(s, t) { return }
     match move msg {
         .Native(t, action) => {
             if !accepts(s, t) || (action is .Native(_, _)) { return }
-            if action is .Panel(space, _) && (t.host != 1 || t.editor != 0 || space != s.space || !panel(s)) { return }
+            if action is .Panel(space, m) && (space != s.space || !has_panel(s, t) || !activity_action(m)) { return }
+            if action is .Activity(m) && activity_action(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
+            if action is .Activity(_) && t.host > 1 && (s.active != t.editor || s.tab != .Settings) { return }
+            if t.host != 1 && (action is .Find || action is .Recent || action is .Query(_) || action is .Run) &&
+                !side_commands(s, t) { return }
+            if t.host > 1 && (action is .Find || action is .Recent || action is .Run) &&
+                (!layout_access(s, t.editor) || layout_composing(s)) { return }
             if action is .Panel(_, .Replay { revision, id }) &&
                 (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
             if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
@@ -371,21 +387,29 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
     v.col("root", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut body =>
+        let owner = ticket(s, id, editor)
+        let commands = side_commands(s, owner)
+        let side = side_area(s, h)
+        if commands { side_toolbar(s, owner, h.info.w, mut body) }
         if map_return(s, id, editor) {
             body.row("navigation", ui.Box.row(8.0)) { mut row =>
                 gmstyle.button(mut row, layout_theme(s), "back", "Back", .Back)
                 row.label(layout_title(s, editor))
             }
-        } else { body.label(layout_title(s, editor)) }
-        layout_dock_bar(s, editor, mut body)
+        } else if !commands { body.label(layout_title(s, editor)) }
+        if !commands || (s.arrange.panel is .Dock(target) && target == editor) {
+            layout_dock_bar(s, editor, mut body)
+        }
         // Match layout_parent(editor) on both hosts. A field keeps its
         // editor-local identity across a detach, dock or native Close.
         body.stack("arrangement", ui.Box.fill()) { mut layer =>
-            layer.col_at("place", editor, ui.Box.fill()) { mut place =>
+            let box = ui.Box.fill().with_pad(ui.Insets { right:side.history + side.gap })
+            layer.col_at("place", editor, box) { mut place =>
                 place.col("editor", ui.Box.fill()) { mut content =>
-                    layout_editor(s, editor, std.num.max(1.0, h.info.w - 24.0), std.num.max(1.0, h.info.h - 156.0), mut content)
+                    layout_editor(s, editor, side.editor.w, side.editor.h, mut content)
                 }
             }
+            side_panel(s, side, mut layer)
             host_link_card(s, id, mut layer)
         }
         if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none()) }
