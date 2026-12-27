@@ -202,6 +202,6 @@ priv fn side_panel(s: State, side: SideArea, mut layer: ui.View<Msg>) {
     if side.history == 0.0 { return }
     let box = ui.Box.fill().with_pad(ui.Insets { left:side.editor.w + side.gap })
     layer.col_at("history", s.space, box) { mut body =>
-        gmactivity.draw(s.activity, s.c, s.ctx, mut body) { move m => .Panel(s.space, move m) }
+        activity_content(s, mut body)
     }
 }

@@ -24,6 +24,30 @@ On `2b4fd401`, run `scripts/test.sh` with the desktop preview and replay,
 gmforms preview, gmmap hover and layer view test files. The joined selection
 passed 30/30 (`joined-preview1.log`). Use the [graphics setup](rune-linux.md).
 
+**Q56 keyboard** At `7128df66`, all three desktop preview tests passed
+(`keyboard3.log`). Actual Rune Tab from dirty Notes reached the linked
+record. Escape retained focus and the draft and caret survived. The
+visible probe passed check and lint, then refused a Linux launch
+(`keyboard-probe2.log`, `keyboard-mac-gate.log`). Keep VoiceOver open.
+
+## Visible action labels
+
+**Q58 Linux offscreen.** In `7128df66` the wrapping “Start blank”
+control painted white type on the pale Table surface. Its intended
+fill was on a text node, which draws only glyphs. At `a02730af`
+[wrapping actions](../pkg/gmstyle/controls.blood) paint their own
+backing. `scripts/test.sh pkg/gmstyle` passed 5/5 after the
+regression failed (`ink-red1.log` and `ink-green2.log`).
+
+On Mesa lavapipe, `offscreen-proof/run.py` mounts the desktop
+and captures synthetic screens with Rune’s headless runner. Comparing
+interior pixels in the Table captures, the foreground to background
+contrast rose from 1.04:1 to 6.59:1. At 2× in high contrast it measured
+10.72:1 (`ink-measurements.txt`). A single capture loop exceeded
+the test deadline. Five independent scenarios passed at the original
+deadline (`vis-linux5.log`). These samples leave Mac rendering, other
+control states and [live token editing](../docs/architecture/matrix.md#q58) open.
+
 ## Owner and ordinary CLI
 
 These are focused runs with explicit binary overrides. Use the manifest
@@ -68,3 +92,23 @@ passed (`mill-replay2.log`). All 397 recorded driver and adapter inputs
 matched the working files (`mill4-inputs.log`). This covers neither
 [generated Live gestures](../docs/architecture/presenter-checks.md#qualification-and-replay)
 nor a physical display.
+
+## Live replay
+
+**Q28, J3-T.5** Use the [generated trial](../tests/verification/README.md#process-witness)
+with `--case live`. `72bd147b` exercised 16 generated paths including
+movement, reveal, held packets, Pause, Blank, fresh publication and
+portrait caption choices. `run-ksr5gqps` and strict replay
+`run-gmunoe_1` passed on the staged driver and earlier Watermill pair
+(`live-actual5.log`, `live-replay5.log`).
+
+At `49c1046d` run `--case outside --case retired`. One receiver changed
+an out-of-region byte. The other swapped a held image after Pause.
+Both shrank, failed twice with the same signature and passed their clean
+controls. See `fault-actual2.log`, `fault-replay2.log` and the archived
+witnesses with tokens in `run-yzbok719` and `run-5g6rvyzc`. A changed
+seed and both damaged tokens failed before adapter launch
+(`fault-mutants2.log`). This used a staged driver, isolated laboratory
+variants and the `bb4d3425` binaries. Repeat the same selection with
+`--replay run-XXXXXXXX` on each matched build. No general scheduling,
+visible frame or physical privacy claim follows.

@@ -155,9 +155,12 @@ priv fn editor_focus(s: State, editor: u64) -> ui.Id {
     ui.Id.none()
 }
 
-priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor: u64) -> Input {
+priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor: u64) -> Option<Input> {
     let saved = Input { editor, field: editor_focus(s, editor) }
-    let .Some(index) = r.find_slot(id) else { return saved }
+    // A command field has the same Rune ID in both windows but belongs
+    // only to the invoking host. Never transfer it to the other search.
+    if saved.field == query_id() { saved.field = ui.Id.none() }
+    let .Some(index) = r.find_slot(id) else { return .Some(move saved) }
     let slot = r.take_slot(index)
     if move slot is .Some(w) {
         defer r.restore_slot(index, move w)
@@ -171,13 +174,16 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
                 if field.id == scene.focused() { saved.field = field.id; break }
             }
         }
-        if scene.eph.preedit is .Some(mark) && mark.field == saved.field {
-            saved.text = std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
+        if scene.eph.preedit is .Some(mark) {
+            // The close event can arrive before the next input sample.
+            if mark.field != saved.field { return .None }
+            let .Ok(text) = try std.text.from_utf8_slice(scene.eph.preedit_text()) else { return .None }
+            saved.text = move text
             saved.start = mark.cursor_start
             saved.end = mark.cursor_end
         }
     }
-    saved
+    .Some(move saved)
 }
 
 priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
@@ -185,15 +191,14 @@ priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
     let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
     let .Some(pending) = s.hosts.focus.get_view(editor) else { return }
     let field = pending.field
-    if puzzle_editor(s, editor) {
-        // A revoked page or a replaced field can never receive this preedit.
-        // A temporary guard must leave the transfer pending for its owner.
-        if !field.is_none() && !gmpuzzle.owns_focus(s.puzzle, editor, puzzle_scope(editor), field) {
-            let _ = s.hosts.focus.remove(editor)
-            return
-        }
-        if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
+    // Revocation and field replacement invalidate the transfer even while
+    // shielded. Only an input still owned by this editor may wait for trust.
+    if puzzle_editor(s, editor) && !field.is_none() && !gmpuzzle.owns_focus(s.puzzle, editor, puzzle_scope(editor), field) {
+        let _ = s.hosts.focus.remove(editor)
+        return
     }
+    // Never restore against a formerly trusted scene, even before repaint.
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
     let .Some(index) = r.find_slot(host.id) else { return }
     let .Some(saved) = s.hosts.focus.remove(editor) else { return }
     // The two shells share layout_parent(editor). Restore only the exact
@@ -201,6 +206,12 @@ priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
     let slot = r.take_slot(index)
     if move slot is .Some(w) {
         defer r.restore_slot(index, move w)
+        // A fresh composition can arrive after the move while the
+        // destination's first layout settles. Preserve both edits.
+        if w.session.scene.eph.preedit.is_some() {
+            s.hosts.focus.insert(editor, move saved)
+            return
+        }
         let now = r.now_ns()
         let scrolled = if puzzle_editor(s, editor) {
             gmpuzzle.restore_scroll(s.puzzle, editor, puzzle_scope(editor), mut w.session.scene, now)
@@ -219,7 +230,6 @@ priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
             }
             return
         }
-        if w.session.scene.eph.preedit.is_some() { return }
     }
     if !r.send(mut s, host.id, .Host(.Focus(field)), on) { return }
     if !saved.text.is_empty() {
@@ -241,18 +251,47 @@ priv fn retire_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     r.wake_now()
 }
 
-priv fn move_editor(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64) -> bool
+// A background Close can select a tab over the primary's marked
+// field. A return to a different workspace leaves that field in place.
+priv fn receiving_marked(s: State, mut r: ui.app.Runner<u64, Msg>, item: Host) -> bool {
+    if item.dock != 0 {
+        if gmlayout.home(s.layout, item.dock) != s.layout.tree.current { return false }
+    } else if !workspace_host(s, ticket(s, item.id, item.editor), s.layout.tree.current) { return false }
+    let .Some(index) = r.find_slot(1) else { return false }
+    let slot = r.take_slot(index)
+    if move slot is .Some(w) {
+        defer r.restore_slot(index, move w)
+        return w.session.scene.eph.preedit.is_some()
+    }
+    false
+}
+
+priv enum Transfer { Moved, Blocked, Composing }
+
+priv fn move_editor(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64) -> Transfer
     needs { ui.WindowHost } {
     let item = s.hosts.entries[i]
     let from = if item.phase == .Returning { item.id } else { 1u64 }
     if !s.safe || !s.ctrl.trusted || !r.is_open(from) || !r.is_open(1) ||
-        gmlayout.host(s.layout, item.editor) != from || !layout_access(s, item.editor) { return false }
-    let input = capture_input(s, mut r, from, item.editor)
+        gmlayout.host(s.layout, item.editor) != from || !layout_access(s, item.editor) { return .Blocked }
+    if from != 1 && receiving_marked(s, mut r, item) {
+        s.notice = if item.dock != 0 { "Finish composing in primary, then retry Dock." }
+            else { "Finish composing in the primary window." }
+        return .Composing
+    }
+    let .Some(input) = capture_input(s, mut r, from, item.editor) else {
+        s.notice = if from == 1 { "Finish composing before detaching." }
+            else if item.dock != 0 { "Finish composing, then choose Dock again." }
+            else { "Finish composing before closing." }
+        s.changed = true
+        r.invalidate(from)
+        return .Composing
+    }
     let (area, _) = workspace_regions(s, layout_theme(s), returning_panel(s, item.editor))
     let moved = if from == 1 { gmlayout.detach(mut s.layout, item.editor, item.id) }
         else if item.dock != 0 { gmlayout.dock(mut s.layout, item.editor, item.dock) }
         else { gmlayout.restore(mut s.layout, item.editor, area.w, area.h) }
-    if !moved { return false }
+    if !moved { return .Blocked }
     if s.active == item.editor { let _ = gmforms.dismiss_preview(mut s.forms) }
     else if s.editors.remove(item.editor) is .Some(editor) {
         let _ = gmforms.dismiss_preview(mut editor.forms)
@@ -266,7 +305,7 @@ priv fn move_editor(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64) -> boo
     s.changed = true
     r.invalidate_all()
     r.wake_now()
-    true
+    .Moved
 }
 
 priv fn missing_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
@@ -293,10 +332,19 @@ priv fn open_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     if !r.is_open(h.id) { r.wake_now(); return }
     let handle = r.window_handle(h.id)
     s.hosts.entries[i].handle = handle
-    if !routing.bind_private(handle, h.generation, false, place(s, h.id)) || !routing.guard() ||
-        (h.phase == .Opening && !move_editor(mut s, mut r, i)) {
+    if !routing.bind_private(handle, h.generation, false, place(s, h.id)) || !routing.guard() {
         missing_host(mut s, mut r, i)
         return
+    }
+    if h.phase == .Opening {
+        match move_editor(mut s, mut r, i) {
+            .Moved => {}
+            // A composition may start after the original request. The
+            // primary still owns its toolbar and the editor. Retire only
+            // the hidden destination and keep the specific explanation.
+            .Composing => { retire_host(mut s, mut r, i); return }
+            .Blocked => { missing_host(mut s, mut r, i); return }
+        }
     }
     s.hosts.entries[i].phase = .Mounted
     s.changed = true
@@ -306,13 +354,18 @@ priv fn open_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
 
 priv fn attempt_return(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64, quit: bool) -> bool
     needs { ui.WindowHost } {
-    if !quit && !s.closeAsked && move_editor(mut s, mut r, i) { return true }
-    s.hosts.entries[i].phase = .Mounted
-    s.hosts.entries[i].dock = 0
     if !quit && !s.closeAsked {
-        s.notice = if client.pending_for(s.c, s.hosts.entries[i].editor) { "Save pending. Close again when done." }
-            else { "Slot unavailable. Choose Dock…" }
+        match move_editor(mut s, mut r, i) {
+            .Moved => return true
+            .Composing => {}
+            .Blocked => s.notice = if client.pending_for(s.c, s.hosts.entries[i].editor) { "Save pending. Close again when done." }
+                else { "Slot unavailable. Choose Dock…" }
+        }
     }
+    s.hosts.entries[i].phase = .Mounted
+    // A failed Dock cancels its explicit target. A later native Close
+    // must use the original slot, never a stale destination.
+    s.hosts.entries[i].dock = 0
     // The close event suspended private controls while the move was pending.
     resize(mut s)
     s.changed = true

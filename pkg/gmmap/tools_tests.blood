@@ -121,3 +121,41 @@ test "Map explains missing art, stale and denied edits without leaving the priva
     assert f.calls.is_empty() && f.errors.is_empty() && f.c.cache.cursor == 1
     assert (try update(mut f.s, mut f.c, f.ctx, .Pick)).is_err()
 }
+
+test "J2-U.7 a compact split keeps the map name and import controls above the canvas" {
+    for large in [false, true] {
+        let f = fixture()?
+        let width = if large { 548.0f32 } else { 430.0f32 }
+        let height = if large { 543.0f32 } else { 394.0f32 }
+        let theme = gmstyle.sea_glass(gmstyle.Preferences {
+            contrast: large, reduced: true, scale: if large { 1.25 } else { 1.0 },
+        })
+        configure(mut f.s, theme, width, height)
+        let scene = ui.Scene.open<Msg>(768, width, height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let root = ui.key("panel")
+        let options = root.child("options")
+        let picker = options.child("picker")
+        let .Some(view) = scene.rect_of(options) else { fail invalid() }
+        let .Some(canvas) = scene.rect_of(root.child("canvas")) else { fail invalid() }
+        assert view.bottom() == canvas.y && canvas.h == f.s.camera.h && canvas.h > height / 2.0
+        for name in ["title", "details", "layers", "import"] {
+            let .Some(rect) = scene.rect_of(picker.child(name)) else { fail invalid() }
+            assert rect.h > 0.0 && rect.w > 0.0 && rect.x >= view.x && rect.right() <= view.right()
+            assert rect.y >= view.y && rect.bottom() <= canvas.y
+        }
+        assert scene.a11y.speak(picker.child("title")).contains("Moat")
+        let pick = picker.child("import")
+        assert scene.a11y.speak(pick).contains("Import image")
+        event(mut scene, mut f, .Focus(picker.child("layers")))
+        event(mut scene, mut f, .Key { key: .Tab })
+        assert scene.focused() == pick
+        event(mut scene, mut f, .Key { key: .Space })
+        assert f.calls.len() == 1 && f.calls[0] is .PickImage
+        assert scene.rect_of(root.child("canvas")) == .Some(canvas)
+        assert f.c.cache.cursor == 1 && f.errors.is_empty()
+    }
+}

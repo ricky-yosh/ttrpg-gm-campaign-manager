@@ -265,16 +265,31 @@ priv fn layout_keys(s: State, mut v: ui.View<Msg>) {
     v.key(.Char { ch: 'm' }, mods, .Layout(.Move { editor: gmlayout.active(s.layout), whole: false }))
 }
 
+// The keyboard pickers replace the editor area. Pointer previews and
+// docking controls leave the panes and their close decisions visible.
+priv enum LayoutPicker {
+    Menu
+    Targets(Preview)
+}
+
+priv fn layout_picker(s: State) -> Option<LayoutPicker> {
+    if !(s.arrange.panel is .Closed || s.arrange.panel is .Dock(_)) { return .Some(.Menu) }
+    if s.arrange.preview is .Some(p) && !p.pointer { return .Some(.Targets(p)) }
+    .None
+}
+
 priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     let t = layout_theme(s)
     let surface = layout_surface(mut v, t, .Panel)
     let root = v.open_stack("arrangement", ui.Box.fill().with_style(surface))
     defer v.end(move root)
-    if !(s.arrange.panel is .Closed || s.arrange.panel is .Dock(_)) {
-        layout_menu(s, t, mut v)
+    if layout_picker(s) is .Some(mode) {
+        match mode {
+            .Menu => layout_menu(s, t, mut v)
+            .Targets(p) => layout_targets(s, t, p, mut v)
+        }
         return
     }
-    if s.arrange.preview is .Some(p) && !p.pointer { layout_targets(s, t, p, mut v); return }
     if s.tab != .Import { layout_keys(s, mut v) }
     let (area, bar) = layout_regions(s, t)
     if !s.layout.focus { layout_navigation(s, t, bar, mut v) }

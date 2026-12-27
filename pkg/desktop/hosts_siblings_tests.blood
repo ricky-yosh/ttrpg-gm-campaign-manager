@@ -1,0 +1,247 @@
+namespace desktop;
+
+// All three native windows edit the same record. Use each slot's own
+// measured fields and toolbar, including the two independent side queries.
+priv fn write_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, origin: Ticket,
+                      text: str, query: str) -> client.Editor fails { contract.Problem } {
+    let id = origin.host
+    let .Some(index) = runner.find_slot(id) else { fail mismatch() }
+    let slot = runner.take_slot(index)
+    let .Some(w) = move slot else { fail mismatch() }
+    defer runner.restore_slot(index, move w)
+    let field = mara_body(origin.editor).child("text").child("line/0")
+    let host = ui.FakeShell {}
+    assert w.session.scene.control(field).is_some()
+    w.session.scene.input_with(mut s, .Focus(field), { state, mut v => draw(id, state, mut v) }, command_input)
+    w.session.scene.input_with(mut s, .Commit { text:text.clone(), composed:false },
+        { state, mut v => draw(id, state, mut v) }, command_input)
+    w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } },
+        { state, mut v => draw(id, state, mut v) }, command_input)
+    let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
+    assert s.active == origin.editor && !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+    let input = client.input(s.c, origin.editor)
+    assert input.anchor == input.caret + 1 && input.anchor > 1
+    assert client.draft(s.c, origin.editor, "npc:mara") is .Some(d) && d.local.contains(text)
+    w.session.scene.input_with(mut s, .Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },
+        { state, mut v => draw(id, state, mut v) }, command_input)
+    let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, { state, mut v => draw(id, state, mut v) })
+    assert w.session.scene.focused() == query_id()
+    w.session.scene.input_with(mut s, .Commit { text:query.clone(), composed:false },
+        { state, mut v => draw(id, state, mut v) }, command_input)
+    input
+}
+
+priv fn sibling_replay(mut runner: ui.app.Runner<u64, Msg>, owner: Ticket) -> (ui.Rect, ui.Rect, ui.Rect)
+    fails { contract.Problem } {
+    let .Some(index) = runner.find_slot(owner.host) else { fail mismatch() }
+    let slot = runner.take_slot(index)
+    let .Some(w) = move slot else { fail mismatch() }
+    defer runner.restore_slot(index, move w)
+    let group = activity_parent(1).child("activity").child("group").index(3)
+    let board = layout_parent(owner.editor).child("workspace").child("map").child("panel").child("canvas")
+    let .Some(canvas) = w.session.scene.rect_of(board) else { fail mismatch() }
+    let picture = board.child("comparison-pin:p")
+    assert w.session.scene.control(gmactivity.focus_id(activity_parent(1))).is_some()
+    assert replay_label(w.session.scene, group.child("coordinates")) == "Before (24, 28) · After (36, 32)"
+    assert w.session.scene.rect_of(group.child("back")).is_some()
+    assert w.session.scene.rect_of(group.child("outside")).is_none()
+    let .Some(before) = w.session.scene.rect_of(picture.child("before").child("label")) else { fail mismatch() }
+    let .Some(after) = w.session.scene.rect_of(picture.child("after").child("label")) else { fail mismatch() }
+    assert before != after && before.w > 0.0 && after.h > 0.0
+    for label in [before, after] {
+        assert label.x >= canvas.x && label.right() <= canvas.right()
+        assert label.y >= canvas.y && label.bottom() <= canvas.bottom()
+    }
+    (canvas, before, after)
+}
+
+priv fn sibling_frame(mut s: State, mut runner: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    redraw(mut s, mut runner, 240)
+    runner.wake_now()
+    assert runner.next(mut s, shell, draw, on)
+}
+
+priv fn sibling_resize(mut s: State, mut runner: ui.app.Runner<u64, Msg>, owner: Ticket, width: i32, height: i32)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(index) = runner.find_slot(owner.host) else { fail mismatch() }
+    let slot = runner.take_slot(index)
+    let .Some(w) = move slot else { fail mismatch() }
+    // Send the viewport change to the same live Rune slot, including
+    // its native size notification in sixteenths of a point.
+    w.sh.set_logical_size(width.to_u32(), height.to_u32())
+    assert w.sh.post_event(ui.engine.EV_RESIZE, 0, width * 16, height * 16)
+    runner.restore_slot(index, move w)
+    sibling_frame(mut s, mut runner)
+    sibling_frame(mut s, mut runner)
+    assert host_at(s.hosts, owner.host) is .Some(h) && h.info.w == width.to_f32() && h.info.h == height.to_f32()
+}
+
+priv fn shield_sibling(mut s: State, mut runner: ui.app.Runner<u64, Msg>, owner: Ticket, delayed: PanelFocus)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    // Exercise the private UI permission input. Physical route loss
+    // separately invokes the independent safety service.
+    s.c.shielded = true
+    resize(mut s)
+    s.changed = true
+    sibling_frame(mut s, mut runner)
+    let home = s.hosts.entries[0]
+    restore_input(mut s, mut runner, home)
+    let serial = s.serial
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(owner, .Panel(1, .Replay { revision:3, id:"pin:p" })), mut cmds)
+    on(mut s, .Native(owner, .Panel(1, .Back)), mut cmds)
+    on(mut s, .Native(owner, .Back), mut cmds)
+    on(mut s, .Native(delayed.origin, .Run), mut cmds)
+    focus_verified_panel(mut s, mut runner, owner)
+    assert s.serial == serial && cmds.is_empty() && !focus_allowed(s, delayed)
+    sibling_frame(mut s, mut runner)
+    let .Some(index) = runner.find_slot(owner.host) else { fail mismatch() }
+    let slot = runner.take_slot(index)
+    let .Some(w) = move slot else { fail mismatch() }
+    let board = layout_parent(owner.editor).child("workspace").child("map").child("panel").child("canvas")
+    let group = activity_parent(1).child("activity").child("group").index(3)
+    let ghost = board.child("comparison-pin:p")
+    assert w.session.scene.rect_of(board).is_none() && w.session.scene.rect_of(ghost).is_none()
+    for label in [ghost.child("before").child("label"), ghost.child("after").child("label"), group.child("coordinates")] {
+        assert w.session.scene.rect_of(label).is_none() && w.session.scene.a11y.node(label).is_none()
+    }
+    assert w.session.scene.control(gmactivity.focus_id(activity_parent(1))).is_none()
+    runner.restore_slot(index, move w)
+    s.c.shielded = false
+    resize(mut s)
+    s.changed = true
+    sibling_frame(mut s, mut runner)
+}
+
+test "J2-U.6 returning a second detached editor keeps the first host's replay and the main draft" {
+    provide { ui.WindowHost } {
+        let s = activity_desk(1760.0)?
+        activity_move(mut s, "human", 24, 28)?
+        activity_move(mut s, "agent", 36, 32)?
+        let first = mara_host(mut s)?
+        let main = s.active
+        let pane = gmlayout.current_pane(s.layout)
+        let area = layout_area(s)
+        assert gmlayout.split(mut s.layout, pane, .Right, gmlayout.Binding { kind:.Records, target:"npc:mara" }, area)
+        let second = gmlayout.active(s.layout)
+        materialize(mut s)
+        assert gmlayout.detach(mut s.layout, second, 3)
+        declare(mut s.hosts, 3, second, .Mounted)
+        remount(mut s.hosts, second)
+        materialize(mut s)
+        let root = ticket(s, 1, main)
+        let owner = ticket(s, 2, first)
+        let other = ticket(s, 3, second)
+        let held = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Host(.Changed(ticket(s, 1, 0), ui.WindowInfo { w:1180.0, h:760.0 })), mut cmds)
+        for t in [owner, other] {
+            on(mut s, .Host(.Changed(t, ui.WindowInfo { w:640.0, h:680.0 })), mut cmds)
+        }
+        pin_at_home(mut s, owner)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        sibling_frame(mut s, mut runner)
+        for i in 0..3 {
+            let handle = runner.window_handle(i + 1)
+            assert handle != 0
+            s.hosts.entries[i].handle = handle
+        }
+        let primary = write_sibling(mut s, mut runner, root, "MainX", "Map")?
+        let sibling = write_sibling(mut s, mut runner, other, "WestX", "Agent Activity")?
+        let owned = write_sibling(mut s, mut runner, owner, "EastX", "Ag")?
+        let drafts = s.c.drafts.clone()
+        assert drafts.len() == 3 && s.query.value == "Map"
+        assert s.hosts.queries.get_view(first) is .Some(q) && q.value == "Ag"
+        assert s.hosts.queries.get_view(second) is .Some(q) && q.value == "Agent Activity"
+        assert runner.send(mut s, 2, .Native(owner, .Panel(1, .Inspect { revision:3, id:"pin:p" })), on)
+        sibling_frame(mut s, mut runner)
+        assert runner.send(mut s, 2, .Native(owner, .Panel(1, .Replay { revision:3, id:"pin:p" })), on)
+        sibling_frame(mut s, mut runner)
+        assert s.active == first && s.tab == .Map && s.back.is_some()
+        assert s.ctx.detail is .Some(d) && d.overlay && d.revision == 3
+        let camera = gmmap.bookmark(s.board)
+        let replayed = client.input(s.c, first)
+        let (canvas, before, after) = sibling_replay(mut runner, owner)?
+        assert runner.send(mut s, 3, .Host(.Changed(other, ui.WindowInfo { focused:true, w:640.0, h:680.0 })), on)
+        assert runner.send(mut s, 3, .Native(other, .Run), on)
+        let .Some(pending) = s.hosts.activityFocus else { fail mismatch() }
+        assert pending.target == owner && pending.origin == other && focus_allowed(s, pending)
+        sibling_frame(mut s, mut runner)
+        assert s.active == second && has_panel(s, owner) && !has_panel(s, other) && !panel(s)
+        let (focusedCanvas, focusedBefore, focusedAfter) = sibling_replay(mut runner, owner)?
+        assert focusedCanvas == canvas && focusedBefore == before && focusedAfter == after
+        // Keep the inactive owner visible while the native canvas grows.
+        sibling_resize(mut s, mut runner, owner, 960, 880)?
+        let (larger, movedBefore, movedAfter) = sibling_replay(mut runner, owner)?
+        assert larger.w > canvas.w && larger.h > canvas.h
+        assert movedBefore.x > before.x && movedAfter.x > after.x
+        assert movedBefore.y > before.y && movedAfter.y > after.y
+        assert s.active == second && s.c.drafts == drafts && client.input(s.c, first) == replayed
+        sibling_resize(mut s, mut runner, owner, 640, 680)?
+        assert focus_allowed(s, pending) && s.active == second && has_panel(s, owner)
+        assert runner.send(mut s, 3, .Host(.Close(other)), on)
+        assert !focus_allowed(s, pending) && attempt_return(mut s, mut runner, 2, false)
+        assert s.hosts.activityFocus.is_none() && !focus_allowed(s, pending)
+        assert !accepts(s, other) && accepts(s, root) && accepts(s, owner)
+        let stamp = s.serial
+        on(mut s, .Native(other, .Panel(1, .Close)), mut cmds)
+        on(mut s, .Native(other, .Form(.Save)), mut cmds)
+        on(mut s, .Host(.Close(other)), mut cmds)
+        assert s.serial == stamp && s.ordinary.is_none() && s.c.drafts == drafts
+        sibling_frame(mut s, mut runner)
+        let home = s.hosts.entries[0]
+        assert s.hosts.focus.contains(second)
+        shield_sibling(mut s, mut runner, owner, pending)?
+        assert s.hosts.focus.contains(second) && s.active == second && s.c.drafts == drafts
+        assert client.input(s.c, first) == replayed && client.input(s.c, second) == sibling
+        restore_input(mut s, mut runner, home)
+        sibling_frame(mut s, mut runner)
+        let (returnedCanvas, returnedBefore, returnedAfter) = sibling_replay(mut runner, owner)?
+        assert returnedCanvas == canvas && returnedBefore == before && returnedAfter == after
+        assert s.panelOwner == owner && gmactivity.replay_editor(s.activity) == .Some(first)
+        assert s.c.panel.pinned && s.c.panel.actor == "agent" && s.c.panel.selected == 3
+        assert s.editors.get_view(first) is .Some(e) && gmmap.bookmark(e.board) == camera && e.back.is_some()
+        assert client.input(s.c, main) == primary && client.input(s.c, second) == sibling
+        assert client.input(s.c, first) == replayed && s.c.drafts == drafts && s.query.value == "Map"
+        assert s.hosts.queries.get_view(first) is .Some(q) && q.value == "Ag"
+        // The owner is still parked. Revalidate its projection on a
+        // new group instead of retaining a now-deleted marker's badges.
+        activity_change(mut s, "human", "campaign.edit", "pin:p", "null", "")?
+        sibling_frame(mut s, mut runner)
+        let .Some(stillOpen) = runner.find_slot(2) else { fail mismatch() }
+        let parked = runner.take_slot(stillOpen)
+        let .Some(mapWindow) = move parked else { fail mismatch() }
+        let group = activity_parent(1).child("activity").child("group").index(3)
+        let ghost = layout_parent(first).child("workspace").child("map").child("panel")
+            .child("canvas").child("comparison-pin:p")
+        assert mapWindow.session.scene.rect_of(ghost).is_none()
+        assert mapWindow.session.scene.a11y.speak(group.child("outside")).contains("marker unavailable")
+        assert replay_label(mapWindow.session.scene, group.child("coordinates")) == "Before (24, 28) · After (36, 32)"
+        runner.restore_slot(stillOpen, move mapWindow)
+        assert s.hosts.queries.get_view(first) is .Some(q) && q.value == "Ag"
+        assert client.input(s.c, first) == replayed && client.input(s.c, second) == sibling
+        assert s.query.value == "Map" && s.c.drafts == drafts && s.active == second
+        assert runner.send(mut s, 2, .Native(owner, .Panel(1, .Back)), on)
+        sibling_frame(mut s, mut runner)
+        let side = s.hosts.entries[1]
+        restore_input(mut s, mut runner, side)
+        sibling_frame(mut s, mut runner)
+        assert s.active == first && s.tab == .Records && s.back.is_none() && has_panel(s, owner)
+        assert client.input(s.c, first) == owned && client.input(s.c, second) == sibling
+        assert client.input(s.c, main) == primary && s.c.drafts == drafts && s.c.cache.cursor == 4
+        for id in 1..3 {
+            let editor = if id == 1 { second } else { first }
+            let expected = client.input(s.c, editor)
+            let field = mara_body(editor).child("text").child("line/0")
+            let .Some(index) = runner.find_slot(id) else { fail mismatch() }
+            let slot = runner.take_slot(index)
+            let .Some(w) = move slot else { fail mismatch() }
+            assert w.session.scene.focused() == field && w.session.scene.eph.selection is .Some(sel) &&
+                sel.field == field && sel.head == expected.caret && sel.anchor == expected.anchor
+            runner.restore_slot(index, move w)
+        }
+        assert_held(s, mut held)
+    }
+}

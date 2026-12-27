@@ -192,6 +192,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             // The Quit warning is displayed above a pending draft close.
             if s.closeAsked { s.closeAsked = false; return }
             if s.askEditor != 0 {
+                if layout_picker(s).is_some() { let _ = layout_cancel(mut s, mut cmds); return }
+                if recovery_host(s).is_some() { return }
                 let id = std.mem.replace(mut s.askEditor, 0)
                 // Cancel may have keyboard focus. Return it only to the same
                 // visible puzzle field, leaving other hosts and IME alone.

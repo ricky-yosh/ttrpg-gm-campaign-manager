@@ -216,7 +216,7 @@ priv fn packet<T: std.Json>(frame: str) -> T fails { contract.Problem } {
 priv fn hex(s: str, size: u64) -> bool {
     if s.len() != size { return false }
     // Check the same closed alphabet in blocks. The receiver may have
-    // 128 full chunks to validate inside one absolute delivery deadline.
+    // up to 256 full chunks to validate inside one absolute delivery deadline.
     let bytes: [u8] = s
     let i: u64 = 0
     while i + 32 <= size {
@@ -245,6 +245,8 @@ priv fn valid_deadline(now: u64, deadline: u64) -> bool {
     deadline > now && deadline - now <= LEASE_MS
 }
 
+priv fn rgb_header(width: u64, height: u64) -> str { "RGB8/$width/$height/" }
+
 priv fn fingerprint(width: u64, height: u64, pixels: str, digest: str -> str) -> str {
-    digest("RGB8/$width/$height/$pixels")
+    digest("${rgb_header(width, height)}$pixels")
 }

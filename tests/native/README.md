@@ -153,6 +153,11 @@ The [screen](screen.blood) starts a delivery timer just before the GM call,
 after preparing the expected plane. `promotionReplyNs` ends when the driver
 has checked the reply. `ackCaptureNs` ends when it reads the observer’s
 ACK, which can happen first. Capture timestamps mark channel reads.
+The driver checks pixels, barriers and status while connected. For
+each fixed fixture it keeps the validated wire and swap records in order
+until Stop and receiver shutdown. Only then does it encode the JSONL,
+gzip each interval and seal the capture hash. A run interrupted before
+sealing has no complete archive and cannot pass.
 
 The lab receiver samples the clock in both modes. For render trials
 only, the driver gives it an append-only log handle separate from

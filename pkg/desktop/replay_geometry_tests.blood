@@ -228,3 +228,46 @@ test "J2-L.8 Back revalidates the original board, the selected marker and curren
         assert_held(s, mut h)
     }
 }
+
+test "J2-L.8 adjacent replay captions leave the current Mill readable at 1380 pt" {
+    provide { ui.WindowHost } {
+        let s = replay_fixture()?
+        s.width = 1380.0
+        s.height = 840.0
+        resize(mut s)
+        let drafts = s.c.drafts.clone()
+        let origin = s.active
+        let h = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Activity(.Inspect { revision:2, id:"pin:p" }), mut cmds)?
+        replay_show(mut s, mut cmds)
+        let camera = gmmap.bookmark(s.board)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        scene.prefer(.Instant)
+        replay_view(mut s, mut scene, mut host, mut runner)
+        let board = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+        let ghost = board.child("comparison-pin:p")
+        let .Some(canvas) = scene.rect_of(board) else { fail mismatch() }
+        let .Some(before) = scene.rect_of(ghost.child("before").child("label")) else { fail mismatch() }
+        let .Some(after) = scene.rect_of(ghost.child("after").child("label")) else { fail mismatch() }
+        let .Some(marker) = scene.rect_of(board.child("figures").child("pin:p").child("label")) else { fail mismatch() }
+        for label in [before, after] {
+            assert label.w > 0.0 && label.h > 0.0 && label.x >= canvas.x && label.y >= canvas.y
+            assert label.right() <= canvas.right() && label.bottom() <= canvas.bottom()
+            assert label.right() <= marker.x || marker.right() <= label.x ||
+                label.bottom() <= marker.y || marker.bottom() <= label.y
+        }
+        assert before.right() <= after.x || after.right() <= before.x ||
+            before.bottom() <= after.y || after.bottom() <= before.y
+        assert scene.control(ghost).is_none() && s.c.drafts == drafts
+        assert gmmap.bookmark(s.board) == camera && s.c.cache.cursor == 4
+        assert_held(s, mut h)
+        update(mut s, .Back, mut cmds)?
+        assert s.active == origin && s.tab == .Records && s.c.drafts == drafts
+        assert_held(s, mut h)
+    }
+}
