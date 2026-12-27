@@ -19,6 +19,7 @@ priv enum Msg {
     Host(HostMsg)
     Open(Pane)
     Page(bool)
+    CancelClose(u64)
     SaveClose(CloseChoice)
     DiscardClose(CloseChoice)
     Layout(LayoutMsg)
@@ -46,7 +47,8 @@ priv enum Msg {
     Back
     Dismiss
     Close
-    Discard
+    KeepEditing(u64)
+    Leave { serial: u64, drafts: u64 }
 }
 
 priv struct Outgoing {
@@ -292,7 +294,12 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
             display_plan(mut s)
         }
         .Activity => gmactivity.reply(mut s.activity, result)?
-        .Puzzle => gmpuzzle.reply_for(mut s.puzzle, s.active, result)?
+        .Puzzle => {
+            // Finish can add an unsaved result while the Quit warning is open.
+            let before = gmpuzzle.dirty_for(s.puzzle, s.active)
+            gmpuzzle.reply_for(mut s.puzzle, s.active, result)?
+            if gmpuzzle.dirty_for(s.puzzle, s.active) != before { client.advance_draft(mut s.c, s.active) }
+        }
         .Table | .Proposals => fail issue("access.denied")
     }
 }

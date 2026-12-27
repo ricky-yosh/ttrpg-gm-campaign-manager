@@ -57,6 +57,15 @@ priv fn catalog(c: client.State) -> Catalog {
     result
 }
 
+/// A private tab may use the latest saved name while its editor has a
+/// different draft. Note labels are excerpts of free text, never titles.
+pub fn committed_title(s: State, c: client.State, id: str) -> str {
+    if !s.trusted || !client.ready(c) || s.catalog.cursor != c.cache.cursor || kind(id) == "note" { return "" }
+    let .Some(current) = c.cache.rows.get_view(id) else { return "" }
+    if current.id != id || current.body == "null" { return "" }
+    s.catalog.names.lookup(id) ?? ""
+}
+
 priv fn label(s: State, c: client.State, id: str) -> str {
     if id.is_empty() { return "Choose…" }
     let name = if s.catalog.names.get_view(id) is .Some(committed) { committed.to_owned() }
