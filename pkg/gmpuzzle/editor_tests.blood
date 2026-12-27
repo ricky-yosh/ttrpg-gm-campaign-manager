@@ -27,6 +27,7 @@ test "one game survives pane changes without sharing a launch or a Stage source 
     install(mut c, gate()?, "2")
     refresh(mut s, c, context())
     assert selected_for(s, 4).is_empty() && !busy(s) && dirty(s)
+    assert close_hint(s, c, 7).contains("Setup changed") && close_hint(s, c, 4).is_empty()
     assert (try save_close(mut s, mut c, context())).is_err()
     let _ = update(mut s, mut c, context(), .CopySetup)?
     let .Save(copy) = save_close(mut s, mut c, context())? else { assert false; return }

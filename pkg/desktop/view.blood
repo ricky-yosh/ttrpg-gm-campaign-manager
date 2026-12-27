@@ -71,11 +71,14 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     }
     if s.askEditor != 0 {
         let id = s.askEditor
-        gmstyle.text(mut v, t, "dirty", "Save changes to ${layout_title(s, id)} before closing?", .Conflict)
+        let hint = gmpuzzle.close_hint(s.puzzle, s.c, id)
+        let prompt = if hint.is_empty() { "Save changes to ${layout_title(s, id)} before closing?" }
+            else { "Close this puzzle draft? $hint" }
+        gmstyle.text(mut v, t, "dirty", prompt, .Conflict)
         gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
         gmstyle.action(mut v, t, "discard", "Discard", gmstyle.Control { role: .Danger }, .DiscardClose(id))
         gmstyle.action(mut v, t, "save", "Save", gmstyle.Control {
-            role: .Confirm, disabled: !layout_access(s, id) || close_busy(s, id) || s.ordinary.is_some(),
+            role: .Confirm, disabled: !hint.is_empty() || !layout_access(s, id) || close_busy(s, id) || s.ordinary.is_some(),
         }, .SaveClose(id))
         return
     }

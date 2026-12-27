@@ -140,12 +140,49 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
     update_page(mut s.pages[s.active], mut c, ctx, move msg)?
 }
 
-pub fn can_save_close(s: State, editor: u64) -> bool {
-    let .Some(i) = index_of(s, editor) else { return false }
+priv fn close_fields(s: State, editor: u64) -> str {
+    let .Some(i) = index_of(s, editor) else { return "Open the puzzle first." }
     let p = s.pages[i]
-    if !p.online || p.revoked || !p.pending.is_empty() || composing_for(s, editor) { return false }
-    if p.result { return !p.destination.is_empty() && !p.text.value.trim().is_empty() }
-    p.setup.editing && setup_body(p) != p.setup.base.body && valid_setup(p.setup)
+    if p.revoked { return "GM access was lost." }
+    if !p.online { return "Reconnect to save." }
+    if !p.pending.is_empty() { return "Wait for the pending change." }
+    if composing_for(s, editor) { return "Finish typing before saving." }
+    if p.result {
+        if p.text.value.trim().is_empty() { return "Enter a result to save." }
+        if p.destination.is_empty() { return "Choose a session for the result." }
+        return ""
+    }
+    if !p.setup.editing { return "Finish the game first." }
+    if p.setup.name.value.trim().is_empty() { return "Enter a setup name." }
+    if !valid_setup(p.setup) { return "Shorten the setup fields." }
+    if setup_body(p) == p.setup.base.body { return "No setup changes to save." }
+    ""
+}
+
+/// Local field readiness. The desktop also checks the latest campaign
+/// rows through close_hint before submitting the guarded edit.
+pub fn can_save_close(s: State, editor: u64) -> bool {
+    close_fields(s, editor).is_empty()
+}
+
+priv fn destination_changed(p: Page, c: client.State) -> bool {
+    !p.destination.is_empty() && !(c.cache.rows.get_view(p.destination) is .Some(row) &&
+        row.body != "null" && row.version == p.version)
+}
+
+/// The desktop close bar also serves other editor types. Give it a reason
+/// only when this editor has a puzzle draft that cannot currently be saved.
+pub fn close_hint(s: State, c: client.State, editor: u64) -> str {
+    let .Some(i) = index_of(s, editor) else { return "" }
+    let p = s.pages[i]
+    if !page_dirty(p) { return "" }
+    let hint = close_fields(s, editor)
+    if !hint.is_empty() { return hint }
+    if client.composing(c, editor) { return "Finish typing before saving." }
+    if !client.ready(c) { return "Wait for campaign updates." }
+    if p.result && destination_changed(p, c) { return "Session changed. Choose it again." }
+    if p.setup.editing && stale(p, c) { return "Setup changed. Keep as new setup first." }
+    ""
 }
 
 /// A close prompt authorizes the same guarded write as Save. It never

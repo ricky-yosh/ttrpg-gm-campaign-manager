@@ -315,7 +315,10 @@ priv fn layout_close(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
 
 priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     if id == 0 || id != s.askEditor || s.saveEditor != 0 || close_busy(s, id) || !layout_access(s, id) ||
-        s.ordinary.is_some() || !gmlayout.activate(mut s.layout, id) { fail blocked() }
+        s.ordinary.is_some() { fail blocked() }
+    // A saved setup or selected session may change while the prompt is open.
+    if !gmpuzzle.close_hint(s.puzzle, s.c, id).is_empty() { return }
+    if !gmlayout.activate(mut s.layout, id) { fail blocked() }
     layout_changed(mut s, mut cmds)
     if id != s.active || gmauthor.dirty(s.author) {
         s.notice = "Finish the plan in its editor before closing."
@@ -323,10 +326,6 @@ priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contra
     }
     if gmpuzzle.dirty_for(s.puzzle, id) {
         gmpuzzle.bind(mut s.puzzle, id)
-        if !gmpuzzle.can_save_close(s.puzzle, id) {
-            s.notice = "Finish puzzle setup or choose a session for the result."
-            return
-        }
         let save = gmpuzzle.save_close(mut s.puzzle, mut s.c, s.ctx)?
         enqueue(mut s, .Puzzle, "campaign.edit", move save)
     } else {

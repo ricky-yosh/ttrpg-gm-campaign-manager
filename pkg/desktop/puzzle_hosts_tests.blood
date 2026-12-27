@@ -74,6 +74,63 @@ test "mounted puzzle fields route composition to the pane with focus and protect
 
 priv fn puzzle_side(s: State, mut v: ui.View<Msg>) { draw(2, s, mut v) }
 
+/// On a blocked prompt, exercise both the mounted control and a queued
+/// callback from before the change, then cancel without giving up the draft.
+priv fn puzzle_close_prompt(mut s: State, editor: u64, reason: str) {
+    let cmds = ui.Cmds.new<Msg>()
+    let input = client.input(s.c, editor)
+    layout_close(mut s, editor, mut cmds)
+    assert s.askEditor == editor && s.saveEditor == 0 && editor_dirty(s, editor)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+    let prompt = ui.key("root").child("status")
+    let save = prompt.child("save")
+    let .Some(control) = scene.a11y.node(save) else { assert false; return }
+    if reason.is_empty() {
+        assert (control.flags & ui.DISABLED) == 0
+        scene.input_with(mut s, .Activate(save), command_view, command_input)
+        assert s.askEditor == 0 && s.saveEditor == editor && s.ordinary.is_some()
+        return
+    }
+    assert (control.flags & ui.DISABLED) != 0
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains(reason)
+    scene.input_with(mut s, .Activate(save), command_view, command_input)
+    on(mut s, .SaveClose(editor), mut cmds)
+    assert s.askEditor == editor && s.saveEditor == 0 && s.ordinary.is_none()
+    scene.input_with(mut s, .Activate(prompt.child("cancel")), command_view, command_input)
+    assert s.askEditor == 0 && editor_dirty(s, editor) && client.input(s.c, editor) == input
+}
+
+test "puzzle close explains a missing name and preserves the draft through Cancel and a failed Save" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let origin = ticket(s, 1, editor)
+    let cmds = ui.Cmds.new<Msg>()
+    open_puzzle_setup(mut s)
+    on(mut s, .Native(origin, .Puzzle(.Change { field: .Clue, change: ui.FieldChange {
+        operation: .Type, selection: ui.FieldSelection {}, text: "Private clue",
+    } })), mut cmds)
+    puzzle_close_prompt(mut s, editor, "Enter a setup name")
+    assert accepts(s, origin) && s.c.drafts.is_empty() && !gmpuzzle.dirty_for(s.puzzle, 4)
+    on(mut s, .Native(origin, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
+        operation: .Type, selection: ui.FieldSelection {}, text: "Gate",
+    } })), mut cmds)
+    puzzle_close_prompt(mut s, editor, "")
+    let .Some(save) = s.ordinary.take() else { assert false; return }
+    assert save.port == .Puzzle && save.editor == editor && save.method == "campaign.edit"
+    let .Save(edit) = save.effect else { assert false; return }
+    assert edit.rows.len() == 1 && edit.expected.get(edit.rows[0].id)? == "0"
+    let setup = std.json.decode<model.PuzzleSetup>(edit.rows[0].body)?
+    assert setup.name == "Gate" && setup.clue == "Private clue"
+    editor_reply(mut s, editor, save.space, save.port, gmview.Reply { method: save.method, error: "owner.busy" })
+    assert accepts(s, origin) && s.saveEditor == 0 && editor_dirty(s, editor) && !close_busy(s, editor)
+    assert client.draft_ids(s.c, editor) == [edit.rows[0].id.clone()] && client.draft_ids(s.c, 4).is_empty()
+    assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.privateCall.is_none() && s.table.current == held
+}
+
 test "an unsent Start cannot follow the puzzle to another window or revoke its sibling" {
     let s = puzzle_split()?
     let held = s.table.current.clone()
@@ -231,6 +288,29 @@ test "an outstanding startup poll can revoke a queued Cancel on a still mounted 
     }
 }
 
+/// Synthetic owner receipt and installed snapshot for a single private
+/// setup or result. The real client must keep its draft until both arrive.
+priv fn install_puzzle_edit(mut s: State, editor: u64, edit: contract.Edit)
+    -> contract.Receipt fails { contract.Problem } {
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let id = edit.rows[0].id
+    let revision = s.c.cache.cursor + 1
+    client.submit_for(mut s.c, editor, edit)?
+    let receipt = contract.Receipt { key: edit.key.clone(), revision: "$revision", versions: Map.new(), undoable: true }
+    receipt.versions.insert(id.clone(), "$revision")
+    client.received(mut s.c, b, receipt)?
+    assert client.draft_ids(s.c, editor) == [id.clone()] && gmpuzzle.busy_for(s.puzzle, editor)
+    let stream = sync.stream()
+    let rows = s.c.cache.rows.clone()
+    rows.insert(id.clone(), contract.Row { id: id.clone(), version: "$revision", body: edit.rows[0].body.clone() })
+    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 30 },
+        false, sync.Cursor {}, revision, 0, rows, [], sync.Limits {})?
+    let applied = client.accept(mut s.c, b, part, 30, sync.Limits {})?
+    assert applied.done && s.c.cache.cursor == revision && s.c.drafts.is_empty()
+    refresh(mut s)
+    receipt
+}
+
 test "a detached puzzle owns its replies and result while a sibling keeps its unsent setup" {
     let s = puzzle_split()?
     let held = s.table.current.clone()
@@ -310,17 +390,35 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     assert gmpuzzle.dirty_for(s.puzzle, editor) && gmpuzzle.dirty_for(s.puzzle, 4)
     assert s.ordinary.is_none() && s.privateCall.is_none() && s.c.drafts.is_empty()
     let returned = ticket(s, 1, editor)
+    puzzle_close_prompt(mut s, editor, "Choose a session")
     on(mut s, .Native(returned, .Puzzle(.Destination { session: "session:s", version: "1" })), mut cmds)
     assert gmpuzzle.can_save_close(s.puzzle, editor) && s.ordinary.is_none()
-    layout_close(mut s, editor, mut cmds)
-    on(mut s, .SaveClose(editor), mut cmds)
-    let .Some(save) = s.ordinary else { assert false; return }
+    // A concurrent edit invalidates the selected destination before Save.
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let stream = sync.stream()
+    let rows = s.c.cache.rows.clone()
+    rows.insert("session:s", contract.Row { id: "session:s", version: "2", body: r#"{"name":"Cabin"}"# })
+    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 20 },
+        false, sync.Cursor {}, 2, 0, rows, [], sync.Limits {})?
+    let _ = client.accept(mut s.c, b, part, 20, sync.Limits {})?
+    refresh(mut s)
+    puzzle_close_prompt(mut s, editor, "Session changed")
+    on(mut s, .Native(returned, .Puzzle(.Destination { session: "session:s", version: "2" })), mut cmds)
+    puzzle_close_prompt(mut s, editor, "")
+    let .Some(save) = s.ordinary.take() else { assert false; return }
     assert save.port == .Puzzle && save.editor == editor && save.method == "campaign.edit"
     let .Save(edit) = save.effect else { assert false; return }
-    assert edit.rows.len() == 1 && edit.rows[0].id.starts_with("note:") && edit.expected.get("session:s")? == "1"
+    assert edit.rows.len() == 1 && edit.rows[0].id.starts_with("note:") && edit.expected.get("session:s")? == "2"
     let note = std.json.decode<model.Note>(edit.rows[0].body)?
     assert note.visibility == "private" && note.session == "session:s" && note.text.ends_with(" 私")
-    assert s.c.cache.cursor == 1 && client.draft_ids(s.c, 4).is_empty() && gmpuzzle.dirty_for(s.puzzle, 4)
+    assert s.c.cache.cursor == 2 && client.draft_ids(s.c, 4).is_empty() && gmpuzzle.dirty_for(s.puzzle, 4)
+    let receipt = install_puzzle_edit(mut s, editor, edit)?
+    assert s.saveEditor == editor && accepts(s, returned) && gmpuzzle.dirty_for(s.puzzle, editor)
+    editor_reply(mut s, editor, save.space, save.port, gmview.Reply {
+        method: save.method, value: std.json.encode(receipt),
+    })
+    assert s.c.cache.cursor == 3 && s.saveEditor == 0 && !accepts(s, returned)
+    assert !gmpuzzle.dirty_for(s.puzzle, editor) && gmpuzzle.dirty_for(s.puzzle, 4)
     assert s.table.current == held && s.press.is_none() && s.privateCall.is_none()
 }
 
@@ -361,21 +459,7 @@ test "a selected answer saves through its mounted setup and only its confirmed v
     assert edit.expected.get(id)? == "0" && saved.name == "Gate" && saved.clue == "Private clue" && saved.answer == "Answer"
     assert model.edit(std.json.encode(edit), s.c.cache.rows)?.rows == edit.rows
 
-    // Supply a synthetic owner receipt followed by its installed snapshot.
-    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
-    client.submit_for(mut s.c, editor, edit)?
-    let receipt = contract.Receipt { key: edit.key.clone(), revision: "2", versions: Map.new(), undoable: true }
-    receipt.versions.insert(id.clone(), "2")
-    client.received(mut s.c, b, receipt)?
-    assert client.draft_ids(s.c, editor) == [id.clone()] && gmpuzzle.busy_for(s.puzzle, editor)
-    let stream = sync.stream()
-    let rows = s.c.cache.rows.clone()
-    rows.insert(id.clone(), contract.Row { id: id.clone(), version: "2", body: edit.rows[0].body.clone() })
-    let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 20 },
-        false, sync.Cursor {}, 2, 0, rows, [], sync.Limits {})?
-    let applied = client.accept(mut s.c, b, part, 20, sync.Limits {})?
-    assert applied.done && s.c.cache.cursor == 2 && s.c.drafts.is_empty()
-    refresh(mut s)
+    let receipt = install_puzzle_edit(mut s, editor, edit)?
     editor_reply(mut s, editor, save.space, save.port, gmview.Reply {
         method: save.method, value: std.json.encode(receipt),
     })

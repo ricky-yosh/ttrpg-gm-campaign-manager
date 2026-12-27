@@ -85,9 +85,7 @@ priv fn result<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enable
     let available = !composing && !empty
     if empty { gmstyle.text(mut v, t, "empty", "Enter a result to save a note.", .Conflict) }
     if composing { gmstyle.text(mut v, t, "ime", "Finish typing before saving or discarding.", .Status) }
-    let changed = !s.destination.is_empty() && !(c.cache.rows.get_view(s.destination) is .Some(row) &&
-        row.body != "null" && row.version == s.version)
-    if changed {
+    if destination_changed(s, c) {
         gmstyle.text(mut v, t, "stale", "The selected session changed. Choose a current session to save.", .Conflict)
     }
     let found = false
