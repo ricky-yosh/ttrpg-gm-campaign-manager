@@ -70,19 +70,45 @@ priv fn page<M>(s: Page, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     board(s, t, pane, enabled, mut v, send)
 }
 
+// Rune's window shortcuts use the displayed frame. A focused field can
+// receive Command-S just after Commit, before that frame is replaced.
+// Resolve this chord against the live field and leave other input to Rune.
+priv fn field_save<M>(s: Page, c: client.State, pane: Pane, allowed: bool,
+    mut v: ui.View<M>, send: |move Msg| -> M) {
+    let command = ui.Mods { cmd: true }
+    v.on_input { move event =>
+        match event.kind {
+            .Key { key: .Char { ch: 's' }, .. } if event.mods == command => {
+                if !pane.shortcuts || !allowed { .Take }
+                else {
+                    let choice = draft_choice(c, s.editor)
+                    let msg = if s.result {
+                        Msg.Save { session: s.destination.clone(), version: s.version.clone(), choice }
+                    } else { Msg.SaveSetup(choice) }
+                    .Send(send(move msg))
+                }
+            }
+            _ => .Pass
+        }
+    }
+}
+
 priv fn result<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enabled: bool,
     mut v: ui.View<M>, send: |move Msg| -> M) {
-    gmstyle.text(mut v, t, "private", "Optional private session note", .Text)
-    gmstyle.field(mut v, t, "result", "Puzzle result", s.text) { move change => send(.Edit(move change)) }
     let pending = !s.pending.is_empty()
+    let choice = draft_choice(c, s.editor)
     let composing = s.input.composing || !s.text.marked_line.is_empty() || client.composing(c, s.editor)
-    gmstyle.action(mut v, t, "discard", "Discard result", gmstyle.Control {
-        role: .Danger, disabled: pending || composing,
-    }, send(.Discard))
-    if pending { gmstyle.text(mut v, t, "saving", "Saving note…", .Pending); return }
-    if !enabled || !client.ready(c) { return }
     let empty = s.text.value.trim().is_empty()
     let available = !composing && !empty
+    let save = available && enabled && client.ready(c) && !s.destination.is_empty() && !destination_changed(s, c)
+    gmstyle.text(mut v, t, "private", "Optional private session note", .Text)
+    gmstyle.field(mut v, t, "result", "Puzzle result", s.text) { move change => send(.Edit(move change)) }
+    field_save(s, c, pane, save, mut v, send)
+    gmstyle.action(mut v, t, "discard", "Discard result", gmstyle.Control {
+        role: .Danger, disabled: pending || composing,
+    }, send(.Discard(choice)))
+    if pending { gmstyle.text(mut v, t, "saving", "Saving note…", .Pending); return }
+    if !enabled || !client.ready(c) { return }
     if empty { gmstyle.text(mut v, t, "empty", "Enter a result to save a note.", .Conflict) }
     if composing { gmstyle.text(mut v, t, "ime", "Finish typing before saving or discarding.", .Status) }
     if destination_changed(s, c) {
@@ -100,7 +126,7 @@ priv fn result<M>(s: Page, c: client.State, t: gmstyle.Theme, pane: Pane, enable
         let box = ui.Box { w: .Fill, gap: t.gap }
         let group = if pane.width < 350.0 * t.scale { v.open_col(row.id, box) } else { v.open_row(row.id, box) }
         defer v.end(move group)
-        let target = Msg.Save { session: row.id.clone(), version: row.version.clone() }
+        let target = Msg.Save { session: row.id.clone(), version: row.version.clone(), choice }
         gmstyle.action(mut v, t, "save", "Save note", gmstyle.Control {
             role: .Confirm, disabled: !available, name: "Save note to $name, ${row.id}",
         }, send(target.clone()))

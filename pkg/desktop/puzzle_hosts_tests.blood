@@ -68,7 +68,8 @@ test "mounted puzzle fields route composition to the pane with focus and protect
     let choice = close_choice(s, editor)
     on(mut s, .DiscardClose(move choice), mut cmds)
     assert !accepts(s, original) && !editor_dirty(s, editor) && !dirty(s)
-    on(mut s, .Native(original, .Puzzle(.SaveSetup)), mut cmds)
+    let save = gmpuzzle.draft_choice(s.c, original.editor)
+    on(mut s, .Native(original, .Puzzle(.SaveSetup(save))), mut cmds)
     assert s.c.cache.cursor == 1 && s.c.drafts.is_empty() && s.ordinary.is_none() && s.privateCall.is_none()
     assert s.table.current == held && s.press.is_none()
 }
@@ -327,7 +328,8 @@ test "Close during an unsent Finish keeps the last confirmed turn and a separate
     on(mut s, .Native(main, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
         operation: .Type, selection: ui.FieldSelection {}, text: "Sibling",
     } })), mut cmds)
-    on(mut s, .Native(main, .Puzzle(.SaveSetup)), mut cmds)
+    let save = gmpuzzle.draft_choice(s.c, main.editor)
+    on(mut s, .Native(main, .Puzzle(.SaveSetup(save))), mut cmds)
     assert s.ordinary is .Some(write) && write.editor == 4 && write.method == "campaign.edit"
     let drafts = s.c.drafts.clone()
     on(mut s, .Native(side, .Puzzle(.Start)), mut cmds)
@@ -862,7 +864,8 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     remount(mut s.hosts, editor)
     s.hosts.entries[1].phase = .Retired
     materialize(mut s)
-    on(mut s, .Native(side, .Puzzle(.Discard)), mut cmds)
+    let discard = gmpuzzle.draft_choice(s.c, side.editor)
+    on(mut s, .Native(side, .Puzzle(.Discard(discard))), mut cmds)
     assert gmpuzzle.dirty_for(s.puzzle, editor) && gmpuzzle.dirty_for(s.puzzle, 4)
     assert s.ordinary.is_none() && s.privateCall.is_none() && s.c.drafts.is_empty()
     let returned = ticket(s, 1, editor)

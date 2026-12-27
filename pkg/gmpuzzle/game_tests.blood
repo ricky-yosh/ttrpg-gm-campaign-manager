@@ -81,12 +81,14 @@ test "finish discards the game and only an explicit Save makes a new private not
     reply(mut s, response("puzzle.finish", puzzle.Status {}))?
     assert dirty(s) && s.pages[0].game.session.is_empty() && selected(s).is_empty()
     assert c.drafts.len() == 1 && poll(mut s, 4000) is .None
+    let change = ui.FieldChange { operation: .Type, selection: s.pages[0].text.selection, text: " Ask Rowan." }
+    assert update(mut s, mut c, context(), .Edit(change))? is .None
+    // Rune rebuilds the live controls after dispatching the field edit.
     let v = ui.View.empty<Msg>(620.0, 440.0)
     draw(s, c, context(), mut v) { move message => message }
     assert v.fields.len() == 1 && v.msgs.len() == 3
-    let change = ui.FieldChange { operation: .Type, selection: s.pages[0].text.selection, text: " Ask Rowan." }
-    assert update(mut s, mut c, context(), .Edit(change))? is .None
-    assert (try update(mut s, mut c, context(), .Save { session: "session:s", version: "0" })).is_err()
+    let stale = Msg.Save { session: "session:s", version: "0", choice: draft_choice(c, 0) }
+    assert (try update(mut s, mut c, context(), move stale)).is_err()
     assert c.drafts.len() == 1
     let .Save(edit) = update(mut s, mut c, context(), v.msgs[1].clone())? else { assert false; return }
     assert edit.rows.len() == 1 && edit.rows[0].id == "note:k1" && edit.actor == "human"
@@ -130,12 +132,12 @@ test "a refused Save leaves an editable result and Discard preserves other edits
     let s = playing()
     let _ = update(mut s, mut c, context(), .Finish { session: "private", turn: 1 })?
     reply(mut s, response("puzzle.finish", puzzle.Status {}))?
-    let _ = update(mut s, mut c, context(), .Save { session: "session:s", version: "1" })?
+    let _ = update(mut s, mut c, context(), .Save { session: "session:s", version: "1", choice: draft_choice(c, 0) })?
     assert s.pages[0].text.read_only
     reply(mut s, gmview.Reply { method: "campaign.edit", error: "conflict.version" })?
     assert dirty(s) && !s.pages[0].text.read_only && c.drafts.contains("note:k1")
     client.edit(mut c, "note:k1", "edited elsewhere")?
-    let _ = update(mut s, mut c, context(), .Discard)?
+    let _ = update(mut s, mut c, context(), .Discard(draft_choice(c, 0)))?
     assert !dirty(s) && c.drafts.get("note:k1")?.local == "edited elsewhere"
 }
 

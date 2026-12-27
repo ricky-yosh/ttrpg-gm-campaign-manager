@@ -29,7 +29,7 @@ test "one game survives pane changes without sharing a launch or a Stage source 
     assert selected_for(s, 4).is_empty() && !busy(s) && dirty(s)
     assert close_hint(s, c, 7).contains("Setup changed") && close_hint(s, c, 4).is_empty()
     assert (try save_close(mut s, mut c, context())).is_err()
-    let _ = update(mut s, mut c, context(), .CopySetup)?
+    let _ = update(mut s, mut c, context(), .CopySetup(draft_choice(c, 7)))?
     let .Save(copy) = save_close(mut s, mut c, context())? else { assert false; return }
     assert std.json.decode<model.PuzzleSetup>(copy.rows[0].body)?.name == "Second Gate"
     assert copy.rows[0].id == "puzzlesetup:k1" && c.cache.cursor == 1
@@ -63,7 +63,7 @@ test "an explicit Save on close stays with the originating editor and checks the
     assert std.json.decode<model.PuzzleSetup>(other.rows[0].body)?.clue == "7 Private clue"
     reply_for(mut s, 7, gmview.Reply { method: "campaign.edit", error: "owner.busy" })?
     assert dirty(s) && !busy(s)
-    let _ = update(mut s, mut c, context(), .DiscardSetup)?
+    let _ = update(mut s, mut c, context(), .DiscardSetup(draft_choice(c, 7)))?
     assert !dirty(s) && client.draft_ids(c, 7).is_empty() && client.draft_ids(c, 4) == ["puzzlesetup:g"]
 }
 

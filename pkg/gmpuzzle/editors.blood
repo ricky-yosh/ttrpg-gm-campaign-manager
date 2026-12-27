@@ -127,18 +127,19 @@ pub fn poll(mut s: State, nowMs: u64) -> gmview.Effect {
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg)
     -> gmview.Effect fails { contract.Problem } {
     refresh(mut s, c, ctx)
+    if !current_choice(msg, c, bound_editor(s)) { return .None }
     if (msg is .Start | .Launch(_) | .Play(_)) && game_index(s) is .Some(i) && i != s.active {
         fail contract.Problem { kind: "puzzle.state" }
     }
-    if msg is .SaveSetup | .Save { .. } {
+    if msg is .SaveSetup(_) | .Save { .. } {
         for p in s.pages {
             if p.editor != bound_editor(s) && p.pending == "campaign.edit" {
                 fail contract.Problem { kind: "owner.busy" }
             }
         }
     }
-    if msg is .NewSetup(_) | .OpenSetup(_) | .Choose(_) | .Change { .. } | .CopySetup | .DiscardSetup |
-        .Edit(_) | .Destination { .. } | .Discard {
+    if msg is .NewSetup(_) | .OpenSetup(_) | .Choose(_) | .Change { .. } | .CopySetup(_) | .DiscardSetup(_) |
+        .Edit(_) | .Destination { .. } | .Discard(_) {
         client.advance_draft(mut c, bound_editor(s))
     }
     update_page(mut s.pages[s.active], mut c, ctx, move msg)?
@@ -217,8 +218,9 @@ pub fn save_close(mut s: State, mut c: client.State, ctx: gmview.Context)
     -> gmview.Effect fails { contract.Problem } {
     if !can_save_close(s, bound_editor(s)) { fail contract.Problem { kind: "invalid.params" } }
     let p = s.pages[s.active]
-    let msg = if p.result { Msg.Save { session: p.destination.clone(), version: p.version.clone() } }
-        else { Msg.SaveSetup }
+    let choice = draft_choice(c, p.editor)
+    let msg = if p.result { Msg.Save { session: p.destination.clone(), version: p.version.clone(), choice } }
+        else { Msg.SaveSetup(choice) }
     update(mut s, mut c, ctx, move msg)?
 }
 
