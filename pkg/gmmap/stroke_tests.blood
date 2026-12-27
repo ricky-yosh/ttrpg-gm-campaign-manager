@@ -101,17 +101,19 @@ test "J2-M.8 lock, resize, departure and brush changes cancel private previews w
     assert f.s.pending.method.is_empty() && f.c.drafts == draft && f.s.sheet.preview.rows.is_empty()
 }
 
+priv fn blue_tile() -> Vec<u8> {
+    let bytes = std.bytes.of_str(maps.TILE_TAG)
+    bytes.push(128)
+    bytes.push(128)
+    for _ in 0..16384 {
+        for channel in [0u16, 0u16, 65535u16, 65535u16] { bytes.push_u16_be(channel) }
+    }
+    bytes
+}
+
 test "terrain media fetches require the exact saved version, reject corrupt bytes and never export tiles" {
     let f = meadow()?
-    let data = std.bytes.of_str(maps.TILE_TAG)
-    data.push(128)
-    data.push(128)
-    for _ in 0..16384 {
-        data.push_u16_be(0)
-        data.push_u16_be(0)
-        data.push_u16_be(65535)
-        data.push_u16_be(65535)
-    }
+    let data = blue_tile()
     let tile = maps.Tile {
         map: "map:m", leaf: "layer:paint", x: 0, y: 0, width: 128, height: 128,
         digest: std.enc.hex_32(std.crypto.sha256(data)), sources: ["source:rgb"],
@@ -144,12 +146,7 @@ test "terrain media fetches require the exact saved version, reject corrupt byte
 
 test "a saved tile beyond the viewport is read before painting or erasing across the seam" {
     let f = meadow()?
-    let bytes = std.bytes.of_str(maps.TILE_TAG)
-    bytes.push(128)
-    bytes.push(128)
-    for _ in 0..16384 {
-        for channel in [0u16, 0u16, 65535u16, 65535u16] { bytes.push_u16_be(channel) }
-    }
+    let bytes = blue_tile()
     let saved = maps.Tile {
         map: "map:m", leaf: "layer:paint", x: 0, y: 0, width: 128, height: 128,
         digest: std.enc.hex_32(std.crypto.sha256(bytes)), sources: ["source:blue"],

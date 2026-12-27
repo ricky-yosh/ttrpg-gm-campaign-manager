@@ -260,6 +260,7 @@ priv fn art_install(mut s: State, next: Board) {
         return
     }
     if s.board.art.rows == next.art.rows && s.board.parts == next.parts { return }
+    leave_brush(mut s)
     if (s.gesture.active && map_tool(s.tool)) || !s.layers.drag.id.is_empty() || !s.layers.form.method.is_empty() {
         cancel(mut s)
         s.status = "Map artwork changed. Check the current version before editing."

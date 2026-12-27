@@ -266,6 +266,7 @@ pub fn refresh(mut s: State, c: client.State, ctx: gmview.Context) {
         }
     }
     if !current(s, c, ctx) { cancel(mut s) }
+    if !client.ready(c) { leave_brush(mut s) }
     install(mut s, move next)
 }
 
