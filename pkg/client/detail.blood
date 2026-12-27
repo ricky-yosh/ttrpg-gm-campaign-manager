@@ -110,7 +110,7 @@ priv fn find(state: State, revision: u64, id: str, filtered: bool) -> Option<Det
 /// Reproject on every draw without changing the current selection.
 pub fn detail_for(state: State, revision: u64, id: str, view: View) -> Option<Detail> {
     let .Some(result) = find(state, revision, id, true) else { return .None }
-    if result.movement is .Some(path) { result.overlay = visible(state, view, path) }
+    if result.movement is .Some(path) { result.overlay = visible(state, view, id, path) }
     .Some(result)
 }
 

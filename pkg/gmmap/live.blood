@@ -35,10 +35,16 @@ pub fn live_bounds(s: State, c: client.State) -> Vec<Vec<u64>> {
     let m = s.board.map
     let area = view(s, c)
     if area.map.is_empty() || !can_reveal(s) || m.width == 0 || m.height == 0 { return [] }
-    let first = (area.left * m.fogWidth + m.width - 1) / m.width
-    let end = area.right * m.fogWidth / m.width
-    let top = (area.top * m.fogHeight + m.height - 1) / m.height
-    let bottom = area.bottom * m.fogHeight / m.height
+    // Comparison paint uses fractional edges. Keep the Live grant
+    // restricted to whole map units, then to whole fog cells as before.
+    let left = area.left.ceil().to_u64()
+    let right = area.right.to_u64()
+    let upper = area.top.ceil().to_u64()
+    let lower = area.bottom.to_u64()
+    let first = (left * m.fogWidth + m.width - 1) / m.width
+    let end = right * m.fogWidth / m.width
+    let top = (upper * m.fogHeight + m.height - 1) / m.height
+    let bottom = lower * m.fogHeight / m.height
     if first >= end || top >= bottom { return [] }
     if first == 0 && top == 0 && end == m.fogWidth && bottom == m.fogHeight { return [] }
     let bounds: Vec<Vec<u64>> = []

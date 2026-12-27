@@ -51,7 +51,7 @@ test "explicit Show on Map reuses one tab and returns to the composing draft, le
     back(mut state)
     assert state.editor == typing() && state.drafts.get("session:s")?.local == "unsaved"
     let clipped = full_view()
-    clipped.left = 2
+    clipped.left = 2.0
     assert !show_on_map(mut state, 21, "pin:mill", clipped)?.overlay
     back(mut state)
     commit(mut state, "map:m", std.json.encode(maps.MapRecord { name: "M", width: 64, height: 64, gridSize: 2 }), "human", 300)?

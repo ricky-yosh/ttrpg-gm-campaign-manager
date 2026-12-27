@@ -1,6 +1,9 @@
 namespace gmmap;
 
-priv const RADIUS: f64 = 11.0
+// Pointer tolerance stays independent of historical comparison paint.
+priv const HIT_RADIUS: f64 = 11.0
+priv const BEFORE_RADIUS: f64 = 10.0
+priv const AFTER_RADIUS: f64 = 13.0
 
 @derive(Copy, std.Eq)
 priv struct Camera {
@@ -93,14 +96,18 @@ priv fn inside(m: maps.MapRecord, p: maps.Sample) -> bool {
     p.x >= 0.0 && p.y >= 0.0 && p.x < m.width.to_f64() && p.y < m.height.to_f64()
 }
 
+priv fn marker_offset(m: maps.MapRecord, token: bool) -> f64 {
+    if token && m.snap && m.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+}
+
 priv fn center(m: maps.MapRecord, token: bool, p: maps.Point) -> maps.Sample {
-    let extra: f64 = if token && m.snap && m.gridSize % 2 == 0 { 0.0 } else { 0.5 }
+    let extra = marker_offset(m, token)
     maps.Sample { x: p.x.to_f64() + extra, y: p.y.to_f64() + extra }
 }
 
 priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
     let best: Option<u64> = .None
-    let dist = RADIUS * RADIUS
+    let dist = HIT_RADIUS * HIT_RADIUS
     for i in 0..b.markers.len() {
         let a = b.markers[i]
         let at = center(b.map, a.id.starts_with("token:"), a.point)
@@ -123,8 +130,10 @@ pub fn view(s: State, c: client.State) -> client.View {
     let hi = sample(t, s.camera.w, s.camera.h)
     client.View {
         editor: s.editor, map: s.board.id.clone(), geometry: s.board.version.clone(),
-        left: std.f64.max(0.0, lo.x.ceil()).to_u64(), top: std.f64.max(0.0, lo.y.ceil()).to_u64(),
-        right: std.num.min(m.width, hi.x.to_u64()), bottom: std.num.min(m.height, hi.y.to_u64()),
-        radius: (RADIUS / t.scale).ceil().to_u64(), typing: client.composing(c, s.editor),
+        left: std.f64.max(0.0, lo.x), top: std.f64.max(0.0, lo.y),
+        right: std.f64.min(m.width.to_f64(), hi.x), bottom: std.f64.min(m.height.to_f64(), hi.y),
+        pinOffset: marker_offset(m, false), tokenOffset: marker_offset(m, true),
+        beforeRadius: BEFORE_RADIUS / t.scale, afterRadius: AFTER_RADIUS / t.scale,
+        typing: client.composing(c, s.editor),
     }
 }
