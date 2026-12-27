@@ -2,7 +2,7 @@ namespace trial;
 
 priv const DRIVER: str = "generated-trial"
 
-priv fn generated_cases() -> Vec<str> { ["stage-leak","coverage","ferry","watermill"] }
+priv fn generated_cases() -> Vec<str> { ["stage-leak","coverage","ferry","watermill","live"] }
 
 priv fn generated_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
     let prepared = pilot_inputs(inputs,hashes)
@@ -10,6 +10,7 @@ priv fn generated_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys
     if cases.contains("coverage") { prepared = prepared.put("coverage",coverage_plan()) }
     if cases.contains("ferry") { prepared = prepared.put("ferry",ferry_plan()) }
     if cases.contains("watermill") { prepared = prepared.put("watermill",mill_plan()) }
+    if cases.contains("live") { prepared = prepared.put("live",live_plan()) }
     prepared
 }
 
@@ -17,6 +18,10 @@ priv fn generated_trial(root: str, name: str, replay: str, record: J) needs { OS
     let archive = if replay.is_empty() { obj() } else { replay_inputs(replay,record) }
     if name == "stage-leak" {
         if replay.is_empty() { qualify_leak(root) } else { replay_leak(root,archive.get("generated-witness")) }
+    } else if name == "live" {
+        let result = run_live(root,record.get("live"))
+        if !replay.is_empty() { assert result == archive.get("live-witness") }
+        event("live-witness",result)
     } else if name == "ferry" {
         let result = run_ferry(root,record.get("ferry"))
         if !replay.is_empty() { assert result == archive.get("ferry-witness") }

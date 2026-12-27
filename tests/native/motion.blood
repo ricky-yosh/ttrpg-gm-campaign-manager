@@ -281,7 +281,13 @@ priv fn saturated_motion(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 
 // Fence the release at each distinct ordering point. "applied" withholds
 // the ACK after the receiver swap. "unswapped" withholds the actual frame.
-priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.Fs, std.sys.Env } {
+priv struct FenceWitness {
+    rows: Vec<J> = [],
+    status: J = J {},
+    packet: J = J {},
+}
+
+priv fn fenced_gesture(mut t: Trial, action: str, order: str) -> (Relay,J,J,FenceWitness) needs { OS, std.sys.Fs, std.sys.Env } {
     let relay = interpose(mut t,false)
     publish_bridge(mut t,false)
     let before = t.state()
@@ -289,6 +295,11 @@ priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.
     motion_sample(mut t,motion_point(start,1,1,0),"WTOOOFFFFFFFFFFF",2,true)
     let finish = motion_point(start,2,3,0)
     let terminal = moving(finish,MOVED,3,true,true)
+    let probe = FenceWitness {}
+    if t.watch_walk {
+        probe.rows = std.mem.take(mut t.interval)
+        probe.status = t.status()
+    }
     let submitted = order != "before"
     let applied = order == "applied"
     let packet = ""
@@ -343,6 +354,12 @@ priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.
     t.quiet()
     assert t.status() == held
     if !blank { check_live(mut t,if applied { MOVED } else { BRIDGE },heldFrame) }
+    if submitted { probe.packet = json(packet).without(["generation","deadline"]) }
+    (move relay,held,start,move probe)
+}
+
+priv fn fence_motion(mut t: Trial, action: str, order: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (relay,_,_,_) = fenced_gesture(mut t,action,order)
     t.end_view()
     relay.disconnect()
 }

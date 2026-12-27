@@ -69,7 +69,7 @@ pub fn Trial.record_player(mut t: Trial, packet: J) needs { OS, std.sys.Fs, std.
 priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, std.sys.Env } {
     let paths: Vec<str> = ["scripts/test.sh","scripts/trial.sh","scripts/trial-probe.sh","scripts/blood","workspace.blood"]
     for name in selected {
-        if name.starts_with("J3-V.") || name == "portraits" {
+        if name.starts_with("J3-V.") || name == "portraits" || name == "live" {
             paths.append_cloned(["docs/architecture/live-checks.md","docs/architecture/live-delivery.md",
                 "docs/architecture/live-play.md"])
             break

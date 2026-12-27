@@ -123,11 +123,19 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
     let events = read("$directory/events.jsonl")
     assert manifest == inputs.put("complete",flag(true)).put("passed",inputs.get("cases")).s("traceSha256",sha(events))
     let archive = obj()
+    let captures = obj()
     for line in events.lines() {
         if line.is_empty() { continue }
         let record = json(line)
         let kind = record.text("kind")
-        if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" || kind == "mill-witness" {
+        if kind == "render-complete" {
+            let report = record.get("value")
+            let label = report.text("fixture")
+            assert !captures.has(label)
+            captures = captures.put(label,report)
+        }
+        if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" ||
+            kind == "mill-witness" || kind == "live-witness" {
             assert !archive.has(kind)
             archive = archive.put(kind,record.get("value"))
         }
@@ -160,6 +168,25 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
             for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }
         }
     }
+    if cases.contains("live") {
+        let traces = archive.get("live-witness")
+        let plan = inputs.get("live")
+        let selected = plan.get("selected")
+        assert plan == live_plan() && traces.len() == selected.len() && captures.len() == 2
+        for i in 0..selected.len() {
+            let entry = selected.at(i)
+            let .Some(path) = decode_live(entry.get("walk")) else { assert false; return J {} }
+            assert traces.at(i).text("site") == live_site(path)
+            assert matches_live(path,traces.at(i).get("result"))
+            if path[0] is .Portrait {
+                let label = "live-$i"
+                let file = "$directory/$label.jsonl.gz"
+                let report = captures.get(label)
+                assert stat(file).kind == .File && file_sha(file) == report.text("captureSha256")
+                assert report.get("deliveries") == traces.at(i).get("result").get("deliveries")
+            }
+        }
+    } else { assert captures.len() == 0 }
     if cases.contains("coverage") {
         let traces = archive.get("coverage-witness").get("traces")
         let selected = inputs.get("coverage").get("selected")

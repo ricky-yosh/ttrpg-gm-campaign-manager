@@ -1,0 +1,54 @@
+namespace trial;
+
+// A full independent plane on the Linux ASCII path. These two specimens
+// are seven rows high, with four device pixels per square. No production
+// font table, compositor, source bytes or private NPC fields are inputs.
+priv fn caption_plane(name: bool) -> str {
+    let mask: Vec<str> = if name { [
+        "#...#.........................#...#..................",
+        "##.##.........................#...#..................",
+        "#.#.#..###..#.##...###........#...#..###..####..####.",
+        "#.#.#.....#.##..#.....#.......#...#.#...#.#...#.#...#",
+        "#...#..####.#......####........#.#..#####.#...#.#...#",
+        "#...#.#...#.#.....#...#........#.#..#.....#...#.#...#",
+        "#...#..####.#......####.........#....###..#...#.#...#",
+    ] } else { [
+        "#####.#.................#...#...#....##....##..............",
+        "..#...#.................##.##.........#.....#..............",
+        "..#...####...###........#.#.#..##.....#.....#....###..#.##.",
+        "..#...#...#.#...#.......#.#.#...#.....#.....#...#...#.##..#",
+        "..#...#...#.#####.......#...#...#.....#.....#...#####.#....",
+        "..#...#...#.#...........#...#...#.....#.....#...#.....#....",
+        "..#...#...#..###........#...#..###...###...###...###..#....",
+    ] }
+    let ground = "102823"
+    let side = repeat(ground,236)
+    let body = repeat("$side${repeat("ecb167",488)}$side",488)
+    let stripe = repeat(ground,960*34)
+    let line = ""
+    for row in mask {
+        let edge = repeat(ground,if name { 374 } else { 362 })
+        let dots = row.replace("#",repeat("fff4de",4)).replace(".",repeat(ground,4))
+        line.push(repeat("$edge$dots$edge",4))
+    }
+    let pixels = "${repeat(ground,960*16)}$body$stripe$line$stripe"
+    assert pixels.len() == 960*600*6
+    pixels
+}
+
+// CoreText rasterization can vary by OS. Inspect a separate public-only
+// specimen through the opposite caption field. Neither control contains
+// the private heading, description, filename or alternative public value.
+// Actual text shaping on a Mac still requires the visual comparison.
+priv fn public_caption(mut s: Screen, name: bool) -> str needs { OS, std.sys.Fs, std.sys.Env } {
+    if !mac() { return caption_plane(name) }
+    let id = if name { "npc:label" } else { "npc:alias" }
+    let choice = if name { "alias" } else { "name" }
+    let req = portrait_request(s,choice).s("source",id)
+    let staged = s.trial.control.call("presenter.inspect",req)
+    let (_,pixels) = portrait_read(mut s,staged,"presenter.inspectPart")
+    let token = s.trial.token()
+    let _ = s.trial.control.call("presenter.dismiss",token)
+    assert s.check("caption-control").text("stage").is_empty()
+    pixels
+}

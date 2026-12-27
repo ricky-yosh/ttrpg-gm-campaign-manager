@@ -80,3 +80,57 @@ test "Watermill covers each held mode, both textures, private pairs and exact ta
     }
     assert sites.len() == 6
 }
+
+test "J3-T.5 live tapes pin the two gestures, all six fence orders, rearm and caption changes" {
+    let plan = live_plan()
+    assert plan == live_plan()
+    let sites: Vec<str> = []
+    let fractions: Vec<str> = []
+    let notes: Vec<str> = []
+    let stale: Vec<str> = []
+    for entry in plan.get("selected").list() {
+        let saved = entry.get("walk")
+        let .Some(path) = decode_live(saved) else { assert false; return }
+        let site = live_site(path)
+        assert site == entry.text("site") && !sites.contains(site)
+        sites.push(site)
+        assert decode_live(saved.put("actions",array([]))).is_none()
+        assert decode_live(saved.n("seed",saved.num("seed")+1)).is_none()
+        assert decode_live(saved.put("draws",array([]))).is_none() && decode_mill(saved).is_none()
+        assert decode_live(saved.put("args",obj().s("bogus","change"))).is_none()
+        if path[0] is .Move | .Reveal {
+            let args = saved.get("args")
+            for key in ["note","fraction","stale"] {
+                let arg = args.text(key)
+                if key == "note" && !notes.contains(arg) { notes.push(arg.clone()) }
+                if key == "fraction" && !fractions.contains(arg) { fractions.push(arg.clone()) }
+                if key == "stale" && !stale.contains(arg) { stale.push(arg.clone()) }
+            }
+        }
+        assert path.contains(.Stop)
+        if path[0] is .Portrait {
+            assert path.contains(.Image) && path.contains(.Replace) && path.contains(.Reset) && path.contains(.Return)
+            continue
+        }
+        assert path.contains(.Arm) && path.contains(.Fresh)
+        let view = verification.LiveView {}
+        for step in path {
+            view = verification.live_next(view,step)
+            if step is .Stop { assert !view.armed && view.plane is .Blank }
+            if step is .Arm | .Blank { assert view.armed && view.plane is .Blank }
+            if step is .Pause {
+                assert view.mode is .Paused && view.frame == (if path.contains(.HoldAck) { 3 } else { 1 })
+            }
+        }
+        if path[0] is .Fence { assert view.released == !path.contains(.BeforeRelease) }
+        else {
+            assert path.contains(.Note) && path.contains(.Denied) && path.contains(.Stale) && path.contains(.Duplicate)
+            assert view.released == path.contains(.Release)
+        }
+        assert view.revision == 2 + (if view.released { 1 } else { 0 }) + (if path[0] is .Fence { 0 } else { 1 })
+        assert view.armed && view.frame == 1 && view.mode is .Running && view.plane is .A
+    }
+    assert fractions.len() == 3 && notes.len() == 2 && stale.len() == 2
+    assert sites == strings(plan.get("selected").column("site"))
+    for required in live_sites() { assert sites.contains(required) }
+}

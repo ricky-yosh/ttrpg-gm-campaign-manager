@@ -60,19 +60,31 @@ priv fn portrait_return(mut s: Screen, action: str) needs { OS, std.sys.Fs, std.
     assert s.check("returned").text("liveKind") == "map"
 }
 
-priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
-    let s = screen(root,"portraits",2,2)
+priv fn seed_portrait(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     assert s.trial.clue().text("revision") == "1"
     let image = ppm(1,1,"ecb167")
     let hash = image.text("digest")
     assert s.trial.gm_data("media.put",image).text("digest") == hash
     let npc = obj().s("name","SECRET private title").s("text","secret.png").s("publicLabel","Mara Venn")
         .s("publicAlias","The Miller").s("publicDescription","Card only").s("portrait",hash).s("publicPortrait",hash)
-    let request = edit(s.trial.binding,"portrait-grant",guards(["npc:mara"],"0"),obj().put("npc:mara",npc))
+    let imageOnly = obj().s("portrait",hash).s("publicPortrait",hash)
+    let controls = obj().put("npc:mara",npc)
+        .put("npc:label",imageOnly.s("name","Mara Venn").s("publicAlias","Mara Venn"))
+        .put("npc:alias",imageOnly.s("name","The Miller").s("publicLabel","The Miller"))
+    let request = seed_edit(s.trial.binding,"portrait-grant",controls)
     s.trial.data.deny("campaign.edit",request,"access.denied")
     assert s.trial.control.call("record.eligibility",request).text("revision") == "2"
+    npc
+}
+
+priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let s = screen(root,"portraits",2,2)
+    let npc = seed_portrait(mut s)
     let anonymous = anonymous_portrait()
     s.start()
+    let labelPlane = public_caption(mut s,true)
+    let aliasPlane = public_caption(mut s,false)
+    assert labelPlane != aliasPlane
     s.approve("publish","map:a",A)
     let token = s.trial.token()
     let hidden = portrait_request(s,"image")
@@ -91,7 +103,7 @@ priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert s.check("portrait-live").yes("canReturn")
     s.pause()
     let (old,name) = portrait_review(mut s,"name")
-    assert name != anonymous
+    assert name == labelPlane && name != anonymous
     let aliasRequest = portrait_request(s,"alias")
     let _ = s.trial.control.call("presenter.inspect",aliasRequest)
     s.trial.control.deny("presenter.resume",old,"conflict.version")
@@ -99,7 +111,7 @@ priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert changed.yes("stale") && !changed.yes("reviewed") && changed.text("stage") == old.text("stage")
     let _ = s.trial.control.call("presenter.discard",token)
     let (aliasProof,alias) = portrait_review(mut s,"alias")
-    assert alias != name && alias != anonymous && alias[0..960*504*6] == name[0..960*504*6]
+    assert alias == aliasPlane && alias != name && alias != anonymous && alias[0..960*504*6] == name[0..960*504*6]
     s.promote("resume",aliasProof,alias)
     s.width = 2
     s.height = 2
