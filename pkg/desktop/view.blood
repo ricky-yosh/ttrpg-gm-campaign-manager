@@ -30,12 +30,13 @@ priv fn toolbar(s: State, mut v: ui.View<Msg>) {
     v.on_key(.Enter, ui.Mods {}, .Run)
     let command = search(s)
     let cue = s.ctx.frame
-    let label = command_label(command, cue.quiet)
-    let action: Msg = if !command.is_empty() { .Run } else if cue.quiet { .Recent } else { .Find }
+    let quiet = cue.quiet && command_host(s) == 1
+    let label = command_label(command, quiet)
+    let action: Msg = if !command.is_empty() { .Run } else if quiet { .Recent } else { .Find }
     let wide = s.width >= 1100.0 * t.scale
-    let ink = gmstyle.appearance(t, if cue.quiet { .Active } else { .Command })
+    let ink = gmstyle.appearance(t, if quiet { .Active } else { .Command })
     ink.focus_for = cue_id()
-    if cue.quiet && command.is_empty() && !t.prefs.reduced && ink.color is .Some(c) {
+    if quiet && command.is_empty() && !t.prefs.reduced && ink.color is .Some(c) {
         ink.color = .Some(ui.Color { a: cue.opacity, ..c })
     }
     let size = side - (if wide { 80.0 + t.gap } else { 0.0 })

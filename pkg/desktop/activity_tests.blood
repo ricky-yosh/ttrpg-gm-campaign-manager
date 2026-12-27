@@ -30,15 +30,21 @@ priv fn activity_move(mut s: State, actor: str, x: u64, y: u64) fails { contract
 
 priv fn activity_change(mut s: State, actor: str, method: str, id: str, body: str, geometry: str)
     fails { contract.Problem } {
-    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+    let revision = s.c.cache.cursor + 1
+    activity_edit(mut s, actor, "cli", "move-$revision", method, id, body, geometry)?
+}
+
+priv fn activity_edit(mut s: State, actor: str, origin: str, key: str, method: str, id: str, body: str, geometry: str)
+    fails { contract.Problem } {
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:s.ctx.generation }
     let revision = s.c.cache.cursor + 1
     let after = contract.Row { id:id.clone(), version:"$revision", body:body.clone() }
     let .Some(before) = s.c.cache.rows.lookup(id) else { fail mismatch() }
     let oldAccess = audit.classify(before, maps.links(before)?, s.c.cache.rows)?
     let newAccess = audit.classify(after, maps.links(after)?, s.c.cache.rows)?
     let group = contract.Group {
-        campaign:"c", epoch:"e", revision:"$revision", key:"move-$revision", actor:actor.clone(),
-        origin:"cli", method:method.clone(),
+        campaign:"c", epoch:"e", revision:"$revision", key:key.clone(), actor:actor.clone(),
+        origin:origin.clone(), method:method.clone(),
         changes:[contract.Change { before, after, oldAccess, newAccess, geometry:geometry.clone() }],
     }
     let stream = sync.stream()

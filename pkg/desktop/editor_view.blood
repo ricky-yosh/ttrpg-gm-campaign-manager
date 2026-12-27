@@ -15,7 +15,7 @@ priv fn editor_area(s: State, editor: u64) -> Option<gmlayout.Rect> {
     let host = gmlayout.host(s.layout, editor)
     if host == 1 { return layout_bounds(s, editor) }
     if host_at(s.hosts, host) is .Some(h) && h.editor == editor {
-        return .Some(gmlayout.Rect { w: std.num.max(1.0, h.info.w - 24.0), h: std.num.max(1.0, h.info.h - 156.0) })
+        return .Some(side_area(s, h).editor)
     }
     .None
 }
@@ -58,6 +58,7 @@ priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
 /// Recompute geometry from the actual pane on each host. The editor ID
 /// stays stable if a divider, tab or private window changes.
 priv fn resize(mut s: State) {
+    reconcile_panel(mut s)
     resolve_theme(mut s.hosts, s.c.reduced)
     let t = s.hosts.theme
     for id in gmlayout.editors(s.layout) {
@@ -71,7 +72,10 @@ priv fn resize(mut s: State) {
             s.editors.insert(id, move e)
         }
     }
-    gmactivity.configure(mut s.activity, t, activity_width(s), layout_frame(s).h)
+    if s.panelOwner.host > 1 && host_at(s.hosts, s.panelOwner.host) is .Some(h) && has_panel(s, s.panelOwner) {
+        let side = side_area(s, h)
+        gmactivity.configure(mut s.activity, t, side.history, side.editor.h)
+    } else { gmactivity.configure(mut s.activity, t, activity_width(s), layout_frame(s).h) }
 }
 
 priv fn activity_width(s: State) -> f32 {
@@ -79,7 +83,7 @@ priv fn activity_width(s: State) -> f32 {
 }
 
 priv fn panel(s: State) -> bool {
-    s.c.panel.open && !s.c.shielded && !s.c.isolated && s.tab != .Import
+    activity_host(s) == 1 && s.c.panel.open && !s.c.shielded && !s.c.isolated && s.tab != .Import
 }
 
 // Each workspace keeps its own scroll position in the primary scene.

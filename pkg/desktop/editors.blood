@@ -23,6 +23,7 @@ priv struct Editor {
 }
 
 priv struct Activity {
+    owner: Ticket,
     panel: client.Panel,
     activity: gmactivity.State,
 }
@@ -153,6 +154,7 @@ priv fn editor_refresh(mut s: State) {
 
 priv fn layout_composing(s: State) -> bool {
     if !s.query.marked_line.is_empty() { return true }
+    for q in s.hosts.queries.values_view() { if !q.marked_line.is_empty() { return true } }
     for id in gmlayout.editors(s.layout) { if client.composing(s.c, id) { return true } }
     false
 }
@@ -190,16 +192,19 @@ priv fn resolve_theme(mut hosts: Hosts, reduced: bool) {
 priv fn switch_activity(mut s: State) {
     let space = s.layout.tree.current
     if space == s.space { return }
+    s.hosts.activityFocus = .None
     let _ = cancel_reversal(mut s)
     gmactivity.leave_settings(mut s.activity)
     s.copy = ""
     let old = Activity {
+        owner:std.mem.replace(mut s.panelOwner, Ticket {}),
         panel: std.mem.replace(mut s.c.panel, client.Panel {}),
         activity: std.mem.replace(mut s.activity, gmactivity.open()),
     }
     if !old.panel.pinned { old.panel.open = false }
     s.panels.insert(s.space, move old)
     if s.panels.remove(space) is .Some(saved) {
+        s.panelOwner = saved.owner
         s.c.panel = move saved.panel
         s.activity = move saved.activity
         gmactivity.refresh(mut s.activity, s.c, s.ctx)
@@ -211,6 +216,7 @@ priv fn materialize(mut s: State) {
     for id in gmlayout.editors(s.layout) {
         if id == s.active || s.editors.contains(id) { continue }
         let editor = make_editor(s, id)
+        if !editor.unavailable { route_input(mut s.c, id, editor.tab) }
         s.editors.insert(id, move editor)
     }
     let id = gmlayout.active(s.layout)
@@ -220,7 +226,8 @@ priv fn materialize(mut s: State) {
     }
     let _ = editor_activate(mut s, id)
     switch_activity(mut s)
-    if gmactivity.replay_editor(s.activity) is .Some(target) && !has_return(s, 1, target) {
+    reconcile_panel(mut s)
+    if gmactivity.replay_editor(s.activity) is .Some(target) && !has_return(s, activity_host(s), target) {
         end_replay(mut s)
     }
     resize(mut s)
@@ -234,6 +241,9 @@ priv fn layout_loaded(mut s: State) {
     s.editors = Map.new()
     s.panels = Map.new()
     s.lastMap = Map.new()
+    s.panelOwner = Ticket {}
+    s.hosts.activityFocus = .None
+    s.hosts.queries = Map.new()
     s.back = .None
     s.space = s.layout.tree.current
     s.forms = gmforms.open_for(0)

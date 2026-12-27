@@ -60,7 +60,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             }
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
-            if host.id == 1 { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
+            if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
         }
     }
     if update { refresh(mut s) }
@@ -76,7 +76,7 @@ priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
         _ => client.View {}
     }
     if s.typing || s.focus == query_id() { s.ctx.view.typing = true }
-    let visible = panel(s)
+    let visible = panel(s) || (s.panelOwner.host > 1 && has_panel(s, s.panelOwner))
     s.ctx.frame = gmactivity.frame(s.activity, mut s.c, mut s.ctx.view, visible, now)
     s.ctx.detail = gmactivity.detail(s.activity, s.c, s.ctx.view)
     s.changed = false
@@ -140,6 +140,7 @@ priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
         s.hosts.control = Ticket {}
         s.hosts.intent = Ticket {}
         s.hosts.copy = Ticket {}
+        s.hosts.activityFocus = .None
         cancel_hosts(mut s)
         if s.privateCall.take() is .Some(req) { reject_request(mut s, req, "display.unsafe") }
         if s.ordinary.take() is .Some(req) { reject_outgoing(mut s, req, "display.unsafe") }
@@ -172,7 +173,7 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
     data(mut s, mut link, now)
     if s.safe { layout_service(mut s); proposal_service(mut s) }
     host_service(mut s, mut r)
-    if s.safe { dispatch_link(mut s, mut r) }
+    if s.safe { dispatch_link(mut s, mut r); focus_activity(mut s, mut r) }
     if s.safe {
         if s.tab == .Import && s.files.pending { launchpad.load(mut s.files); s.changed = true }
         if gmactivity.service(mut s.activity, true) { s.changed = true }
