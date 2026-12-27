@@ -2,7 +2,8 @@
 
 [Progress](README.md) · [Visual contract](../docs/architecture/visuals.md) · [Matrix](../docs/architecture/matrix.md#q58) · [Comparison procedure](../docs/architecture/verification.md#ui-completion)
 
-**Open.** The GM found the running app had lost its canvas-first identity.
+**Open.** See the [running-window retakes](sea-glass-trials.md) for
+subsequent improvements and remaining checks. The GM found the running app had lost its canvas-first identity.
 The [reference order](../docs/design/revisions.md) still governs behavior.
 Compare the actual app side by side, including transitions. A functional
 pass cannot close this page. Keep private captures outside the repository.
