@@ -1,0 +1,73 @@
+namespace trial;
+
+// These draws exercise the same bridge model as live-v1. The two
+// counterexamples have separate tape domains and fresh owners per attempt.
+priv fn fault_suite(kind: str) -> str {
+    assert kind == "outside" || kind == "retired"
+    "presenter-live-$kind-v1"
+}
+
+priv fn fault_core(kind: str) -> Vec<verification.LiveStep> {
+    if kind == "retired" { [.Move,.SampleOne,.Pause,.RetiredPacket] } else { [.Move,.SampleOne] }
+}
+
+priv fn fault_choices(kind: str, steps: Vec<verification.LiveStep>) -> Vec<verification.LiveStep> {
+    if steps.is_empty() { return [.Move] }
+    if !steps.contains(.SampleOne) {
+        let choices: Vec<verification.LiveStep> = [.SampleOne]
+        if !steps.contains(.Denied) { choices.push(.Denied) }
+        if !steps.contains(.Note) { choices.push(.Note) }
+        return choices
+    }
+    if kind == "retired" {
+        if !steps.contains(.Pause) { return [.Pause] }
+        if !steps.contains(.RetiredPacket) { return [.RetiredPacket] }
+    }
+    []
+}
+
+priv fn fault_walk(mut tape: std.Tape, kind: str) -> Option<Vec<verification.LiveStep>> {
+    tape.set_draw_limit(PRIVATE_LIMIT)
+    let path: Vec<verification.LiveStep> = []
+    loop {
+        let choices = fault_choices(kind,path)
+        if choices.is_empty() { break }
+        if tape.draw_limit_hit() || tape.rejected { return .None }
+        let mark = tape.at
+        let i = tape.pick(choices.len())
+        if tape.rejected || i >= choices.len() { return .None }
+        tape.mark(0,mark)
+        path.push(choices[i])
+    }
+    if tape.rejected || tape.draw_limit_triggered || std.tape.check_exact(tape).is_some() { return .None }
+    .Some(path)
+}
+
+priv fn fault_record(kind: str, seed: u64, tape: std.Tape, steps: Vec<verification.LiveStep>) -> J {
+    let names: Vec<str> = []
+    for action in steps { names.push(std.text.show(action)) }
+    private_record(fault_suite(kind),seed,tape,names)
+}
+
+priv fn decode_fault(kind: str, saved: J) -> Option<Vec<verification.LiveStep>> {
+    let .Some(tape) = private_replay(saved,fault_suite(kind)) else { return .None }
+    let .Some(steps) = fault_walk(mut tape,kind) else { return .None }
+    if saved != fault_record(kind,saved.num("seed"),tape,steps) { return .None }
+    .Some(steps)
+}
+
+priv fn fault_plan(kind: str) -> J {
+    for seed in 0..SEARCH_BOUND {
+        let tape = std.tape.fresh(seed)
+        let .Some(path) = fault_walk(mut tape,kind) else { assert false; return J {} }
+        if !path.contains(.Note) || !path.contains(.Denied) { continue }
+        let original = fault_record(kind,seed,tape,path)
+        assert decode_fault(kind,original) == .Some(path)
+        let fixture = obj().s("scope",bridge_scope()).s("published",BRIDGE).s("sample",SAMPLE_BRIDGE)
+            .s("note","SECRET-7").n("number",1).put("point",json("[1.5,0.5]"))
+        return obj().s("schema",fault_suite(kind)).s("model",verification.LIVE_SUITE)
+            .n("scanned",seed+1).n("shrinkBudget",SHRINK_BOUND).put("fixture",fixture).put("original",original)
+    }
+    assert false
+    J {}
+}

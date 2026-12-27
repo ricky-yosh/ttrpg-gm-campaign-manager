@@ -25,3 +25,144 @@ test "seed selection covers every named path plus the real fog undo variant" {
     }
     assert fog == 1
 }
+
+test "ferry replay binds the enabled order, fixture, branch, seed, spans and full draw stream" {
+    let plan = ferry_plan()
+    assert plan == ferry_plan()
+    let sites: Vec<str> = []
+    for item in plan.get("selected").list() {
+        let saved = item.get("walk")
+        let .Some(actions) = decode_ferry(saved) else { assert false; return }
+        for required in [PrivateStep.Preview,.Missing,.Deny,.Reveal] { assert actions.contains(required) }
+        if item.text("site").ends_with("reader") {
+            for required in [PrivateStep.Readers,.Unlink,.StaleLink,.Grant,.Inspect,.DeniedCard,.Revoke,.RetryReader] {
+                assert actions.contains(required)
+            }
+            assert !actions.contains(.Submit) && !actions.contains(.Accept) && !actions.contains(.Reject)
+        } else {
+            for required in [PrivateStep.Unrelated,.Submit,.Replace,.StaleDecision,.Reverse,.StalePublication] {
+                assert actions.contains(required)
+            }
+            assert actions.contains(.Direct) == actions.contains(.Reject)
+            assert actions.contains(.Accept) != actions.contains(.Reject)
+        }
+        assert actions.contains(.Pause) == item.text("site").starts_with("paused")
+        assert actions.contains(.Accept) == item.text("site").ends_with("accept")
+        assert !sites.contains(item.text("site"))
+        sites.push(item.text("site"))
+        assert decode_ferry(saved.n("seed",saved.num("seed")+1)).is_none()
+        assert decode_ferry(saved.put("actions",array([]))).is_none()
+        let token = std.tape.decode_token(saved.text("token"))?
+        token.draws.push(0)
+        assert decode_ferry(saved.s("token",std.tape.replay_token(FERRY_SUITE,token.seed,token.draws))).is_none()
+        assert decode_walk(saved).is_none()
+    }
+    assert sites.len() == 6
+}
+
+test "Watermill covers each held mode, both textures, private pairs and exact tape consumption" {
+    let plan = mill_plan()
+    let sites: Vec<str> = []
+    for entry in plan.get("selected").list() {
+        let saved = entry.get("walk")
+        let .Some(steps) = decode_mill(saved) else { assert false; return }
+        let site = entry.text("site")
+        assert steps.contains(.Pause) == site.starts_with("paused") && steps.contains(.Alpha) == site.ends_with("alpha")
+        assert steps.contains(.OpenAlpha) == site.ends_with("open")
+        assert !sites.contains(site) && entry.text("first") != entry.text("twin")
+        sites.push(site.clone())
+        for action in [MillStep.Reorder,.RestoreOrder,.Hide,.Show,.Lock,.BlockedMove,.Unlock,.StaleMove,.Move,.Paint,.Review,
+            .Erase,.Reverse,.StaleReveal,.Renew,.Reveal] { assert steps.contains(action) }
+        assert decode_mill(saved.put("actions",array([]))).is_none() && decode_ferry(saved).is_none()
+        let token = std.tape.decode_token(saved.text("token"))?
+        token.draws.push(0)
+        assert decode_mill(saved.s("token",std.tape.replay_token(MILL_SUITE,token.seed,token.draws))).is_none()
+    }
+    assert sites.len() == 6
+}
+
+test "J3-T.5 live tapes pin the two gestures, all six fence orders, rearm and caption changes" {
+    let plan = live_plan()
+    assert plan == live_plan()
+    let sites: Vec<str> = []
+    let fractions: Vec<str> = []
+    let notes: Vec<str> = []
+    let stale: Vec<str> = []
+    for entry in plan.get("selected").list() {
+        let saved = entry.get("walk")
+        let .Some(path) = decode_live(saved) else { assert false; return }
+        let site = live_site(path)
+        assert site == entry.text("site") && !sites.contains(site)
+        sites.push(site)
+        assert decode_live(saved.put("actions",array([]))).is_none()
+        assert decode_live(saved.n("seed",saved.num("seed")+1)).is_none()
+        assert decode_live(saved.put("draws",array([]))).is_none() && decode_mill(saved).is_none()
+        assert decode_live(saved.put("args",obj().s("bogus","change"))).is_none()
+        if path[0] is .Move | .Reveal {
+            let args = saved.get("args")
+            for key in ["note","fraction","stale"] {
+                let arg = args.text(key)
+                if key == "note" && !notes.contains(arg) { notes.push(arg.clone()) }
+                if key == "fraction" && !fractions.contains(arg) { fractions.push(arg.clone()) }
+                if key == "stale" && !stale.contains(arg) { stale.push(arg.clone()) }
+            }
+        }
+        assert path.contains(.Stop)
+        if path[0] is .Portrait {
+            assert path.contains(.Image) && path.contains(.Replace) && path.contains(.Reset) && path.contains(.Return)
+            continue
+        }
+        assert path.contains(.Arm) && path.contains(.Fresh)
+        let view = verification.LiveView {}
+        for step in path {
+            view = verification.live_next(view,step)
+            if step is .Stop { assert !view.armed && view.plane is .Blank }
+            if step is .Arm | .Blank { assert view.armed && view.plane is .Blank }
+            if step is .Pause {
+                assert view.mode is .Paused && view.frame == (if path.contains(.HoldAck) { 3 } else { 1 })
+            }
+        }
+        if path[0] is .Fence { assert view.released == !path.contains(.BeforeRelease) }
+        else {
+            assert path.contains(.Note) && path.contains(.Denied) && path.contains(.Stale) && path.contains(.Duplicate)
+            assert view.released == path.contains(.Release)
+        }
+        assert view.revision == 2 + (if view.released { 1 } else { 0 }) + (if path[0] is .Fence { 0 } else { 1 })
+        assert view.armed && view.frame == 1 && view.mode is .Running && view.plane is .A
+    }
+    assert fractions.len() == 3 && notes.len() == 2 && stale.len() == 2
+    assert sites == strings(plan.get("selected").column("site"))
+    for required in live_sites() { assert sites.contains(required) }
+}
+
+test "separate Live counterexamples require replayable actions, draws and domains with removable unrelated work" {
+    for kind in ["outside","retired"] {
+        let plan = fault_plan(kind)
+        let original = plan.get("original")
+        let .Some(path) = decode_fault(kind,original) else { assert false; return }
+        assert path.len() == fault_core(kind).len()+2 && path.contains(.Denied) && path.contains(.Note)
+        let other = if kind == "outside" { "retired" } else { "outside" }
+        assert decode_fault(other,original).is_none() && decode_live(original).is_none()
+        assert decode_fault(kind,original.put("draws",array([]))).is_none()
+        assert decode_fault(kind,original.n("seed",original.num("seed")+1)).is_none()
+        assert decode_fault(kind,original.put("actions",array([]))).is_none()
+        assert decode_fault(kind,original.s("token",original.text("token").replace("bt1_","bt0_"))).is_none()
+        let extra = std.tape.decode_token(original.text("token"))?
+        extra.draws.push(0)
+        let surplus = std.Tape.replaying_strict(extra.draws)
+        assert fault_walk(mut surplus,kind).is_none()
+        let trace = fault_core(kind)
+        let draws = Vec.filled<u64>(trace.len(),0)
+        let smallest = std.Tape.replaying_strict(draws)
+        assert fault_walk(mut smallest,kind) == .Some(trace.clone())
+        let end = fault_signature(kind)
+        assert end.text("actual") != end.text("expected")
+        if kind == "retired" {
+            assert trace[2] is .Pause && trace[3] is .RetiredPacket
+            assert end.text("expected") == bridge(BRIDGE,1,true).pixels
+        } else {
+            assert end.text("expected")[0..90] == end.text("actual")[0..90]
+            assert end.text("actual").ends_with("ff2c2d")
+        }
+    }
+}

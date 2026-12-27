@@ -1,0 +1,161 @@
+namespace trial;
+
+// The fixed and generated trials share the real relay and the independent
+// fence oracle, including rejection of the late image or held release ACK.
+priv fn barrier_walk(mut t: Trial, path: Vec<verification.LiveStep>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let order = if path[1] is .HoldImage { "unswapped" } else if path[1] is .HoldAck { "applied" } else { "before" }
+    let action = if path[2] is .Pause { "pause" } else { "blank" }
+    t.watch_walk = true
+    let (relay,held,start,probe) = fenced_gesture(mut t,action,order)
+    // Only resume pass-through after checking the fence and injecting
+    // any held packet. An unread line would fail command() immediately.
+    relay.command("forward\n")
+    let view = verification.LiveView {}
+    let steps: Vec<J> = []
+    let tail = std.mem.replace(mut t.interval,probe.rows)
+    view = verification.live_next(view,path[0])
+    steps.push(captured(mut t,live_step_record(path[0],view),probe.status))
+    t.interval = move tail
+    view = verification.live_next(view,path[1])
+    steps.push(live_step_record(path[1],view).s("order",order).put("packet",probe.packet))
+    view = verification.live_next(view,path[2])
+    steps.push(captured(mut t,live_step_record(path[2],view),held))
+    let basis = if view.plane is .Blank { "" }
+        else { bridge_digest(bridge(if view.plane is .B { MOVED } else { BRIDGE },1,true)) }
+    assert held.num("frame") == view.frame && held.text("live") == basis
+    assert held.text("mode") == (if view.mode is .Paused { "paused" } else { "blank" })
+    let expected = t.state()
+    assert expected.get("head").text("revision") == "${view.revision}"
+    if view.plane is .Blank {
+        let forbidden = t.token().n("frame",1).s("digest",start.text("digest"))
+        t.control.deny("presenter.continue",forbidden,"presenter.state")
+        t.quiet()
+        // No automatic restoration. A new review is needed even though the
+        // armed generation survives the deliberate Blank.
+        let proof = t.stage_plane("map:a",plane(A,0),false)
+        t.control.deny("presenter.publish",proof,"presenter.state")
+        assert t.status().text("live").is_empty()
+        t.quiet()
+        assert t.control.call("presenter.review",proof).yes("reviewed")
+        t.quiet()
+        view = verification.live_next(view,.Republish)
+        let _ = t.show("publish",proof,plane(A,view.frame))
+        let shown = t.status()
+        steps.push(captured(mut t,live_step_record(.Republish,view),shown))
+    }
+    view = verification.live_next(view,.Stop)
+    steps.push(live_stopped(mut t,live_step_record(.Stop,view)))
+    relay.disconnect()
+    t.begin_view()
+    let blank = t.status()
+    assert blank.text("mode") == "blank" && blank.text("live").is_empty()
+    view = verification.live_next(view,.Arm)
+    steps.push(captured(mut t,live_step_record(.Arm,view),blank))
+    t.control.deny("presenter.live.begin",start,"conflict.version")
+    t.quiet()
+    let _ = t.publish()
+    let running = t.status()
+    view = verification.live_next(view,.Fresh)
+    steps.push(captured(mut t,live_step_record(.Fresh,view),running))
+    assert steps.len() == path.len() && t.state() == expected
+    t.end_view()
+    obj().put("steps",array(steps))
+}
+
+priv fn portrait_step(step: verification.LiveStep, status: J) -> J {
+    obj().s("action",std.text.show(step))
+        .put("status",status.only(["mode","frame","pending","live","digest","reviewed","stale","canReturn"]))
+}
+
+priv fn caption_walk(move trial: Trial, path: Vec<verification.LiveStep>, label: str) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    trial.render = true
+    let s = Screen { trial: move trial, label: label.clone(), width: 2, height: 2 }
+    event("render-start",extent(2,2).s("fixture",label))
+    let _ = seed_portrait(mut s)
+    let before = s.trial.state()
+    let steps: Vec<J> = []
+    s.start()
+    let expectedName = public_caption(mut s,true)
+    let expectedAlias = public_caption(mut s,false)
+    assert expectedName != expectedAlias
+    s.approve("publish","map:a",A)
+    steps.push(portrait_step(.Portrait,s.trial.status()))
+    let anonymous = anonymous_portrait()
+    let (image,only) = portrait_review(mut s,"image")
+    assert only == anonymous
+    s.promote("publish",image,only)
+    s.pause()
+    steps.push(portrait_step(.Image,s.trial.status()))
+    let first = if path.contains(.Name) { "name" } else { "alias" }
+    let other = if first == "name" { "alias" } else { "name" }
+    let (old,oldPixels) = portrait_review(mut s,first)
+    assert oldPixels == (if first == "name" { expectedName } else { expectedAlias }) && oldPixels != anonymous
+    steps.push(portrait_step(path[2],s.trial.status()))
+    let _ = s.trial.control.call("presenter.inspect",portrait_request(s,other))
+    s.trial.control.deny("presenter.resume",old,"conflict.version")
+    let stale = s.check("changed")
+    assert stale.yes("stale") && !stale.yes("reviewed") && stale.text("digest") == old.text("digest")
+    let _ = s.trial.control.call("presenter.discard",s.trial.token())
+    let (proof,captioned) = portrait_review(mut s,other)
+    assert captioned == (if other == "name" { expectedName } else { expectedAlias })
+    assert captioned != anonymous && captioned != oldPixels && captioned[0..960*504*6] == oldPixels[0..960*504*6]
+    s.promote("resume",proof,captioned)
+    steps.push(portrait_step(.Replace,s.trial.status()).put("refused",stale.only(["live","reviewed","stale","digest"])))
+    let (reset,plain) = portrait_review(mut s,"image")
+    assert plain == anonymous
+    s.promote("publish",reset,plain)
+    steps.push(portrait_step(.Reset,s.trial.status()))
+    portrait_return(mut s,"publish")
+    steps.push(portrait_step(.Return,s.trial.status()))
+    s.stop()
+    steps.push(obj().s("action",std.text.show(verification.LiveStep.Stop)).put("observed",array([blank_event()])))
+    assert s.trial.state() == before
+    let report = s.finish()
+    report.without(["captureSha256"]).put("steps",array(steps)).s("initial",first).s("replaced",other)
+        .s("name",if first == "name" { old.text("digest") } else { proof.text("digest") })
+        .s("alias",if first == "alias" { old.text("digest") } else { proof.text("digest") })
+}
+
+priv fn matches_live(path: Vec<verification.LiveStep>, result: J) -> bool {
+    let steps = result.get("steps")
+    if steps.len() != path.len() { return false }
+    for i in 0..path.len() {
+        if steps.at(i).text("action") != std.text.show(path[i]) { return false }
+    }
+    true
+}
+
+priv fn run_live(root: str, plan: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert plan == live_plan()
+    let done: Vec<J> = []
+    let captions = obj()
+    for item in plan.get("selected").list() {
+        let saved = item.get("walk")
+        let .Some(path) = decode_live(saved) else { assert false; return J {} }
+        let site = live_site(path)
+        assert item.text("site") == site
+        let label = "live-${done.len()}"
+        event("live-walk",item)
+        let t = prepare(nested(root,label),.Lab,false)
+        t.lab = probe("control/campaign-lab-owner")
+        t.launch()
+        let result = if path[0] is .Portrait {
+            let report = caption_walk(move t,path,label)
+            let choice = report.only(["name","alias"])
+            if !captions.has("name") { captions = choice.clone() }
+            assert choice == captions && choice.text("name") != choice.text("alias")
+            report
+        } else {
+            assert t.clue().text("revision") == "1"
+            let observed = if path[0] is .Fence { barrier_walk(mut t,path) } else { gesture_walk(mut t,path,saved.get("args")) }
+            assert t.stop().is_empty()
+            observed
+        }
+        assert matches_live(path,result)
+        done.push(obj().s("site",site).put("result",result))
+        event("live-complete",obj().s("site",site))
+    }
+    assert done.len() == live_sites().len() && captions.len() == 2
+    array(done)
+}

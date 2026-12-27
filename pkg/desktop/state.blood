@@ -19,8 +19,8 @@ priv enum Msg {
     Host(HostMsg)
     Open(Pane)
     Page(bool)
-    SaveClose(u64)
-    DiscardClose(u64)
+    SaveClose(CloseChoice)
+    DiscardClose(CloseChoice)
     Layout(LayoutMsg)
     Changed(ui.WindowInfo)
     Find
@@ -64,9 +64,11 @@ priv struct State {
     active: u64 = 4,
     space: u64 = 1,
     panels: Map<u64, Activity> = Map.new(),
+    panelOwner: Ticket = Ticket {},
     lastMap: Map<u64, u64> = Map.new(),
     pendingEditor: u64 = 0,
     askEditor: u64 = 0,
+    closeSerial: u64 = 0,
     saveEditor: u64 = 0,
     page: Option<bool> = .None,
     pageOrigin: Ticket = Ticket {},
@@ -152,6 +154,21 @@ priv fn refresh(mut s: State) {
     s.changed = true
 }
 
+// A newly split or restored editor has not passed through navigate.
+// Give its very first mounted input the same route as a later Back.
+priv fn route_input(mut c: client.State, editor: u64, pane: Pane) {
+    let input = client.input(c, editor)
+    input.route = match pane {
+        .Records => "Records"
+        .Map => "Map"
+        .Puzzle => "Puzzles"
+        .Settings => "Settings"
+        .Import => "Import"
+        .Table => "Presenter"
+    }
+    client.set_input(mut c, editor, move input)
+}
+
 priv fn navigate(mut s: State, pane: Pane) {
     if s.tab != pane { let _ = cancel_reversal(mut s) }
     if s.tab == .Settings && pane != .Settings {
@@ -176,16 +193,7 @@ priv fn navigate(mut s: State, pane: Pane) {
     s.tab = pane
     display_plan(mut s)
     s.c.mapOpen = pane == .Map
-    let input = client.input(s.c, s.active)
-    input.route = match pane {
-        .Records => "Records"
-        .Map => "Map"
-        .Puzzle => "Puzzles"
-        .Settings => "Settings"
-        .Import => "Import"
-        .Table => "Presenter"
-    }
-    client.set_input(mut s.c, s.active, move input)
+    route_input(mut s.c, s.active, pane)
     bind_editor(mut s)
     resize(mut s)
 }
@@ -279,6 +287,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
             gmmap.reply(mut s.board, result)?
         }
         .Author => {
+            if result.method != "map.offers" { client.advance_draft(mut s.c, s.active) }
             gmauthor.reply(mut s.author, result)?
             display_plan(mut s)
         }

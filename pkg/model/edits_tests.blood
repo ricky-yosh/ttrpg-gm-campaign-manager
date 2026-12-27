@@ -298,3 +298,30 @@ test "structural links constrain campaign deletion and generate protected guard 
     let .Err(problem) = result else { assert false; return }
     assert problem.affected == ["map:o", "scene:o"]
 }
+
+test "prep and notes guard direct map links and advance the incoming collection on unlink" {
+    let rows = apply(Map.new(), seed(), "1")?
+    let linked = batch([
+        put("location:l", r#"{"name":"Mill","links":["map:o"]}"#),
+        put("note:x", r#"{"session":"session:s","text":"Ford","links":["item:i","map:o"]}"#),
+    ], ["location:l", "note:x", "session:s", "item:i", "map:o"], "1")
+    let missing = linked.clone()
+    let _ = missing.expected.remove("map:o")
+    assert (try apply(rows, missing, "2")).is_err()
+    let next = apply(rows, linked, "2")?
+    assert references(next.get("location:l")?)? == ["map:o"]
+    assert references(next.get("note:x")?)? == ["item:i", "map:o", "session:s"]
+    assert next.get("linksmap:o")?.version == "2"
+    for target in ["map:missing", "token:b", "fog:v"] {
+        let field = std.json.encode(Prep { name: "Mill", links: [target.clone()] })
+        let bad = batch([put("location:l", field)], ["location:l", target.clone()], "1")
+        assert (try apply(rows, bad, "2")).is_err()
+    }
+    let unlink = batch([put("location:l", r#"{"name":"Mill"}"#)], ["location:l"], "2")
+    assert (try apply(next, unlink, "3")).is_err()
+    unlink.expected.insert("map:o", "1")
+    let last = apply(next, unlink, "3")?
+    assert references(last.get("location:l")?)?.is_empty()
+    assert last.get("linksmap:o")?.version == "3"
+    assert last.get("map:o")? == rows.get("map:o")? && last.get("note:x")? == next.get("note:x")?
+}

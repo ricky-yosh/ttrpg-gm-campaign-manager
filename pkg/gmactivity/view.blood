@@ -49,7 +49,7 @@ priv fn comparison<M>(s: State, selected: client.Detail, entry: client.Entry,
     if selected.movement is .Some(path) {
         gmstyle.text(mut v, t, "coordinates", position(path), .Text)
         if s.replay.is_some() && !selected.overlay {
-            gmstyle.text(mut v, t, "outside", "Outside this view or map geometry changed.", .Status)
+            gmstyle.text(mut v, t, "outside", "Outside this view, marker unavailable, or map geometry changed.", .Status)
         }
         gmstyle.action(mut v, t, "show", "Show on Map", gmstyle.Control { role: .Command },
             send(.Replay { revision, id: selected.id.clone() }))

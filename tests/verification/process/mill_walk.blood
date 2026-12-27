@@ -1,0 +1,86 @@
+namespace trial;
+
+priv const MILL_SUITE: str = "watermill-v1"
+
+@derive(Copy, Eq, Show)
+priv enum MillStep {
+    Run, Pause, Opaque, Alpha, OpenAlpha, Hide, Show, Lock, BlockedMove, Unlock, Paint,
+    StaleMove, Eligible, Review, Move, Reorder, RestoreOrder, Erase, Reverse, StaleReveal,
+    Renew, Reveal,
+}
+
+// Paint is independent of the private artwork leaf. Its version does not
+// rescue a stale move even when the leaf is visible and unlocked again.
+priv fn enabled_mill(steps: Vec<MillStep>) -> Vec<MillStep> {
+    if steps.is_empty() { return [.Run,.Pause] }
+    if steps.len() == 1 { return [.Opaque,.Alpha,.OpenAlpha] }
+    let choices: Vec<MillStep> = []
+    if !steps.contains(.Paint) { choices.push(.Paint) }
+    if !steps.contains(.Hide) { choices.push(.Hide) }
+    else if !steps.contains(.Show) { choices.push(.Show) }
+    else if !steps.contains(.Lock) { choices.push(.Lock) }
+    else if !steps.contains(.BlockedMove) { choices.push(.BlockedMove) }
+    else if !steps.contains(.Unlock) { choices.push(.Unlock) }
+    else if !steps.contains(.StaleMove) { choices.push(.StaleMove) }
+    if !choices.is_empty() { return choices }
+    for action in [MillStep.Eligible,.Review,.Move,.Reorder,.RestoreOrder,.Erase,.Reverse,.StaleReveal,.Renew,.Reveal] {
+        if !steps.contains(action) { return [action] }
+    }
+    []
+}
+
+priv fn mill_walk(mut tape: std.Tape) -> Option<Vec<MillStep>> {
+    tape.set_draw_limit(PRIVATE_LIMIT)
+    let steps: Vec<MillStep> = []
+    loop {
+        let choices = enabled_mill(steps)
+        if choices.is_empty() { break }
+        if tape.draw_limit_hit() || tape.rejected { return .None }
+        let start = tape.at
+        let i = tape.pick(choices.len())
+        if tape.rejected || i >= choices.len() { return .None }
+        tape.mark(0,start)
+        steps.push(choices[i])
+    }
+    if tape.rejected || tape.draw_limit_triggered || std.tape.check_exact(tape).is_some() { return .None }
+    .Some(steps)
+}
+
+priv fn mill_record(seed: u64, tape: std.Tape, steps: Vec<MillStep>) -> J {
+    let names: Vec<str> = []
+    for step in steps { names.push(std.text.show(step)) }
+    private_record(MILL_SUITE,seed,tape,names)
+}
+
+priv fn decode_mill(saved: J) -> Option<Vec<MillStep>> {
+    let .Some(tape) = private_replay(saved,MILL_SUITE) else { return .None }
+    let .Some(steps) = mill_walk(mut tape) else { return .None }
+    if mill_record(saved.num("seed"),tape,steps) != saved { return .None }
+    .Some(steps)
+}
+
+priv fn mill_plan() -> J {
+    let selected: Vec<J> = []
+    let sites: Vec<str> = []
+    let scanned: u64 = 0
+    for seed in 0..SEARCH_BOUND {
+        scanned += 1
+        let tape = std.tape.fresh(seed)
+        let .Some(steps) = mill_walk(mut tape) else { assert false; return J {} }
+        let mode = if steps.contains(.Pause) { "paused" } else { "running" }
+        let alpha = !steps.contains(.Opaque)
+        let open = steps.contains(.OpenAlpha)
+        let texture = if open { "open" } else if alpha { "alpha" } else { "opaque" }
+        let site = "$mode/$texture"
+        if sites.contains(site) { continue }
+        let walk = mill_record(seed,tape,steps)
+        assert decode_mill(walk) == .Some(steps)
+        sites.push(site.clone())
+        let expected = mill_plane(alpha,open)
+        selected.push(obj().s("site",site).put("walk",walk).s("expected",fingerprint(expected.pixels,256,128))
+            .s("first",sha(ordered(mill_recipe(alpha,open,false)).raw())).s("twin",sha(ordered(mill_recipe(alpha,open,true)).raw())))
+        if sites.len() == 6 { break }
+    }
+    assert sites.len() == 6
+    obj().s("schema",MILL_SUITE).n("scanned",scanned).n("filtered",scanned-selected.len()).put("selected",array(selected))
+}

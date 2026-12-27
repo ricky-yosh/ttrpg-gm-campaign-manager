@@ -105,7 +105,7 @@ priv fn check_links(ids: Vec<str>) fails { contract.Problem } {
     let seen: Set<str> = Set.new()
     for id in ids {
         let k = kind(id)?
-        if !(prep(k) || k == "note" || k == "encounter") || !seen.insert(id.clone()) {
+        if !(prep(k) || k == "note" || k == "encounter" || k == "map") || !seen.insert(id.clone()) {
             fail invalid()
         }
     }

@@ -196,6 +196,41 @@ priv fn scoped(f: Fixture, mut v: ui.View<Msg>) {
     v.col("puzzles", ui.Box.fill()) { mut body => render(f, mut body) }
 }
 
+test "directional selections in all private puzzle fields survive consecutive Shift-Left without a redraw" {
+    let f = Fixture { c: connected()?, s: playing() }
+    let _ = update(mut f.s, mut f.c, context(), .Finish { session: "private", turn: 1 })?
+    reply(mut f.s, response("puzzle.finish", puzzle.Status {}))?
+    bind(mut f.s, 8)
+    let setup = puzzle.Launch { digest: puzzle.classic().digest, setting: 0 }
+    let _ = update(mut f.s, mut f.c, context(), .NewSetup(setup))?
+    let scene = ui.Scene.open<Msg>(256, 640.0, 720.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let scope = ui.key("puzzles")
+    for key in ["name", "clue", "answer", "result"] {
+        if key == "result" { bind(mut f.s, 0); scene.invalidate() }
+        let owner = bound_editor(f.s)
+        let field = scope.child(if key == "result" { "note" } else { "setup" }).child(key)
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, scoped)
+        scene.input_with(mut f, .Focus(field), scoped, dispatch)
+        scene.input_with(mut f, .Commit { text: "A雪C", composed: false }, scoped, dispatch)
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, scoped)
+        let _ = capture_input(mut f.s, mut f.c, owner, scope, scene)
+        let end = client.input(f.c, owner).caret
+        assert end >= 5
+        for bytes in [1u64, 4u64] {
+            scene.input_with(mut f, .Key { key: .Left, mods: ui.Mods { shift: true } }, scoped, dispatch)
+            assert !capture_input(mut f.s, mut f.c, owner, scope, scene)
+            let point = client.input(f.c, owner)
+            assert point.focus == "puzzle/$key" && point.anchor == end && point.caret == end - bytes
+        }
+    }
+    assert f.s.pages[1].setup.name.selected() == "雪C" && f.s.pages[1].setup.clue.selected() == "雪C"
+    assert f.s.pages[1].setup.answer.selected() == "雪C" && f.s.pages[0].text.selected() == "雪C"
+    assert client.input(f.c, 8).focus == "puzzle/answer" && client.input(f.c, 8).caret == 1
+    assert f.calls.is_empty() && f.c.drafts.is_empty() && f.c.cache.cursor == 1
+}
+
 test "native puzzle composition belongs to one mounted editor and survives a sibling refresh" {
     let f = Fixture { c: connected()?, s: open_for(8) }
     install(mut f.c, gate()?, "1")

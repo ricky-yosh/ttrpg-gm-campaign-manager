@@ -2,17 +2,42 @@ namespace trial;
 
 priv const DRIVER: str = "generated-trial"
 
-priv fn generated_cases() -> Vec<str> { ["stage-leak","coverage"] }
+priv fn generated_cases() -> Vec<str> { ["stage-leak","coverage","ferry","watermill","live","outside","retired"] }
 
 priv fn generated_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
     let prepared = pilot_inputs(inputs,hashes)
-    if strings(inputs.get("cases")).contains("coverage") { prepared.put("coverage",coverage_plan()) } else { prepared }
+    let cases = strings(inputs.get("cases"))
+    if cases.contains("coverage") { prepared = prepared.put("coverage",coverage_plan()) }
+    if cases.contains("ferry") { prepared = prepared.put("ferry",ferry_plan()) }
+    if cases.contains("watermill") { prepared = prepared.put("watermill",mill_plan()) }
+    if cases.contains("live") { prepared = prepared.put("live",live_plan()) }
+    for kind in ["outside","retired"] {
+        if cases.contains(kind) { prepared = prepared.put(kind,fault_plan(kind)) }
+    }
+    prepared
 }
 
 priv fn generated_trial(root: str, name: str, replay: str, record: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let archive = if replay.is_empty() { obj() } else { replay_inputs(replay,record) }
     if name == "stage-leak" {
         if replay.is_empty() { qualify_leak(root) } else { replay_leak(root,archive.get("generated-witness")) }
+    } else if name == "outside" || name == "retired" {
+        let result = if replay.is_empty() { shrink_fault(root,name,record.get(name)) }
+            else { replay_fault(root,name,archive.get("$name-witness")) }
+        check_fault(name,result)
+        event("$name-witness",result)
+    } else if name == "live" {
+        let result = run_live(root,record.get("live"))
+        if !replay.is_empty() { assert result == archive.get("live-witness") }
+        event("live-witness",result)
+    } else if name == "ferry" {
+        let result = run_ferry(root,record.get("ferry"))
+        if !replay.is_empty() { assert result == archive.get("ferry-witness") }
+        event("ferry-witness",result)
+    } else if name == "watermill" {
+        let result = run_mill(root,record.get("watermill"))
+        if !replay.is_empty() { assert result == archive.get("mill-witness") }
+        event("mill-witness",result)
     } else {
         assert name == "coverage"
         let result = run_coverage(root,record.get("coverage"))

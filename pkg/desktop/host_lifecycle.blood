@@ -248,7 +248,7 @@ priv fn move_editor(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64) -> boo
     if !s.safe || !s.ctrl.trusted || !r.is_open(from) || !r.is_open(1) ||
         gmlayout.host(s.layout, item.editor) != from || !layout_access(s, item.editor) { return false }
     let input = capture_input(s, mut r, from, item.editor)
-    let area = layout_area(s)
+    let (area, _) = workspace_regions(s, layout_theme(s), returning_panel(s, item.editor))
     let moved = if from == 1 { gmlayout.detach(mut s.layout, item.editor, item.id) }
         else if item.dock != 0 { gmlayout.dock(mut s.layout, item.editor, item.dock) }
         else { gmlayout.restore(mut s.layout, item.editor, area.w, area.h) }
@@ -274,7 +274,7 @@ priv fn missing_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     let h = s.hosts.entries[i]
     retire_host(mut s, mut r, i)
     if h.phase == .Restoring {
-        let area = layout_area(s)
+        let (area, _) = workspace_regions(s, layout_theme(s), returning_panel(s, h.editor))
         if !gmlayout.restore(mut s.layout, h.editor, area.w, area.h) {
             s.hosts.entries[i].phase = .Unavailable
             s.notice = "A private editor needs a destination. Choose a pane or retry its window."
@@ -302,6 +302,22 @@ priv fn open_host(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64)
     s.changed = true
     r.invalidate(h.id)
     r.wake_now()
+}
+
+priv fn attempt_return(mut s: State, mut r: ui.app.Runner<u64, Msg>, i: u64, quit: bool) -> bool
+    needs { ui.WindowHost } {
+    if !quit && !s.closeAsked && move_editor(mut s, mut r, i) { return true }
+    s.hosts.entries[i].phase = .Mounted
+    s.hosts.entries[i].dock = 0
+    if !quit && !s.closeAsked {
+        s.notice = if client.pending_for(s.c, s.hosts.entries[i].editor) { "Save pending. Close again when done." }
+            else { "Slot unavailable. Choose Dock…" }
+    }
+    // The close event suspended private controls while the move was pending.
+    resize(mut s)
+    s.changed = true
+    r.invalidate_all()
+    false
 }
 
 priv fn host_service(mut s: State, mut r: ui.app.Runner<u64, Msg>)
@@ -345,15 +361,7 @@ priv fn host_service(mut s: State, mut r: ui.app.Runner<u64, Msg>)
                 }
                 restore_input(mut s, mut r, h)
             }
-            .Returning => {
-                if !quit && !s.closeAsked && move_editor(mut s, mut r, i) {
-                    retire_host(mut s, mut r, i)
-                } else {
-                    s.hosts.entries[i].phase = .Mounted
-                    s.hosts.entries[i].dock = 0
-                    if !quit && !s.closeAsked { s.notice = "The original slot has changed. Choose a pane to dock this editor." }
-                }
-            }
+            .Returning => if attempt_return(mut s, mut r, i, quit) { retire_host(mut s, mut r, i) }
             .Retired | .Unavailable => {}
         }
     }

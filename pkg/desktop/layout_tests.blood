@@ -28,10 +28,15 @@ test "layout previews cancel on Escape, composition, stale generation or a missi
     assert s.arrange.preview.is_some() && s.layout.tree == original
     update(mut s, .Cancel, mut cmds)?
     assert !layout_pending(s) && original == s.layout.tree
-    s.c.editor.composition = "よみ"
+    let editor = s.active
+    assert editor != 0 && editor == gmlayout.active(s.layout)
+    let input = client.input(s.c, editor)
+    let marked = client.Editor { composition: "よみ", ..input.clone() }
+    client.set_input(mut s.c, editor, marked.clone())
     layout_update(mut s, .Split(.Right), mut cmds)
-    assert !layout_pending(s) && original == s.layout.tree && s.c.editor.composition == "よみ"
-    s.c.editor.composition = ""
+    assert !layout_pending(s) && original == s.layout.tree && client.input(s.c, editor) == marked
+    assert !client.composing(s.c, 0)
+    client.set_input(mut s.c, editor, input)
     layout_update(mut s, .Split(.Right), mut cmds)
     layout_update(mut s, .Accept, mut cmds)
     let second = gmlayout.active(s.layout)
@@ -86,8 +91,7 @@ test "a long named workspace keeps its chosen icon and overflow selects the exis
     assert layout_short(destination, 200.0, 1.0).starts_with("Pane $pane") && destination.ends_with(name)
     for _ in 0..12 { layout_update(mut s, .Add { pane, kind: .Map }, mut cmds) }
     let count = gmlayout.editors(s.layout).len()
-    let t = layout_theme(s)
-    let strip = layout_strip(s.layout.tree.panes[1], t, 340.0)
+    let strip = layout_strip(s.layout.tree.panes[1], layout_theme(s), 340.0)
     assert strip.first > 0 && strip.count < 13
     layout_update(mut s, .Menu(.Tabs(pane)), mut cmds)
     layout_update(mut s, .Select(id), mut cmds)
@@ -95,7 +99,7 @@ test "a long named workspace keeps its chosen icon and overflow selects the exis
     assert layout_short(name, 142.0, 1.0).ends_with("…")
     for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
         layout_update(mut s, .Edge(edge), mut cmds)
-        let (area, rail) = layout_regions(s, t)
+        let (area, rail) = layout_regions(s, layout_theme(s))
         let frame = layout_frame(s)
         if edge == .Left || edge == .Right {
             assert area.w + rail.w == frame.w && area.h == frame.h && rail.h == frame.h

@@ -78,8 +78,8 @@ priv fn interrupted_storage(root: str, mode: str) needs { OS, std.sys.Fs, std.sy
     let ops: Vec<J> = [array([word("op-1"), obj().s("blob", hex(repeat("a", 64)))])]
     if after { ops.push(array([word("op-2"), obj().s("blob", hex(repeat("b", 64)))])) }
     assert sql("SELECT op, digest FROM receipts ORDER BY rowid") == array(ops)
-    for entry in sql("SELECT authority FROM receipts").list() {
-        assert entry.at(0).string() == sha("probe-user")
+    for entry in sql("SELECT authority, accepted FROM receipts").list() {
+        assert entry.at(0).string() == sha("probe-user") && entry.at(1) == word("0")
     }
     sql_close()
     let expected = if after { "new" } else { "old" }

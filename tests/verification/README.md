@@ -24,8 +24,9 @@ Full integration includes it. The [driver profile](process/profile.blood)
 combines the fixed socket adapter and this model only in a disposable
 workspace. The fixed trials still build without the generator.
 
-The [probe](probe.py) builds paired laboratory owners, planting one
-premature Stage delivery in the second copy. The [walk](process/pilot.blood)
+The [probe](probe.py) builds an unmodified laboratory control and three
+separately pinned faults in disposable copies. The first plants a
+premature Stage delivery. The [walk](process/pilot.blood)
 compares owner state and receiver bytes after each action. The
 [witness](process/witness.blood) saves the first mismatch, original and
 reduced tapes, actions and replay tokens alongside the native run.
@@ -40,16 +41,41 @@ Each selected seed runs to completion on a clean owner. A map variant
 repeats the dependent path with a private fog edit and guarded Undo.
 Count only checked traces. Keep filtered seeds separate from failed trials
 and expected RPC denials. A skipped site or mismatch fails the run.
-Filter with `--case coverage` or `--case stage-leak`. On replay repeat the
-same selection after `--replay run-XXXXXXXX`. These still-scene walks leave
-artwork, proposals and transient motion to [separate variants](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+
+The [Ferry variant](process/ferry.blood) pins its own [action tape](process/private_walk.blood).
+It requires six checked traces. In each output mode, generate replacement
+and stale decisions followed by acceptance or rejection. Check the direct
+write after rejection and the reversal after each changed record. Separately
+[remove a link and revoke a reader](process/reader.blood). The private card
+and scoped field read use different grants. Retry both. Drain the receiver
+after each step and compare the final publication with the hand-authored plane.
+
+The [Watermill variant](process/mill_walk.blood) pairs private underlays
+for opaque, alpha and uncovered alpha strokes in both modes. Each
+[trial](process/mill_trial.blood) sends only IDs to Stage. Compare every
+owner preview chunk and delivered plane against the [independent pixels](process/mill_fixture.blood).
+The private placement may move without staling review. Reordering the
+included leaves invalidates it even after Undo restores the stack. Reverse
+the erasure, renew eligibility, review again and deliver exactly once.
+
+The [Live walk](process/live_walk.blood) adds bounded movement,
+fog, fences, Blank, fresh publication and [portrait pixels](../native/portrait_oracle.blood).
+The [two receiver faults](process/fault_trial.blood) change one pixel
+outside the approved movement or swap a held packet after Pause. For
+each failure [shrink](process/fault_witness.blood) to the same signature,
+repeat twice on fresh copies and require a clean control. Reject changed
+inputs and invalid tokens before running the adapter.
+
+Filter with `--case` and one of `stage-leak`, `coverage`, `ferry`, `watermill`,
+`live`, `outside` or `retired`. Repeat the same selection after
+`--replay run-XXXXXXXX`. See the [process criteria](../../docs/architecture/presenter-checks.md#qualification-and-replay).
 
 ## Evidence boundary
 
-The finite still model does not cover public drag or reveal samples, deliberate
-Blank, portrait return or native display loss. Keep these fixtures and tapes
-reproducible. Use a separately pinned extension for [J3-T.5](../../docs/architecture/presenter-checks.md#qualification-and-replay)
-and [check physical output](../../docs/architecture/display.md) independently.
+The [Live extension](core/live.blood) leaves the finite still model and
+its tape domain intact. Count only the generated actions and orders
+observed on the named build. Check [physical output](../../docs/architecture/display.md)
+and timing independently.
 
 - [The model](model.blood) uses the two opaque 2×2 images from
   [clue-v1](../../docs/architecture/presenter-checks.md). A generation and a

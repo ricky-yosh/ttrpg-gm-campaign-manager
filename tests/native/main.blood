@@ -183,7 +183,10 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     }
     if suite == "generated" {
         assert inputs.has("release")
-        paths.append_cloned(["trials/control/campaign-lab-owner","trials/premature/campaign-lab-owner","trials/premature/sources.json"])
+        paths.push("trials/control/campaign-lab-owner")
+        for variant in ["premature","outside","retired"] {
+            paths.append_cloned(["trials/$variant/campaign-lab-owner","trials/$variant/sources.json"])
+        }
     }
     for path in paths {
         let file = artifact_path(path)

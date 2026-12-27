@@ -2,7 +2,8 @@ namespace desktop;
 
 test "private layouts restore only persisted bindings, split proportions and detached placement" {
     provide { std.sys.Host, std.os.Libc, vault.Native } {
-        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout")?
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "layout")?
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.join("state")?
         let scope = layout_scope("private-machine", "fixture", "epoch-a")
@@ -39,7 +40,8 @@ test "private layouts restore only persisted bindings, split proportions and det
 
 test "layout writes refuse campaign paths, traversal, bad scopes and non-private destinations" {
     provide { std.sys.Host, std.os.Libc, vault.Native } {
-        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout")?
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "layout")?
         defer std.r#test.TempDir.close(move temp)?
         let layout = gmlayout.open()
         let scope = layout_scope("machine", "campaign", "epoch")
@@ -60,7 +62,8 @@ test "layout writes refuse campaign paths, traversal, bad scopes and non-private
 
 test "restore waits for a trusted committed baseline and never reopens a layout on reconnect" {
     provide { std.sys.Host, std.os.Libc, vault.Native } {
-        let temp = std.r#test.TempDir.new_in("/private/tmp", "layout-restart")?
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "layout-restart")?
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.join("state")?
         let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?

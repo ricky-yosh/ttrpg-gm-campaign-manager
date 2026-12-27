@@ -23,6 +23,7 @@ priv struct Editor {
 }
 
 priv struct Activity {
+    owner: Ticket,
     panel: client.Panel,
     activity: gmactivity.State,
 }
@@ -153,6 +154,7 @@ priv fn editor_refresh(mut s: State) {
 
 priv fn layout_composing(s: State) -> bool {
     if !s.query.marked_line.is_empty() { return true }
+    for q in s.hosts.queries.values_view() { if !q.marked_line.is_empty() { return true } }
     for id in gmlayout.editors(s.layout) { if client.composing(s.c, id) { return true } }
     false
 }
@@ -200,16 +202,19 @@ priv fn resolve_theme(mut hosts: Hosts, reduced: bool) {
 priv fn switch_activity(mut s: State) {
     let space = s.layout.tree.current
     if space == s.space { return }
+    s.hosts.activityFocus = .None
     let _ = cancel_reversal(mut s)
     gmactivity.leave_settings(mut s.activity)
     s.copy = ""
     let old = Activity {
+        owner:std.mem.replace(mut s.panelOwner, Ticket {}),
         panel: std.mem.replace(mut s.c.panel, client.Panel {}),
         activity: std.mem.replace(mut s.activity, gmactivity.open()),
     }
     if !old.panel.pinned { old.panel.open = false }
     s.panels.insert(s.space, move old)
     if s.panels.remove(space) is .Some(saved) {
+        s.panelOwner = saved.owner
         s.c.panel = move saved.panel
         s.activity = move saved.activity
         gmactivity.refresh(mut s.activity, s.c, s.ctx)
@@ -221,6 +226,7 @@ priv fn materialize(mut s: State) {
     for id in gmlayout.editors(s.layout) {
         if id == s.active || s.editors.contains(id) { continue }
         let editor = make_editor(s, id)
+        if !editor.unavailable { route_input(mut s.c, id, editor.tab) }
         s.editors.insert(id, move editor)
     }
     let id = gmlayout.active(s.layout)
@@ -230,7 +236,8 @@ priv fn materialize(mut s: State) {
     }
     let _ = editor_activate(mut s, id)
     switch_activity(mut s)
-    if gmactivity.replay_editor(s.activity) is .Some(target) && !has_return(s, 1, target) {
+    reconcile_panel(mut s)
+    if gmactivity.replay_editor(s.activity) is .Some(target) && !has_return(s, activity_host(s), target) {
         end_replay(mut s)
     }
     resize(mut s)
@@ -244,6 +251,9 @@ priv fn layout_loaded(mut s: State) {
     s.editors = Map.new()
     s.panels = Map.new()
     s.lastMap = Map.new()
+    s.panelOwner = Ticket {}
+    s.hosts.activityFocus = .None
+    s.hosts.queries = Map.new()
     s.back = .None
     s.space = s.layout.tree.current
     s.forms = gmforms.open_for(0)
@@ -280,14 +290,46 @@ priv fn link_destination(mut s: State, editor: u64, mut cmds: ui.Cmds<Msg>) -> b
     true
 }
 
+priv fn plan_dirty(s: State, id: u64) -> bool {
+    if id == s.active { return gmauthor.dirty(s.author) }
+    s.editors.get_view(id) is .Some(e) && gmauthor.dirty(e.author)
+}
+
 priv fn editor_dirty(s: State, id: u64) -> bool {
     if !client.can_close_editor(s.c, id) || s.pendingEditor == id ||
         (s.ordinary is .Some(item) && item.editor == id && writing(item.effect)) { return true }
     if gmpuzzle.dirty_for(s.puzzle, id) || gmpuzzle.busy_for(s.puzzle, id) {
         return true
     }
-    if id == s.active { return gmauthor.dirty(s.author) }
-    s.editors.get_view(id) is .Some(e) && gmauthor.dirty(e.author)
+    plan_dirty(s, id)
+}
+
+/// A docked editor can hold both a puzzle and ordinary record drafts.
+/// A delayed button must still address the same mount and set of drafts.
+@derive(std.Eq)
+priv struct CloseChoice {
+    origin: Ticket,
+    serial: u64,
+    revision: u64,
+    puzzle: Option<gmpuzzle.CloseDraft>,
+    drafts: Vec<str>,
+    plan: bool,
+}
+
+priv fn close_choice(s: State, id: u64) -> CloseChoice {
+    let drafts = client.draft_ids(s.c, id)
+    drafts.sort()
+    CloseChoice {
+        origin: ticket(s, 1, id), serial: s.closeSerial, revision: client.draft_revision(s.c, id),
+        drafts, plan: plan_dirty(s, id),
+        puzzle: gmpuzzle.close_draft(s.puzzle, s.c, id),
+    }
+}
+
+priv fn current_close(s: State, choice: CloseChoice) -> bool {
+    let id = choice.origin.editor
+    !s.closeAsked && !s.c.shielded && !s.c.isolated && id != 0 && id == s.askEditor &&
+        mounted(s, choice.origin) && choice == close_choice(s, id)
 }
 
 priv fn close_busy(s: State, id: u64) -> bool {
@@ -319,13 +361,20 @@ priv fn layout_close(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
         s.notice = "Finish this edit or wait for the pending change before closing."
         return
     }
-    if editor_dirty(s, editor) { s.askEditor = editor; return }
+    if editor_dirty(s, editor) {
+        s.closeSerial += 1
+        s.askEditor = editor
+        return
+    }
     finish_close(mut s, editor, false)
 }
 
 priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     if id == 0 || id != s.askEditor || s.saveEditor != 0 || close_busy(s, id) || !layout_access(s, id) ||
-        s.ordinary.is_some() || !gmlayout.activate(mut s.layout, id) { fail blocked() }
+        s.ordinary.is_some() { fail blocked() }
+    // A saved setup or selected session may change while the prompt is open.
+    if !gmpuzzle.close_hint(s.puzzle, s.c, id).is_empty() { return }
+    if !gmlayout.activate(mut s.layout, id) { fail blocked() }
     layout_changed(mut s, mut cmds)
     if id != s.active || gmauthor.dirty(s.author) {
         s.notice = "Finish the plan in its editor before closing."
@@ -333,10 +382,6 @@ priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contra
     }
     if gmpuzzle.dirty_for(s.puzzle, id) {
         gmpuzzle.bind(mut s.puzzle, id)
-        if !gmpuzzle.can_save_close(s.puzzle, id) {
-            s.notice = "Finish puzzle setup or choose a session for the result."
-            return
-        }
         let save = gmpuzzle.save_close(mut s.puzzle, mut s.c, s.ctx)?
         enqueue(mut s, .Puzzle, "campaign.edit", move save)
     } else {

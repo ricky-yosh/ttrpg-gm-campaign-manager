@@ -258,3 +258,17 @@ test "a private grant pipe delivers once and disappears after drain or cancellat
         assert !std.sys.Fs.exists(again)?
     }
 }
+
+test "relative map order ignores unrelated additions but requires both actions for moved maps" {
+    let old: Vec<str> = ["map:a", "note:n", "map:b", "map:c"]
+    let inserted: Vec<str> = ["item:x", "map:d", "map:a", "note:n", "map:b", "map:c"]
+    assert map_changes(old, inserted).is_empty()
+    assert map_changes(inserted, old) == ["map:d"]
+    let reordered: Vec<str> = ["map:b", "note:n", "map:a", "map:c"]
+    assert map_changes(old, reordered) == ["map:a", "map:b"]
+    assert map_changes(reordered, old) == ["map:b", "map:a"]
+    let mixed: Vec<str> = ["note:n", "map:d", "map:a", "map:c"]
+    assert map_changes(old, mixed) == ["map:a", "map:b"]
+    assert map_changes(mixed, old) == ["map:d", "map:a"]
+    assert map_changes(old, []) == ["map:a", "map:b", "map:c"]
+}

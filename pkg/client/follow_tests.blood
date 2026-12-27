@@ -1,7 +1,8 @@
 namespace client;
 
 priv fn full_view() -> View {
-    View { map: "map:m", geometry: "6", left: 0, top: 0, right: 10, bottom: 10, radius: 1 }
+    View { map: "map:m", geometry: "6", left: 0.0, top: 0.0, right: 10.0, bottom: 10.0,
+        beforeRadius: 1.0, afterRadius: 1.0 }
 }
 
 priv fn move_mill(mut state: State, x: u64, y: u64, nowMs: u64) fails { contract.Problem } {
@@ -35,8 +36,8 @@ test "offscreen, clipped and composing cases stay quiet without changing the edi
     for trial in 0..5 {
         let state = fixture()?
         let view = full_view()
-        if trial == 0 { view.right = 6 }
-        if trial == 1 { view.top = 4 }
+        if trial == 0 { view.right = 6.0 }
+        if trial == 1 { view.top = 4.0 }
         if trial == 2 { view.typing = true }
         if trial == 3 { state.editor = typing() }
         if trial == 4 { view.geometry = "old" }

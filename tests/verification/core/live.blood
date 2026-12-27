@@ -1,0 +1,122 @@
+namespace verification;
+
+// A separate domain extends the still model without reinterpreting its
+// actions or tokens. A delivered sample has been acknowledged. The Fence
+// branch instead stops the transport at one of three explicit barriers.
+pub const LIVE_SUITE: str = "presenter-live-v1"
+
+@derive(Copy, Eq, Show)
+pub enum LiveStep {
+    Move, Reveal, Fence, Portrait,
+    SampleOne, SampleTwo, Corner, Note, Denied, Stale, Cancel, Release, Duplicate,
+    BeforeRelease, HoldImage, HoldAck, Pause, Blank,
+    Image, Name, Alias, Replace, Reset, Return,
+    Republish, Stop, Arm, Fresh, RetiredPacket,
+}
+
+priv fn ending(path: Vec<LiveStep>) -> Vec<LiveStep> {
+    for step in [LiveStep.Stop,.Arm,.Fresh] {
+        if !path.contains(step) { return [step] }
+    }
+    []
+}
+
+pub fn live_choices(path: Vec<LiveStep>) -> Vec<LiveStep> {
+    if path.is_empty() { return [.Move,.Reveal,.Fence,.Portrait] }
+    if path[0] is .Portrait {
+        if !path.contains(.Image) { return [.Image] }
+        if !path.contains(.Name) && !path.contains(.Alias) { return [.Name,.Alias] }
+        for step in [LiveStep.Replace,.Reset,.Return,.Stop] {
+            if !path.contains(step) { return [step] }
+        }
+        return []
+    }
+    if path[0] is .Fence {
+        if path.len() == 1 { return [.BeforeRelease,.HoldImage,.HoldAck] }
+        if path.len() == 2 { return [.Pause,.Blank] }
+        if path.contains(.Blank) && !path.contains(.Republish) { return [.Republish] }
+        return ending(path)
+    }
+    if path.contains(.Cancel) || path.contains(.Release) {
+        if !path.contains(.Duplicate) { return [.Duplicate] }
+        return ending(path)
+    }
+    // Neither the ordinary CLI edit nor the forbidden agent action is tied
+    // to a sample. Choose their positions independently on a live gesture.
+    let choices: Vec<LiveStep> = []
+    if !path.contains(.Note) { choices.push(.Note) }
+    if !path.contains(.Denied) { choices.push(.Denied) }
+    if !path.contains(.SampleOne) { choices.push(.SampleOne) }
+    else {
+        if !path.contains(.Stale) { choices.push(.Stale) }
+        if !path.contains(.SampleTwo) { choices.push(.SampleTwo) }
+        else if path[0] is .Reveal && !path.contains(.Corner) { choices.push(.Corner) }
+    }
+    if choices.is_empty() { return [.Release,.Cancel] }
+    choices
+}
+
+// The last published basis does not move with the gesture. One release
+// can advance the durable revision exactly once. A and B are the approved basis
+// and its completed successor. The adapter supplies independent pixels.
+@derive(Copy, Eq)
+pub struct LiveView {
+    pub mode: Mode = .Running,
+    pub armed: bool = true,
+    pub plane: Plane = .A,
+    pub revision: u64 = 2,
+    pub frame: u64 = 1,
+    pub through: u64 = 1,
+    pub released: bool = false,
+    pub reply: Reply = .Ok,
+}
+
+pub fn live_next(current: LiveView, action: LiveStep) -> LiveView {
+    let s = current
+    s.reply = .Ok
+    match action {
+        .Note => s.revision += 1
+        .Denied => s.reply = .Denied
+        .Stale | .Duplicate => s.reply = .Conflict
+        .Fence | .Reveal | .SampleOne | .SampleTwo | .Corner => s.through += 1
+        .Release => {
+            s.through += 1
+            s.frame = s.through
+            s.revision += 1
+            s.released = true
+            s.plane = .B
+        }
+        .HoldImage | .HoldAck => {
+            s.through += 1
+            s.revision += 1
+            s.released = true
+            if action is .HoldAck { s.frame = s.through; s.plane = .B }
+        }
+        .Pause => s.mode = .Paused
+        .Blank => {
+            s.frame = 0
+            s.plane = .Blank
+        }
+        .Republish => {
+            s.through += 1
+            s.frame = s.through
+            s.mode = .Running
+            s.plane = .A
+        }
+        .Stop | .Arm => {
+            s.armed = action is .Arm
+            s.mode = .Stopped
+            s.frame = 0
+            s.through = 0
+            s.plane = .Blank
+        }
+        .Fresh => {
+            s.mode = .Running
+            s.frame = 1
+            s.through = 1
+            s.plane = .A
+        }
+        _ => {}
+    }
+    s
+}
