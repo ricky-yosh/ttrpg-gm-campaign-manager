@@ -132,3 +132,46 @@ test "largest text wraps selected lists with a visible keyboard anchor on every 
         assert scene.slab.shown.focus_anchor.to_u64() == i
     }
 }
+
+priv fn wide_actions(s: Sample, mut v: ui.View<u64>) {
+    v.col("root", ui.Box.fill().with_gap(s.theme.gap)) { mut v =>
+        action(mut v, s.theme, "start", "I checked the displays · Start blank",
+            Control { role: .Confirm, w: .Fill }, 1)
+        action(mut v, s.theme, "pick", "Briar Glen · north entrance",
+            Control { role: .List, w: .Fill, selected: true }, 2)
+        action(mut v, s.theme, "wait", "No display available",
+            Control { role: .Confirm, w: .Fill, disabled: true }, 3)
+    }
+}
+
+test "wrapping confirmations and selections have a painted surface, one target and a spoken name" {
+    for prefs in [Preferences {}, Preferences { scale: 2.0, contrast: true, reduced: true }] {
+        let s = Sample { theme: sea_glass(prefs) }
+        let scene = ui.Scene.open<u64>(80, 148.0, 800.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, wide_actions)
+        let root = ui.key("root")
+        for key in ["start", "pick"] {
+            let id = root.child(key)
+            let .Some(i) = scene.slab.shown.find(id) else { assert false; return }
+            // Rune's GPU encoder does not paint a background on a text leaf.
+            assert !(scene.slab.shown.kind[i] is .Text)
+            let st = scene.slab.shown.style[i]
+            assert st.focus_for == id
+            assert_contrast(st.color, st.bg)
+            assert_contrast(st.color, st.hover_bg)
+            assert_contrast(st.color, st.pressed_bg)
+            let .Some(node) = scene.a11y.node(id) else { assert false; return }
+            assert node.role is .Button
+            assert scene.a11y.speak(id).contains(if key == "start" { "Start blank" } else { "north entrance" })
+            let .Some(box) = scene.rect_of(id) else { assert false; return }
+            assert box.w == 148.0 && box.h > s.theme.control
+            scene.input_with(mut s, .Focus(id), wide_actions, record)
+            scene.input_with(mut s, .Key { key: .Space }, wide_actions, record)
+            assert scene.focused() == id
+        }
+        scene.input_with(mut s, .Activate(root.child("wait")), wide_actions, record)
+        assert s.hits == [1, 2]
+    }
+}
