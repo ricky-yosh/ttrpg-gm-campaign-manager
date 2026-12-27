@@ -1,0 +1,72 @@
+namespace trial;
+
+// The CLI seed and the owner oracle are identical with and without a
+// window. Only the visible case can qualify input, dismissal or rendering.
+priv fn review_fixture() -> J {
+    obj().put("session:twelve",linked("The Midnight Crossing","npc:mara"))
+        .put("session:ferry",linked("The Last Ferry","npc:mara"))
+        .put("location:mill",named("Old Watermill"))
+        .put("npc:mara",linked("Mara Venn","location:mill").s("text","Miller"))
+        .put("npc:twin",named("Mara Venn").s("text","Sailor"))
+}
+
+priv fn record_review_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    t.window_probe = visible
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(visible)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    if visible { visible_steps(mut t,"record-preview",["record-writing","record-card","record-dismissed"]) }
+    else {
+        let req = obj().s("source","session:twelve").s("expected","1").s("relation","links").s("target","npc:mara")
+        let _ = read_card(mut t,req,"GM only · NPC\nMara Venn\nOld Watermill\nMiller")
+    }
+    assert t.state() == before
+    // Mara still links to the mill. Even a private text proposal must
+    // bind that endpoint, and the missing-guard attempt leaves no receipt.
+    let partial = ordinary_offer(t.binding,"miller","1")
+    let _ = t.refuse("proposal.submit",partial,"invalid.params")
+    assert t.cli("proposal.receipt",by_key("miller")).value.is_null() && t.state() == before
+    let request = partial.put("expected",guards(["npc:mara","location:mill"],"1"))
+    let offer = t.cli("proposal.submit",request)
+    assert offer.text("outcome") == "pending" && offer.text("target") == "npc:mara"
+    assert t.cli("proposal.submit",request) == offer && t.state() == before
+    if visible {
+        visible_steps(mut t,"record-review",["record-arrival","record-offer","record-comparison"])
+        assert t.state() == before
+        visible_steps(mut t,"record-accept",["record-accepted","record-return"])
+    } else {
+        assert_pending(mut t,offer)
+        let detail = t.control.call("proposal.review",choose_fields(offer))
+        let field = detail.get("fields").at(0)
+        assert detail.get("fields").len() == 1 && field.text("name") == "text"
+        assert field.text("base") == "Miller" && field.text("current") == "Miller"
+        assert field.text("proposed") == "Head miller" && field.text("result") == "Head miller"
+        assert t.state() == before
+        let decide = acceptance(t.binding,"apply",detail)
+        let accepted = t.control.call("proposal.accept",decide)
+        assert accepted == receipt_expected("apply","2",["npc:mara"])
+        assert t.control.call("proposal.accept",decide) == accepted
+    }
+    let after = t.state()
+    let incoming = records.get("npc:mara").s("text","Head miller")
+    assert after.get("rows") == before.get("rows").put("npc:mara",row("npc:mara",incoming).s("version","2"))
+    assert after.get("head") == before.get("head").s("revision","2")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let change = groups.at(1)
+    assert change.text("method") == "proposal.accept" && change.text("origin") == "gm" && change.text("actor") == "human"
+    assert after.get("stacks") == stacks(["seed",change.text("key")],[])
+    let lookup = offer.only(["offer"])
+    let decided = t.cli("proposal.get",lookup)
+    assert decided.text("outcome") == "accepted" && decided.text("target") == "npc:mara"
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.cli("proposal.get",lookup) == decided
+    assert t.state() == after.put("stacks",empty_history())
+    assert t.stop().is_empty()
+}

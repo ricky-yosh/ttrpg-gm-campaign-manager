@@ -86,7 +86,7 @@ synthetic GM window. Leave that window alone until the trial exits. The trial
 does not run in smoke, integration or the [hidden comparison](mac-comparison.md).
 It needs the matching dev and release builds.
 
-The [driver](visible.blood) makes a fresh Briar Glen campaign and a private
+The [private-editing driver](visible.blood) makes a fresh Briar Glen campaign and a private
 map. The [probe](../gm/visible.blood) uses the regular Mac window, display
 guard, inherited GM channel and data worker. It posts pointer, key, text,
 accessibility and close events only to that window. The driver edits Mill
@@ -97,6 +97,17 @@ reopen. Compare [UX-29](../../docs/design/ux-editors.md#ux29),
 [UX-40/41](../../docs/design/ux-activity.md#ux40),
 [UX-45](../../docs/design/ux-activity.md#ux45) and
 [25](../../docs/design/README.md#d25) against each applicable state.
+
+Use `--case record-review` for the [second campaign](record_review.blood).
+Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
+[the proposal](../../docs/design/README.md#d16). The [window](../gm/records.blood)
+keeps a dirty session, its selection and focus across pointer preview,
+Escape and an incoming offer. Review and accept the edit to Mara, return to
+the draft and check the saved result after reopen. Run the same owner fixture
+with `scripts/test.sh --trial proposals --case record-review` on either host.
+That case checks the missing link guard, receipt and duplicate decision.
+Keep [keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
+separate.
 
 Inspect `gm-interaction` events in `events.jsonl` and the corresponding
 PNG files in the printed private evidence directory. The trace includes

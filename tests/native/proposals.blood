@@ -231,6 +231,7 @@ priv fn proposal_recovery(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 }
 
 priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    if name == "record-review" { record_review_trial(root,false); return }
     if name == "lifecycle" { proposal_lifecycle(root); return }
     let t = start_trial(root,.Lab,name == "recovery")
     if name != "player" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }

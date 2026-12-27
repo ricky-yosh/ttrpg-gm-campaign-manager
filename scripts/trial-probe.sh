@@ -115,8 +115,9 @@ EOF
         if [ "$1" = gm-visible ]; then
             # Keep production display safety. Only the hidden probe fakes a route.
             cp "$root/tests/gm/visible.blood" pkg/desktop/smoke.blood
-            "$blood" check cmd/gm pkg/desktop/smoke.blood
-            "$blood" lint cmd/gm pkg/desktop/smoke.blood
+            cp "$root/tests/gm/records.blood" pkg/desktop/smoke_records.blood
+            "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
+            "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
         else
             cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
             cp "$root/tests/gm/route.m" pkg/routing/route.m

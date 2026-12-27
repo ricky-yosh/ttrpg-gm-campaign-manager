@@ -208,6 +208,14 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     if !name.is_empty() {
         if w.sh.mode is .Headless || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if name == "record-card" || name == "record-dismissed" {
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
+            let shown = scene.a11y.speak(node).contains("Miller")
+            let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+            if shown != (name == "record-card") || scene.rect_of(card).is_some() != shown {
+                fail issue("probe.link-description")
+            }
+        }
         if name == "comparison" {
             let body = records_root().child("npc:n7").child("body")
             for side in ["original", "draft", "incoming"] {
@@ -220,7 +228,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
 }
 
 priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.Link, mut channel: ipc.Client,
-    revision: u64, duration: u64)
+    revision: u64, duration: u64, capture: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let target = ipc.now_ms() + duration
@@ -237,7 +245,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
         // A commit may arrive in service after drawing. Require another
         // native turn at the same cursor before observing the new scene.
         if !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
-            s.ordinary.is_some() || ipc.now_ms() < target { ready = false; continue }
+            s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
         if ready { return }
         ready = true
         r.invalidate(1)
@@ -248,6 +256,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
 
 priv fn check_frame(s: State, observation: Observation) -> bool {
     let name = observation.frame
+    if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
     if name == "map" || name == "map-narrow" {
         return s.tab == .Map && s.ctx.map == "map:ford" && (name != "map-narrow" || observation.width == 960)
@@ -329,21 +338,33 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     let saved: Option<client.Editor> = .None
     let original = ui.Id.none()
     let camera: Option<gmmap.Bookmark> = .None
-    for phase in walk() {
-        let id = handshake_step(mut driver, "window.${phase.name}")?
+    let first = wire.parse_request(ipc.read(mut driver, 20000)?)?
+    let phases = if first.method == "window.record-preview" { record_walk() } else { walk() }
+    for i in 0..phases.len() {
+        let phase = phases[i]
+        let method = "window.${phase.name}"
+        let id = if i == 0 {
+            if first.id.is_empty() || first.method != method { fail issue("probe.sequence") }
+            std.mem.take(mut first.id)
+        } else { handshake_step(mut driver, method)? }
         let steps: Vec<Observation> = []
         for action in phase.actions {
             let input = send_input(mut r, action)?
             if action is .Until(target) { revision = target }
             if action is .Save(_,target) { revision = target }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
-            advance(mut r, mut s, mut link, mut channel, revision, duration)?
             let name = if action is .Capture(shot) { shot.clone() } else { "" }
+            advance(mut r, mut s, mut link, mut channel, revision, duration, name)?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
-            if name == "notes" {
+            if name == "notes" || name == "record-writing" {
                 saved = .Some(client.input(s.c, s.active))
                 original = s.focus
+            }
+            if name == "record-card" || name == "record-dismissed" || name == "record-arrival" {
+                if s.focus != original || sample.focus != original.bits || saved != .Some(client.input(s.c, s.active)) {
+                    fail issue("probe.input-$name")
+                }
             }
             if name == "narrow" || name == "scaled" || name == "restored" || name == "quiet" ||
                 name == "filtered" || name == "back" {

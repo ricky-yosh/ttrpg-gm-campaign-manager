@@ -1,0 +1,81 @@
+namespace desktop;
+
+// A second closed sequence for the visible probe. The driver can select a
+// sequence but cannot pass node IDs, paths, text, or arbitrary input.
+priv fn record_walk() -> Vec<WalkPhase> {
+    let workspace = layout_parent(4).child("workspace")
+    let records = records_root()
+    let index = records.child("browser").child("index")
+    let body = records.child("session:twelve").child("body")
+    let note = body.child("text").child("line/0")
+    let linked = body.child("link/npc:mara").child("record")
+    let review = workspace.child("proposal-bar").child("review")
+    let accept = workspace.child("forms").child("review").child("sheet").child("decide").child("accept")
+    [
+        WalkPhase { name: "record-preview", actions: [
+            .Until(1), .Click(index.child("session:twelve")), .Click(note), .Type("Meet Mara before dawn."),
+            .Capture("record-writing"), .Hover(linked), .Capture("record-card"),
+            .Key(27,0), .Capture("record-dismissed"),
+        ] },
+        WalkPhase { name: "record-review", actions: [
+            .Capture("record-arrival"), .Click(index.child("npc:mara")), .Capture("record-offer"),
+            .Press(review), .Capture("record-comparison"),
+        ] },
+        WalkPhase { name: "record-accept", actions: [
+            .Press(accept), .Until(2), .Capture("record-accepted"),
+            .Click(index.child("session:twelve")), .Capture("record-return"),
+        ] },
+    ]
+}
+
+// Do not substitute a sleep for an owner reply. The ordinary time limit
+// still applies. Observe the scene on a subsequent native turn.
+priv fn record_ready(s: State, name: str) -> bool {
+    if name == "record-card" {
+        let text = gmforms.card_text(s.forms, s.c)
+        return !text.is_empty() && text != "Loading"
+    }
+    if name == "record-arrival" { return !s.proposals.offers.is_empty() }
+    if name == "record-comparison" {
+        let .Some(p) = s.proposals.panel else { return false }
+        return p.detail.is_some() || !p.message.is_empty()
+    }
+    if name == "record-accepted" {
+        return s.proposals.pending.is_none() && s.proposals.offers.is_empty()
+    }
+    true
+}
+
+priv fn check_record(s: State, observation: Observation) -> bool {
+    let name = observation.frame
+    let .Some(draft) = client.draft(s.c, s.active, "session:twelve") else { return false }
+    if !draft.local.contains("Meet Mara before dawn.") || draft.base.version != "1" ||
+        draft.incoming.is_some() || observation.draftCount != 1 || s.tab != .Records ||
+        !observation.windowFocused || observation.player != "stopped" { return false }
+    let target = gmforms.selected(s.forms)
+    if name == "record-writing" || name == "record-card" || name == "record-dismissed" || name == "record-arrival" {
+        if target != "session:twelve" || !s.typing || s.proposals.panel.is_some() { return false }
+        if name == "record-card" {
+            return gmforms.card_node(s.forms) == gmforms.link_body(s.forms).child("link/npc:mara").child("record") &&
+                gmforms.card_text(s.forms, s.c) == "GM only · NPC\nMara Venn\nOld Watermill\nMiller"
+        }
+        if name == "record-arrival" && (s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara") {
+            return false
+        }
+        return !gmforms.has_preview(s.forms)
+    }
+    if gmforms.has_preview(s.forms) || s.proposals.pending.is_some() { return false }
+    if name == "record-return" { return target == "session:twelve" && s.c.cache.cursor == 2 }
+    if target != "npc:mara" { return false }
+    if name == "record-offer" { return s.proposals.panel.is_none() && s.proposals.offers.len() == 1 }
+    if name == "record-comparison" {
+        let .Some(p) = s.proposals.panel else { return false }
+        let .Some(detail) = p.detail else { return false }
+        if !proposal_ready(s, p, true) || detail.fields.len() != 1 || detail.summary.target != target { return false }
+        let f = detail.fields[0]
+        return f.name == "text" && f.base == "Miller" && f.current == "Miller" &&
+            f.proposed == "Head miller" && f.result == "Head miller"
+    }
+    name == "record-accepted" && s.c.cache.cursor == 2 && s.proposals.offers.is_empty() &&
+        s.proposals.panel.is_none() && s.notice == "Change accepted · Saved"
+}
