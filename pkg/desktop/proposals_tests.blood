@@ -420,7 +420,8 @@ test "Records controls are reachable by keyboard and assistive activation withou
 
 test "decision marker recovers only through a fresh trusted receipt lookup in the same account and epoch" {
     provide { std.sys.Host, vault.Native } {
-        let temp = std.r#test.TempDir.new_in("/private/tmp", "proposal-key")?
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "proposal-key")?
         defer std.r#test.TempDir.close(move temp)?
         let root = temp.join("state")?
         let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
