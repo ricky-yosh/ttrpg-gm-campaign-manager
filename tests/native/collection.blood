@@ -35,6 +35,12 @@ priv fn collection_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert inventory(t.path) == keep.n(unused,data.len())
     let held = publish_and_pause(mut t)
     let head = t.data.get("state.head")
+    // Even an inline upload is pinned to its data connection. The
+    // collection shim cannot fail a directory sync until it removes art.
+    collect(mut t,0,keep.n(unused,data.len()))
+    assert t.status() == held && t.data.get("state.head") == head
+    t.quiet()
+    assert t.data.call("media.release",obj().s("digest",unused)) == obj()
     t.control.deny("media.collect",obj(),"storage.write_failed")
     assert inventory(t.path) == keep && t.status() == held
     t.quiet()
