@@ -237,7 +237,7 @@ test "the rail, active tool and unavailable instrument retain separate ink, focu
             assert scene.rect_of(id.child("mark")).is_some() == selected
             if selected {
                 assert st.bg == appearance(s.theme, if name == "tool" { .Active } else { .Selected }).bg
-            } else { assert st.bg.is_none() }
+            } else { assert st.bg == .Some(ui.Color.clear()) }
             assert_contrast(st.color, if selected { st.bg } else { sheet.bg })
             if name == "denied" {
                 assert scene.control(hit).is_none() && scene.a11y.speak(hit).contains("Conceal fog")
