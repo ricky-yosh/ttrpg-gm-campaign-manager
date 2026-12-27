@@ -183,6 +183,9 @@ priv fn capture_input(s: State, mut r: ui.app.Runner<u64, Msg>, id: u64, editor:
 
 priv fn restore_input(mut s: State, mut r: ui.app.Runner<u64, Msg>, host: Host)
     needs { ui.WindowHost } {
+    // Access may have changed since Rune built the last private frame.
+    // Do not consume an editor's pending input against that old scene.
+    if !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated { return }
     let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
     let .Some(saved) = s.hosts.focus.remove(editor) else { return }
     let .Some(index) = r.find_slot(host.id) else { s.hosts.focus.insert(editor, move saved); return }
