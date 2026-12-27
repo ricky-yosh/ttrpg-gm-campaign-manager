@@ -1,4 +1,4 @@
-"""Build or verify the single-change Stage counterexample outside the product."""
+"""Build or verify single-change Presenter counterexamples outside the product."""
 
 from hashlib import sha256
 import json
@@ -12,6 +12,12 @@ BLOOD = ROOT / "scripts/blood"
 OWNER = Path("pkg/presenter/owner.blood")
 STAGE = b"        stage(mut p, stage_request(params)?, candidate, rows, digest, false)?\n"
 EARLY = b'        if p.next.image.pixels == "ffffff0000ff0000ff0000ff" { promote(mut p, "publish", now)? }\n'
+RECEIVER = Path("pkg/presenter/receiver.blood")
+DECODE = b"    let bytes = std.text.from_hex(r.incoming.pixels) catch { std.Malformed { .. } => fail delivery() }\n"
+PIXEL = b"    if c.width == 4 && c.height == 4 && c.motion.is_some() { bytes[45] = 255 }\n"
+RETIRED = b"    if c.generation != r.generation || (c.frame != 0 && c.frame <= r.retired) { return Display {} }\n"
+LATE = (b"    if c.motion.is_some() && c.frame == 2 && r.number == 2 && r.retired == 2 && r.sequence == 1 {\n"
+        b"        r.number = 1\n        r.retired = 0\n    }\n")
 FLAGS = ["build", "labowner.main", "--dev"]
 
 
@@ -48,38 +54,51 @@ def compile_one(directory, binary, expected):
 
 def main(mode, target):
     control = target / "control/campaign-lab-owner"
-    premature = target / "premature/campaign-lab-owner"
-    manifest = premature.with_name("sources.json")
     clean = inputs(ROOT)
-    original = checked(ROOT / OWNER)
-    if original.count(STAGE) != 1 or EARLY in original:
-        sys.exit("Expected one ordinary Stage dispatch in the clean owner")
-    changed = original.replace(STAGE, STAGE + EARLY)
-    planted = {**clean, str(OWNER): sha256(changed).hexdigest()}
+    work = Path.cwd()
     if mode == "--build":
-        work = Path.cwd()
         if work.parent != ROOT / "build" or not work.name.startswith("trial-probe-"):
             sys.exit("Expected a disposable trial-probe directory")
         compile_one(work, control, clean)
-        (work / OWNER).write_bytes(changed)
-        compile_one(work, premature, planted)
     elif mode != "--verify":
         sys.exit("Expected --build or --verify")
     compiler = subprocess.check_output([BLOOD, "--compiler-path"], text=True).strip()
-    record = {
-        "path": str(OWNER), "insertion": EARLY.decode(), "flags": FLAGS,
-        "clean": clean[str(OWNER)], "planted": planted[str(OWNER)],
-        "workspace": fingerprint(clean), "variant": fingerprint(planted),
-        "cleanBinary": sha256(checked(control)).hexdigest(),
-        "plantedBinary": sha256(checked(premature)).hexdigest(),
-        "compiler": sha256(checked(Path(compiler).resolve())).hexdigest(),
-    }
-    if record["cleanBinary"] == record["plantedBinary"] or inputs(ROOT) != clean:
-        sys.exit("Indistinguishable binaries or source drift")
-    if mode == "--build":
-        manifest.write_text(json.dumps(record, sort_keys=True) + "\n")
-    elif json.loads(checked(manifest)) != record:
-        sys.exit("Generated replay refused due to input drift")
+    binaries = {sha256(checked(control)).hexdigest()}
+    for name, source, anchor, insertion, before in (
+        ("premature", OWNER, STAGE, EARLY, False),
+        ("outside", RECEIVER, DECODE, PIXEL, False),
+        ("retired", RECEIVER, RETIRED, LATE, True),
+    ):
+        original = checked(ROOT / source)
+        if original.count(anchor) != 1 or insertion in original:
+            sys.exit(f"Expected one unmodified {name} insertion point")
+        changed = original.replace(anchor, insertion + anchor if before else anchor + insertion)
+        planted = {**clean, str(source): sha256(changed).hexdigest()}
+        binary = target / name / "campaign-lab-owner"
+        manifest = binary.with_name("sources.json")
+        if mode == "--build":
+            # Refuse links back to the checkout. Every mutant starts clean.
+            copy = work / source
+            if copy.stat().st_nlink != 1 or inputs(work) != clean:
+                sys.exit("Expected a private copy of the clean sources")
+            copy.write_bytes(changed)
+            compile_one(work, binary, planted)
+            copy.write_bytes(original)
+        record = {
+            "path": str(source), "insertion": insertion.decode(), "flags": FLAGS,
+            "clean": clean[str(source)], "planted": planted[str(source)],
+            "workspace": fingerprint(clean), "variant": fingerprint(planted),
+            "cleanBinary": sha256(checked(control)).hexdigest(),
+            "plantedBinary": sha256(checked(binary)).hexdigest(),
+            "compiler": sha256(checked(Path(compiler).resolve())).hexdigest(),
+        }
+        if record["plantedBinary"] in binaries or inputs(ROOT) != clean:
+            sys.exit("Indistinguishable binaries or source drift")
+        binaries.add(record["plantedBinary"])
+        if mode == "--build":
+            manifest.write_text(json.dumps(record, sort_keys=True) + "\n")
+        elif json.loads(checked(manifest)) != record:
+            sys.exit("Generated replay refused due to input drift")
 
 
 if __name__ == "__main__":

@@ -49,8 +49,8 @@ case "$1" in
         exit
         ;;
     generated)
-        # One test-only counterexample. The inherited GM, real transport,
-        # decoder and acknowledgements are unchanged. Never patch the checkout.
+        # One controlled change per build. The inherited GM and transport
+        # are unchanged. Never patch the checkout.
         cp "$root/workspace.blood" "$root/package.lock" .
         cp -R "$root/pkg/." pkg/
         cp -R "$root/cmd/." cmd/

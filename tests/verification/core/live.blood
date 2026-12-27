@@ -11,7 +11,7 @@ pub enum LiveStep {
     SampleOne, SampleTwo, Corner, Note, Denied, Stale, Cancel, Release, Duplicate,
     BeforeRelease, HoldImage, HoldAck, Pause, Blank,
     Image, Name, Alias, Replace, Reset, Return,
-    Republish, Stop, Arm, Fresh,
+    Republish, Stop, Arm, Fresh, RetiredPacket,
 }
 
 priv fn ending(path: Vec<LiveStep>) -> Vec<LiveStep> {

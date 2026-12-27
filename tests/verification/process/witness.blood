@@ -135,7 +135,7 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
             captures = captures.put(label,report)
         }
         if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" ||
-            kind == "mill-witness" || kind == "live-witness" {
+            kind == "mill-witness" || kind == "live-witness" || kind == "outside-witness" || kind == "retired-witness" {
             assert !archive.has(kind)
             archive = archive.put(kind,record.get("value"))
         }
@@ -166,6 +166,12 @@ priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.
             let events = traces.at(i).get("trace")
             assert events.len() == steps.len()
             for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }
+        }
+    }
+    for kind in ["outside","retired"] {
+        if cases.contains(kind) {
+            assert inputs.get(kind) == fault_plan(kind)
+            check_fault(kind,archive.get("$kind-witness"))
         }
     }
     if cases.contains("live") {
@@ -234,5 +240,19 @@ priv fn pilot_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs 
         .s("flags","labowner --dev, campaign --release").n("seed",WALK_SEED)
         .n("maximumActions",verification.MAX_ACTIONS).n("shrinkBudget",SHRINK_BOUND)
         .put("onlyChange",deployment).s("command","scripts/test.sh --trial generated")
-    inputs.put("generation",repeatable)
+    let controls = obj()
+    for variant in ["outside","retired"] {
+        let pin = json(read(probe("$variant/sources.json")))
+        assert pin.text("path") == "pkg/presenter/receiver.blood"
+        assert pin.text("clean") == file_sha("${base()}/pkg/presenter/receiver.blood")
+        assert pin.text("planted") != pin.text("clean")
+        for key in ["compiler","flags","cleanBinary","workspace"] {
+            assert pin.get(key) == deployment.get(key)
+        }
+        assert pin.text("plantedBinary") == hashes.text("trials/$variant/campaign-lab-owner")
+        assert pin.text("plantedBinary") != pin.text("cleanBinary") && pin.text("variant") != pin.text("workspace")
+        controls = controls.put(variant,pin)
+    }
+    assert controls.get("outside").text("plantedBinary") != controls.get("retired").text("plantedBinary")
+    inputs.put("generation",repeatable.put("receiverProbes",controls))
 }

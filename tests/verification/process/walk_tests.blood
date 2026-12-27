@@ -134,3 +134,35 @@ test "J3-T.5 live tapes pin the two gestures, all six fence orders, rearm and ca
     assert sites == strings(plan.get("selected").column("site"))
     for required in live_sites() { assert sites.contains(required) }
 }
+
+test "separate Live counterexamples require replayable actions, draws and domains with removable unrelated work" {
+    for kind in ["outside","retired"] {
+        let plan = fault_plan(kind)
+        let original = plan.get("original")
+        let .Some(path) = decode_fault(kind,original) else { assert false; return }
+        assert path.len() == fault_core(kind).len()+2 && path.contains(.Denied) && path.contains(.Note)
+        let other = if kind == "outside" { "retired" } else { "outside" }
+        assert decode_fault(other,original).is_none() && decode_live(original).is_none()
+        assert decode_fault(kind,original.put("draws",array([]))).is_none()
+        assert decode_fault(kind,original.n("seed",original.num("seed")+1)).is_none()
+        assert decode_fault(kind,original.put("actions",array([]))).is_none()
+        assert decode_fault(kind,original.s("token",original.text("token").replace("bt1_","bt0_"))).is_none()
+        let extra = std.tape.decode_token(original.text("token"))?
+        extra.draws.push(0)
+        let surplus = std.Tape.replaying_strict(extra.draws)
+        assert fault_walk(mut surplus,kind).is_none()
+        let trace = fault_core(kind)
+        let draws = Vec.filled<u64>(trace.len(),0)
+        let smallest = std.Tape.replaying_strict(draws)
+        assert fault_walk(mut smallest,kind) == .Some(trace.clone())
+        let end = fault_signature(kind)
+        assert end.text("actual") != end.text("expected")
+        if kind == "retired" {
+            assert trace[2] is .Pause && trace[3] is .RetiredPacket
+            assert end.text("expected") == bridge(BRIDGE,1,true).pixels
+        } else {
+            assert end.text("expected")[0..90] == end.text("actual")[0..90]
+            assert end.text("actual").ends_with("ff2c2d")
+        }
+    }
+}

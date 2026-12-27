@@ -24,8 +24,9 @@ Full integration includes it. The [driver profile](process/profile.blood)
 combines the fixed socket adapter and this model only in a disposable
 workspace. The fixed trials still build without the generator.
 
-The [probe](probe.py) builds paired laboratory owners, planting one
-premature Stage delivery in the second copy. The [walk](process/pilot.blood)
+The [probe](probe.py) builds an unmodified laboratory control and three
+separately pinned faults in disposable copies. The first plants a
+premature Stage delivery. The [walk](process/pilot.blood)
 compares owner state and receiver bytes after each action. The
 [witness](process/witness.blood) saves the first mismatch, original and
 reduced tapes, actions and replay tokens alongside the native run.
@@ -57,16 +58,24 @@ The private placement may move without staling review. Reordering the
 included leaves invalidates it even after Undo restores the stack. Reverse
 the erasure, renew eligibility, review again and deliver exactly once.
 
-Filter with `--case coverage`, `--case stage-leak`, `--case ferry` or
-`--case watermill`. Repeat the same selection after `--replay run-XXXXXXXX`.
-See the [process criteria](../../docs/architecture/presenter-checks.md#qualification-and-replay).
+The [Live walk](process/live_walk.blood) adds bounded movement,
+fog, fences, Blank, fresh publication and [portrait pixels](../native/portrait_oracle.blood).
+The [two receiver faults](process/fault_trial.blood) change one pixel
+outside the approved movement or swap a held packet after Pause. For
+each failure [shrink](process/fault_witness.blood) to the same signature,
+repeat twice on fresh copies and require a clean control. Reject changed
+inputs and invalid tokens before running the adapter.
+
+Filter with `--case` and one of `stage-leak`, `coverage`, `ferry`, `watermill`,
+`live`, `outside` or `retired`. Repeat the same selection after
+`--replay run-XXXXXXXX`. See the [process criteria](../../docs/architecture/presenter-checks.md#qualification-and-replay).
 
 ## Evidence boundary
 
-The finite still model does not cover public drag or reveal samples, deliberate
-Blank, portrait return or native display loss. Keep these fixtures and tapes
-reproducible. Use a separately pinned extension for [J3-T.5](../../docs/architecture/presenter-checks.md#qualification-and-replay)
-and [check physical output](../../docs/architecture/display.md) independently.
+The [Live extension](core/live.blood) leaves the finite still model and
+its tape domain intact. Count only the generated actions and orders
+observed on the named build. Check [physical output](../../docs/architecture/display.md)
+and timing independently.
 
 - [The model](model.blood) uses the two opaque 2×2 images from
   [clue-v1](../../docs/architecture/presenter-checks.md). A generation and a
