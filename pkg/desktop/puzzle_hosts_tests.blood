@@ -789,6 +789,149 @@ test "sibling close during a puzzle save keeps its dirty prompt after confirmati
     close_sibling_during_save(true)?
 }
 
+// Capture a real Rune button without applying its callback until a later turn.
+priv fn hold_prompt(mut held: Option<Msg>, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert held.is_none()
+    held = .Some(move msg)
+    move cmds
+}
+
+priv fn delayed_prompt(s: State, button: str) -> Msg fails { contract.Problem } {
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+    let field = ui.key("root").child("status").child(button)
+    assert scene.rect_of(field).is_some()
+    let held: Option<Msg> = .None
+    scene.input_with(mut held, .Activate(field), { _, mut v => command_view(s, mut v) }, hold_prompt)
+    held.take() ?? fail issue("missing.prompt")
+}
+
+test "a quit decision cannot outlive Keep editing or dismiss another prompt" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    client.edit_for(mut s.c, editor, "session:s", r#"{"name":"Inn A"}"#)?
+    let work = s.c.drafts.clone()
+    layout_close(mut s, editor, mut cmds)
+    let cancel = delayed_prompt(s, "cancel")?
+    on(mut s, .Close, mut cmds)
+    let leave = delayed_prompt(s, "close")?
+    let keep = delayed_prompt(s, "keep")?
+    on(mut s, keep.clone(), mut cmds)
+    assert !s.closeAsked && s.askEditor == editor && cmds.is_empty()
+    on(mut s, .Close, mut cmds)
+    on(mut s, move leave, mut cmds)
+    assert cmds.is_empty() && s.closeAsked && s.askEditor == editor
+    on(mut s, keep.clone(), mut cmds)
+    assert s.closeAsked && s.askEditor == editor
+    on(mut s, move cancel, mut cmds)
+    assert s.closeAsked && s.askEditor == editor
+    on(mut s, .Cancel, mut cmds)
+    on(mut s, move keep, mut cmds)
+    assert !s.closeAsked && s.askEditor == editor && cmds.is_empty()
+    assert s.c.drafts == work && s.table.current == held && s.ordinary.is_none()
+}
+
+test "a quit decision cannot lose a newer record draft in another editor" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    open_puzzle_setup(mut s)
+    client.edit_for(mut s.c, 4, "session:s", r#"{"name":"Inn A"}"#)?
+    on(mut s, .Close, mut cmds)
+    let old = delayed_prompt(s, "close")?
+    let revision = client.draft_revision(s.c, editor)
+    client.edit_for(mut s.c, 4, "session:s", r#"{"name":"Inn B"}"#)?
+    let work = s.c.drafts.clone()
+    on(mut s, move old, mut cmds)
+    assert cmds.is_empty() && s.closeAsked && client.draft_revision(s.c, editor) == revision
+    let fresh = delayed_prompt(s, "close")?
+    on(mut s, fresh.clone(), mut cmds)
+    assert cmds.pop() is .Some(.Quit) && cmds.is_empty()
+    on(mut s, move fresh, mut cmds)
+    assert !s.closeAsked && cmds.is_empty()
+    assert s.c.drafts == work && gmpuzzle.dirty_for(s.puzzle, editor)
+    assert s.table.current == held && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "a quit decision cannot discard a plan edited before it was parked" {
+    let s = editor_pair()?
+    let record = s.active
+    let map = ticket(s, 1, gmlayout.editors(s.layout)[1])
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(map, .Authoring), mut cmds)
+    on(mut s, .Native(map, .Plan(.Tool("New building"))), mut cmds)
+    on(mut s, .Native(map, .Plan(.Edit {
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "Mill" },
+    })), mut cmds)
+    assert s.active == map.editor && plan_dirty(s, map.editor) && s.c.drafts.is_empty()
+    on(mut s, .Close, mut cmds)
+    let old = delayed_prompt(s, "close")?
+    let serial = client.draft_serial(s.c)
+    on(mut s, .Native(map, .Plan(.Edit {
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "West Mill" },
+    })), mut cmds)
+    assert client.draft_serial(s.c) > serial
+    assert gmlayout.activate(mut s.layout, record) && editor_activate(mut s, record)
+    on(mut s, move old, mut cmds)
+    assert s.closeAsked && cmds.is_empty() && plan_dirty(s, map.editor) && !plan_dirty(s, record)
+    assert s.c.drafts.is_empty() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "a quit decision preserves detached puzzle composition without switching editors" {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    open_puzzle_setup(mut s)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    remount(mut s.hosts, editor)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    s.hosts.entries[1].info = ui.WindowInfo { w: 640.0, h: 680.0, focused: true }
+    materialize(mut s)
+    let side = s.hosts.entries[1]
+    let scene = ui.Scene.open<Msg>(2048, 640.0, 680.0)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
+    let field = puzzle_scope(editor).child("setup").child("name")
+    scene.input_with(mut s, .Focus(field), puzzle_side, command_input)
+    scene.input_with(mut s, .Commit { text: "Gate", composed: false }, puzzle_side, command_input)
+    let _ = capture_editors(mut s, side, scene)
+    assert s.active == editor && gmlayout.active(s.layout) == 4
+    on(mut s, .Close, mut cmds)
+    let setup = delayed_prompt(s, "close")?
+    let serial = client.draft_serial(s.c)
+    scene.input_with(mut s, .Commit { text: "house", composed: false }, puzzle_side, command_input)
+    assert !client.composing(s.c, editor) && client.draft_serial(s.c) > serial
+    on(mut s, move setup, mut cmds)
+    assert s.closeAsked && cmds.is_empty() && s.active == editor
+    let prior = delayed_prompt(s, "close")?
+    scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, puzzle_side, command_input)
+    let _ = capture_editors(mut s, side, scene)
+    assert client.composing(s.c, editor)
+    on(mut s, move prior, mut cmds)
+    assert s.closeAsked && cmds.is_empty()
+    let main = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer main.close()
+    for escape in [false, true] {
+        main.invalidate()
+        let _ = main.step_with(s, mut shell, ui.OutlineText {}, command_view)
+        let keep = ui.key("root").child("status").child("keep")
+        assert main.rect_of(keep).is_some()
+        if escape { main.input_with(mut s, .Key { key: .Escape }, command_view, command_input) }
+        else { main.input_with(mut s, .Activate(keep), command_view, command_input) }
+        assert !s.closeAsked && s.active == editor && scene.focused() == field
+        assert client.input(s.c, editor).composition == "ゆき" && gmpuzzle.dirty_for(s.puzzle, editor)
+        if !escape { on(mut s, .Close, mut cmds) }
+    }
+    assert s.table.current == held && s.c.drafts.is_empty() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
 test "a detached puzzle owns its replies and result while a sibling keeps its unsent setup" {
     let s = puzzle_split()?
     let held = s.table.current.clone()
@@ -845,15 +988,27 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     scene.input_with(mut s, .Activate(board.child("finish")), puzzle_side, command_input)
     let .Some(finish) = s.privateCall.take() else { assert false; return }
     assert finish.method == "puzzle.finish" && finish.editor == editor && editor_activate(mut s, 4)
+    let quit = ui.Cmds.new<Msg>()
+    on(mut s, .Close, mut quit)
+    let old = delayed_prompt(s, "close")?
     editor_reply(mut s, finish.editor, finish.space, finish.port, gmview.Reply {
         method: finish.method, value: r#"{"session":"","turn":0,"lights":0,"solved":false}"#,
     })
     assert s.active == 4 && !gmpuzzle.busy(s.puzzle) && gmpuzzle.dirty_for(s.puzzle, editor)
+    // The Finish reply added an unsaved result in a different window.
+    on(mut s, move old, mut quit)
+    assert s.closeAsked && quit.is_empty()
+    let beforeEdit = delayed_prompt(s, "close")?
+    let serial = client.draft_serial(s.c)
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
     let result = scope.child("note").child("result")
     scene.input_with(mut s, .Focus(result), puzzle_side, command_input)
     scene.input_with(mut s, .Commit { text: " 私", composed: false }, puzzle_side, command_input)
+    assert !client.composing(s.c, editor) && client.draft_serial(s.c) > serial
+    on(mut s, move beforeEdit, mut quit)
+    assert s.closeAsked && quit.is_empty() && s.active == editor
+    on(mut s, .Cancel, mut quit)
     let host = s.hosts.entries[1]
     let (_, owner) = capture_editors(mut s, host, scene)
     assert owner == editor && editor_focus(s, editor) == result && client.input(s.c, editor).focus == "puzzle/result"
