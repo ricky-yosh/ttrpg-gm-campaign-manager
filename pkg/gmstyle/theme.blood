@@ -23,7 +23,8 @@ priv const LINE: ui.tokens.TokColor = ui.tokens.TokColor { ix: 257 }
 priv const WASH: ui.tokens.TokColor = ui.tokens.TokColor { ix: 258 }
 
 /// Register this family on the private Runner before it opens any windows.
-pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "serif" } }
+/// Rune registers exact family names. A Fontconfig alias silently falls back to sans.
+pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu Serif" } }
 
 @derive(Copy, std.Eq)
 pub enum Role {
