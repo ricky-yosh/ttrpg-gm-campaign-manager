@@ -178,6 +178,19 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
     }
 }
 
+/// A floating sheet occludes pointer input only within its own bounds.
+/// Keep placement wrappers transparent so the canvas around it stays usable.
+pub fn floating<M>(mut v: ui.View<M>, t: Theme) -> ui.StyleId {
+    let panel = appearance(t, .Panel)
+    let edge = appearance(t, .Button)
+    v.style(ui.Style {
+        overlay: true, blocks_input: true, snap_children: true, transition: .Snap,
+        border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
+        border_w: edge.border_w, radius: edge.radius * 2.0,
+        shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.18, ..panel
+    })
+}
+
 pub fn style<M>(mut v: ui.View<M>, t: Theme, role: Role) -> ui.StyleId {
     v.style(appearance(t, role))
 }

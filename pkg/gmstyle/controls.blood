@@ -99,20 +99,48 @@ pub fn text<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, role: Role) {
 /// Only the named button owns a hit target and VoiceOver action. The
 /// decorative system symbol and selected indicator never enter traversal.
 pub fn icon<M>(mut v: ui.View<M>, t: Theme, key: str, symbol: str, name: str, selected: bool, size: f32, move msg: M) {
+    icon_control(mut v, t, key, symbol, name, if selected { .Selected } else { .Tool }, selected, size, move msg)
+}
+
+@derive(Copy)
+pub struct Instrument {
+    pub selected: bool = false,
+    pub disabled: bool = false,
+}
+
+/// Use the stronger selected state for the active instrument on a canvas.
+/// A disabled tool keeps its name and position, without an action route.
+pub fn tool<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: str,
+    state: Instrument, size: f32, move msg: M) {
+    let role = if state.disabled { Role.Disabled } else if state.selected { Role.Active } else { Role.Tool }
+    icon_control(mut v, t, key, mark, name, role, state.selected, size, move msg)
+}
+
+priv fn icon_control<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: str,
+    role: Role, selected: bool, size: f32, move msg: M) {
     let stack = v.open_stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size } })
     defer v.end(move stack)
-    let st = appearance(t, if selected { .Active } else { .Tab })
+    let st = appearance(t, role)
+    if !selected || role == .Disabled { st.bg = .None }
     let ink = st.color ?? ui.Color.clear()
     st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
     st.pad = ui.Insets.zero()
-    st.focus_for = v.scope_id().child("action")
-    st.pressed_bg = st.hover_bg
-    v.button_box("action", name, .Fill, .Fill, v.style(st), move msg)
-    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    let flags = if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    if role == .Disabled {
+        st.border_w = 0.0
+        v.text_box("action", name, .Fill, .Fill, v.style(st))
+        v.describe(flags | ui.DISABLED, "")
+    } else {
+        st.focus_for = v.scope_id().child("action")
+        // The glyph ink is fixed, including while the button is pressed.
+        st.pressed_bg = st.hover_bg
+        v.button_box("action", name, .Fill, .Fill, v.style(st), move msg)
+        v.describe(flags, "")
+    }
     let side = size * 0.55
     v.col("glyph", ui.Box { h: .Fill, pad: ui.Insets.all((size - side) / 2.0) }) { mut v =>
         v.decorative()
-        v.system_symbol("icon", symbol, side, side * 0.9, ui.FACE_MEDIUM, .Color { color: ink })
+        symbol(mut v, "icon", mark, side, ink)
     }
     if selected {
         let line = v.style(ui.Style { bg: .Some(ink) })

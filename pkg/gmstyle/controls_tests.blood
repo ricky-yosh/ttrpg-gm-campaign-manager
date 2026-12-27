@@ -199,3 +199,62 @@ test "wrapping confirmations and selections have a painted surface, one target a
         assert s.hits == [1, 2]
     }
 }
+
+priv fn instruments(s: Sample, mut v: ui.View<u64>) {
+    let t = s.theme
+    let side = 36.0 * t.scale
+    v.row("bar", ui.Box { w: .Hug, style: floating(mut v, t), gap: t.gap }) { mut v =>
+        icon(mut v, t, "rail", "map", "Map", true, side, 1)
+        tool(mut v, t, "tool", "cursorarrow", "Move marker", Instrument { selected: true }, side, 2)
+        tool(mut v, t, "other", "hand.raised", "Pan board", Instrument {}, side, 3)
+        tool(mut v, t, "denied", "cloud", "Conceal fog", Instrument { disabled: true }, side, 4)
+    }
+}
+
+test "the rail, active tool and unavailable instrument retain separate ink, focus and input states" {
+    for pref in [Preferences {}, Preferences { contrast: true, scale: 2.0, reduced: true }] {
+        let s = Sample { theme: sea_glass(pref) }
+        let scene = ui.Scene.open<u64>(96, 480.0, 160.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, instruments)
+        let root = ui.key("bar")
+        let .Some(bar) = scene.slab.shown.find(root) else { assert false; return }
+        let sheet = scene.slab.shown.style[bar]
+        assert sheet.overlay && sheet.blocks_input && sheet.snap_children && sheet.shadow_blur > 0.0
+        for name in ["rail", "tool", "other", "denied"] {
+            let id = root.child(name)
+            let hit = id.child("action")
+            let .Some(node) = scene.a11y.node(hit) else { assert false; return }
+            let .Some(i) = scene.slab.shown.find(hit) else { assert false; return }
+            let st = scene.slab.shown.style[i]
+            let selected = name == "rail" || name == "tool"
+            assert ((node.flags & ui.SELECTED) != 0) == selected
+            assert ((node.flags & ui.DISABLED) != 0) == (name == "denied")
+            assert scene.rect_of(hit) == scene.rect_of(id)
+            assert scene.a11y.node(id.child("glyph").child("icon")).is_none()
+            assert scene.a11y.node(id.child("mark")).is_none()
+            assert scene.rect_of(id.child("mark")).is_some() == selected
+            if selected {
+                assert st.bg == appearance(s.theme, if name == "tool" { .Active } else { .Selected }).bg
+            } else { assert st.bg.is_none() }
+            assert_contrast(st.color, if selected { st.bg } else { sheet.bg })
+            if name == "denied" {
+                assert scene.control(hit).is_none() && scene.a11y.speak(hit).contains("Conceal fog")
+                scene.input_with(mut s, .Activate(hit), instruments, record)
+            } else {
+                assert node.role is .Button && st.focus_for == hit
+                assert_contrast(st.color, st.pressed_bg)
+                scene.input_with(mut s, .Focus(hit), instruments, record)
+                scene.input_with(mut s, .Key { key: .Space }, instruments, record)
+                assert scene.focused() == hit
+            }
+            let .Some(rect) = scene.rect_of(hit) else { assert false; return }
+            let x = rect.x + 0.5 * rect.w
+            let y = rect.y + 0.5 * rect.h
+            scene.input_with(mut s, .Down { x, y }, instruments, record)
+            scene.input_with(mut s, .Up { x, y }, instruments, record)
+        }
+        assert s.hits == [1, 1, 2, 2, 3, 3]
+    }
+}
