@@ -418,7 +418,7 @@ test "Records controls are reachable by keyboard and assistive activation withou
     assert s.proposals.pending.is_some() && s.ordinary.is_none() && s.press.is_none()
 }
 
-test "decision marker recovers only through a fresh trusted receipt lookup in the same account and epoch" {
+test "decision marker recovers only through a fresh trusted receipt lookup in the same installation and epoch" {
     provide { std.sys.Host, vault.Native } {
         let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
         let temp = std.r#test.TempDir.new_in(base, "proposal-key")?
@@ -446,6 +446,22 @@ test "decision marker recovers only through a fresh trusted receipt lookup in th
             restored.layoutScope = layout_scope("package", "c", "new-epoch")
             proposal_service(mut restored)
             assert restored.proposals.scope != first.proposals.scope && restored.proposals.pending.is_none()
+            // Keep the package, epoch, directory and old marker unchanged.
+            // Only the private installation identity differs after reinstall.
+            let install = "$root/installation"
+            let prior = std.sys.Fs.read_text(install)?
+            let other = if prior == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            } else { "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+            std.sys.write_text(install, other)?
+            let fresh = offer_window()?
+            fresh.layoutScope = first.layoutScope.clone()
+            fresh.proposals.scope = ""
+            proposal_service(mut fresh)
+            assert !fresh.proposals.storeBlocked && !fresh.proposals.scope.is_empty()
+            assert fresh.proposals.scope != first.proposals.scope && fresh.proposals.stored.is_empty()
+            assert fresh.proposals.pending.is_none() && std.sys.Fs.read_text(path)? == record
+            std.sys.write_text(install, prior)?
             let next = offer_window()?
             next.layoutScope = first.layoutScope.clone()
             next.proposals.scope = ""
