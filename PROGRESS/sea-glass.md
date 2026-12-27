@@ -44,3 +44,55 @@ pane](../docs/design/ui-images/workspaces/v3-09-single-map-pane.png) and
 `map-more.png`, `map-vertical.png` and `map-compact.png` in that directory.
 This run uses in-process replies and a single pane. The full narrow split,
 owner, Mac, accessibility and separate display checks remain open.
+
+## Shared controls
+
+On Debian 13 x86-64 with Blood 0.0.23 and offscreen Rune, the
+[mounted comparison](../pkg/desktop/appearance_tests.blood) at `cb273ff5`
+passed once with a modified radius, a local action override, dirty text,
+selection, composition, paused Live, reviewed Next and zero deliveries
+(`join4-ui.log`). At `1e2ee6a9`, the
+[symbol checks](../pkg/gmstyle/symbols_tests.blood) and the rest of the
+package tests passed. Independent review compared 16, 24, 32 and 48 px
+swatches with the [workspace](../docs/design/ux-workspaces.md#ux08)
+and [Live](../docs/design/ux-live.md#ux73) controls. The Linux Undo and
+Redo marks now have distinct directions. Final swatches were identical
+to those reviewed. See `Q58symbol-v4-swatch/capture-ynnl24av` in `dev-evidence/dev-studio`.
+
+At `bf43374e` all ten `scripts/test.sh pkg/gmstyle` checks
+passed with zero lint findings (`instrument-4.log`). The
+[control trial](../pkg/gmstyle/controls_tests.blood) sends pointer and
+Space input through the rendered button positions. It checks selection
+marks, focus, contrast and disabled actions at logical scales 1 and 2.
+
+Rune's default button fill differed between the window and the swatch.
+At `e4daeb9d` idle symbols explicitly preserve the underlying surface.
+Independent review compared `visual/ink-first` and `visual/ink-corrected`
+(`bf43374e` and `e935e11c`, same application sources as the fix for the
+latter). Undo now matches the rail pixels at both logical scales and Pan
+matches its panel. The host used a 1× backing scale throughout. See
+`instrument-swatch.log` and `instrument-5.log` (10/10, zero lint).
+Repeat in the full window and check Mac symbols, Retina and VoiceOver.
+
+## Activity recording
+
+At `cb273ff5`, `visual/arrival-1/recording.mp4` (1380 × 840,
+Linux 1×) recorded 49 frames from the running private window. Start
+with the pinned panel open and Follow off. Compare
+[UX-40 and UX-41](../docs/design/ux-activity.md#ux40) and
+[replay 24](../docs/design/README.md#d24). The GM typed in a session,
+selected text, then received a synthetic pin move through the incremental
+sync reader. Independent review found these differences.
+
+| Frames | Observed | Still needed |
+| --- | --- | --- |
+| 0–12 | The new row leaves the selection, draft and camera intact. | Quiet the repeated Join controls, competing search targets and large pin switch. |
+| 13–26 | Inspect exposes retained coordinates before the GM chooses Show on Map. | Distinguish the selected entry from commands. Keep both sides authorized. |
+| 27–38 | The two marker labels render on a user-requested Map tab. | Clarify two Back actions and the repeated replay affordance. |
+| 39–48 | Back returns to the session, restores the selection and keeps the draft. | Repeat after visual changes, with keyboard discovery, Follow on, clipping and lost access. |
+
+The single run checked held Live, reviewed Next and no output at each
+capture. See `sea_glass_walk_tests.blood`, `frames.tsv`, `captures.sha` and
+`clip-info.txt` in that directory. Capture-triggered redraws cannot
+measure animation timing or idle behavior. The fixture does not run a CLI
+subprocess, operate a separate player host or qualify a Mac.
