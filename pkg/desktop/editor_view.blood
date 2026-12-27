@@ -91,12 +91,40 @@ priv fn activity_parent(space: u64) -> ui.Id {
     ui.key("root").child("arrangement").child("history").index(space)
 }
 
+// Focus can move to a sibling while the chosen Map stays visible.
+// Recompute only the selected historical comparison for its own canvas.
+// An inactive editor never takes the active editor's live Follow effects.
+priv fn parked_replay(s: State, id: u64) -> Option<client.View> {
+    if id == 0 || id == s.active || gmactivity.replay_editor(s.activity) != .Some(id) ||
+        !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated ||
+        s.c.cache.stale || s.c.cache.blocked { return .None }
+    let host = activity_host(s)
+    let target = ticket(s, host, id)
+    let owner = if host == 1 { ticket(s, 1, 0) } else { target }
+    if !accepts(s, target) || !has_panel(s, owner) || !has_return(s, host, id) { return .None }
+    let .Some(e) = s.editors.get_view(id) else { return .None }
+    if e.unavailable || e.tab != .Map { return .None }
+    .Some(gmmap.view(e.board, s.c))
+}
+
+priv fn activity_content(s: State, mut v: ui.View<Msg>) {
+    if gmactivity.replay_editor(s.activity) is .Some(id) && parked_replay(s, id) is .Some(view) {
+        // The live row reservations still belong to this same panel.
+        let panel = gmview.Context { view:move view }
+        panel.view.reserved = s.ctx.view.reserved.clone()
+        panel.frame.inlineRows = s.ctx.frame.inlineRows.clone()
+        gmactivity.draw(s.activity, s.c, panel, mut v) { move m => .Panel(s.space, move m) }
+    } else {
+        gmactivity.draw(s.activity, s.c, s.ctx, mut v) { move m => .Panel(s.space, move m) }
+    }
+}
+
 priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
     if !panel(s) { return }
     let width = activity_width(s)
     let x = std.num.max(0.0, s.width - 32.0 - width)
     v.col_at("history", s.space, ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
-        gmactivity.draw(s.activity, s.c, s.ctx, mut body) { move m => .Panel(s.space, move m) }
+        activity_content(s, mut body)
     }
 }
 
@@ -114,7 +142,10 @@ priv fn draw_editor(s: State, id: u64, bounds: Body, pane: Pane, ctx: gmview.Con
         .Records => proposal_records(s, id, forms, ctx, bounds.w, mut v)
         .Map => {
             v.col("map", ui.Box.fill()) { mut view =>
-                gmmap.draw(board, s.c, ctx, mut view) { move m => .Board(move m) }
+                if parked_replay(s, id) is .Some(current) {
+                    let replay = gmview.Context { detail:gmactivity.detail(s.activity, s.c, current) }
+                    gmmap.draw(board, s.c, replay, mut view) { move m => .Board(move m) }
+                } else { gmmap.draw(board, s.c, ctx, mut view) { move m => .Board(move m) } }
             }
             if !bounds.notes && !bounds.plans { return }
             let side = if bounds.below { ui.Box.fill().with_h(.Fixed { pt: bounds.side }) }
