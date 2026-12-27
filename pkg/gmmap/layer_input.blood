@@ -59,6 +59,16 @@ priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg:
         return .None
     }
     if !client.ready(c) || !current(s, c, ctx) || !s.pending.method.is_empty() { return .None }
+    if msg is .Textures | .Texture(_) {
+        if s.layers.pane != .Brush || s.tool != .Paint || s.gesture.active || !s.layers.form.method.is_empty() {
+            return .None
+        }
+        let .Some(layer) = s.board.art.tree.layers.get_view(s.layers.layer) else { return .None }
+        if layer.kind != "terrain" { return .None }
+        if msg is .Texture(id) {
+            if !s.layers.choosingTexture || !s.board.art.sources.contains(id) { return .None }
+        }
+    }
     s.status = ""
     match move msg {
         .Select(id) => {
@@ -68,6 +78,15 @@ priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg:
         .SelectCopy(id) => {
             cancel(mut s)
             pick_copy(mut s, id)
+        }
+        .Textures => {
+            let show = !s.layers.choosingTexture
+            cancel(mut s)
+            s.layers.choosingTexture = show
+        }
+        .Texture(id) => {
+            cancel(mut s)
+            s.layers.source = move id
         }
         .SelectSource(id) => {
             cancel(mut s)
