@@ -43,7 +43,7 @@ test "Sea Glass resolves contrast, hover, focus and reduced motion in both priva
     let contrast = sea_glass(Preferences { scale: 1.5, contrast: true, reduced: true })
     assert regular.bank.len() == 1 && contrast.bank.len() == 1
     assert appearance(regular, .Chrome).bg != appearance(regular, .Panel).bg
-    for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled] {
+    for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled, .Link, .Tool, .Selected] {
         let a = appearance(regular, role)
         let b = appearance(contrast, role)
         assert a.font.size_pt < b.font.size_pt && b.transition is .Snap && b.snap_children
@@ -55,9 +55,33 @@ test "Sea Glass resolves contrast, hover, focus and reduced motion in both priva
             assert_contrast(st.pressed_color, st.pressed_bg)
         }
     }
-    for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title] {
+    for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title, .Document, .Section, .Reading, .Caption, .Brand] {
         assert_contrast(appearance(regular, role).color, appearance(regular, .Chrome).bg)
         assert_contrast(appearance(contrast, role).color, appearance(contrast, .Chrome).bg)
+    }
+}
+
+test "Sea Glass reading, navigation, selection and confirmation remain visually distinct at both scales" {
+    for pref in [Preferences {}, Preferences { contrast: true, scale: 2.0, reduced: true }] {
+        let t = sea_glass(pref)
+        let title = appearance(t, .Document)
+        let section = appearance(t, .Section)
+        let body = appearance(t, .Reading)
+        let meta = appearance(t, .Caption)
+        let pick = appearance(t, .Selected)
+        assert title.font.face == ui.FACE_USER && section.font.face == ui.FACE_USER && body.font.face != ui.FACE_USER
+        assert title.font.size_pt > section.font.size_pt && section.font.size_pt > body.font.size_pt
+        assert body.font.size_pt > meta.font.size_pt && meta.font.size_pt >= 13.0 * t.scale
+        assert pick.bg == appearance(t, .Inset).bg && pick.bg != appearance(t, .Confirm).bg
+        assert pick.bg != appearance(t, .Tab).bg && pick.color != appearance(t, .Confirm).color
+        assert appearance(t, .Rule).bg != appearance(t, .Panel).bg
+        for role in [Role.Tab, .Link, .Tool, .List, .Selected] {
+            assert appearance(t, role).border_w == 0.0
+        }
+        for role in [Role.Reading, .Link, .Caption, .Document, .Section] {
+            assert_contrast(appearance(t, role).color, pick.bg)
+            assert_contrast(appearance(t, role).color, appearance(t, .Panel).bg)
+        }
     }
 }
 

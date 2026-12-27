@@ -71,6 +71,7 @@ priv fn editor_pair() -> State fails { contract.Problem } {
     s.hosts.entries[0].info.focused = true
     let body = std.json.encode(maps.MapRecord { name: "Mill", width: 64, height: 64 })
     s.c.cache.rows.insert("map:m", contract.Row { id: "map:m", version: "1", body })
+    refresh(mut s)
     gmforms.select(mut s.forms, s.c, "session:s")?
     bind_editor(mut s)
     let area = layout_area(s)
@@ -123,8 +124,25 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     let serial = s.serial
     assert input.focus == "session:s/name/0" && input.anchor == 5 && input.caret == 4
     assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("InnAB")
-    let original = shown_style(scene, compare)?
+    let baseline = shown_style(scene, compare)?
     let rect = scene.rect_of(field)
+    // One semantic edit with no accessibility preference change. An
+    // already-mounted editor must not keep its previous copy of the bank.
+    let beforeMap = shown_style(scene, more)?
+    let metrics = gmstyle.Metrics { radius: 10 }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, metrics)
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let original = shown_style(scene, compare)?
+    assert baseline.radius == 6.0 && beforeMap.radius == 6.0
+    assert original == ui.Style { radius: 10.0, ..baseline }
+    assert shown_style(scene, more)? == ui.Style { radius: 10.0, ..beforeMap }
+    assert scene.focused() == field && scene.rect_of(field) == rect
+    assert scene.eph.selection is .Some(range) && range.field == field && range.anchor == 5 && range.head == 4
+    assert s.c.drafts == drafts && s.layout.tree == layout && client.input(s.c, editor) == input
+    assert accepts(s, mountedRecord) && accepts(s, mountedMap) && !accepts(s, stale)
+    assert_held(s, mut h)
     for prefs in [routing.Preferences {}, routing.Preferences { contrast: true },
         routing.Preferences { scale: 1.5, differentiate: true, reduced: true }, routing.Preferences {}] {
         s.changed = false
@@ -138,6 +156,7 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
         let primary = shown_style(scene, save)?
         assert a.bg == b.bg && a.color == b.color && a.font == b.font && a.hover_bg == b.hover_bg
         assert a.focus_for == compare && b.focus_for == more
+        assert a.radius == 10.0 && b.radius == 10.0 && primary.radius == 10.0
         assert (a.bg != original.bg) == (prefs.contrast || prefs.differentiate)
         assert a.font.size_pt == original.font.size_pt * prefs.scale
         assert primary.bg == gmstyle.appearance(layout_theme(s), .Confirm).bg && primary.bg != a.bg
@@ -207,6 +226,7 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert opened.role is .Button && (opened.flags & ui.EXPANDED) != 0 && (opened.flags & ui.SELECTED) == 0
     let local = shown_style(scene, compare)?
     assert local.color == gmstyle.appearance(layout_theme(s), .Command).color && local.color != original.color
+    assert local.radius == 10.0 && left.radius == 10.0 && mapStyle.radius == 10.0
     assert shown_style(scene, save)? == left && shown_style(scene, actions.child("discard"))? == right
     assert shown_style(scene, more)? == mapStyle && rail.is_some() && scene.rect_of(nav) == rail
     // The instance override follows both palettes without changing the

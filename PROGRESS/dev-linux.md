@@ -96,6 +96,21 @@ second 128 chunks reached the receiver, but Resume stopped at
 `swappedMs` 0). See `profile-archive2.log` and the final event in
 `events.jsonl`. Keep both observer and receiver checks.
 
+**Quiet comparisons, December 27 UTC.** The driver archives after Stop
+(`aa8f4630`). Under concurrent compilation Publish first failed before
+the last chunk (`run-p7ps5oDC`). With [bounded receiver assembly](../pkg/presenter/receiver.blood)
+the check reached all 128 chunks but missed the swap deadline by 411 ms
+(`run-3RrqvLJR`). Both stopped safely.
+
+With compilers idle both `--trial render --large` runs passed 3/3.
+`run-7ZdBL95l` used the `bb4d3425` pair. `run-w7asy4iz` changed only
+the lab owner to the `4cce991c` build. Each retained 278 ordered wire
+rows, two complete 12,582,912-byte RGB images across 128 chunks each,
+four acknowledgements and a final blank. Independent archive readback
+matched both digests. See `resume/profile-archive{5,6}.log` and
+`resume/large-proof/arc{5,6}-2048.txt`. The builds ran sequentially.
+Do not infer a speedup or a load guarantee. Repeat with matched binaries.
+
 ## Combined run
 
 The precommit merge `4ea99583` (tree committed as `c9db575b`) passed
