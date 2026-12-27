@@ -186,3 +186,47 @@ test "noncanonical digits in a full chunk revoke even when they decode to the sa
         assert pending(receiver).ack.is_empty()
     }
 }
+
+test "a fence retires a partial plane before a differently sized publication" {
+    for effect in ["pause", "blank"] {
+        let h = published()?
+        let part = std.enc.hex_str(Vec.filled<u8>(CHUNK / 2, 19))
+        let packet = Chunk {
+            generation: G1, frame: 2, deadline: 2100, digest: sha("RGB8/256/256/$part$part"),
+            width: 256, height: 256, offset: 0, pixels: part,
+        }
+        let first = receive(mut h.receiver, line(packet), 101, sha)?
+        assert first.ack.is_empty() && !first.redraw && image(h.receiver).pixels == A
+        let fence = Fence { generation: G1, fence: effect.clone(), sequence: 1, through: 2, deadline: 2101 }
+        let held = receive(mut h.receiver, line(fence), 102, sha)?
+        assert held.effect == effect && held.redraw == (effect == "blank")
+        applied(mut h.receiver, held.ack, 103)?
+        let retained = if effect == "blank" { "" } else { A }
+        assert image(h.receiver).pixels == retained
+        packet.offset = CHUNK
+        let late = receive(mut h.receiver, line(packet), 104, sha)?
+        assert late.ack.is_empty() && !late.redraw && image(h.receiver).pixels == retained
+
+        // A two-chunk frame with a different header length and short last
+        // chunk must start at pixel offset zero, independent of history.
+        let pixels = std.enc.hex_str(Vec.filled<u8>(64 * 513 * 3, 218))
+        let digest = sha("RGB8/64/513/$pixels")
+        let next = Chunk {
+            generation: G1, frame: 3, deadline: 2105, digest: digest.clone(),
+            width: 64, height: 513, offset: 0, pixels: pixels[0..CHUNK].clone(),
+        }
+        let head = receive(mut h.receiver, line(next), 105, sha)?
+        assert !head.redraw && head.ack.is_empty() && image(h.receiver).pixels == retained
+        next.offset = CHUNK
+        next.pixels = pixels[CHUNK..pixels.len()].clone()
+        let wrong = h.receiver.clone()
+        let swapped = receive(mut h.receiver, line(next), 106, sha)?
+        assert swapped.redraw && swapped.ack == line(Ack { generation: G1, frame: 3, digest })
+        assert image(h.receiver).pixels == pixels && size(h.receiver) == (64, 513)
+        applied(mut h.receiver, swapped.ack, 107)?
+        assert image(h.receiver).pixels == pixels
+        next.pixels = std.enc.hex_str(Vec.filled<u8>(64 * 3, 219))
+        assert (try receive(mut wrong, line(next), 106, sha)).is_err()
+        assert expired(mut wrong, 107) && image(wrong).pixels.is_empty() && pending(wrong).ack.is_empty()
+    }
+}
