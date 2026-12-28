@@ -13,7 +13,13 @@ OWNER = Path("pkg/presenter/owner.blood")
 STAGE = b"        stage(mut p, stage_request(params)?, candidate, rows, digest, false)?\n"
 EARLY = b'        if p.next.image.pixels == "ffffff0000ff0000ff0000ff" { promote(mut p, "publish", now)? }\n'
 RECEIVER = Path("pkg/presenter/receiver.blood")
-DECODE = b"    let bytes = std.text.from_hex(r.incoming.pixels) catch { std.Malformed { .. } => fail delivery() }\n"
+# Corrupt only the decoded surface. The wire digest, header and ACK stay intact.
+DECODE = (
+    b"    if digest(r.incoming.encoded) != r.hash { fail delivery() }\n"
+    b"    let bytes = std.text.from_hex(r.incoming.encoded[r.incoming.header..r.incoming.encoded.len()]) catch {\n"
+    b"        std.Malformed { .. } => fail delivery()\n"
+    b"    }\n"
+)
 PIXEL = b"    if c.width == 4 && c.height == 4 && c.motion.is_some() { bytes[45] = 255 }\n"
 RETIRED = b"    if c.generation != r.generation || (c.frame != 0 && c.frame <= r.retired) { return Display {} }\n"
 LATE = (b"    if c.motion.is_some() && c.frame == 2 && r.number == 2 && r.retired == 2 && r.sequence == 1 {\n"
