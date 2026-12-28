@@ -24,6 +24,8 @@ The remaining [Python helpers](trial.py) support the [Mac incident comparison](.
   and P6 fixtures with the release CLI. Check canonical bytes, permissions,
   export, occupied names, reopening and backup. Verify the restored map
   and file in a fresh epoch and refuse a write bound to the original.
+  [Repeat failed copies](../../PROGRESS/overlap25.md#refuse-a-copy-and-retry)
+  before each success. Keep a neighboring private stage intact.
 - In [alpha-overlap](../native/overlap.blood), import two translucent
   drawings through scoped CLI grants. Check [exact RGB planes](../../PROGRESS/overlap25.md)
   with private artwork above and below. Repeat after restart and restore.
