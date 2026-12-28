@@ -31,6 +31,12 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
     let .Some(w) = move slot else { fail issue("gesture.slot") }
     defer r.restore_slot(index,move w)
     let bar = ui.key("root").child("player")
+    let canvas = bridge_canvas(s).child("figures")
+    let line = w.session.scene.rect_of(canvas.child("measure"))
+    let tag = w.session.scene.rect_of(canvas.child("distance").child("label"))
+    if line.is_some() != (distance != 0) || tag.is_some() != (distance != 0) {
+        fail issue("gesture.annotation")
+    }
     if distance != 0 {
         if gmmap.live_distance(s.board) != .Some(distance) ||
             !w.session.scene.a11y.speak(bar.child("state")).contains("$distance px") ||
