@@ -346,6 +346,10 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
             if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
             if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
+            // Reject a delayed tab close before it can reclaim a detached
+            // editor's keyboard focus, even if the home pane is unchanged.
+            if action is .Layout(.CloseTab(shown)) &&
+                (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 // The primary prompt must work during composition in a detached field.
                 !(action is .Show(_) || action is .Stop || action is .Host(_) ||
