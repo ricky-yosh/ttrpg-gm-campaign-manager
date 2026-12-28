@@ -201,7 +201,13 @@ priv fn upkeep(t: Table, now: u64) -> Option<Request> {
     .None
 }
 
+priv fn complete_picture(picture: Picture) -> bool {
+    !picture.pixels.is_empty() && picture.pixels.len() == picture.width * picture.height * 6
+}
+
 priv fn read_part(s: presenter.Status, method: str, stage: str, picture: Picture, exposed: bool) -> Option<Request> {
+    // The last reply can arrive a turn before the window uploads the verified image.
+    if complete_picture(picture) { return .None }
     let part = presenter.Read { generation: s.generation.clone(), stage: stage.clone(), offset: picture.pixels.len(), exposed }
     .Some(Request { method: method.clone(), params: std.json.encode(part) })
 }
@@ -317,7 +323,7 @@ priv fn upload(mut picture: Picture, digest: str, mut w: ui.Window)
     needs { ui.WindowHost, vault.Native } fails { contract.Problem } {
     let width = picture.width
     let height = picture.height
-    if picture.pixels.is_empty() || picture.pixels.len() != width * height * 6 { return }
+    if !complete_picture(picture) { return }
     let pixels = std.mem.take(mut picture.pixels)
     if vault.digest("RGB8/$width/$height/$pixels") != digest { fail mismatch() }
     let rgb = std.text.from_hex(pixels) catch { std.Malformed { .. } => fail mismatch() }
