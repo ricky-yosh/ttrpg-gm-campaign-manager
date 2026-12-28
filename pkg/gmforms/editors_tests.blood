@@ -90,16 +90,30 @@ test "J2-U.3 Rune keeps independent scoped field identities and transfers scroll
     local(mut a, type_text("text", "Line one\nLine two\nLine three"))?
     let old = focused(a.s, a.c)
     assert old == field_id(a.s, "session:s", "text", 2)
-    let scene = ui.Scene.open<Msg>(256, 560.0, 300.0)
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    configure(mut a.s, theme, 820.0, 300.0)
+    let scene = ui.Scene.open<Msg>(256, 820.0, 300.0)
+    defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     assert scene.rect_of(old).is_some()
+    assert scene.rect_of(directory_id(a.s)).is_some()
     assert scene.eph.scroll_by(body_id(a.s), 48.0, 260.0, 0)
     assert scene.eph.scroll_by(directory_id(a.s), 21.0, 80.0, 0)
     capture_scroll(mut a.s, mut a.c, scene)
     let saved = client.input(a.c, 9)
     assert saved.scroll == 48
+    configure(mut a.s, theme, 560.0, 300.0)
     let hidden = ui.Scene.open<Msg>(256, 560.0, 300.0)
+    defer hidden.close()
+    capture_scroll(mut a.s, mut a.c, hidden)
+    assert client.input(a.c, 9) == saved
+    // At the original split width only the document is mounted.
+    // A cached offset for the absent directory must not replace 21.
+    let _ = hidden.step_with(a, mut window, ui.OutlineText {}, scene_draw)
+    assert hidden.rect_of(old).is_some() && hidden.rect_of(directory_id(a.s)).is_none()
+    assert hidden.eph.scroll_by(directory_id(a.s), 7.0, 80.0, 0)
+    assert hidden.eph.scroll_by(body_id(a.s), 48.0, 260.0, 0)
     capture_scroll(mut a.s, mut a.c, hidden)
     assert client.input(a.c, 9) == saved
     r#scope(mut a.s, ui.key("detached").child("editor/9"))

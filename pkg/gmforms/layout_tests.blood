@@ -518,3 +518,77 @@ test "J2-U.7 resizing Map notes preserves the private selection and input route"
     scene.input_with(mut a, .Commit { text: "B", composed: false }, map_notes, scene_update)
     assert value(a.s.form, "text") == "ABC" && !a.sent && a.shownMap.is_empty()
 }
+
+test "J2-U.7 a session beside Map owns the available reading width and can return to its draft from Records" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    let scene = ui.Scene.open<Msg>(768, 570.0, 870.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let record = records_root().child("session:s")
+    let browser = records_root().child("browser")
+    let back = record.child("identity").child("directory")
+    let field = record.child("body").child("text").child("line/0")
+    configure(mut a.s, t, 570.0, 870.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(browser).is_none() && scene.a11y.speak(back).contains("Back to Records")
+    let .Some(r) = scene.rect_of(field) else { fail invalid() }
+    assert r.w > 480.0 && r.x >= 0.0 && r.right() <= 570.0
+    scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text: "At the mill", composed: false }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let draft = a.c.drafts.clone()
+    assert draft.len() == 1 && scene.rect_of(field) == .Some(r)
+    scene.input_with(mut a, .Activate(back), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.control(browser.child("filter")).is_some() && scene.rect_of(field).is_none()
+    scene.input_with(mut a, .Activate(browser.child("return")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(field) == .Some(r) && scene.rect_of(browser).is_none()
+    assert value(a.s.form, "text") == "At the mill" && a.c.drafts == draft && !a.sent
+}
+
+test "J2-U.7 reflow keeps the composing filter or note even before a first character is committed" {
+    for filter in [true, false] {
+        let a = fixture()?
+        local(mut a, .Open("session:s"))?
+        local(mut a, type_text("text", "Ready"))?
+        let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+        let scene = ui.Scene.open<Msg>(768, 820.0, 700.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let find = records_root().child("browser").child("filter")
+        let note = records_root().child("session:s").child("body").child("text").child("line/0")
+        let target = if filter { find } else { note }
+        let other = if filter { note } else { find }
+        configure(mut a.s, t, 820.0, 700.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        if !filter {
+            scene.input_with(mut a, .Focus(find), scene_draw, scene_update)
+            scene.input_with(mut a, .Commit { text: "Inn", composed: false }, scene_draw, scene_update)
+        }
+        scene.input_with(mut a, .Focus(target), scene_draw, scene_update)
+        scene.input_with(mut a, .Preedit { text: "はる", cursor_start: 3, cursor_end: 6 }, scene_draw, scene_update)
+        let _ = capture_input(mut a.s, mut a.c, scene)
+        let before = a.c.drafts.clone()
+        assert before.len() == 1 && client.composing(a.c, a.s.editor)
+        configure(mut a.s, t, 570.0, 700.0)
+        scene.input_with(mut a, .Resize { width: 570.0, height: 700.0 }, scene_draw, scene_update)
+        // As in desktop.redraw after a host size change, rebuild the
+        // declarations for the newly configured pane bounds.
+        scene.invalidate()
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert a.s.directory == filter
+        assert compact(a.s)
+        assert scene.rect_of(target).is_some()
+        assert scene.rect_of(other).is_none()
+        assert scene.focused() == target
+        assert scene.eph.preedit is .Some(mark) && mark.field == target && mark.cursor_start == 3 && mark.cursor_end == 6
+        assert std.text.from_utf8_slice(scene.eph.preedit_text())? == "はる"
+        assert !a.sent && a.c.drafts == before && a.c.cache.cursor == 1
+        scene.input_with(mut a, .Commit { text: "春", composed: true }, scene_draw, scene_update)
+        if filter { assert a.s.search.value == "春" && a.c.drafts == before }
+        else { assert value(a.s.form, "text").contains("春") && a.s.search.value == "Inn" }
+    }
+}

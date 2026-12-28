@@ -245,6 +245,9 @@ pub fn capture_input<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) -
     let was = !input.composition.is_empty()
     let active = focused(s, c)
     if !id.is_none() && scene.rect_of(id).is_some() && identify(s, id) is .Some(target) {
+        // A focused field can have marked text before its first change.
+        // Preserve the visible side if a two-column form becomes one.
+        s.directory = target is .Search
         sample_selection(mut s, scene, id, target, mut input)
         input.composition = if scene.eph.preedit is .Some(marked) && marked.field == id {
             std.text.from_utf8_slice(scene.eph.preedit_text()) ?? ""
