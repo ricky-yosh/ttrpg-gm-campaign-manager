@@ -26,7 +26,7 @@ The remaining [Python helpers](trial.py) support the [Mac incident comparison](.
   and file in a fresh epoch and refuse a write bound to the original.
 - In [alpha-overlap](../native/overlap.blood), import two translucent
   drawings through scoped CLI grants. Check [exact RGB planes](../../PROGRESS/overlap25.md)
-  despite an opaque private drawing. Repeat after restart and restore.
+  with private artwork above and below. Repeat after restart and restore.
 - For J1-S.7, replace a map with readers open, with stale staged artwork,
   and after a backup. Check each collection against the actual file hashes.
   Verify that the old digest remains in Activity after the last required
