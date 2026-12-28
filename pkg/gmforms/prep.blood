@@ -11,7 +11,7 @@ priv fn read_action<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let k = kind(s.form.base.id)
     let action = if s.form.reading.contains("document") { "Edit $k" }
         else if k == "encounter" { "Show initiative" } else { "Read $k" }
-    gmstyle.action(mut v, s.theme, "mode", action, gmstyle.Control { role: .Command, w: .Fill }, send(.Document))
+    gmstyle.action(mut v, s.theme, "mode", action, gmstyle.Control { role: .Command }, send(.Document))
 }
 
 priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -27,10 +27,14 @@ priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
         note_parent(s, c, mut v, send)
     }
     let notes = value(s.form, "text")
-    gmstyle.text(mut v, t, "section", "Private notes", .Title)
-    gmstyle.text(mut v, t, "notes", if notes.is_empty() { "No notes yet." } else { notes }, .Text)
+    gmstyle.text(mut v, t, "section", "Private notes", .Section)
+    gmstyle.text(mut v, t, "notes", if notes.is_empty() { "No notes yet." } else { notes }, .Reading)
     let name = value(s.form, "publicLabel")
     let description = value(s.form, "publicDescription")
-    if !name.is_empty() { gmstyle.text(mut v, t, "label", "Public label · $name", .Text) }
-    if !description.is_empty() { gmstyle.text(mut v, t, "description", "Public description · $description", .Text) }
+    if !name.is_empty() || !description.is_empty() {
+        rule(mut v, t, "public-divider")
+        gmstyle.text(mut v, t, "public", "Public fields", .Section)
+    }
+    if !name.is_empty() { gmstyle.text(mut v, t, "label", "Label · $name", .Reading) }
+    if !description.is_empty() { gmstyle.text(mut v, t, "description", "Description · $description", .Reading) }
 }

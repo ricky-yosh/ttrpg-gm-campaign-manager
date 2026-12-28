@@ -399,7 +399,10 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let editor = h.editor
     if gmlayout.host(s.layout, editor) != id { return }
-    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }
+    // Detached windows have their own Rune surface. Paint its chrome even
+    // when shielding the editor, so notices and safety buttons keep contrast.
+    let t = layout_theme(s)
+    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
     // The Dock destination, notices and link card can carry private
     // content outside the editor. Protect the entire detached window.
     if s.c.shielded || s.c.isolated {
@@ -439,7 +442,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
             side_panel(s, side, mut layer)
             host_link_card(s, id, mut layer)
         }
-        if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none()) }
+        if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
         safety_bar(s, mut body)
     }
     stamp(s, id, editor, first, mut v)

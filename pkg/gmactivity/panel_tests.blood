@@ -54,7 +54,7 @@ test "J2-L.9 the compact history header fits beside its switches and replay has 
 
 test "J2-L.9 Activity chrome wraps a compact heading without losing keyboard or switch state at enlarged text" {
     for scale in [1.0f32, 2.0] {
-        for room in [200.0f32, 232.0] {
+        for room in [108.0f32, 200.0, 232.0] {
             let w = Window { state: open(), c: fixture()?, ctx: context() }
             let width = room * scale
             let height = 620.0 * scale

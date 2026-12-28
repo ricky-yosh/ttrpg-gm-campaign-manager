@@ -167,10 +167,11 @@ test "J2-U.8 a mounted sibling Save and rewatch retain the detached Mara selecti
         reveal_side(mut s, mut side, mut host, status, controls.child("compare"))?
         side.input_with(mut s, .Activate(controls.child("compare")), replay_side, command_input)
         let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
-        assert side.rect_of(actions.child("incoming-title")).is_some()
-        reveal_side(mut s, mut side, mut host, actions, actions.child("rebase"))?
-        assert side.control(actions.child("rebase")).is_some()
-        side.input_with(mut s, .Activate(actions.child("rebase")), replay_side, command_input)
+        assert side.rect_of(actions.child("comparison").child("incoming").child("title")).is_some()
+        let rebase = actions.child("decisions").child("rebase")
+        reveal_side(mut s, mut side, mut host, actions, rebase)?
+        assert side.control(rebase).is_some()
+        side.input_with(mut s, .Activate(rebase), replay_side, command_input)
         let .Some(merged) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
         let expected = merged.local.clone()
         assert merged.incoming.is_none() && merged.base.version == "2" && expected.contains("At the millSide雪春")
@@ -354,6 +355,22 @@ test "J2-U.7 private Activity keeps a keyboard target beside a compact detached 
             assert scene.focused() == pin && scene.control(pin).is_some() && scene.a11y.speak(pin).contains("Pin Activity")
             assert toggle.x >= body.right() && toggle.right() <= w && toggle.y >= query.bottom()
             assert toggle.w > 0.0 && toggle.h > 0.0 && toggle.bottom() <= list.y
+            let .Some(background) = scene.slab.shown.find(ui.key("root")) else { fail mismatch() }
+            let chrome = gmstyle.appearance(layout_theme(s), .Chrome).bg
+            assert chrome.is_some() && scene.slab.shown.style[background].bg == chrome
+            let identity = layout_parent(copy).child("workspace").child("forms").child("records").child("npc:mara").child("identity")
+            let title = identity.child("title").child("heading")
+            let .Some(band) = scene.rect_of(identity) else { fail mismatch() }
+            let .Some(heading) = scene.rect_of(title) else { fail mismatch() }
+            assert heading.y >= band.y && heading.bottom() <= band.bottom() && heading.right() <= band.right()
+            assert scene.a11y.speak(title).contains("Mara Venn")
+            let status = layout_parent(copy).child("workspace").child("forms").child("records").child("npc:mara").child("status")
+            let .Some(viewport) = scene.rect_of(status) else { fail mismatch() }
+            let .Some(value) = scene.rect_of(status.child("version")) else { fail mismatch() }
+            let saved = scene.a11y.speak(status.child("version"))
+            assert saved.contains("Saved version 1") && saved.contains("npc:mara")
+            assert value.y >= viewport.y && value.right() <= viewport.right()
+            assert scene.a11y.speak(identity.child("directory")).contains("Records")
             assert body.w > 0.0 && body.h >= line.h && body.right() <= list.x && body.bottom() <= bar.y
             assert list.w > 0.0 && list.h >= layout_theme(s).control && list.right() <= w && list.bottom() <= bar.y
             assert bar.bottom() <= h && bar.w > 0.0 && bar.h > 0.0

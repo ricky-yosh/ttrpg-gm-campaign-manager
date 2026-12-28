@@ -28,7 +28,10 @@ priv fn activity_header<M>(s: State, c: client.State, style: ui.StyleId, mut v: 
     let actions = if together { v.open_row("actions", bar) } else { v.open_col("actions", bar) }
     defer v.end(move actions)
     let pinStyle = if single { gmstyle.SwitchStyle.Compact { width: pin } } else { gmstyle.SwitchStyle.Standard }
-    gmstyle.switch_control(mut v, t, "pin", "Pin Activity", c.panel.pinned, pinStyle, send(.Pin(!c.panel.pinned)))
+    let short = pin > room
+    gmstyle.switch_control(mut v, t, "pin", if short { "Pin" } else { "Pin Activity" },
+        c.panel.pinned, pinStyle, send(.Pin(!c.panel.pinned)))
+    if short { v.describe(0, "Pin Activity") }
     gmstyle.action(mut v, t, "close", "Close", gmstyle.Control { role: .Link }, send(.Close))
 }
 

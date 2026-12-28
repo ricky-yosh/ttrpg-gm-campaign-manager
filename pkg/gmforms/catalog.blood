@@ -66,10 +66,14 @@ pub fn committed_title(s: State, c: client.State, id: str) -> str {
     s.catalog.names.lookup(id) ?? ""
 }
 
+priv fn record_name(s: State, c: client.State, id: str) -> str {
+    if s.catalog.names.get_view(id) is .Some(committed) { committed.to_owned() }
+        else { title(c, id, visible(c, s.editor, id)) ?? "" }
+}
+
 priv fn label(s: State, c: client.State, id: str) -> str {
     if id.is_empty() { return "Choose…" }
-    let name = if s.catalog.names.get_view(id) is .Some(committed) { committed.to_owned() }
-        else { title(c, id, visible(c, s.editor, id)) ?? "" }
+    let name = record_name(s, c, id)
     if name.is_empty() { return id.clone() }
     "$name · $id"
 }
@@ -104,29 +108,100 @@ priv fn directory_ids(s: State, c: client.State) -> Vec<str> {
 }
 
 priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
-    let name = label(s, c, id)
-    let mark = ""
+    let name = record_name(s, c, id)
     if client.draft(c, s.editor, id) is .Some(draft) {
-        mark = if s.group.contains(id) { "Group · " } else { "Draft · " }
-        if draft.local == "null" { mark.push("Delete · ") }
-        else if s.catalog.names.get_view(id) is .Some(saved) {
+        if draft.local != "null" && s.catalog.names.get_view(id) is .Some(saved) {
             let local = title(c, id, draft.local) ?? ""
             if !local.is_empty() && local != saved { name = "$local · Saved as $name" }
         }
     }
-    if !search.is_empty() && !std.text.lower(name).contains(search) { return "" }
-    "$mark$name"
+    if !search.is_empty() && !std.text.lower("$name · $id").contains(search) { return "" }
+    if name.is_empty() { id.clone() } else { name }
+}
+
+priv fn entry_mark(s: State, c: client.State, id: str) -> str {
+    let .Some(draft) = client.draft(c, s.editor, id) else { return "" }
+    let info = if s.group.contains(id) { "Group · " } else { "Draft · " }
+    if draft.local == "null" { info.push("Delete · ") }
+    info
+}
+
+priv fn capitalized(key: str) -> str {
+    if key.is_empty() { return "" }
+    let first = std.text.next_grapheme(key, 0)
+    "${std.text.upper(key[0..first])}${key[first..key.len()]}"
+}
+
+priv fn record_type(id: str) -> str {
+    let k = kind(id)
+    if k == "npc" { return "NPC" }
+    if k == "thread" { return "Story thread" }
+    if k.is_empty() { return "Record" }
+    capitalized(k)
+}
+
+priv fn directory_heading<M>(s: State, width: f32, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let command = gmstyle.appearance(t, .Command)
+    let button = v.measure_text("New record", command.font) + command.pad.left + command.pad.right + t.gap
+    let full = v.measure_text("Records", gmstyle.appearance(t, .Document).font)
+    let small = v.measure_text("Records", gmstyle.appearance(t, .Section).font)
+    let stack = width < small + button
+    let box = ui.Box { gap: t.gap, align: if stack { .Start } else { .Center } }
+    let header = if stack { v.open_col("heading", box) } else { v.open_row("heading", box) }
+    defer v.end(move header)
+    gmstyle.text(mut v, t, "title", "Records", if stack || width >= full + button { .Document } else { .Section })
+    gmstyle.action(mut v, t, "new", "New record", gmstyle.Control { role: .Command, disabled }, send(.Menu))
+}
+
+priv struct DirectoryRow {
+    id: str,
+    name: str,
+    folded: str,
+}
+
+/// One accessible button owns the complete name and raw ID. Two paint-only
+/// lines let Rune measure wrapping with its actual fonts at any text size.
+priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, identify: bool, mut v: ui.View<M>, move msg: M) {
+    let t = s.theme
+    let active = s.picker.is_none() && item.id == s.form.base.id
+    let typeName = record_type(item.id)
+    let title = if item.name == item.id { typeName.clone() } else { item.name.clone() }
+    let info = entry_mark(s, c, item.id)
+    let spoken = "$title\n$info${item.id}"
+    if item.name == item.id { info.push(item.id) }
+    else {
+        info.push(typeName)
+        if identify || active { info.push("  ·  ${item.id}") }
+    }
+    let row = v.open_stack(item.id, ui.Box { min_h: t.control })
+    defer v.end(move row)
+    let st = gmstyle.appearance(t, if active { .Selected } else { .List }).with_focus_for(v.scope_id().child("action"))
+    let pad = st.pad
+    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    st.pad = ui.Insets.zero()
+    st.pressed_bg = st.hover_bg
+    v.button_box("action", spoken, .Fill, .Fill, v.style(st), move msg)
+    v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    let copy = v.open_col("label", ui.Box { gap: 2.0, pad })
+    defer v.end(move copy)
+    v.decorative()
+    gmstyle.text(mut v, t, "name", if active { "✓ $title" } else { title }, .Reading)
+    gmstyle.text(mut v, t, "info", info, .Caption)
 }
 
 priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let one = compact(s)
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
+    let pad = if one { record_padding(s) } else { t.gap * 1.5 }
+    let inner = (if one { s.width } else { directory_width(s) }) - pad * 2.0
     let root = v.open_col("browser", ui.Box {
-        w: width, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap), style: gmstyle.style(mut v, t, .Panel),
+        w: width, h: .Fill, gap: t.gap * 1.5, pad: ui.Insets.all(pad), style: gmstyle.style(mut v, t, .Panel),
     })
     defer v.end(move root)
     if s.newMenu {
+        gmstyle.text(mut v, t, "title", "New record", .Section)
         row_button(s, mut v, "cancel", "Cancel", send(.Browse))
         v.scroll("kinds", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
             for k in kinds() {
@@ -138,13 +213,13 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
     }
     if s.picker is .Some(target) {
         row_button(s, mut v, "cancel", "Cancel", send(.Browse))
-        gmstyle.text(mut v, t, "choose", picker_label(target), .Text)
+        gmstyle.text(mut v, t, "choose", picker_label(target), .Section)
         if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(s, mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
-        if one && !selected(s).is_empty() { row_button(s, mut v, "return", "Return to record", send(.Directory)) }
-        gmstyle.action(mut v, t, "new", "New record", gmstyle.Control {
-            role: .Command, w: .Fill, disabled: c.isolated,
-        }, send(.Menu))
+        directory_heading(s, inner, c.isolated, mut v, send)
+        if one && !selected(s).is_empty() {
+            gmstyle.action(mut v, t, "return", "‹ Return to record", gmstyle.Control { role: .Link }, send(.Directory))
+        }
         if !s.group.is_empty() {
             let blocked = !s.trusted || !client.ready(c) || c.isolated || client.composing(c, s.editor)
             gmstyle.action(mut v, t, "save-group", "Save group (${s.group.len()})", gmstyle.Control {
@@ -152,25 +227,35 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
             }, send(.SaveGroup))
         }
     }
-    gmstyle.text(mut v, t, "find", "Find by name or ID", .Status)
     gmstyle.field(mut v, t, "filter", "Find by name or ID", s.search) { move change => send(.Filter(move change)) }
     let scroll = v.open_scroll(if s.picker.is_some() { "picker" } else { "index" }, ui.Box { h: .Fill, gap: 4.0 })
-    defer v.end(move scroll)
     if (one || selected(s).is_empty()) && !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
     let ids = directory_ids(s, c)
     let search = std.text.lower(s.search.value.trim())
-    let found = false
+    let rows: Vec<DirectoryRow> = []
+    let names: Set<str> = Set.new()
+    let repeated: Set<str> = Set.new()
     for id in ids {
         if s.picker is .Some(target) && !accepts(s.form, c, s.editor, target, id) { continue }
         let name = entry_label(s, c, id, search)
         if name.is_empty() { continue }
-        let action = if s.picker.is_some() { Msg.Choose(id.clone()) } else { Msg.Open(id.clone()) }
-        gmstyle.action(mut v, t, id, name, gmstyle.Control {
-            role: .List, w: .Fill, selected: s.picker.is_none() && id == s.form.base.id,
-        }, send(action))
-        found = true
+        let folded = std.text.lower(name)
+        if !names.insert(folded.clone()) { let _ = repeated.insert(folded.clone()) }
+        rows.push(DirectoryRow { id: id.clone(), name, folded })
     }
-    if !found {
+    let found = rows.len()
+    for i in 0..found {
+        let item = rows[i]
+        let action = if s.picker.is_some() { Msg.Choose(item.id.clone()) } else { Msg.Open(item.id.clone()) }
+        if i > 0 { rule(mut v, t, "separator/${item.id}") }
+        let identify = repeated.contains(item.folded) || (!search.is_empty() && std.text.lower(item.id).contains(search))
+        directory_row(s, c, item, identify, mut v, send(action))
+    }
+    if found == 0 {
         gmstyle.text(mut v, t, "empty", if search.is_empty() { "No records here yet." } else { "No matches. Try a different name or ID." }, .Status)
+    }
+    v.end(move scroll)
+    if found > 0 {
+        gmstyle.text(mut v, t, "count", if found == 1 { "1 record" } else { "$found records" }, .Caption)
     }
 }
