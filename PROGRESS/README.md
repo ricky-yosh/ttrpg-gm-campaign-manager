@@ -18,6 +18,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Which revision includes the completed audit and what has run since? | [Local integration and baseline](log.md#apple-silicon-integration) |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
 | What reached the lab receiver during an actual Map drag? | [Mounted Live motion](motion25.md) · [Lost reply](release25.md) · [Concurrent Save](release25.md#save-during-a-live-check) |
+| Can overlapping PNGs survive a restored copy? | [Source and player bytes](overlap25.md) |
 | What passed on both x86-64 Linux targets? | [Blood 0.0.25](joined25.md) · [Earlier baseline](linux-native.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
