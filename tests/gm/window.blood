@@ -378,7 +378,8 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
         return
     }
-    if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.group-note") {
+    if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.group-note" ||
+        command.method == "window.history-draft") {
         let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("walk.directory")
         if !directory.contains("/build/evidence/native/run-") { fail issue("walk.directory") }
         // A headless host has no OS activation. Deliver focus through
@@ -388,7 +389,8 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
             queued = walk_surface(w) && w.post_event(ui.engine.EV_FOCUS,0,0,0)
         }
         if !mounted || !queued { fail issue("walk.focus") }
-        let phases = if command.method == "window.group-note" { linked_save_walk() } else { record_walk() }
+        let phases = if command.method == "window.group-note" { linked_save_walk() }
+            else if command.method == "window.history-draft" { reversal_walk() } else { record_walk() }
         run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move command,phases)?
         return
     }

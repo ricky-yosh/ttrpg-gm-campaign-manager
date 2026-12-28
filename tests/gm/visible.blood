@@ -78,7 +78,8 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     resize(mut s)
     let first = wire.parse_request(ipc.read(mut driver, 20000)?)?
     let phases = if first.method == "window.record-preview" { record_walk() }
-        else if first.method == "window.group-note" { linked_save_walk() } else { walk() }
+        else if first.method == "window.group-note" { linked_save_walk() }
+        else if first.method == "window.history-draft" { reversal_walk() } else { walk() }
     run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move first,phases)?
 }
 

@@ -6,6 +6,7 @@ namespace desktop;
 priv enum Interaction {
     Click(ui.Id)
     Save(ui.Id,u64)
+    Reverse(ui.Id,Direction,u64)
     Press(ui.Id)
     Confirm(ui.Id,u64)
     Hover(ui.Id)
@@ -74,7 +75,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
     defer r.restore_slot(index, move w)
     match action {
         .Click(id) => pointer(w, id, true)?
-        .Save(id,_) => pointer(w, id, true)?
+        .Save(id,_) | .Reverse(id,_,_) => pointer(w, id, true)?
         .Press(id) | .Confirm(id,_) => {
             let label = accessible(w.session.scene, id)
             if label.is_empty() { fail issue("probe.action") }
@@ -234,6 +235,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
         if name.starts_with("group-") { group_scene(scene,name)? }
+        if name.starts_with("history-") { history_scene(scene,name)? }
         if name == "record-overlap" || name == "record-accepted" {
             let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
                 else { "Change accepted · Saved" }
@@ -291,11 +293,15 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     result
 }
 
+@derive(Copy)
+priv enum Witness { None, Group, Reverse(Direction) }
+
 priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.Link, mut channel: ipc.Client,
-    revision: u64, duration: u64, capture: str, group: bool)
+    revision: u64, duration: u64, capture: str, witness: Witness)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let key = ""
+    let sent = false
     let target = ipc.now_ms() + duration
     let ready = false
     r.invalidate(1)
@@ -304,20 +310,36 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
         guard(mut s, mut link, mut channel)
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
         guard(mut s, mut link, mut channel)
-        if group && s.ordinary is .Some(item) && item.effect is .Save(save) {
+        if witness is .Group && s.ordinary is .Some(item) && item.effect is .Save(save) {
             if item.editor != s.active || item.port != .Records || save.rows.len() != 3 ||
                 (!key.is_empty() && key != save.key) { fail issue("probe.group-request") }
             key = save.key.clone()
         }
+        let serial = s.ctrl.serial
+        let submitting = false
+        if witness is .Reverse(direction) && s.privateCall is .Some(request) {
+            if sent || s.c.cache.cursor + 1 != revision || request.port != .History ||
+                request.method != reversal_method(direction) || !history_ready(s,request) {
+                fail issue("probe.history-request")
+            }
+            submitting = true
+        }
         service(mut s, mut r, mut link, mut channel)
+        if submitting {
+            if s.ctrl.serial != serial+1 || s.ctrl.port != .History || s.ctrl.method.is_empty() ||
+                s.privateCall.is_some() { fail issue("probe.history-wire") }
+            sent = true
+        }
         if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
             s.table.route.is_some() { fail issue("probe.control") }
         // A commit may arrive in service after drawing. Require another
         // native turn at the same cursor before observing the new scene.
         if !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
+            (witness is .Reverse(_) && (!s.ctrl.method.is_empty() || s.reverse.is_some())) ||
             s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
         if ready {
-            if group { gmdata.group_receipt(mut link,s.c,key)? }
+            if witness is .Group { gmdata.group_receipt(mut link,s.c,key)? }
+            if witness is .Reverse(_) && !sent { fail issue("probe.history-no-request") }
             return
         }
         ready = true
@@ -331,6 +353,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
 priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
     if name.starts_with("group-") { return linked_frame(s,observation) }
+    if name.starts_with("history-") { return history_frame(s,observation) }
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
     if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -415,7 +438,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 let order: Vec<u64> = []
                 loop {
                     let input = send_input(mut r, action)?
-                    advance(mut r, mut s, mut link, mut channel, revision, 0, "", false)?
+                    advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
@@ -431,14 +454,25 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             }
             let input = send_input(mut r, action)?
             if action is .Until(target) { revision = target }
-            if action is .Save(_,target) { revision = target }
+            let witness = Witness.None
+            if action is .Save(_,target) {
+                revision = target
+                if phase.name == "group-save" { witness = .Group }
+            }
+            if action is .Reverse(_,direction,target) { revision = target; witness = .Reverse(direction) }
             if action is .Confirm(_,target) { revision = target }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
             let name = if action is .Capture(shot) { shot.clone() } else { "" }
-            advance(mut r, mut s, mut link, mut channel, revision, duration, name,
-                phase.name == "group-save" && action is .Save(_, _))?
+            advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
+            if name == "history-draft" {
+                drafts = s.c.drafts.clone()
+                saved = .Some(client.input(s.c,s.active))
+            }
+            if name.starts_with("history-") && (drafts != s.c.drafts || saved != .Some(client.input(s.c,s.active))) {
+                fail issue("probe.draft-$name")
+            }
             if name == "group-note" {
                 drafts = s.c.drafts.clone()
                 saved = .Some(client.input(s.c,s.active))
