@@ -148,4 +148,65 @@ priv fn pin_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = audit_cli(t,["--help"],fresh.raw(),strings(fresh.get("capabilities")),"access.denied")
     pin_cut_state(mut t,5,1,empty_history(),keys)
     event("pin-cuts-reopened",obj().n("revision",5).n("effects",keys.len()))
+    pin_epoch(mut t,retries,keys)
+}
+
+// A copy-only restore keeps the pin and its version, but starts a
+// different authority domain. Do not log a grant, proof or raw request.
+priv fn pin_epoch(mut t: Trial, retries: Vec<J>, keys: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let source = t.binding
+    let old = t.control.call("access.grant",pin_grant()).get("binding")
+    let prior = cut_move(old,"next","5",0)
+    assert t.stop().is_empty()
+    let backup = "${t.root}/cut-backup.campaign"
+    let root = nested(t.root,"pin")
+    dir("$root/state")
+    let dest = "$root/fixture.campaign"
+    let original = snapshot_files(t.path)
+    offline(t.root,"backup",[t.path.clone(),backup.clone()],"")
+    let baseline = snapshot_files(backup)
+    separate_copy(original,baseline)
+    offline(t.root,"restore",[backup.clone(),dest.clone()],"")
+    let copy = Trial { root:root.clone(),path:dest.clone(),key:identity(dest),lab:t.lab.clone() }
+    assert copy.valid() && copy.key != t.key
+    let head = check_restricted_reopen(mut copy,old)
+    assert head.text("cutoff") == "5"
+    assert copy.binding.text("epoch") != source.text("epoch") && copy.binding.text("campaign") == source.text("campaign")
+    assert copy.control.get("access.status").yes("restricted") && copy.status().text("mode") == "stopped"
+    pin_cut_state(mut copy,5,1,empty_history(),[])
+    let fresh = copy.control.call("access.grant",pin_grant()).get("binding")
+    let rights = strings(fresh.get("capabilities"))
+    let peer = copy.ordinary()
+    let _ = peer.call("hello",fresh)
+    // Reconnect through the ordinary CLI with the old revoked proofs,
+    // then repeat with a current proof and the prior epoch's requests.
+    stale_pin_proof(copy,old,prior)
+    for retry in retries {
+        let request = retry.at(1)
+        stale_pin_proof(copy,retry.at(0),request)
+        let method = if request.has("target") { "history.undo" } else { "pin.move" }
+        denied(mut peer,method,request)
+        let _ = audit_cli(copy,cut_args(request),fresh.raw(),rights,"access.denied")
+        assert copy.editor.call("receipt.get",by_key(request.text("key"))) == obj().put("receipt",J {})
+    }
+    // Isolate epoch rejection from version conflicts and owner identity.
+    let stale = copy.ordinary()
+    let _ = refused(mut stale,"hello",fresh.s("epoch",source.text("epoch")),"binding.mismatch")
+    stale.close()
+    denied(mut peer,"pin.move",prior)
+    let _ = audit_cli(copy,cut_args(prior),fresh.raw(),rights,"access.denied")
+    pin_cut_state(mut copy,5,1,empty_history(),[])
+    let current = prior.s("epoch",fresh.text("epoch"))
+    let saved = receipt_expected("next","6",["pin:a"])
+    assert audit_cli(copy,cut_args(current),fresh.raw(),rights,"") == saved
+    assert peer.call("pin.move",current) == saved && peer.call("receipt.get",by_key("next")).get("receipt") == saved
+    denied(mut peer,"pin.move",prior)
+    pin_cut_state(mut copy,6,0,stacks(["next"],[]),["next"])
+    peer.close()
+    assert copy.status().text("mode") == "stopped" && copy.stop().is_empty()
+    assert snapshot_files(t.path) == original && snapshot_files(backup) == baseline
+    let _ = check_restricted_reopen(mut t,old)
+    pin_cut_state(mut t,5,1,empty_history(),keys)
+    assert t.editor.call("receipt.get",by_key("next")) == obj().put("receipt",J {})
+    event("pin-epoch",obj().n("original",5).n("restored",6).n("rejected",retries.len()))
 }
