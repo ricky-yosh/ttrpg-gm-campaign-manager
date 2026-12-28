@@ -222,6 +222,10 @@ limited review. Queue a point and release outside the approved area.
 Verify that the cancel ACK preserves the reason and the player sees
 only the reviewed intermediate frames and the restored basis.
 
+Run [`live-reveal-pause` and `live-reveal-blank`](../../PROGRESS/interrupt25.md)
+to interrupt the captured stroke. Distinguish the previous publication
+from a confirmed blank in the same session. Neither may commit.
+
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)

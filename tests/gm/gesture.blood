@@ -24,6 +24,12 @@ priv fn bridge_canvas(s: State) -> ui.Id {
     layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
 }
 
+priv fn safety_fence(name: str) -> str {
+    if name == "live-reveal-pause" { return "pause" }
+    if name == "live-reveal-blank" { return "blank" }
+    ""
+}
+
 priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase: str, distance: u64)
     needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
     let index = r.find_slot(1) ?? fail issue("gesture.slot")
@@ -45,7 +51,15 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
     if gmmap.capturing(s.board) && w.session.scene.control(bar.child("cancel")).is_none() {
         fail issue("gesture.cancellation")
     }
-    if phase == "terminal" {
+    let fence = safety_fence(name)
+    if phase == "terminal" && !fence.is_empty() {
+        let expected = if fence == "pause" { "Paused" } else { "Player blank" }
+        if !w.session.scene.a11y.speak(bar.child("state")).contains(expected) ||
+            w.session.scene.control(bar.child("cancel")).is_some() ||
+            w.session.scene.control(bar.child("pause")).is_some() ||
+            w.session.scene.control(bar.child("blank")).is_none() ||
+            w.session.scene.control(bar.child("stop")).is_none() { fail issue("gesture.safety-bar") }
+    } else if phase == "terminal" {
         // Rune speak() replaces non-ASCII bytes. Compare the actual UTF-8
         // label with the receipt or cancellation in the mounted GM.
         let status = ui.key("root").child("status").child("message")
@@ -116,6 +130,16 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
             if !current.reviewed || current.mode != "blank" || current.frame != 0 ||
                 !current.live.is_empty() || current.digest != base || !bridge_picture(t.next) || !bridge_picture(t.exposed) ||
                 !t.approvedPixels || current.gesture != 0 { fail issue("gesture.approved") }
+        } else if phase == "terminal" && !safety_fence(name).is_empty() {
+            if !settled(current) || current.reviewed || !current.stage.is_empty() || !t.next.id.is_none() ||
+                !t.exposed.id.is_none() || t.approvedPixels || !t.motion.tool.is_empty() ||
+                gmmap.capturing(s.board) || release_busy(s) { fail issue("gesture.safety-clear") }
+            if safety_fence(name) == "pause" {
+                if current.mode != "paused" || current.frame != 1 || current.live != base ||
+                    !current.canContinue || !bridge_picture(t.live) { fail issue("gesture.pause") }
+            } else if current.mode != "blank" || current.frame != 0 || !current.live.is_empty() ||
+                !current.liveScope.is_empty() || current.canContinue || !t.live.id.is_none() ||
+                !t.live.pixels.is_empty() { fail issue("gesture.blank") }
         } else {
             let applied = revision == 3
             let expected = if !applied { base.clone() } else if reveal { bridge_rgb("OOOOOOOFFFOFFFFF") }
@@ -245,7 +269,8 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let reads: u64 = 0
     let name = method[7..method.len()]
     let edge = name == "live-reveal-edge"
-    let cancel = edge || name.ends_with("-escape")
+    let fence = safety_fence(name)
+    let cancel = edge || !fence.is_empty() || name.ends_with("-escape")
     let reveal = name.starts_with("live-reveal")
     let tool = if reveal { "reveal" } else { "move" }
     let row: u64 = if reveal { 1 } else { 0 }
@@ -301,7 +326,21 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     let done = checkpoint(mut driver,"window.terminal")?
     let end: u64 = if cancel { 2 } else { 3 }
     let column: u64 = if reveal { 2 } else { 3 }
-    if edge {
+    if !fence.is_empty() {
+        // The pointer is still captured. Activate the real safety action
+        // without a second Down or a service turn that drains the queue.
+        bridge_input(mut r,mut s,"sample",3,2)?
+        if s.table.motion.queue.len() != 1 { fail issue("gesture.safety-queued") }
+        watch_input(mut r,mut s,.Activate { id:bar.child(fence) })?
+        let .Some(press) = s.press else { fail issue("gesture.safety-press") }
+        if !(if fence == "pause" { press.action is .Pause } else { press.action is .Blank }) ||
+            !s.table.motion.tool.is_empty() || !s.table.motion.queue.is_empty() ||
+            gmmap.capturing(s.board) { fail issue("gesture.safety-intent") }
+        bridge_input(mut r,mut s,"up",3,2)?
+        if !s.table.motion.tool.is_empty() || s.ordinary.is_some() || s.press.is_none() {
+            fail issue("gesture.late-up")
+        }
+    } else if edge {
         // Another valid point is queued behind the observed sample.
         // The outside Up must fence the stroke, including unsent work.
         bridge_input(mut r,mut s,"sample",2,2)?
