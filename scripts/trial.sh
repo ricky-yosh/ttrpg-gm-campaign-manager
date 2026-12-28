@@ -86,7 +86,12 @@ mode=${1:-}
 run_trial() (
     driver="$TRIAL_BIN/trial"
     case ${1:-} in
-        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|gm-offscreen|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        gm-offscreen)
+            case " $* " in
+                " gm-offscreen "|*" --case watch-overflow "*) scripts/trial-probe.sh pressure-owner ;;
+            esac
+            scripts/trial-probe.sh "$1" ;;
+        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|player|gate-r) scripts/trial-probe.sh "$1" ;;
         generated)
             driver="$TRIAL_BIN/generated-trial"
             if [ "${2:-}" = --replay ]; then

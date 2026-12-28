@@ -9,6 +9,8 @@ starting composition.
 
 ## Session beside Map
 
+See the [reading and editing retake](reading25.md) for the next comparison.
+
 `147612bb` gives the note both gutters and a full action row before
 adding a directory. Otherwise use Records and Return. At 820 points
 the [test](../pkg/gmforms/editors_tests.blood) captures two mounted

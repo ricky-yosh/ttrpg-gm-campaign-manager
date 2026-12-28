@@ -251,3 +251,51 @@ test "Q18 compose in one editor without exposing a parked note or losing text to
     assert other.form.reading.contains("document") && !a.s.form.reading.contains("document")
     assert client.composing(a.c, 0) && !a.sent
 }
+
+test "UX-29 session reading groups separated hard lines without editing private text" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = "At the mill\nMara waited by the wheel.\n\nWhat changed\nShe heard a cart.\n\nNext session\nReturn after dark."
+    local(mut a,type_text("text",text))?
+    let scene = ui.Scene.open<Msg>(768,464.0,930.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    configure(mut a.s,t,464.0,930.0)
+    let body = records_root().child("session:s").child("body")
+    let mode = body.child("mode")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let field = body.child("text").child("line/1")
+    scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+    scene.input_with(mut a,.Key { key: .Left },scene_draw,scene_update)
+    let caret = a.s.form.fields.get("text")?[1].selection
+    let draft = a.c.drafts.clone()
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(action) = scene.slab.shown.find(mode) else { fail invalid() }
+    assert scene.slab.shown.style[action].bg == gmstyle.appearance(t,.Command).bg
+    assert scene.slab.shown.style[action].color == gmstyle.appearance(t,.Command).color
+    assert scene.a11y.speak(mode).contains("Edit session")
+    assert scene.a11y.speak(body.child("section")).contains("Private notes")
+    assert scene.a11y.node(body.child("public")).is_none()
+    for i in [0u64,3,6] {
+        let title = body.child(if i == 0 { "notes" } else { "notes/$i" })
+        let detail = body.child("notes/${i+1}")
+        let .Some(lead) = scene.slab.shown.find(title) else { fail invalid() }
+        let .Some(row) = scene.slab.shown.find(detail) else { fail invalid() }
+        assert scene.slab.shown.style[lead].font == gmstyle.appearance(t,.Section).font
+        assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
+        assert scene.a11y.speak(title).contains(a.s.form.fields.get("text")?[i].value)
+        assert scene.a11y.speak(detail).contains(a.s.form.fields.get("text")?[i+1].value)
+        let .Some(start) = scene.rect_of(title) else { fail invalid() }
+        let .Some(follow) = scene.rect_of(detail) else { fail invalid() }
+        assert follow.y >= start.bottom()
+    }
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let now = a.s.form.fields.get("text")?[1].selection
+    assert caret.anchor == now.anchor && caret.caret == now.caret
+    assert !a.sent && a.c.drafts == draft && value(a.s.form,"text") == text
+    assert decode<model.Prep>(command(mut a,.Save)?.rows[0].body)?.text == text
+}

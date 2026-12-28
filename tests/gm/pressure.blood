@@ -1,0 +1,84 @@
+namespace gmdata;
+
+// Inject read pressure below the single-request remote API, on its
+// existing authenticated worker socket. Keep every byte of the snapshot
+// inside the disposable GM. Only counters reach the witness.
+priv fn pressure_part(frame: str, id: u64, owner: wire.Hello) -> str fails { contract.Problem } {
+    let part = decode<sync.Part>(wire.parse_response(frame,"pressure-$id")?)?
+    if part.revision != "21" || part.campaign != owner.campaign || part.epoch != owner.epoch ||
+        !part.resyncRequired || part.index != 0 || part.page != 0 || part.pages != 1 || part.count != 1 ||
+        !part.continuation.is_empty() || part.bytes != part.data.len() || part.data.is_empty() {
+        fail problem("pressure.part")
+    }
+    part.data
+}
+
+priv fn pressure_calls(first: u64, count: u64) -> Vec<str> fails { contract.Problem } {
+    let calls: Vec<str> = []
+    for i in first..first+count {
+        calls.push(wire.request("pressure-$i","state.changesSince","{}")?)
+    }
+    calls
+}
+
+@derive(Copy, std.Json)
+priv struct Backlog {
+    width: u64,
+    sent: u64,
+    drained: u64,
+    waitMs: u64,
+}
+
+priv fn stall(mut session: remote.Session) -> str needs { ipc.Native } fails { contract.Problem } {
+    ipc.write(mut session.client,wire.request("pressure-1000","state.changesSince","{}")?,500)?
+    let sample = ipc.read(mut session.client,500)?
+    let expected = pressure_part(sample,1000,session.hello)?
+    let width = sample.len()
+    let sent = std.num.max(467u64, (3 * ipc.FRAME_LIMIT) / width + 1)
+    if sent > 512 || sent <= 4 { fail problem("pressure.size") }
+    // Same requests, below capacity. Read every reply. Use fixed-width
+    // distinct ids so every response has the same measured byte count.
+    let _ = ipc.stalled_reader(session.client,pressure_calls(1001,4)?,width,false)?
+    for i in 1001..1005 {
+        let reply = ipc.read(mut session.client,500)?
+        if reply.len() != width || pressure_part(reply,i,session.hello)? != expected {
+            fail problem("pressure.control")
+        }
+    }
+    let waitMs = ipc.stalled_reader(session.client,pressure_calls(2000,sent)?,width,true)?
+    let drained: u64 = 0
+    while drained < sent {
+        let reply = ipc.read(mut session.client,100) catch {
+            e => { if e.kind != "ipc.closed" { fail e }; break }
+        }
+        if reply.len() != width || pressure_part(reply,2000+drained,session.hello)? != expected {
+            fail problem("pressure.reply")
+        }
+        drained += 1
+    }
+    if drained == 0 || (sent-drained)*width <= 2*(ipc.FRAME_LIMIT+1) { fail problem("pressure.drain") }
+    std.json.encode(Backlog { width, sent, drained, waitMs })
+}
+
+priv fn pressure_witness(mut session: remote.Session, generation: u64) -> Event needs { ipc.Native } {
+    let event = Event { generation, method: "trial.pressure" }
+    event.value = stall(mut session) catch { e => { event.error = e.kind; "" } }
+    event
+}
+
+pub fn stall_subscription(mut link: Link, c: client.State) -> str fails { contract.Problem } {
+    if !subscription_idle(link,c) || c.cache.cursor != 21 || link.state.binding.connection != 1 {
+        fail problem("pressure.busy")
+    }
+    let work = Work { generation: 1, method: "trial.pressure" }
+    if link.input.try_send(move work).is_err() { fail problem("pressure.work") }
+    let .Ok(result) = link.output.recv_timeout(1000000000) else { fail problem("pressure.timeout") }
+    if result.generation != 1 || result.method != "trial.pressure" { fail problem("pressure.worker") }
+    if !result.error.is_empty() { fail problem(result.error) }
+    // The unmodified poll path must see the closed socket itself. Put
+    // that very event back for the normal foreground reconnect.
+    let .Ok(lost) = link.output.recv_timeout(1000000000) else { fail problem("pressure.poll") }
+    if lost.generation != 1 || lost.method != "state.changed" || lost.error != "ipc.closed" ||
+        !lost.value.is_empty() || link.output.try_send(move lost).is_err() { fail problem("pressure.disconnect") }
+    result.value
+}

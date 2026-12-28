@@ -69,7 +69,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "gm" => if mac() { ["focus-save"] } else { [] },
         "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","held-edit","held-style",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save",
-            "watch-idle","watch-idle-loss",
+            "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
             "live-move","live-escape","live-lost"] } else { [] },
         "gm-visible" => if mac() { ["private-editing","record-review"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
@@ -110,7 +110,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             "held-style" => held_window_trial(root,true),
             "watch-control" | "watch-before" | "watch-race" | "watch-focus" | "watch-timer" | "watch-duplicate" | "watch-off" | "watch-gap" => watch_trial(root,name),
             "watch-save" => uncertain_trial(root),
-            "watch-idle" | "watch-idle-loss" => watch_trial(root,name),
+            "watch-idle" | "watch-idle-loss" | "watch-pressure" | "watch-overflow" => watch_trial(root,name),
             "live-move" | "live-escape" | "live-lost" => gesture_trial(root,name),
             _ => assert false,
         },
@@ -182,6 +182,10 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
        suite == "collection" || suite == "storage" || suite == "gm" || suite == "gm-visible" || suite == "gm-offscreen" || suite == "player" {
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
+    }
+    if suite == "gm-offscreen" && selected.contains("watch-overflow") {
+        paths.push("trials/pressure-owner")
+        assert stat(probe("pressure-owner")).kind == .File
     }
     if suite == "gate-h" {
         paths.append_cloned(["puzzleprobe","puzzlepreview"])

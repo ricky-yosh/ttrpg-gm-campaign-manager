@@ -130,6 +130,8 @@ EOF
             cp "$root/tests/gm/uncertain.blood" pkg/desktop/smoke_uncertain.blood
             cp "$root/tests/gm/lost_ack.blood" pkg/gmdata/smoke_lost_ack.blood
             cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
+            cp "$root/tests/gm/pressure.blood" pkg/gmdata/smoke_pressure.blood
+            cp "$root/tests/gm/backlog.blood" pkg/ipc/smoke_backlog.blood
             cp "$root/tests/gm/head_clock.blood" pkg/client/smoke_clock.blood
             # Only the worker owns its socket. Interrupt it in this copy at
             # a checked boundary. No production method, role or socket hook.
@@ -137,6 +139,10 @@ EOF
                 $0 == "            if work.method == \"close\" { return }" {
                     sites++
                     print "            if work.method == \"trial.drop-subscription\" { ipc.abort(mut session.client); continue }"
+                    print "            if work.method == \"trial.pressure\" {"
+                    print "                let _ = output.send(pressure_witness(mut session,generation))"
+                    print "                continue"
+                    print "            }"
                 }
                 { print }
                 END { if (sites != 1) exit 1 }
@@ -157,10 +163,12 @@ Package {
 EOF
                 "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
+                    pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
                 "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
+                    pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
             else
@@ -193,6 +201,22 @@ EOF
             if [ "$mode" = dev ]; then set -- --dev; else set --; fi
             "$blood" --format=compact build "$@" rprobe.main -o "$target/gate-r-$mode"
         done
+        exit
+        ;;
+    pressure-owner)
+        # Same lab owner with one observation at the real send queue.
+        # Keep the unmodified development owner for the control case.
+        cp "$root/workspace.blood" "$root/package.lock" .
+        cp -R "$root/pkg/." pkg/
+        cp -R "$root/cmd/labowner" cmd/
+        cp "$root/tests/gm/queue_witness.blood" pkg/ipc/smoke_queue.blood
+        awk '
+            { sites += gsub(/queue_append\(mut peer[.]output, frame\)/, "probe_append(mut peer, frame)"); print }
+            END { if (sites != 1) exit 1 }
+        ' "$root/pkg/ipc/server.blood" >pkg/ipc/server.blood
+        "$blood" check pkg/ipc/smoke_queue.blood
+        "$blood" lint pkg/ipc/smoke_queue.blood
+        "$blood" build labowner.main --dev -o "$target/pressure-owner"
         exit
         ;;
     collection)
