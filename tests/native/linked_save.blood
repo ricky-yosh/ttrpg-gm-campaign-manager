@@ -1,0 +1,74 @@
+namespace trial;
+
+priv fn ford_prep() -> J {
+    let refs: Vec<str> = ["npc:river","faction:watch","location:mill","item:key","thread:debt"]
+    obj().put("session:twelve",named("The River Crossing").put("links",words(refs)))
+        .put("session:dawn",named("Before sunrise")).put("npc:river",named("Mara Venn"))
+        .put("npc:ash",named("Ash")).put("faction:watch",named("Bridge Watch"))
+        .put("affiliation:river",edge("river","friendly")).put("affiliation:ash",edge("ash","enemy"))
+        .put("location:mill",named("Old Watermill")).put("thread:debt",named("River debt"))
+        .put("item:key",named("Iron key"))
+}
+
+priv fn linked_save_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let fixture = ford_prep()
+    let refs: Vec<str> = ["members:watch","linksfaction:watch","linksnpc:river","linksnpc:ash",
+        "linkslocation:mill","linksitem:key","linksthread:debt"]
+    let (before,_,_) = t.seed(fixture,refs)
+    let target = by_id("faction:watch")
+    assert t.cli("roster.get",target) == obj().put("members",array([]))
+    visible_steps(mut t,"group-note",["group-excluded","group-note","group-incomplete"])
+    assert t.state() == before
+    visible_steps(mut t,"group-tie",["group-item","group-resume","group-tie"])
+    assert t.state() == before
+    visible_steps(mut t,"group-save",["group-saved","group-roster"])
+    let after = t.state()
+    let roster = obj().put("members",words(["npc:river"]))
+    assert t.cli("roster.get",target) == roster
+    let note = hidden().s("session","session:twelve").s("text","Guard the ford.").put("links",words(["item:gm1"]))
+    let item = named("Brass compass")
+    let edits = obj().put("note:gm1",note).put("affiliation:river",edge("river","membership")).put("item:gm1",item)
+    let delta = with_references(edits,["members:watch","linkssession:twelve","linksitem:gm1"])
+    let expected = obj()
+    for id in delta.keys() { expected = expected.put(id,row(id,delta.get(id)).s("version","2")) }
+    let rows = before.get("rows")
+    assert after.get("rows") == rows.merge(expected) && after.get("head") == before.get("head").s("revision","2")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && group.text("revision") == "2" && group.text("actor") == "human"
+    assert group.text("method") == "campaign.edit" && group.text("origin") == "gm"
+    let seen = Set.new<str>()
+    for change in group.get("changes").list() {
+        let id = change.get("after").text("id")
+        assert seen.insert(id.clone()) && expected.has(id) && change.get("after") == expected.get(id)
+        assert change.get("before") == rows.or(id,row(id,J {}).s("version","0"))
+    }
+    assert seen.len() == 6 && after.get("stacks") == stacks(["seed",key.clone()],[])
+    // The ordinary peer must not recover the GM's receipt.
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    let rename = obj().put("npc:river",named("Mara River"))
+    let (renamed,_) = t.commit(after,"campaign.edit",edit(t.binding,"rename",guards(["npc:river"],"1"),rename),rename)
+    visible_steps(mut t,"group-rename",["group-links","group-person","group-back","group-guild","group-back-guild",
+        "group-place","group-back-place","group-key","group-back-key","group-thread","group-back-thread","group-return"])
+    assert t.state() == renamed && t.cli("roster.get",target) == roster
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    let saved = t.state()
+    assert saved == renamed.put("stacks",empty_history())
+    assert t.cli("roster.get",target) == roster
+    assert t.cli("record.get",by_id("session:twelve")).get("body") == fixture.get("session:twelve")
+    assert t.cli("record.get",by_id("session:dawn")).get("body") == fixture.get("session:dawn")
+    assert t.cli("record.get",by_id("note:gm1")).get("body") == note
+    assert t.cli("record.get",by_id("item:gm1")).get("body") == item
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    event("linked-group",obj().s("fixture",sha(ordered(fixture).raw())).put("visible",flag(visible))
+        .s("group",key).n("changed",seen.len()).s("reopened",saved.get("head").text("revision")))
+    assert t.stop().is_empty()
+}

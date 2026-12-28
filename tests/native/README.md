@@ -97,6 +97,7 @@ an open window across a restart, the Mac helper, VoiceOver or projection.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
@@ -205,6 +206,11 @@ Reopen with a fresh owner and retry. The same inputs run on Linux with
 for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
+
+Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
+[Open the unsaved item](../gm/linked_save.blood) and return to the note.
+Include a membership, Save once, rename via the regular CLI, follow all
+five links, then verify records and membership after restart.
 
 Inspect `gm-interaction` events in `events.jsonl` and the corresponding
 PNG files in the printed private evidence directory. The trace includes
