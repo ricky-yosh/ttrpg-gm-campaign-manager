@@ -675,7 +675,7 @@ test "J2-U.7 a linked NPC keeps its saved portrait, Back and an editable line in
     let .Some(status) = scene.rect_of(npc.child("status")) else { fail invalid() }
     assert body.h >= t.control && body.bottom() <= 314.0 && pic.h >= t.control && status.h >= t.control
     assert status.bottom() <= pic.y && pic.bottom() <= body.y
-    let .Some(image) = scene.rect_of(npc.child("portrait").child("picture")) else { fail invalid() }
+    let .Some(image) = scene.rect_of(npc.child("portrait").child("frame").child("picture")) else { fail invalid() }
     assert image.w > 0.0 && image.h == image.w && image.y >= pic.y && image.bottom() <= pic.bottom()
     assert scene.control(npc.child("return-link")).is_some() && scene.control(npc.child("identity").child("directory")).is_some()
     let group = npc.child("status").child("actions").child("group")

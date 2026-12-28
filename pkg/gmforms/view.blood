@@ -73,11 +73,11 @@ priv fn reading<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |m
     }
 }
 
-priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let bar = v.open_row("identity", ui.Box { h: .Fixed { pt: title_height(s) }, gap: t.gap, align: .Center })
     defer v.end(move bar)
-    let space = detail_width(s)
+    let space = width
     if directory {
         let link = gmstyle.appearance(t, .Link)
         let back = if space < 228.0 * t.scale { "‹" } else { "‹ Records" }
@@ -121,7 +121,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         return
     }
     let details = v.open_col(id, ui.Box {
-        h: .Fill, gap: t.gap, pad: ui.Insets.all(record_padding(s)), style: gmstyle.style(mut v, t, .Panel),
+        h: .Fill, gap: t.gap, pad: ui.Insets.xy(detail_padding(s),record_padding(s)), style: gmstyle.style(mut v, t, .Panel),
     })
     defer v.end(move details)
     let mark: f32 = 0.0
@@ -129,13 +129,17 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         if cue.id == id && cue.field == "name" { mark = cue.opacity }
     }
     let name = value(s.form, "name")
-    heading(s, if name.is_empty() { id } else { name }, mark, single, mut v, send)
+    let title = if name.is_empty() { id.clone() } else { name }
+    let npc = id.starts_with("npc:") && !s.form.deleting
+    let inline = npc && portrait_header(s)
+    if inline { portrait_fields(s,c,title,mark,mut v,send) }
+    else { heading(s,title,mark,single,detail_width(s),mut v,send) }
     link_navigation(s, c, mut v, send)
     let dirty = client.draft(c, s.editor, id).is_some()
     let stale = stale_links(s, c, id)
     let k = kind(id)
     controls(s, c, stale, mut v, send)
-    if kind(id) == "npc" && !s.form.deleting { portrait_fields(s, c, mut v, send) }
+    if npc && !inline { portrait_fields(s,c,title,mark,mut v,send) }
     let body = v.open_scroll("body", ui.Box { h: .Fill, gap: t.gap * 1.5 })
     defer v.end(move body)
     if dirty && s.comparing { comparison(s, c, stale, mut v, send) }

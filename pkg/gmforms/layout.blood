@@ -42,9 +42,20 @@ priv fn compact(s: State) -> bool {
     s.width < directory_width(s) + s.theme.gap + regular_detail_width(s) + gutters
 }
 
+priv fn detail_space(s: State) -> f32 {
+    if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
+}
+
+// Keep the portrait actions within scanning distance of the name in
+// a wide Records pane. Preserve the same field width without an image.
+priv fn detail_padding(s: State) -> f32 {
+    let pad = record_padding(s)
+    if !s.form.base.id.starts_with("npc:") { return pad }
+    std.f32.max(pad, (detail_space(s) - 824.0 * s.theme.scale) * 0.5)
+}
+
 priv fn detail_width(s: State) -> f32 {
-    let width = if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
-    std.f32.max(1.0, width - record_padding(s) * 2.0)
+    std.f32.max(1.0, detail_space(s) - detail_padding(s) * 2.0)
 }
 
 priv fn rule<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) {

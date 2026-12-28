@@ -30,6 +30,8 @@ It compared five preview crops, checking exact flat pixels and bounding
 interpolated edges. The earlier `eb41b529` probe checked digests without
 reading the composited surface.
 
+Compare [private portrait sizing and Edit](identity25.md) separately.
+
 ## Still open
 
 Compare [UX-81](../docs/design/ux-live.md#ux81) with actual portrait art.

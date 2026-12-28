@@ -15,7 +15,7 @@ pub fn draw_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move M
         let pane = v.open_col(id, ui.Box.fill().with_gap(6.0))
         defer v.end(move pane)
         let name = if kind(id) == "session" { value(s.form, "name") } else { label(s, c, s.form.session) }
-        heading(s, name, 0.0, false, mut v, send)
+        heading(s, name, 0.0, false, detail_width(s), mut v, send)
         let stale = stale_links(s, c, id)
         controls(s, c, stale, mut v, send)
         v.scroll("body", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
