@@ -31,14 +31,17 @@ priv fn requirement(f: Form) -> str {
 }
 
 /// Keep the field origin fixed from first edit through save and reconnect.
-/// Allow one reason above the commands even before the first edit. A
-/// shorter pane can still scroll here without pushing the field out.
+/// A linked Save failure can coexist with a new conflict. Reserve two
+/// lines even when clean. Longer ID lists and very short panes scroll
+/// without displacing the first field or hiding any affected record.
 priv fn status_height(s: State, stacked: bool) -> f32 {
     let t = s.theme
     let room = record_controls(s)
     if s.form.base.id.starts_with("npc:") && !s.form.deleting { room -= portrait_height(s) + t.gap }
-    let rows: f32 = if stacked { 3.0 } else { 2.0 }
-    std.f32.min(t.control * rows + 4.0 * (rows - 1.0), std.f32.max(t.control, room))
+    let lines = ui.FontMetrics.fallback(t.scale).line_h() * 2.0 + 4.0
+    let rows: f32 = if stacked { 2.0 } else { 1.0 }
+    let height = lines + rows * (t.control + 4.0)
+    std.f32.min(height, std.f32.max(t.control, room))
 }
 
 priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role, text: str) -> f32 {
@@ -65,8 +68,8 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     let waiting = client.pending_for(c, s.editor)
     let composing = client.composing(c, s.editor)
     let unavailable = s.access == .Unavailable || c.isolated || c.shielded
-    let message = if unavailable { "GM access unavailable. Reopen the campaign to save." }
-        else if c.cache.stale { "Reconnecting. Wait for the latest version." }
+    let message = if unavailable { "GM access unavailable. Reopen to save." }
+        else if c.cache.stale { "Reconnecting. Wait for sync." }
         else if composing { "Finish entering text before saving." }
         else if waiting { "Save pending. Wait for confirmation." }
         else if s.access == .Syncing || !client.ready(c) { "Updating records. Wait for sync." } else { "" }
