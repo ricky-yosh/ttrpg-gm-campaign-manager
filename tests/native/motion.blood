@@ -43,21 +43,25 @@ priv fn approved_bridge(mut t: Trial, pattern: str) -> J needs { OS, std.sys.Fs,
     approved_selection(mut t,pattern,[])
 }
 priv fn approved_selection(mut t: Trial, pattern: str, art: Vec<str>) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    let stage = t.token().s("source","map:m").s("scope",bridge_scope())
+    approve_map(mut t,bridge_scope(),bridge(pattern,1,true),bridge(EXPOSED,1,true),art)
+}
+priv fn approve_map(mut t: Trial, scope: str, image: Plane, ground: Plane, art: Vec<str>) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let stage = t.token().s("source","map:m").s("scope",scope)
     if !art.is_empty() { stage = stage.put("art",words(art)) }
     let staged = t.control.call("presenter.stage",stage)
-    let image = bridge(pattern,1,true)
-    let ground = bridge(EXPOSED,1,true)
-    assert staged.text("scope") == bridge_scope() && !staged.yes("reviewed")
-    assert staged.text("digest") == bridge_digest(image) && staged.text("exposedDigest") == bridge_digest(ground)
+    let initial = fingerprint(image.pixels,image.width,image.height)
+    let possible = fingerprint(ground.pixels,ground.width,ground.height)
+    assert staged.text("scope") == scope && !staged.yes("reviewed")
+    assert staged.text("digest") == initial && staged.text("exposedDigest") == possible
     let proof = staged.only(["generation","stage","digest","scopeDigest"])
     assert proof.text("scopeDigest").len() == 64 && !proof.text("stage").is_empty()
     t.preview(proof.without(["scopeDigest"]),image)
     t.control.deny("presenter.review",proof,"presenter.state")
     let read = proof.only(["generation","stage"]).n("offset",0)
     let exposed = t.control.call("presenter.preview",read.put("exposed",flag(true)))
-    assert exposed == read.n("width",4).n("height",4).s("pixels",ground.pixels).s("digest",bridge_digest(ground))
-    t.control.deny("presenter.review",proof.s("scopeDigest",bridge_digest(image)),"conflict.version")
+    assert exposed == read.n("width",ground.width).n("height",ground.height).s("pixels",ground.pixels).s("digest",possible)
+    t.control.deny("presenter.review",proof.s("scopeDigest",initial),"conflict.version")
     let reviewed = t.control.call("presenter.review",proof)
     assert reviewed == staged.n("sequence",staged.num("sequence")+1).put("reviewed",flag(true))
     t.quiet()
@@ -84,10 +88,12 @@ priv fn publish_bridge(mut t: Trial, twin: bool) needs { OS, std.sys.Fs, std.sys
     check_live(mut t,BRIDGE,1)
 }
 priv fn moving(req: J, pattern: str, frame: u64, terminal: bool, redraw: bool) -> Plane {
-    let view = bridge(pattern,frame,redraw)
+    in_motion(req,bridge(pattern,frame,redraw),terminal)
+}
+priv fn in_motion(req: J, move view: Plane, terminal: bool) -> Plane {
     view.motion = obj().n("basis",req.num("frame")).n("gesture",req.num("gesture"))
         .n("number",req.num("number")+1).put("terminal",flag(terminal))
-    view
+    move view
 }
 
 priv fn unchanged(mut t: Trial, before: J, req: J) needs { OS, std.sys.Fs, std.sys.Env } {

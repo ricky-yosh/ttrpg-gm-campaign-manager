@@ -191,3 +191,72 @@ test "J3-V.2 a held Live preview checks swept cells and edge footprints without 
     assert !capturing(f.s) && f.s.gesture.preview == [[1u64,1,2]]
     assert f.c.cache.rows == saved && f.calls.is_empty()
 }
+
+priv fn bridge_fixture(large: bool, moving: bool) -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    put(mut f.c.cache.rows,"map:m",maps.MapRecord {
+        name:"Bridge",width:16,height:16,originX:1,originY:1,gridSize:4,snap:true,fogWidth:4,fogHeight:4,
+    })
+    put(mut f.c.cache.rows,"token:t",maps.Token { map:"map:m",x:3,y:3,label:"Hero",hidden:!moving })
+    put(mut f.c.cache.rows,"fog:f",maps.Fog { map:"map:m",cells:if moving { "c000" } else { "" } })
+    select(mut f.s,f.c,"map:m")?
+    if large {
+        zoom(mut f.s,true)
+        pan(mut f.s.camera,f.s.board.map,0.0,260.0)
+    }
+    move f
+}
+
+// Same 16 x 16 Bridge as edge-fit and edge-zoom in the window driver.
+// Coordinates come from the hand-computed fit, never the app transform.
+test "J2-M.3 approved movement and clipped edge reveal agree with the private Bridge at both zooms" {
+    for large in [false,true] {
+        let f = bridge_fixture(large,true)?
+        let start = f.c.cache.rows.clone()
+        let left: f32 = if large { 20.0 } else { 150.0 }
+        let pitch: f32 = if large { 32.5 } else { 16.25 }
+        let token = "token:t"
+        f.s.marker = token.clone()
+        authorize(mut f.s,"move")
+        let y = 3.0*pitch
+        let down = live_event(.Down { button:.Left,clicks:1 },left+3.0*pitch,y)
+        let first = live_event(.Move,left+4.75*pitch,y)
+        let tie = live_event(.Move,left+5.0*pitch,y)
+        let up = live_event(.Up { button:.Left },left+5.0*pitch,y)
+        assert contact(mut f.s,f.c,f.ctx,token,[],down)? is .Begin { radius:0,.. }
+        let .Sample { x:near, .. } = contact(mut f.s,f.c,f.ctx,token,[],first)? else { fail invalid() }
+        assert near == 4.75 && live_distance(f.s) == .Some(0)
+        assert f.s.gesture.drag is .Some(a) && a.ghost() == .Some(maps.Point { x:3,y:3 })
+        let .Sample { x:mid, .. } = contact(mut f.s,f.c,f.ctx,token,[],tie)? else { fail invalid() }
+        assert mid == 5.0 && live_distance(f.s) == .Some(4)
+        assert f.s.gesture.drag is .Some(b) && b.ghost() == .Some(maps.Point { x:7,y:3 })
+        let .Release { x:target, y:row } = contact(mut f.s,f.c,f.ctx,token,[],up)? else { fail invalid() }
+        assert target == 5.0 && row == 3.0 && live_distance(f.s).is_none()
+        assert f.calls.is_empty() && f.c.cache.rows == start
+
+        let reveal = bridge_fixture(large,false)?
+        let rows = reveal.c.cache.rows.clone()
+        authorize(mut reveal.s,"reveal")
+        reveal.s.radius = 1
+        let bounds: Vec<Vec<u64>> = [[0,0,4],[1,0,4]]
+        let press = live_event(.Down { button:.Left,clicks:1 },left+2.0*pitch,2.0*pitch)
+        let middle = live_event(.Move,left+6.0*pitch,2.0*pitch)
+        let end = live_event(.Move,left+10.0*pitch,2.0*pitch)
+        let release = live_event(.Up { button:.Left },left+10.0*pitch,2.0*pitch)
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,press)? is .Begin { radius:1,.. }
+        assert reveal.s.gesture.preview == [[0u64,0,2],[1,0,2]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,middle)? is .Sample { .. }
+        assert reveal.s.gesture.preview == [[0u64,0,3],[1,0,3]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,end)? is .Sample { .. }
+        assert reveal.s.gesture.preview == bounds
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)? is .Release { .. }
+        // The last swept corner is now out of scope. Neither a later
+        // wider argument nor skipping a sample may expand the grant.
+        let cut: Vec<Vec<u64>> = [[0,0,4],[1,0,3]]
+        assert contact(mut reveal.s,reveal.c,reveal.ctx,"",cut,press)? is .Begin { radius:1,.. }
+        assert (try contact(mut reveal.s,reveal.c,reveal.ctx,"",bounds,release)) is .Err(e) && e.kind == "access.denied"
+        cancel(mut reveal.s)
+        assert !capturing(reveal.s) && reveal.s.gesture.preview.is_empty()
+        assert reveal.calls.is_empty() && reveal.c.cache.rows == rows
+    }
+}
