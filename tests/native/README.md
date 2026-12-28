@@ -92,6 +92,9 @@ The lab receiver must see only Ready, content-free leases and a final blank.
 The [trial](mac.blood) closes the GM before reopening. It cannot qualify
 an open window across a restart, the Mac helper, VoiceOver or projection.
 
+Use `--case record-review` to [walk Records](#visible-private-editing)
+through the release owner on Linux. The test-only window runs headless.
+
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
 a locked move. Reorder, Undo and Redo must change exactly the expected
@@ -179,10 +182,13 @@ Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 keeps a dirty session, its selection and focus across pointer preview,
 Escape and an incoming offer. Move the pointer away, Tab to the link, and
 check that Escape removes the description and card without moving keyboard
-focus. Review and accept the edit to Mara, return to
-the draft and check the saved result after reopen. Run the same owner fixture
-with `scripts/test.sh --trial proposals --case record-review` on either host.
-That case checks the missing link guard, receipt and duplicate decision.
+focus. [Prove the linked draft blocks review](../../PROGRESS/review25.md).
+Save that note explicitly, type in an unrelated session and review again.
+Accept once, then return to the second draft and check its caret. Reopen
+with a fresh owner and retry. The same inputs run on Linux with
+`scripts/test.sh --trial gm-offscreen --case record-review`. Use
+`scripts/test.sh --trial proposals --case record-review` on either host
+for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
 

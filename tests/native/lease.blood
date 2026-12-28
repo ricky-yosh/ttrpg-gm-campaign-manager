@@ -1,6 +1,6 @@
 namespace trial;
 
-// Only a private copy of the lab owner has this test sibling. Return its
+// Only a private fixture copy of the owner has this test sibling. Pass its
 // inherited GM socket on the fixture's listener, using real SCM_RIGHTS.
 priv fn pass_gm(root: str) needs { OS, std.sys.Fs } {
     assert permissions(root) == 448 && stat("$root/fixture.campaign").kind == .Dir
@@ -8,16 +8,43 @@ priv fn pass_gm(root: str) needs { OS, std.sys.Fs } {
     assert OS.right(fd,3,71) == 0
     close(fd)
 }
-priv fn reattach(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
-    let listener = OS.socket(z("${t.root}/reattach"),1)
+priv fn gm_channel(mut t: Trial) -> i32 needs { OS, std.sys.Fs, std.sys.Env } {
+    let address = "${t.root}/reattach"
+    assert permissions(t.root) == 448 && address.len() < 104 && t.valid()
+    let listener = OS.socket(z(address),1)
     assert listener >= 0
     assert t.data.get("gm.launch") == obj().put("launched",flag(true))
+    assert ready(listener,10000)
     let client = OS.accept(listener)
     assert client >= 0
     let fd = OS.right(client,-1,71)
     assert fd >= 0
     close(client)
     close(listener)
+    fd
+}
+
+priv fn attach_release_window(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.owner.pid > 0 && t.mode is .Release && t.window_probe && !t.debug
+    let fd = gm_channel(mut t)
+    if OS.peer(fd) != t.owner.pid {
+        close(fd)
+        assert false
+        return
+    }
+    attach_window(mut t,fd)
+    let fresh = t.control.call("hello",hello())
+    let lease = fixture(t.root,t.path,"").offer()
+    assert fresh.only(["campaign","epoch"]) == t.binding.only(["campaign","epoch"])
+    assert fresh.text("packageId") == t.key && fresh.text("nonce") == lease.text("nonce")
+    assert fresh.get("capabilities") == words(["gm.control"]) && (!fresh.has("proof") || fresh.text("proof") == "")
+    t.binding = fresh
+    assert t.data.get("gm.launch") == obj().put("launched",flag(false))
+    event("release-window",obj().s("owner",file_sha("${t.root}/campaign-owner")).n("pid",t.owner.pid.to_u64()))
+}
+
+priv fn reattach(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fd = gm_channel(mut t)
     t.control.close()
     t.control = peer(fd,"gm")
     let fresh = t.control.call("hello",hello())

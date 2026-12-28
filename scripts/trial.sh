@@ -110,7 +110,7 @@ run_trial() (
     scratch="$TRIAL_BASE/build"
     # The private observation sockets must fit sockaddr_un even under a long
     # Actions checkout. Keep storage trials on the checkout's filesystem.
-    case "${1:-}" in runtime|reveal|generated|proposals) scratch=/tmp ;; esac
+    case "${1:-}" in runtime|reveal|generated|proposals|gm-offscreen) scratch=/tmp ;; esac
     if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
     TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
     export TRIAL_DIR

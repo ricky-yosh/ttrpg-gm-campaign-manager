@@ -1,6 +1,6 @@
 # How does the GM review a proposed record edit?
 
-[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted scope. Implementation and verification pending.**
+[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted.** [Linux checks](../../PROGRESS/review25.md) cover part of the workflow. Mac verification remains open.
 
 An agent can offer a private edit for the GM to decide later. In Records on Mac,
 open Mara Venn and choose **Review agent proposal**. Compare **Current** “Miller”
