@@ -695,3 +695,41 @@ test "J2-U.7 a linked NPC keeps its saved portrait, Back and an editable line in
     scene.input_with(mut a, .Key { key: .Enter }, scene_draw, scene_update)
     assert selected(a.s) == "session:s" && a.c.drafts == keep && !a.sent
 }
+
+test "Activity beside dirty session notes shows both rows of conflict actions without moving the field" {
+    let sizes: Vec<f32> = [1.0, 1.25]
+    for scale in sizes {
+        let a = fixture()?
+        local(mut a, .Open("session:s"))?
+        let scene = ui.Scene.open<Msg>(768, 390.0, 582.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let theme = gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true })
+        configure(mut a.s, theme, 390.0, 582.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let record = records_root().child("session:s")
+        let status = record.child("status")
+        let field = record.child("body").child("text").child("line/0")
+        let .Some(origin) = scene.rect_of(field) else { fail invalid() }
+        scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
+        scene.input_with(mut a, .Commit { text: "Unsent", composed: false }, scene_draw, scene_update)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert scene.focused() == field && scene.rect_of(field) == .Some(origin)
+        let drafts = a.c.drafts.clone()
+        feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+        scene.invalidate()
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert scene.a11y.speak(status.child("reason")).contains("Conflict. Compare before saving.")
+        assert scene.scroll_of(status) == 0.0 && scene.focused() == field && scene.rect_of(field) == .Some(origin)
+        let .Some(view) = scene.rect_of(status) else { fail invalid() }
+        for name in ["reason", "save", "compare", "discard", "group"] {
+            let key = if name == "reason" { status.child(name) } else { status.child("actions").child(name) }
+            let .Some(rect) = scene.rect_of(key) else { fail invalid() }
+            assert rect.y >= view.y && rect.bottom() <= view.bottom()
+            assert rect.x >= view.x && rect.right() <= view.right()
+        }
+        visible_switch(scene, status)?
+        assert a.c.drafts == drafts && !a.sent && a.c.cache.cursor == 2
+    }
+}

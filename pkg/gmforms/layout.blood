@@ -27,7 +27,7 @@ priv fn title_height(s: State) -> f32 {
 // must not push the body out of a short pane.
 priv fn record_controls(s: State) -> f32 {
     let t = s.theme
-    let room = s.height - title_height(s) - 2.0 * record_padding(s) - t.gap * 2.0 - t.control
+    let room = s.height - title_height(s) - 2.0 * record_padding(s) - t.gap * 2.0 - gmstyle.field_height(t)
     if s.inspect.back.is_some() { room -= t.control + t.gap }
     room
 }
