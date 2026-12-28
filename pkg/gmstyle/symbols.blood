@@ -17,7 +17,7 @@ pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Colo
 @derive(Copy, std.Eq)
 priv enum Mark {
     Undo, Redo, Return, Globe, Book, Folder, Photo, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
-    Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Display, Frames, Portrait, Share, Edit,
+    Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Display, Terminal, Frames, Portrait, Share, Edit,
     Brush, Move, Left, Right, Up, Down, More, Expand, Restore,
     Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
 }
@@ -56,6 +56,7 @@ priv fn linux_mark(name: str) -> Option<Mark> {
         "pause.circle" => .Some(.Pause)
         "stop.circle" => .Some(.Stop)
         "display" => .Some(.Display)
+        "terminal" => .Some(.Terminal)
         "rectangle.on.rectangle" => .Some(.Frames)
         "person.crop.square" => .Some(.Portrait)
         "square.and.arrow.up" => .Some(.Share)
@@ -232,6 +233,12 @@ priv fn draw_mark(mut c: ui.canvas.Ctx, mark: Mark, side: f32, ink: ui.Color) {
             p.style.caps = 0
             p.style.width = 8.0 * unit
             p.line(mut c, 8.0, 12.0, 16.0, 12.0)
+        }
+        .Terminal => {
+            p.rect(mut c, 1.0, 3.0, 23.0, 21.0)
+            p.line(mut c, 5.0, 8.0, 10.0, 12.0)
+            p.line(mut c, 10.0, 12.0, 5.0, 16.0)
+            p.line(mut c, 13.0, 16.0, 18.0, 16.0)
         }
         .Display => {
             p.rect(mut c, 2.0, 4.0, 22.0, 17.0)

@@ -23,13 +23,13 @@ priv fn proposal_value(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, label: 
     } else { label.clone() }
     let box = ui.Box {
         gap: t.gap / 2.0, pad: ui.Insets.xy(t.gap, t.gap / 2.0),
-        style: gmstyle.style(mut v, t, if proposed { .Chrome } else { .Panel }),
+        style: gmstyle.style(mut v, t, if proposed { .Inset } else { .Panel }),
     }
     let row = if side { v.open_row(label, box) } else { v.open_col(label, box) }
     defer v.end(move row)
     let style = gmstyle.style(mut v, t, if proposed { .Pending } else { .Status })
     v.text_box("label", caption, if side { .Fixed { pt: t.scale * 136.0 } } else { .Fill }, .Hug, style)
-    gmstyle.text(mut v, t, "value", text, .Text)
+    gmstyle.text(mut v, t, "value", text, .Reading)
 }
 
 priv fn proposal_fields(mut v: ui.View<Msg>, t: gmstyle.Theme, p: ProposalPanel, detail: contract.ProposalReview,
@@ -43,7 +43,7 @@ priv fn proposal_fields(mut v: ui.View<Msg>, t: gmstyle.Theme, p: ProposalPanel,
         let title = proposal_title(name)
         let scope = v.open_col(name, ui.Box { gap: t.gap / 2.0 })
         let expanded = p.expanded.contains(name)
-        gmstyle.text(mut v, t, "title", title, .Title)
+        gmstyle.text(mut v, t, "title", title, .Section)
         if field.shared { gmstyle.text(mut v, t, "shared", "Shared in history", .Conflict) }
         if detail.stale || detail.deleted { proposal_value(mut v, t, name, "Base", field.base, expanded, side) }
         if !detail.deleted { proposal_value(mut v, t, name, "Current", field.current, expanded, side) }
@@ -99,7 +99,15 @@ priv fn proposal_panel(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar
         v.end(move body)
         return
     }
-    gmstyle.text(mut v, t, "title", "Agent proposal", .Title)
+    let heading = v.open_row("heading", ui.Box {
+        style:gmstyle.style(mut v, t, .Header), pad:ui.Insets.all(t.gap), align:.Center, gap:t.gap,
+    })
+    if w >= 260.0 * t.scale {
+        let style = gmstyle.appearance(t, .Section)
+        gmstyle.symbol(mut v, "agent", "terminal", t.control * 0.8, style.color ?? ui.Color.clear())
+    }
+    gmstyle.text(mut v, t, "title", "Agent proposal", .Section)
+    v.end(move heading)
     gmstyle.text(mut v, t, "source", proposal_source(offer), .Status)
     if !p.message.is_empty() { gmstyle.text(mut v, t, "blocked", p.message, .Conflict) }
     else if p.detail is .Some(detail) { proposal_fields(mut v, t, p, detail, list.stamp, busy, w >= t.scale * 360.0) }
@@ -187,16 +195,17 @@ priv fn proposal_records(s: State, editor: u64, forms: gmforms.State, ctx: gmvie
     gmforms.draw(forms, s.c, ctx, mut v) { move m => .Form(move m) }
     if !visible { return }
     let .Some(p) = s.proposals.panel else { return }
-    let width = if w < t.scale * 680.0 { w } else { std.num.min(490.0 * t.scale, w * 0.46) }
-    let align = v.open_row("review", ui.Box.fill())
+    let wide = w >= t.scale * 680.0
+    let width = if wide { std.num.min(660.0 * t.scale, w * 0.50) } else { w }
+    let margin = if wide { t.gap * 2.0 } else { 0.0 }
+    let align = v.open_row("review", ui.Box { h:.Fill, pad:ui.Insets.all(margin) })
     defer v.end(move align)
-    if width < w { v.space() }
-    let base = gmstyle.appearance(t, .Chrome)
+    if wide { v.space() }
+    // Hug the comparison, bounded by this pane. Only the body scrolls,
+    // so the decision stays beside short changes and available for long ones.
     let sheet = v.open_col("sheet", ui.Box {
-        w: .Fixed { pt: width }, h: .Fill, gap: t.gap, pad: ui.Insets.all(t.gap),
-        style: v.style(ui.Style {
-            overlay: true, blocks_input: true, clip_children: true, transition: .Snap, ..base
-        }),
+        w: .Fixed { pt: width }, h: .Hug, gap: t.gap, pad: ui.Insets.all(t.gap),
+        style: v.style(ui.Style { clip_children: true, ..gmstyle.sheet_style(t) }),
     })
     defer v.end(move sheet)
     proposal_panel(s, t, p, width - t.gap * 2.0, bar, mut v)
