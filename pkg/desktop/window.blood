@@ -109,6 +109,22 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
                 s.page = .None
                 if accepts(s, origin) && gmstyle.page(mut w.session.scene, down) { w.session.dirty = true }
             }
+            if s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated {
+                for editor in gmlayout.editors(s.layout) {
+                    if gmlayout.host(s.layout, editor) != host.id || s.hosts.focus.contains(editor) { continue }
+                    let moved = if editor == s.active {
+                        gmforms.restore_reading(mut s.forms, s.c, mut w.session.scene)
+                    } else {
+                        let .Some(view) = s.editors.get_view(editor) else { continue }
+                        if !gmforms.reading_resized(view.forms, w.session.scene) { continue }
+                        let .Some(e) = s.editors.remove(editor) else { continue }
+                        let adjusted = gmforms.restore_reading(mut e.forms, s.c, mut w.session.scene)
+                        s.editors.insert(editor, move e)
+                        adjusted
+                    }
+                    if moved { w.session.dirty = true }
+                }
+            }
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
             if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }

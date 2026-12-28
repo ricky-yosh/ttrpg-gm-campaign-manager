@@ -49,6 +49,7 @@ priv struct Form {
     hidden: bool = true,
     caption: bool = false,
     reading: Vec<str> = [],
+    anchor: Option<ReadingPoint> = .None,
     people: Vec<Person> = [],
     turn: u64 = 0,
     nextCondition: u64 = 0,
