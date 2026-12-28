@@ -46,3 +46,25 @@ differ from [UX-57](../docs/design/ux-workspaces.md#ux57).
 Run [gm-visible](../tests/native/README.md#visible-private-editing)
 on an awake Mac. Native fullscreen, VoiceOver, pointer hit testing,
 motion timing and physical player output remain open.
+
+## Resize while typing
+
+Before Maximize, keep Map beside the unsaved Session. Resize from
+1180 × 760 to 960 × 660 and back. The editor, text, focus and collapsed
+selection at 16 survive. [Click both orientations](../tests/gm/maximize_walk.blood)
+in Map. Keyboard focus follows that action. Keep the camera and draft
+and bring the original caret back on return. The hidden edit, restore
+and reopen assertions still apply.
+
+At `ef7fb258` with Blood 0.0.25 and build `63790566`, Linux
+`gm-offscreen --case maximize` passed. Run `yJ7Mko9h` bound 1,537
+inputs, six binaries and driver. Checked 107 interactions and 22
+captures. Ten driver checks passed. Compare the narrow editing surface
+with [UX-29 and both UX-28 arrangements](../docs/design/ux-editors.md#ux28)
+in `dec28/visual/sheets/adaptive-{compact-note,vertical,horizontal}25a.jpg`.
+This uses two panes and synthetic Ford art. UX-29 shows reading mode.
+See `dec28/studio/split-input25-{check1,driver1}.log`.
+
+Still open under [J2-U.7](../docs/architecture/workspace-checks.md#editors)
+are input ranges and composition, reading position, portrait and
+exception states, roster and initiative access and the native Mac walk.

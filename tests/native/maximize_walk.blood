@@ -14,7 +14,8 @@ priv fn maximize_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys
     event("gm-fixture",records)
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
     let original = t.state()
-    visible_steps(mut t,"max-start",["max-note","max-split","max-search","max-held"])
+    visible_steps(mut t,"max-start",["max-note","max-compact-note","max-note-back","max-vertical",
+        "max-horizontal","max-split","max-search","max-held"])
     assert t.state() == original
     let request = mutation(t.binding,"offscreen",guards(["pin:mill","map:ford"],"1")).s("actor","agent")
         .s("id","pin:mill").s("map","map:ford").merge(point(12,56))
