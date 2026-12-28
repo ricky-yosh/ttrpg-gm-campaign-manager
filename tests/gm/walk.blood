@@ -296,6 +296,40 @@ priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowH
     }
 }
 
+// The old turquoise outline disappeared against either pale path or
+// green grass. Probe the inside and outside rims at both midpoints
+// using the 192 x 128 Briar Glen fixture and independent fit geometry.
+priv fn replay_ink(w: ui.Window, scene: ui.Scene<Msg>, board: ui.Id)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let size = w.pixel_size()
+    let .Some(area) = scene.rect_of(board) else { fail issue("probe.replay-canvas") }
+    if size.w != 1180 || size.h != 760 || area.w < 620.0 || area.h < 400.0 {
+        fail issue("probe.replay-size")
+    }
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("probe.replay-pixels") }
+    let scale = std.f32.min(area.w/192.0,area.h/128.0)
+    let layer = board.child("comparison-pin:mill")
+    for before in [true,false] {
+        let name = if before { "before" } else { "after" }
+        let radius: f32 = if before { 10.0 } else { 13.0 }
+        let x = area.x+area.w*0.5+(if before { -71.5 } else { -23.5 })*scale
+        let y = area.y+area.h*0.5+(if before { -23.5 } else { 8.5 })*scale
+        if x < radius || x+radius >= 1180.0 || y < radius || y+radius >= 760.0 {
+            fail issue("probe.replay-position")
+        }
+        for sign in [-1.0f32,1.0f32] {
+            let edge = link_rgb(bytes,(x+sign*(radius-1.0)).to_u64(),y.to_u64())
+            let rim = link_rgb(bytes,(x+sign*(radius-3.0)).to_u64(),y.to_u64())
+            if !ui.tokens.meets_aa_large(edge,rim) { fail issue("probe.replay-contrast-$name") }
+        }
+        let .Some(rect) = scene.rect_of(layer.child(name).child("label")) else { fail issue("probe.replay-label") }
+        if rect.x >= x || rect.right() <= x || (if before { rect.y <= y+radius } else { rect.bottom() >= y-radius }) {
+            fail issue("probe.replay-anchor-$name")
+        }
+    }
+}
+
 priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
     needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
     let .Some(info) = r.window(1) else { fail issue("probe.info") }
@@ -321,6 +355,10 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     if !name.is_empty() {
         if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if (name == "replay-first" || name == "replay") && (w.sh.mode is .Headless) {
+            let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
+            replay_ink(w.sh,scene,canvas)?
+        }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("max-") {

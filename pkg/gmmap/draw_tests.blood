@@ -226,3 +226,27 @@ test "return positions keep pan, zoom and marker but never restore obsolete rows
     let empty = bookmark(open())
     assert !restore(mut f.s, f.c, empty) && selected(f.s) == "map:b"
 }
+
+test "J2-L.8 two replay labels at one endpoint avoid real controls and stay inside the canvas" {
+    let c = Camera { w:192.0,h:116.0 }
+    let at = ui.Rect.new(14.0,60.0,0.0,0.0)
+    let empty = ui.Rect.zero()
+    let pin = badge_box(at,13.0)
+    let rail = ui.Rect.new(30.0,0.0,162.0,28.0)
+    let label = ui.Rect.new(26.0,51.0,112.0,18.0)
+    let dock = ui.Rect.new(30.0,94.0,162.0,22.0)
+    let blocked = [pin,pin,pin,label,empty,rail,dock,empty]
+    let before = comparison_box(at,c,59.0,18.0,76.0,blocked)
+    assert before.w == 59.0 && before.x == 30.0 && before.y == 71.0
+    blocked[4] = before
+    let after = comparison_box(at,c,52.0,18.0,26.0,blocked)
+    assert after.w == 52.0 && after.x == 30.0 && after.y == 31.0
+    for rect in [before,after] {
+        assert rect.x >= 0.0 && rect.right() <= c.w && rect.y >= 0.0 && rect.bottom() <= c.h
+        for other in [pin,rail,label,dock] { assert !covers(rect,other) }
+    }
+    assert !covers(before,after)
+    blocked[7] = ui.Rect.new(0.0,0.0,192.0,116.0)
+    assert comparison_box(at,c,52.0,18.0,26.0,blocked) == empty
+    assert comparison_box(at,c,193.0,18.0,26.0,blocked) == empty
+}

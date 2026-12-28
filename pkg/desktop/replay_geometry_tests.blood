@@ -94,6 +94,13 @@ test "J2-L.8 only the current Mill at F6 is selectable through the mounted repla
         let ghost = board.child("comparison-pin:p")
         assert scene.rect_of(ghost.child("before").child("label")).is_some()
         assert scene.rect_of(ghost.child("after").child("label")).is_some()
+        for (key,name) in [("before","Before"),("after","After")] {
+            let label = ghost.child(key).child("label")
+            assert scene.a11y.speak(label).contains(name)
+            assert scene.control(label).is_none()
+        }
+        let real = board.child("figures").child("pin:p").child("label")
+        assert scene.a11y.speak(real).contains("Mill")
         for p in [maps.Point { x:2, y:3 }, maps.Point { x:5, y:5 }, maps.Point { x:6, y:6 }] {
             let x = area.x + area.w / 2.0 + unit * (p.x.to_f32() - 31.5)
             let y = area.y + area.h / 2.0 + unit * (p.y.to_f32() - 31.5)

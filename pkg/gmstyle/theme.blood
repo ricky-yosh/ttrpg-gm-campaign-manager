@@ -132,6 +132,12 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
+/// Pair both edges of a historical marker. Neither the dark nor the
+/// light edge alone can distinguish a pin over arbitrary private art.
+pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
+    (t.colors.base.text,t.colors.raised)
+}
+
 /// Give both GM fog renderers one pigment. During a Live reveal
 /// cover concealed areas without replacing any map textures.
 pub fn fog_color(t: Theme, live: bool) -> ui.Color {
