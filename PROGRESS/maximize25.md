@@ -47,6 +47,29 @@ Run [gm-visible](../tests/native/README.md#visible-private-editing)
 on an awake Mac. Native fullscreen, VoiceOver, pointer hit testing,
 motion timing and physical player output remain open.
 
+## Marked input
+
+Extend the note selection left before resizing. Feed `ゆき` as
+uncommitted input through Rune. Preserve the draft, focus, exact
+composition and 16/15 selection at 1180 × 760, 960 × 660 and back.
+Check the disabled Save action and reason. Cancel the composition,
+require Save enabled, then collapse the selection with Right.
+The first run at `88583556` incorrectly expected an active Save
+during composition (`probe.save-label`).
+
+Run `KOe3LNpP` on `9338a3f8` with the Linux build below passed
+118 actions, 27 images and the two tool orientation focus checks.
+Matched 1,537 source inputs, six binaries and driver. All ten driver
+tests passed. See `dec28/studio/split-range25-{walk2,check2,driver2}.log`.
+
+**Glyphs failed visual review.** In `max-mark-small.png` both
+characters appear as boxes. On this host Rune 0.0.25 chooses a single
+DejaVu Sans fallback in `pkg/ui/linux/text_linux.c` and `wgpu_linux.c`
+in the SDK. Fontconfig reports U+3086 and U+304D in Noto Sans CJK JP
+but neither in DejaVu Sans. Retain the input case and repeat with an
+actual Mac input method. The Linux run establishes state preservation
+only. It does not prove text legibility.
+
 ## Resize while typing
 
 Before Maximize, keep Map beside the unsaved Session. Resize from
@@ -66,5 +89,5 @@ This uses two panes and synthetic Ford art. UX-29 shows reading mode.
 See `dec28/studio/split-input25-{check1,driver1}.log`.
 
 Still open under [J2-U.7](../docs/architecture/workspace-checks.md#editors)
-are input ranges and composition, reading position, portrait and
+are native composition and glyph rendering, reading position, portrait and
 exception states, roster and initiative access and the native Mac walk.
