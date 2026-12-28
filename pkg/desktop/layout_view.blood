@@ -411,6 +411,11 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
             .Menu => layout_menu(s, t, mut v)
             .Targets(p) => layout_targets(s, t, p, mut v)
         }
+        if s.closeAsked {
+            // Keep the form mounted under Quit, with one active decision.
+            v.describe(ui.DISABLED, "")
+            v.decorative()
+        }
         return
     }
     if s.tab != .Import { layout_keys(s, mut v) }

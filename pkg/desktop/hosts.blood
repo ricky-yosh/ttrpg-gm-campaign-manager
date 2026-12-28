@@ -114,6 +114,24 @@ priv fn wrap(t: Ticket, move msg: Msg) -> Msg {
     .Native(t, move msg)
 }
 
+priv fn from_view(s: State, t: Ticket, move msg: Msg) -> Msg {
+    match move msg {
+        .Layout(m) => .Native(t, .Placement(layout_visit(s), move m))
+        .Cancel => if (t.host == 1 && layout_picker(s).is_some()) ||
+            (t.host > 1 && s.arrange.panel is .Dock(id) && id == t.editor) {
+            .Native(t, .Placement(layout_visit(s), .Dismiss))
+        } else { .Native(t, .Cancel) }
+        other => wrap(t, move other)
+    }
+}
+
+// A detached window owns its Dock controls, never the primary picker.
+priv fn side_placement(s: State, editor: u64, m: LayoutMsg) -> bool {
+    if m is .Menu(.Dock(id)) { return id == editor && !layout_pending(s) }
+    if !(s.arrange.panel is .Dock(id) && id == editor) { return false }
+    m is .Target(_) || m is .Dismiss || (m is .Dock { editor: id, .. } && id == editor)
+}
+
 priv fn stamp(s: State, host: u64, editor: u64, first: u64, mut v: ui.View<Msg>) {
     let t = ticket(s, host, editor)
     for i in first..v.msgs.len() {
@@ -121,9 +139,9 @@ priv fn stamp(s: State, host: u64, editor: u64, first: u64, mut v: ui.View<Msg>)
         let origin = if host == 1 && editor == 0 && msg is .Cancel {
             ticket(s, 1, gmlayout.active(s.layout))
         } else { t }
-        v.msgs[i] = wrap(origin, move msg)
+        v.msgs[i] = from_view(s, origin, move msg)
     }
-    if v.reply.take() is .Some(msg) { v.reply = .Some(wrap(t, move msg)) }
+    if v.reply.take() is .Some(msg) { v.reply = .Some(from_view(s, t, move msg)) }
 }
 
 priv fn declare(mut h: Hosts, id: u64, editor: u64, phase: Phase) {
@@ -248,7 +266,9 @@ priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
                 if h.id == t.host { h.info = info; break }
             }
             if t.host == 1 {
-                if !info.focused { layout_lost(mut s) }
+                if !info.focused || !host.info.focused || info.w != s.width || info.h != s.height {
+                    layout_lost(mut s)
+                }
                 s.focused = info.focused
                 s.width = info.w
                 s.height = info.h
@@ -328,8 +348,21 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     }
     if msg is .Host(.Close(t)) && !mounted(s, t) { return }
     match move msg {
-        .Native(t, action) => {
-            if !accepts(s, t) || (action is .Native(_, _)) { return }
+        .Native(t, event) => {
+            if !accepts(s, t) || (event is .Native(_, _)) { return }
+            // Validate the visible origin before an action can claim focus.
+            let action = match move event {
+                .Placement(shown, m) => {
+                    if shown != layout_visit(s) { return }
+                    Msg.Layout(move m)
+                }
+                other => move other
+            }
+            // Escape outside a picker cannot dismiss a later picker on
+            // another host. Its own Cancel and Escape carry the visit.
+            if action is .Cancel && layout_pending(s) &&
+                (t.host > 1 || s.arrange.panel is .Dock(_)) { return }
+            if action is .Layout(m) && t.host > 1 && !side_placement(s, t.editor, m) { return }
             // A detached safety control belongs to the host. Never switch
             // editors or disturb another window's composition to use it.
             let safety = t.host > 1 && (action is .Stop ||

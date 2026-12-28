@@ -12,7 +12,27 @@ priv enum LayoutPanel {
     Dock(u64)
 }
 
+// A menu can disappear and reopen on the same pane without changing the
+// layout. Keep the visit distinct from the persistent layout generation.
+@derive(Copy, std.Eq)
+priv struct LayoutVisit {
+    generation: u64,
+    visit: u64,
+    pending: u64,
+    active: u64,
+    connection: u64,
+}
+
+priv fn layout_visit(s: State) -> LayoutVisit {
+    LayoutVisit {
+        generation: s.layout.generation, visit: s.layoutVisit, pending: s.arrange.generation,
+        active: s.active, connection: s.ctx.generation,
+    }
+}
+
 priv enum LayoutMsg {
+    Dismiss
+    Submit(u64)
     Menu(LayoutPanel)
     Name(ui.FieldChange)
     Icon(gmlayout.Icon)
@@ -55,6 +75,8 @@ priv struct Arrangement {
     dockTarget: u64 = 0,
     generation: u64 = 0,
     name: ui.TextField = ui.TextField {},
+    composing: bool = false,
+    submit: Option<LayoutVisit> = .None,
     icon: gmlayout.Icon = .Book,
     focus: ui.Id = ui.Id.none(),
     preview: Option<Preview> = .None,
@@ -106,6 +128,10 @@ priv fn layout_pending(s: State) -> bool {
 }
 
 priv fn layout_lost(mut s: State) {
+    // Reflow invalidates the old controls, including an action already
+    // awaiting an IME sample. Keep the open sheet and its draft name.
+    s.layoutVisit += 1
+    s.arrange.submit = .None
     if s.arrange.preview.is_some() || s.arrange.resize.id != 0 {
         s.arrange = Arrangement {}
         s.changed = true
@@ -125,6 +151,8 @@ priv fn layout_choose(mut s: State, panel: LayoutPanel) {
         s.arrange.focus = s.focus
         s.arrange.generation = s.layout.generation
     }
+    s.layoutVisit += 1
+    s.arrange.submit = .None
     s.arrange.panel = panel
 }
 
@@ -324,10 +352,15 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
     let currentEdge = s.layout.tree.edge
     let focus = s.layout.focus
     match move m {
-        .Menu(panel) => {
-            if panel is .Create {
-                cmds.focus(ui.key("root").child("arrangement").child("choices").child("list").child("name"))
+        .Dismiss => { let _ = layout_cancel(mut s, mut cmds); return }
+        .Submit(revision) => {
+            // As in the launcher, check the scene for a same-turn preedit
+            // before accepting the last committed prefix as a whole name.
+            if s.arrange.panel is .Create && s.arrange.name.rev == revision {
+                s.arrange.submit = .Some(layout_visit(s))
             }
+        }
+        .Menu(panel) => {
             if panel is .Tools(id) && id != active {
                 let pane = gmlayout.pane(s.layout, id)
                 if gmlayout.home(s.layout, pane) != s.layout.tree.current || s.layout.maximized != 0 { return }
@@ -336,11 +369,19 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             }
             if panel is .Dock(_) { s.arrange.dockTarget = gmlayout.current_pane(s.layout) }
             layout_choose(mut s, panel)
+            menu_focus(s, mut cmds)
             s.changed = true
             return
         }
-        .Name(change) => if s.arrange.panel is .Create { let _ = s.arrange.name.apply_change(change) }
-        .Icon(icon) => s.arrange.icon = icon
+        .Name(change) => if s.arrange.panel is .Create {
+            s.arrange.submit = .None
+            let _ = s.arrange.name.apply_change(change)
+        }
+        .Icon(icon) => if s.arrange.panel is .Create {
+            s.arrange.submit = .None
+            s.layoutVisit += 1
+            s.arrange.icon = icon
+        }
         .Create => {
             if !(s.arrange.panel is .Create) { return }
             if !gmlayout.create(mut s.layout, s.arrange.name.value, s.arrange.icon) {
@@ -395,23 +436,35 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
         }
         .Maximize(yes) => gmlayout.maximize(mut s.layout, yes)
         .Focus => gmlayout.focus_mode(mut s.layout, !focus)
-        .Split(edge) => layout_preview(mut s, active, false, .Some(edge), false)
-        .Move { editor, whole } => layout_preview(mut s, editor, whole, .None, false)
+        .Split(edge) => {
+            layout_preview(mut s, active, false, .Some(edge), false)
+            menu_focus(s, mut cmds)
+        }
+        .Move { editor, whole } => {
+            layout_preview(mut s, editor, whole, .None, false)
+            menu_focus(s, mut cmds)
+        }
+        // Each destination, edge and insertion changes what Accept
+        // means, even before the persistent layout generation advances.
         .Target(id) => if s.arrange.panel is .Dock(_) {
+            s.layoutVisit += 1
             s.arrange.dockTarget = id
         } else if s.arrange.preview is .Some(p) && !p.split && !p.pointer {
+            s.layoutVisit += 1
             let next = p
             next.request.target = id
             next.request.before = 0
             s.arrange.preview = .Some(next)
         }
         .Zone(edge) => if s.arrange.preview is .Some(p) && !p.pointer && (!p.split || edge.is_some()) {
+            s.layoutVisit += 1
             let next = p
             next.request.edge = edge
             next.request.before = 0
             s.arrange.preview = .Some(next)
         }
         .Before(id) => if s.arrange.preview is .Some(p) && !p.pointer && !p.split && !p.request.whole {
+            s.layoutVisit += 1
             let next = p
             next.request.before = id
             s.arrange.preview = .Some(next)
@@ -419,9 +472,12 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
         .Accept => layout_accept(mut s, mut cmds)
         .TabDrag { editor, whole, event } => {
             layout_tab_drag(mut s, editor, whole, event, mut cmds)
-            if s.arrange.panel is .Tools(_) { return }
+            if s.arrange.panel is .Tools(_) { menu_focus(s, mut cmds); return }
         }
-        .DividerDrag { id, event } => layout_divider(mut s, id, event, mut cmds)
+        .DividerDrag { id, event } => {
+            layout_divider(mut s, id, event, mut cmds)
+            if s.arrange.panel is .Divider(_) { menu_focus(s, mut cmds) }
+        }
         .Nudge { id, delta } => {
             for tile in gmlayout.visible(s.layout, layout_area(s), gmlayout.Resize {}) {
                 if tile.id != id { continue }

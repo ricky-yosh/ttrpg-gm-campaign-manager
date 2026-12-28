@@ -75,4 +75,4 @@ from the two zoom steps. The latter crop too tightly for a direct
 comparison. The adjacent directory also leaves less space for the
 session than [UX-08](../docs/design/ux-workspaces.md#ux08).
 
-Next → [Comparisons](../docs/architecture/verification.md#ui-completion) · [Window recovery](../docs/architecture/windows.md)
+Next → [Session reflow and placement](choices25.md) · [Comparisons](../docs/architecture/verification.md#ui-completion) · [Window recovery](../docs/architecture/windows.md)

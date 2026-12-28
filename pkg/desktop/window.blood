@@ -27,7 +27,27 @@ priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool
     (refreshNeeded, focused)
 }
 
+// Rune stores preedit on the scene, not the declared TextField. A
+// workspace name belongs to its sheet and must never mark a record draft.
+priv fn capture_workspace_name(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let name = ui.key("root").child("arrangement").child("choices").child("list").child("name")
+    let composing = scene.eph.preedit is .Some(mark) && mark.field == name
+    let changed = s.arrange.composing != composing
+    if changed { s.layoutVisit += 1 }
+    s.arrange.composing = composing
+    s.focus = scene.focused()
+    s.typing = s.focus == name
+    let .Some(origin) = s.arrange.submit.take() else { return changed }
+    if origin == layout_visit(s) && !composing && scene.rect_of(name).is_some() &&
+        s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated && client.ready(s.c) {
+        let cmds = ui.Cmds.new<Msg>()
+        dispatch(mut s, .Layout(.Create), mut cmds)
+    }
+    true
+}
+
 priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
+    if host.id == 1 && s.arrange.panel is .Create { return capture_workspace_name(mut s, scene) }
     let (refreshNeeded, focused) = capture_editors(mut s, host, scene)
     preview_feedback(mut s, scene, host.handle, host.id, host.generation, now)
     if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) ||

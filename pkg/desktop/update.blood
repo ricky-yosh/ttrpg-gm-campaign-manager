@@ -79,7 +79,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
     s.ctx.key = "${s.session}-${s.serial}"
     defer { s.ctx.key = "" }
     match move msg {
-        .Native(_, _) => fail issue("access.denied")
+        .Native(_, _) | .Placement(_, _) => fail issue("access.denied")
         .Host(event) => host_event(mut s, move event, mut cmds)
         .Page(down) => {
             s.pageOrigin = s.hosts.dispatch
@@ -138,7 +138,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
                 gmmap.cancel(mut s.board)
                 let _ = cancel_reversal(mut s)
             }
-            if !info.focused || info.w != s.width || info.h != s.height { layout_lost(mut s) }
+            if !info.focused || !s.focused || info.w != s.width || info.h != s.height { layout_lost(mut s) }
             s.focused = info.focused
             s.width = info.w
             s.height = info.h
@@ -226,6 +226,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             if s.closeAsked { return }
             if !dirty(s) { cmds.quit(); return }
             s.closeSerial += 1
+            s.layoutVisit += 1
+            s.arrange.submit = .None
             s.closeAsked = true
         }
         .KeepEditing(serial) => {

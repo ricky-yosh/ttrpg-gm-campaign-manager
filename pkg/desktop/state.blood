@@ -24,6 +24,7 @@ priv enum Msg {
     SaveClose(CloseChoice)
     DiscardClose(CloseChoice)
     Layout(LayoutMsg)
+    Placement(LayoutVisit, LayoutMsg)
     Changed(ui.WindowInfo)
     Find
     Recent
@@ -84,6 +85,7 @@ priv struct State {
     c: client.State = client.open(),
     layout: gmlayout.State = gmlayout.open(),
     arrange: Arrangement = Arrangement {},
+    layoutVisit: u64 = 0,
     layoutIdentity: str = "",
     layoutScope: str = "",
     ctx: gmview.Context = gmview.Context {},
