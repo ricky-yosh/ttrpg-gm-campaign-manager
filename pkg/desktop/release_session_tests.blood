@@ -1,0 +1,133 @@
+namespace desktop;
+
+priv fn recoverable() -> State needs { vault.Native } fails { contract.Problem } {
+    let s = activity_desk(1180.0)?
+    s.layoutScope = layout_scope(s.layoutIdentity, s.ctx.campaign, s.ctx.epoch)
+    s.session = vault.nonce()
+    s
+}
+
+priv fn terminal_packet(mut s: State) -> presenter.Gesture fails { contract.Problem } {
+    s.table.current = frame_test()
+    let m = test_motion(s.table.current)
+    let .Some(p) = m.packet.take() else { fail mismatch() }
+    p.number = 3
+    p.key = "${s.session}-4"
+    s.table.current.gesture = p.gesture
+    p
+}
+
+test "J3-V.1 a dropped release cannot be retried or resolved by switching panes or losing control" {
+    provide { std.sys.Host, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "terminal")?
+        defer std.r#test.TempDir.close(move temp)?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR",temp.join("state")?)])?
+        provide { std.sys.Env.Fixed(move env), diagnostics.Native } {
+            let first = recoverable()?
+            first.ctrl.trusted = false
+            open_release(mut first)
+            assert first.release.scope.is_empty() && release_busy(first)
+            first.ctrl.trusted = true
+            open_release(mut first)
+            assert !release_busy(first)
+            let packet = terminal_packet(mut first)?
+            let scope = first.release.scope.clone()
+            let key = packet.key.clone()
+            let params = std.json.encode(packet)
+            assert !reserve_release(mut first, "{}")
+            packet.key = "${vault.nonce()}-4"
+            assert !reserve_release(mut first, std.json.encode(packet))
+            packet.key = key.clone()
+            packet.gesture += 1
+            assert !reserve_release(mut first, std.json.encode(packet))
+            assert release_exchange(scope, .Load)?.is_empty()
+            assert reserve_release(mut first, params)
+            assert release_busy(first) && first.release.awaiting && !reserve_release(mut first, params)
+            first.tab = .Records
+            blank(mut first.table)
+            first.ctrl.trusted = false
+            assert release_busy(first) && release_exchange(scope, .Load)? == key
+            let next = recoverable()?
+            open_release(mut next)
+            assert next.session != first.session && next.release.key == key && !next.release.awaiting
+            assert next.table.current == stopped() && next.table.route.is_none() && next.press.is_none()
+            assert next.notice == CHECK_RELEASE && release_busy(next)
+            client.edit_for(mut next.c, next.active, "session:s", r#"{"name":"Private draft"}"#)?
+            let drafts = next.c.drafts.clone()
+            let held = hold_display(mut next)?
+            finish_release(mut next, gmdata.ReleaseResult { key: key.clone(), revision: 1 })
+            assert next.notice.contains("Revision 1") && !release_busy(next)
+            assert next.c.drafts == drafts && release_exchange(scope, .Load)?.is_empty()
+            assert_held(next,mut held)
+            let last = recoverable()?
+            open_release(mut last)
+            assert !release_busy(last) && last.notice.is_empty() && last.table.current == stopped()
+        }
+    }
+}
+
+test "J3-V.4 preserve a Live marker on a mismatched answer and consume a confirmed absence only under the original binding" {
+    provide { std.sys.Host, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "terminal-guard")?
+        defer std.r#test.TempDir.close(move temp)?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR",temp.join("state")?)])?
+        provide { std.sys.Env.Fixed(move env), diagnostics.Native } {
+            let first = recoverable()?
+            open_release(mut first)
+            let scope = first.release.scope.clone()
+            let p = terminal_packet(mut first)?
+            let key = p.key.clone()
+            assert reserve_release(mut first, std.json.encode(p))
+            let missing = gmdata.ReleaseResult { key: key.clone(), revision: 0 }
+            finish_release(mut first,missing)
+            assert first.release.blocked && release_exchange(scope,.Load)? == key
+            for reason in ["epoch","package","control","offline","cursor","key"] {
+                let s = recoverable()?
+                open_release(mut s)
+                let answer = gmdata.ReleaseResult { key: key.clone(), revision: 1 }
+                if reason == "epoch" { s.ctx.epoch = "other" }
+                if reason == "package" { s.layoutIdentity = "other" }
+                if reason == "control" { s.ctrl.trusted = false }
+                if reason == "offline" { s.c.cache.stale = true }
+                if reason == "cursor" { answer.revision = 2 }
+                if reason == "key" { answer.key = "${s.session}-6" }
+                finish_release(mut s,answer)
+                assert release_busy(s) && s.release.blocked && release_exchange(scope,.Load)? == key
+                assert s.table.current == stopped() && s.press.is_none()
+            }
+            let ready = recoverable()?
+            open_release(mut ready)
+            finish_release(mut ready, missing)
+            assert ready.notice == "No saved Live edit." && !release_busy(ready)
+            assert release_exchange(scope,.Load)?.is_empty()
+            open_release(mut ready)
+            let other = terminal_packet(mut ready)?
+            assert reserve_release(mut ready,std.json.encode(other))
+            ready.notice = "A separate failure"
+            release_answer(mut ready, "")?
+            finish_release(mut ready, gmdata.ReleaseResult { key: other.key.clone(), revision: 0 })
+            assert !release_busy(ready) && ready.notice == "A separate failure"
+            assert release_exchange(scope,.Load)?.is_empty()
+            let queued = recoverable()?
+            open_release(mut queued)
+            let pending = terminal_packet(mut queued)?
+            assert reserve_release(mut queued,std.json.encode(pending))
+            queued.ctrl.stopQueued = true
+            queued.checking = false
+            blank(mut queued.table)
+            for uncertain in ["storage.unknown","write.uncertain"] {
+                assert (try release_answer(mut queued,uncertain)).is_err()
+                assert !queued.checking && queued.release.awaiting
+                assert release_exchange(scope,.Load)? == pending.key
+            }
+            release_answer(mut queued,"")?
+            assert !queued.release.awaiting && queued.checking && queued.notice == CHECK_RELEASE
+            assert queued.table.current == stopped() && queued.press.is_none() && queued.ctrl.stopQueued
+            finish_release(mut queued,gmdata.ReleaseResult { key: pending.key.clone(), revision: 1 })
+            assert queued.notice.contains("Revision 1") && release_exchange(scope,.Load)?.is_empty()
+            assert queued.table.current == stopped() && queued.press.is_none() && queued.ctrl.stopQueued
+        }
+    }
+}
