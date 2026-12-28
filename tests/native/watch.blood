@@ -28,9 +28,9 @@ priv fn watch_move(t: Trial, key: str, version: str, xy: u64, revision: str) nee
     assert receipt.text("revision") == revision && receipt.yes("undoable")
 }
 
-priv fn watch_last(t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn watch_last(t: Trial, last: u64) needs { OS, std.sys.Fs, std.sys.Env } {
     let row = obj().put("location:last",obj().s("name","Ridge"))
-    assert t.cli("campaign.edit",seed_edit(t.binding,"ridge",row)).text("revision") == "24"
+    assert t.cli("campaign.edit",seed_edit(t.binding,"ridge",row)).text("revision") == "$last"
 }
 
 // Compare the entire committed cache with an independent owner snapshot.
@@ -46,7 +46,7 @@ priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { 
     }
     hashes.sort()
     assert strings(result.get("hashes")) == hashes && result.num("revision") == revision
-    let count = if name == "watch-control" { 1u64 } else { 2u64 }
+    let count = if name == "watch-control" { 1u64 } else if name == "watch-gap" { 3u64 } else { 2u64 }
     assert result.num("generation") == count
     if stage == "caught" {
         if name == "watch-timer" { assert result.num("interval") >= 5000 }
@@ -56,7 +56,7 @@ priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { 
         assert fresh.get("npc:n7").get("body").text("name") == "Willow"
         for phase in ["editing","renamed","offline","caught"] {
             if phase == "offline" && name == "watch-control" { continue }
-            let head = if phase == "editing" { "20" } else if phase == "caught" { "24" } else { "21" }
+            let head = if phase == "editing" { "20" } else if phase == "caught" { "$revision" } else { "21" }
             event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision",head)
                 .n("pixelWidth",1180).n("pixelHeight",760)))
         }
@@ -84,21 +84,23 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     watch_move(t,"d4","2",56,"22")
     watch_move(t,"e5","22",72,"23")
     let late = name == "watch-timer" || name == "watch-focus" || name == "watch-duplicate" || name == "watch-off"
-    if name == "watch-before" || name == "watch-race" {
+    let gap = name == "watch-gap"
+    let head: u64 = if gap { 1023 } else { 24 }
+    if name == "watch-before" || name == "watch-race" || gap {
         let edge = t.control.get("window.barrier")
         assert edge == word(if name == "watch-race" { "reply-23" } else { "before-request" })
         event("watch-barrier",edge)
     }
-    if !late { watch_last(t) }
-    watch_match(mut t,name,"installed",if late { 23 } else { 24 })
+    if gap { expire_watch(mut t) } else if !late { watch_last(t,head) }
+    watch_match(mut t,name,"installed",if gap { 1022 } else if late { 23 } else { 24 })
     // The activity refresh itself can discover a new head. For lost or
     // duplicate final hints, wait until that refresh is complete.
-    if late { watch_last(t) }
-    watch_match(mut t,name,"caught",24)
+    if late || gap { watch_last(t,head) }
+    watch_match(mut t,name,"caught",head)
     let leases = t.control.get("window.republish")
     if name != "watch-control" {
         for phase in ["activity","dismissed"] {
-            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision","24")
+            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision","$head")
                 .n("pixelWidth",1180).n("pixelHeight",760)))
         }
     }
@@ -109,12 +111,38 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     let willow = oak.s("version","21").put("body",oak.get("body").s("name","Willow"))
     let pin = before.get("pin:mill")
     let moved = pin.s("version","23").put("body",pin.get("body").merge(point(72,72)))
-    assert final.without(["location:last"]) == before.put("pin:mill",moved).put("npc:n7",willow)
-    assert final.get("location:last").text("version") == "24"
+    let expected = before.put("pin:mill",moved).put("npc:n7",willow)
+    if gap {
+        let note = before.get("note:one")
+        expected = expected.put("note:one",note.s("version","1022").put("body",note.get("body").s("text","Turn 1022")))
+    }
+    assert final.without(["location:last"]) == expected
+    assert final.get("location:last").text("version") == "$head"
     assert t.stop().is_empty()
     t.window_probe = false
     t.mode = .Release
     t.launch()
     assert t.snapshot() == final
     assert t.stop().is_empty()
+}
+
+// Real CLI stdio on this owner. Break the setup into bounded groups
+// while the foreground runner continues servicing the Presenter lease.
+priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    for rev in 24..1023 {
+        let body = obj().s("session","session:one").s("text","Turn $rev")
+        let version = if rev == 24 { "1" } else { "${rev-1}" }
+        let expected = obj().s("session:one","20").s("note:one",version)
+        let params = edit(t.binding,"note-$rev",expected,obj().put("note:one",body))
+        let result = t.data.call("campaign.edit",params)
+        assert result.text("revision") == "$rev" && result.yes("undoable")
+        if (rev-23)%25 == 0 || rev == 1022 {
+            assert t.control.get("window.progress") == word("21")
+        }
+    }
+    let expired = journal_since(mut t,21,1022,true)
+    let retained = journal_since(mut t,22,1022,false)
+    assert expired.len() == 0 && retained.len() == 1000
+    assert retained.at(0).text("key") == "e5" && retained.at(999).text("key") == "note-1022"
+    event("watch-gap",obj().n("after",21).n("first",23).n("head",1022).n("retained",retained.len()))
 }

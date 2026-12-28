@@ -95,3 +95,33 @@ pub fn final_wakeup(mut link: Link, c: client.State, duplicate: bool) fails { co
 
 // Read-only observation of the actual scheduled operation.
 pub fn probe_waiting(link: Link) -> str { link.state.waiting.clone() }
+
+// Hold the actual replacement snapshot, then cut only its data socket.
+// Generation three must still start at 21. Do not inject a failure or
+// advance the cache with the otherwise valid old reply.
+pub fn interrupt_snapshot(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64) -> WatchGate
+    fails { contract.Problem } {
+    let WatchGate { response } = move gate
+    let binding = link.state.binding.clone()
+    if response.method != "hello" || !receive(mut link,mut c,response,now)? ||
+        link.state.waiting != "state.watch" { fail problem("gap.hello") }
+    let .Ok(reply) = link.output.recv_timeout(1000000000) else { fail problem("gap.missing") }
+    if reply.generation != 2 || reply.method != "state.watch" || !reply.error.is_empty() { fail problem("gap.watch") }
+    let part = decode<sync.Part>(reply.value)?
+    if part.campaign != binding.campaign || part.epoch != binding.epoch || part.revision != "1022" ||
+        part.pages != 1 || !part.resyncRequired || !c.cache.stale || c.cache.cursor != 21 {
+        fail problem("gap.snapshot")
+    }
+    let item = Work { generation: reply.generation, method: "trial.drop-subscription" }
+    if link.input.try_send(move item).is_err() { fail problem("gap.send") }
+    WatchGate { response: move reply }
+}
+
+pub fn obsolete_snapshot(mut link: Link, mut c: client.State, move gate: WatchGate, now: u64)
+    fails { contract.Problem } {
+    let WatchGate { response } = move gate
+    if response.generation != 2 || link.state.binding.connection != 3 || !subscription_idle(link,c) ||
+        receive(mut link,mut c,response,now)? || !subscription_idle(link,c) || c.cache.cursor != 1023 {
+        fail problem("gap.obsolete")
+    }
+}

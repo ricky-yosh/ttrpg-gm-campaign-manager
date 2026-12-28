@@ -255,6 +255,8 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     let (live,next) = pair
     let name = method[7..method.len()]
     let loss = name != "watch-control"
+    let gap = name == "watch-gap"
+    let head: u64 = if gap { 1023 } else { 24 }
     let follow = name != "watch-off"
     let duplicate = name == "watch-duplicate" || !follow
     let late = duplicate || name == "watch-focus" || name == "watch-timer"
@@ -297,29 +299,41 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
         watch_until(mut r,mut s,mut channel,mut link,view,21,true,false)?
         watch_scene(mut r,mut s,view,name,"offline")?
     }
-    // No foreground pump runs during the fixture writes. After a loss the
-    // replacement state.watch must therefore start from 21, never 22.
+    // Hold the replacement hello before the long expiry schedule. No
+    // replacement watch may move the cursor while the two pins commit.
     ipc.write(mut driver,wire.result(barrier,"{}")?,1000)?
     let gate: Option<gmdata.WatchGate> = .None
     let racing = name == "watch-race"
-    if racing || name == "watch-before" {
+    if racing || name == "watch-before" || gap {
         let race = checkpoint(mut driver,"window.barrier")?
         gate = .Some(watch_barrier(mut r,mut s,mut channel,mut link,view,racing)?)
         let edge = if racing { "reply-23" } else { "before-request" }
         ipc.write(mut driver,wire.result(race,std.json.encode(edge))?,1000)?
     }
+    if gap {
+        for _ in 0..40 { watch_batch(mut driver,mut r,mut s,mut channel,mut link,view)? }
+    }
     let installation = checkpoint(mut driver,"window.installed")?
-    if gate.take() is .Some(saved) { gmdata.release_watch(mut link,s.c,move saved)? }
-    let cut: u64 = if late { 23 } else { 24 }
+    let dropped: Option<gmdata.WatchGate> = .None
+    if gate.take() is .Some(saved) {
+        if gap { dropped = .Some(gmdata.interrupt_snapshot(mut link,mut s.c,move saved,ipc.now_ms())?) }
+        else { gmdata.release_watch(mut link,s.c,move saved)? }
+    }
+    let cut: u64 = if gap { 1022 } else if late { 23 } else { 24 }
     watch_until(mut r,mut s,mut channel,mut link,view,cut,false,false)?
-    if loss {
+    if gap {
+        if dropped.is_none() || s.ctx.generation != 3 || s.ctx.frame.quiet || !client.probe_cues(s.c,false,cut) {
+            fail issue("gap.install")
+        }
+        gap_history(s.c,cut)?
+    } else if loss {
         gmdata.late_subscription(mut link,mut s.c,generation,ipc.now_ms())?
         let through: u64 = if racing { 23 } else { cut }
         if client.summary(s.c) != "Recovered 22–$through" || s.ctx.frame.quiet != racing {
             fail issue("watch.recovery")
         }
     } else if s.ctx.generation != generation || !client.summary(s.c).is_empty() { fail issue("watch.control") }
-    watch_changes(s.c,cut)?
+    if !gap { watch_changes(s.c,cut)? }
     let checked = client.probe_checked(s.c)
     watch_result(mut driver,installation,s,0)?
     let caught = checkpoint(mut driver,"window.caught")?
@@ -337,26 +351,76 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
             if !s.checking { fail issue("watch.signal") }
         }
     }
-    watch_until(mut r,mut s,mut channel,mut link,view,24,false,late && !duplicate)?
+    watch_until(mut r,mut s,mut channel,mut link,view,head,false,late && !duplicate)?
     let interval = client.probe_checked(s.c).saturating_sub(checked)
     if late && !duplicate && interval == 0 { fail issue("watch.missing-check") }
     if duplicate && interval != 0 { fail issue("watch.extra-check") }
     if late && (s.ctx.frame.quiet != follow || !s.ctx.frame.inlineRows.is_empty()) { fail issue("watch.last-cue") }
     if late && client.summary(s.c) != "Recovered 22–23" { fail issue("watch.boundary") }
-    if loss && !client.probe_cues(s.c,(late || racing) && follow) { fail issue("watch.cue-count") }
-    watch_changes(s.c,24)?
+    if loss && !client.probe_cues(s.c,(late || racing || gap) && follow,head) { fail issue("watch.cue-count") }
+    if gap {
+        let .Some(old) = dropped.take() else { fail issue("gap.no-reply") }
+        gmdata.obsolete_snapshot(mut link,mut s.c,move old,ipc.now_ms())?
+        if !s.ctx.frame.quiet || !s.ctx.frame.inlineRows.is_empty() || !client.probe_cues(s.c,true,head) {
+            fail issue("gap.fresh-cue")
+        }
+        gap_history(s.c,head)?
+    } else { watch_changes(s.c,head)? }
     watch_scene(mut r,mut s,view,name,"caught")?
     watch_result(mut driver,caught,s,interval)?
     let finish = checkpoint(mut driver,"window.republish")?
     // Only the explicit end of marked input may let the GM move focus.
     watch_mark(mut r,mut s,"")?
-    mounted_step(mut r,mut s,mut channel,mut link,24,stop,false)?
+    mounted_step(mut r,mut s,mut channel,mut link,head,stop,false)?
     if client.composing(s.c,editor) || s.c.drafts != view.drafts { fail issue("watch.unmark") }
     if loss {
-        watch_activity(mut r,mut s,mut channel,mut link,name,24)?
+        watch_activity(mut r,mut s,mut channel,mut link,name,head)?
         if s.c.drafts != view.drafts || s.table.current != view.held || s.active != editor {
             fail issue("watch.return")
         }
     }
     finish
+}
+
+// Each driver batch gets the same bounded wait as a normal foreground
+// step. Only the worker's hello is held. Service the GM and the player
+// while the real CLI moves the journal past the disconnected cursor.
+priv fn watch_batch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, view: WatchView)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        r.wake_now()
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("gap.window") }
+        service(mut s,mut r,mut link,mut channel)
+        watch_guard(s,view)?
+        if !s.c.cache.stale || s.c.cache.cursor != 21 || s.ready || gmdata.probe_waiting(link) != "hello" {
+            fail issue("gap.moved")
+        }
+        let frame = ipc.read(mut driver,16) catch {
+            e => { if e.kind != "ipc.timeout" { fail e }; "" }
+        }
+        if frame.is_empty() { continue }
+        let p = wire.parse_request(frame)?
+        if p.id.is_empty() || p.method != "window.progress" { fail issue("gap.order") }
+        ipc.write(mut driver,wire.result(p.id,std.json.encode("${s.c.cache.cursor}"))?,1000)?
+        return
+    }
+    fail issue("gap.batch")
+}
+
+priv fn gap_history(c: client.State, head: u64) fails { contract.Problem } {
+    if client.summary(c) != "History gap. Resynced from snapshot at 1022" { fail issue("gap.summary") }
+    let entries = client.entries(c)
+    if entries.len() != 500 || client.operation(c,"e5").is_some() ||
+        client.operation(c,"note-${head-500}").is_some() { fail issue("gap.retention") }
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let target = if entry.revision == 1023 { "location:last" } else { "note:one" }
+        if entry.revision != head-i || entry.origin != "cli" || entry.targets != [target.clone()] {
+            fail issue("gap.entry")
+        }
+    }
 }

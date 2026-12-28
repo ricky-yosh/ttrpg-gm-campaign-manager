@@ -7,14 +7,14 @@ pub fn probe_checked(state: State) -> u64 { state.checked }
 // Only one new record can contribute to the single quiet command cue.
 // Creating a location materializes all seven Prep fields, including
 // private defaults. No catch-up field or duplicate revision may survive.
-pub fn probe_cues(state: State, fresh: bool) -> bool {
+pub fn probe_cues(state: State, fresh: bool, revision: u64) -> bool {
     if !fresh { return state.cues.is_empty() }
     let fields: Vec<str> = ["name","text","links","publicLabel","publicDescription","visibility","shared"]
     if state.cues.len() != fields.len() { return false }
     for field in fields {
         let .Some(cue) = state.cues.get_view("location:last/$field") else { return false }
         if cue.id != "location:last" || cue.field != field ||
-            cue.first != 24 || cue.last != 24 || !cue.quiet { return false }
+            cue.first != revision || cue.last != revision || !cue.quiet { return false }
     }
     true
 }

@@ -31,6 +31,25 @@ appeared on request and dismissed once. A stale dismissal cannot cover a
 newer range. The receiver stayed on A through recovery. Only fresh review
 and explicit Publish after Blank put B on the receiver.
 
+## Expired history
+
+At cursor 21, add the two pin moves, then 999 note edits through the
+persistent ordinary CLI. Forty bounded checkpoints keep the foreground
+servicing the real lease. At 1,022 only 23–1,022 remain. Cursor 22 still
+replays 1,000 groups. Cursor 21 requires a snapshot.
+
+The [worker](../tests/gm/disconnect.blood) held the actual replacement
+snapshot and lost its socket before installation. Generation three
+installed 34 rows at 1,022 with a gap notice, 500 Activity entries
+and no replay cues. Adding the location gave one fresh cue and 35 rows.
+The delayed snapshot could not replace 1,023. Both heads matched the
+owner. Only the two deliberate publications reached the receiver.
+
+Run `gm-offscreen --case watch-gap`. On the host below tree `a3d3b7b6`
+passed in `gm-upgrade/build/evidence/native/run-E4jnXCF8`. See
+`studio/watch25-gap{1,-confirm1}.log` for 241 source hashes, the paired
+binaries and driver, 2,269 events, six frames and 17 lease renewals.
+
 ## Reproduce and challenge
 
 Debian 13 x86-64, Blood 0.0.25, [paired binaries](joined25.md), Rune
@@ -46,5 +65,5 @@ bytes survived. This host drew missing-glyph boxes.
 Keep [J2.1–4](../docs/architecture/journeys.md#j2-observe-an-agent)
 and [Follow](../docs/architecture/journeys.md#j2-live-comparisons) scoped.
 The continuous control also made edits. A no-edit baseline, overflow,
-expired history, ambiguous Save, deletion, epoch isolation, native Mac
+ambiguous Save, deletion, epoch isolation, native Mac
 input, VoiceOver and physical routing need separate evidence.
