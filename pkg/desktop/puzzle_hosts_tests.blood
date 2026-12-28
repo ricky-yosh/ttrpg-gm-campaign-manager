@@ -797,11 +797,14 @@ priv fn hold_prompt(mut held: Option<Msg>, move msg: Msg, move cmds: ui.Cmds<Msg
 }
 
 priv fn delayed_prompt(s: State, button: str) -> Msg fails { contract.Problem } {
+    delayed_control(s, ui.key("root").child("status").child(button))?
+}
+
+priv fn delayed_control(s: State, field: ui.Id) -> Msg fails { contract.Problem } {
     let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
     defer scene.close()
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
-    let field = ui.key("root").child("status").child(button)
     assert scene.rect_of(field).is_some()
     let held: Option<Msg> = .None
     scene.input_with(mut held, .Activate(field), { _, mut v => command_view(s, mut v) }, hold_prompt)

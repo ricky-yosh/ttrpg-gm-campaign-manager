@@ -153,7 +153,7 @@ priv fn editor_refresh(mut s: State) {
 }
 
 priv fn layout_composing(s: State) -> bool {
-    if !s.query.marked_line.is_empty() { return true }
+    if s.arrange.composing || !s.query.marked_line.is_empty() { return true }
     for q in s.hosts.queries.values_view() { if !q.marked_line.is_empty() { return true } }
     for id in gmlayout.editors(s.layout) { if client.composing(s.c, id) { return true } }
     false

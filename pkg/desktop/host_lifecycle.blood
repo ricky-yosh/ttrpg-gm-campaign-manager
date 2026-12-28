@@ -29,6 +29,7 @@ priv fn origin_available(s: State, t: Ticket) -> bool needs { routing.Native } {
 priv fn appearance_changed(mut s: State, preferences: routing.Preferences) {
     if preferences == s.hosts.preferences { return }
     s.hosts.preferences = preferences
+    layout_lost(mut s)
     resize(mut s)
     s.changed = true
 }

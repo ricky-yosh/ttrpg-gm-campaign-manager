@@ -1,0 +1,138 @@
+namespace desktop;
+
+// The layout picker replaces the private workspace. Covered editors must
+// have no action, focus, selection or accessibility route. Global search
+// and the safety strip remain mounted above the sheet at every text size.
+priv fn sheet_bounds(s: State, t: gmstyle.Theme, width: f32, height: f32) -> gmlayout.Rect {
+    let area = layout_frame(s)
+    let w = std.num.min(area.w - t.gap * 4.0, width)
+    let h = std.num.min(area.h - t.gap * 2.0, height)
+    gmlayout.Rect { x: (area.w - w) * 0.5, y: (area.h - h) * 0.5, w, h }
+}
+
+priv fn open_sheet(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, card: gmlayout.Rect) -> ui.Group {
+    let margin = t.gap * 2.0
+    let panel = gmstyle.appearance(t, .Panel)
+    let edge = gmstyle.appearance(t, .Button)
+    let border = if t.prefs.contrast { edge.border } else { gmstyle.appearance(t, .Rule).bg }
+    let box = ui.Box {
+        h: .Fill, pad: ui.Insets.xy(card.x + margin, card.y + margin), gap: t.gap,
+        align: .End, style: layout_surface(mut v, t, .Chrome),
+    }
+    let body = v.open_col(key, box)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(card.x, card.y, card.w, card.h), radius: edge.radius * 2.0,
+        border_w: edge.border_w, border_color: border ?? ui.Color.clear(), fill: panel.bg ?? ui.Color.clear(),
+    })
+    move body
+}
+
+priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
+    let rows: u64 = match s.arrange.panel {
+        .Navigation => s.layout.tree.spaces.len() + 5
+        .Tools(id) => if id == 0 { 3 } else if s.layout.maximized == 0 { 12 } else { 8 }
+        .Tabs(id) => {
+            let count: u64 = 0
+            for p in s.layout.tree.panes { if p.id == id { count = p.tabs.len() } }
+            count
+        }
+        .NewTab(_) | .Create => 5
+        .Divider(_) => 2
+        .Closed | .Dock(_) => 0
+    }
+    // Reserve a stationary Cancel outside the scrolling list.
+    38.0 * t.scale + t.control + t.gap * 6.0 + rows.to_f32() * (t.control + t.gap * 0.5)
+}
+
+priv fn edge_label(edge: gmlayout.Edge) -> str {
+    match edge { .Left => "Left", .Right => "Right", .Top => "Top", .Bottom => "Bottom" }
+}
+
+priv fn edge_tile(mut v: ui.View<Msg>, t: gmstyle.Theme, edge: gmlayout.Edge, selected: bool, width: f32) {
+    let label = edge_label(edge)
+    let h = t.control * 2.0 + t.gap
+    let layer = v.open_stack(label, ui.Box.fixed(width, h))
+    defer v.end(move layer)
+    let accent = gmstyle.appearance(t, .Active).bg
+    let line = gmstyle.appearance(t, .Rule).bg
+    let style = gmstyle.appearance(t, if selected { .Selected } else { .Button })
+    style.border = if selected { accent } else { line }
+    style.border_w = if t.prefs.contrast || selected { 2.0 } else { 1.0 }
+    style.pad = ui.Insets { top: h - t.control }
+    style.focus_for = v.scope_id().child("action")
+    style.pressed_color = style.color
+    style.pressed_bg = style.hover_bg
+    v.button_box("action", label, .Fill, .Fill, v.style(style), .Layout(.Edge(edge)))
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    // The edge diagram is an ornament on the one named position button.
+    let glyph = v.open_col("edge", ui.Box.fill())
+    defer v.end(move glyph)
+    v.decorative()
+    let w = std.num.min(width - 2.0 * t.gap, t.control * 1.8)
+    let r = ui.Rect.new((width - w) * 0.5, t.gap, w, t.control)
+    let _ = v.paint_rect(ui.PaintRect {
+        at: r, radius: 2.0, fill: gmstyle.appearance(t, .Header).bg ?? ui.Color.clear(),
+        border_w: 1.0, border_color: line ?? ui.Color.clear(),
+    })
+    let thick = t.control * 0.24
+    let strip = match edge {
+        .Left => ui.Rect.new(r.x, r.y, thick, r.h)
+        .Right => ui.Rect.new(r.right() - thick, r.y, thick, r.h)
+        .Top => ui.Rect.new(r.x, r.y, r.w, thick)
+        .Bottom => ui.Rect.new(r.x, r.bottom() - thick, r.w, thick)
+    }
+    let color = if selected { accent } else { gmstyle.appearance(t, .Caption).color }
+    let _ = v.paint_rect(ui.PaintRect { at: strip, radius: 1.0, fill: color ?? ui.Color.clear() })
+}
+
+priv fn layout_switcher(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
+    gmstyle.text(mut v, t, "title", "Workspace navigation", .Document)
+    gmstyle.text(mut v, t, "position", "Navigation position", .Caption)
+    v.row("edge", ui.Box.row(t.gap)) { mut row =>
+        let cell = (width - 3.0 * t.gap) * 0.25
+        for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
+            edge_tile(mut row, t, edge, s.layout.tree.edge == edge, cell)
+        }
+    }
+    chrome_rule(mut v, t, "separator")
+    for ws in s.layout.tree.spaces {
+        let name = workspace_caption(s, ws)
+        let selected = s.layout.tree.current == ws.id
+        let box = v.open_stack("workspace-${ws.id}", ui.Box.fixed(width, t.control))
+        named_item(mut v, t, LayoutItem {
+            name: name.clone(), meaning: "$name · ${layout_symbol_name(ws.icon)}", symbol: layout_mark(ws.icon),
+            width, selected, marker: selected,
+        }, .Layout(.Switch(ws.id)))
+        v.end(move box)
+    }
+    layout_action(mut v, t, "create", "New workspace", .Menu(.Create))
+}
+
+priv fn menu_focus(s: State, mut cmds: ui.Cmds<Msg>) {
+    let root = ui.key("root").child("arrangement")
+    let list = root.child("choices").child("list")
+    let field = match s.arrange.panel {
+        .Navigation => list.child("edge").child(edge_label(s.layout.tree.edge)).child("action")
+        .Create => list.child("name")
+        .Tools(_) => list.child("max")
+        .NewTab(_) => list.child("Records")
+        .Divider(_) => list.child("less")
+        .Tabs(id) => {
+            let origin = root.child("choices").child("cancel")
+            for p in s.layout.tree.panes {
+                if p.id == id && !p.tabs.is_empty() { origin = list.child("tab-${p.tabs[0].id}") }
+            }
+            origin
+        }
+        .Closed => {
+            let .Some(p) = s.arrange.preview else { return }
+            if p.pointer { return }
+            let desktop = root.child("move")
+            if p.split { desktop.child("position").child("Left") }
+            else if layout_next(s, p.request.target) == p.request.target { desktop.child("position").child("center") }
+            else { desktop.child("target").child("next") }
+        }
+        .Dock(_) => return
+    }
+    cmds.focus(field)
+}

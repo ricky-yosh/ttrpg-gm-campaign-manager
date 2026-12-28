@@ -1,0 +1,286 @@
+namespace desktop;
+
+priv fn remember_origin(mut s: State, scene: ui.Scene<Msg>, origin: ui.Id) needs { routing.Native } {
+    let native = s.hosts.entries[0]
+    let _ = capture_fields(mut s, native, scene, 100)
+    assert s.focus == origin
+}
+
+test "workspace position choices have one focused edge, accessible measurements and a reversible name form" {
+    for scale in [1.0f32, 2.0] {
+        let s = chrome_fixture(940.0, 600.0, scale)?
+        s.table.current = frame_test()
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root")
+        let frame = root.child("arrangement")
+        let panel = frame.child("choices")
+        let list = panel.child("list")
+        let brand = root.child("toolbar").child("identity").child("campaign").child("action")
+        let first = list.child("edge").child("Left").child("action")
+        let last = list.child("edge").child("Bottom").child("action")
+        let start = s.layout.tree.clone()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Focus(brand), command_view, command_input)
+        provide { routing.Native } { remember_origin(mut s, scene, brand) }
+        scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.arrange.panel is .Navigation && scene.focused() == first
+        assert scene.a11y.speak(first).contains("selected") && scene.a11y.speak(last).contains("Bottom")
+        let .Some(area) = scene.rect_of(frame) else { fail mismatch() }
+        let .Some(body) = scene.rect_of(list) else { fail mismatch() }
+        let .Some(left) = scene.rect_of(first) else { fail mismatch() }
+        let .Some(right) = scene.rect_of(last) else { fail mismatch() }
+        let .Some(cancel) = scene.rect_of(panel.child("cancel")) else { fail mismatch() }
+        assert left.x >= body.x && right.right() <= body.right() && right.x > left.right()
+        assert left.w == right.w && left.h > layout_theme(s).control && left.bottom() <= body.bottom()
+        assert body.x > area.x && body.y > area.y && body.bottom() <= cancel.y && cancel.bottom() < area.bottom()
+        assert cancel.right() == body.right() && scene.rect_of(layout_parent(s.active)).is_none()
+        for key in ["pause", "blank", "stop"] {
+            let id = root.child("player").child(key)
+            let .Some(r) = scene.rect_of(id) else { fail mismatch() }
+            assert scene.control(id).is_some() && r.bottom() <= area.y && r.right() <= s.width
+            assert scene.a11y.speak(id).contains(if key == "pause" { "Pause" } else if key == "blank" { "Blank" } else { "Stop" })
+        }
+        scene.input_with(mut s, .Activate(list.child("create")), command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.arrange.panel is .Create && scene.focused() == list.child("name")
+        scene.input_with(mut s, .Commit { text: "New voyage", composed: false }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.arrange.name.value == "New voyage" && scene.control(list.child("create")).is_some()
+        scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == brand && scene.control(first).is_none() && !layout_pending(s)
+        assert s.layout.tree == start && s.c.cache.cursor == 1 && s.table.current == frame_test()
+        assert s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
+    }
+}
+
+test "overflow opens a saved tab with its draft intact and Escape returns to the pane menu trigger" {
+    let s = editor_pair()?
+    let cmds = ui.Cmds.new<Msg>()
+    let original = s.active
+    let pane = gmlayout.current_pane(s.layout)
+    let row = s.layout.tree.panes[0].tabs[0].clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let frame = ui.key("root").child("arrangement")
+    let tabs = frame.child("heading").index(pane).child("tabs")
+    let list = frame.child("choices").child("list")
+    let field = layout_parent(original).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " not sent", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    provide { routing.Native } { remember_origin(mut s, scene, field) }
+    let drafts = s.c.drafts.clone()
+    assert drafts.len() == 1
+    for kind in [gmlayout.Kind.Puzzle, .Records, .Map, .Settings] {
+        layout_update(mut s, .Add { pane, kind }, mut cmds)
+    }
+    let editors = gmlayout.editors(s.layout)
+    let tab = "tab-${row.id}"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(tabs.child(tab)).is_none() && s.active != original
+    scene.input_with(mut s, .Activate(tabs.child("more").child("action")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let name = scene.a11y.speak(list.child(tab))
+    assert name.contains("Inn") && name.contains("Unsaved") && name.contains("Records") && !name.contains("not sent")
+    assert scene.focused() == list.child(tab)
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.active == original && s.c.drafts == drafts && gmlayout.editors(s.layout) == editors && !layout_pending(s)
+    let trigger = tabs.child("tools").child("action")
+    scene.input_with(mut s, .Focus(trigger), command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, trigger) }
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.arrange.panel is .Tools(id) && id == original && scene.focused() == list.child("max")
+    assert scene.control(list.child("close")).is_some() && scene.a11y.node(field).is_none()
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == trigger && scene.rect_of(field).is_some() && s.active == original
+    assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
+}
+
+test "keyboard move has a contained preview and keeps the exact source when cancelled in large text" {
+    let s = editor_pair()?
+    s.table.current = frame_test()
+    appearance_changed(mut s, routing.Preferences { contrast: true, scale: 2.0, reduced: true })
+    let base = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let chooser = root.child("move")
+    let tab = root.child("heading").index(2).child("tabs").child("tab-3")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(tab), command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, tab) }
+    scene.input_with(mut s, .Key { key: .Char { ch: 'm' }, mods: ui.Mods { cmd: true, opt: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == chooser.child("target").child("next") && scene.control(tab).is_none()
+    let .Some(frame) = scene.rect_of(root) else { fail mismatch() }
+    let .Some(area) = scene.rect_of(chooser.child("preview")) else { fail mismatch() }
+    let .Some(actions) = scene.rect_of(chooser.child("actions")) else { fail mismatch() }
+    for pane in s.layout.tree.panes {
+        let pick = chooser.child("preview").child("target").index(pane.id).child("pick")
+        let .Some(bound) = scene.rect_of(pick) else { fail mismatch() }
+        assert scene.control(pick).is_some() && bound.w > 0.0 && bound.h > 0.0
+        assert bound.x >= area.x && bound.right() <= area.right() && bound.y >= area.y && bound.bottom() <= area.bottom()
+    }
+    for key in ["cancel", "accept", "before"] {
+        let id = chooser.child("actions").child(key)
+        let .Some(r) = scene.rect_of(id) else { fail mismatch() }
+        assert scene.control(id).is_some() && r.x >= frame.x && r.right() <= frame.right()
+        assert r.y >= area.bottom() && r.bottom() <= actions.bottom() && r.bottom() < frame.bottom()
+    }
+    scene.input_with(mut s, .Activate(chooser.child("actions").child("cancel")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !layout_pending(s) && scene.focused() == tab && s.layout.tree == base && s.c.cache.cursor == 1
+    assert s.table.current == frame_test() && s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+}
+
+test "a queued placement choice expires on cancel, reopen and layout change without reclaiming focus" {
+    let s = editor_pair()?
+    let held = hold_display(mut s)?
+    let cmds = ui.Cmds.new<Msg>()
+    let root = ui.key("root").child("arrangement")
+    let choices = root.child("choices")
+    let right = choices.child("list").child("edge").child("Right").child("action")
+    let before = s.layout.tree.clone()
+    layout_update(mut s, .Menu(.Navigation), mut cmds)
+    let choose = delayed_control(s, right)?
+    let dismiss = delayed_control(s, choices.child("cancel"))?
+    assert layout_cancel(mut s, mut cmds)
+    let serial = s.serial
+    on(mut s, choose.clone(), mut cmds)
+    assert s.layout.tree == before && s.serial == serial && !layout_pending(s)
+    layout_update(mut s, .Menu(.Navigation), mut cmds)
+    on(mut s, move dismiss, mut cmds)
+    on(mut s, move choose, mut cmds)
+    assert s.arrange.panel is .Navigation && s.layout.tree == before && s.serial == serial
+    let current = delayed_control(s, right)?
+    on(mut s, move current, mut cmds)
+    assert s.layout.tree.edge == .Right && !layout_pending(s)
+    let pane = gmlayout.current_pane(s.layout)
+    layout_update(mut s, .Menu(.NewTab(pane)), mut cmds)
+    let add = delayed_control(s, choices.child("list").child("Map"))?
+    assert layout_cancel(mut s, mut cmds)
+    gmlayout.focus_mode(mut s.layout, true)
+    let changed = s.layout.tree.clone()
+    let revision = s.layout.generation
+    on(mut s, move add, mut cmds)
+    assert s.layout.tree == changed && s.layout.generation == revision && s.layout.focus
+    assert_held(s, mut held)
+}
+
+test "a mounted detached tab cannot navigate the primary workspace or claim its keyboard by a layout action" {
+    let s = editor_pair()?
+    let primary = s.active
+    let second = gmlayout.editors(s.layout)[1]
+    assert primary != second && gmlayout.activate(mut s.layout, second)
+    declare(mut s.hosts, 2, second, .Mounted)
+    assert gmlayout.detach(mut s.layout, second, 2)
+    remount(mut s.hosts, second)
+    let side = ticket(s, 2, second)
+    assert accepts(s, side)
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.serial
+    let generation = s.layout.generation
+    on(mut s, .Native(side, .Layout(.Menu(.Navigation))), mut cmds)
+    assert s.active == primary && !layout_pending(s) && s.serial == serial && cmds.is_empty()
+    assert s.layout.generation == generation
+    on(mut s, .Native(side, .Layout(.Menu(.Dock(second)))), mut cmds)
+    assert s.arrange.panel is .Dock(id) && id == second
+}
+
+test "a workspace name stays in composition through delayed Create, Enter and layout navigation" {
+    let s = editor_pair()?
+    let held = hold_display(mut s)?
+    let original = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    let list = ui.key("root").child("arrangement").child("choices").child("list")
+    let name = list.child("name")
+    let create = list.child("create")
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(name), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: "River", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let late = delayed_control(s, create)?
+    let brand = delayed_control(s, ui.key("root").child("toolbar").child("identity").child("campaign").child("action"))?
+    scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 3, cursor_end: 6 }, command_view, command_input)
+    assert scene.eph.preedit is .Some(before) && before.field == name
+    on(mut s, move late, mut cmds)
+    provide { routing.Native } { remember_origin(mut s, scene, name) }
+    assert s.layout.tree == original && s.arrange.panel is .Create && s.arrange.name.value == "River"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(create).is_none() && scene.a11y.speak(create).contains("Finish")
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    scene.input_with(mut s, .Activate(create), command_view, command_input)
+    on(mut s, move brand, mut cmds)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == name && s.arrange.panel is .Create && s.layout.tree == original
+    assert scene.eph.preedit is .Some(mark) && mark.field == name && mark.cursor_start == 3 && mark.cursor_end == 6
+    assert std.text.from_utf8_slice(scene.eph.preedit_text())? == "ゆき"
+    scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, name) }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.arrange.name.value == "River雪" && scene.control(create).is_some()
+    scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+    provide { routing.Native } { let _ = capture_fields(mut s, s.hosts.entries[0], scene, 150) }
+    assert s.layout.tree.spaces.len() == original.spaces.len() + 1 && !layout_pending(s)
+    assert s.layout.tree.spaces[original.spaces.len()].name == "River雪"
+    assert_held(s, mut held)
+}
+
+test "a reflow or blur expires a queued picker activation and preserves the open name" {
+    for transition in ["resize", "blur", "large", "submit", "reconnect"] {
+        let s = editor_pair()?
+        let held = hold_display(mut s)?
+        let cmds = ui.Cmds.new<Msg>()
+        let main = ticket(s, 1, 0)
+        let list = ui.key("root").child("arrangement").child("choices").child("list")
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        layout_update(mut s, .Menu(.Create), mut cmds)
+        s.arrange.name.set("Night watch")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let queued = delayed_control(s, list.child("create"))?
+        let old = s.layout.tree.clone()
+        if transition == "submit" || transition == "reconnect" { on(mut s, queued.clone(), mut cmds) }
+        if transition == "reconnect" {
+            s.ctx.generation += 1
+        } else if transition == "large" {
+            appearance_changed(mut s, routing.Preferences { scale: 1.5 })
+        } else {
+            let focused = transition != "blur"
+            let w = if focused { s.width + 80.0 } else { s.width }
+            on(mut s, .Host(.Changed(main, ui.WindowInfo { focused, w, h: s.height })), mut cmds)
+        }
+        let serial = s.serial
+        on(mut s, move queued, mut cmds)
+        provide { routing.Native } {
+            let primary = s.hosts.entries[0]
+            let _ = capture_fields(mut s, primary, scene, 120)
+        }
+        assert s.layout.tree == old && s.arrange.panel is .Create && s.arrange.name.value == "Night watch"
+        assert s.serial == serial
+        assert_held(s, mut held)
+    }
+}
