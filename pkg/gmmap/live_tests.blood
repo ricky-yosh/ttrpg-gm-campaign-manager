@@ -17,19 +17,19 @@ test "public token input stays on the trusted path and Escape never releases an 
     let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5)
     let drag = live_event(.Move, 247.5, 32.5)
     let up = live_event(.Up { button: .Left }, 247.5, 32.5)
-    let .Begin { x, y, radius } = contact(mut f.s, f.c, f.ctx, token, down)? else { fail invalid() }
+    let .Begin { x, y, radius } = contact(mut f.s, f.c, f.ctx, token, [], down)? else { fail invalid() }
     assert x == 1.0 && y == 1.0 && radius == 0
-    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, token, drag)? else { fail invalid() }
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, token, [], drag)? else { fail invalid() }
     assert sampleX == 3.0 && sampleY == 1.0
     assert live_distance(f.s) == .Some(2)
-    assert contact(mut f.s, f.c, f.ctx, token, live_event(.Cancel, 0.0, 0.0))? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, token, [], live_event(.Cancel, 0.0, 0.0))? is .Cancel
     cancel(mut f.s)
     assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
-    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
     assert update(mut f.s, mut f.c, f.ctx, .Input(up.clone()))? is .None
     assert !capturing(f.s)
-    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
-    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, token, up)? else { fail invalid() }
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, token, [], up)? else { fail invalid() }
     assert releaseX == 3.0 && releaseY == 1.0
     assert !capturing(f.s) && update(mut f.s, mut f.c, f.ctx, .Input(up))? is .None
     assert decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
@@ -42,19 +42,19 @@ test "keyboard reveal emits ordered absolute positions and loses capture without
     let step = live_event(.Key { key: .Right, repeat: false }, 0.0, 0.0)
     let finish = live_event(.Key { key: .Enter, repeat: false }, 0.0, 0.0)
     let escape = live_event(.Key { key: .Escape, repeat: false }, 0.0, 0.0)
-    let .Begin { x: beginX, y: beginY, .. } = contact(mut f.s, f.c, f.ctx, "", start)? else { fail invalid() }
+    let .Begin { x: beginX, y: beginY, .. } = contact(mut f.s, f.c, f.ctx, "", [], start)? else { fail invalid() }
     assert beginX == 4.0 && beginY == 4.0
-    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, "", step)? else { fail invalid() }
+    let .Sample { x: sampleX, y: sampleY, .. } = contact(mut f.s, f.c, f.ctx, "", [], step)? else { fail invalid() }
     assert sampleX == 6.0 && sampleY == 4.0
-    assert contact(mut f.s, f.c, f.ctx, "", escape)? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, "", [], escape)? is .Cancel
     cancel(mut f.s)
-    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
-    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, "", finish)? else { fail invalid() }
+    assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
+    let .Release { x: releaseX, y: releaseY, .. } = contact(mut f.s, f.c, f.ctx, "", [], finish)? else { fail invalid() }
     assert releaseX == 4.0 && releaseY == 4.0
     assert !capturing(f.s) && decode<maps.Fog>(f.c.cache.rows.get("fog:f")?.body)?.cells == "0800"
-    assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
     f.c.cache.stale = true
-    assert contact(mut f.s, f.c, f.ctx, "", step)? is .Cancel
+    assert contact(mut f.s, f.c, f.ctx, "", [], step)? is .Cancel
 }
 
 test "an explicit viewing restriction freezes only complete fog cells, including after zoom" {
@@ -103,11 +103,11 @@ test "J3-V.1 a held authorized move alone draws its distance beside the private 
     let line = view.child("figures").child("measure")
     let label = view.child("figures").child("distance").child("label")
     let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 32.5)
-    assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
     let drag = live_event(.Move, 312.5, 97.5)
-    assert contact(mut f.s, f.c, f.ctx, token, drag)? is .Sample { .. }
+    assert contact(mut f.s, f.c, f.ctx, token, [], drag)? is .Sample { .. }
     assert live_distance(f.s) == .Some(4)
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
@@ -146,16 +146,48 @@ test "J3-V.1 a 6.5 pt displacement at fit scale keeps the ruler over overlapping
     let line = view.child("figures").child("measure")
     let label = view.child("figures").child("distance").child("label")
     let down = live_event(.Down { button: .Left, clicks: 1 }, 276.75, 126.75)
-    assert contact(mut f.s, f.c, f.ctx, "token:t", down)? is .Begin { .. }
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], down)? is .Begin { .. }
     let drag = live_event(.Move, 283.25, 126.75)
-    assert contact(mut f.s, f.c, f.ctx, "token:t", drag)? is .Sample { .. }
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], drag)? is .Sample { .. }
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert live_distance(f.s) == .Some(2) && scene.rect_of(label).is_some()
     assert scene.rect_of(line).is_some()
     let up = live_event(.Up { button: .Left }, 283.25, 126.75)
-    assert contact(mut f.s, f.c, f.ctx, "token:t", up)? is .Release { .. }
+    assert contact(mut f.s, f.c, f.ctx, "token:t", [], up)? is .Release { .. }
     scene.invalidate()
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
     assert scene.rect_of(line).is_none() && scene.rect_of(label).is_none()
     assert live_distance(f.s).is_none() && f.calls.is_empty()
+}
+
+test "J3-V.2 a held Live preview checks swept cells and edge footprints without constraining private edits" {
+    let f = fixture()?
+    authorize(mut f.s, "reveal")
+    // Row 1. Endpoint cells 0 and 2 are eligible. The swept cell 1 is not.
+    let split: Vec<Vec<u64>> = [[1,0,1],[1,2,3]]
+    let down = live_event(.Down { button: .Left, clicks: 1 }, 182.5, 97.5)
+    let drag = live_event(.Move, 312.5, 97.5)
+    let up = live_event(.Up { button: .Left }, 312.5, 97.5)
+    let saved = f.c.cache.rows.clone()
+    for end in [drag,up] {
+        assert contact(mut f.s, f.c, f.ctx, "", split, down)? is .Begin { .. }
+        assert maps.revealed(f.s.board.map, f.s.board.cells, 0, 1)
+        assert f.s.gesture.preview.is_empty() && capturing(f.s)
+        // A later caller cannot broaden the frozen mask by passing no runs.
+        assert (try contact(mut f.s, f.c, f.ctx, "", [], end)) is .Err(e) && e.kind == "access.denied"
+        cancel(mut f.s)
+        assert f.s.gesture.preview.is_empty() && !capturing(f.s)
+    }
+    f.s.radius = 1
+    let wide: Vec<Vec<u64>> = [[0,0,2],[1,0,2],[2,0,2]]
+    assert (try contact(mut f.s, f.c, f.ctx, "", split, down)) is .Err(e) && e.kind == "access.denied"
+    assert !capturing(f.s) && f.s.gesture.preview.is_empty()
+    assert contact(mut f.s, f.c, f.ctx, "", wide, down)? is .Begin { radius:1, .. }
+    assert f.s.gesture.preview == [[0u64,0,2],[1,1,2],[2,0,2]]
+    cancel(mut f.s)
+    // A private stroke retains the full map, with no lingering Live mask.
+    f.s.radius = 0
+    begin(mut f.s, f.c, f.ctx, maps.Sample { x:3.0, y:3.0 }, false)?
+    assert !capturing(f.s) && f.s.gesture.preview == [[1u64,1,2]]
+    assert f.c.cache.rows == saved && f.calls.is_empty()
 }

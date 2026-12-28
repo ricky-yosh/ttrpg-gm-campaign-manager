@@ -85,7 +85,8 @@ pub enum Contact {
 
 /// Reuse private geometry and preview, but never call the ordinary edit
 /// release. Only the trusted Live release may save this gesture.
-pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str, e: ui.InputEvent) -> Contact
+pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str,
+    bounds: Vec<Vec<u64>>, e: ui.InputEvent) -> Contact
     fails { contract.Problem } {
     let m = s.board.map
     if !current(s, c, ctx) || !client.ready(c) || !s.layers.form.method.is_empty() ||
@@ -108,7 +109,10 @@ pub fn contact(mut s: State, c: client.State, ctx: gmview.Context, token: str, e
             }
             _ => return .Ignore
         }
-        begin(mut s, c, ctx, at, keys)?
+        // Freeze the same whole-cell mask as the owner at press. Never
+        // resample it from the private camera while a stroke is held.
+        let approvedCells: Option<maps.Fog> = if s.tool == .Reveal { .Some(maps.bounds(m, s.board.id, bounds)?) } else { .None }
+        begin_gesture(mut s, c, ctx, at, keys, approvedCells)?
         if !s.gesture.active || (s.tool == .Move && (s.gesture.id != token || live_token(s) != token)) {
             return .Cancel
         }

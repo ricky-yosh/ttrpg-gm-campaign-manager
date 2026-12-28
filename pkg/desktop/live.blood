@@ -12,6 +12,7 @@ priv struct Point {
 priv struct Motion {
     tool: str = "",
     token: str = "",
+    bounds: Vec<Vec<u64>> = [],
     board: str = "",
     data: u64 = 0,
     editor: u64 = 0,
@@ -62,7 +63,8 @@ priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     if host.is_empty() { fail blocked() }
     gmmap.authorize(mut s.board, tool)
     s.table.motion = Motion {
-        tool: tool.clone(), board: approved.map, token: approved.token, host, data: s.ctx.generation, editor: s.active,
+        tool: tool.clone(), board: approved.map, token: approved.token, bounds: move approved.bounds,
+        host, data: s.ctx.generation, editor: s.active,
     }
     s.notice = LIVE_INSTRUCTION
 }
@@ -102,8 +104,16 @@ priv fn live_input(mut s: State, msg: gmmap.Msg) -> bool fails { contract.Proble
         cancel_motion(mut s)
         return true
     }
-    let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, e) catch {
-        err => { cancel_motion(mut s); fail err }
+    let p = gmmap.contact(mut s.board, s.c, s.ctx, s.table.motion.token, s.table.motion.bounds, e) catch {
+        err => {
+            let outside = s.table.motion.tool == "reveal" && err.kind == "access.denied"
+            cancel_motion(mut s)
+            if outside {
+                s.notice = "Outside the reviewed area. Live reveal cancelled."
+                return true
+            }
+            fail err
+        }
     }
     if p is .Ignore { return true }
     if p is .Cancel { cancel_motion(mut s); return true }
