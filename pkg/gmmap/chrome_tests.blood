@@ -1,0 +1,27 @@
+namespace gmmap;
+
+test "a shell reflow keeps the displayed center where it fits and clamps only the constrained axis" {
+    let f = fixture()?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences {})
+    configure_shell(mut f.s, theme, 560.0, 380.0, .Some(false))
+    zoom(mut f.s, true)
+    zoom(mut f.s, true)
+    pan(mut f.s.camera, f.s.board.map, 75.0, -50.0)
+    let mark = bookmark(f.s)
+    let m = f.s.board.map.clone()
+    let old = sample(transform(f.s.camera, m), f.s.camera.w * 0.5, f.s.camera.h * 0.5)
+    configure_shell(mut f.s, theme, 760.0, 320.0, .Some(true))
+    let now = sample(transform(f.s.camera, m), f.s.camera.w * 0.5, f.s.camera.h * 0.5)
+    assert f.s.camera.zoom == 4.0 && f.s.camera.w == 760.0 && f.s.camera.h == 200.0
+    assert f.s.camera.dx == 20.0 && now.x > old.x && (old.y - now.y).abs() < 0.000001
+
+    put(mut f.c.cache.rows, "map:b", maps.MapRecord { name: "Other", width: 64, height: 64 })
+    select(mut f.s, f.c, "map:b")?
+    assert restore_shell(mut f.s, f.c, mark, false)
+    let restored = sample(transform(f.s.camera, m), f.s.camera.w * 0.5, f.s.camera.h * 0.5)
+    assert restored.x == now.x && restored.y == now.y && f.s.camera.zoom == 4.0
+    let changed = f.c.cache.rows.get("map:m")?
+    changed.version = "2"
+    f.c.cache.rows.insert("map:m", changed)
+    assert !restore_shell(mut f.s, f.c, mark, false) && f.s.camera.zoom == 1.0
+}

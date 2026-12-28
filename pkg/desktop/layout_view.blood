@@ -1,9 +1,11 @@
 namespace desktop;
 
-/// In the root column the toolbar takes 36pt. Its following gap starts the
-/// workspace at (16, 76); status and player controls stay outside every pane.
 priv fn layout_frame(s: State) -> gmlayout.Rect {
-    gmlayout.Rect { w: std.num.max(1.0, s.width - 32.0), h: std.num.max(1.0, s.height - chrome_height(layout_theme(s))) }
+    let pad = workspace_insets(s)
+    gmlayout.Rect {
+        w: std.num.max(1.0, s.width - pad.left - pad.right),
+        h: std.num.max(1.0, s.height - pad.top - pad.bottom),
+    }
 }
 
 priv fn layout_header(t: gmstyle.Theme) -> f32 { t.control + 4.0 }

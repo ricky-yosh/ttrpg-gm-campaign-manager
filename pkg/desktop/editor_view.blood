@@ -37,22 +37,29 @@ priv fn body_size(t: gmstyle.Theme, w: f32, h: f32, tab: Pane, note: bool, autho
     b
 }
 
-priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
+@derive(Copy)
+priv struct EditorMount {
+    editor: u64,
+    shortcuts: bool,
+    eligible: bool,
+    // Detached editors have no primary window strip.
+    strip: Option<bool>,
+}
+
+priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     mut forms: gmforms.State, mut board: gmmap.State) {
-    let primary = gmlayout.host(s.layout, editor) == 1
-    let eligible = s.safe && s.ctrl.trusted && !s.c.isolated && !s.c.shielded && client.ready(s.c)
-    gmforms.scope(mut forms, layout_parent(editor).child("workspace").child("forms"))
-    gmforms.shortcuts(mut forms, !primary || gmlayout.active(s.layout) == editor)
-    gmforms.accessible(mut forms, eligible)
-    gmforms.primary(mut forms, primary)
-    gmmap.accessible(mut board, eligible)
+    gmforms.scope(mut forms, layout_parent(mount.editor).child("workspace").child("forms"))
+    gmforms.shortcuts(mut forms, mount.shortcuts)
+    gmforms.accessible(mut forms, mount.eligible)
+    gmforms.primary(mut forms, mount.strip.is_some())
+    gmmap.accessible(mut board, mount.eligible)
     let fw = if body.notes && !body.below { body.side } else { body.w }
     let side = if body.below { body.side } else { body.h }
     let fh = if !body.notes { std.num.max(1.0, body.h - t.control - 4.0) }
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
     gmforms.configure(mut forms, t, fw, fh)
-    gmmap.configure(mut board, t, body.w, body.h)
+    gmmap.configure_shell(mut board, t, body.w, body.h, mount.strip)
 }
 
 /// Recompute geometry from the actual pane on each host. The editor ID
@@ -60,15 +67,24 @@ priv fn prepare_editor(s: State, editor: u64, body: Body, t: gmstyle.Theme,
 priv fn resize(mut s: State) {
     reconcile_panel(mut s)
     resolve_theme(mut s.hosts, s.c.reduced)
+    s.measuredChrome = workspace_insets(s)
     let t = s.hosts.theme
+    let eligible = s.safe && s.ctrl.trusted && !s.c.isolated && !s.c.shielded && client.ready(s.c)
+    let strip = session_bar(s)
+    let active = gmlayout.active(s.layout)
     for id in gmlayout.editors(s.layout) {
         let .Some(area) = editor_area(s, id) else { continue }
+        let primary = gmlayout.host(s.layout, id) == 1
+        let mount = EditorMount {
+            editor: id, shortcuts: !primary || active == id, eligible,
+            strip: if primary { .Some(strip) } else { .None },
+        }
         if id == s.active {
             let body = body_size(t, area.w, area.h, s.tab, s.notes, s.authoring)
-            prepare_editor(s, id, body, t, mut s.forms, mut s.board)
+            prepare_editor(mount, body, t, mut s.forms, mut s.board)
         } else if s.editors.remove(id) is .Some(e) {
             let body = body_size(t, area.w, area.h, e.tab, e.notes, e.authoring)
-            prepare_editor(s, id, body, t, mut e.forms, mut e.board)
+            prepare_editor(mount, body, t, mut e.forms, mut e.board)
             s.editors.insert(id, move e)
         }
     }
@@ -122,7 +138,7 @@ priv fn activity_content(s: State, mut v: ui.View<Msg>) {
 priv fn draw_activity(s: State, mut v: ui.View<Msg>) {
     if !panel(s) { return }
     let width = activity_width(s)
-    let x = std.num.max(0.0, s.width - 32.0 - width)
+    let x = std.num.max(0.0, layout_frame(s).w - width)
     v.col_at("history", s.space, ui.Box.fill().with_pad(ui.Insets { left: x })) { mut body =>
         activity_content(s, mut body)
     }

@@ -198,10 +198,11 @@ priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
     let original = ticket(s, h.id, h.editor)
     let target = gmlayout.current_pane(s.layout)
     let seen = s.layout.generation
-    v.row("recover-${h.id}", ui.Box.row(8.0)) { mut row =>
-        row.label("Private editor needs a window")
-        row.button("retry", "Retry window", .Host(.Retry(original, 0, seen)))
-        if target != 0 { row.button("dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
+    let t = layout_theme(s)
+    v.row("recover-${h.id}", status_box(s, t)) { mut row =>
+        gmstyle.text(mut row, t, "waiting", "Private editor needs a window", .Conflict)
+        gmstyle.button(mut row, t, "retry", "Retry window", .Host(.Retry(original, 0, seen)))
+        if target != 0 { gmstyle.button(mut row, t, "dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
     }
     true
 }

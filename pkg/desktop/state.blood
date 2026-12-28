@@ -12,6 +12,7 @@ priv struct ReturnTo {
     pane: Pane,
     focus: ui.Id,
     board: gmmap.Bookmark,
+    sessionBar: bool,
 }
 
 priv enum Msg {
@@ -63,6 +64,8 @@ priv struct Outgoing {
 
 priv struct State {
     hosts: Hosts = Hosts {},
+    campaignTitle: str = "",
+    measuredChrome: ui.Insets = ui.Insets.zero(),
     active: u64 = 4,
     space: u64 = 1,
     panels: Map<u64, Activity> = Map.new(),

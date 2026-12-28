@@ -260,6 +260,11 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     let _ = client.accept(mut s.c, b, part, 20, sync.Limits {})?
     client.refresh(mut s.c, b, [group], "0")?
     assert client.command(mut s.c, "Agent Activity")
+    // Measure the original map in the same paused session as the replay.
+    s.table.current.mode = "paused"
+    s.table.current.frame = 9
+    s.table.current.live = "approved"
+    let live = s.table.current.clone()
     s.notes = true
     navigate(mut s, .Map)
     refresh(mut s)
@@ -272,10 +277,6 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     let editor = s.c.editor.clone()
     client.edit(mut s.c, "note:private", "private notes")?
     let drafts = s.c.drafts.clone()
-    s.table.current.mode = "paused"
-    s.table.current.frame = 9
-    s.table.current.live = "approved"
-    let live = s.table.current.clone()
     update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
     assert s.back.is_none() && gmmap.bookmark(s.board) == original
     for _ in 0..2 {

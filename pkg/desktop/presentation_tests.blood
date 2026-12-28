@@ -170,7 +170,7 @@ priv fn test_display(s: State, mut v: ui.View<Msg>) {
     v.stack("arrangement", ui.Box.fill()) { mut body =>
         if s.tab == .Table {
             body.col("presenter", ui.Box.fill()) { mut panel =>
-                show(s, s.width, s.height - 36.0, mut panel)
+                show(s, s.width, s.height - session_height(layout_theme(s)), mut panel)
             }
         }
         preview_overlay(s, mut body)
@@ -399,7 +399,7 @@ test "a Cancel fence still permits Pause and a pending Stop cannot arm a new ses
 priv fn scaled_safety(s: State, mut v: ui.View<Msg>) {
     let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true })
     v.row("player", ui.Box.fill().with_gap(6.0)) { mut row =>
-        emergency(s, theme, mut row)
+        emergency(s, theme, true, mut row)
     }
 }
 

@@ -60,6 +60,8 @@ test "J2-L.8 Show on Map reuses one destination, preserves another workspace and
             let nested = route == "nested"
             let notes = route == "notes"
             let s = replay_fixture()?
+            let h = hold_display(mut s)?
+            resize(mut s)
             let origin = s.active
             let area = layout_area(s)
             assert gmlayout.create(mut s.layout, "Prep", .Book)
@@ -103,7 +105,6 @@ test "J2-L.8 Show on Map reuses one destination, preserves another workspace and
                 materialize(mut s)
             }
             let original = s.layout.tree.clone()
-            let h = hold_display(mut s)?
             let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
             defer scene.close()
             scene.prefer(.Instant)

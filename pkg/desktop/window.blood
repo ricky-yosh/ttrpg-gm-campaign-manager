@@ -81,6 +81,12 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
 }
 
 priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
+    // Owner responses may start or stop a session outside a UI event.
+    // Reflow before publishing the next set of private pointer targets.
+    if s.safe && s.measuredChrome != workspace_insets(s) {
+        resize(mut s)
+        s.changed = true
+    }
     let last = s.ctx.frame
     if !s.changed && !last.quiet && last.highlights.is_empty() { return }
     s.ctx.view = match s.tab {
@@ -203,10 +209,11 @@ priv fn service(mut s: State, mut r: ui.app.Runner<u64, Msg>, mut link: gmdata.L
     r.set_idle_wait_ms(if !s.ctrl.method.is_empty() { 4 } else { 40 })
 }
 
-priv fn window(mut channel: ipc.Client, mut link: gmdata.Link)
+priv fn window(mut channel: ipc.Client, mut link: gmdata.Link, title: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let s = initial(std.sys.Env.var("HOME") ?? "/", vault.nonce())
+    s.campaignTitle = title.clone()
     let r = ui.app.Runner.open<u64, Msg>()
     r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
@@ -240,6 +247,6 @@ pub fn run(path: str)
     let hello = handshake(mut channel)?
     let owner = ipc.sibling("campaign-owner")?
     gmdata.run(path, owner, hello) { mut link =>
-        window(mut channel, mut link)?
+        window(mut channel, mut link, package_title(path))?
     }
 }

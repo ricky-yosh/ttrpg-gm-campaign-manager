@@ -219,8 +219,9 @@ priv fn layout_tab_drag(mut s: State, editor: u64, whole: bool, event: ui.DragEv
         return
     }
     preview.moved = true
-    let x = event.x - 16.0
-    let y = event.y - 76.0
+    let pad = workspace_insets(s)
+    let x = event.x - pad.left
+    let y = event.y - pad.top
     preview.request.target = 0
     preview.request.before = 0
     let t = layout_theme(s)

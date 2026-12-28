@@ -77,6 +77,7 @@ pub struct State {
     status: str = "",
     generation: u64 = 0,
     editor: u64 = 0,
+    primaryStrip: Option<bool> = .None,
 }
 
 pub fn open() -> State { State {} }
