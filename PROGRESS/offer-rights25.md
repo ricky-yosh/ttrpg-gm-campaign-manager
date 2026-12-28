@@ -30,5 +30,18 @@ restart. The record survives.
   `849ba037`, release 63790566. See
   `dec28/studio/offer-rights25-{driver5,check5,checkfull5}.log`.
 
-J2-R.1 remains pending for GM write and linked-read loss, separate
-revocation before delivery and the [continuity boundary](../docs/architecture/audit.md#filter-before-paging).
+## Can a revoked reader reuse a comparison?
+
+[Engine tests](../pkg/engine/proposals_tests.blood) keep GM control but
+replace the data session after review. Losing write access, one field
+or a linked read invalidates the old action even after rights return.
+Fresh review permits one Save. Retrying returns the same receipt.
+With 17 visible and one hidden offer, replacing the hidden offer changes
+neither the hint nor the visible continuation. The continuation works
+once and expires on data loss.
+
+Debian 13 x86-64, Blood 0.0.25, `1f3b88ab`. `scripts/test.sh pkg/engine`
+passed 62/62 standard native tests. Matched every name and timing in
+`dec28/studio/review-gates25-{wrap4,names4}.log`. Extended map tests
+are separate. J2-R.1 remains pending for revocation before delivery
+and the [continuity boundary](../docs/architecture/audit.md#filter-before-paging).
