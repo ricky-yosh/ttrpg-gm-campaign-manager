@@ -88,10 +88,16 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
             let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
             let x = anchor.x + anchor.w / 2.0
-            if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
-            let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
-                else { (body.bottom() + anchor.y) / 2.0 }
-            let y = if inside { body.y + body.h / 2.0 } else { gap }
+            let y = anchor.y + anchor.h / 2.0
+            if body.x > anchor.right() {
+                if y < body.y || y >= body.bottom() { fail issue("probe.visit-path") }
+                x = if inside { body.x + body.w / 2.0 } else { (body.x + anchor.right()) / 2.0 }
+            } else {
+                if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
+                let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
+                    else { (body.bottom() + anchor.y) / 2.0 }
+                y = if inside { body.y + body.h / 2.0 } else { gap }
+            }
             if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
             post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
             if inside { "Enter linked preview" } else { "Cross preview gap" }

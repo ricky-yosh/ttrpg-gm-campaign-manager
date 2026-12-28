@@ -171,10 +171,15 @@ priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { cont
         scene.a11y.speak(mill).contains("River district") != location ||
         scene.a11y.speak(thread).contains("At the jetty") != story { fail issue("probe.ferry-description-$name") }
     if summary is .Some(panel) {
-        let node = if location { mill } else { thread }
-        let .Some(link) = scene.rect_of(node) else { fail issue("probe.ferry-link") }
-        if panel.x < link.right() && panel.right() > link.x && panel.y < link.bottom() && panel.bottom() > link.y {
-            fail issue("probe.link-overlap-$name")
+        let .Some(notes) = scene.rect_of(body.child("notes")) else { fail issue("probe.ferry-notes") }
+        if panel.x < notes.right() && panel.right() > notes.x && panel.y < notes.bottom() && panel.bottom() > notes.y {
+            fail issue("probe.prose-overlap-$name")
+        }
+        for node in [mill,thread] {
+            let .Some(link) = scene.rect_of(node) else { fail issue("probe.ferry-link") }
+            if panel.x < link.right() && panel.right() > link.x && panel.y < link.bottom() && panel.bottom() > link.y {
+                fail issue("probe.link-overlap-$name")
+            }
         }
     }
 }

@@ -8,28 +8,33 @@ with Blood 0.0.25 on Debian 13 x86-64. Select The Last Ferry after
 the [proposal decision](review25.md). Choose Read session. Hover the
 name and ID in prose, then the two [actual links](../tests/gm/records.blood).
 
-- Prose opened nothing. Old Watermill stayed open for 567 ms on its
-  card. Moving away dismissed it. The missing apprentice opened a
-  separate card. Escape kept it closed through the next observation.
+- Prose opened nothing. Both cards appeared beside their links in
+  Read mode, clear of the source text and the other link. Old Watermill
+  stayed open for 546 ms on its card. Moving away dismissed it.
+  The missing apprentice opened separately. Escape kept it closed.
 - The revision and draft count held. Returning to Morning passage
   restored the dirty field with caret and anchor at 16. The [driver](../tests/native/record_review.blood)
   checked the saved state and proposal receipt again.
 - Compare [29](../docs/design/README.md#d29) at 3 s and 6 s with
-  `dec28/visual/sheets/ferry-{mill,thread}25a.jpg`. Both 1180 × 760
-  captures at 1× show the trigger. Independent review found the card
-  overlaps other read-only text. Repeat placement, enlarged text,
-  keyboard, edges and VoiceOver on Mac. This checks two typed links,
-  with no claim for the entire Session prep design.
+  `dec28/visual/sheets/ferry-{mill,thread}25d.jpg` at 1180 × 760, 1×.
+  A narrow card now [stays inside the split](../pkg/gmforms/link_card.blood).
+  The separate Edit view still lets a preview overlap an unfocused
+  Public field. It leaves the link, focus and caret clear. Repeat with
+  enlarged text, screen edges, pointer, keyboard and VoiceOver on Mac.
+  The full Session prep design needs its own comparison.
 
 ## Trace
 
-The first expectation missed Mara’s saved incoming link to the mill.
-Keep that relationship in the expected summary. See
-`dec28/studio/ferry-read25-` logs `window1`, `trace1.trace`, `window2`
-and `confirm1`. The repeat in `gm-prep25/build/evidence/native/run-LEYIFJS2`
-passed with 196 events and 21 captures. The manifest records
-`c83a3821-dirty`. All 273 source hashes match jj snapshot `823c7d69`.
-The driver, six binaries and release manifest matched, with owner
-products from [26fee729](joined25.md). The owner-only case passed
-in `run-STh4ZfP4`. See `owner1` and `driver1` for the separate check,
-lint and ten driver tests. The Mac-only commands refused this host.
+The original walk in `gm-prep25/build/evidence/native/run-LEYIFJS2`
+checked the mill’s incoming link from Mara. Independent reviews found
+the first card covered prose and a second placement covered a sibling.
+Keep `dec28/studio/ferry-read25-` and `ferry-space25-` logs, including
+`trace1.trace` and `red3`. At 1× the old vertical fallback
+ran 186 points outside the editor. The [split tests](../pkg/gmforms/preview_tests.blood)
+cover 1× and 1.8×. Check, lint and all 82 focused tests passed in `wrapped3`.
+
+For the corrected `window3` run `run-RiyLp1Gs`, `confirm3` checked
+196 events and 21 captures. The manifest records `53c05cef-dirty`.
+All 273 source hashes match jj snapshot `ea93933e`. The driver, six
+binaries and release manifest matched, with owner products from
+[26fee729](joined25.md). The Mac-only commands refused this host.
