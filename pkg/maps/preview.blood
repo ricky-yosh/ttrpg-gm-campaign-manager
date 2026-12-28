@@ -164,16 +164,37 @@ pub fn Brush.changed(b: Brush, column: u64, row: u64) -> bool {
 
 priv fn distance(a: u64, b: u64) -> u64 { if a >= b { a - b } else { b - a } }
 
+/// Half-open raster edges of the current stamp, including cells already
+/// at their target value. Rendering and path validation use one geometry.
+@derive(Copy, std.Eq)
+pub struct Stamp {
+    pub left: u64, pub top: u64, pub right: u64, pub bottom: u64,
+}
+
+priv fn stamp_edges(b: Brush, center: Point) -> Stamp {
+    let m = b.capture.geometry
+    let r = b.radius
+    Stamp {
+        left: if center.x >= r { center.x-r } else { 0 },
+        top: if center.y >= r { center.y-r } else { 0 },
+        right: std.num.min(m.fogWidth, center.x+r+1),
+        bottom: std.num.min(m.fogHeight, center.y+r+1),
+    }
+}
+
+pub fn Brush.current_stamp(b: Brush) -> Option<Stamp> {
+    if !b.capture.active { return .None }
+    let .Some(center) = b.last else { return .None }
+    .Some(stamp_edges(b, center))
+}
+
 priv fn stamp(mut b: Brush, center: Point) fails { contract.Problem } {
     let m = b.capture.geometry
     let r = b.radius
-    let first_x = if center.x >= r { center.x - r } else { 0 }
-    let first_y = if center.y >= r { center.y - r } else { 0 }
-    let end_x = std.num.min(m.fogWidth, center.x + r + 1)
-    let end_y = std.num.min(m.fogHeight, center.y + r + 1)
-    for y in first_y..end_y {
-        let start = first_x
-        let end = end_x
+    let at = stamp_edges(b, center)
+    for y in at.top..at.bottom {
+        let start = at.left
+        let end = at.right
         // Consecutive centers are neighbors. Skip the overlapping rectangle.
         if b.last is .Some(prev) {
             if distance(prev.y, y) <= r {

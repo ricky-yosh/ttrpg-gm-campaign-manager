@@ -132,14 +132,14 @@ test "J2-U.7 two private portrait size changes and Edit preserve draft text, sel
     let scroll = scene.scroll_of(body)
     let .Some(anchor) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
     let photo = root.child("portrait")
-    let .Some(before) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+    let .Some(before) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
     for action in ["size", "size", "edit"] {
         let button = photo.child("actions").child(action)
         assert scene.a11y.speak(button).contains("portrait")
         scene.input_with(mut a, .Activate { id: button }, scene_draw, scene_update)
         scene.invalidate()
         let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
-        let .Some(after) = scene.rect_of(photo.child("picture")) else { fail invalid() }
+        let .Some(after) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
         if a.s.form.expanded || a.s.form.editPortrait { assert after.h > before.h }
         else { assert after.h == before.h }
         let .Some(at) = scene.rect_of(field_id(a.s, "npc:ash", "text", 0)) else { fail invalid() }
@@ -179,6 +179,8 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
         scene.invalidate()
         let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
         assert scene.rect_of(show).is_some() == (host == "main")
+        assert portrait_action(a.s,a.c,"npc:ash") == (host == "main")
+        assert !portrait_action(a.s,a.c,"npc:other")
         if host == "main" { assert scene.a11y.speak(show).contains("Show portrait") }
     }
     assert !a.sent && a.c.cache.cursor == 4
@@ -186,4 +188,94 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     local(mut a, .Compare)?
     let revision = a.c.cache.cursor
     assert (try local(mut a, .Rebase(revision))).is_err()
+}
+
+test "UX-26 and UX-27 put the portrait beside its identity without moving the notes" {
+    for size in [(420.0f32,592.0f32),(578.0f32,840.0f32),(1180.0f32,720.0f32),(1810.0f32,956.0f32)] {
+        let a = fixture()?
+        let hash = std.text.repeat("a",64)
+        let npc = model.Prep { name:"Mara Venn", portrait:hash.clone(), publicPortrait:hash.clone(),
+            publicAlias:"The Miller", text:"Stays by the water." }
+        feed(mut a,"npc:ash",std.json.encode(npc))?
+        local(mut a,.Open("npc:ash"))?
+        primary(mut a.s,true)
+        let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+        a.s.thumb = Thumbnail { digest:hash, generation:1, texture:ui.ImageId.external(slot), width:187, height:256 }
+        let (width,height) = size
+        configure(mut a.s,a.s.theme.clone(),width,height)
+        let scene = ui.Scene.open<Msg>(768,width,height)
+        defer scene.close()
+        let w = ui.FakeShell {}
+        scene.prefer(.Instant)
+        let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+        let root = records_root().child("npc:ash")
+        let photo = root.child("portrait")
+        let actions = photo.child("actions")
+        let show = actions.child("show")
+        let title = photo.child("intro").child("identity").child("title").child("heading")
+        let .Some(name) = scene.rect_of(title) else { fail invalid() }
+        let .Some(pic) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
+        let .Some(button) = scene.rect_of(show) else { fail invalid() }
+        let .Some(bar) = scene.rect_of(actions) else { fail invalid() }
+        let .Some(body) = scene.rect_of(root.child("body")) else { fail invalid() }
+        assert pic.h >= 76.0 && pic.right() < name.x && name.right() <= button.x
+        assert name.y < pic.bottom() && name.bottom() > pic.y
+        assert name.x - pic.right() <= 60.0 && body.w <= 828.0
+        assert bar.right() <= width && body.x == pic.x
+        assert button.y >= bar.y && button.bottom() <= bar.bottom() && button.right() <= bar.right()
+        assert scene.a11y.node(show) is .Some(node) && node.role is .Button
+        assert scene.a11y.speak(show).contains("Show portrait")
+        assert scene.control(actions.child("edit").child("remove")).is_none()
+        for key in ["size","size","edit"] {
+            scene.input_with(mut a,.Activate { id:actions.child(key) },scene_draw,scene_update)
+            scene.invalidate()
+            let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+            let .Some(next) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
+            assert scene.rect_of(title) == .Some(name) && scene.rect_of(root.child("body")) == .Some(body)
+            assert (next.h > pic.h) == (a.s.form.expanded || a.s.form.editPortrait)
+            assert !a.sent && a.c.drafts.is_empty()
+        }
+        assert a.s.form.editPortrait && scene.control(show).is_none()
+        for key in ["select","remove","done"] {
+            let .Some(item) = scene.rect_of(actions.child("edit").child(key)) else { fail invalid() }
+            assert item.y >= bar.y && item.right() <= bar.right() && item.bottom() <= bar.bottom()
+        }
+        assert scene.control(actions.child("eligible")).is_some()
+    }
+}
+
+test "Q61 a draft of the same NPC in another pane blocks inspection without changing either editor" {
+    let a = fixture()?
+    let hash = std.text.repeat("a",64)
+    let id = "npc:ash"
+    let npc = model.Prep { name:"Mara",portrait:hash.clone(),publicPortrait:hash.clone() }
+    feed(mut a,id,std.json.encode(npc))?
+    a.s = open_for(4)
+    let other = open_for(9)
+    refresh(mut a.s,a.c,context())
+    refresh(mut other,a.c,context())
+    select(mut a.s,a.c,id)?
+    select(mut other,a.c,id)?
+    primary(mut a.s,true)
+    let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+    a.s.thumb = Thumbnail { digest:hash,generation:1,texture:ui.ImageId.external(slot),width:4,height:3 }
+    let scene = ui.Scene.open<Msg>(512,820.0,510.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let show = records_root().child(id).child("portrait").child("actions").child("show")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(show).is_some()
+    assert update(mut other,mut a.c,context(),type_text("text","Unsaved in pane nine"))? is .None
+    let drafts = a.c.drafts.clone()
+    let input = client.input(a.c,9)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert client.draft(a.c,4,id).is_none() && client.draft(a.c,9,id).is_some()
+    assert !portrait_action(a.s,a.c,id) && scene.control(show).is_none()
+    assert drafts == a.c.drafts && client.input(a.c,9) == input && !a.sent
+    assert update(mut other,mut a.c,context(),.Discard)? is .None
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(show).is_some() && a.c.drafts.is_empty() && !a.sent
 }

@@ -87,6 +87,10 @@ priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: map
         g.grab = maps.Sample { x: at.x - p.x, y: at.y - p.y }
         if token { g.drag = .Some(maps.begin_drag(binding(ctx), c.cache.rows, a.id)?) }
     } else if s.tool == .Reveal || s.tool == .Conceal {
+        if s.fog.failed {
+            s.status = "Fog is unavailable. Reopen the map before painting."
+            return
+        }
         if s.board.fog.is_empty() {
             s.status = "Add a fog layer in Records to use the brush."
             return

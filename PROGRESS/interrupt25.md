@@ -32,6 +32,23 @@ offscreen Rune at 1180 × 760, 1×. Tree `70523189` passed 4/4 in
 266 source inputs, binary hashes, 779 events, 38 GM images and
 exact receiver traffic including the final blank on Stop.
 
+## Joined Records and Reveal
+
+With [the brush](brush25.md) and [the portrait editor](identity25.md)
+together on the same Linux target, `ed74ad9a` passed 10 mounted cases
+in `gm-qual25/build/evidence/native/run-ORL4VvSb`. The checker bound
+271 source files, six binaries and the driver to the trace. It checked
+1,828 events, 88 GM captures, ordered deliveries and exact ACKs.
+Movement and Reveal cover release, cancellation and loss. Reveal also
+covers clipping, Pause and Blank. The separate [portrait](portrait25.md)
+case ran with output off. No concurrent portrait reveal was exercised.
+
+`scripts/test.sh` passed check, lint and all 189 selected tests in
+the [brush](brush25.md) and [identity](identity25.md) suites together.
+The first run passed 182 and refused seven map checks during disk
+exhaustion. Repeated all 189 with a private RAM compiler cache.
+See `dec28/studio/brush-identity25-{window1,confirm1,wrapped2}.log`.
+
 Keep [release ordering](../tests/native/fences.blood), [fresh
 publication](../docs/architecture/presenter.md#serialized-transitions),
 Mac input, VoiceOver and actual audience output separate. Activation

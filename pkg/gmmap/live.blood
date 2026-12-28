@@ -8,7 +8,7 @@ pub fn live_token(s: State) -> str {
     s.marker.clone()
 }
 
-pub fn can_reveal(s: State) -> bool { !s.board.fog.is_empty() }
+pub fn can_reveal(s: State) -> bool { !s.board.fog.is_empty() && !s.fog.failed }
 
 pub fn public_base(s: State) -> bool { s.board.map.publicImage && !s.board.map.image.is_empty() }
 

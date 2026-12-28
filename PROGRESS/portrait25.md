@@ -44,6 +44,9 @@ paired owner and receiver (`gm-prep25/build/evidence/native/run-HnFhzDrZ`,
 `portrait25-planes2.log`). That run covered publication, invalidation and
 deliberate map return through the trusted process adapter.
 
+See [the joined run](interrupt25.md#joined-records-and-reveal) and
+[private portrait sizing and Edit](identity25.md).
+
 ## Still open
 
 Compare [UX-81](../docs/design/ux-live.md#ux81) with actual portrait art.
