@@ -44,6 +44,7 @@ priv struct EditorMount {
     access: client.EditorAccess,
     // Detached editors have no primary window strip.
     strip: Option<bool>,
+    inspecting: bool = false,
 }
 
 priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
@@ -51,7 +52,8 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
     gmforms.scope(mut forms, layout_parent(mount.editor).child("workspace").child("forms"))
     gmforms.shortcuts(mut forms, mount.shortcuts)
     gmforms.accessible(mut forms, mount.access)
-    gmforms.primary(mut forms, mount.strip.is_some())
+    gmforms.portrait_host(mut forms, if mount.strip.is_none() { .Detached }
+        else if mount.inspecting { .Inspecting } else { .Primary })
     gmmap.accessible(mut board, mount.access)
     let fw = if body.notes && !body.below { body.side } else { body.w }
     let side = if body.below { body.side } else { body.h }
@@ -68,6 +70,7 @@ priv fn resize(mut s: State) {
     reconcile_panel(mut s)
     resolve_theme(mut s.hosts, s.c.reduced)
     s.measuredChrome = workspace_insets(s)
+    s.measuredPortrait = inspecting_editor(s)
     let t = s.hosts.theme
     let access = client.editor_access(s.c, s.safe && s.ctrl.trusted)
     let strip = session_bar(s)
@@ -80,7 +83,9 @@ priv fn resize(mut s: State) {
             strip: if primary { .Some(strip) } else { .None },
         }
         if id == s.active {
-            let body = body_size(t, area.w, area.h, s.tab, s.notes, s.authoring)
+            let document = document_area(s,id,area)
+            mount.inspecting = document.w < area.w
+            let body = body_size(t, document.w, document.h, s.tab, s.notes, s.authoring)
             prepare_editor(mount, body, t, mut s.forms, mut s.board)
         } else if s.editors.remove(id) is .Some(e) {
             let body = body_size(t, area.w, area.h, e.tab, e.notes, e.authoring)

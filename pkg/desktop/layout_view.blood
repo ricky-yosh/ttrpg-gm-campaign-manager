@@ -463,7 +463,7 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
         }
         for p in s.layout.tree.panes {
             if p.id != tile.id { continue }
-            let body = layout_body(t, tile.bounds)
+            let body = document_area(s,p.active,layout_body(t, tile.bounds))
             let place = v.open_col_at("place", p.active, layout_place(body))
             v.col("editor", ui.Box.fill().with_style(surface)) { mut v =>
                 if p.active == 0 {

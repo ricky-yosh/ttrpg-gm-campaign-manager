@@ -70,6 +70,7 @@ priv struct State {
     hosts: Hosts = Hosts {},
     campaignTitle: str = "",
     measuredChrome: ui.Insets = ui.Insets.zero(),
+    measuredPortrait: u64 = 0,
     active: u64 = 4,
     space: u64 = 1,
     panels: Map<u64, Activity> = Map.new(),
