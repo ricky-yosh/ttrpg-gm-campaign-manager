@@ -3,7 +3,7 @@ namespace gmdata;
 // Only staged inside the disposable mounted GM. A terminal operation
 // has no other in-flight data call. Read on its existing bound worker,
 // never through an ordinary peer or an exported proof.
-pub fn gesture_receipt(mut link: Link, c: client.State, key: str, changed: bool)
+pub fn gesture_receipt(mut link: Link, c: client.State, key: str, changed: bool, target: str)
     fails { contract.Problem } {
     if !ready(link,c) || link.state.refresh || key.is_empty() { fail problem("gesture.busy") }
     let request = Work {
@@ -21,5 +21,5 @@ pub fn gesture_receipt(mut link: Link, c: client.State, key: str, changed: bool)
     }
     let .Some(saved) = found.receipt else { fail problem("gesture.missing") }
     if saved.key != key || !saved.undoable || saved.revision != "3" || saved.versions.len() != 1 ||
-        saved.versions.lookup("token:t") != .Some("3") { fail problem("gesture.receipt") }
+        saved.versions.lookup(target) != .Some("3") { fail problem("gesture.receipt") }
 }

@@ -3,7 +3,8 @@
 [Progress](README.md) · [Q60](../docs/architecture/matrix.md#q60) · [J3-V.1](../docs/architecture/live-checks.md#approved-motion)
 
 **A new GM recovered the edit and kept the player blank.** This result
-covers a committed Move and a lost control reply on Linux. The
+covers a committed Move and a lost control reply on Linux. Repeat with
+[Reveal](reveal25.md) for the fog receipt. The
 [receipt](../pkg/gmdata/release.blood) reports a private saved revision.
 Only a fresh authorized session and explicit publication can show content
 after control loss.
