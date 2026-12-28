@@ -46,6 +46,6 @@ records the two read orders and four pin cuts. See
 95 source hashes, 12,705 events and only lease renewals while paused
 in those two cases.
 
-These orders bracket complete requests. Keep overlapping in-owner
-delivery, the other operations, Mac and [physical output](../docs/architecture/gates.md)
-open. Compare [pin edits and Undo](pin-revoke25.md).
+These orders bracket complete requests. See the [owner boundary](paint-cut25.md)
+for asynchronous paint. Keep the remaining operation comparisons,
+Mac and [physical output](../docs/architecture/gates.md) open. Compare [pin edits and Undo](pin-revoke25.md).

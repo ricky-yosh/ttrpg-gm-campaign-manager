@@ -30,8 +30,8 @@ lease renewals only. The private preview bytes still matched B. The
 single swap showed A. See `dec28/studio/cut25-{run3,driver3,proof3b}`
 for the trace check, six artifacts, driver and 92 source hashes.
 
-This fixes the order at the wire boundary. A cut **inside** an owner
-operation, [page and chunk reads](read-cut25.md), other operation
+This fixes the order at the wire boundary. The [paint worker](paint-cut25.md),
+[page and chunk reads](read-cut25.md), other operation
 families and the [mounted Mac checks](../docs/architecture/map-access.md#scoped-map-checks)
 remain separate. The lab sink gives no physical projector credit.
 
