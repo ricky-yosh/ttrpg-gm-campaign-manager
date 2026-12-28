@@ -35,14 +35,11 @@ priv fn stale_pin_proof(t: Trial, binding: J, params: J) needs { OS, std.sys.Fs,
     let _ = audit_cli(t,["receipt",params.text("key")],binding.raw(),capabilities,"access.denied")
 }
 
-priv fn cut_request(mut t: Trial, grant: J, params: J, lost: bool, held: J)
+priv fn revoke_frame(mut t: Trial, grant: J, method: str, params: J, lost: bool) -> u64
     needs { OS, std.sys.Fs, std.sys.Env } {
     let binding = grant.get("binding")
     let p = t.ordinary()
     let _ = p.call("hello",binding)
-    let inverse = params.has("target")
-    let method = if inverse { "history.undo" } else { "pin.move" }
-    let key = params.text("key")
     let head = decimal(t.editor.get("state.head").text("revision"))
     if lost {
         let _ = p.send_request(method,params,"unread")
@@ -53,11 +50,23 @@ priv fn cut_request(mut t: Trial, grant: J, params: J, lost: bool, held: J)
         }
     } else {
         // Deliberately leave a prepared frame short of its delimiter.
-        send(p.fd(),frame("partial",method,params).raw())
+        let bytes = frame("partial",method,params).raw()
+        assert !bytes.contains("\n")
+        send(p.fd(),bytes)
     }
     let _ = t.control.call("access.revoke",grant.only(["caller"]))
     if !lost { expect_closed(p,"\n") }
     p.close()
+    head
+}
+
+priv fn cut_request(mut t: Trial, grant: J, params: J, lost: bool, held: J)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let binding = grant.get("binding")
+    let inverse = params.has("target")
+    let method = if inverse { "history.undo" } else { "pin.move" }
+    let key = params.text("key")
+    let head = revoke_frame(mut t,grant,method,params,lost)
     stale_pin_proof(t,binding,params)
     // A full-scope GM sees an absent key as null, but may never read
     // another principal's receipt. The original proof is no longer live.
