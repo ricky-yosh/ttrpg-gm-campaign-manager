@@ -34,6 +34,9 @@ test "a result must belong to the requested record or operation" {
 test "receipt reconciliation accepts absence and rejects another operation" {
     let query = r#"{"key":"k"}"#
     assert correlated("receipt.get", query, r#"{"receipt":null}"#, binding())
+    assert correlated("receipt.get", query, r#"{"receipt":null,"optional":true}"#, binding())
+    assert !correlated("receipt.get", query, "{}", binding())
+    assert !correlated("receipt.get", query, r#"{"receipt":{}}"#, binding())
     let other = r#"{"receipt":{"key":"other","revision":"1","versions":{"note:a":"1"},"undoable":true}}"#
     assert !correlated("receipt.get", query, other, binding())
 }

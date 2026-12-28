@@ -99,7 +99,7 @@ test "ordinary routing refuses privileged actions and a denied command cannot po
     let f = fixture()
     defer finish(move f)
     connect(mut f)?
-    for method in ["presenter.start", "debug.step", "history.clearUndo", "gm.launch", "state.watch", "campaign.edit"] {
+    for method in ["presenter.start", "presenter.live.release", "receipt.get", "debug.step", "history.clearUndo", "gm.launch", "state.watch", "campaign.edit"] {
         assert (try submit(mut f.link, mut f.client, .Call { method: method.clone(), params: "{}" })).is_err()
     }
     assert (try submit(mut f.link, mut f.client, .Call {
@@ -293,4 +293,33 @@ test "Q61 only a bounded local digest request can fetch a Records thumbnail" {
     let update = answer(mut f, "image.thumbnail", "", "access.denied")
     let .Some(result) = update.reply else { assert false; return }
     assert result.method == "image.thumbnail" && result.error == "access.denied" && update.ready
+}
+
+test "J2.3 foreground preserves an uncertain draft on invalid response and settles on verified absence" {
+    // Inject the worker events here. remote tests exercise receipt correlation separately.
+    for invalid in [true, false] {
+        let f = fixture()
+        defer finish(move f)
+        connect(mut f)?
+        create(mut f)?
+        let lost = answer(mut f, "campaign.edit", "", "write.uncertain")
+        assert lost.reply.is_none() && f.client.cache.stale
+        let _ = take(f, "close")
+        f.time = 1601
+        let _ = pump(mut f.link, mut f.client, f.time, false)
+        watch(mut f, 0, Map.new())?
+        let result = if invalid {
+            answer(mut f, "receipt.get", "", "invalid.response")
+        } else {
+            answer(mut f, "receipt.get", r#"{"receipt":null,"optional":true}"#, "")
+        }
+        if !invalid {
+            assert result.reply is .Some(reply) && reply.error == "write.absent"
+            assert !f.client.cache.stale && !client.pending_for(f.client, 0)
+        } else {
+            assert result.reply.is_none() && result.error == "invalid.response" && f.client.cache.stale
+            assert client.pending_for(f.client, 0) && f.link.state.pending.key == "save"
+        }
+        assert f.client.drafts.get("npc:n7")?.local.contains("Ash")
+    }
 }
