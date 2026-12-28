@@ -142,7 +142,7 @@ priv fn active_brush(mut t: Trial, baseline: J, versions: J) -> J needs { OS, st
     binding
 }
 
-priv fn restricted_reopen(mut t: Trial, old: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn check_restricted_reopen(mut t: Trial, old: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     t.attach_lab()
     t.ensure_editor()
     let status = t.control.get("access.status")
@@ -157,6 +157,11 @@ priv fn restricted_reopen(mut t: Trial, old: J) -> J needs { OS, std.sys.Fs, std
     replay.deny("hello",current,"access.denied")
     replay.close()
     assert t.editor.get("state.head") == head && t.editor.get("history.status") == empty_history()
+    head
+}
+
+priv fn restricted_reopen(mut t: Trial, old: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let head = check_restricted_reopen(mut t,old)
     event("stroke-reopen",head.only(["revision","cutoff"]).put("restricted",flag(true)))
     head
 }

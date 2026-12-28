@@ -260,3 +260,40 @@ test "J2-M.3 approved movement and clipped edge reveal agree with the private Br
         assert reveal.calls.is_empty() && reveal.c.cache.rows == rows
     }
 }
+
+test "J2-M.3 a straight Live ruler leaves its source caption clear at fit and zoom" {
+    for large in [false,true] {
+        let f = bridge_fixture(false,true)?
+        // The mounted Bridge has just Hero. The generic fixture also
+        // includes Mill at (4,4). Keep the synthetic scene identical.
+        let _ = f.c.cache.rows.remove("pin:p")
+        select(mut f.s,f.c,"map:m")?
+        if large {
+            zoom(mut f.s,true)
+            pan(mut f.s.camera,f.s.board.map,0.0,260.0)
+        }
+        let left: f32 = if large { 20.0 } else { 150.0 }
+        let pitch: f32 = if large { 32.5 } else { 16.25 }
+        f.s.marker = "token:t"
+        authorize(mut f.s,"move")
+        let down = live_event(.Down { button:.Left,clicks:1 },left+3.0*pitch,3.0*pitch)
+        let drag = live_event(.Move,left+5.0*pitch,3.0*pitch)
+        assert contact(mut f.s,f.c,f.ctx,"token:t",[],down)? is .Begin { .. }
+        assert contact(mut f.s,f.c,f.ctx,"token:t",[],drag)? is .Sample { .. }
+        let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        let board = ui.key("panel").child("canvas")
+        let .Some(area) = scene.rect_of(board) else { fail invalid() }
+        let figures = board.child("figures")
+        assert scene.rect_of(figures.child("token:t").child("label")).is_some()
+        assert scene.rect_of(figures.child("distance").child("label")).is_some()
+        let .Some(hero) = scene.rect_of(figures.child("token:t").child("label")) else { fail invalid() }
+        let .Some(tag) = scene.rect_of(figures.child("distance").child("label")) else { fail invalid() }
+        let line = ui.Rect.new(area.x+left+3.0*pitch,area.y+3.0*pitch-3.0,4.0*pitch,6.0)
+        assert hero.w > 0.0 && !covers(hero,line) && !covers(tag,hero) && !covers(tag,line)
+        assert scene.rect_of(figures.child("measure")) == .Some(area) && live_distance(f.s) == .Some(4)
+    }
+}

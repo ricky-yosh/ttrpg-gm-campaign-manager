@@ -1,0 +1,180 @@
+namespace engine;
+
+// A real layer and two tiles. Narrow camera-independent grants match
+// the ordinary Watermill terrain path. Source use stays version-bound.
+priv fn paint_delegate(mut owner: Owner, id: u64, brush: maps.PaintStroke) -> wire.Session fails { contract.Problem } {
+    let peer = paint_client(owner)
+    peer.id = id
+    peer.caller = "delegate-$id"
+    peer.scope.restricted = true
+    peer.capabilities = ["state.read", "state.write", "record.read", "media.read", "media.use", "media.write",
+        "terrain.paint", "history.undo", "history.redo", "receipt.get"]
+    for key in brush.expected.keys_view() {
+        if key.starts_with("links") { continue }
+        for op in ["record.read", "terrain.paint", "history.undo", "history.redo", "receipt.get"] {
+            peer.scope.rules.push(wire.Rule { operation: op.clone(), target: key.clone() })
+        }
+        if key == brush.source {
+            let .Some(version) = brush.expected.get_view(key) else { fail denied() }
+            for op in ["media.read", "media.use"] {
+                peer.scope.rules.push(wire.Rule { operation: op.clone(), target: key.clone(), version: version.to_owned() })
+            }
+        }
+    }
+    connected(mut owner, peer)?
+    peer
+}
+
+priv fn drop_painter(mut owner: Owner, session: wire.Session) needs { puzzlerun.Native } {
+    disconnect(mut owner, session)
+    forget_author(mut owner, session.caller)
+}
+
+test "a revoked painter cannot install or replay a pending raster or reverse a completed one" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        for undoFirst in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("cgm-paint-cut-")?
+            defer tmp.close()?
+            let path = tmp.join("brush.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let local = paint_client(owner)
+            setup_paint(mut owner, local)?
+            let gm = gm_authority(mut owner)?
+            set_restricted(mut owner, gm, true)?
+            let brush = paint_command(owner, "overlap")?
+            let raw = std.json.encode(brush)
+            let base = owner.state.rows.clone()
+            let head = revision(owner)
+            let count = owner.state.journal.len()
+            let stack = history.keys(owner.stack, false)
+            let old = paint_delegate(mut owner, 7, brush)?
+            let .Some(work) = begin_paint(mut owner, old, "terrain.paint", raw, false)? else { fail denied() }
+            drop_painter(mut owner, old)
+            let done = render_paint(move work)
+            assert done.changed is .Ok(tiles) && tiles.len() == 2
+            // Even if a stale completion were dispatched, another caller with
+            // the very same grants and request cannot claim its result.
+            paint_result(mut owner, .Some(move done))
+            let next = paint_delegate(mut owner, 8, brush)?
+            for peer in [old, next.clone()] {
+                let .Err(error) = try paint_send(mut owner, peer, "terrain.paint", raw) else { fail denied() }
+                assert error.kind == "access.denied"
+            }
+            paint_result(mut owner, .None)
+            assert owner.state.rows == base && revision(owner) == head && owner.state.journal.len() == count
+            assert history.keys(owner.stack, false) == stack && history.keys(owner.stack, true).is_empty()
+            assert storage.lookup(mut owner.db, "overlap")?.is_none() && take_output(mut owner).is_empty()
+
+            let .Some(job) = begin_paint(mut owner, next, "terrain.paint", raw, false)? else { fail denied() }
+            paint_result(mut owner, .Some(render_paint(move job)))
+            let receipt = paint_send(mut owner, next, "terrain.paint", raw)?
+            paint_result(mut owner, .None)
+            assert paint_send(mut owner, next, "terrain.paint", raw)? == receipt
+            assert revision(owner) == head + 1 && owner.state.journal.len() == count + 1
+            assert maps.tiles(owner.state.rows, "layer:ground")?.len() == 2
+            let lookup = r#"{"key":"overlap"}"#
+            let fetched = decode<LookupResult>(paint_send(mut owner, next, "receipt.get", lookup)?)?
+            assert fetched.receipt is .Some(savedPaint) && std.json.encode(savedPaint) == receipt
+            let request = history.Request { campaign: campaign(owner), epoch: epoch(owner), key: "undo", target: "overlap" }
+            let undo = std.json.encode(request)
+            let prior = prepare(owner, next, "history.undo", undo, 1)?
+            authorize_edit(owner, next, "history.undo", undo, prior)?
+            terrain_access(owner, next, "history.undo", prior)?
+            if undoFirst {
+                let _ = paint_send(mut owner, next, "history.undo", undo)?
+                assert maps.tiles(owner.state.rows, "layer:ground")?.is_empty() && revision(owner) == head + 2
+            }
+            let saved = owner.state.rows.clone()
+            let savedRev = revision(owner)
+            let undoKeys = history.keys(owner.stack, false)
+            let redoKeys = history.keys(owner.stack, true)
+            drop_painter(mut owner, next)
+            for command in [("history.undo", undo), ("terrain.paint", raw), ("receipt.get", lookup)] {
+                let (method, body) = command
+                let .Err(error) = try paint_send(mut owner, next, method, body) else { fail denied() }
+                assert error.kind == "access.denied"
+            }
+            assert owner.state.rows == saved && revision(owner) == savedRev && owner.state.journal.len() == savedRev
+            assert history.keys(owner.stack, false) == undoKeys && history.keys(owner.stack, true) == redoKeys
+            assert storage.lookup(mut owner.db, "undo")?.is_some() == undoFirst
+            assert storage.lookup(mut owner.db, "overlap")?.is_some() && take_output(mut owner).is_empty()
+        }
+    }
+}
+
+priv fn uploader(mut owner: Owner, id: u64) -> wire.Session fails { contract.Problem } {
+    let peer = test_client(owner)
+    peer.caller = "uploader-$id"
+    peer.id = id
+    peer.scope.restricted = true
+    peer.capabilities = ["state.read", "state.write", "record.read", "source.import", "media.upload", "media.write"]
+    for op in ["record.read", "source.import", "media.upload"] {
+        peer.scope.rules.push(wire.Rule { operation: op.clone(), target: "source:mill", version: "0" })
+    }
+    connected(mut owner, peer)?
+    peer
+}
+
+test "a revoked uploader cannot complete an old part or admit a previously installed digest" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        for finishFirst in [false, true] {
+            let tmp = std.r#test.TempDir.with_prefix("cgm-upload-cut-")?
+            defer tmp.close()?
+            let path = tmp.join("parts.campaign")?
+            lifecycle.create(path)?
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            let gm = gm_authority(mut owner)?
+            set_restricted(mut owner, gm, true)?
+            let first = uploader(mut owner, 20)?
+            let other = uploader(mut owner, 21)?
+            let bytes = "P6\n1 1\n255\nabc"
+            let hash = vault.digest(bytes)
+            let source = maps.ArtEdit { campaign: campaign(owner), epoch: epoch(owner), key: "mill",
+                id: "source:mill", digest: hash.clone(), width: 1, height: 1 }
+            source.expected = maps.art_guards("source.import", source, owner.state.rows)?
+            let admit = std.json.encode(source)
+            let part = MediaPart { id: source.id.clone(), version: "0", digest: hash.clone(), size: bytes.len(),
+                offset: 0, hex: std.enc.hex_str(bytes[0..8]) }
+            let start = std.json.encode(part)
+            part.offset = 8
+            part.hex = std.enc.hex_str(bytes[8..bytes.len()])
+            let finish = std.json.encode(part)
+            for peer in [first.clone(), other.clone()] {
+                let got = decode<PartReceipt>(paint_send(mut owner, peer, "media.putPart", start)?)?
+                assert got.next == 8 && !got.complete
+            }
+            if finishFirst {
+                let got = decode<PartReceipt>(paint_send(mut owner, first, "media.putPart", finish)?)?
+                assert got.complete && got.next == bytes.len() && got.digest == hash
+                require_upload(owner.transfers, first.id, source.id, "0", hash)?
+            }
+            disconnect(mut owner, first)
+            forget_author(mut owner, first.caller)
+            assert !owner.transfers.uploads.contains(first.id) && !owner.transfers.installed.contains(first.id)
+            assert !owner.transfers.destinations.contains(first.id) && owner.transfers.uploads.contains(other.id)
+            let .Err(late) = try paint_send(mut owner, first, "media.putPart", finish) else { fail denied() }
+            assert late.kind == "access.denied"
+            let .Err(lost) = try paint_send(mut owner, first, "source.import", admit) else { fail denied() }
+            assert lost.kind == "access.denied"
+            let .Err(early) = try paint_send(mut owner, other, "source.import", admit) else { fail denied() }
+            assert early.kind == "media.upload_required"
+            assert revision(owner) == 0 && owner.state.journal.is_empty() && !owner.state.rows.contains(source.id)
+            assert storage.lookup(mut owner.db, "mill")?.is_none() && history.keys(owner.stack, false).is_empty()
+            let got = decode<PartReceipt>(paint_send(mut owner, other, "media.putPart", finish)?)?
+            assert got.complete && got.next == bytes.len() && got.digest == hash
+            let saved = paint_send(mut owner, other, "source.import", admit)?
+            assert paint_send(mut owner, other, "source.import", admit)? == saved
+            let .Err(retry) = try paint_send(mut owner, first, "source.import", admit) else { fail denied() }
+            assert retry.kind == "access.denied"
+            assert revision(owner) == 1 && owner.state.journal.len() == 1 && owner.state.rows.contains(source.id)
+            assert storage.lookup(mut owner.db, "mill")?.is_some() && take_output(mut owner).is_empty()
+        }
+    }
+}

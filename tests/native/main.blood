@@ -71,6 +71,9 @@ priv fn cases(suite: str) -> Vec<str> {
             "edge-fit","edge-fit-burst","edge-zoom","edge-zoom-burst",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save","watch-sibling",
             "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
+            "live-move-snap-fit","live-move-snap-zoom","live-reveal-snap-fit","live-reveal-snap-zoom",
+            "live-move-snap-fit-burst","live-move-snap-zoom-burst",
+            "live-reveal-snap-fit-burst","live-reveal-snap-zoom-burst",
             "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
         "gm-visible" => if mac() { ["private-editing","record-review","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
@@ -124,6 +127,9 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             "watch-save" => uncertain_trial(root),
             "watch-sibling" => sibling_trial(root),
             "watch-idle" | "watch-idle-loss" | "watch-pressure" | "watch-overflow" => watch_trial(root,name),
+            "live-move-snap-fit" | "live-move-snap-zoom" | "live-reveal-snap-fit" | "live-reveal-snap-zoom" |
+            "live-move-snap-fit-burst" | "live-move-snap-zoom-burst" |
+            "live-reveal-snap-fit-burst" | "live-reveal-snap-zoom-burst" |
             "live-move" | "live-escape" | "live-lost" |
                 "live-reveal" | "live-reveal-escape" | "live-reveal-lost" | "live-reveal-edge" | "live-reveal-pause" | "live-reveal-blank" => gesture_trial(root,name),
             _ => assert false,

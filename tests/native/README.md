@@ -264,7 +264,10 @@ For the [private snap and brush comparison](../../PROGRESS/edge25.md),
 first run `--trial gm-offscreen --case edge-fit --case edge-fit-burst
 --case edge-zoom --case edge-zoom-burst`. The [driver](edge.blood)
 checks each change and inverse, then reopens in release. This walk
-has no audience. Check delivery separately below.
+has no audience. For the [same path with approval](../../PROGRESS/edge-mounted25.md)
+run `live-move-snap-fit`, `live-move-snap-zoom`, `live-reveal-snap-fit`
+and `live-reveal-snap-zoom` with `--case`. Append `-burst` to each
+case name for queued input. Compare the ordered receiver separately.
 
 On [offscreen Rune](#private-editing-on-linux), select `live-move` or
 `live-escape`. The [mounted GM](../gm/gesture.blood) reviews a frozen
