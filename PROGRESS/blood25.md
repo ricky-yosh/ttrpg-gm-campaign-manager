@@ -48,6 +48,12 @@ adapter is needed.
   See `blood/models-{pins,focus}.log`. Neither result covers general
   schedule exploration.
 
+The [Mac link preview bridge](../pkg/routing/preview.m) reads `nodeId`
+and traverses `accessibilityChildren` in the pinned
+[Rune elements](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/mac/a11y_mac.m).
+This is a source check only. Exercise Open, Preview, withdrawal and
+focus return with [VoiceOver](../tests/native/mac-comparison.md) on Mac.
+
 ## Released runner
 
 **Q50 remains manual.** On the pinned Linux SDK the [runner and library](../docs/research/blood-verification.md#reproduce-the-release-checks)
