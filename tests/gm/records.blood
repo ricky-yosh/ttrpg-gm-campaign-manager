@@ -17,6 +17,7 @@ priv fn record_walk() -> Vec<WalkPhase> {
         WalkPhase { name: "record-preview", actions: [
             .Until(1), .Click(index.child("session:twelve").child("action")), .Click(note), .Type("Meet Mara before dawn."),
             .Capture("record-writing"), .Hover(linked), .Capture("record-card"),
+            .VisitCard(linked,false), .VisitCard(linked,true), .Delay(350), .Capture("record-parked"),
             .Key(27,0), .Capture("record-dismissed"),
         ] },
         WalkPhase { name: "record-review", actions: [
@@ -41,7 +42,7 @@ priv fn record_walk() -> Vec<WalkPhase> {
 // Do not substitute a sleep for an owner reply. The ordinary time limit
 // still applies. Observe the scene on a subsequent native turn.
 priv fn record_ready(s: State, name: str) -> bool {
-    if name == "record-card" || name == "record-key-card" {
+    if name == "record-card" || name == "record-parked" || name == "record-key-card" {
         let text = gmforms.card_text(s.forms, s.c)
         return !text.is_empty() && text != "Loading"
     }
@@ -76,14 +77,14 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
     if !draft.local.contains(text) || draft.base.version != "1" ||
         draft.incoming.is_some() || observation.draftCount != 1 { return false }
     let keyboard = name == "record-key-card" || name == "record-key-dismissed"
-    if name == "record-writing" || name == "record-card" || name == "record-dismissed" || name == "record-arrival" || keyboard {
+    if name == "record-writing" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" || keyboard {
         if target != "session:twelve" || s.proposals.panel.is_some() { return false }
         if keyboard {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
             if observation.focus != node.bits || !observation.focusVisible || observation.focusName.is_empty() ||
                 s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara" { return false }
         } else if !s.typing { return false }
-        if name == "record-card" || name == "record-key-card" {
+        if name == "record-card" || name == "record-parked" || name == "record-key-card" {
             return gmforms.card_node(s.forms) == gmforms.link_body(s.forms).child("link/npc:mara").child("record") &&
                 gmforms.card_text(s.forms, s.c) == "GM only · NPC\nMara Venn\nOld Watermill\nMiller"
         }

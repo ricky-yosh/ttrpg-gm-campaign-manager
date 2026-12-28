@@ -9,6 +9,7 @@ priv enum Interaction {
     Press(ui.Id)
     Confirm(ui.Id,u64)
     Hover(ui.Id)
+    VisitCard(ui.Id,bool)
     TabTo(ui.Id)
     Type(str)
     Key(i32,u32)
@@ -82,6 +83,19 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             "Accessibility press $label"
         }
         .Hover(id) => pointer(w, id, false)?
+        .VisitCard(id,inside) => {
+            let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+            let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
+            let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
+            let x = anchor.x + anchor.w / 2.0
+            if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
+            let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
+                else { (body.bottom() + anchor.y) / 2.0 }
+            let y = if inside { body.y + body.h / 2.0 } else { gap }
+            if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
+            post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+            if inside { "Enter linked preview" } else { "Cross preview gap" }
+        }
         .TabTo(_) => {
             post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
             "Tab"
@@ -177,13 +191,25 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
             if !value.contains(outcome) { fail issue("probe.proposal-outcome") }
         }
-        if name == "record-card" || name == "record-dismissed" ||
+        if name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
             name == "record-key-card" || name == "record-key-dismissed" {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
             let shown = scene.a11y.speak(node).contains("Miller")
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
-            if shown != (name == "record-card" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
+            if shown != (name == "record-card" || name == "record-parked" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
                 fail issue("probe.link-description")
+            }
+            if shown {
+                let .Some(panel) = scene.rect_of(card) else { fail issue("probe.link-card") }
+                let .Some(link) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                let note = gmforms.link_body(s.forms).child("text").child("line/0")
+                let .Some(line) = scene.rect_of(note) else { fail issue("probe.link-note") }
+                for field in [link,line] {
+                    if panel.x < field.right() && panel.right() > field.x &&
+                        panel.y < field.bottom() && panel.bottom() > field.y {
+                        fail issue("probe.link-overlap-$name")
+                    }
+                }
             }
         }
         if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -361,7 +387,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                     fail issue("probe.input-$name")
                 }
             }
-            if name == "record-card" || name == "record-dismissed" || name == "record-arrival" {
+            if name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" {
                 if s.focus != original || sample.focus != original.bits || saved != .Some(client.input(s.c, s.active)) {
                     fail issue("probe.input-$name")
                 }

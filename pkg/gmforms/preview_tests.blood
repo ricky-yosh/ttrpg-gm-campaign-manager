@@ -448,3 +448,19 @@ test "J2-C.2 inline note parents and actors use target only for a new draft rela
         }
     }
 }
+
+test "J2-C.2 a saved caret line and a separate focus ring constrain both sides of the link" {
+    let area = ui.Rect.new(0.0,0.0,360.0,600.0)
+    let anchor = ui.Rect.new(22.0,360.0,300.0,36.0)
+    let caret = ui.Rect.new(16.0,280.0,328.0,32.0)
+    let p = Placement { area, anchor, caretLine:caret, focus:anchor, center:172.0 }
+    let (below, first) = card_space(p,1.8)
+    assert !first && below.y > anchor.bottom() && below.bottom() <= area.bottom()
+    assert below.x >= area.x && below.right() <= area.right()
+    p.focus = ui.Rect.new(16.0,548.0,328.0,32.0)
+    let (limited, second) = card_space(p,1.8)
+    assert !second && limited.y > anchor.bottom() && limited.bottom() < p.focus.y
+    p.caretLine = ui.Rect.new(16.0,120.0,328.0,32.0)
+    let (above, third) = card_space(p,1.8)
+    assert third && above.bottom() < anchor.y && above.y > p.caretLine.bottom()
+}

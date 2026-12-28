@@ -185,7 +185,8 @@ Use `--case record-review` for the [second campaign](record_review.blood).
 Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 [the proposal](../../docs/design/README.md#d16). The [window](../gm/records.blood)
 keeps a dirty session, its selection and focus across pointer preview,
-Escape and an incoming offer. Move the pointer away, Tab to the link, and
+Escape and an incoming offer. [Cross the gap](../../PROGRESS/link25.md),
+linger on the card, then dismiss. Move away, Tab to the link, and
 check that Escape removes the description and card without moving keyboard
 focus. [Prove the linked draft blocks review](../../PROGRESS/review25.md).
 Save that note explicitly, type in an unrelated session and review again.
