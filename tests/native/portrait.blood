@@ -60,26 +60,26 @@ priv fn portrait_return(mut s: Screen, action: str) needs { OS, std.sys.Fs, std.
     assert s.check("returned").text("liveKind") == "map"
 }
 
-priv fn seed_portrait(mut s: Screen) -> J needs { OS, std.sys.Fs, std.sys.Env } {
-    assert s.trial.clue().text("revision") == "1"
+priv fn seed_portrait(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.clue().text("revision") == "1"
     let image = ppm(1,1,"ecb167")
     let hash = image.text("digest")
-    assert s.trial.gm_data("media.put",image).text("digest") == hash
+    assert t.gm_data("media.put",image).text("digest") == hash
     let npc = obj().s("name","SECRET private title").s("text","secret.png").s("publicLabel","Mara Venn")
         .s("publicAlias","The Miller").s("publicDescription","Card only").s("portrait",hash).s("publicPortrait",hash)
     let imageOnly = obj().s("portrait",hash).s("publicPortrait",hash)
     let controls = obj().put("npc:mara",npc)
         .put("npc:label",imageOnly.s("name","Mara Venn").s("publicAlias","Mara Venn"))
         .put("npc:alias",imageOnly.s("name","The Miller").s("publicLabel","The Miller"))
-    let request = seed_edit(s.trial.binding,"portrait-grant",controls)
-    s.trial.data.deny("campaign.edit",request,"access.denied")
-    assert s.trial.control.call("record.eligibility",request).text("revision") == "2"
+    let request = seed_edit(t.binding,"portrait-grant",controls)
+    t.data.deny("campaign.edit",request,"access.denied")
+    assert t.control.call("record.eligibility",request).text("revision") == "2"
     npc
 }
 
 priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let s = screen(root,"portraits",2,2)
-    let npc = seed_portrait(mut s)
+    let npc = seed_portrait(mut s.trial)
     let anonymous = anonymous_portrait()
     s.start()
     let labelPlane = public_caption(mut s,true)
