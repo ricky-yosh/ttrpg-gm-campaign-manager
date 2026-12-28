@@ -134,15 +134,17 @@ priv fn label_rect<M>(mut v: ui.View<M>, s: State, at: ui.Rect, text: str, stamp
     caption_box(s.camera, at, width, 22.0 * s.theme.scale, stamp)
 }
 
-priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
+priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId, paper: bool) {
     if at.w == 0.0 { return }
-    let .Some(ink) = gmstyle.appearance(t, .Text).color else { return }
+    let (dark,light) = gmstyle.map_outline(t)
+    let ink = if paper { light } else { dark }
     let font = gmstyle.appearance(t, .Caption).font
     let width = std.f32.max(0.0, at.w - 2.0 * t.gap)
     let shown = gmstyle.fit_caption(mut v, text, font, width)
     let pad = ui.Insets { left: at.x, top: at.y }
     v.stack(key, ui.Box { h: .Fill, pad, snap: true }) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32() })
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32(),
+            border_w: if paper { 1.0 } else { 0.0 }, border_color: dark })
         v.text_box("label", shown, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
         if text != shown { v.describe(0, text) }
     }
@@ -152,27 +154,39 @@ priv fn badge_box(at: ui.Rect, radius: f32) -> ui.Rect {
     ui.Rect.new(at.x - radius, at.y - radius, 2.0 * radius, 2.0 * radius)
 }
 
-// Move only historical captions. Try both sides of the endpoint before
-// stepping a line away. Keep the real marker and its hit area fixed.
-priv fn comparison_box<M>(mut v: ui.View<M>, s: State, at: ui.Rect, text: str, avoid: [ui.Rect; 8]) -> ui.Rect {
-    let c = s.camera
-    let label = label_rect(mut v, s, at, text, ui.Rect.zero())
-    if label.w == 0.0 { return label }
-    for line in [0.0f32, -1.0f32, 1.0f32, -2.0f32, 2.0f32] {
-        let y = label.y + line * (label.h + 2.0)
-        if y < 0.0 || y + label.h > c.h { continue }
-        for x in [at.x + 16.0, at.x - 16.0 - label.w] {
-            if x < 0.0 || x + label.w > c.w { continue }
-            let clear = for r in avoid {
-                if r.w > 0.0 && x < r.right() + 1.0 && x + label.w + 1.0 > r.x &&
-                    y < r.bottom() + 1.0 && y + label.h + 1.0 > r.y {
-                    break false
-                }
-            } else { true }
-            if clear { return ui.Rect.new(x, y, label.w, label.h) }
+priv fn comparison_space(candidate: ui.Rect, c: Camera, avoid: [ui.Rect; 8]) -> bool {
+    if candidate.x < 0.0 || candidate.y < 0.0 || candidate.right() > c.w || candidate.bottom() > c.h { return false }
+    for r in avoid {
+        if r.w > 0.0 && candidate.x < r.right() + 1.0 && candidate.right() + 1.0 > r.x &&
+            candidate.y < r.bottom() + 1.0 && candidate.bottom() + 1.0 > r.y { return false }
+    }
+    true
+}
+
+// Keep the origin below its badge and destination above it if clear.
+// Move only labels. Preserve placement of the marker and its hit area.
+priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoid: [ui.Rect; 8]) -> ui.Rect {
+    if w > c.w || h > c.h { return ui.Rect.zero() }
+    let centered = ui.Rect.new(at.x-w*0.5,anchor,w,h)
+    if comparison_space(centered,c,avoid) { return centered }
+    let middle = std.f32.clamp(at.y-h*0.5,0.0,c.h-h)
+    let side: f32 = if anchor > middle { 1.0 } else { -1.0 }
+    for line in [0.0f32,side,-side,2.0*side,-2.0*side] {
+        let y = middle + line * (h + 2.0)
+        if y < 0.0 || y + h > c.h { continue }
+        for x in [at.x + 16.0, at.x - 16.0 - w] {
+            let candidate = ui.Rect.new(x,y,w,h)
+            if comparison_space(candidate,c,avoid) { return candidate }
         }
     }
-    label
+    // Last resort for clustered endpoints near an edge. Keep the
+    // text alongside the pin rather than overlapping a map control.
+    let x = std.f32.clamp(centered.x,0.0,c.w-w)
+    for y in [anchor,at.y+16.0,at.y-16.0-h] {
+        let candidate = ui.Rect.new(x,y,w,h)
+        if comparison_space(candidate,c,avoid) { return candidate }
+    }
+    ui.Rect.zero()
 }
 
 priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
@@ -181,11 +195,6 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, p
     let token = id.starts_with("token:")
     let a = center(s.board.map, token, path.before)
     let b = center(s.board.map, token, path.after)
-    let border = ui.Color.srgb(64, 232, 219, 1.0)
-    let layer = v.style(ui.Style { opacity })
-    let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
-    badge(mut v, t, a, token, border.with_alpha(0.24), border, BEFORE_RADIUS.to_f32())
-    badge(mut v, t, b, token, ui.Color.clear(), border, AFTER_RADIUS.to_f32())
     let marker = s.board.markers[index]
     let p = center(s.board.map, token, marker.point)
     let current = box(t, p.x, p.y, 0.0, 0.0)
@@ -197,10 +206,31 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, p
         badge_box(current, 12.0), label_rect(mut v, s, current, marker_caption(marker), ui.Rect.zero()), ui.Rect.zero(),
         controls[0], controls[1], controls[2],
     ]
-    avoid[4] = comparison_box(mut v, s, start, "Before", avoid)
-    caption(mut v, s.theme, avoid[4], "before", "Before", style)
-    let after = comparison_box(mut v, s, end, "After", avoid)
-    caption(mut v, s.theme, after, "after", "After", style)
+    let font = gmstyle.appearance(s.theme,.Caption).font
+    let h = 22.0*s.theme.scale
+    let gap = s.theme.gap
+    avoid[4] = comparison_box(start,s.camera,v.measure_text("Before",font)+2.0*gap,h,
+        start.y+BEFORE_RADIUS.to_f32()+gap,avoid)
+    let after = comparison_box(end,s.camera,v.measure_text("After",font)+2.0*gap,h,
+        end.y-AFTER_RADIUS.to_f32()-gap-h,avoid)
+    // Never paint an ambiguous single endpoint or hide a real marker.
+    // Activity retains the exact coordinates even on a crowded canvas.
+    if avoid[4].w == 0.0 || after.w == 0.0 { return }
+    let (dark,light) = gmstyle.map_outline(s.theme)
+    let layer = v.style(ui.Style { opacity })
+    let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
+    // Draw both contours inside the radii used by Follow. Neither one
+    // adds a hit target. Keep the destination marker's center clear.
+    badge(mut v,t,a,token,ui.Color.clear(),dark,BEFORE_RADIUS.to_f32())
+    badge(mut v,t,a,token,dark.with_alpha(0.18),light,BEFORE_RADIUS.to_f32()-2.0)
+    badge(mut v,t,b,token,ui.Color.clear(),dark,AFTER_RADIUS.to_f32())
+    badge(mut v,t,b,token,ui.Color.clear(),light,AFTER_RADIUS.to_f32()-2.0)
+    let original = v.style(ui.Style {
+        color: .Some(dark), font,
+        pad: ui.Insets.xy(s.theme.gap,3.0*s.theme.scale),
+    })
+    caption(mut v, s.theme, avoid[4], "before", "Before", original, true)
+    caption(mut v, s.theme, after, "after", "After", style, false)
     v.end(move ghost)
 }
 
@@ -244,7 +274,7 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
         let p = center(m, a.id.starts_with("token:"), a.point)
         let name = marker_caption(a)
         let label = label_rect(mut v, s, box(t, p.x, p.y, 0.0, 0.0), name, stamp)
-        caption(mut v, s.theme, label, a.id, name, style)
+        caption(mut v, s.theme, label, a.id, name, style, false)
     }
     v.end(move figures)
     draw_brush(mut v, s, t, at)
