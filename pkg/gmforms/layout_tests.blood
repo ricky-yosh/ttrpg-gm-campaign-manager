@@ -121,7 +121,7 @@ test "Sea Glass notes keep the field still on first edit and links readable in a
     let draft = a.c.drafts.clone()
     scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    let link = body.child("link/npc:ash").child("record")
+    let link = body.child("link/npc:ash").child("record").child("action")
     let .Some(j) = scene.slab.shown.find(body.child("notes")) else { fail invalid() }
     let .Some(k) = scene.slab.shown.find(link) else { fail invalid() }
     assert scene.slab.shown.style[j].font == gmstyle.appearance(t, .Reading).font
@@ -443,7 +443,7 @@ test "J2-U.7 narrow roster and initiative wrap long names and preserve keyboard 
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert a.s.members == ["npc:ash"]
     let root = records_root()
-    let member = root.child("faction:oak").child("body").child("member/npc:ash")
+    let member = root.child("faction:oak").child("body").child("member/npc:ash").child("action")
     let .Some(roster) = screen.rect_of(member) else { fail invalid() }
     assert roster.x + roster.w <= 314.0 && roster.h > t.control
     reveal(mut screen, mut a, root.child("faction:oak").child("body"), member)?
@@ -456,7 +456,7 @@ test "J2-U.7 narrow roster and initiative wrap long names and preserve keyboard 
     let body = encounter.child("body")
     let next = body.child("turn").child("next")
     let turn = body.child("order/npc:fern").child("turn")
-    for id in [body.child("current"), body.child("actor/npc:ash"), body.child("turn").child("actor"), next, turn] {
+    for id in [body.child("current").child("action"), body.child("actor/npc:ash").child("action"), body.child("turn").child("actor"), next, turn] {
         let .Some(r) = screen.rect_of(id) else { fail invalid() }
         assert r.x >= 0.0 && r.w > 0.0 && r.x + r.w <= 314.0
     }

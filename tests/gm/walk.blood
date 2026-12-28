@@ -156,6 +156,34 @@ priv struct WalkObservation {
     player: str,
 }
 
+priv fn link_rgb(bytes: [u8], x: u64, y: u64) -> u32 {
+    let i = 4 * (y * 1180 + x)
+    (bytes[i+2].to_u32() << 16) | (bytes[i+1].to_u32() << 8) | bytes[i].to_u32()
+}
+
+// The semantic label can survive even when focus paints white type on
+// the unpainted surface of a wrapping text node. Sample actual BGRA8
+// pixels inside the first name, clear of borders and the focus ring.
+priv fn link_ink(w: ui.Window, area: ui.Rect) needs { ui.WindowHost } fails { contract.Problem } {
+    let size = w.pixel_size()
+    if size.w != 1180 || size.h != 760 || area.w < 220.0 || area.h < 16.0 ||
+        area.x < 0.0 || area.y < 0.0 || area.right() > 1180.0 || area.bottom() > 760.0 {
+        fail issue("probe.link-size")
+    }
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("probe.link-pixels") }
+    let left = area.x.to_u64()
+    let top = area.y.to_u64()
+    let bg = link_rgb(bytes,area.right().to_u64()-16,top + area.h.to_u64()/2)
+    let ink: u64 = 0
+    for y in top+4..area.bottom().to_u64()-4 {
+        for x in left+6..left+96 {
+            if ui.tokens.meets_aa(link_rgb(bytes,x,y),bg) { ink += 1 }
+        }
+    }
+    if ink < 24 { fail issue("probe.link-ink") }
+}
+
 priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
     needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
     let .Some(info) = r.window(1) else { fail issue("probe.info") }
@@ -193,7 +221,11 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         }
         if name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
             name == "record-key-card" || name == "record-key-dismissed" {
-            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
+            if w.sh.mode is .Headless {
+                let .Some(trigger) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                link_ink(w.sh,trigger)?
+            }
             let shown = scene.a11y.speak(node).contains("Miller")
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
             if shown != (name == "record-card" || name == "record-parked" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {

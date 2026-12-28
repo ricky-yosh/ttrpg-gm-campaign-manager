@@ -8,7 +8,7 @@ priv fn record_walk() -> Vec<WalkPhase> {
     let index = records.child("browser").child("index")
     let body = records.child("session:twelve").child("body")
     let note = body.child("text").child("line/0")
-    let linked = body.child("link/npc:mara").child("record")
+    let linked = body.child("link/npc:mara").child("record").child("action")
     let save = records.child("session:twelve").child("status").child("actions").child("save")
     let other = records.child("session:dawn").child("body").child("text").child("line/0")
     let review = workspace.child("proposal-bar").child("review")
@@ -80,12 +80,12 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
     if name == "record-writing" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" || keyboard {
         if target != "session:twelve" || s.proposals.panel.is_some() { return false }
         if keyboard {
-            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
             if observation.focus != node.bits || !observation.focusVisible || observation.focusName.is_empty() ||
                 s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara" { return false }
         } else if !s.typing { return false }
         if name == "record-card" || name == "record-parked" || name == "record-key-card" {
-            return gmforms.card_node(s.forms) == gmforms.link_body(s.forms).child("link/npc:mara").child("record") &&
+            return gmforms.card_node(s.forms) == gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action") &&
                 gmforms.card_text(s.forms, s.c) == "GM only · NPC\nMara Venn\nOld Watermill\nMiller"
         }
         if name == "record-arrival" && (s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara") {

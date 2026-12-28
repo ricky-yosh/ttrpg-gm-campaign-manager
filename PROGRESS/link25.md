@@ -28,6 +28,30 @@ See `gm-prep25/build/evidence/native/run-{JVYdjkPB,geWPUR0Z}`,
 `note-placement25-red1-diag.trace` and
 `dec28/visual/sheets/preview29-placement25a.jpg`.
 
-**Open visual defect.** The focused label still loses contrast.
+## Keyboard contrast
+
+Rune can draw focused text in light ink without painting a text leaf’s
+background. `7e4df3bf` failed the [mounted ink check](../tests/gm/walk.blood).
+The reused binary reported `probe.link-ink`. Giving every link a clickable
+container fixed the fill but lost the accessible name when a description
+was present. Two of 104 checks failed on `8533ec8c`.
+
+Use a [named button](../pkg/gmstyle/controls.blood) with a decorative label
+to measure wrapped text. Preserve its native title when the preview
+description changes. Check unavailable links for disabled semantics,
+no action and no title leakage. Other wrapping actions paint their own
+surface. Verify normal, hover and pressed contrast in both themes.
+
+On `1540c78c` the [same walk](../tests/gm/records.blood) passed in
+`gm-prep25/build/evidence/native/run-eHfSrisB`. Checked 273 sources,
+six binaries, driver, 162 events and 14 screenshots. The card held for
+600 ms across pointer travel. Tab and Escape preserved the link and the
+note selection at byte 22. See `dec28/studio/link-ink25-` logs `red1`,
+`diag1.trace`, `bound1`, `bound2`, `window1` and `confirm1`.
+Compare `dec28/visual/sheets/preview29-{key-ink25b,return-ink25}.jpg`.
+The wrapper passed check, lint and 153/153 app cases in `bound3`.
+Independent review confirmed the text and noted the card can overlap
+an inactive public field. The active line and trigger stay clear.
+
 Keep the [second session](../docs/architecture/link-previews.md),
 Mac keyboard, enlarged text, VoiceOver and physical checks separate.
