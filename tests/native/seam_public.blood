@@ -1,0 +1,187 @@
+namespace trial;
+
+// J3-M.4. These two rows cover both round ends and the 125.5–131.5
+// straight section. Linear-light source-over on blue, once per stroke,
+// at x = 123…133. Keep this independent of the owner compositor.
+priv fn seam_plane(alpha: bool, fog: bool) -> Plane {
+    let edge = if alpha { "0000ff7400ea0403bc0000ff8900e00403bc0000ff8900e00403bc0000ff0000ff" }
+        else { "0000ff009fd30000ffbc00bc00bcbc0000ffbc00bc00bcbc0000ff9f00d30000ff" }
+    let core = if alpha { "0000ff9f00d30806040000ffbc00bb0806040000ffbc00bb0806040000ff5d00f2" }
+        else { "8100e500d9970000ffff000000ff000000ffff000000ff000000ffd900970081e5" }
+    let pixels = repeat("0000ff",8*256)
+    for line in [edge.clone(),core.clone(),core,edge] {
+        assert line.len() == 66
+        pixels.push(repeat("0000ff",123))
+        let count: u64 = if fog { 5 } else { 11 }
+        pixels.push(line[0..6*count])
+        pixels.push(repeat("0000ff",256-123-count))
+    }
+    pixels.push(repeat("0000ff",116*256))
+    Plane { pixels,width:256,height:128,frame:2 }
+}
+
+priv fn seam_sources(mut t: Trial, alpha: bool, fog: bool, twin: bool, allowed: bool)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let base = asset(256,128,"0000ff")
+    base.upload(mut t.data)
+    let map = extent(256,128).s("name","Shore").s("image",base.digest)
+        .put("publicImage",flag(allowed)).n("fogWidth",2).n("fogHeight",1)
+    let cover = obj().s("map","map:mill").s("cells",if fog { "8" } else { "c" })
+    let rows = obj().put("map:mill",map).put("fog:mill",cover)
+    let seed = seed_edit(t.binding,"shore",rows)
+    let receipt = if allowed { t.control.call("record.eligibility",seed) }
+        else { t.cli("campaign.edit",seed) }
+    let versions = receipt.get("versions")
+    let strip = unhex("50360a3320310a3235350aff000000ff000000ff")
+    let (png,rgba,width) = media_sample("png")
+    let expected = if alpha { rgba } else { strip.clone() }
+    let digest = sha(expected)
+    let path = "${t.root}/$digest.image"
+    write_bytes(path,if alpha { png } else { strip })
+    let source = by_id("source:colors").s("digest",digest).merge(extent(width,1))
+    mill_commit(mut t,mut versions,"source.import","colors",source)
+    remove(path)
+    assert read_bytes("${t.path}/assets/$digest") == expected
+    let private = asset(1,1,if twin { "ffff00" } else { "ff00ff" })
+    mill_source(mut t,mut versions,"source:secret",private,1,1)
+    mill_commit(mut t,mut versions,"layer.create","private",mill_layer("layer:private","terrain","GM route"))
+    mill_commit(mut t,mut versions,"layer.create","bank",mill_layer("layer:bank","terrain","Bank"))
+    let mark = seam_stroke("layer:private").s("source","source:secret").n("diameter",8).n("softness",0)
+    bridge_art(mut t,"terrain.paint","underlay",mark,
+        ["map:mill","stack:mill","layer:private","source:secret","tile:private_0_0","tile:private_1_0"])
+    bridge_art(mut t,"art.eligibility","allow-source",by_id("source:colors").put("eligible",flag(true)),["source:colors"])
+}
+
+priv fn bank_guards() -> Vec<str> {
+    ["map:mill","stack:mill","layer:bank","source:colors","tile:bank_0_0","tile:bank_1_0"]
+}
+
+priv fn bank_clearance(mut t: Trial, key: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let permit = on_mill("layer:bank").put("eligible",flag(true))
+    bridge_art(mut t,"art.eligibility",key,permit,bank_guards())
+}
+
+priv fn seam_reopen(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let saved = t.snapshot()
+    let head = t.data.get("state.head")
+    t.restart()
+    t.ensure_editor()
+    assert t.data.get("state.head") == head && t.snapshot() == saved
+    for layer in ["private","bank"] {
+        for x in ["0","1"] {
+            let id = "tile:${layer}_${x}_0"
+            let digest = saved.get(id).get("body").text("digest")
+            assert file_sha("${t.path}/assets/$digest") == digest
+        }
+    }
+}
+
+priv fn terrain_public(mut t: Trial, alpha: bool, fog: bool, paused: bool)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    seam_sources(mut t,alpha,fog,paused,true)
+    let brush = seam_stroke("layer:bank").s("source","source:colors")
+    bridge_art(mut t,"terrain.paint","seam",brush,bank_guards())
+    assert !t.body("layer:bank").yes("eligible")
+    bank_clearance(mut t,"approve")
+    seam_reopen(mut t)
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    let action = if paused { "resume" } else { "publish" }
+    let hidden = t.token().s("source","map:mill").put("art",words(["layer:private","layer:bank"]))
+    t.control.deny("presenter.stage",hidden,"access.denied")
+    t.quiet()
+    let view = seam_plane(alpha,fog)
+    let first = t.stage_art("map:mill",view,true,["layer:bank"])
+    let erase = seam_stroke("layer:bank").n("diameter",8).n("softness",0)
+    bridge_art(mut t,"terrain.erase","remove",erase,bank_guards())
+    mill_stale(mut t,first,action)
+    assert !t.body("layer:bank").yes("eligible")
+    bridge_art(mut t,"terrain.paint","repaint",brush,bank_guards())
+    t.quiet()
+    t.control.deny("presenter.stage",hidden.put("art",words(["layer:bank"])),"access.denied")
+    t.quiet()
+    bank_clearance(mut t,"reapprove")
+    t.quiet()
+    let fresh = t.stage_art("map:mill",view,true,["layer:bank"])
+    assert fresh.text("stage") != first.text("stage") && fresh.text("digest") == first.text("digest")
+    let _ = t.show(action,fresh,view)
+    t.quiet()
+}
+
+// A single fully covered texel on the left tile. It leaves a retained
+// source restriction even when the next stroke replaces every sample.
+priv fn bank_dab() -> J {
+    seam_stroke("layer:bank").n("diameter",1).n("softness",0)
+        .put("points",array([point(32384,2432)]))
+}
+
+priv fn deny_bank(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = t.status()
+    let stage = t.token().s("source","map:mill").put("art",words(["layer:bank"]))
+    t.control.deny("presenter.stage",stage,"access.denied")
+    assert t.status() == before
+    t.quiet()
+}
+
+priv fn poison_bank(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    seam_sources(mut t,false,true,false,true)
+    let private = bank_dab().s("source","source:secret")
+    bridge_art(mut t,"terrain.paint","mark",private,
+        ["map:mill","stack:mill","layer:bank","tile:bank_0_0","source:secret"])
+    let mixed = bank_guards()
+    mixed.push("source:secret")
+    let brush = seam_stroke("layer:bank").s("source","source:colors")
+    bridge_art(mut t,"terrain.paint","cover",brush,mixed)
+    let left = t.body("tile:bank_0_0")
+    let right = t.body("tile:bank_1_0")
+    assert sorted(strings(left.get("sources"))) == ["source:colors","source:secret"]
+    assert right.get("sources") == words(["source:colors"])
+    seam_reopen(mut t)
+    let saved = t.snapshot()
+    let expected = obj()
+    for id in mixed { expected = expected.s(id,saved.get(id).text("version")) }
+    let permit = on_mill("layer:bank").put("eligible",flag(true))
+    let request = mutation(t.binding,"allow-mixed",expected).merge(permit)
+    let _ = t.baseline()
+    t.control.deny("art.eligibility",request,"access.denied")
+    assert t.snapshot() == saved
+    t.quiet()
+    deny_bank(mut t)
+    let erase = seam_stroke("layer:bank").n("diameter",8).n("softness",0)
+    bridge_art(mut t,"terrain.erase","clear-all",erase,mixed)
+    let clean = art_rows(mut t)
+    assert !clean.has("tile:bank_0_0") && !clean.has("tile:bank_1_0")
+    t.quiet()
+    bridge_art(mut t,"terrain.paint","clean",brush,bank_guards())
+    t.quiet()
+    // Identical saved sample bytes. Only the list of contributors on
+    // the affected tile can now change the eligibility decision.
+    assert t.body("tile:bank_0_0") == left.put("sources",words(["source:colors"]))
+    assert t.body("tile:bank_1_0") == right
+    deny_bank(mut t)
+    bank_clearance(mut t,"fresh")
+    t.quiet()
+    let view = seam_plane(false,true)
+    let proof = t.stage_art("map:mill",view,true,["layer:bank"])
+    let _ = t.show("resume",proof,view)
+    t.quiet()
+}
+
+priv fn erase_private_ground(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    seam_sources(mut t,false,false,true,false)
+    let brush = seam_stroke("layer:bank").s("source","source:colors")
+    bridge_art(mut t,"terrain.paint","seam",brush,bank_guards())
+    bank_clearance(mut t,"approve")
+    let _ = t.baseline()
+    let first = t.body("tile:bank_0_0")
+    bridge_art(mut t,"terrain.erase","hole",bank_dab(),
+        ["map:mill","stack:mill","layer:bank","tile:bank_0_0","source:colors"])
+    assert t.body("tile:bank_0_0").text("digest") != first.text("digest")
+    t.quiet()
+    bank_clearance(mut t,"reapprove")
+    t.quiet()
+    assert t.body("layer:bank").yes("eligible") && !t.body("map:mill").yes("publicImage")
+    deny_bank(mut t)
+    assert t.status().text("live") == frame_digest(A)
+}
