@@ -53,7 +53,9 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
         let start = node.label_at.to_u64()
         let bytes = w.session.scene.a11y.curr.name_bytes()
         let message = std.text.from_utf8_slice(bytes[start..start+node.label_len.to_u64()]) ?? ""
-        let outcome = if name.ends_with("-escape") { "Live gesture cancelled." } else { "Live edit saved · Revision 3" }
+        let outcome = if name == "live-reveal-edge" { "Outside the reviewed area. Live reveal cancelled." }
+            else if name.ends_with("-escape") { "Live gesture cancelled." }
+            else { "Live edit saved · Revision 3" }
         if release_busy(s) || s.notice != outcome || message != outcome { fail issue("gesture.confirmation") }
     }
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("gesture.directory")
@@ -108,7 +110,8 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
         if t.renewAt <= after { continue }
         let reveal = name.starts_with("live-reveal")
         let held = phase == "pressed" || phase == "first" || phase == "second" || phase == "third"
-        let base = bridge_rgb(if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" })
+        let base = bridge_rgb(if name == "live-reveal-edge" { "FFFFFFFFFFFFFFFF" }
+            else if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" })
         if phase == "reviewed" {
             if !current.reviewed || current.mode != "blank" || current.frame != 0 ||
                 !current.live.is_empty() || current.digest != base || !bridge_picture(t.next) || !bridge_picture(t.exposed) ||
@@ -139,6 +142,11 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     fail issue("gesture.timeout-$phase")
 }
 
+priv fn bridge_zoom(s: State, key: str) -> ui.Id {
+    layout_parent(s.active).child("workspace").child("map").child("panel")
+        .child("zoom").child("actions").child(key).child("action")
+}
+
 priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, name: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -151,6 +159,13 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("gesture.start") }
     held_map(mut r,mut s,"map:m")?
+    let edge = name == "live-reveal-edge"
+    let limit: Vec<Vec<u64>> = if edge { [[1,1,3],[2,1,3]] } else { [] }
+    if edge {
+        let enlarge = bridge_zoom(s,"in")
+        mounted_step(mut r,mut s,mut channel,mut link,2,enlarge,true)?
+        if gmmap.live_bounds(s.board,s.c) != limit { fail issue("gesture.zoom") }
+    }
     if gmmap.live_token(s.board) != "token:t" { fail issue("gesture.subject") }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("preview"),true)?
     let reveal = name.starts_with("live-reveal")
@@ -161,12 +176,42 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     }
     mounted_step(mut r,mut s,mut channel,mut link,2,option,true)?
     mounted_step(mut r,mut s,mut channel,mut link,2,preview.child("stage"),false)?
+    if edge {
+        let bounds = preview.child("options").child("bounds")
+        // Limit, explicitly return to the whole map, then freeze the
+        // smaller scope. None of these inspections may stage or deliver.
+        for limited in [true,false,true] {
+            mounted_step(mut r,mut s,mut channel,mut link,2,bounds,true)?
+            mounted_step(mut r,mut s,mut channel,mut link,2,preview.child("stage"),false)?
+            let .Some(area) = s.table.inspect else { fail issue("gesture.area") }
+            let actual = reviewed_scope(area.status.scope)
+            // A grant on the four central cells also clips the initial
+            // plane. The five open cells are all outside that region.
+            let expected = if limited { "FFFFFOOFFOOFFFFF" } else { "OOOOOOOOOOOOOOOO" }
+            let initialPlane = if limited { "FFFFFFFFFFFFFFFF" } else { "OOOOOFFFFFFFFFFF" }
+            let matches = if limited { actual.bounds == limit } else { actual.bounds.is_empty() }
+            if !matches || !actual.reveal || !actual.token.is_empty() || !s.table.current.stage.is_empty() {
+                fail issue("gesture.limit")
+            }
+            if area.status.digest != bridge_rgb(initialPlane) || area.status.exposedDigest != bridge_rgb(expected) {
+                fail issue("gesture.limited-plane")
+            }
+            let index = r.find_slot(1) ?? fail issue("gesture.slot")
+            let slot = r.take_slot(index)
+            let .Some(w) = move slot else { fail issue("gesture.slot") }
+            defer r.restore_slot(index,move w)
+            let label = if limited { "Use the entire map" } else { "Limit to whole cells in view" }
+            let .Some(action) = w.session.scene.a11y.node(bounds) else { fail issue("gesture.bounds-node") }
+            if !(action.role is .Button) || (action.flags & (ui.DISABLED | ui.SELECTED)) != 0 ||
+                !w.session.scene.a11y.speak(bounds).contains(label) { fail issue("gesture.bounds-name") }
+        }
+    }
     let .Some(i) = s.table.inspect else { fail issue("gesture.preview") }
     let live = reviewed_scope(i.status.scope)
-    let base = if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" }
-    let ground = if reveal { "OOOOOOOOOOOOOOOO" } else { "OOOOOFFFFFFFFFFF" }
+    let base = if edge { "FFFFFFFFFFFFFFFF" } else if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" }
+    let ground = if edge { "FFFFFOOFFOOFFFFF" } else if reveal { "OOOOOOOOOOOOOOOO" } else { "OOOOOFFFFFFFFFFF" }
     if live.map != "map:m" || live.token != (if reveal { "" } else { "token:t" }) ||
-        live.reveal != reveal || !live.bounds.is_empty() ||
+        live.reveal != reveal || live.bounds != limit ||
         i.loading || i.status.stale || !bridge_picture(i.picture) || !s.table.current.stage.is_empty() ||
         i.status.digest != bridge_rgb(base) || i.status.exposedDigest != bridge_rgb(ground) {
         fail issue("gesture.scope")
@@ -199,7 +244,8 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     fails { contract.Problem } {
     let reads: u64 = 0
     let name = method[7..method.len()]
-    let cancel = name.ends_with("-escape")
+    let edge = name == "live-reveal-edge"
+    let cancel = edge || name.ends_with("-escape")
     let reveal = name.starts_with("live-reveal")
     let tool = if reveal { "reveal" } else { "move" }
     let row: u64 = if reveal { 1 } else { 0 }
@@ -219,33 +265,53 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("pause"),false)?
     if s.table.current.liveScope != scope { fail issue("gesture.public") }
     held_map(mut r,mut s,"map:m")?
+    if edge {
+        // Widen the private view after approving the four central cells.
+        let fit = bridge_zoom(s,"fit")
+        mounted_step(mut r,mut s,mut channel,mut link,2,fit,true)?
+        if !gmmap.live_bounds(s.board,s.c).is_empty() || s.table.current.liveScope != scope {
+            fail issue("gesture.unfreeze")
+        }
+    }
     bridge_phase(mut driver,mut r,mut s,mut channel,mut link,show,name,"published",2,0)?
     let first = checkpoint(mut driver,if reveal { "window.pressed" } else { "window.first" })?
     if !available(s,tool) || available(s,if reveal { "move" } else { "reveal" }) { fail issue("gesture.authority") }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child(tool),true)?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("cancel"),false)?
     if s.table.motion.tool != tool || s.table.motion.packet.is_some() { fail issue("gesture.arm") }
-    bridge_input(mut r,mut s,"down",0,row)?
+    bridge_input(mut r,mut s,"down",if edge { 1 } else { 0 },row)?
     if !gmmap.capturing(s.board) || s.table.motion.packet.is_none() { fail issue("gesture.press") }
     if reveal {
         bridge_phase(mut driver,mut r,mut s,mut channel,mut link,first,name,"pressed",2,0)?
         first = checkpoint(mut driver,"window.first")?
     }
-    bridge_input(mut r,mut s,"sample",1,row)?
+    bridge_input(mut r,mut s,"sample",if edge { 2 } else { 1 },row)?
     bridge_phase(mut driver,mut r,mut s,mut channel,mut link,first,name,"first",2,1)?
-    let second = checkpoint(mut driver,"window.second")?
-    bridge_input(mut r,mut s,"sample",2,row)?
-    bridge_phase(mut driver,mut r,mut s,mut channel,mut link,second,name,"second",2,2)?
-    if reveal {
-        let third = checkpoint(mut driver,"window.third")?
-        bridge_input(mut r,mut s,"sample",2,2)?
-        bridge_phase(mut driver,mut r,mut s,mut channel,mut link,third,name,"third",2,3)?
+    if !edge {
+        let second = checkpoint(mut driver,"window.second")?
+        bridge_input(mut r,mut s,"sample",2,row)?
+        bridge_phase(mut driver,mut r,mut s,mut channel,mut link,second,name,"second",2,2)?
+        if reveal {
+            let third = checkpoint(mut driver,"window.third")?
+            bridge_input(mut r,mut s,"sample",2,2)?
+            bridge_phase(mut driver,mut r,mut s,mut channel,mut link,third,name,"third",2,3)?
+        }
     }
     let .Some(packet) = s.table.motion.packet.clone() else { fail issue("gesture.end") }
     let done = checkpoint(mut driver,"window.terminal")?
     let end: u64 = if cancel { 2 } else { 3 }
     let column: u64 = if reveal { 2 } else { 3 }
-    bridge_input(mut r,mut s,if cancel { "escape" } else { "up" },column,row)?
+    if edge {
+        // Another valid point is queued behind the observed sample.
+        // The outside Up must fence the stroke, including unsent work.
+        bridge_input(mut r,mut s,"sample",2,2)?
+        if s.table.motion.queue.len() != 1 { fail issue("gesture.queued") }
+        bridge_input(mut r,mut s,"up",3,row)?
+        if gmmap.capturing(s.board) || !s.table.motion.cancelled || !s.table.motion.queue.is_empty() ||
+            s.notice != "Outside the reviewed area. Live reveal cancelled." { fail issue("gesture.outside") }
+    } else {
+        bridge_input(mut r,mut s,if cancel { "escape" } else { "up" },column,row)?
+    }
     // A second Up before the first reply must not schedule another release.
     if !cancel { bridge_input(mut r,mut s,"up",column,row)? }
     if name.ends_with("-lost") {

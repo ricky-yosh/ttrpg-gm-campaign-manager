@@ -65,6 +65,11 @@ priv fn outside_review(cells: str, step: str) fails { contract.Problem } {
     assert live_input(mut s,if keys { reveal_key(.Enter) } else { up })?
     let .Some(fence) = stream(mut s) else { fail mismatch() }
     assert fence.method == "presenter.live.cancel" && stream(mut s).is_none()
+    let result = original.clone()
+    result.sequence += 2
+    s.ctrl.port = .Table
+    response(mut s,gmview.Reply { method:fence.method, value:std.json.encode(result) },50)?
+    assert s.notice == "Outside the reviewed area. Live reveal cancelled."
     assert s.table.current.live == original.live && s.table.current.frame == original.frame
     assert s.c.cache.rows == rows && s.ordinary.is_none() && !s.writing && !release_busy(s)
 }

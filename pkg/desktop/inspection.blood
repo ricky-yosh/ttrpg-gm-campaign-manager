@@ -33,13 +33,13 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
     if !choice.scope.is_empty() {
         let limited = !live.bounds.is_empty()
         let bounds = if limited { [] } else { gmmap.live_bounds(s.board, s.c) }
-        let text = if limited { "Limit to selected area" } else { "Limit to cells fully inside this view" }
+        let text = if limited { "Use the entire map" } else { "Limit to whole cells in view" }
         let change = choice.clone()
         let pick = live.clone()
         pick.bounds = bounds.clone()
         change.scope = std.json.encode(pick)
         gmstyle.action(mut v, theme, "bounds", text, gmstyle.Control {
-            selected: limited, disabled: !limited && bounds.is_empty(), w: .Fill,
+            disabled: !limited && bounds.is_empty(), w: .Fill,
         }, inspect_choice(t, move change))
         let coverage = if limited { "Only the selected area." } else { "The entire map." }
         gmstyle.text(mut v, theme, "coverage", coverage, .Status)

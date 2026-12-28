@@ -154,9 +154,9 @@ priv fn response(mut s: State, result: gmview.Reply, now: u64) fails { contract.
     }
     if moving && s.table.current.mode == "stopped" { gmmap.cancel(mut s.board) }
     if s.table.motion.sent && s.table.current.gesture == 0 { clear_motion(mut s) }
-    if method == "presenter.live.cancel" {
-        s.notice = "Live gesture cancelled."
-    } else if s.table.current.mode == "paused" && !s.table.current.canContinue {
+    // Cancellation already explained the reason at input time. A
+    // successful fence must not replace that notice or a newer warning.
+    if method != "presenter.live.cancel" && s.table.current.mode == "paused" && !s.table.current.canContinue {
         s.notice = "A saved move may differ from the held frame. Review a new scene before resuming."
     }
 }

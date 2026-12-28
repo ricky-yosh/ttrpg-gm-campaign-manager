@@ -217,6 +217,11 @@ Compare each held sample, the cancel fence and the release with
 the exact public cell mask. Recheck both terminal receipts through
 the original GM binding or a fresh trusted GM after loss.
 
+For [`live-reveal-edge`](../../PROGRESS/scope25.md), refit after a
+limited review. Queue a point and release outside the approved area.
+Verify that the cancel ACK preserves the reason and the player sees
+only the reviewed intermediate frames and the restored basis.
+
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)

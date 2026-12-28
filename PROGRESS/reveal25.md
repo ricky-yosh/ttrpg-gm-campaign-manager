@@ -42,7 +42,7 @@ and `dev-evidence/dec28/studio/`.
 [UX-77](../docs/design/ux-live.md#ux77) review of
 `visual/sheets/reveal25-first.jpg` found a small cursor and a weak
 public cue. The flat fixture cannot prove the design over artwork.
-Keep restricted footprints, [Undo and Redo](../tests/native/motion.blood),
+See the [restricted edge](scope25.md). Keep [Undo and Redo](../tests/native/motion.blood),
 mid-gesture fences, Mac input and physical projection separately scoped.
 
 ## Combined run
