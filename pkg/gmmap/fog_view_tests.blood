@@ -51,7 +51,24 @@ test "UX-77 the held brush has a clipped outline and a private mode label, both 
         assert !covers(tag,cell.offset(canvas.x,canvas.y)) && !covers(tag,hidden)
         let rings: u64 = 0
         let edges: u64 = 0
+        let tokens: u64 = 0
+        let pins: u64 = 0
+        let labeled = false
         for mark in scene.slab.v.decl.paints {
+            // The encoder has passed the parent once it reaches a
+            // child paint. Check the pin and token before the callout.
+            let node = scene.slab.v.decl.id[mark.node.to_u64()]
+            if node == figures.child("brush-mode") { labeled = true }
+            // Moat is 8 x 8 at 32.5 pt/unit, with a 150 pt inset.
+            // The clear outer cursor ring is also 18 pt across.
+            if node == figures && mark.mark.at == ui.Rect.new(173.5,23.5,18.0,18.0) {
+                assert !labeled && mark.mark.radius == 9.0 && mark.mark.fill.a == 1.0
+                tokens += 1
+            }
+            if node == figures && mark.mark.at == ui.Rect.new(287.25,137.25,18.0,18.0) {
+                assert !labeled && mark.mark.radius == 3.0 && mark.mark.fill.a == 1.0
+                pins += 1
+            }
             if scene.slab.v.decl.id[mark.node.to_u64()] == figures &&
                 mark.mark.border_w > 0.0 {
                 if mark.mark.at == cell {
@@ -65,6 +82,7 @@ test "UX-77 the held brush has a clipped outline and a private mode label, both 
             }
         }
         assert gmstyle.fog_color(f.s.theme,publicInput).a == (if publicInput { 1.0 } else { 0.56 })
+        assert labeled && tokens == 1 && pins == 1
         assert rings == 2
         assert edges == 2 && f.s.gesture.preview == [[2u64,3,4]]
         cancel(mut f.s)

@@ -230,8 +230,9 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
             runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
         }
     }
-    let stamp = fog_cursor(mut v, s, c, t)
+    let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
+    fog_label(mut v, s, c, t, stamp)
     if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     }

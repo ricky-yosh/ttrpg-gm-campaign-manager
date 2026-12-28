@@ -258,6 +258,12 @@ procedure. Keep these captures out of distribution and diagnostics.
 
 ## Live trials
 
+For the [private snap and brush comparison](../../PROGRESS/edge25.md),
+first run `--trial gm-offscreen --case edge-fit --case edge-fit-burst
+--case edge-zoom --case edge-zoom-burst`. The [driver](edge.blood)
+checks each change and inverse, then reopens in release. This walk
+has no audience. Check delivery separately below.
+
 On [offscreen Rune](#private-editing-on-linux), select `live-move` or
 `live-escape`. The [mounted GM](../gm/gesture.blood) reviews a frozen
 Move scope and holds twice before release or Escape. Verify each
