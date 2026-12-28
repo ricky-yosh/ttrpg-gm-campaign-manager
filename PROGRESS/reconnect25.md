@@ -91,5 +91,37 @@ and `studio/idle25-{paired1,confirm1}.log` for the 248 inputs, binary
 identities, 595 events and [comparison procedure](../tests/native/README.md#private-editing-on-linux).
 
 [Lost Save reply](save25.md) uses a different foreground schedule.
-Overflow, deletion, epoch isolation, Mac input, VoiceOver and
+
+## Queue pressure
+
+Run `gm-offscreen --case watch-pressure --case watch-overflow` on the
+above target. At 21 the [worker](../tests/gm/pressure.blood) validates
+four replies, then writes 467 requests without reading. A synthetic
+32 KiB private location note makes each snapshot reply 39,508 bytes.
+Both sockets delivered five complete replies before EOF. The ordinary
+development owner took 105 ms to hang up. A separately built owner
+took 100 ms. Only that twin [reports a refused append](../tests/gm/queue_witness.blood).
+It rejected zero-based index 59 with 2,096,888 bytes queued against 2,097,154.
+The index includes the unsent suffix of a partially flushed frame.
+
+Both rejoined through the same 23 → 24 race with the same input digest
+as the [controls](#no-edit-controls). The marker moved, the draft and
+review survived and only A and B reached the receiver. All fixture
+bodies stayed out of the counter trace.
+
+- `431af1d6` passed 2/2 in `gm-upgrade/build/evidence/native/run-XuffE0D2`.
+  See `studio/pressure25-{window4,confirm4,driver4}.log`. Checked 1,489
+  source files including 929 pinned SDK files, seven binaries, driver,
+  352 events and twelve GM images. Driver tests passed 10/10.
+- Earlier `f98e65ac` used 6,739-byte replies. `run-nA90vmbq` lost the
+  second window reply. A traced diagnostic hit `pressure.hangup`.
+  Reusing the same binaries passed in `run-tkMXmDrP`. The original
+  EOF cause remains uncertain. The larger record isolates byte pressure
+  from the cost of rebuilding hundreds of tiny snapshots. Request count,
+  queue, 750 ms poll and 1 s worker limits remain fixed.
+- Repeating the revised binaries under stderr tracing passed in
+  `run-GNvx3rol` (240 and 642 ms, `pressure25-{trace4,confirm-trace4}.log`).
+  This is diagnostic evidence only. It supplies no normal latency budget.
+
+Deletion, epoch isolation, Mac input, VoiceOver and
 physical routing still need separate [J2 evidence](../docs/architecture/journeys.md#j2-observe-an-agent).

@@ -354,7 +354,7 @@ dependency for outstanding work on the target you need.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | J2.1 | [Observe the CLI rename without stealing focus](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [No-edit controls](reconnect25.md#no-edit-controls) · [Mounted reconnect](reconnect25.md) · [GM shell and worker](log.md#beta-integration) |
-| J2.2 | [Recover missing edits by replay or snapshot with drafts intact](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [Lost snapshot and actions](reconnect25.md#combined-run) · [GM shell and worker](log.md#beta-integration) |
+| J2.2 | [Recover missing edits by replay or snapshot with drafts intact](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [Queue pressure](reconnect25.md#queue-pressure) · [Lost snapshot and actions](reconnect25.md#combined-run) · [GM shell and worker](log.md#beta-integration) |
 | J2.3 | [Reconcile uncertain submissions while retaining later typing](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [Reconciliation, retry and draft feedback](save25.md) · [GM shell and worker](log.md#beta-integration) |
 | J2.4 | [Preserve conflicting edits and isolate drafts after epoch change](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | implemented | [GM shell and worker](log.md#beta-integration) |
 | J2.5 | [Attach in both launch orders, replace control safely and close drafts](../docs/architecture/journeys.md#j2-observe-an-agent) | accepted | gui | pending | [GM shell and worker](log.md#beta-integration) · [Additional hosts untested](../docs/audit/native.md) |

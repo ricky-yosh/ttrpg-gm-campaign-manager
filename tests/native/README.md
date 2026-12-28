@@ -122,7 +122,7 @@ against its own initial state too. Both [no-edit controls](../../PROGRESS/reconn
 must keep 34 rows at 20 with Oak and Mill at B3. Only the loss variant
 replaces its subscription. Neither should add a cue.
 
-For the eight [watch schedules with edits](watch.blood), type in session notes at
+For [watch schedules with edits](watch.blood), type in session notes at
 20, observe a CLI rename and move a pin twice. Keep the marked input
 and paused player intact. The [staged data worker](../gm/disconnect.blood)
 disconnects only the GM subscription. Check both orders of the fresh
@@ -133,6 +133,15 @@ at 1,022 and deliver the old reply after 1,023. Require one gap notice,
 the latest 500 Activity groups and only the new cue.
 Inspect the [captures and limits](../../PROGRESS/reconnect25.md)
 before claiming any [J2 coverage](../../docs/architecture/journeys.md#j2-observe-an-agent).
+
+Pair `--case watch-pressure --case watch-overflow`. The first uses the
+development owner. The second builds a [disposable owner](../../scripts/trial-probe.sh)
+with a [single queue observation](../gm/queue_witness.blood). Demand over
+3 MiB of replies on the active data socket without reading. Drain the
+buffered prefix, require peer closure and check the worker reports loss.
+Only the second case can attribute that loss to an actual refused append.
+Compare the [counter evidence](../../PROGRESS/reconnect25.md#queue-pressure)
+and the same input and receiver checks as the watch race.
 
 For [`watch-save`](../../PROGRESS/save25.md), submit at 20 and interrupt
 the data subscription after commit. Keep typing, confirm the exact

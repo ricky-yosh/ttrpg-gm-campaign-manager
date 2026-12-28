@@ -2,13 +2,18 @@ namespace trial;
 
 // The real owner builds every committed revision. At 20 the selected
 // session links to n7. The unrelated Ford map uses 16-pixel grid cells.
-priv fn watch_start(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn watch_start(mut t: Trial, pressure: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.clue().text("revision") == "1"
     let ford = obj().put("map:ford",extent(300,200).s("name","Ford").n("gridSize",16))
         .put("pin:mill",point(24,40).s("map","map:ford").s("label","Mill"))
     assert t.cli("campaign.edit",seed_edit(t.binding,"ford",ford)).text("revision") == "2"
     for n in 3..20 {
-        let row = obj().put("location:place$n",obj().s("name","Place $n"))
+        let place = obj().s("name","Place $n")
+        // Keep the same row count, cursor, inputs and burst size. Fill
+        // the byte queue with a substantial private record, independently
+        // of how many tiny snapshots the lab owner can rebuild in 750 ms.
+        if pressure && n == 3 { place = place.s("text",repeat("p",32768)) }
+        let row = obj().put("location:place$n",place)
         assert t.cli("campaign.edit",seed_edit(t.binding,"place$n",row)).text("revision") == "$n"
     }
     let linked = obj().put("npc:n7",obj().s("name","Oak"))
@@ -73,9 +78,11 @@ priv fn confirm_input(mut t: Trial, name: str) needs { OS, std.sys.Fs, std.sys.E
 priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
-    watch_start(mut t)
+    let pressure = name == "watch-pressure" || name == "watch-overflow"
+    watch_start(mut t,pressure)
     let before = t.snapshot()
     assert t.stop().is_empty()
+    if name == "watch-overflow" { t.lab = probe("pressure-owner") }
     t.window_probe = true
     t.launch()
     assert t.snapshot() == before
@@ -106,15 +113,38 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     assert valid(specs.get("npc.update").get("params"),rename)
     let receipt = t.cli("npc.update",rename)
     assert receipt.text("revision") == "21" && receipt.yes("undoable")
-    assert t.control.get("window.loss") == obj()
+    let loss = t.control.get("window.loss")
+    if pressure {
+        let sent = loss.num("sent")
+        let width = loss.num("width")
+        let drained = loss.num("drained")
+        let wait = loss.num("waitMs")
+        assert sent >= 467 && sent <= 512 && drained > 0 && drained < sent && width > 32768 && width <= 1048576
+        assert wait <= 750
+        assert sent*width > 3*1048576 && (sent-drained)*width > 2*1048577
+        assert loss == obj().n("width",width).n("sent",sent).n("drained",drained).n("waitMs",wait)
+        event("watch-pressure",loss)
+        if name == "watch-overflow" {
+            let refused = json(t.owner.output.line_by(160,now()+1000))
+            let queued = refused.num("queued")
+            assert queued <= 2*1048577 && queued+width > 2*1048577
+            // The kernel may also have delivered part of the next reply.
+            let index = drained+(queued+width-1)/width
+            assert index < sent && refused == obj().n("capacity",2*1048577).n("queued",queued)
+                .n("width",width).n("index",index)
+            event("watch-refusal",refused)
+        }
+        assert t.data.get("state.head").text("revision") == "21"
+    } else { assert loss == obj() }
     watch_move(t,"d4","2",56,"22")
     watch_move(t,"e5","22",72,"23")
     let late = name == "watch-timer" || name == "watch-focus" || name == "watch-duplicate" || name == "watch-off"
     let gap = name == "watch-gap"
     let head: u64 = if gap { 1023 } else { 24 }
-    if name == "watch-before" || name == "watch-race" || gap {
+    let racing = name == "watch-race" || pressure
+    if name == "watch-before" || racing || gap {
         let edge = t.control.get("window.barrier")
-        assert edge == word(if name == "watch-race" { "reply-23" } else { "before-request" })
+        assert edge == word(if racing { "reply-23" } else { "before-request" })
         event("watch-barrier",edge)
     }
     if gap { expire_watch(mut t) } else if !late { watch_last(t,head) }
@@ -180,7 +210,7 @@ priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
-    watch_start(mut t)
+    watch_start(mut t,false)
     let before = t.snapshot()
     assert t.stop().is_empty()
     t.window_probe = true

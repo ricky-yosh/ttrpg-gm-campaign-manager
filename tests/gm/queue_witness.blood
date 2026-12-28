@@ -1,0 +1,28 @@
+namespace ipc;
+
+// Staged in the optional lab-owner twin only. Call the original append
+// exactly once and report only a failed synthetic burst reply. Neither
+// request nor response contents can escape through the witness pipe.
+@derive(Copy, std.Json)
+priv struct PressureRefusal {
+    capacity: u64,
+    queued: u64,
+    width: u64,
+    index: u64,
+}
+
+priv fn probe_append(mut peer: Peer, frame: str) -> bool needs { Native } {
+    if queue_append(mut peer.output,frame) { return true }
+    let queued = queue_pending(peer.output)
+    assert peer.role == "data" && queued <= CAPACITY && queued+frame.len() > CAPACITY
+    let id = std.json.Cursor.new(frame).str_or("id","") ?? ""
+    assert id.len() == 13 && id.starts_with("pressure-")
+    let sequence = contract.version(id[9..13]) ?? 0
+    assert sequence >= 2000 && sequence < 2512
+    let line = std.json.encode(PressureRefusal {
+        capacity: CAPACITY, queued, width: frame.len(), index: sequence-2000,
+    })
+    line.push("\n")
+    assert Native.write(1,line) == line.len().to_i32()
+    false
+}

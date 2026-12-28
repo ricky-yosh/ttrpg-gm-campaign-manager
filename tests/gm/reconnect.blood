@@ -302,16 +302,29 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     watch_changes(s.c,21)?
     watch_scene(mut r,mut s,view,name,"renamed")?
     if s.ctx.frame.quiet != follow || s.c.follow != follow || s.ctx.generation != generation { fail issue("watch.cue") }
+    let pressure = name == "watch-pressure" || name == "watch-overflow"
+    let witness = "{}"
     if loss {
-        gmdata.drop_subscription(mut link,s.c)?
+        if pressure {
+            witness = gmdata.stall_subscription(mut link,s.c) catch {
+                e => {
+                    // Retain the fixed failure category in the driver trace
+                    // before the disposable window closes its reply stream.
+                    let code = if e.kind.starts_with("pressure.") { e.kind.clone() } else { "pressure.transport" }
+                    ipc.write(mut driver,wire.error(barrier,issue(code)),1000)?
+                    fail e
+                }
+            }
+        }
+        else { gmdata.drop_subscription(mut link,s.c)? }
         watch_until(mut r,mut s,mut channel,mut link,view,21,true,false)?
         watch_scene(mut r,mut s,view,name,"offline")?
     }
     // Hold the replacement hello before the long expiry schedule. No
     // replacement watch may move the cursor while the two pins commit.
-    ipc.write(mut driver,wire.result(barrier,"{}")?,1000)?
+    ipc.write(mut driver,wire.result(barrier,witness)?,1000)?
     let gate: Option<gmdata.WatchGate> = .None
-    let racing = name == "watch-race"
+    let racing = name == "watch-race" || pressure
     if racing || name == "watch-before" || gap {
         let race = checkpoint(mut driver,"window.barrier")?
         gate = .Some(watch_barrier(mut r,mut s,mut channel,mut link,view,racing)?)
