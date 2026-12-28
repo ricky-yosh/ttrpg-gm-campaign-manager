@@ -51,7 +51,7 @@ and `session-page25d/recording.mp4` under `dec28/visual`. The left image
 is the design reference. The right and the 17 recorded frames use the
 synthetic fixture above, with its own prose, links, selection and draft.
 
-The directory still shifts the page on Edit and the mode action sits
-too low. Keep visual acceptance open. Repeat the [split](reading25.md),
+The [Edit retake](edit-page25.md) keeps the page in place and moves
+the mode action to the top. Keep visual acceptance open. Repeat the [split](reading25.md),
 [Mac and VoiceOver walk](../docs/architecture/record-checks.md)
 and independent projector checks.

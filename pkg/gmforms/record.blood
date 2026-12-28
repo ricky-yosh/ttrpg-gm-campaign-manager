@@ -29,6 +29,11 @@ priv struct Person {
     conditions: Vec<str> = [],
 }
 
+// Session and note editors keep the page after the first Read.
+// Encounter initiative returns to the ordinary form.
+@derive(Copy, std.Eq)
+priv enum PageMode { Fields, Read, Edit }
+
 priv struct Form {
     base: contract.Row = contract.Row { id: "" },
     fields: Map<str, Vec<ui.TextField>> = Map.new(),
@@ -48,6 +53,7 @@ priv struct Form {
     target: str = "",
     hidden: bool = true,
     caption: bool = false,
+    page: PageMode = .Fields,
     reading: Vec<str> = [],
     anchor: Option<ReadingPoint> = .None,
     people: Vec<Person> = [],

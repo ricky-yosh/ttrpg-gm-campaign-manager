@@ -12,7 +12,7 @@ priv struct ReadingPoint {
 }
 
 priv fn reading_point<M>(s: State, scene: ui.Scene<M>, scroll: f32) -> Option<ReadingPoint> {
-    if scroll <= 0.0 || !s.form.reading.contains("document") ||
+    if scroll <= 0.0 || s.form.page != .Read ||
         !can_read(s.form) || kind(s.form.base.id) == "encounter" { return .None }
     let body = body_id(s)
     let .Some(area) = scene.rect_of(body) else { return .None }
@@ -49,7 +49,7 @@ pub fn reading_resized<M>(s: State, scene: ui.Scene<M>) -> bool {
 // pulling the document back while the GM scrolls.
 pub fn restore_reading<M>(mut s: State, c: client.State, mut scene: ui.Scene<M>) -> bool {
     let .Some(point) = s.form.anchor else { return false }
-    if c.shielded || c.isolated || !s.form.reading.contains("document") ||
+    if c.shielded || c.isolated || s.form.page != .Read ||
         (scene.eph.preedit is .Some(mark) && owns_focus(s, c, mark.field)) { return false }
     let body = body_id(s)
     let shown = scene.eph.scroll_at(body, scene.now_ns)
