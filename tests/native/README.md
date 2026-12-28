@@ -98,6 +98,7 @@ an open window across a restart, the Mac helper, VoiceOver or projection.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
 and `--case plan-history` for [Plans and clearing both stacks](../../PROGRESS/plan-reversal25.md).
@@ -212,6 +213,10 @@ Reopen with a fresh owner and retry. The same inputs run on Linux with
 for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
+
+Use `--case maximize` for [Maximize and Restore Layout](../gm/maximize_walk.blood).
+Compare the Map, notes, zoom focus and quiet cue with [UX-13](../../docs/design/ux-workspaces.md#ux13).
+Repeat [independently with native fullscreen](../../docs/architecture/workspace-checks.md#workspace-changes).
 
 Use `--case history-window` to [review a reversal](../gm/reversals.blood)
 before the [regular CLI](reversals.blood) changes the head. Confirm

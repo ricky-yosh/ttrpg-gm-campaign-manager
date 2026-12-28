@@ -1,0 +1,42 @@
+# What changes behind a maximized Map?
+
+[Progress](README.md) · [J2-U.3](../docs/architecture/workspace-checks.md#workspace-changes) · [Reconnect](reconnect25.md)
+
+**Only the committed pin and a quiet cue changed.** The
+[driver](../tests/native/maximize_walk.blood) used the ordinary CLI
+against the release owner while a GM had a dirty session beside Map.
+Mill stayed offscreen. Revision advanced from 1 to 2. Zoom in kept
+keyboard and Rune accessibility focus. Notes returned at character 16.
+The player was off.
+
+## Measured on Debian 13 x86-64
+
+- [Walk](../tests/gm/maximize_walk.blood) by command search and shortcut.
+  Compare the saved tree, pane placement, zoom and draft. Exclude the
+  covered note, tab and divider from controls and accessibility.
+  Check Focus separately and repeat with reduced motion. Resize from
+  1180 × 760 to 960 × 660 and back. Reopen at 2.
+- `db102ada` captured a clipped pane. The backing surface shrank while
+  the scene still used the old dimensions. `55dc1ef6` posts the matching
+  [headless resize event](../tests/gm/walk.blood). Compare
+  `gm-flow25/build/evidence/native/run-{WSslNS4S,wy6twzDC}/max-resized.png`.
+  `06fe8aef` checks backing pixels against Rune’s reported scale.
+- Blood 0.0.25, [build 81286858](joined25.md#build-identity).
+  `scripts/test.sh --trial gm-offscreen --case maximize --case linked-save --case history-window`
+  passed all three cases at `06fe8aef`. `run-bERaXJwT` includes
+  18 Maximize frames. `dec28/studio/maximize25-{run6,proof6,driver6}.log`
+  covers 295 source hashes, 216 interactions, 57 PNGs and 10 driver tests.
+
+## Compare the artwork separately
+
+For [UX-13](../docs/design/ux-workspaces.md#ux13) compare
+`dec28/visual/sheets/maximize-{covered,restored,focused}25a.jpg`.
+`maximize-sheet25a/recording.mp4` shows ten actual offscreen states
+at 1600 × 1000 on `55dc1ef6`. This separate synthetic Briar Glen
+fixture kept a selection, paused Live and reviewed Next intact. No CLI
+move in this sequence. The lower chrome and missing exit in Focus still
+differ from [UX-57](../docs/design/ux-workspaces.md#ux57).
+
+Run [gm-visible](../tests/native/README.md#visible-private-editing)
+on an awake Mac. Native fullscreen, VoiceOver, pointer hit testing,
+motion timing and physical player output remain open.
