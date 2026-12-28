@@ -194,9 +194,9 @@ test "only the active wide tab offers direct close and protects an edited docume
     scene.input_with(mut s, .Up { x, y }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.askEditor == row.editor && s.c.drafts == drafts && s.layout.tree == original
-    let status = root.child("status")
+    let status = draft_card().child("actions")
     for label in ["cancel", "save", "discard"] { assert scene.control(status.child(label)).is_some() }
-    let caption = scene.a11y.speak(status.child("dirty"))
+    let caption = scene.a11y.speak(draft_card().child("dirty"))
     assert caption.contains("Inn") && !caption.contains("Inn draft")
     let save = scene.a11y.speak(status.child("save"))
     assert save.contains("Save & close") && save.contains("Inn") && !save.contains("Inn draft")
@@ -402,10 +402,10 @@ test "close scopes a parked draft and a group to the chosen editor without borro
         layout_close(mut s, editor, mut cmds)
         scene.invalidate()
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
-        let prompt = ui.key("root").child("status")
+        let prompt = draft_card().child("actions")
         let save = prompt.child("save")
         let label = scene.a11y.speak(save)
-        let caption = scene.a11y.speak(prompt.child("dirty"))
+        let caption = scene.a11y.speak(draft_card().child("dirty"))
         for text in [caption.clone(), label.clone()] {
             assert !text.contains("Inn") && !text.contains(" private") && !text.contains("Separate input")
         }
@@ -427,4 +427,124 @@ test "close scopes a parked draft and a group to the chosen editor without borro
         assert parked && active == group && s.c.cache.cursor == 1 && s.press.is_none()
         assert client.draft(s.c, sibling, "session:p") is .Some(d) && d.local.contains("Separate input")
     }
+}
+
+priv fn draft_card() -> ui.Id {
+    ui.key("root").child("arrangement").child("decision").child("confirm")
+}
+
+test "UX-59 docked close centers one decision, shields pane tools and leaves Stop accessible" {
+    for scale in [1.0f32, 2.0] {
+        let s = editor_pair()?
+        let h = hold_display(mut s)?
+        let editor = s.active
+        let cmds = ui.Cmds.new<Msg>()
+        if scale == 1.0 { s.width = 1600.0; s.height = 1000.0 }
+        s.hosts.theme = gmstyle.sea_glass(gmstyle.Preferences { scale, reduced: true })
+        resize(mut s)
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let arrangement = ui.key("root").child("arrangement")
+        let pane = gmlayout.pane(s.layout, editor)
+        let tools = arrangement.child("heading").index(pane).child("tabs").child("tools").child("action")
+        let field = layout_parent(editor).child("workspace").child("forms").child("records")
+            .child("session:s").child("body").child("name").child("line/0")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Focus(field), command_view, command_input)
+        scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == field && client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains(" private")
+        let .Some(area) = scene.rect_of(arrangement) else { fail mismatch() }
+        let .Some(tab) = scene.rect_of(tools) else { fail mismatch() }
+        let draft = s.c.drafts.clone()
+        let tree = s.layout.tree.clone()
+        let id = draft_card()
+        layout_close(mut s, editor, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.askEditor == editor && scene.focused() == field
+        assert scene.a11y.node(id) is .Some(dialog) && dialog.role is .Dialog
+        let .Some(sheet) = scene.rect_of(id) else { fail mismatch() }
+        assert scene.rect_of(arrangement) == .Some(area) && sheet.w < area.w && sheet.h < area.h
+        assert std.f32.abs(sheet.x + sheet.w * 0.5 - area.x - area.w * 0.5) < 1.0
+        assert std.f32.abs(sheet.y + sheet.h * 0.5 - area.y - area.h * 0.5) < 1.0
+        if scale == 1.0 { assert sheet.w >= 630.0 && sheet.w <= 710.0 && sheet.h >= 218.0 && sheet.h <= 276.0 }
+        let row = id.child("actions")
+        let left = sheet.x
+        for key in ["cancel", "discard", "save"] {
+            let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
+            assert rect.x > left && rect.right() < sheet.right() && rect.h >= layout_theme(s).control
+            assert rect.y > sheet.y && rect.bottom() < sheet.bottom()
+            let style = shown_style(scene, row.child(key))?
+            assert style.text_trim == .Cap && style.text_align == .Some(.Center)
+            assert scene.control(row.child(key)).is_some() && !scene.a11y.speak(row.child(key)).contains(" private")
+            left = rect.right()
+        }
+        let x = tab.x + tab.w * 0.5
+        let y = tab.y + tab.h * 0.5
+        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+        scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert s.askEditor == editor && !layout_pending(s) && s.layout.tree == tree && s.c.drafts == draft
+        assert_held(s, mut h)
+        let stop = ui.key("root").child("player").child("stop")
+        let .Some(r) = scene.rect_of(stop) else { fail mismatch() }
+        assert r.bottom() <= area.y && scene.a11y.speak(stop).contains("Stop")
+        // hold_display has no native route. Check the exact primary Stop
+        // callback here and the actual stop with a route in gm-offscreen.
+        let held: Option<Msg> = .None
+        let hit = r.x + r.w * 0.5
+        let middle = r.y + r.h * 0.5
+        scene.input_with(mut held, .Down { x: hit, y: middle }, { _, mut v => command_view(s, mut v) }, hold_prompt)
+        assert scene.pressed() == stop
+        scene.input_with(mut held, .Up { x: hit, y: middle }, { _, mut v => command_view(s, mut v) }, hold_prompt)
+        let .Some(.Native(origin, .Stop)) = held.take() else { fail mismatch() }
+        assert origin == ticket(s, 1, 0) && s.c.drafts == draft
+        assert_held(s, mut h)
+    }
+}
+
+test "UX-59 enlarged close keeps a long saved title out of the keyboard action row" {
+    let s = editor_pair()?
+    let body = r#"{"name":"Old Harbor across the brackish inlets and the last lighthouse before Winter Reach"}"#
+    s.c.cache.rows.insert("session:s", contract.Row { id: "session:s", version: "2", body })
+    s.c.cache.cursor = 2
+    refresh(mut s)
+    assert saved_caption(s, s.active, gmlayout.binding(s.layout, s.active)).contains("Winter Reach")
+    let h = hold_display(mut s)?
+    let editor = s.active
+    s.hosts.theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    resize(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    client.edit_for(mut s.c, editor, "session:s", r#"{"name":"Hidden in draft"}"#)?
+    let drafts = s.c.drafts.clone()
+    layout_close(mut s, editor, mut cmds)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let id = draft_card()
+    let row = id.child("actions")
+    let .Some(question) = scene.rect_of(id.child("heading")) else { fail mismatch() }
+    let .Some(caption) = scene.rect_of(id.child("dirty")) else { fail mismatch() }
+    let .Some(actions) = scene.rect_of(row) else { fail mismatch() }
+    assert question.bottom() <= caption.y && caption.h > 0.0 && caption.bottom() <= actions.y
+    let name = scene.a11y.speak(row.child("save"))
+    assert name.contains("Old Harbor") && name.contains("Winter Reach") && !name.contains("Hidden")
+    scene.input_with(mut s, .Focus(row.child("cancel")), command_view, command_input)
+    for key in ["discard", "save"] {
+        scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == row.child(key)
+    }
+    scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, command_view, command_input)
+    assert scene.focused() == row.child("discard")
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.askEditor == 0 && scene.rect_of(id).is_none() && s.active == editor
+    assert s.c.drafts == drafts && s.ordinary.is_none() && s.c.cache.cursor == 2
+    assert_held(s, mut h)
 }

@@ -30,56 +30,12 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         return
     }
     if s.askEditor != 0 {
-        let id = s.askEditor
         if !close_visible(s) {
             gmstyle.text(mut v, t, "dirty", "Return to the original editor to finish closing it.", .Conflict)
             if layout_picker(s).is_none() { gmstyle.button(mut v, t, "cancel", "Cancel", .CancelClose(s.closeSerial)) }
             return
         }
-        let choice = close_choice(s, id)
-        let hint = if choice.plan { "Finish the plan in its editor before closing." }
-            else { gmpuzzle.close_hint(s.puzzle, s.c, id) }
-        let prompt = if hint.is_empty() { "Save record changes before closing?" } else { hint.clone() }
-        let label = "Save & close"
-        let subject = ""
-        let count = choice.drafts.len()
-        if choice.plan { count += 1 }
-        if choice.puzzle is .Some(p) {
-            if !p.retained { count += 1 }
-            label = if p.result { "Save note" } else { "Save setup" }
-            prompt = if !hint.is_empty() {
-                if p.result { "Close this puzzle result? $hint" } else { "Close this puzzle setup? $hint" }
-            } else if count > 1 {
-                if p.result { "Save a private puzzle note? Other edits stay open." }
-                else { "Save the puzzle setup? Other edits stay open." }
-            } else if p.result { "Save the result as a private note and close?" }
-            else { "Save the puzzle setup and close?" }
-        } else if hint.is_empty() {
-            // A tab can carry parked drafts for other records. Never name
-            // the selected document as the subject of a different save.
-            let binding = gmlayout.binding(s.layout, id)
-            if count == 1 && binding.target == choice.drafts[0] {
-                subject = saved_caption(s, id, binding)
-            } else if count > 1 {
-                subject = "$count drafts"
-                label = "Save all & close"
-            }
-        }
-        if !subject.is_empty() {
-            let title = gmstyle.fit_caption(mut v, subject, gmstyle.appearance(t, .Conflict).font, 156.0 * t.scale)
-            prompt = "$title · $prompt"
-        }
-        gmstyle.text(mut v, t, "dirty", prompt, .Conflict)
-        gmstyle.button(mut v, t, "cancel", "Cancel", .CancelClose(s.closeSerial))
-        let discard = if count > 1 { "Discard all" } else { "Discard" }
-        let busy = close_busy(s, id)
-        gmstyle.action(mut v, t, "discard", discard, gmstyle.Control {
-            role: .Danger, disabled: busy, name: if count > 1 { "Discard all edits in this editor" } else { "" },
-        }, .DiscardClose(choice.clone()))
-        gmstyle.action(mut v, t, "save", label, gmstyle.Control {
-            role: .Confirm, name: if subject.is_empty() { "" } else { "$label · $subject" },
-            disabled: !hint.is_empty() || !layout_access(s, id) || busy || s.ordinary.is_some() || s.saveEditor != 0,
-        }, .SaveClose(move choice))
+        gmstyle.text(mut v, t, "status", state_label(s), .Status)
         return
     }
     if s.reverse is .Some(action) && !action.target.is_empty() && action.submitted.is_empty() {

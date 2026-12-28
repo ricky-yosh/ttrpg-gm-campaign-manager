@@ -57,7 +57,7 @@ priv fn session_bar(s: State) -> bool {
 }
 
 priv fn status_height(s: State, t: gmstyle.Theme) -> f32 {
-    if s.closeAsked || s.askEditor != 0 || s.reverse.is_some() {
+    if s.closeAsked || (s.askEditor != 0 && !close_visible(s)) || s.reverse.is_some() {
         return std.num.max(t.control + 4.0, 38.0 * t.scale)
     }
     t.control + 2.0

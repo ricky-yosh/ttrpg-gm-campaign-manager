@@ -486,4 +486,5 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     }
     link_card(s, mut v)
     preview_overlay(s, mut v)
+    if close_visible(s) { close_decision(s, t, mut v) }
 }
