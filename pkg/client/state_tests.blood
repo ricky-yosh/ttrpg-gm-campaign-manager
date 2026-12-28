@@ -104,6 +104,21 @@ test "J2 live edits and rewatch preserve a composing draft and recover lost fina
     assert summary(state).is_empty()
 }
 
+test "editor readiness distinguishes an interrupted data subscription from lost GM access" {
+    let state = fixture()?
+    assert editor_access(state, true) == .Ready && editor_access(state, false) == .Unavailable
+    state.shielded = true
+    assert editor_access(state, true) == .Unavailable
+    state.shielded = false
+    disconnect(mut state, connection(1), false)?
+    assert !state.connected && editor_access(state, true) == .Syncing
+    assert editor_access(state, false) == .Unavailable
+    let other = connection(2)
+    other.epoch = "restored"
+    assert (try attach(mut state, other, 100)).is_err()
+    assert state.isolated && editor_access(state, true) == .Unavailable
+}
+
 test "snapshot gap stays quiet and does not invent history, hidden ranges reveal no head" {
     let state = fixture()?
     state.editor = typing()

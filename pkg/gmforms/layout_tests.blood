@@ -301,7 +301,7 @@ test "Records explains disabled save and blocks activation, shortcut and direct 
     let host = ui.FakeShell {}
     let status = records_root().child("session:s").child("status")
     let save = status.child("actions").child("save")
-    accessible(mut a.s, false)
+    accessible(mut a.s, .Unavailable)
     let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     let .Some(item) = screen.a11y.node(save) else { fail invalid() }
     assert (item.flags & ui.DISABLED) != 0
@@ -310,7 +310,22 @@ test "Records explains disabled save and blocks activation, shortcut and direct 
     screen.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, scene_draw, scene_update)
     assert !a.sent && (try command(mut a, .Save)).is_err()
     assert value(a.s.form, "text") == "Keep this draft"
-    accessible(mut a.s, true)
+    a.c.cache.stale = true
+    accessible(mut a.s, client.editor_access(a.c, true))
+    screen.invalidate()
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.a11y.speak(status.child("reason")).contains("Reconnecting")
+    assert screen.a11y.speak(save).contains("Reconnecting") && screen.control(save).is_none()
+    screen.input_with(mut a, .Activate(save), scene_draw, scene_update)
+    screen.input_with(mut a, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, scene_draw, scene_update)
+    assert !a.sent && (try command(mut a, .Save)).is_err()
+    assert value(a.s.form, "text") == "Keep this draft"
+    accessible(mut a.s, client.editor_access(a.c, false))
+    screen.invalidate()
+    let _ = screen.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.a11y.speak(save).contains("GM access unavailable")
+    a.c.cache.stale = false
+    accessible(mut a.s, client.editor_access(a.c, true))
     let saved = command(mut a, .Save)?
     client.submit(mut a.c, saved)?
     screen.invalidate()

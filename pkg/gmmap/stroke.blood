@@ -58,7 +58,7 @@ priv fn layer_sample(s: State) -> maps.Sample fails { contract.Problem } {
 }
 
 priv fn check_tools(s: State, c: client.State, ctx: gmview.Context) fails { contract.Problem } {
-    if !s.trusted || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
+    if s.access != .Ready || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
         fail contract.Problem { kind: "conflict.version" }
     }
     if !s.pending.method.is_empty() { fail contract.Problem { kind: "owner.busy" } }
@@ -114,7 +114,7 @@ priv fn preview_hover(mut s: State) {
     if !s.sheet.preview.hoverPending { return }
     s.sheet.preview.hoverPending = false
     let .Some(p) = s.layers.hover else { return }
-    if !s.trusted || s.gesture.active || !(s.tool is .Paint | .Erase) ||
+    if s.access != .Ready || s.gesture.active || !(s.tool is .Paint | .Erase) ||
         !s.pending.method.is_empty() || !s.layers.form.method.is_empty() { return }
     if !brush_block(s).is_empty() { leave_brush(mut s); return }
     dab(mut s, p) catch { contract.Problem { .. } => discard_preview(mut s.sheet) }

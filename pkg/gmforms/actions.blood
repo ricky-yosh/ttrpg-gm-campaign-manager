@@ -63,7 +63,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
     if client.composing(c, s.editor) && !(msg is .Edit { .. } || msg is .Filter(_) || msg is .Compare || msg is .Read(_)) {
         fail conflict()
     }
-    if !s.trusted && (msg is .Save | .SaveGroup | .Rebase(_) | .SaveAs) {
+    if s.access != .Ready && (msg is .Save | .SaveGroup | .Rebase(_) | .SaveAs) {
         fail contract.Problem { kind: "access.denied" }
     }
     if c.isolated && !(msg is .Directory || msg is .Open(_) || msg is .Browse || msg is .Filter(_) || msg is .Compare || msg is .Discard) {
@@ -130,7 +130,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .PickPortrait => {
-            if !s.trusted { fail contract.Problem { kind: "access.denied" } }
+            if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
             if kind(id) != "npc" || !s.form.editPortrait || s.form.deleting || !client.ready(c) ||
                 s.importing.is_some() || !c.editor.composition.is_empty() { fail invalid() }
             s.importing = .Some(PortraitEdit {
@@ -146,7 +146,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.form.publicPortrait = ""
         }
         .PublicPortrait(eligible) => {
-            if !s.trusted { fail contract.Problem { kind: "access.denied" } }
+            if s.access != .Ready { fail contract.Problem { kind: "access.denied" } }
             if kind(id) != "npc" || !s.form.editPortrait || s.form.portrait.is_empty() || s.importing.is_some() {
                 fail invalid()
             }

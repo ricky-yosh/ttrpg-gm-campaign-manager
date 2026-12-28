@@ -174,7 +174,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     feed(mut a, "npc:ash", std.json.encode(npc))?
     for host in ["secondary", "lost", "main", "dirty"] {
         primary(mut a.s, host != "secondary")
-        accessible(mut a.s, host != "lost")
+        accessible(mut a.s, if host != "lost" { .Ready } else { .Unavailable })
         if host == "dirty" { local(mut a, type_text("text", "Draft"))? }
         scene.invalidate()
         let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)

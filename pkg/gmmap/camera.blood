@@ -26,13 +26,13 @@ pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
     resize(mut s, width, height)
 }
 
-pub fn accessible(mut s: State, trusted: bool) {
-    if !trusted && s.trusted {
+pub fn accessible(mut s: State, access: client.EditorAccess) {
+    if access != .Ready && s.access == .Ready {
         cancel(mut s)
         clear_sheet(mut s)
         reset_art(mut s.art, s.board.map.image)
     }
-    s.trusted = trusted
+    s.access = access
 }
 
 /// Tools and hit testing use the same rectangle. Changing axis or scale
@@ -124,7 +124,7 @@ priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
 }
 
 pub fn view(s: State, c: client.State) -> client.View {
-    if !s.trusted || c.isolated || c.shielded || c.cache.stale || s.board.id.is_empty() {
+    if s.access != .Ready || c.isolated || c.shielded || c.cache.stale || s.board.id.is_empty() {
         return client.View { editor: s.editor }
     }
     let m = s.board.map

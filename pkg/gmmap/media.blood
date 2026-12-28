@@ -47,7 +47,7 @@ pub fn interrupt_reader(mut s: State) {
 
 /// One outstanding ordinary call, polled only while the parent channel is idle.
 pub fn media(mut s: State, c: client.State) -> gmview.Effect {
-    if !s.trusted || c.shielded || !client.ready(c) || !s.art.reading.is_empty() || s.sheet.request.sent { return .None }
+    if s.access != .Ready || c.shielded || !client.ready(c) || !s.art.reading.is_empty() || s.sheet.request.sent { return .None }
     if !s.sheet.request.bytes.is_empty() { return layer_media(mut s) }
     // Releasing an imported digest also releases a reader of those bytes.
     // Never interrupt the reader between chunks or drop a pending import.

@@ -55,7 +55,7 @@ pub struct State {
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     width: f32 = 560.0,
     height: f32 = 380.0,
-    trusted: bool = true,
+    access: client.EditorAccess = .Ready,
     vertical: bool = false,
     more: bool = false,
     grid: bool = true,

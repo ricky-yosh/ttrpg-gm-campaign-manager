@@ -116,7 +116,7 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
 }
 
 pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: Msg) -> gmview.Effect fails { contract.Problem } {
-    if (!s.trusted || c.isolated || c.shielded) && (msg is .Input(_) | .Art(_) | .Adjust(_) | .Pick | .Create | .Replace | .AddFog) {
+    if (s.access != .Ready || c.isolated || c.shielded) && (msg is .Input(_) | .Art(_) | .Adjust(_) | .Pick | .Create | .Replace | .AddFog) {
         cancel(mut s)
         fail contract.Problem { kind: "access.denied" }
     }

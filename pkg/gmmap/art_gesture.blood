@@ -22,7 +22,7 @@ priv fn art_command(s: State, ctx: gmview.Context, id: str) -> maps.ArtEdit {
 
 priv fn submit_edit(mut s: State, c: client.State, ctx: gmview.Context, method: str, move cmd: maps.ArtEdit)
     -> gmview.Effect fails { contract.Problem } {
-    if !s.trusted || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
+    if s.access != .Ready || !client.ready(c) || !current(s, c, ctx) || ctx.key.is_empty() {
         fail contract.Problem { kind: "conflict.version" }
     }
     if !s.pending.method.is_empty() { fail contract.Problem { kind: "owner.busy" } }

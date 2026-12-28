@@ -51,7 +51,7 @@ priv fn sheet_rect(s: State) -> ui.Rect {
 // The transient notice and the inspector are mutually exclusive. Reserve
 // whichever is mounted, including while a pointer is already captured.
 priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
-    let private = s.trusted && !c.isolated && !c.shielded
+    let private = s.access == .Ready && !c.isolated && !c.shielded
     if private {
         if has_inspector(s) { return ui.Rect.zero() }
         let idle = !s.gesture.keyboard && s.author.is_none() && s.status.is_empty()

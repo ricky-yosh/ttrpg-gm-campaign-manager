@@ -60,7 +60,7 @@ priv fn catalog(c: client.State) -> Catalog {
 /// A private tab may use the latest saved name while its editor has a
 /// different draft. Note labels are excerpts of free text, never titles.
 pub fn committed_title(s: State, c: client.State, id: str) -> str {
-    if !s.trusted || !client.ready(c) || s.catalog.cursor != c.cache.cursor || kind(id) == "note" { return "" }
+    if s.access != .Ready || !client.ready(c) || s.catalog.cursor != c.cache.cursor || kind(id) == "note" { return "" }
     let .Some(current) = c.cache.rows.get_view(id) else { return "" }
     if current.id != id || current.body == "null" { return "" }
     s.catalog.names.lookup(id) ?? ""
@@ -221,7 +221,7 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
             gmstyle.action(mut v, t, "return", "‹ Return to record", gmstyle.Control { role: .Link }, send(.Directory))
         }
         if !s.group.is_empty() {
-            let blocked = !s.trusted || !client.ready(c) || c.isolated || client.composing(c, s.editor)
+            let blocked = s.access != .Ready || !client.ready(c) || c.isolated || client.composing(c, s.editor)
             gmstyle.action(mut v, t, "save-group", "Save group (${s.group.len()})", gmstyle.Control {
                 role: .Confirm, w: .Fill, disabled: blocked, name: if client.composing(c, s.editor) { "Finish entering text" } else if blocked { "Wait for GM access and sync" } else { "" },
             }, send(.SaveGroup))

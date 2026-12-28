@@ -143,7 +143,7 @@ test "J2-U.7 scaled narrow Map reveals overflow without a second active tool or 
         let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
         assert scene.a11y.speak(options.child("hint")).contains("Reconnecting")
         assert scene.control(selected).is_none()
-        accessible(mut f.s, false)
+        accessible(mut f.s, .Unavailable)
         scene.invalidate()
         let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
         assert scene.a11y.node(title).is_none() && scene.a11y.node(selected).is_none()
@@ -427,7 +427,7 @@ test "J2-L.8 an unmounted private map supplies no Follow geometry during access 
     assert !original.map.is_empty() && !original.geometry.is_empty() && !original.covers.is_empty()
     // Check each guard before refresh has had a chance to retire the old board.
     for reason in ["untrusted", "isolated", "shielded", "stale", "blocked"] {
-        accessible(mut f.s, reason != "untrusted")
+        accessible(mut f.s, if reason != "untrusted" { .Ready } else { .Unavailable })
         f.c.isolated = reason == "isolated"
         f.c.shielded = reason == "shielded"
         f.c.cache.stale = reason == "stale"

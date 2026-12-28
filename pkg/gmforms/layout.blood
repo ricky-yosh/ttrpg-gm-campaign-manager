@@ -8,7 +8,7 @@ pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
     s.height = height
 }
 
-pub fn accessible(mut s: State, trusted: bool) { s.trusted = trusted }
+pub fn accessible(mut s: State, access: client.EditorAccess) { s.access = access }
 
 priv fn directory_width(s: State) -> f32 {
     std.f32.clamp(s.width * 0.34, 216.0 * s.theme.scale, 320.0 * s.theme.scale)

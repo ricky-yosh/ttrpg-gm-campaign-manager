@@ -55,12 +55,12 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     if !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
     let waiting = client.pending_for(c, s.editor)
     let composing = client.composing(c, s.editor)
-    let unavailable = !s.trusted || c.isolated
+    let unavailable = s.access == .Unavailable || c.isolated || c.shielded
     let message = if unavailable { "GM access unavailable. Reopen the campaign to save." }
         else if c.cache.stale { "Reconnecting. Wait for the latest version." }
         else if composing { "Finish entering text before saving." }
         else if waiting { "Save pending. Wait for confirmation." }
-        else if !client.ready(c) { "Updating records. Wait for sync." } else { "" }
+        else if s.access == .Syncing || !client.ready(c) { "Updating records. Wait for sync." } else { "" }
     let .Some(d) = client.draft(c, s.editor, id) else {
         if message.is_empty() {
             let style = gmstyle.appearance(t, .Caption)
@@ -216,7 +216,7 @@ priv fn comparison<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View
         }
     }
     for key in stale { gmstyle.text(mut v, s.theme, "stale/$key", "Changed · ${label(s, c, key)} · v${row(c, key).version}", .Conflict) }
-    if s.trusted && !c.isolated && client.ready(c) && !client.composing(c, s.editor) {
+    if s.access == .Ready && !c.isolated && client.ready(c) && !client.composing(c, s.editor) {
         let t = s.theme
         let changed = d.incoming is .Some(current) && changed_source(s.form, current)
         let keep = !changed && (d.incoming.is_some() || !stale.is_empty())

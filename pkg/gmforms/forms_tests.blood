@@ -78,9 +78,9 @@ test "private tabs use only a current authorized saved name and never a note exc
     assert committed_title(a.s, a.c, "npc:missing").is_empty()
     feed(mut a, "npc:fern", "null")?
     assert committed_title(a.s, a.c, "npc:fern").is_empty()
-    accessible(mut a.s, false)
+    accessible(mut a.s, .Unavailable)
     assert committed_title(a.s, a.c, "npc:ash").is_empty()
-    accessible(mut a.s, true)
+    accessible(mut a.s, .Ready)
     assert committed_title(a.s, a.c, "npc:ash") == "Willow"
     client.disconnect(mut a.c, binding(), true)?
     assert committed_title(a.s, a.c, "npc:ash").is_empty()

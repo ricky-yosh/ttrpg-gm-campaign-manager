@@ -162,7 +162,7 @@ priv fn palette<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
 
 priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let private = s.trusted && !c.isolated && !c.shielded
+    let private = s.access == .Ready && !c.isolated && !c.shielded
     if private { palette(s, c, mut v, send) }
     if private && has_inspector(s) {
         let sheet = sheet_rect(s)

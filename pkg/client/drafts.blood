@@ -23,6 +23,17 @@ pub fn ready(state: State) -> bool {
         !sync.receiving(state.cache) && state.pending.is_none() && state.cache.cursor >= state.cache.latest
 }
 
+/// Only Ready enables editor operations. Syncing distinguishes temporary
+/// loss of a current cache from an actual loss of GM authority.
+@derive(Copy, std.Eq)
+pub enum EditorAccess { Unavailable, Syncing, Ready }
+
+pub fn editor_access(state: State, authorized: bool) -> EditorAccess {
+    if !authorized || state.isolated || state.shielded { return .Unavailable }
+    if !ready(state) { return .Syncing }
+    .Ready
+}
+
 pub fn can_close(state: State) -> bool {
     for value in state.inputs.values_view() {
         if !value.composition.is_empty() { return false }
