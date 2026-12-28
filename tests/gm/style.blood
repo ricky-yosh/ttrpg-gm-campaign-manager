@@ -87,7 +87,7 @@ priv fn pair_frame(mut r: ui.app.Runner<u64, Msg>, mut s: State, board: u64, ste
     if w.sh.read_pixels(mut bytes) != bytes.len() ||
         ford_pin(bytes,canvas,60.0,80.0) != (step != "pin") ||
         ford_pin(bytes,canvas,180.0,120.0) != (step == "pin") { fail issue("style.pixels") }
-    if step == "shared" || step == "local" {
+    if step == "instance" || step == "local" {
         w.session.scene.input_with(mut s, .Activate(compare), render, handle)
     }
     ready
@@ -130,8 +130,15 @@ priv fn held_style(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs,gmstyle.Metrics { radius: 10 })
     resize(mut s)
     let finish = ""
-    for step in ["shared","local","pin"] {
+    let id = pair_record(editor).child("status").child("actions").child("compare")
+    for step in ["shared","instance","local","pin"] {
         let after = step == "pin"
+        if step == "instance" || after {
+            let one = gmstyle.ActionRadius { id, radius: 4 }
+            let change: Option<gmstyle.ActionRadius> = if after { .None } else { .Some(one) }
+            s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs,gmstyle.Metrics { radius: 10, local: change })
+            resize(mut s)
+        }
         if after {
             ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
             finish = checkpoint(mut driver,"window.republish")?
@@ -149,7 +156,8 @@ priv fn held_style(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
             !held_pixels(s.table.live,s.table.current.live,live) || !held_pixels(s.table.next,s.table.current.digest,next) {
             fail issue("style.boundary")
         }
-        let expected = ui.Style { radius: 10.0, ..control.compare }
+        let radius: f32 = if step == "instance" || step == "local" { 4.0 } else { 10.0 }
+        let expected = ui.Style { radius, ..control.compare }
         if pair.more != (ui.Style { radius: 10.0, ..control.more }) ||
             pair.save != (ui.Style { radius: 10.0, ..control.save }) ||
             pair.discard != (ui.Style { radius: 10.0, ..control.discard }) { fail issue("style.siblings") }

@@ -231,14 +231,19 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert local.radius == 10.0 && left.radius == 10.0 && mapStyle.radius == 10.0
     assert shown_style(scene, save)? == left && shown_style(scene, actions.child("discard"))? == right
     assert shown_style(scene, more)? == mapStyle && rail.is_some() && scene.rect_of(nav) == rail
-    // The instance override follows both palettes without changing the
-    // semantic source, neighboring controls or accessibility selection.
+    // Keep the expanded command role. Change just this mounted action
+    // across both palettes, then clear it independently of the role.
+    let one = gmstyle.ActionRadius { id: compare, radius: 4 }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, gmstyle.Metrics { local: .Some(one), ..metrics })
+    resize(mut s)
     for high in [true, false] {
         appearance_changed(mut s, routing.Preferences { contrast: high })
         scene.invalidate()
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         let t = layout_theme(s)
         assert shown_style(scene, compare)?.color == gmstyle.appearance(t, .Command).color
+        assert shown_style(scene, compare)?.radius == 4.0
+        for id in [more, save, actions.child("discard")] { assert shown_style(scene, id)?.radius == 10.0 }
         assert shown_style(scene, more)?.color == gmstyle.appearance(t, .Button).color
         assert shown_style(scene, save)?.bg == gmstyle.appearance(t, .Confirm).bg
         assert shown_style(scene, actions.child("discard"))?.color == gmstyle.appearance(t, .Danger).color
@@ -246,6 +251,11 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
         assert scene.a11y.node(compare) is .Some(active) && (active.flags & ui.SELECTED) == 0
         assert_held(s, mut h)
     }
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs, metrics)
+    resize(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert shown_style(scene, compare)? == local && scene.focused() == compare
     scene.input_with(mut s, .Activate(compare), command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert shown_style(scene, compare)? == original && scene.a11y.speak(compare).contains("Compare")
