@@ -1123,111 +1123,197 @@ test "a selected answer saves through its mounted setup and only its confirmed v
     assert s.table.current == held && s.press.is_none() && s.ordinary.is_none() && !gmpuzzle.busy_for(s.puzzle, 4)
 }
 
+// Issue a private turn in the other pane. Hold its reply until the
+// detached setup has seen a close and a refused return. No process or
+// campaign write is simulated by these mounted-scene checks.
+priv fn pending_sibling_turn(mut s: State) -> Request fails { contract.Problem } {
+    let origin = ticket(s, 1, 4)
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s, .Native(origin, .Puzzle(.Start)), mut cmds)
+    let start = take_private(mut s, true)? ?? fail issue("sibling.start")
+    assert start.editor == 4 && start.method == "puzzle.start"
+    editor_reply(mut s, 4, start.space, start.port, gmview.Reply {
+        method: start.method, value: r#"{"session":"board","turn":0,"lights":0,"solved":false}"#,
+    })
+    let view = ui.View.empty<Msg>(s.width, s.height)
+    draw(1, s, mut view)
+    for msg in view.msgs {
+        if msg is .Native(t, .Puzzle(.Press(action))) && t == origin && action.cell == 4 {
+            on(mut s, msg.clone(), mut cmds)
+            break
+        }
+    }
+    let turn = take_private(mut s, true)? ?? fail issue("sibling.press")
+    assert turn.editor == 4 && turn.method == "puzzle.press"
+    turn
+}
+
+priv fn interrupted_close(mut s: State, mut r: ui.app.Runner<u64, Msg>, side: Ticket, field: ui.Id)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let cmds = ui.Cmds.new<Msg>()
+    let draft = client.input(s.c,side.editor)
+    let serial = client.draft_revision(s.c,side.editor)
+    let turn = pending_sibling_turn(mut s)?
+    assert gmpuzzle.game_editor(s.puzzle) == 4 && gmpuzzle.dirty_for(s.puzzle,side.editor)
+    on(mut s,.Host(.Close(side)),mut cmds)
+    assert s.hosts.entries[1].phase == .Returning && !accepts(s,side)
+    on(mut s,.Close,mut cmds)
+    assert s.closeAsked && !attempt_return(mut s,mut r,1,true)
+    let leave = delayed_prompt(s,"close")?
+    let keep = delayed_prompt(s,"keep")?
+    assert accepts(s,side) && gmlayout.host(s.layout,side.editor) == 2
+    editor_reply(mut s,4,turn.space,turn.port,gmview.Reply {
+        method:turn.method,value:r#"{"session":"board","turn":1,"lights":186,"solved":false}"#,
+    })
+    assert gmpuzzle.selected_for(s.puzzle,4) == "puzzle:board_1"
+    editor_reply(mut s,4,turn.space,turn.port,gmview.Reply {
+        method:"puzzle.start",value:r#"{"session":"stale","turn":0,"lights":0,"solved":false}"#,
+    })
+    on(mut s,move keep,mut cmds)
+    assert !s.closeAsked
+    let late = ui.Cmds.new<Msg>()
+    on(mut s,move leave,mut late)
+    assert late.is_empty() && !s.closeAsked && gmpuzzle.selected_for(s.puzzle,4) == "puzzle:board_1"
+    assert client.input(s.c,side.editor) == draft && client.draft_revision(s.c,side.editor) == serial
+    let ix = r.find_slot(2) ?? fail issue("missing.private")
+    let slot = r.take_slot(ix)
+    let .Some(w) = move slot else { fail issue("missing.private") }
+    defer r.restore_slot(ix,move w)
+    assert w.session.scene.focused() == field && w.session.scene.eph.preedit is .Some(mark) &&
+        mark.field == field && mark.cursor_end == 6
+    assert w.session.scene.scroll_of(puzzle_scope(side.editor).child("setup")) == 24.0
+    assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+}
+
 test "two headless Rune hosts transfer puzzle scroll, caret and native marked text on return" {
-    provide { ui.WindowHost } {
-        let s = puzzle_split()?
-        let held = s.table.current.clone()
-        let editor = s.active
-        open_puzzle_setup(mut s)
-        let panel = puzzle_scope(editor).child("setup")
-        let field = panel.child("answer")
-        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
-        defer r.close()
-        r.set_idle_wait_ms(0)
-        let cmds = ui.Cmds.new<Msg>()
-        layout_detach(mut s, editor, mut cmds)
-        r.wake_now()
-        assert r.next(mut s, shell, draw, on)
-        assert r.is_open(1) && r.is_open(2)
-        {
-            let ix = r.find_slot(1) ?? fail issue("missing.main")
-            let slot = r.take_slot(ix)
-            let .Some(w) = move slot else { assert false; return }
-            defer r.restore_slot(ix, move w)
-            assert w.session.scene.rect_of(field).is_some()
-            w.session.scene.input_with(mut s, .Focus(field), command_view, command_input)
-            w.session.scene.input_with(mut s, .Commit { text: "Tea", composed: false }, command_view, command_input)
-            let _ = w.session.scene.eph.scroll_by(panel, 24.0, 24.0, r.now_ns())
-            let host = s.hosts.entries[0]
-            let (_, owner) = capture_editors(mut s, host, w.session.scene)
-            assert owner == editor && client.input(s.c, editor).caret == 3
-        }
-        assert move_editor(mut s, mut r, 1) is .Moved
-        s.hosts.entries[1].phase = .Mounted
-        assert r.next(mut s, shell, draw, on)
-        let side = s.hosts.entries[1]
-        restore_input(mut s, mut r, side)
-        assert !s.hosts.focus.contains(editor)
-        {
-            let ix = r.find_slot(2) ?? fail issue("missing.private")
-            let slot = r.take_slot(ix)
-            let .Some(w) = move slot else { assert false; return }
-            defer r.restore_slot(ix, move w)
-            assert w.session.scene.focused() == field && w.session.scene.scroll_of(panel) == 24.0
-            for caret in [2u64, 1u64] {
-                w.session.scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } },
-                    puzzle_side, command_input)
-                let (redraw, target) = capture_editors(mut s, side, w.session.scene)
-                let point = client.input(s.c, editor)
-                assert !redraw && target == editor && point.anchor == 3 && point.caret == caret
-            }
-            w.session.scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 },
+    provide { ui.WindowHost } { puzzle_return(false)? }
+}
+
+test "J3-P.2 a deferred private return preserves composition across a sibling turn and Keep editing" {
+    provide { ui.WindowHost } { puzzle_return(true)? }
+}
+
+priv fn puzzle_return(interrupted: bool) needs { ui.WindowHost } fails { contract.Problem } {
+    let s = puzzle_split()?
+    let held = s.table.current.clone()
+    let editor = s.active
+    open_puzzle_setup(mut s)
+    let panel = puzzle_scope(editor).child("setup")
+    let field = panel.child("answer")
+    let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+    defer r.close()
+    r.set_idle_wait_ms(0)
+    let cmds = ui.Cmds.new<Msg>()
+    layout_detach(mut s, editor, mut cmds)
+    r.wake_now()
+    assert r.next(mut s, shell, draw, on)
+    assert r.is_open(1) && r.is_open(2)
+    {
+        let ix = r.find_slot(1) ?? fail issue("missing.main")
+        let slot = r.take_slot(ix)
+        let .Some(w) = move slot else { assert false; return }
+        defer r.restore_slot(ix, move w)
+        assert w.session.scene.rect_of(field).is_some()
+        w.session.scene.input_with(mut s, .Focus(field), command_view, command_input)
+        w.session.scene.input_with(mut s, .Commit { text: "Tea", composed: false }, command_view, command_input)
+        let _ = w.session.scene.eph.scroll_by(panel, 24.0, 24.0, r.now_ns())
+        let host = s.hosts.entries[0]
+        let (_, owner) = capture_editors(mut s, host, w.session.scene)
+        assert owner == editor && client.input(s.c, editor).caret == 3
+    }
+    assert move_editor(mut s, mut r, 1) is .Moved
+    s.hosts.entries[1].phase = .Mounted
+    assert r.next(mut s, shell, draw, on)
+    let side = s.hosts.entries[1]
+    restore_input(mut s, mut r, side)
+    assert !s.hosts.focus.contains(editor)
+    {
+        let ix = r.find_slot(2) ?? fail issue("missing.private")
+        let slot = r.take_slot(ix)
+        let .Some(w) = move slot else { assert false; return }
+        defer r.restore_slot(ix, move w)
+        assert w.session.scene.focused() == field && w.session.scene.scroll_of(panel) == 24.0
+        for caret in [2u64, 1u64] {
+            w.session.scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } },
                 puzzle_side, command_input)
-            let (changed, owner) = capture_editors(mut s, side, w.session.scene)
-            assert changed && owner == editor && !client.composing(s.c, 4)
+            let (redraw, target) = capture_editors(mut s, side, w.session.scene)
+            let point = client.input(s.c, editor)
+            assert !redraw && target == editor && point.anchor == 3 && point.caret == caret
         }
-        let detached = ticket(s, 2, editor)
-        on(mut s, .Host(.Close(detached)), mut cmds)
-        assert move_editor(mut s, mut r, 1) is .Moved
-        s.hosts.entries[1].phase = .Retired
-        assert r.next(mut s, shell, draw, on)
-        let main = s.hosts.entries[0]
-        s.ctrl.trusted = false
-        restore_input(mut s, mut r, main)
-        assert s.hosts.focus.get_view(editor) is .Some(saved) && saved.field == field && saved.text == "ゆき"
-        {
-            let ix = r.find_slot(1) ?? fail issue("missing.main")
-            let slot = r.take_slot(ix)
-            let .Some(w) = move slot else { assert false; return }
-            defer r.restore_slot(ix, move w)
-            assert w.session.scene.eph.preedit.is_none()
-            let _ = capture_editors(mut s, main, w.session.scene)
-            assert client.input(s.c, editor).composition == "ゆき" && !client.composing(s.c, 4)
-        }
-        s.ctrl.trusted = true
-        restore_input(mut s, mut r, main)
-        assert !s.hosts.focus.contains(editor) && !accepts(s, detached)
-        {
-            let ix = r.find_slot(1) ?? fail issue("missing.main")
-            let slot = r.take_slot(ix)
-            let .Some(w) = move slot else { assert false; return }
-            defer r.restore_slot(ix, move w)
-            assert w.session.scene.focused() == field
-            assert w.session.scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
-            assert std.text.from_utf8_slice(w.session.scene.eph.preedit_text())? == "ゆき"
-            assert client.input(s.c, editor).anchor == 3 && client.input(s.c, editor).caret == 1
-            w.session.scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
-            let (changed, owner) = capture_editors(mut s, main, w.session.scene)
-            assert changed && owner == editor && !client.composing(s.c, editor)
-            // The IME replaces the selected “ea” in “Tea”.
-            assert client.input(s.c, editor).anchor == 4 && client.input(s.c, editor).caret == 4
-            let view = ui.View.empty<Msg>(s.width, s.height)
-            draw(1, s, mut view)
-            let text = std.text.from_utf8_lossy(view.decl.bytes.view_of())
-            assert text.contains("T雪") && !text.contains("T雪ea")
-        }
-        assert gmpuzzle.dirty_for(s.puzzle, editor) && s.c.drafts.is_empty() && s.c.cache.cursor == 1
-        // Permanent loss revokes the page even if its last scene is still mounted.
-        s.hosts.focus.insert(editor, Input { editor, field, text: "private" })
-        s.ctrl.trusted = false
-        gmpuzzle.lost(mut s.puzzle)
-        restore_input(mut s, mut r, main)
-        assert !s.hosts.focus.contains(editor)
+        w.session.scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 },
+            puzzle_side, command_input)
+        let (changed, owner) = capture_editors(mut s, side, w.session.scene)
+        assert changed && owner == editor && !client.composing(s.c, 4)
+    }
+    let detached = ticket(s, 2, editor)
+    if interrupted {
+        interrupted_close(mut s,mut r,detached,field)?
+        assert s.table.current == held
+    }
+    let choice = gmpuzzle.draft_choice(s.c,editor)
+    on(mut s, .Host(.Close(detached)), mut cmds)
+    assert move_editor(mut s, mut r, 1) is .Moved
+    s.hosts.entries[1].phase = .Retired
+    assert r.next(mut s, shell, draw, on)
+    let main = s.hosts.entries[0]
+    s.ctrl.trusted = false
+    restore_input(mut s, mut r, main)
+    assert s.hosts.focus.get_view(editor) is .Some(saved) && saved.field == field && saved.text == "ゆき"
+    {
         let ix = r.find_slot(1) ?? fail issue("missing.main")
         let slot = r.take_slot(ix)
         let .Some(w) = move slot else { assert false; return }
         defer r.restore_slot(ix, move w)
         assert w.session.scene.eph.preedit.is_none()
-        assert s.table.current == held && s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+        let _ = capture_editors(mut s, main, w.session.scene)
+        assert client.input(s.c, editor).composition == "ゆき" && !client.composing(s.c, 4)
     }
+    s.ctrl.trusted = true
+    restore_input(mut s, mut r, main)
+    assert !s.hosts.focus.contains(editor) && !accepts(s, detached)
+    if interrupted {
+        on(mut s,.Native(detached,.Puzzle(.DiscardSetup(choice))),mut cmds)
+        on(mut s,.Host(.Close(detached)),mut cmds)
+        assert gmpuzzle.dirty_for(s.puzzle,editor) && gmpuzzle.selected_for(s.puzzle,4) == "puzzle:board_1"
+        assert gmlayout.host(s.layout,editor) == 1 && gmpuzzle.draft_choice(s.c,editor) == choice
+    }
+    {
+        let ix = r.find_slot(1) ?? fail issue("missing.main")
+        let slot = r.take_slot(ix)
+        let .Some(w) = move slot else { assert false; return }
+        defer r.restore_slot(ix, move w)
+        assert w.session.scene.focused() == field
+        assert w.session.scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
+        let marked = std.text.from_utf8_slice(w.session.scene.eph.preedit_text()) catch {
+            _ => fail issue("invalid.preedit")
+        }
+        assert marked == "ゆき"
+        assert client.input(s.c, editor).anchor == 3 && client.input(s.c, editor).caret == 1
+        w.session.scene.input_with(mut s, .Commit { text: "雪", composed: true }, command_view, command_input)
+        let (changed, owner) = capture_editors(mut s, main, w.session.scene)
+        assert changed && owner == editor && !client.composing(s.c, editor)
+        // The IME replaces the selected “ea” in “Tea”.
+        assert client.input(s.c, editor).anchor == 4 && client.input(s.c, editor).caret == 4
+        let view = ui.View.empty<Msg>(s.width, s.height)
+        draw(1, s, mut view)
+        let text = std.text.from_utf8_lossy(view.decl.bytes.view_of())
+        assert text.contains("T雪") && !text.contains("T雪ea")
+    }
+    assert gmpuzzle.dirty_for(s.puzzle, editor) && s.c.drafts.is_empty() && s.c.cache.cursor == 1
+    if interrupted {
+        assert gmpuzzle.selected_for(s.puzzle,4) == "puzzle:board_1" && !allowed_source(s,"puzzle:board_1")
+        assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none() && s.table.current == held
+    }
+    // Permanent loss revokes the page even if its last scene is still mounted.
+    s.hosts.focus.insert(editor, Input { editor, field, text: "private" })
+    s.ctrl.trusted = false
+    gmpuzzle.lost(mut s.puzzle)
+    restore_input(mut s, mut r, main)
+    assert !s.hosts.focus.contains(editor)
+    let ix = r.find_slot(1) ?? fail issue("missing.main")
+    let slot = r.take_slot(ix)
+    let .Some(w) = move slot else { assert false; return }
+    defer r.restore_slot(ix, move w)
+    assert w.session.scene.eph.preedit.is_none()
+    assert s.table.current == held && s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
 }

@@ -32,6 +32,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Which regressions did the beta audit reproduce? | [Linux fixes, checks and an unexplained refusal](beta-audit.md) |
 | Can a portrait obscure another editor? | [Portrait inspection and keyboard return](slot25.md) |
 | Did the native process drivers reproduce earlier observations? | [Linux trials](native-tests.md) · [Apple Silicon comparisons](native-tests.md#apple-silicon-comparisons) |
+| What happens if a private puzzle window closes while composing? | [Interrupted return](puzzle-return25.md) |
 | What did the Mac helper and hidden GM window exercise? | [Native puzzle checks](native-puzzles.md#integrated-mac-checks) · [Qualification limits](native-puzzles.md#qualification-limits) |
 | Which build ran, and what still needs manual testing? | [Integration log](log.md) · [Deferred and manual checks](log.md#deferred-and-manual-checks) |
 
