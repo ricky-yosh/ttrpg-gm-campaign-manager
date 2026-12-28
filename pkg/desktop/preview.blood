@@ -5,6 +5,7 @@ priv struct LinkHost {
     stamp: str = "",
     owner: Ticket = Ticket {},
     actions: u64 = 0,
+    landing: Option<ui.Id> = .None,
     layer: ui.Id = ui.Id.none(),
     node: ui.Id = ui.Id.none(),
     place: gmforms.Placement = gmforms.Placement {},
@@ -34,6 +35,7 @@ priv fn dismiss_link(mut s: State) -> bool {
     let owner = s.links.owner
     s.links.owner = Ticket {}
     s.links.stamp = ""
+    s.links.landing = .None
     s.links.node = ui.Id.none()
     if owner.editor == 0 { return false }
     let previous = s.active
@@ -214,7 +216,13 @@ priv fn preview_data(mut s: State, mut link: gmdata.Link, binding: str) {
                                   read.ticket, read.request, read.result) catch {
             e => { s.notice = explain(e.kind); true }
         } { s.changed = true }
-        if before != gmforms.selected(s.forms) { refresh(mut s) }
+        if before != gmforms.selected(s.forms) {
+            s.links.landing = gmforms.take_focus(mut s.forms)
+            refresh(mut s)
+            // This Open completed outside dispatch. A pointer visit has
+            // no focus command to bind the new tab before the next save.
+            bind_editor(mut s)
+        }
     }
     if !gmforms.card_node(s.forms).is_none() && !client.ready(s.c) { s.changed = true }
     if s.ready && s.ordinary.is_none() && gmforms.pending_preview(s.forms, s.c) is .Some(read) &&
@@ -243,6 +251,14 @@ priv fn route_link(mut s: State, mut cmds: ui.Cmds<Msg>) fails { contract.Proble
 }
 
 priv fn dispatch_link(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } {
+    // A same-editor Open finishes in the data turn, outside a Rune
+    // command callback. Consume the focus request once, on its own
+    // still-authorized host. Never retry it on a later visit.
+    if s.links.landing.take() is .Some(back) {
+        let host = s.links.owner.host
+        if current_link_host(s) { let _ = r.send(mut s, host, .Host(.Focus(back)), on) }
+        return
+    }
     if !gmforms.awaiting_visit(s.forms) { return }
     let host = s.links.owner.host
     if !current_link_host(s) || !r.send(mut s, host, .VisitLink, on) {

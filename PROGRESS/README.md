@@ -34,7 +34,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
 | What if artwork removal fails after unlink? | [Settings and recovery](cleanup25.md) |
 | Can the GM save a turn and conditions together? | [Encounter and stale actor](initiative25.md) |
-| Can the GM save just the linked drafts? | [One grouped receipt](linked-save25.md) |
+| Can the GM save just the linked drafts? | [One grouped receipt](linked-save25.md) · [Private workspace run](linked-save25.md#combined-records-and-workspaces) |
 | Where do links go while reading? | [Session reading](session-page25.md) · [Edit](edit-page25.md) · [Split resize](prose25.md) |
 | Did the private editor and player checks pass together? | [Joined Linux window check](window-check25.md) |
 | Which extra Rune tests ran offscreen? | [CLI with a mounted GM](observation25.md) · [Shared styling](style25.md) · [Reconnect](reconnect25.md) · [Prerequisites](rune-linux.md) |

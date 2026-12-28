@@ -75,8 +75,12 @@ test "native GM panes retain the editor and never schedule player actions on nav
 }
 
 priv fn connected() -> State fails { contract.Problem } {
+    connected_in("e")?
+}
+
+priv fn connected_in(epoch: str) -> State fails { contract.Problem } {
     let s = initial("/", "test")
-    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: epoch.clone(), connection: 1 }
     let stream = sync.stream()
     let cursor = client.attach(mut s.c, b, 10)?
     let rows: Map<str, contract.Row> = Map.new()
@@ -84,7 +88,7 @@ priv fn connected() -> State fails { contract.Problem } {
     let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 10 },
         true, cursor, 1, 0, rows, [], sync.Limits {})?
     let _ = client.accept(mut s.c, b, part, 10, sync.Limits {})?
-    s.ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "k1" }
+    s.ctx = gmview.Context { campaign: "c", epoch: epoch.clone(), generation: 1, key: "k1" }
     s
 }
 

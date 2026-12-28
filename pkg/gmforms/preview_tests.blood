@@ -173,6 +173,37 @@ test "J2-C.2 activation rechecks before opening a dirty target and Back restores
     assert !restore_link_scroll(mut a.s) && a.c.cache.cursor == 1
 }
 
+test "J2-C.2 keyboard Open lands on Back only after the matching saved reply" {
+    for step in 0..4 {
+        let key = step == 1 || step == 2
+        let a = fixture()?
+        local(mut a, .Open("session:s"))?
+        local(mut a, type_text("text","Keep writing"))?
+        let drafts = a.c.drafts.clone()
+        let text = a.c.editor.clone()
+        let link = preview_links(a.s)[0].clone()
+        let input = preview_input(a,1)
+        input.focus = link.node
+        input.keyboard = key
+        assert inspect_links(mut a.s,a.c,input)
+        let preview = issue_card(mut a)?
+        assert reply_card(mut a,preview,"Ash",2)? && take_focus(mut a.s).is_none()
+        local(mut a, .Follow(link))?
+        input.keyboard = step == 1 || step == 3
+        input.now = 3
+        assert inspect_links(mut a.s,a.c,input)
+        let read = issue_card(mut a)?
+        assert selected(a.s) == "session:s" && take_focus(mut a.s).is_none()
+        assert !reply_card(mut a,preview,"Stale",3)? && take_focus(mut a.s).is_none()
+        assert reply_card(mut a,read,"Ash",4)? && selected(a.s) == "npc:ash"
+        let back = a.s.scope.child("records").child("npc:ash").child("return-link")
+        assert take_focus(mut a.s) == (if key && input.keyboard { .Some(back) } else { .None })
+        assert take_focus(mut a.s).is_none() && a.c.drafts == drafts && a.c.editor == text
+        local(mut a,.ReturnLink)?
+        assert take_focus(mut a.s) == .Some(input.focus) && a.c.editor == text && a.c.drafts == drafts
+    }
+}
+
 priv struct LinkScene {
     fixture: Fixture,
     place: Placement = Placement {},

@@ -102,6 +102,7 @@ conflict values, explicit Save and release reopen with player output off.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case workspace-path` for [Prep and the four navigation edges](../../PROGRESS/workspace-path25.md).
 Use `--case link-return` for [two unsaved drafts and Back](../../PROGRESS/read-card25.md#open-the-parked-draft).
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
@@ -225,6 +226,7 @@ for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
 
+Use `--case workspace-path` for the [World and Prep navigation walk](../gm/workspace_walk.blood).
 Use `--case maximize` for [Maximize and Restore Layout](../gm/maximize_walk.blood).
 Compare the Map, notes, zoom focus and quiet cue with [UX-13](../../docs/design/ux-workspaces.md#ux13).
 Repeat [independently with native fullscreen](../../docs/architecture/workspace-checks.md#workspace-changes).
@@ -248,8 +250,9 @@ Check the private draft and disabled Save after a concurrent [actor
 rename](initiative_walk.blood), then reopen the saved encounter.
 
 Use `--case link-return` to edit an NPC, then a linked session.
-Select the note. Tab onto the link, Return to open, then use Tab and
-Return for Back. Repeat with clicks. Check that the description uses
+Select the note. Tab onto the link. Return opens the NPC with Back
+focused. Shift-Tab away, Tab back once and press Return. Repeat with
+clicks, checking for no keyboard focus on Open. The description uses
 only saved text, both drafts survive, focus returns to the initiating
 control and no Save occurred. Inspect VoiceOver separately.
 

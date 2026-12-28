@@ -35,3 +35,31 @@ and `gm-flow25/build/evidence/native/`.
   refused Linux as expected. Verify the same sequence with
   `scripts/test.sh --trial gm-visible --case linked-save` on an awake
   Mac. No native appearance or projector result follows.
+
+## Combined Records and workspaces
+
+On Debian 13 x86-64, Blood 0.0.25, repeat
+`scripts/test.sh --trial gm-offscreen --case link-return --case record-review --case linked-save --case maximize --case workspace-path --case held-style`
+with matched [products](joined25.md#build-identity) from `849ba037`.
+Then run `scripts/test.sh --trial proposals`. Use disposable fixtures.
+
+- `gm-join25/build/evidence/native/run-MYBiqjyC` passed 6/6 at
+  1180 × 760 and the Maximize resize sizes. The manifest reported
+  `9ed70ce2-dirty`. Compared 1,543 inputs against jj `852f5c49`,
+  six binaries, driver, trace and 99 PNGs across 340 interactions.
+  J1-G.2 now has an executable path. [Grouped Save](../tests/native/linked_save.blood)
+  checked six changes at revision two, the excluded draft, all five link
+  visits after the CLI rename and the membership-only roster at reopen.
+- [Open and Back](link-landing25.md), [workspace navigation](workspace-path25.md)
+  and [Maximize](maximize25.md) retained their inputs. With paused Live
+  and reviewed Next, the local radius override changed just 182 corner
+  pixels in Records. Map stayed identical on that step. The receiver
+  saw only the two explicit publications during the full walk.
+- `run-hdx3OGQG` passed all ten [proposal cases](offer-rights25.md).
+  Checked 100 source inputs, five products, driver, release manifest
+  and trace. `scripts/test.sh pkg/gmforms pkg/desktop` passed 275/275
+  and 11/11 driver checks passed separately. See
+  `dec28/studio/join-rights25-{proof1,checkoffers1,names1,driver1}.log`.
+
+Retain the Mac, VoiceOver and physical audience checks. The synthetic
+receiver and Linux offscreen images cannot establish those results.

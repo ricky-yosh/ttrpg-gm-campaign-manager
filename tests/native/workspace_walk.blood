@@ -1,0 +1,27 @@
+namespace trial;
+
+// Only the ordinary seed may change campaign history.
+priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let image = ford_image()
+    assert t.data.call("media.put",image) == image.only(["digest"])
+    let records = visible_records(image.text("digest"))
+    event("gm-fixture",records)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    visible_steps(mut t,"space-start",["space-note","space-create","space-icon","space-prep","space-map",
+        "space-return","space-again","space-wide","space-left"])
+    assert t.state() == before
+    visible_steps(mut t,"space-edges",["space-picker","space-right","space-right-wide","space-top",
+        "space-bottom","space-reset","space-input"])
+    assert t.state() == before
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == before.put("stacks",empty_history())
+    event("workspace-path",obj().put("visible",flag(visible)).s("reopened","1"))
+    assert t.stop().is_empty()
+}

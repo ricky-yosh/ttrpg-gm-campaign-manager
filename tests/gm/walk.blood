@@ -371,6 +371,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name.starts_with("visit-") { visit_scene(scene,name)? }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
+        if name.starts_with("space-") { workspace_scene(s,scene,name)? }
         if name.starts_with("max-") {
             if scene.slab.v.vw != s.width || scene.slab.v.vh != s.height ||
                 info.w != s.width || info.h != s.height { fail issue("probe.viewport-$name") }
@@ -513,6 +514,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
+    if name.starts_with("space-") { return workspace_frame(s,observation) }
     if name.starts_with("art-") {
         return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
             observation.draftCount == 0 && observation.player == "stopped"
@@ -634,25 +636,13 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 // Drive normal keyboard traversal. The recorded node cannot
                 // be focused directly by the test or supplied by the driver.
                 let order: Vec<u64> = []
-                let tabInput = saved.clone()
                 loop {
                     let input = send_input(mut r, mut s, action)?
                     advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
-                    // On the destination the route to Back goes through the
-                    // empty Records filter. Predict that field's selection
-                    // locally. Keep saved intact to compare after returning.
-                    if target == records_root().child("npc:mara").child("return-link") &&
-                        sample.focus == records_root().child("browser").child("filter").bits {
-                        let .Some(expected) = saved.clone() else { fail issue("probe.visit-source") }
-                        expected.focus = "records/search"
-                        expected.anchor = 0
-                        expected.caret = 0
-                        tabInput = .Some(move expected)
-                    }
-                    if tabInput != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
+                    if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
                         fail issue("probe.tab-input")
                     }
                     let reached = sample.focus == target.bits
@@ -692,6 +682,15 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
             }
             if name.starts_with("max-") { compare_split(mut split,s,sample)? }
+            if name == "space-note" {
+                saved = .Some(client.input(s.c,4))
+                drafts = s.c.drafts.clone()
+            }
+            if name.starts_with("space-") {
+                if saved != .Some(client.input(s.c,4)) || drafts != s.c.drafts { fail issue("probe.workspace-input-$name") }
+                if name == "space-map" { camera = .Some(gmmap.bookmark(s.board)) }
+                if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
+            }
             if name == "visit-writing" {
                 saved = .Some(client.input(s.c,s.active))
                 drafts = s.c.drafts.clone()

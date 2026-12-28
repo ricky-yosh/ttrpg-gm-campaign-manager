@@ -122,3 +122,131 @@ test "restore waits for a trusted committed baseline and never reopens a layout 
         }
     }
 }
+
+test "J2-U.5 restart rejects nonprivate and damaged layout files before installing a tree" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base,"unsafe-layout")?
+        defer std.r#test.TempDir.close(move temp)?
+        let scope = layout_scope("fixture","c","e")
+        let file = layout_file(scope)?
+        let saved = gmlayout.open()
+        assert gmlayout.create(mut saved,"Private rehearsal",.Book)
+        let record = SavedLayout { format:1, scope:scope.clone(), tree:saved.tree.clone() }
+        let raw = std.json.encode(record)
+        for kind in ["symlink","hardlink","permissions","noncanonical","geometry","duplicate","future","oversized","empty"] {
+            let root = temp.join(kind)?
+            let path = "$root/$file"
+            let linked = kind == "symlink" || kind == "hardlink"
+            let target: view str = if linked { "elsewhere" } else { file[0..file.len()] }
+            let invalid = SavedLayout { format:1, scope:scope.clone(), tree:saved.tree.clone() }
+            if kind == "geometry" {
+                invalid.tree.main = gmlayout.Placement {
+                    screen:"9ae2ae08-e010-43a9-931f-a43ca9d74062", width:65537, height:720,
+                }
+            }
+            if kind == "duplicate" { invalid.tree.spaces[1].id = 1 }
+            if kind == "future" { invalid.format = 2 }
+            let bytes = match kind {
+                "noncanonical" => "$raw\n"
+                "oversized" => std.text.repeat(" ",LAYOUT_LIMIT+1)
+                "empty" => ""
+                _ => std.json.encode(invalid)
+            }
+            let dir = layout_dir(root,true)?
+            defer std.os.DirFd.close_quiet(move dir)
+            {
+                let fd = dir.open_at_bytes(target,std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL,384)?
+                defer std.os.close(move fd)?
+                std.os.write_all(fd,bytes)?
+                if kind == "permissions" { std.os.fchmod(fd.borrow().raw_fd(),420)? }
+            }
+            if kind == "symlink" { std.sys.Fs.symlink("$root/$target",path)? }
+            if kind == "hardlink" {
+                std.sys.Fs.link_os(std.path.OsPath.from_str("$root/$target"),std.path.OsPath.from_str(path))?
+            }
+            let before = std.sys.stat_meta(dir.fstatat(file,std.os.AT_SYMLINK_NOFOLLOW)?)
+            assert (try layout_read(root,scope)).is_err()
+            let env = std.sys.EnvMap.from([("CGM_STATE_DIR",root.clone())])?
+            provide { std.sys.Env.Fixed(move env) } {
+                let next = arranged()?
+                layout_service(mut next)
+                assert next.layoutScope == scope && next.layout.tree == gmlayout.open().tree
+                assert next.notice == "Private layout unavailable. Opened one safe pane."
+                assert next.layout.tree.spaces[0].name == "World" && gmlayout.binding(next.layout,4).target.is_empty()
+                assert !tab_item(next,4,110.0,true,true).meaning.contains("Private rehearsal")
+                assert next.table.current == stopped() && next.table.route.is_none() && next.press.is_none()
+                assert next.ordinary.is_none() && next.privateCall.is_none() && next.c.cache.cursor == 1
+            }
+            if linked || kind == "permissions" {
+                assert bytes == raw && (try layout_save(root,scope,gmlayout.open().tree)).is_err()
+            }
+            let after = std.sys.stat_meta(dir.fstatat(file,std.os.AT_SYMLINK_NOFOLLOW)?)
+            assert after.inode == before.inode && after.kind == before.kind && after.mode == before.mode
+            assert std.sys.Fs.read_text("$root/$target")? == bytes
+        }
+    }
+}
+
+test "J2-U.5 restart binds saved records only after a fresh baseline for this epoch" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base,"layout-rights")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("private")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR",root.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let first = arranged()?
+            layout_service(mut first)
+            assert gmlayout.create(mut first.layout,"Rehearsal",.Book)
+            let editor = gmlayout.active(first.layout)
+            gmlayout.bind(mut first.layout,editor,.Records,"session:s")
+            layout_service(mut first)
+            let path = std.path.join(root,layout_file(first.layoutScope)?)
+            let raw = std.sys.Fs.read_text(path)?
+            assert raw.contains("session:s") && !raw.contains("Inn")
+            let other = connected_in("new")?
+            other.safe = true
+            other.layoutIdentity = "fixture"
+            layout_service(mut other)
+            assert other.layoutScope == layout_scope("fixture","c","new") && other.layout.tree == gmlayout.open().tree
+            assert !std.sys.Fs.exists(std.path.join(root,layout_file(other.layoutScope)?))?
+            for kind in ["present","absent","deleted"] {
+                let s = chrome_fixture(1180.0,760.0,1.0)?
+                s.ctrl.trusted = false
+                layout_service(mut s)
+                assert s.layoutScope.is_empty() && s.layout.tree == gmlayout.open().tree
+                s.ctrl.trusted = true
+                s.c.shielded = true
+                layout_service(mut s)
+                assert s.layoutScope.is_empty() && s.layout.tree == gmlayout.open().tree
+                s.c.shielded = false
+                if kind == "absent" { assert s.c.cache.rows.remove("session:s").is_some() }
+                if kind == "deleted" {
+                    s.c.cache.rows.insert("session:s",contract.Row { id:"session:s",version:"1",body:"null" })
+                }
+                layout_service(mut s)
+                assert s.layout.tree == first.layout.tree && s.layoutScope == first.layoutScope && s.active == editor
+                let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+                defer scene.close()
+                scene.prefer(.Instant)
+                let host = ui.FakeShell {}
+                let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+                let label = tab_item(s,editor,110.0,true,true)
+                let names = std.text.from_utf8_slice(scene.a11y.curr.name_bytes())?
+                if kind == "present" {
+                    assert layout_access(s,editor) && !s.unavailable && gmforms.selected(s.forms) == "session:s"
+                    assert label.name == "Inn" && names.contains("Inn")
+                } else {
+                    assert !layout_access(s,editor) && s.unavailable && gmforms.selected(s.forms).is_empty()
+                    assert label.name == "Unavailable" && !label.meaning.contains("session:s")
+                    assert !names.contains("Inn") && !names.contains("session:s") && names.contains("Choose a record")
+                    assert scene.control(layout_parent(editor).child("choose")).is_some()
+                }
+                assert s.table.current == stopped() && s.press.is_none() && s.table.route.is_none()
+                assert s.c.cache.cursor == 1 && s.privateCall.is_none() && s.ordinary.is_none()
+                assert std.sys.Fs.read_text(path)? == raw
+            }
+        }
+    }
+}
