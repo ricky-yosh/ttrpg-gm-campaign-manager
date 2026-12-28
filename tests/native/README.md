@@ -101,6 +101,13 @@ release reopen. This covers part of [J1-M.10 and J2-M.7](../../docs/architecture
 [Scoped grants](map_art.blood), native layer gestures and player output
 need separate trials.
 
+For [held-edit](held_window.blood), use the [mounted GM](../gm/held.blood)
+to publish A, pause, review B and keep typing while the CLI moves a pin
+on another map. Check draft, focus, both image digests and receiver silence.
+Blank must clear both views while keeping the generation. Require a new
+review and Publish for B. Verify exactly two swaps, both fence replies,
+the final blank and a release reopen. See [evidence](../../PROGRESS/observation25.md#pin-edit-during-pause).
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run

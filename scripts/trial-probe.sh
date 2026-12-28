@@ -121,6 +121,7 @@ EOF
         else
             cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
             cp "$root/tests/gm/mill.blood" pkg/desktop/smoke_mill.blood
+            cp "$root/tests/gm/held.blood" pkg/desktop/smoke_held.blood
             if [ "$1" = gm-offscreen ]; then
                 test "$(uname -s)" = Linux
                 # The fixture contains only C. Link it solely into this
@@ -135,8 +136,8 @@ Package {
     },
 }
 EOF
-                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood
-                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood
+                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood
+                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood
             else
                 cp "$root/tests/gm/route.m" pkg/routing/route.m
             fi

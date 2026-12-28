@@ -178,7 +178,19 @@ priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: 
         }
         return
     }
-    fail issue("probe.mounted.timeout-$revision")
+    // Only fixed control names and bounded state cross the diagnostic
+    // boundary. Never report the record, notice or active generation.
+    let root = layout_parent(s.active).child("workspace").child("display")
+    let next = root.child("previews").child("next")
+    let bar = ui.key("root").child("player")
+    let label = if id == root.child("start") { "start" } else { "other" }
+    for key in ["stage","stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
+    for key in ["review","publish","resume"] { if id == next.child(key) { label = key.clone() } }
+    let x = s.table.current
+    let ready = if s.ready && s.c.cache.cursor == revision { "synced" } else { "catching-up" }
+    let step = if x.pending { "pending" } else if x.reviewed { "approved" }
+        else if x.stage.is_empty() { "empty" } else if x.stale { "stale" } else { "staged" }
+    fail issue("probe.mounted.timeout-$revision-$label-$ready-${x.mode}-$step")
 }
 
 // Route only a blank player session. Stop stays usable above the
@@ -351,6 +363,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     if command.id.is_empty() { fail issue("probe.sequence") }
     if std.os.linux() && command.method == "window.mill" {
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
+        return
+    }
+    if std.os.linux() && command.method == "window.hold" {
+        held_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return
     }
     if command.method != "window.edit" { fail issue("probe.sequence") }

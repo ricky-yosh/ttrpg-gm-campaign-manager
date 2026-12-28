@@ -44,6 +44,30 @@ matched an initial lease, Ready without redraw, frame-zero acknowledgement,
 one content-free renewal and final blank. The receiver alone cannot
 distinguish Stop from a safety stop. No published frame was involved.
 
+## Pin edit during Pause
+
+Q16–17, Q26 and Q36. The [mounted GM](../tests/gm/held.blood) explicitly
+published A and paused. With B reviewed as Next it typed an unsent note
+and followed the [CLI move](../tests/native/held_window.blood) on a third
+map from revision 2 to 3. Both uploaded images retained their fixture
+digests. Input, focus, draft and camera survived. Blank kept the session
+and cleared both images. Only a new stage, review and Publish sent B.
+
+A final preview read had raced the window upload. The owner refused
+the out-of-range request and the session stopped. At `05cd5df6`
+the [reader](../pkg/desktop/table.blood) waits for upload at the exact
+length. See `studio/preview25-{red,green,wide}.log` for two failures
+before the fix, then 18 focused and 66 related native passes.
+
+In `gm-upgrade`, `run-YtkC6B16` at `62ac59ed` passed this case.
+The same tree at `e9df35dc` passed all three cases in `run-gQ7uotHI`.
+`studio/held25-{process5,confirm5}.log` binds 235 source hashes, the
+driver, six binaries, the manifest and 287 events. Of the 21 receiver
+events in this case, only A and B swapped. Pause requested no redraw.
+Five renewals carried no content. Stop ended blank. The release owner
+reopened only the saved pin change. This Linux dev GM and lab receiver
+supply no visible Mac, projector, gesture, Resume or reconnect result.
+
 ## Build and trace
 
 - `run-6466SABB` used `2cdb8d20`, the source tree of `f6e2ea2e`.

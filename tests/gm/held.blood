@@ -1,0 +1,144 @@
+namespace desktop;
+
+priv fn held_map(mut r: ui.app.Runner<u64, Msg>, mut s: State, id: str)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    if !r.send(mut s,1,.Open(.Map),on) { fail issue("held.pane") }
+    for _ in 0..3 {
+        if gmmap.selected(s.board) == id { return }
+        if !r.send(mut s,1,.Board(.Map(true)),on) { fail issue("held.cycle") }
+    }
+    fail issue("held.selection")
+}
+
+// Successful upload has already validated and consumed the encoded image.
+// Compare the approved digest to this fixture independently of the uploader.
+priv fn held_pixels(image: Picture, digest: str, rgb: str) -> bool {
+    !image.id.is_none() && image.width == 2 && image.height == 2 && image.pixels.is_empty() &&
+        std.enc.hex_32(std.crypto.sha256("RGB8/2/2/$rgb")) == digest
+}
+
+priv fn held_lease(s: State) -> u64 { s.table.renewAt - presenter.RENEW_MS + presenter.LEASE_MS }
+
+// Exercise Stage saved and the actual mounted review control. A review is
+// specific to a fresh stage even when the pixels are identical after Blank.
+priv fn held_stage(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, revision: u64, source: str, pixels: str, previous: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    held_map(mut r,mut s,source)?
+    let bar = ui.key("root").child("player")
+    let next = layout_parent(s.active).child("workspace").child("display").child("previews").child("next")
+    mounted_step(mut r,mut s,mut channel,mut link,revision,bar.child("stage"),true)?
+    if !(s.press is .Some(p) && p.action is .Stage(id) && id == source) { fail issue("held.stage") }
+    mounted_step(mut r,mut s,mut channel,mut link,revision,next.child("review"),true)?
+    let shown = s.table.current.clone()
+    if shown.reviewed || shown.stale || shown.stage.is_empty() || shown.stage == previous ||
+        !held_pixels(s.table.next,s.table.current.digest,pixels) || !(s.press is .Some(p) && p.action is .Review) {
+        fail issue("held.unreviewed")
+    }
+    let action = if shown.mode == "paused" { "resume" } else { "publish" }
+    mounted_step(mut r,mut s,mut channel,mut link,revision,next.child(action),false)?
+    let now = s.table.current
+    if !now.reviewed || now.stale || now.stage != shown.stage || now.digest != shown.digest ||
+        now.mode != shown.mode || now.frame != shown.frame || !held_pixels(s.table.next,s.table.current.digest,pixels) {
+        fail issue("held.review")
+    }
+}
+
+priv fn held_publish(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, revision: u64, pixels: str, frame: u64) -> u64
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let next = layout_parent(s.active).child("workspace").child("display").child("previews").child("next")
+    let bar = ui.key("root").child("player")
+    let digest = s.table.current.digest.clone()
+    mounted_step(mut r,mut s,mut channel,mut link,revision,next.child("publish"),true)?
+    if !(s.press is .Some(p) && p.action is .Publish) { fail issue("held.explicit") }
+    let lease = held_lease(s)
+    mounted_step(mut r,mut s,mut channel,mut link,revision,bar.child("pause"),false)?
+    if s.table.current.mode != "running" || s.table.current.frame != frame ||
+        s.table.current.live != digest || !held_pixels(s.table.live,s.table.current.live,pixels) || !s.table.next.id.is_none() {
+        fail issue("held.publish")
+    }
+    lease
+}
+
+// Use a third, private map. Its pin must not become an input to either
+// frozen public still. Keep even uncommitted text private across the edit.
+priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, live: str, next: str) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let held = s.table.current.clone()
+    held_map(mut r,mut s,"map:ford")?
+    if !r.send(mut s,1,.Activity(.Follow(true)),on) || !r.send(mut s,1,.Notes,on) ||
+        !r.send(mut s,1,.Form(.Open("session:one")),on) { fail issue("held.open") }
+    let bar = ui.key("root").child("player")
+    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    type_note(mut r,mut s)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    let editor = s.active
+    let drafts = s.c.drafts.clone()
+    let input = client.input(s.c,editor)
+    let focus = s.focus
+    let camera = gmmap.bookmark(s.board)
+    if focus.is_none() || !s.typing || !notes(s) || s.ctx.map != "map:ford" ||
+        !(client.draft(s.c,editor,"session:one") is .Some(d) && d.local.contains("Unsent")) ||
+        gmmap.selected(s.board) != "map:ford" || !held_pixels(s.table.live,s.table.current.live,live) ||
+        !held_pixels(s.table.next,s.table.current.digest,next) || s.table.current != held { fail issue("held.draft") }
+    ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    let finish = checkpoint(mut driver,"window.republish")?
+    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),false)?
+    let .Some(pin) = s.c.cache.rows.get_view("pin:mill") else { fail issue("held.pin") }
+    if pin.version != "3" || s.c.drafts != drafts || !s.typing || s.active != editor || s.focus != focus ||
+        client.input(s.c,editor) != input || !s.ctx.frame.quiet || !s.ctx.frame.highlights.is_empty() ||
+        gmmap.bookmark(s.board) != camera || s.ctx.map != "map:ford" || gmmap.selected(s.board) != "map:ford" ||
+        !held_pixels(s.table.live,s.table.current.live,live) || !held_pixels(s.table.next,s.table.current.digest,next) || s.table.current != held {
+        fail issue("held.private-edit")
+    }
+    finish
+}
+
+priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let a = "0000ff0000ff0000ff0000ff"
+    let b = "ffffff0000ff0000ff0000ff"
+    let reads: u64 = 0
+    settle(mut r,mut s,mut channel,mut link,mut reads,2)?
+    if !r.send(mut s,1,.Open(.Table),on) { fail issue("held.table") }
+    let start = layout_parent(s.active).child("workspace").child("display").child("start")
+    let bar = ui.key("root").child("player")
+    mounted_step(mut r,mut s,mut channel,mut link,2,start,true)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("held.start") }
+    let generation = s.table.current.generation.clone()
+    held_stage(mut r,mut s,mut channel,mut link,2,"map:a",a,"")?
+    let first = held_publish(mut r,mut s,mut channel,mut link,2,a,1)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("pause"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    if s.table.current.mode != "paused" || s.table.current.frame != 1 || !held_pixels(s.table.live,s.table.current.live,a) {
+        fail issue("held.pause")
+    }
+    held_stage(mut r,mut s,mut channel,mut link,2,"map:b",b,"")?
+    let reviewed = s.table.current.clone()
+    let finish = held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
+    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("blank"),true)?
+    if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||
+        !(s.press is .Some(p) && p.action is .Blank) { fail issue("held.boundary") }
+    let second = held_lease(s)
+    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),false)?
+    let hidden = s.table.current.clone()
+    if hidden.mode != "blank" || hidden.frame != 0 || !hidden.stage.is_empty() || !hidden.live.is_empty() ||
+        hidden.generation != generation || s.table.route.is_none() || hidden.reviewed || hidden.canContinue ||
+        !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("held.blank") }
+    held_stage(mut r,mut s,mut channel,mut link,3,"map:b",b,reviewed.stage)?
+    let third = held_publish(mut r,mut s,mut channel,mut link,3,b,2)?
+    if s.table.current.generation != generation { fail issue("held.generation") }
+    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,3,start,false)?
+    if s.table.current != stopped() || s.table.route.is_some() { fail issue("held.stop") }
+    let leases: Vec<u64> = [first,second,third]
+    ipc.write(mut driver,wire.result(finish,std.json.encode(leases))?,1000)?
+}
