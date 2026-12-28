@@ -379,7 +379,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         return
     }
     if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.seed-activity" ||
-        command.method == "window.group-note" ||
+        command.method == "window.group-note" || command.method == "window.visit-note" ||
         command.method == "window.history-draft" ||
         command.method == "window.turn-start" ||
         command.method == "window.plan-open" ||
@@ -395,6 +395,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         }
         if !mounted || !queued { fail issue("walk.focus") }
         let phases = if command.method == "window.seed-activity" { private_walk() }
+            else if command.method == "window.visit-note" { visit_walk() }
             else if command.method == "window.group-note" { linked_save_walk() }
             else if command.method == "window.history-draft" { reversal_walk() }
             else if command.method == "window.turn-start" { initiative_walk() }

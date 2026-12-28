@@ -67,12 +67,12 @@ priv fn cases(suite: str) -> Vec<str> {
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits","offer-label"],
         "gm" => if mac() { ["focus-save"] } else { [] },
-        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","private-editing","record-review","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss","held-edit","held-style",
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","private-editing","record-review","link-return","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss","held-edit","held-style",
             "edge-fit","edge-fit-burst","edge-zoom","edge-zoom-burst",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save","watch-sibling",
             "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
             "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
-        "gm-visible" => if mac() { ["private-editing","record-review","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss"] } else { [] },
+        "gm-visible" => if mac() { ["private-editing","record-review","link-return","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
         "incident" => if mac() { ["media-denial"] } else { [] },
@@ -111,6 +111,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             "portrait-live" => introduction_trial(root),
             "private-editing" => private_edit_trial(root,false),
             "record-review" => record_review_trial(root,.Offscreen),
+            "link-return" => visit_trial(root,false),
             "linked-save" => linked_save_trial(root,false),
             "history-window" => reversal_window_trial(root,false),
             "initiative" => initiative_trial(root,false),
@@ -129,6 +130,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             _ => assert false,
         },
         "gm-visible" => if name == "record-review" { record_review_trial(root,.Visible) }
+            else if name == "link-return" { visit_trial(root,true) }
             else if name == "linked-save" { linked_save_trial(root,true) }
             else if name == "history-window" { reversal_window_trial(root,true) }
             else if name == "initiative" { initiative_trial(root,true) }

@@ -73,3 +73,30 @@ both traces checked. The saved-link walk reopened at 3. The second walk
 installed revision 24 on generation 2 after the edit at the revision 23
 reply barrier. Only approved A and B swapped. Ten driver checks passed.
 See `dec28/studio/visible-data25-{before,after,offscreen,check2,driver1}.log`.
+
+## Open the parked draft
+
+With [two unsaved edits](../tests/gm/records.blood), the focused link
+described the **Saved version** of Mara. Return opened her parked draft
+with no preview card. Back restored the grouped session selection
+(0 to 10) and link focus. Clicking returned to the note field with the
+same pixels as before the visit. The [release owner](../tests/native/record_review.blood)
+saw only the seed edit. Output stayed off. Cold reopen was at 1.
+
+On Debian 13 x86-64 with Blood 0.0.25, build `63790566`,
+`scripts/test.sh --trial gm-offscreen --case link-return` passed at
+`3ac9430f`. `gm-flow25/build/evidence/native/run-CcoEjKj4` matched
+1,537 inputs, six binaries and driver. Checked 50 actions and nine
+images. Ten driver checks passed. See
+`dec28/studio/link-route25-{walk3,check3,driver3}.log`.
+
+In that build keyboard Open left no focused node. Reaching Back took
+22 Tabs, including the empty search field. The first test had invoked
+Back via an accessibility action. The keyboard run at `c16d075f` then
+expected the note selection inside Search. Check the empty filter
+there and the **original** selection after Back.
+
+[Design 30](../docs/design/README.md#d30) illustrates explicit visits.
+This check covers one return point. Keep scrolled text, detached
+editors, native keyboard and VoiceOver open under
+[J2-C.2](../docs/architecture/record-checks.md#preview-a-saved-link).

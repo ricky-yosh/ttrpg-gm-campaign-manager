@@ -102,6 +102,7 @@ conflict values, explicit Save and release reopen with player output off.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case link-return` for [two unsaved drafts and Back](../../PROGRESS/read-card25.md#open-the-parked-draft).
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
@@ -243,6 +244,12 @@ Only the loss case launches the separately built collection fault owner.
 Use `--case initiative` for [reorder, token and conditions](../gm/initiative_walk.blood).
 Check the private draft and disabled Save after a concurrent [actor
 rename](initiative_walk.blood), then reopen the saved encounter.
+
+Use `--case link-return` to edit an NPC, then a linked session.
+Select the note. Tab onto the link, Return to open, then use Tab and
+Return for Back. Repeat with clicks. Check that the description uses
+only saved text, both drafts survive, focus returns to the initiating
+control and no Save occurred. Inspect VoiceOver separately.
 
 Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
 [Open the unsaved item](../gm/linked_save.blood) and return to the note.
