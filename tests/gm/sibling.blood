@@ -1,0 +1,262 @@
+namespace desktop;
+
+// The two live scenes use the normal host tickets, independent input and
+// a single subscription. Only this hidden Runner can intercept its reply.
+priv fn copy_view(s: State, mut v: ui.View<Msg>) { draw(2,s,mut v) }
+
+priv fn sibling_card(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("records").child("npc:n7")
+}
+
+priv fn sibling_field(editor: u64) -> ui.Id {
+    sibling_card(editor).child("body").child("text").child("line/0")
+}
+
+priv fn side_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, event: ui.Input)
+    fails { contract.Problem } {
+    let index = r.find_slot(2) ?? fail issue("sibling.host")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("sibling.host") }
+    defer r.restore_slot(index,move w)
+    w.session.scene.input_with(mut s,event,copy_view,handle)
+}
+
+priv struct Siblings {
+    home: Ticket,
+    copy: Ticket,
+    layout: gmlayout.Tree,
+    held: presenter.Status,
+    live: str,
+    next: str,
+    input: client.Editor,
+    draft: client.Draft,
+}
+
+priv fn sibling_guard(s: State, pair: Siblings) fails { contract.Problem } {
+    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != pair.held ||
+        !held_pixels(s.table.live,s.table.current.live,pair.live) ||
+        !held_pixels(s.table.next,s.table.current.digest,pair.next) { fail issue("sibling.approval") }
+    if s.layout.tree != pair.layout || !accepts(s,pair.home) || !accepts(s,pair.copy) ||
+        s.c.panel.open || s.ctx.generation > 2 { fail issue("sibling.layout") }
+}
+
+priv fn frozen_copy(s: State, pair: Siblings) fails { contract.Problem } {
+    sibling_guard(s,pair)?
+    let side = pair.copy.editor
+    let .Some(d) = client.draft(s.c,side,"npc:n7") else { fail issue("sibling.deleted") }
+    if d.local != pair.draft.local || d.base != pair.draft.base ||
+        client.pending_for(s.c,side) { fail issue("sibling.merged") }
+    if s.active != side || client.input(s.c,side) != pair.input { fail issue("sibling.focus") }
+}
+
+priv fn side_frame(mut r: ui.app.Runner<u64, Msg>, s: State, pair: Siblings, phase: str)
+    needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    sibling_guard(s,pair)?
+    let index = r.find_slot(2) ?? fail issue("sibling.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("sibling.slot") }
+    defer r.restore_slot(index,move w)
+    let card = sibling_card(pair.copy.editor)
+    let actions = card.child("status").child("actions")
+    if phase == "conflict" {
+        let field = sibling_field(pair.copy.editor)
+        if w.session.scene.focused() != field ||
+            !(w.session.scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6) ||
+            !(w.session.scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 8 && sel.head == 7) {
+            fail issue("sibling.selection")
+        }
+        if !w.session.scene.a11y.speak(actions.child("compare")).contains("Resolve conflict") ||
+            w.session.scene.control(actions.child("save")).is_some() { fail issue("sibling.announcement") }
+    } else if phase == "comparison" {
+        let cards = card.child("body").child("comparison")
+        for key in ["original","draft","incoming"] {
+            if w.session.scene.rect_of(cards.child(key).child("title")).is_none() { fail issue("sibling.version") }
+        }
+    }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("sibling.directory")
+    let size = w.sh.pixel_size()
+    if size.w != 640 || size.h != 680 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/sibling-$phase.png") { fail issue("sibling.capture") }
+}
+
+priv fn side_scroll(mut r: ui.app.Runner<u64, Msg>, mut s: State, body: ui.Id, action: ui.Id)
+    fails { contract.Problem } {
+    let index = r.find_slot(2) ?? fail issue("sibling.scroll")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("sibling.scroll") }
+    defer r.restore_slot(index,move w)
+    let .Some(view) = w.session.scene.rect_of(body) else { fail issue("sibling.view") }
+    let .Some(rect) = w.session.scene.rect_of(action) else { fail issue("sibling.action") }
+    if rect.y >= view.y && rect.bottom() <= view.bottom() { return }
+    w.session.scene.input_with(mut s,.Wheel { x:view.x+3.0, y:view.y+3.0, dy:rect.y-view.y-4.0 },copy_view,handle)
+}
+
+priv fn sibling_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, revision: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    if r.is_open(2) { r.invalidate(2) }
+    let stop = ui.key("root").child("player").child("stop")
+    mounted_step(mut r,mut s,mut channel,mut link,revision,stop,false)?
+}
+
+priv fn sibling_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, pixels: (str,str)) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let (live,next) = pixels
+    let held = s.table.current.clone()
+    if !r.send(mut s,1,.Open(.Records),on) ||
+        !r.send(mut s,1,.Form(.Open("npc:n7")),on) { fail issue("sibling.record") }
+    let main = s.active
+    mounted_step(mut r,mut s,mut channel,mut link,20,sibling_field(main),false)?
+    if !r.send(mut s,1,.Layout(.Split(.Right)),on) || !r.send(mut s,1,.Layout(.Accept),on) ||
+        s.active == main || !r.send(mut s,1,.Open(.Records),on) ||
+        !r.send(mut s,1,.Form(.Open("npc:n7")),on) { fail issue("sibling.split") }
+    let side = s.active
+    let cmds = ui.Cmds.new<Msg>()
+    layout_detach(mut s,side,mut cmds)
+    let deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        sibling_step(mut r,mut s,mut channel,mut link,20)?
+        if gmlayout.host(s.layout,side) == 2 && r.is_open(2) && !s.hosts.focus.contains(side) { break }
+    }
+    if gmlayout.host(s.layout,side) != 2 || !r.is_open(2) || !r.is_open(1) ||
+        s.hosts.focus.contains(side) { fail issue("sibling.detach") }
+    sibling_step(mut r,mut s,mut channel,mut link,20)?
+    let origin = ticket(s,2,side)
+    let home = ticket(s,1,main)
+    side_input(mut r,mut s,.Focus(sibling_field(side)))?
+    side_input(mut r,mut s,.Commit { text:"Side雪X", composed:false })?
+    side_input(mut r,mut s,.Key { key:.Left, mods:ui.Mods { shift:true } })?
+    sibling_step(mut r,mut s,mut channel,mut link,20)?
+    let .Some(local) = client.draft(s.c,side,"npc:n7") else { fail issue("sibling.draft") }
+    let draft = local.to_owned()
+    let frozen = client.input(s.c,side)
+    if s.active != side || frozen.anchor != 8 || frozen.caret != 7 ||
+        !draft.local.contains("Side雪X") || draft.base.version != "20" || draft.incoming.is_some() {
+        fail issue("sibling.typing")
+    }
+    watch_input(mut r,mut s,.Focus(sibling_field(main)))?
+    watch_input(mut r,mut s,.Commit { text:"Main", composed:false })?
+    sibling_step(mut r,mut s,mut channel,mut link,20)?
+    watch_input(mut r,mut s,.Key { key:.Char { ch:'s' }, mods:ui.Mods { cmd:true } })?
+    let .Some(queued) = s.ordinary else { fail issue("sibling.enqueue") }
+    let .Save(edit) = queued.effect else { fail issue("sibling.command") }
+    let original = edit.clone()
+    if queued.editor != main || queued.ticket != home || edit.rows.len() != 1 ||
+        edit.rows[0].id != "npc:n7" || edit.expected.lookup("npc:n7") != .Some("20") ||
+        !edit.rows[0].body.contains("Main") || edit.rows[0].body.contains("Side") { fail issue("sibling.target") }
+    service(mut s,mut r,mut link,mut channel)
+    let receipt = gmdata.withhold_save(mut link,s.c,original.key,"npc:n7")?
+    on(mut s,.Host(.Changed(origin,ui.WindowInfo { focused:true,w:640.0,h:680.0 })),mut cmds)
+    side_input(mut r,mut s,.Preedit { text:"はる",cursor_start:0,cursor_end:6 })?
+    feedback(mut s,mut r,ipc.now_ms())
+    let input = client.input(s.c,side)
+    if input.composition != "はる" || input.anchor != frozen.anchor || input.caret != frozen.caret ||
+        !client.pending_for(s.c,main) { fail issue("sibling.preedit") }
+    let pair = Siblings { home, copy:origin, layout:s.layout.tree.clone(), held, live:live.clone(), next:next.clone(), input, draft }
+    frozen_copy(s,pair)?
+    ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    let settle = checkpoint(mut driver,"window.settled")?
+    let offline = false
+    let observed = false
+    deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) || !r.is_open(2) { fail issue("sibling.closed") }
+        service(mut s,mut r,mut link,mut channel)
+        frozen_copy(s,pair)?
+        if !offline && s.c.cache.stale {
+            if s.c.cache.cursor != 20 || s.ready || client.pending_key(s.c) != original.key { fail issue("sibling.early") }
+            offline = true
+        }
+        if gmdata.probe_waiting(link) == "receipt.get" {
+            if !offline || observed { fail issue("sibling.order") }
+            gmdata.observed_save(mut link,s.c,receipt)?
+            observed = true
+        }
+        if s.ready && gmdata.subscription_idle(link,s.c) { break }
+    }
+    if !observed || !gmdata.subscription_idle(link,s.c) || s.ctx.generation != 2 { fail issue("sibling.timeout") }
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    frozen_copy(s,pair)?
+    let .Some(conflict) = client.draft(s.c,side,"npc:n7") else { fail issue("sibling.removed") }
+    if conflict.incoming.is_none() || conflict.incoming != s.c.cache.rows.lookup("npc:n7") ||
+        s.c.drafts.len() != 1 || client.pending_for(s.c,main) || client.draft(s.c,main,"npc:n7").is_some() {
+        fail issue("sibling.conflict")
+    }
+    side_frame(mut r,s,pair,"conflict")?
+    let drafts = s.c.drafts.clone()
+    let serial = client.draft_revision(s.c,side)
+    watch_result(mut driver,settle,s,0)?
+    let retried = checkpoint(mut driver,"window.retried")?
+    gmdata.exact_retry(mut link,s.c,original,receipt,"npc:n7")?
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    frozen_copy(s,pair)?
+    if s.c.drafts != drafts || serial != client.draft_revision(s.c,side) { fail issue("sibling.repeated") }
+    watch_result(mut driver,retried,s,0)?
+    let resolved = checkpoint(mut driver,"window.resolved")?
+    resolve_sibling(mut r,mut s,mut channel,mut link,pair,original.key)?
+    watch_result(mut driver,resolved,s,0)?
+    checkpoint(mut driver,"window.republish")?
+}
+
+priv fn resolve_sibling(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, pair: Siblings, prior: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let side = pair.copy.editor
+    let cmds = ui.Cmds.new<Msg>()
+    side_input(mut r,mut s,.Commit { text:"春",composed:true })?
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    on(mut s,.Native(pair.copy,.Form(.Save)),mut cmds)
+    if s.ordinary.is_some() || client.pending_for(s.c,side) { fail issue("sibling.unguarded") }
+    let status = sibling_card(side).child("status")
+    let compare = status.child("actions").child("compare")
+    side_scroll(mut r,mut s,status,compare)?
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    side_input(mut r,mut s,.Activate(compare))?
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    side_frame(mut r,s,pair,"comparison")?
+    let body = sibling_card(side).child("body")
+    let rebase = body.child("decisions").child("rebase")
+    side_scroll(mut r,mut s,body,rebase)?
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    side_input(mut r,mut s,.Activate(rebase))?
+    let .Some(merged) = client.draft(s.c,side,"npc:n7") else { fail issue("sibling.discard") }
+    let expected = merged.local.clone()
+    if merged.incoming.is_some() || merged.base.version != "21" || !expected.contains("Side雪春") ||
+        s.ordinary.is_some() || client.pending_for(s.c,side) { fail issue("sibling.resolution") }
+    sibling_step(mut r,mut s,mut channel,mut link,21)?
+    on(mut s,.Native(pair.copy,.Form(.Save)),mut cmds)
+    let .Some(item) = s.ordinary else { fail issue("sibling.queue") }
+    let .Save(edit) = item.effect else { fail issue("sibling.write") }
+    if item.ticket != pair.copy || item.editor != side || edit.expected.lookup("npc:n7") != .Some("21") ||
+        edit.rows.len() != 1 || edit.rows[0].id != "npc:n7" || edit.rows[0].body != expected ||
+        edit.key.is_empty() || edit.key == prior { fail issue("sibling.guards") }
+    let key = edit.key.clone()
+    sibling_step(mut r,mut s,mut channel,mut link,22)?
+    sibling_step(mut r,mut s,mut channel,mut link,22)?
+    let .Some(row) = s.c.cache.rows.get_view("npc:n7") else { fail issue("sibling.result") }
+    if row.body != expected || row.version != "22" || !s.c.drafts.is_empty() || s.ctx.generation != 2 ||
+        !(client.operation(s.c,key) is .Some(op) && op.revision == 22) ||
+        !(client.operation(s.c,prior) is .Some(op) && op.revision == 21) { fail issue("sibling.history") }
+    side_frame(mut r,s,pair,"resolved")?
+    // Return to the primary instance before exercising the held player controls.
+    on(mut s,.Host(.Changed(pair.copy,ui.WindowInfo { focused:false,w:640.0,h:680.0 })),mut cmds)
+    on(mut s,.Host(.Changed(ticket(s,1,0),ui.WindowInfo { focused:true,w:1180.0,h:760.0 })),mut cmds)
+    on(mut s,.Native(pair.home,.Open(.Records)),mut cmds)
+    if s.active != pair.home.editor || !r.send(mut s,1,.Form(.Open("session:one")),on) {
+        fail issue("sibling.primary")
+    }
+    // Both Mara edits have settled. Protect a new unrelated draft for
+    // the same dirty-close, Stop and Cancel checks as the one-window walk.
+    mounted_step(mut r,mut s,mut channel,mut link,22,pair_field(s.active),false)?
+    pair_input(mut r,mut s)?
+    sibling_step(mut r,mut s,mut channel,mut link,22)?
+    if s.active != pair.home.editor || s.table.current != pair.held ||
+        !(client.draft(s.c,s.active,"session:one") is .Some(d) && d.local.contains("Unsent")) {
+        fail issue("sibling.protected")
+    }
+}

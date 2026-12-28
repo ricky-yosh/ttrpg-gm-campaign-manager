@@ -85,7 +85,7 @@ priv fn uncertain_window(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut chann
         fail issue("save.submitted")
     }
     service(mut s,mut r,mut link,mut channel)
-    let receipt = gmdata.withhold_save(mut link,s.c,original.key)?
+    let receipt = gmdata.withhold_save(mut link,s.c,original.key,"session:one")?
     save_frame(mut r,mut s,view,"pending")?
     // The selected final letter survives submission. Move to its end
     // and append a different value before allowing any receipt query.
@@ -129,7 +129,7 @@ priv fn uncertain_window(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut chann
     let serial = client.draft_revision(s.c,editor)
     watch_result(mut driver,settle,s,0)?
     let retried = checkpoint(mut driver,"window.retried")?
-    gmdata.exact_retry(mut link,s.c,original,receipt)?
+    gmdata.exact_retry(mut link,s.c,original,receipt,"session:one")?
     mounted_step(mut r,mut s,mut channel,mut link,21,pair_field(editor),false)?
     save_guard(s,view)?
     save_assertion(s,receipt,text)?

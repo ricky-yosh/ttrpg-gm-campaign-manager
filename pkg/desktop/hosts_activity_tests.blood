@@ -514,3 +514,167 @@ test "a detached command can only focus an existing Activity panel on the same t
     assert !focus_allowed(s, request) && s.c.panel.pinned && has_panel(s, primary)
     assert_held(s, mut h)
 }
+
+// Repeat one historical move from both dirty Mara editors after the
+// primary Save, including a lost receipt and full rewatch. The secondary
+// conflict must survive each host's local navigation and Back.
+test "J2-U.8 replay twice from each Mara editor while a sibling conflict is unresolved" {
+    provide { ui.WindowHost } {
+        for (width,reconnect) in [(820.0f32,false),(820.0f32,true),(1360.0f32,false),(1360.0f32,true)] {
+            let s = activity_desk(1760.0)?
+            s.height = 1120.0
+            let main = s.active
+            let copy = mara_host(mut s)?
+            s.hosts.entries[1].info.w = width
+            materialize(mut s)
+            let h = hold_display(mut s)?
+            let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+            defer runner.close()
+            let root = ui.Scene.open<Msg>(4096,s.width,s.height)
+            defer root.close()
+            let side = ui.Scene.open<Msg>(4096,width,800.0)
+            defer side.close()
+            root.prefer(.Instant)
+            side.prefer(.Instant)
+            let host = ui.FakeShell {}
+            replay_view(mut s,mut root,mut host,mut runner)
+            side_view(mut s,mut side,mut host,mut runner)
+            let field = mara_body(copy).child("text").child("line/0")
+            side.input_with(mut s,.Focus(field),replay_side,command_input)
+            side.input_with(mut s,.Commit { text:"Side雪X",composed:false },replay_side,command_input)
+            side.input_with(mut s,.Key { key:.Left,mods:ui.Mods { shift:true } },replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert s.active == copy && !gmforms.capture_input(mut s.forms,mut s.c,side)
+            let pending = client.input(s.c,copy)
+            assert pending.anchor == 19 && pending.caret == 18
+            let home = mara_body(main)
+            root.input_with(mut s,.Focus(home.child("text").child("line/0")),command_view,command_input)
+            root.input_with(mut s,.Commit { text:"Main",composed:false },command_view,command_input)
+            replay_view(mut s,mut root,mut host,mut runner)
+            assert s.active == main && !gmforms.capture_input(mut s.forms,mut s.c,root)
+            let edit = mara_save(mut s,1,main)?
+            assert edit.expected.get("npc:mara")? == "1"
+            mara_commit(mut s,edit,reconnect)?
+            activity_move(mut s,"agent",5,5)?
+            activity_move(mut s,"human",6,6)?
+            assert client.command(mut s.c,"Agent Activity")
+            client.pin(mut s.c,true)
+            client.filter(mut s.c,"agent")?
+            resize(mut s)
+            replay_view(mut s,mut root,mut host,mut runner)
+            side_view(mut s,mut side,mut host,mut runner)
+            let .Some(incoming) = client.draft(s.c,copy,"npc:mara") else { fail mismatch() }
+            assert incoming.base.version == "1" && incoming.local.contains("Side雪X")
+            assert incoming.incoming is .Some(row) && row.version == "2" && row.body.contains("Main")
+            assert client.input(s.c,copy) == pending && client.draft(s.c,main,"npc:mara").is_none()
+            let primary = activity_record_type(mut s,mut root,mut host,home,"npc:mara")?
+            let before = root.rect_of(primary)
+            let scroll = root.scroll_of(home)
+            let input = client.input(s.c,main)
+            let drafts = s.c.drafts.clone()
+            let rows = s.c.cache.rows.clone()
+            let .Some(sibling) = s.editors.get_view(copy) else { fail mismatch() }
+            let detached = gmmap.bookmark(sibling.board)
+            assert sibling.back.is_none()
+            let log = client.entries(s.c)
+            assert log.len() == 1 && log[0].revision == 3 && s.c.cache.cursor == 4
+            let group = activity_parent(s.space).child("activity").child("group").index(3)
+            activity_click(mut s,mut root,group.child("inspect"))?
+            replay_view(mut s,mut root,mut host,mut runner)
+            assert replay_label(root,group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+            let destination: u64 = 0
+            for pass in 0..2 {
+                activity_click(mut s,mut root,group.child("show"))?
+                replay_view(mut s,mut root,mut host,mut runner)
+                if pass == 0 { destination = s.active }
+                assert destination != main && destination != copy && s.active == destination
+                assert s.ctx.detail is .Some(detail) && detail.overlay && detail.revision == 3
+                assert s.tab == .Map && replay_count(s) == 1 && s.back.is_some()
+                assert s.c.drafts == drafts && client.input(s.c,copy) == pending
+                assert s.editors.get_view(copy) is .Some(sidebar) && gmmap.bookmark(sidebar.board) == detached &&
+                    sidebar.back.is_none()
+                assert_held(s,mut h)
+            }
+            activity_click(mut s,mut root,group.child("back"))?
+            replay_view(mut s,mut root,mut host,mut runner)
+            assert s.active == main && s.tab == .Records && gmforms.selected(s.forms) == "npc:mara"
+            assert root.focused() == primary && root.rect_of(primary) == before && root.scroll_of(home) == scroll
+            assert root.eph.selection is .Some(sel) && sel.field == primary && sel.anchor == 15 && sel.head == 14
+            assert client.input(s.c,main) == input && s.c.drafts == drafts && client.input(s.c,copy) == pending
+            assert s.editors.get_view(copy) is .Some(sidebar) && gmmap.bookmark(sidebar.board) == detached &&
+                sidebar.back.is_none()
+            assert s.c.cache.rows == rows && s.c.cache.cursor == 4 && s.ordinary.is_none()
+            assert_held(s,mut h)
+            root.input_with(mut s,.Activate(activity_parent(1).child("header").child("actions").child("close")),
+                command_view,command_input)
+            replay_view(mut s,mut root,mut host,mut runner)
+            assert !s.c.panel.open
+            side.input_with(mut s,.Key { key:.Char { ch:'k' },mods:ui.Mods { cmd:true } },replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            side.input_with(mut s,.Commit { text:"Agent Activity",composed:false },replay_side,command_input)
+            side.input_with(mut s,.Key { key:.Enter },replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert s.active == copy && side.focused() == gmactivity.focus_id(activity_parent(1))
+            side.input_with(mut s,.Key { key:.Space },replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert s.c.panel.pinned && s.c.panel.actor == "agent"
+            side.input_with(mut s,.Focus(field),replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert !gmforms.capture_input(mut s.forms,mut s.c,side)
+            let active = client.input(s.c,copy)
+            let original = side.rect_of(field)
+            let offset = side.scroll_of(mara_body(copy))
+            assert active.anchor == 19 && active.caret == 18
+            // Moving the panel between hosts resizes the primary canvas.
+            // Freeze both editor bookmarks before inspecting in the copy.
+            let .Some(mara) = s.editors.get_view(main) else { fail mismatch() }
+            let .Some(map) = s.editors.get_view(destination) else { fail mismatch() }
+            let camera = gmmap.bookmark(mara.board)
+            let other = gmmap.bookmark(map.board)
+            assert mara.back.is_none() && map.back.is_none()
+            side.input_with(mut s,.Activate(group.child("inspect")),replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert replay_label(side,group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+            for _ in 0..2 {
+                side.input_with(mut s,.Activate(group.child("show")),replay_side,command_input)
+                side_view(mut s,mut side,mut host,mut runner)
+                assert s.active == copy && s.tab == .Map && s.back.is_some()
+                // The compact detached toolbar covers the old position.
+                // Keep the coordinates in Activity without panning the map.
+                let visible = width == 1360.0
+                let board = layout_parent(copy).child("workspace").child("map").child("panel").child("canvas")
+                let ghost = board.child("comparison-pin:p")
+                assert s.ctx.detail is .Some(d) && d.overlay == visible && d.revision == 3 && d.movement.is_some()
+                assert replay_label(side,group.child("coordinates")) == "Before (2, 3) · After (5, 5)"
+                let outside = group.child("outside")
+                assert side.a11y.speak(outside).contains("Outside this view") == !visible
+                if !visible {
+                    let .Some(box) = side.rect_of(outside) else { fail mismatch() }
+                    assert box.y >= 0.0 && box.bottom() <= 800.0 && box.h > 0.0 && box.x >= 0.0 && box.right() <= width
+                }
+                assert side.rect_of(ghost.child("before").child("label")).is_some() == visible
+                assert side.rect_of(ghost.child("after").child("label")).is_some() == visible
+                assert side.control(ghost).is_none() && side.control(ghost.child("before")).is_none()
+                assert side.rect_of(board.child("figures").child("pin:p")).is_some()
+                assert s.ctx.view.left == 0.0 && s.ctx.view.top == 0.0 &&
+                    s.ctx.view.right == 64.0 && s.ctx.view.bottom == 64.0
+                assert gmlayout.active(s.layout) == main && gmlayout.host(s.layout,copy) == 2 && replay_count(s) == 1
+                assert s.editors.get_view(main) is .Some(p) && gmmap.bookmark(p.board) == camera && p.back.is_none()
+                assert s.editors.get_view(destination) is .Some(m) && gmmap.bookmark(m.board) == other && m.back.is_none()
+                assert s.c.drafts == drafts && client.input(s.c,main) == input
+                assert_held(s,mut h)
+            }
+            side.input_with(mut s,.Activate(group.child("back")),replay_side,command_input)
+            side_view(mut s,mut side,mut host,mut runner)
+            assert s.active == copy && s.tab == .Records && s.back.is_none() && gmforms.selected(s.forms) == "npc:mara"
+            assert side.focused() == field && side.rect_of(field) == original && side.scroll_of(mara_body(copy)) == offset
+            assert side.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 19 && sel.head == 18
+            assert client.input(s.c,copy) == active && client.input(s.c,main) == input
+            assert s.c.drafts == drafts && s.c.cache.rows == rows && s.c.cache.cursor == 4
+            assert s.editors.get_view(main) is .Some(p) && gmmap.bookmark(p.board) == camera && p.back.is_none()
+            assert s.editors.get_view(destination) is .Some(m) && gmmap.bookmark(m.board) == other && m.back.is_none()
+            assert s.c.panel.selected == 0 && s.ordinary.is_none() && !s.writing && s.privateCall.is_none()
+            assert_held(s,mut h)
+        }
+    }
+}
