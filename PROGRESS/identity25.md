@@ -68,3 +68,26 @@ and `wrapped1`. Compare `dec28/visual/sheets/mara26-loading25c.jpg`,
 with `dec28/visual/mara-scale25b/recording.mp4` (14 frames).
 Independent review covered the split and wide Records views. The
 [open inspector](caption25.md#artwork-comparison) needs a separate check.
+
+## Mounted note selection
+
+After the image, alias and approved name [private checks](portrait25.md),
+change the note and extend the selection one character to the left.
+Activate Expand, Compact, Edit and Done via Rune. At each step
+[compare](../tests/gm/portrait.blood) the actual field focus, selected
+range, body bounds and scroll with the initial unsaved draft. Keep
+Show portrait unavailable, output stopped and the owner at revision 2.
+[Reopen](../tests/native/portrait_window.blood) with the release owner.
+
+On Debian 13 x86-64 with Blood 0.0.25 and build `63790566`,
+`scripts/test.sh --trial gm-offscreen --case portrait-private`
+passed at `8762a025`. Separate verification matched the dirty build
+inputs to that snapshot and the pinned SDK (1,538 files), six
+binaries and driver. In `run-LpjMZ1BZ` the 1180 × 760 captures
+kept the same lower pane across five note states. The test image
+grew from 138 to 183 px wide and returned twice. The earlier five
+preview crops passed the pixel check. Ten driver checks passed.
+See `dec28/studio/portrait-adapt25-{walk2,check3,driver2}.log`.
+
+This does not show pointer or VoiceOver behavior, native resizing
+or an audience frame. Repeat on the [Mac](../tests/native/mac-comparison.md).

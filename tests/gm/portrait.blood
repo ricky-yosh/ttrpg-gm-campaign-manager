@@ -115,4 +115,94 @@ priv fn portrait_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, 
         let observed: Vec<str> = [image,captioned]
         ipc.write(mut driver,wire.result(request,std.json.encode(observed))?,1000)?
     }
+    let anchor = checkpoint(mut driver,"window.portrait-size")?
+    portrait_sizes(mut r,mut s,mut channel,mut link)?
+    ipc.write(mut driver,wire.result(anchor,"{}")?,1000)?
+}
+
+// Stay on the real saved NPC after closing all three inspections.
+// Activation is a Rune accessibility action. No visit to the player
+// display and no edit to a portrait asset belong to this interaction.
+@derive(Copy)
+priv struct PortraitAnchor {
+    body: ui.Rect, picture: ui.Rect, scroll: f32,
+}
+
+priv fn portrait_anchor(mut r: ui.app.Runner<u64, Msg>, s: State, root: ui.Id, step: str)
+    -> PortraitAnchor needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("identity.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("identity.slot") }
+    defer r.restore_slot(index,move w)
+    let portrait = root.child("portrait")
+    let actions = portrait.child("actions")
+    let field = root.child("body").child("text").child("line/0")
+    let .Some(body) = w.session.scene.rect_of(field) else { fail issue("identity.field") }
+    let input = client.input(s.c,s.active)
+    if w.session.scene.focused() != field ||
+        !(w.session.scene.eph.selection is .Some(range) && range.field == field &&
+            range.anchor == input.anchor && range.head == input.caret) { fail issue("identity.selection-$step") }
+    let .Some(picture) = w.session.scene.rect_of(portrait.child("frame").child("picture"))
+        else { fail issue("identity.image") }
+    let editing = step == "edit"
+    let size = actions.child("size")
+    let done = actions.child("edit").child("done")
+    let uiName = if step == "large" { "Compact portrait" } else { "Expand portrait" }
+    if editing != w.session.scene.control(done).is_some() ||
+        editing == w.session.scene.control(size).is_some() ||
+        !editing && !w.session.scene.a11y.speak(size).contains(uiName) ||
+        w.session.scene.control(actions.child("show")).is_some() ||
+        w.session.scene.rect_of(preview_id()).is_some() {
+        fail issue("identity.commands-$step")
+    }
+    if editing {
+        for id in [done,actions.child("edit").child("select"),actions.child("edit").child("remove")] {
+            let .Some(at) = w.session.scene.rect_of(id) else { fail issue("identity.missing") }
+            if w.session.scene.control(id).is_none() || at.x < 0.0 || at.y < 0.0 ||
+                at.right() > 1180.0 || at.bottom() > 760.0 { fail issue("identity.bounds") }
+        }
+    }
+    if s.table.current != stopped() || s.table.route.is_some() || s.table.inspect.is_some() ||
+        s.press.is_some() || s.table.check || s.privateCall.is_some() || s.writing ||
+        s.ordinary.is_some() || !s.ctrl.method.is_empty() || !s.ctrl.trusted || s.c.cache.cursor != 2 ||
+        s.c.drafts.len() != 1 || gmforms.selected(s.forms) != "npc:mara" { fail issue("identity.private") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("identity.directory")
+    let actual = w.sh.pixel_size()
+    if actual.w != 1180 || actual.h != 760 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/portrait-$step.png") { fail issue("identity.capture") }
+    PortraitAnchor { body, picture, scroll:w.session.scene.scroll_of(root.child("body")) }
+}
+
+priv fn portrait_sizes(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log,
+        std.sys.Fs, std.sys.Env, std.os.Libc } fails { contract.Problem } {
+    let editor = s.active
+    let root = layout_parent(editor).child("workspace").child("forms").child("records").child("npc:mara")
+    let field = root.child("body").child("text").child("line/0")
+    let actions = root.child("portrait").child("actions")
+    let size = actions.child("size")
+    let done = actions.child("edit").child("done")
+    mounted_step(mut r,mut s,mut channel,mut link,2,field,false)?
+    watch_input(mut r,mut s,.Focus { id:field })?
+    watch_input(mut r,mut s,.Commit { text:"Unsent", composed:false })?
+    watch_input(mut r,mut s,.Key { key:.Left, mods:ui.Mods { shift:true } })?
+    mounted_step(mut r,mut s,mut channel,mut link,2,size,false)?
+    let input = client.input(s.c,editor)
+    let drafts = s.c.drafts.clone()
+    if input.anchor != input.caret+1 || !(client.draft(s.c,editor,"npc:mara") is .Some(d) &&
+        d.local.contains("Unsent") && d.base.version == "2" && d.incoming.is_none()) {
+        fail issue("identity.input")
+    }
+    let base = portrait_anchor(mut r,s,root,"note")?
+    for step in ["large","compact","edit","done"] {
+        let id = if step == "edit" { actions.child("edit") } else if step == "done" { done } else { size }
+        watch_input(mut r,mut s,.Activate { id })?
+        mounted_step(mut r,mut s,mut channel,mut link,2,if step == "edit" { done } else { size },false)?
+        let next = portrait_anchor(mut r,s,root,step)?
+        if editor != s.active || s.c.drafts != drafts || client.input(s.c,editor) != input ||
+            next.body != base.body || next.scroll != base.scroll { fail issue("identity.anchor-$step") }
+        if step == "large" || step == "edit" {
+            if next.picture.h <= base.picture.h || next.picture.w <= base.picture.w { fail issue("identity.zoom-$step") }
+        } else if next.picture != base.picture { fail issue("identity.compact-$step") }
+    }
 }

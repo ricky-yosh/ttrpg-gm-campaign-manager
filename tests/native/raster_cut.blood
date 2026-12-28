@@ -1,0 +1,117 @@
+namespace trial;
+
+// Only the staged lab owner has this barrier. A pickup token follows
+// dequeue of a validated command. The second token follows disposal
+// or dispatch of the completed result on the foreground owner thread.
+priv fn raster_pickup(mut t: Trial, args: Vec<str>, binding: J) -> Job needs { OS, std.sys.Fs, std.sys.Env } {
+    let child = start_scoped_cli(t,args,binding.raw(),strings(binding.get("capabilities")))
+    assert t.owner.output.line_by(32,now()+10000) == "raster\n" && child.alive()
+    event("raster-barrier",word("picked"))
+    child
+}
+priv fn raster_release(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    send(t.owner.input,"+")
+    assert t.owner.output.line_by(32,now()+10000) == "consumed\n"
+    event("raster-barrier",word("consumed"))
+}
+
+priv fn raster_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,.Lab,false)
+    t.lab = probe("raster-owner")
+    t.raster_gate = true
+    t.launch()
+    let rows = clue_rows(mut t).put("map:mill",extent(256,128).s("name","Watermill"))
+    t.disconnect()
+    t.ensure_editor()
+    let versions = t.control.call("record.eligibility",seed_edit(t.binding,"seed",rows)).get("versions")
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let strip = unhex("50360a3320310a3235350aff000000ff000000ff")
+    admit_source(mut t,mut versions,"source:strip","",strip,strip,3,1)
+    art_step(mut t,mut versions,"layer.create","left",mill_layer("layer:left","terrain","left"),[])
+    let proof = publish_and_pause(mut t).only(["generation","stage","digest"])
+    let held = t.control.call("presenter.review",proof)
+    assert held.yes("reviewed") && !held.yes("stale") && held.text("mode") == "paused"
+
+    let before = art_rows(mut t)
+    let assets = inventory(t.path)
+    let activity = t.editor.get("activity.list")
+    let stack = t.editor.get("history.status")
+    let head = t.editor.get("state.head")
+    let brush = seam_stroke("layer:left").s("source","source:strip")
+    let refs: Vec<str> = ["tile:left_0_0","tile:left_1_0"]
+    let params = art_request(t,versions,"paint-a",brush,refs)
+    let args = art_alias("terrain.paint",params,t.root)
+    let scope = art_grant("terrain.paint",params,before,"")
+    let a = t.control.call("access.grant",scope)
+    let b = t.control.call("access.grant",scope)
+    let old = a.get("binding")
+    let fresh = b.get("binding")
+    let caps = strings(old.get("capabilities"))
+    assert a.text("caller") != b.text("caller") && caps == strings(fresh.get("capabilities"))
+
+    let first = raster_pickup(mut t,args,old)
+    let _ = t.control.call("access.revoke",a.only(["caller"]))
+    assert t.editor.get("state.head") == head && t.status() == held
+    raster_release(mut t)
+    let interrupted = first.finish()
+    assert interrupted.err == ""
+    let uncertain = interrupted.machine("write.uncertain")
+    assert uncertain.keys() == ["error"] && uncertain.get("error").get("data") ==
+        audit_error("write.uncertain").s("retry","query_receipt")
+    event("raster-cut",word("write.uncertain"))
+    let _ = audit_cli(t,args,old.raw(),caps,"access.denied")
+    let _ = audit_cli(t,["receipt","paint-a"],old.raw(),caps,"access.denied")
+    assert t.editor.get("state.head") == head && t.editor.get("activity.list") == activity
+    assert t.editor.get("history.status") == stack && art_rows(mut t) == before
+    assert t.editor.call("receipt.get",by_key("paint-a")) == obj().put("receipt",J {})
+    assert inventory(t.path) == assets && t.status() == held
+    t.preview(proof,plane(B,2))
+    t.quiet()
+
+    // A fresh command under a different caller is allowed. A matching
+    // retry must resolve the receipt without entering the worker again.
+    let other = art_alias("terrain.paint",params.s("key","paint-b"),t.root)
+    let second = raster_pickup(mut t,other,fresh)
+    assert t.editor.get("state.head") == head
+    raster_release(mut t)
+    let complete = second.finish()
+    assert complete.err == ""
+    let receipt = complete.machine("")
+    let next = decimal(head.text("revision"))+1
+    assert receipt.text("revision") == "$next" && receipt.text("key") == "paint-b" && receipt.yes("undoable")
+    assert audit_cli(t,other,fresh.raw(),caps,"") == receipt
+    assert audit_cli(t,["receipt","paint-b"],fresh.raw(),caps,"").get("receipt") == receipt
+    let keys = strings(activity.get("groups").column("key"))
+    keys.push("paint-b")
+    let groups = t.editor.get("activity.list")
+    assert !groups.yes("more") && groups.get("groups").column("key") == words(keys)
+    let undo = strings(stack.get("undo"))
+    undo.push("paint-b")
+    assert t.editor.get("history.status") == stacks(undo,[])
+    assert t.editor.get("state.head") == head.s("revision","$next")
+    strip_read(mut t,receipt.get("versions"),"left",.First,"authorized")
+    let saved = art_rows(mut t)
+    let _ = t.control.call("access.revoke",b.only(["caller"]))
+    let _ = audit_cli(t,other,fresh.raw(),caps,"access.denied")
+    assert t.status() == held
+    t.preview(proof,plane(B,2))
+    t.quiet()
+    t.end_view()
+    assert t.stop().is_empty()
+
+    t.raster_gate = false
+    t.lab = "${dev()}/campaign-lab-owner"
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted") && t.status().text("mode") == "stopped"
+    assert t.editor.get("state.head") == head.s("revision","$next") && t.editor.get("activity.list") == groups
+    assert t.editor.get("history.status") == empty_history() && art_rows(mut t) == saved
+    assert t.editor.call("receipt.get",by_key("paint-a")) == obj().put("receipt",J {})
+    t.editor.deny("receipt.get",by_key("paint-b"),"access.denied")
+    for stale in [old,fresh] {
+        let _ = audit_cli(t,["receipt","paint-b"],stale.raw(),caps,"access.denied")
+    }
+    strip_read(mut t,receipt.get("versions"),"left",.First,"reopened")
+    assert t.stop().is_empty()
+    event("raster-reopened",word("$next"))
+}

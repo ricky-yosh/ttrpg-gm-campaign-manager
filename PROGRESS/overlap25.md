@@ -53,3 +53,31 @@ logs `driver1`, `attempt1`, `confirm1`, `full1` and `confirm2`.
 This does not measure scaled edges or the [visible Mac editor](../docs/architecture/map-art-checks.md#visible-map-editing).
 Keep [Watermill reorder and stale review](../docs/architecture/map-art-checks.md#player-pixels),
 terrain paint, physical display and native import checks separate.
+
+## Refuse a copy and retry
+
+For [J1-S.10](../docs/architecture/storage-checks.md#cli-artwork-and-backup)
+run the full `scripts/test.sh --trial media` on the same Linux host
+with [matched builds](read-cut25.md#two-readers-two-orders). Use
+[one disposable package per format](../tests/native/media.blood).
+Allow addressed export of the attached PNG, JPEG and P6 with the
+export capability. A read capability alone must yield no file.
+Reimport the PNG. Keep the JPEG’s canonical P6 and original P6 exact.
+
+Close the owner. For both backup and restore, twice refuse an occupied
+destination and twice limit the release CLI child to 1,024 bytes
+per file. Require `storage.write_failed`, no new entries, and
+unchanged source, occupied folder and neighboring private stage.
+Retry normally, inspect the restored bytes and reject the old
+epoch. The file limit does not identify the failing system call.
+[Vault faults](../tests/native/vault.blood) target individual steps.
+
+`0f0addf5` passed all eight cases including the overlap trial.
+`gm-qual25/build/evidence/native/run-qieMK5TG` names the dirty
+parent. Matched 97 source hashes to this snapshot, five binaries,
+driver and 4,741 events. Verified twelve occupied and twelve limited
+attempts over three formats. Independent layer calculations and the
+two player planes matched through each restore. Driver 10/10.
+See `dec28/studio/media-recovery25-{all3,check3,driver3}.log`.
+[Restricted grants](read-cut25.md) and visible Mac export have
+separate checks. This run supplies no physical display evidence.

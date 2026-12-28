@@ -29,6 +29,11 @@ priv fn maximize_walk() -> Vec<WalkPhase> {
             .Click(note_pane().child("browser").child("index").child("session:twelve").child("action")),
             .Click(split_note()), .Type("Keep this draft."), .Capture("max-note"),
             .Resize(960,660), .Capture("max-compact-note"), .Resize(1180,760), .Capture("max-note-back"),
+            // Shift-Left selects the final character. Deliver marked
+            // input to the mounted field and resize before canceling it.
+            .Key(63234,2), .Preedit("ゆき"), .Capture("max-mark"),
+            .Resize(960,660), .Capture("max-mark-small"), .Resize(1180,760), .Capture("max-mark-back"),
+            .Preedit(""), .Capture("max-range"), .Key(63235,0), .Capture("max-unmarked"),
             .Click(axis), .Capture("max-vertical"), .Click(axis), .Capture("max-horizontal"),
             .Click(root.child("heading").index(2).child("tabs").child("tab-3")), .Capture("max-split"),
             .Key('k',1), .Type("Maximize"), .Capture("max-search"), .Key(13,0),
@@ -90,7 +95,8 @@ priv fn maximize_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem
 }
 
 priv fn writing_split(name: str) -> bool {
-    name == "max-note" || name == "max-compact-note" || name == "max-note-back"
+    name == "max-note" || name == "max-compact-note" || name == "max-note-back" ||
+        name.starts_with("max-mark") || name == "max-range" || name == "max-unmarked"
 }
 
 priv fn rotating_split(name: str) -> bool { name == "max-vertical" || name == "max-horizontal" }
@@ -100,12 +106,14 @@ priv fn editor_fit(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let tools = panel.child("dock").child("tools")
     let axis = tools.child("orientation").child("action")
     let more = tools.child("more")
+    if rotating_split(name) && scene.focused() != axis { fail issue("probe.tool-focus-$name") }
     let vertical = name == "max-vertical"
     let .Some(canvas) = scene.rect_of(panel.child("canvas")) else { fail issue("probe.no-board") }
     let .Some(bar) = scene.rect_of(tools) else { fail issue("probe.no-tools") }
     let .Some(note) = scene.rect_of(split_note()) else { fail issue("probe.no-note") }
-    let width: f32 = if name == "max-compact-note" { 960.0 } else { 1180.0 }
-    let height: f32 = if name == "max-compact-note" { 660.0 } else { 760.0 }
+    let compact = name == "max-compact-note" || name == "max-mark-small"
+    let width: f32 = if compact { 960.0 } else { 1180.0 }
+    let height: f32 = if compact { 660.0 } else { 760.0 }
     let label = if vertical { "Use Horizontal tools" } else { "Use Vertical tools" }
     if (bar.h > bar.w) != vertical || bar.x < canvas.x || bar.y < canvas.y ||
         bar.right() > canvas.right() || bar.bottom() > canvas.bottom() ||
@@ -119,7 +127,16 @@ priv fn editor_fit(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     }
     let save = note_pane().child("session:twelve").child("status").child("actions").child("save")
     let .Some(button) = scene.rect_of(save) else { fail issue("probe.no-save") }
-    if !scene.a11y.speak(save).contains("Save") || scene.control(save).is_none() { fail issue("probe.save-label") }
+    let .Some(node) = scene.a11y.node(save) else { fail issue("probe.no-save-node") }
+    if !scene.a11y.speak(save).contains("Save") { fail issue("probe.save-label") }
+    if name.starts_with("max-mark") {
+        if scene.control(save).is_some() || (node.flags & ui.DISABLED) == 0 ||
+            !scene.a11y.speak(save).contains("Finish entering text before saving.") {
+            fail issue("probe.composing-save")
+        }
+    } else if scene.control(save).is_none() || (node.flags & ui.DISABLED) != 0 {
+        fail issue("probe.enabled-save")
+    }
     for b in [note,button] {
         if b.x <= canvas.right() || b.y < 0.0 || b.w <= 0.0 || b.h <= 0.0 || b.right() > width ||
             b.bottom() > height { fail issue("probe.edit-bounds-$name") }
@@ -128,7 +145,8 @@ priv fn editor_fit(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
 
 priv fn maximize_frame(s: State, sample: WalkObservation) -> bool {
     let name = sample.frame
-    let small = name == "max-small" || name == "max-resized" || name == "max-compact-note"
+    let small = name == "max-small" || name == "max-resized" ||
+        name == "max-compact-note" || name == "max-mark-small"
     let width = if small { 960u64 } else { 1180u64 }
     let height = if small { 660u64 } else { 760u64 }
     // The visible Mac walk can have two backing pixels per point.
@@ -141,7 +159,8 @@ priv fn maximize_frame(s: State, sample: WalkObservation) -> bool {
         s.c.reduced != (name == "max-reduced" || name == "max-still" || name == "max-input") ||
         s.layout.tree.splits.len() != 1 || s.layout.tree.panes.len() != 2 { return false }
     if writing_split(name) || name == "max-input" {
-        return s.active == 7 && s.tab == .Records && s.typing && sample.caret == 16 && sample.anchor == 16 &&
+        let expected = if name.starts_with("max-mark") || name == "max-range" { 15u64 } else { 16u64 }
+        return s.active == 7 && s.tab == .Records && s.typing && sample.caret == expected && sample.anchor == 16 &&
             sample.revision == (if writing_split(name) { 1u64 } else { 2u64 })
     }
     if s.active != 4 || s.tab != .Map || gmmap.selected(s.board) != "map:ford" ||
@@ -184,7 +203,10 @@ priv fn compare_split(mut saved: Option<SplitWitness>, s: State, sample: WalkObs
         return
     }
     let .Some(base) = saved.take() else { fail issue("probe.missing-split") }
-    if base.drafts != s.c.drafts || base.editor != client.input(s.c,7) { fail issue("probe.note-$name") }
+    let expected = base.editor.clone()
+    if name.starts_with("max-mark") { expected.composition = "ゆき" }
+    if name.starts_with("max-mark") || name == "max-range" { expected.caret = 15 }
+    if base.drafts != s.c.drafts || expected != client.input(s.c,7) { fail issue("probe.note-$name") }
     if name == "max-input" { return }
     if writing_split(name) || rotating_split(name) {
         let notes = layout_bounds(s,7) ?? fail issue("probe.note-geometry-$name")
@@ -197,7 +219,7 @@ priv fn compare_split(mut saved: Option<SplitWitness>, s: State, sample: WalkObs
             if s.focus != split_note() || gmmap.selected(peer.board) != "map:ford" ||
                 gmmap.view(peer.board,s.c).left <= 24.0 { fail issue("probe.note-camera-$name") }
             let tree = base.tree.clone()
-            if name == "max-compact-note" {
+            if name == "max-compact-note" || name == "max-mark-small" {
                 if map.w >= base.map.w || notes.w >= base.notes.w { fail issue("probe.note-compact") }
                 tree.main = s.layout.tree.main.clone()
             } else if map != base.map || notes != base.notes || base.camera != .Some(gmmap.bookmark(peer.board)) {

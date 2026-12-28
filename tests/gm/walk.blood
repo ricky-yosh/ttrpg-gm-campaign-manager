@@ -15,6 +15,7 @@ priv enum Interaction {
     VisitCard(ui.Id,bool)
     TabTo(ui.Id)
     Type(str)
+    Preedit(str)
     Key(i32,u32)
     Resize(u32,u32)
     Scale(u64)
@@ -133,7 +134,7 @@ priv fn pointer(w: ui.app.WindowSlot<u64, Msg>, id: ui.Id, click: bool) -> str
     "$verb $label ($x,$y in 1/16 pt)"
 }
 
-priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
+priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interaction) -> str
     needs { ui.WindowHost } fails { contract.Problem } {
     let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
     let slot = r.take_slot(index)
@@ -183,6 +184,13 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
         .Type(text) => {
             for c in text.chars() { post(w.sh, ui.engine.EV_TEXT, 0, 0, c.to_i32())? }
             "Type $text"
+        }
+        .Preedit(text) => {
+            // Rune's raw host event expects the OS to supply preedit
+            // bytes. Exercise the same decoded input without a fake IME.
+            w.session.scene.input_with(mut s,.Preedit { text:text.clone(), cursor_start:0,
+                cursor_end:text.len().to_u32() },render,handle)
+            "Preedit ${text.len()} bytes"
         }
         .Key(ch,mods) => {
             post(w.sh, ui.engine.EV_KEY, mods, ch, 0)?
@@ -625,7 +633,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 // be focused directly by the test or supplied by the driver.
                 let order: Vec<u64> = []
                 loop {
-                    let input = send_input(mut r, action)?
+                    let input = send_input(mut r, mut s, action)?
                     advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
@@ -640,7 +648,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
                 continue
             }
-            let input = send_input(mut r, action)?
+            let input = send_input(mut r, mut s, action)?
             if action is .Until(target) { revision = target }
             let witness = Witness.None
             if action is .Save(_,target) {

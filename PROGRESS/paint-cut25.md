@@ -58,4 +58,53 @@ before revocation. No post-restart right to read them was granted.
 391 events, 16 CLI calls and six paused leases. See
 `dec28/studio/source-cut25-{case3,proof3,driver3}.log`. Keep
 [transparent reimport](../docs/architecture/source-art.md#transparent-import-checks)
-and a real in-flight terrain job separate.
+and [in-flight terrain](#revoke-a-moving-job) separate.
+
+## Revoke a moving job
+
+A [lab-only barrier](../tests/gm/raster_witness.blood) holds the
+paint worker immediately after pickup. It emits a second marker after
+the owner processes the result. The [staging script](../scripts/trial-probe.sh)
+inserts those two points in a disposable copy. The ordinary CLI and
+the normal owner dispatch and renderer are unchanged.
+
+In [raster-cut](../tests/native/raster_cut.blood), revoke the first
+caller after pickup. Its connection closes. The CLI reports
+`write.uncertain` because it lost the response. The owner drops the
+result. Confirm no receipt, new assets, rows, history or Activity
+change. A different caller issues a fresh command. Check one revision,
+one Undo entry, an identical retry and both tiles against the stroke
+oracle. Revoke again and reopen with the uninstrumented lab owner.
+No revoked caller may read the receipt. A stays paused and reviewed
+B stays unchanged until Stop.
+
+On Debian 13 x86-64, Blood 0.0.25 with build `63790566`,
+`scripts/test.sh --trial service --case raster-cut` passed at
+`40f441e0` in `WXeHXIUq`. After dropping an unused driver capability,
+all 19 service cases passed at `bf358fef` in `J6bHIgpO`. Ten driver
+checks passed. The second check bound 1,518 source files, seven
+binaries, driver and 15,526 events. Recomputed both 131,082-byte
+tiles independently at revision 8 and after restart. See
+`dec28/studio/raster-cut25-{case1,check1,all2,check2,driver2}.log`.
+
+Still open under [J1-M.13](../docs/architecture/map-art-checks.md#stroke-oracle)
+are the full fault and limit comparisons. Repeat [J2-S.11](../docs/architecture/map-access.md#scoped-map-checks)
+per operation with a visible Mac and player observer.
+
+## Joined with media and private input
+
+On the same Debian profiles, `d868d9b8` passed the eight
+[media cases](overlap25.md#refuse-a-copy-and-retry) in `2AWylhes`.
+`QLinO640` passed `gm-offscreen` cases [maximize](maximize25.md#marked-input),
+[portrait-private](identity25.md#mounted-note-selection) and
+[record-review](read-card25.md#lose-the-subscription). Checked
+1,540 GM and 98 media source inputs. Both runs used the same driver
+and matched its manifest against the snapshot. All ten driver tests passed.
+
+The identical tree `e183a165` passed `service` cases `source-cut`
+and `raster-cut` in `Ej5IltcK`. Matched 1,520 inputs, seven
+binaries and driver. Rechecked all 898 events for order, both
+cold revisions, exact new tile digests and held Presenter state.
+See `dec28/studio/join-raster-input25-` logs `check1`, `bound1`,
+`media-proof1` and `driver1`. Keep the [Linux glyph failure](maximize25.md#marked-input),
+Mac and projector qualifications open.

@@ -13,6 +13,7 @@ pub struct Trial {
     mode: Launch = .Lab,
     debug: bool = true,
     collect_fault: bool = false,
+    raster_gate: bool = false,
     owner: Job = Job {},
     window_probe: bool = false,
     window: Job = Job {},
@@ -90,7 +91,7 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         cmd.pass.push(child)
     }
     t.owner = cmd.start()
-    t.owner.close_in()
+    if !t.raster_gate { t.owner.close_in() }
     for fd in cmd.pass { close(fd) }
     send(clients[18],"${t.key}\n")
     t.routes = clients.slice(2,18)

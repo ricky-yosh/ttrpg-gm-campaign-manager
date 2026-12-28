@@ -59,7 +59,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
         "media" => ["transfer","readers","staged","backup","png","jpeg","ppm","alpha-overlap"],
         "collection" => ["cleanup-and-rollback"],
-        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","access-cut","read-cut","placement-cut","source-cut","map-art","stroke-pixels","stroke-fork","preview"],
+        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","access-cut","read-cut","placement-cut","source-cut","raster-cut","map-art","stroke-pixels","stroke-fork","preview"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
         "generated" => generated_cases(),
@@ -213,6 +213,10 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if (suite == "gm-offscreen" || suite == "gm-visible") && selected.contains("artwork-loss") {
         paths.push("trials/collection")
         assert stat(probe("collection")).kind == .File
+    }
+    if suite == "service" && selected.contains("raster-cut") {
+        paths.push("trials/raster-owner")
+        assert stat(probe("raster-owner")).kind == .File
     }
     if suite == "gm-offscreen" && selected.contains("watch-overflow") {
         paths.push("trials/pressure-owner")
