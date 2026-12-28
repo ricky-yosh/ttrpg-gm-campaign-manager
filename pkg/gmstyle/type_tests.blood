@@ -11,3 +11,26 @@ test "Sea Glass document headings resolve to a registered host family on the pri
         assert sh.font(face, document_family(), ui.FACE_BOLD)
     }
 }
+
+test "Sea Glass reading measure follows local room, type scale and state independently" {
+    let t = sea_glass(Preferences { contrast:true, reduced:true })
+    let compact = page_theme(t,450.0,900.0)
+    let low = page_theme(t,1440.0,400.0)
+    let full = page_theme(t,1440.0,850.0)
+    let large = page_theme(sea_glass(Preferences { scale:2.0 }),1440.0,850.0)
+    let middle = page_theme(t,1080.0,720.0)
+    for role in [Role.Document,.Section,.Reading,.Link,.Caption] {
+        let normal = appearance(t,role)
+        let roomy = appearance(full,role)
+        assert normal.font == appearance(compact,role).font && normal.font == appearance(low,role).font
+        assert normal.font.size_pt < appearance(middle,role).font.size_pt
+        assert appearance(middle,role).font.size_pt < roomy.font.size_pt
+        assert roomy.font.face == normal.font.face && roomy.color == normal.color
+        assert appearance(large,role).font.size_pt == roomy.font.size_pt * 2.0
+    }
+    assert appearance(full,.Disabled).font.size_pt == appearance(full,.Link).font.size_pt
+    assert appearance(full,.Button).font == appearance(t,.Button).font
+    assert page_gap(full) > page_gap(t)
+    sync(mut middle,t)
+    assert appearance(middle,.Document).font == appearance(t,.Document).font
+}

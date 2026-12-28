@@ -287,6 +287,7 @@ test "UX-29 session reading groups separated hard lines without editing private 
         let .Some(row) = scene.slab.shown.find(detail) else { fail invalid() }
         assert scene.slab.shown.style[lead].font == gmstyle.appearance(t,.Section).font
         assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
+        assert scene.a11y.node(title) is .Some(plain) && plain.role is .Label
         assert scene.a11y.speak(title).contains(a.s.form.fields.get("text")?[i].value)
         assert scene.a11y.speak(detail).contains(a.s.form.fields.get("text")?[i+1].value)
         let .Some(start) = scene.rect_of(title) else { fail invalid() }
@@ -425,4 +426,52 @@ priv fn reading_width(scale: f32) fails { contract.Problem } {
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
     assert scene.rect_of(records_root().child("browser")).is_some() && scene.rect_of(prose).is_none()
     assert value(a.s.form,"text") == text && a.c.drafts == draft && !a.sent
+}
+
+test "D31a private reading uses the full page hierarchy on a wide pane without resizing its neighbors" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    local(mut a,type_text("name","The Midnight Crossing"))?
+    local(mut a,type_text("text","At the mill\nMara watched the wheel.\n\nNext session\nAsk about the ferry."))?
+    local(mut a,.Document)?
+    let draft = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(1536,1520.0,840.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true,contrast:true })
+    let file = records_root().child("session:s")
+    let title = file.child("identity").child("title").child("heading")
+    let body = file.child("body")
+    let prose = body.child("page").child("prose")
+    let link = preview_links(a.s)[0].node
+    let label = body.child("page").child("references").child("link/npc:ash").child("record").child("label")
+    for width in [1520.0f32,440.0,1520.0] {
+        configure(mut a.s,t,width,840.0)
+        scene.input_with(mut a,.Resize { width,height:840.0 },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(name) = scene.slab.shown.find(title) else { fail invalid() }
+        let .Some(lead) = scene.slab.shown.find(prose.child("notes")) else { fail invalid() }
+        let .Some(line) = scene.slab.shown.find(prose.child("notes/1")) else { fail invalid() }
+        let .Some(refLabel) = scene.slab.shown.find(label) else { fail invalid() }
+        let .Some(row) = scene.rect_of(link) else { fail invalid() }
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        assert scene.a11y.node(title) is .Some(doc) && doc.role is .Heading
+        assert scene.a11y.node(prose.child("notes")) is .Some(paragraph) && paragraph.role is .Label
+        let size = scene.slab.shown.style[name].font
+        let heading = scene.slab.shown.style[lead].font
+        let text = scene.slab.shown.style[line].font
+        let ink = scene.slab.shown.style[refLabel].font
+        if width > 1000.0 {
+            assert size.size_pt >= 44.0 && size.face == ui.FACE_USER
+            assert heading.size_pt >= 30.0 && heading.face == size.face
+            assert text.size_pt >= 20.0 && text.size_pt < heading.size_pt && ink.size_pt >= 18.0
+            assert scene.a11y.speak(title).contains("The Midnight Crossing")
+        } else {
+            assert text == gmstyle.appearance(t,.Reading).font && heading == gmstyle.appearance(t,.Section).font
+        }
+        assert row.x >= area.x && row.right() <= area.right() && scene.control(link).is_some()
+        assert gmstyle.appearance(t,.Reading).font.size_pt == 16.0 && a.c.drafts == draft && !a.sent
+    }
 }

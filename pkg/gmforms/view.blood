@@ -87,7 +87,8 @@ priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, 
     }
     // Keep the title and keyboard target stationary during Follow. Long
     // titles remain readable in full in the scrolling name field below.
-    let title = gmstyle.appearance(t, .Document)
+    let title = gmstyle.appearance(page_type(s), .Document)
+    if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Document) }
     if v.measure_text(name, title.font) > space { title = gmstyle.appearance(t, .Section) }
     if space < 140.0 * t.scale && v.measure_text(name, title.font) > space {
         title.font = ui.Font.sized(gmstyle.appearance(t, .Reading).font.size_pt, title.font.face)

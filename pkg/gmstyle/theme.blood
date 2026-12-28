@@ -39,6 +39,7 @@ pub struct Theme {
     pub gap: f32,
     pub control: f32,
     priv colors: Palette,
+    priv page: f32 = 0.0,
 }
 
 // Rune owns the base colors. The remaining colors describe private GM
@@ -92,7 +93,7 @@ pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
 
 /// Parked editors may have missed a change to either source while hidden.
 pub fn sync(mut current: Theme, source: Theme) {
-    if current.prefs != source.prefs || current.metrics != source.metrics {
+    if current.prefs != source.prefs || current.metrics != source.metrics || current.page != source.page {
         current = source.clone()
     }
 }
@@ -137,13 +138,27 @@ pub fn fog_color(t: Theme, live: bool) -> ui.Color {
     t.colors.base.text.with_alpha(if live { 1.0 } else { 0.56 })
 }
 
+/// A document can spend extra space on type without scaling the controls
+/// or a neighboring editor. Use the available pane, never screen pixels.
+pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
+    let space = std.f32.min((width - 720.0) / 720.0, (height - 440.0) / 360.0)
+    let result = t.clone()
+    result.page = std.f32.clamp(space, 0.0, 1.0)
+    result
+}
+
+pub fn page_gap(t: Theme) -> f32 { t.gap * (1.0 + 0.5 * t.page) }
+
 /// Resolve each role locally without mutating the next sibling's appearance.
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
     let point: f32 = match role {
-        .Document => 28.0
-        .Title | .Section => 20.0
+        .Document => 28.0 + 24.0 * t.page
+        .Section => 20.0 + 14.0 * t.page
+        .Title => 20.0
         .Brand => 17.0
-        .Reading => 16.0
+        .Reading => 16.0 + 6.0 * t.page
+        .Link | .Disabled => 13.0 + 7.0 * t.page
+        .Caption => 13.0 + 3.0 * t.page
         .Text | .Field => 14.0
         _ => 13.0
     }

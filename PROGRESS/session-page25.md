@@ -34,7 +34,24 @@ Use Blood 0.0.25 x86-64 and disposable data. Keep
   Local text, paused pixels and reviewed Next survived. The video pads
   the right edge by one pixel for H.264. This is capture cadence.
 
-The title and text are undersized and the directory shifts the page
-on Edit. Keep visual acceptance open. Repeat the [split](reading25.md),
+## Page typography
+
+On the first comparison the heading was only 28 points at 1585 × 992.
+The wide test caught that at `fa952879`. The [shared page type](../pkg/gmstyle/theme.blood)
+now uses pane width and height, then applies the GM's scale. At full room
+it sets the heading to 52, sections to 34 and text to 22 points at 1×.
+Compact panes keep the original measure. Link states share a text size.
+Visual emphasis on plain lines never supplies heading semantics.
+
+At `cc422286` the [type](../pkg/gmstyle/type_tests.blood) and
+[Records](../pkg/gmforms/prep_tests.blood) run passed 79 selected tests
+directly and through `scripts/test.sh`
+(`dec28/studio/sheet-type25-fit2` and `sheet-type25-wrapped1`). Compare `sheets/session-read25d.jpg`
+and `session-page25d/recording.mp4` under `dec28/visual`. The left image
+is the design reference. The right and the 17 recorded frames use the
+synthetic fixture above, with its own prose, links, selection and draft.
+
+The directory still shifts the page on Edit and the mode action sits
+too low. Keep visual acceptance open. Repeat the [split](reading25.md),
 [Mac and VoiceOver walk](../docs/architecture/record-checks.md)
 and independent projector checks.

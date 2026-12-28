@@ -22,7 +22,7 @@ priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move
 }
 
 priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let t = s.theme
+    let t = page_type(s)
     if kind(s.form.base.id) == "note" {
         note_parent(s, c, mut v, send)
     }
@@ -42,7 +42,7 @@ priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
 // typographic emphasis, never invented metadata, a link or a public
 // annotation. Leave a single paragraph and its accessible name intact.
 priv fn read_notes<M>(s: State, mut v: ui.View<M>) {
-    let t = s.theme
+    let t = page_type(s)
     let .Some(lines) = s.form.fields.get_view("text") else { return }
     let separated = for i in 1..lines.len() {
         if i+1 < lines.len() && lines[i].value.trim().is_empty() { break true }
