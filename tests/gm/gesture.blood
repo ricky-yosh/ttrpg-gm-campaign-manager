@@ -16,8 +16,28 @@ priv fn bridge_rgb(pattern: str) -> str {
     std.enc.hex_32(std.crypto.sha256("RGB8/4/4/$pixels"))
 }
 
-priv fn bridge_picture(picture: Picture) -> bool {
-    !picture.id.is_none() && picture.width == 4 && picture.height == 4 && picture.pixels.is_empty()
+// Compare uploaded digests independently of the driver and renderer.
+// One symbol here is one pixel in the synthetic 16 × 16 Bridge.
+priv fn snap_digest(reveal: bool, phase: str) -> str {
+    let pattern = ""
+    for row in 0..16 {
+        if reveal {
+            pattern.push(if phase == "exposed" || (phase == "final" && row < 8) {
+                "OOOOOOOOOOOOOOOO"
+            } else { "FFFFFFFFFFFFFFFF" })
+        } else if row == 3 && phase != "exposed" {
+            pattern.push(if phase == "final" { "OOOOOOOTFFFFFFFF" } else { "OOOTOOOOFFFFFFFF" })
+        } else {
+            pattern.push(if row < 4 { "OOOOOOOOFFFFFFFF" } else { "FFFFFFFFFFFFFFFF" })
+        }
+    }
+    let rgb = pattern.replace("O","000000").replace("T","00665e").replace("F","112c2d")
+    std.enc.hex_32(std.crypto.sha256("RGB8/16/16/$rgb"))
+}
+
+priv fn bridge_picture(name: str, picture: Picture) -> bool {
+    let size: u64 = if name.contains("-snap-") { 16 } else { 4 }
+    !picture.id.is_none() && picture.width == size && picture.height == size && picture.pixels.is_empty()
 }
 
 priv fn bridge_canvas(s: State) -> ui.Id {
@@ -43,10 +63,23 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
     if line.is_some() != (distance != 0) || tag.is_some() != (distance != 0) {
         fail issue("gesture.annotation")
     }
+    // A gesture has one tool. At fit the brush tag must be visible,
+    // but a zoomed stamp can fill the canvas and leave no label room.
+    let mode = canvas.child("brush-mode").child("label")
+    let brush = w.session.scene.rect_of(mode)
+    let fog = name.starts_with("live-reveal") && gmmap.capturing(s.board)
+    if brush.is_some() && (!fog || line.is_some() || tag.is_some() ||
+        !w.session.scene.a11y.speak(mode).contains("Live reveal")) { fail issue("gesture.mode") }
+    if name.starts_with("live-reveal-snap-") && fog &&
+        (!w.session.scene.a11y.speak(bar.child("state")).contains("Reveal") ||
+        (name.contains("-fit") && brush.is_none())) { fail issue("gesture.brush") }
     if distance != 0 {
         if gmmap.live_distance(s.board) != .Some(distance) ||
             !w.session.scene.a11y.speak(bar.child("state")).contains("$distance px") ||
             w.session.scene.control(bar.child("cancel")).is_none() { fail issue("gesture.ruler") }
+    } else if name.starts_with("live-move-snap-") && phase == "first" {
+        if gmmap.live_distance(s.board) != .Some(0) ||
+            !w.session.scene.a11y.speak(bar.child("state")).contains(" 0 px") { fail issue("gesture.stationary") }
     } else if w.session.scene.a11y.speak(bar.child("state")).contains(" px") { fail issue("gesture.leftover") }
     if gmmap.capturing(s.board) && w.session.scene.control(bar.child("cancel")).is_none() {
         fail issue("gesture.cancellation")
@@ -71,6 +104,12 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
             else if name.ends_with("-escape") { "Live gesture cancelled." }
             else { "Live edit saved · Revision 3" }
         if release_busy(s) || s.notice != outcome || message != outcome { fail issue("gesture.confirmation") }
+    }
+    if name.contains("-snap-") && (phase == "pressed" || phase == "first" ||
+        phase == "second" || phase == "terminal") {
+        let zoom: u64 = if name.contains("-zoom") { 2 } else { 1 }
+        let board = edge_canvas(w.session.scene,s,zoom)?
+        snap_pixels(w.sh,board,zoom,phase,name.starts_with("live-reveal"))?
     }
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("gesture.directory")
     let size = w.sh.pixel_size()
@@ -124,11 +163,12 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
         if t.renewAt <= after { continue }
         let reveal = name.starts_with("live-reveal")
         let held = phase == "pressed" || phase == "first" || phase == "second" || phase == "third"
-        let base = bridge_rgb(if name == "live-reveal-edge" { "FFFFFFFFFFFFFFFF" }
-            else if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" })
+        let snap = name.contains("-snap-")
+        let base = if snap { snap_digest(reveal,"initial") } else { bridge_rgb(if name == "live-reveal-edge" { "FFFFFFFFFFFFFFFF" }
+            else if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" }) }
         if phase == "reviewed" {
             if !current.reviewed || current.mode != "blank" || current.frame != 0 ||
-                !current.live.is_empty() || current.digest != base || !bridge_picture(t.next) || !bridge_picture(t.exposed) ||
+                !current.live.is_empty() || current.digest != base || !bridge_picture(name,t.next) || !bridge_picture(name,t.exposed) ||
                 !t.approvedPixels || current.gesture != 0 { fail issue("gesture.approved") }
         } else if phase == "terminal" && !safety_fence(name).is_empty() {
             if !settled(current) || current.reviewed || !current.stage.is_empty() || !t.next.id.is_none() ||
@@ -136,26 +176,27 @@ priv fn bridge_phase(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
                 gmmap.capturing(s.board) || release_busy(s) { fail issue("gesture.safety-clear") }
             if safety_fence(name) == "pause" {
                 if current.mode != "paused" || current.frame != 1 || current.live != base ||
-                    !current.canContinue || !bridge_picture(t.live) { fail issue("gesture.pause") }
+                    !current.canContinue || !bridge_picture(name,t.live) { fail issue("gesture.pause") }
             } else if current.mode != "blank" || current.frame != 0 || !current.live.is_empty() ||
                 !current.liveScope.is_empty() || current.canContinue || !t.live.id.is_none() ||
                 !t.live.pixels.is_empty() { fail issue("gesture.blank") }
         } else {
             let applied = revision == 3
-            let expected = if !applied { base.clone() } else if reveal { bridge_rgb("OOOOOOOFFFOFFFFF") }
+            let expected = if !applied { base.clone() } else if snap { snap_digest(reveal,"final") } else if reveal { bridge_rgb("OOOOOOOFFFOFFFFF") }
                 else { bridge_rgb("OOOTOFFFFFFFFFFF") }
-            if current.mode != "running" || current.frame != (if !applied { 1 } else if reveal { 6 } else { 4 }) ||
-                current.live != expected || !current.stage.is_empty() || !bridge_picture(t.live) ||
+            if current.mode != "running" || current.frame != (if !applied { 1 } else if snap && reveal { 5 } else if reveal { 6 } else { 4 }) ||
+                current.live != expected || !current.stage.is_empty() || !bridge_picture(name,t.live) ||
                 (current.gesture != 0) != held || gmmap.capturing(s.board) != held {
                 fail issue("gesture.display-$phase")
             }
             if held && !(t.motion.packet is .Some(packet) && packet.number == number &&
-                packet.tool == (if reveal { "reveal" } else { "move" }) && packet.radius == 0 &&
+                packet.tool == (if reveal { "reveal" } else { "move" }) && packet.radius == (if snap && reveal { 1 } else { 0 }) &&
                 packet.gesture == current.gesture && packet.frame == 1 && packet.digest == base) {
                 fail issue("gesture.packet")
             }
         }
-        bridge_frame(mut r,s,name,phase,if reveal { 0 } else { number })?
+        let distance = if reveal { 0 } else if !snap { number } else if number == 2 { 4 } else { 0 }
+        bridge_frame(mut r,s,name,phase,distance)?
         let result = GesturePhase {
             generation: current.generation.clone(), deadline: held_lease(s), gesture: current.gesture,
             revision, frame: current.frame,
@@ -190,12 +231,14 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
         mounted_step(mut r,mut s,mut channel,mut link,2,enlarge,true)?
         if gmmap.live_bounds(s.board,s.c) != limit { fail issue("gesture.zoom") }
     }
-    if gmmap.live_token(s.board) != "token:t" { fail issue("gesture.subject") }
+    let snap = name.contains("-snap-")
+    let subject = if name.starts_with("live-reveal-snap-") { "" } else { "token:t" }
+    if gmmap.live_token(s.board) != subject { fail issue("gesture.subject") }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("preview"),true)?
     let reveal = name.starts_with("live-reveal")
     let option = preview.child("options").child(if reveal { "reveal" } else { "move" })
     mounted_step(mut r,mut s,mut channel,mut link,2,option,false)?
-    if !(s.table.inspect is .Some(initial) && initial.source.scope.is_empty() && bridge_picture(initial.picture)) {
+    if !(s.table.inspect is .Some(initial) && initial.source.scope.is_empty() && bridge_picture(name,initial.picture)) {
         fail issue("gesture.private")
     }
     mounted_step(mut r,mut s,mut channel,mut link,2,option,true)?
@@ -234,10 +277,12 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     let live = reviewed_scope(i.status.scope)
     let base = if edge { "FFFFFFFFFFFFFFFF" } else if reveal { "OOOOOFFFFFFFFFFF" } else { "TOOOOFFFFFFFFFFF" }
     let ground = if edge { "FFFFFOOFFOOFFFFF" } else if reveal { "OOOOOOOOOOOOOOOO" } else { "OOOOOFFFFFFFFFFF" }
+    let initial_digest = if snap { snap_digest(reveal,"initial") } else { bridge_rgb(base) }
+    let exposed_digest = if snap { snap_digest(reveal,"exposed") } else { bridge_rgb(ground) }
     if live.map != "map:m" || live.token != (if reveal { "" } else { "token:t" }) ||
         live.reveal != reveal || live.bounds != limit ||
-        i.loading || i.status.stale || !bridge_picture(i.picture) || !s.table.current.stage.is_empty() ||
-        i.status.digest != bridge_rgb(base) || i.status.exposedDigest != bridge_rgb(ground) {
+        i.loading || i.status.stale || !bridge_picture(name,i.picture) || !s.table.current.stage.is_empty() ||
+        i.status.digest != initial_digest || i.status.exposedDigest != exposed_digest {
         fail issue("gesture.scope")
     }
     let chosen = i.status.clone()
@@ -248,7 +293,7 @@ priv fn bridge_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel:
     let x = s.table.current.clone()
     if x.digest != chosen.digest || x.scope != chosen.scope || x.exposedDigest != chosen.exposedDigest ||
         x.reviewed || x.stale || x.frame != 0 || x.mode != "blank" || s.table.approvedPixels ||
-        x.scopeDigest.is_empty() || x.stage.is_empty() || !bridge_picture(s.table.next) || !bridge_picture(s.table.exposed) {
+        x.scopeDigest.is_empty() || x.stage.is_empty() || !bridge_picture(name,s.table.next) || !bridge_picture(name,s.table.exposed) {
         fail issue("gesture.initial")
     }
     bridge_frame(mut r,s,name,"initial",0)?
@@ -299,24 +344,50 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
         }
     }
     bridge_phase(mut driver,mut r,mut s,mut channel,mut link,show,name,"published",2,0)?
-    let first = checkpoint(mut driver,if reveal { "window.pressed" } else { "window.first" })?
+    let snap = name.contains("-snap-")
+    let zoom: u64 = if name.contains("-zoom") { 2 } else { 1 }
+    let burst = name.ends_with("-burst")
+    let first = checkpoint(mut driver,if burst { "window.second" }
+        else if reveal { "window.pressed" } else { "window.first" })?
     if !available(s,tool) || available(s,if reveal { "move" } else { "reveal" }) { fail issue("gesture.authority") }
+    if snap {
+        let canvas = bridge_canvas(s)
+        if zoom == 2 {
+            let enlarge = bridge_zoom(s,"in")
+            mounted_step(mut r,mut s,mut channel,mut link,2,enlarge,true)?
+            mounted_step(mut r,mut s,mut channel,mut link,2,canvas,false)?
+            edge_input(mut r,mut s,zoom,"top",8.0,4.0)?
+            mounted_step(mut r,mut s,mut channel,mut link,2,canvas,false)?
+        }
+        if reveal && (!r.send(mut s,1,.Board(.Choose(.Reveal)),on) || !r.send(mut s,1,.Board(.Radius(true)),on)) {
+            fail issue("gesture.brush")
+        }
+    }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child(tool),true)?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("cancel"),false)?
     if s.table.motion.tool != tool || s.table.motion.packet.is_some() { fail issue("gesture.arm") }
-    bridge_input(mut r,mut s,"down",if edge { 1 } else { 0 },row)?
+    let start: f32 = if reveal { 2.0 } else { 3.0 }
+    let end_x: f32 = if reveal { 10.0 } else { 5.0 }
+    if snap { edge_input(mut r,mut s,zoom,"down",start,start)? }
+    else { bridge_input(mut r,mut s,"down",if edge { 1 } else { 0 },row)? }
     if !gmmap.capturing(s.board) || s.table.motion.packet.is_none() { fail issue("gesture.press") }
-    if reveal {
+    if reveal && !burst {
         bridge_phase(mut driver,mut r,mut s,mut channel,mut link,first,name,"pressed",2,0)?
         first = checkpoint(mut driver,"window.first")?
     }
-    bridge_input(mut r,mut s,"sample",if edge { 2 } else { 1 },row)?
-    bridge_phase(mut driver,mut r,mut s,mut channel,mut link,first,name,"first",2,1)?
+    if snap { edge_input(mut r,mut s,zoom,"move",if reveal { 6.0 } else { 4.75 },start)? }
+    else { bridge_input(mut r,mut s,"sample",if edge { 2 } else { 1 },row)? }
+    if !burst { bridge_phase(mut driver,mut r,mut s,mut channel,mut link,first,name,"first",2,1)? }
     if !edge {
-        let second = checkpoint(mut driver,"window.second")?
-        bridge_input(mut r,mut s,"sample",2,row)?
+        let second = if burst { first.clone() } else { checkpoint(mut driver,"window.second")? }
+        if snap { edge_input(mut r,mut s,zoom,"move",end_x,start)? }
+        else { bridge_input(mut r,mut s,"sample",2,row)? }
+        // In the burst case Down and both Moves precede any service
+        // or redraw. Verify the real queue before it starts draining.
+        if burst && (s.table.motion.sent || s.table.motion.queue.len() != 2 ||
+            s.table.motion.index != 0 || !gmmap.capturing(s.board)) { fail issue("gesture.burst") }
         bridge_phase(mut driver,mut r,mut s,mut channel,mut link,second,name,"second",2,2)?
-        if reveal {
+        if reveal && !snap {
             let third = checkpoint(mut driver,"window.third")?
             bridge_input(mut r,mut s,"sample",2,2)?
             bridge_phase(mut driver,mut r,mut s,mut channel,mut link,third,name,"third",2,3)?
@@ -348,11 +419,14 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
         bridge_input(mut r,mut s,"up",3,row)?
         if gmmap.capturing(s.board) || !s.table.motion.cancelled || !s.table.motion.queue.is_empty() ||
             s.notice != "Outside the reviewed area. Live reveal cancelled." { fail issue("gesture.outside") }
+    } else if snap {
+        edge_input(mut r,mut s,zoom,"up",end_x,start)?
     } else {
         bridge_input(mut r,mut s,if cancel { "escape" } else { "up" },column,row)?
     }
     // A second Up before the first reply must not schedule another release.
-    if !cancel { bridge_input(mut r,mut s,"up",column,row)? }
+    if snap { edge_input(mut r,mut s,zoom,"up",end_x,start)? }
+    else if !cancel { bridge_input(mut r,mut s,"up",column,row)? }
     if name.ends_with("-lost") {
         drop_release(mut driver,mut r,mut s,mut channel,mut link,done,packet.key,reveal)?
         return

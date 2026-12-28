@@ -242,3 +242,45 @@ priv fn edge_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
         }
     }
 }
+
+// Pixel samples are inside the 16 × 16 world. Keep the card, grid
+// and marker rims out of them. The lab bitmap is BGRA8 at scale 1.
+priv fn snap_color(bytes: [u8], board: EdgeCanvas, x: f32, y: f32, expected: u32)
+    fails { contract.Problem } {
+    let sx = board.left+x*board.scale
+    let sy = board.top+y*board.scale
+    if sx < 0.0 || sx >= 1180.0 || sy < 0.0 || sy >= 760.0 { fail issue("edge.live-bounds") }
+    let got = link_rgb(bytes,sx.to_u64(),sy.to_u64())
+    for shift in [0u32,8u32,16u32] {
+        let actual = (got >> shift) & 255
+        let target = (expected >> shift) & 255
+        if actual > target+3 || target > actual+3 { fail issue("edge.live-color") }
+    }
+}
+
+priv fn snap_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str, reveal: bool)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("edge.live-pixels") }
+    let paper: u32 = 0xe0d9bc
+    if reveal {
+        let count: u64 = if phase == "pressed" { 2 } else if phase == "first" { 3 } else { 4 }
+        let shade: u32 = if phase == "terminal" { 0x9b9b86 } else { 0x103831 }
+        for row in 0..(4/zoom) {
+            for col in 0..4 {
+                let color = if row < 2 && col < count { paper } else { shade }
+                snap_color(bytes,board,col.to_f32()*4.0+2.5,row.to_f32()*4.0+2.0,color)?
+            }
+        }
+        snap_color(bytes,board,3.0,3.0,0x222837)?
+    } else {
+        // First the ghost covers Hero. At the tie it moves and the
+        // original stays until release. The ruler disappears on Up.
+        let hero: u32 = 0x1e66bb
+        let start = if phase == "first" { 0x1ba79f } else if phase == "second" { hero } else { paper }
+        let end = if phase == "first" { paper } else if phase == "second" { 0x7ac09f } else { hero }
+        snap_color(bytes,board,3.0,3.0,start)?
+        snap_color(bytes,board,7.0,3.0,end)?
+        snap_color(bytes,board,5.5,3.0,if phase == "second" { 0x103831 } else { paper })?
+    }
+}

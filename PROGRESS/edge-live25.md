@@ -30,5 +30,5 @@ All four passed in `run-UXQAIIs9`, then all 85 in `run-aQY09IR5`.
 Rechecked 99 inputs, the binaries and all 13 swaps and acknowledgements
 across those four cases in both traces. See `gm-prep25/build/evidence/native`
 and `dec28/studio/edge-live25-{wrap3,driver3,all3,wireall3}.log`.
-These checks do not drive that path through a mounted Live window,
-native Mac input or a physical display.
+See the [mounted Live repeat](edge-mounted25.md). Native Mac input
+and the physical display still require their own checks.

@@ -74,13 +74,17 @@ priv fn edge_history(mut t: Trial, before: J, key: str, reveal: bool, image: Pla
 
 // Same samples as the two mounted zooms. Only Move starts with a
 // public token. Reveal authorizes ground, never the token on that ground.
-priv fn edge_motion(mut t: Trial, reveal: bool, cut: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn edge_seed(mut t: Trial, reveal: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let records = edge_rows()
     if !reveal {
         records = records.put("token:t",records.get("token:t").put("hidden",flag(false)))
         records = records.put("fog:f",records.get("fog:f").s("cells","c000"))
     }
     assert t.change("edge",records,guards(records.keys(),"0"),true).text("revision") == "2"
+}
+
+priv fn edge_motion(mut t: Trial, reveal: bool, cut: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    edge_seed(mut t,reveal)
     let before = t.state()
     t.begin_view()
     let bounds = if reveal {
