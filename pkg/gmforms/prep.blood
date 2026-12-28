@@ -26,9 +26,8 @@ priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
     if kind(s.form.base.id) == "note" {
         note_parent(s, c, mut v, send)
     }
-    let notes = value(s.form, "text")
-    gmstyle.text(mut v, t, "section", "Private notes", .Section)
-    gmstyle.text(mut v, t, "notes", if notes.is_empty() { "No notes yet." } else { notes }, .Reading)
+    gmstyle.text(mut v, t, "section", "Private notes", .Caption)
+    read_notes(s, mut v)
     let name = value(s.form, "publicLabel")
     let description = value(s.form, "publicDescription")
     if !name.is_empty() || !description.is_empty() {
@@ -37,4 +36,34 @@ priv fn read_session<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
     }
     if !name.is_empty() { gmstyle.text(mut v, t, "label", "Label · $name", .Reading) }
     if !description.is_empty() { gmstyle.text(mut v, t, "description", "Description · $description", .Reading) }
+}
+
+// Treat blank lines as paragraph breaks in Read. A lead line gets
+// typographic emphasis, never invented metadata, a link or a public
+// annotation. Leave a single paragraph and its accessible name intact.
+priv fn read_notes<M>(s: State, mut v: ui.View<M>) {
+    let t = s.theme
+    let .Some(lines) = s.form.fields.get_view("text") else { return }
+    let separated = for i in 1..lines.len() {
+        if i+1 < lines.len() && lines[i].value.trim().is_empty() { break true }
+    } else { false }
+    if !separated {
+        let raw = value(s.form, "text")
+        gmstyle.text(mut v, t, "notes", if raw.is_empty() { "No notes yet." } else { raw }, .Reading)
+        return
+    }
+    let start = true
+    for i in 0..lines.len() {
+        let key = if i == 0 { "notes" } else { "notes/$i" }
+        let line = lines[i].value
+        if line.trim().is_empty() {
+            v.spacer(key, .Fill, .Fixed { pt: t.gap * 0.5 })
+            start = true
+            continue
+        }
+        let lead = start && i+1 < lines.len() && !lines[i+1].value.trim().is_empty()
+        let role = if lead { gmstyle.Role.Section } else { gmstyle.Role.Reading }
+        v.text_box(key, line, .Fill, .Hug, gmstyle.style(mut v, t, role))
+        start = false
+    }
 }
