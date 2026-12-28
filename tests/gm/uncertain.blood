@@ -34,7 +34,13 @@ priv fn save_frame(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchView
         if w.session.scene.control(save).is_some() || !w.session.scene.a11y.speak(status.child("reason")).contains(label) {
             fail issue("save.status-$phase")
         }
-    } else if w.session.scene.control(save).is_none() { fail issue("save.unavailable") }
+    } else {
+        if w.session.scene.control(save).is_none() { fail issue("save.unavailable") }
+        let message = w.session.scene.a11y.speak(ui.key("root").child("status").child("message"))
+        if !message.contains("Edit saved") || !message.contains("Unsaved changes remain") {
+            fail issue("save.feedback")
+        }
+    }
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("save.directory")
     let size = w.sh.pixel_size()
     if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||

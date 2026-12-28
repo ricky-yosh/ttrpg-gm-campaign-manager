@@ -7,14 +7,29 @@ priv fn command_label(command: str, quiet: bool) -> str {
 }
 
 priv fn state_label(s: State) -> str {
-    if !s.ctrl.trusted { return "GM control lost · Reopen the campaign for edits" }
+    if !s.ctrl.trusted {
+        if !client.can_close(s.c) { return "GM control lost · Drafts retained · Reopen to edit" }
+        return "GM control lost · Reopen the campaign for edits"
+    }
     if s.c.isolated { return "Campaign identity changed · Drafts isolated" }
     if s.c.cache.stale { return "Reconnecting · Drafts retained" }
-    if s.writing { return "Saving…" }
+    if s.writing {
+        if !s.c.drafts.is_empty() { return "Saving… · Drafts retained" }
+        return "Saving…"
+    }
     let saved = "Revision ${s.c.cache.cursor}"
     if s.c.drafts.is_empty() { return saved }
     if s.c.drafts.len() == 1 { return "$saved · 1 draft" }
     "$saved · ${s.c.drafts.len()} drafts"
+}
+
+// A Save result confirms one edit. Re-evaluate the current draft state
+// on each host even when the user typed again after confirmation.
+priv fn notice_label(s: State) -> str {
+    if s.notice != EDIT_SAVED { return s.notice.clone() }
+    if !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing { return state_label(s) }
+    if !client.can_close(s.c) { return "$EDIT_SAVED · Unsaved changes remain" }
+    EDIT_SAVED
 }
 
 priv fn status(s: State, mut v: ui.View<Msg>) {
@@ -54,7 +69,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
     if !s.notice.is_empty() {
-        gmstyle.text(mut v, t, "message", s.notice, .Status)
+        gmstyle.text(mut v, t, "message", notice_label(s), .Status)
         gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss)
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })

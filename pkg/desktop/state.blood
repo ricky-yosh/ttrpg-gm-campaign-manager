@@ -1,5 +1,7 @@
 namespace desktop;
 
+priv const EDIT_SAVED: str = "Edit saved"
+
 @derive(Copy, std.Eq)
 priv enum Pane { Records, Map, Puzzle, Table, Settings, Import }
 
@@ -279,7 +281,7 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
     } else if result.method == "history.clearActivity" || result.method == "map.apply" ||
         result.method == "history.undo" || result.method == "history.redo" {
         s.checking = true
-    } else if result.method == "campaign.edit" { s.notice = "Saved" }
+    } else if result.method == "campaign.edit" { s.notice = EDIT_SAVED }
     match port {
         .History => history_reply(mut s, result)?
         .Records => {

@@ -30,9 +30,18 @@ Tree `26c5478d` passed in `gm-upgrade/build/evidence/native/run-KE2OJYgk`.
 See `dev-evidence/dec28/studio/save25-{mounted2,proof1}.log` for 247
 source hashes, six binaries and driver, 137 events and three captures.
 The receiver trace contains five renewals and two deliberate swaps.
-The [runner](../tests/gm/window.blood) selected 1×. The final
-1180 × 760 image shows a dirty tab and an ambiguous
-“Saved” footer. Keep that message open for correction. The trial does
-not cover losing the GM process or stopping the owner during submission.
-[Native input and accessibility](../docs/architecture/verification.md#ui-completion)
-remain open.
+The final frame showed a dirty tab beside an ambiguous “Saved”.
+
+At `8ae57444` the [runner](../tests/gm/window.blood) repeated the trial
+in `run-QHXkhaL5`. It required the focused field and “Edit saved ·
+Unsaved changes remain” after rewatch. `save25-{fixed1,confirm2}.log`
+records 248 source hashes, six binaries and driver, 140 events and
+three 1180 × 760 captures at 1×. The receiver had eight renewals and
+only the two deliberate swaps. The [two-host check](../pkg/desktop/save_feedback_tests.blood)
+also covers later typing, lost authority, shielding and the failure notice.
+`cedb02fe` passed 163 desktop tests in `save25-feedback-wide2.log`.
+
+Compare `dev-evidence/dec28/visual/sheets/save25-{during,before-after,resolved}.jpg`.
+The status correction does not qualify the [notes layout](../docs/design/ux-editors.md#ux29),
+[native input or accessibility](../docs/architecture/verification.md#ui-completion).
+Loss of the GM process or owner during Save remains separate.
