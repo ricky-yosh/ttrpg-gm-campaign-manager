@@ -187,8 +187,9 @@ Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 keeps a dirty session, its selection and focus across pointer preview,
 Escape and an incoming offer. [Cross the gap](../../PROGRESS/link25.md),
 linger on the card, then dismiss. Move away and Tab to the link.
-[Check the ink and accessible title](../../PROGRESS/link25.md#keyboard-contrast), then
-check that Escape removes the description and card without moving keyboard
+Check the [label](../../PROGRESS/link25.md#keyboard-contrast) and
+[keyboard outline](../../PROGRESS/link25.md#keyboard-outline).
+Verify that Escape removes the description and card without moving keyboard
 focus. [Prove the linked draft blocks review](../../PROGRESS/review25.md).
 Save that note explicitly, type in an unrelated session and review again.
 Accept once, then return to the second draft and check its caret. Reopen

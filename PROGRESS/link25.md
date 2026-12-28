@@ -55,3 +55,24 @@ an inactive public field. The active line and trigger stay clear.
 
 Keep the [second session](../docs/architecture/link-previews.md),
 Mac keyboard, enlarged text, VoiceOver and physical checks separate.
+
+## Keyboard outline
+
+Rune paints its focus ring from the window palette. The default dark
+window drew an almost white ring on the light sheet. Choose the
+[light palette](../pkg/gmstyle/theme.blood) for private windows and
+keep screen sharing private. Player windows keep their own palette.
+
+On `ea36f6f1` the same record walk passed in
+`gm-prep25/build/evidence/native/run-9wsk2RaM`. For Tab and Escape
+require visible focus on Mara and at least 150 of 160 sampled columns
+above the label at 3:1 against the page. Before and after closing
+the card, all 160 passed at 4.04:1. The earlier capture measured
+1.06:1. This checks one edge at 1×. Repeat on the native display.
+
+Independent review compared the [launcher](sea-glass25.md), the
+400 × 420 [detached editor](windows25.md) at 150% text and the
+linked card. See `dec28/visual/chooser-ring25a`, `private-host-ring25a`
+and `sheets/preview29-ring25b.jpg`. The wrapper passed check, lint
+and 89 tests. See `dec28/studio/focus-ink25-` logs `bound1`,
+`window1`, `confirm1` and `contrast1`.

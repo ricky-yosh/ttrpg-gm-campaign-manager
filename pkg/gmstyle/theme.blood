@@ -17,6 +17,10 @@ pub struct Metrics {
     pub spacing: u8 = 8,
 }
 
+/// Rune paints the focus ring and native chrome from the host palette.
+/// Keep the private shell in the same light family as the Sea Glass surfaces.
+pub fn window_theme() -> ui.tokens.Theme { .Light }
+
 /// Register this family on the private Runner before it opens any windows.
 /// Rune registers exact family names. A Fontconfig alias silently falls back to sans.
 pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu Serif" } }

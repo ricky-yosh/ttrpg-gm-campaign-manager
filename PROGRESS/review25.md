@@ -46,9 +46,9 @@ driver tests passed. See
 `proposal-joined25-{run6,confirm3,driver2,suite2,reattach2,confirm4}.log`.
 
 Compare `dec28/visual/sheets/{preview29,proposal16}-before25a.jpg`.
-The panel needs a clearer hierarchy. Decision buttons sit far below
-the values they affect. Track [design 16](../docs/design/README.md#d16)
-separately from keyboard focus. These cases used stopped output. Keep [paused Live](../docs/architecture/record-checks.md#player-isolation),
+The early panel placed decision buttons far below their values.
+See the [comparison evidence](queue.md#q57) for design 16 and
+[linked keyboard focus](link25.md#keyboard-outline) for design 29. These cases used stopped output. Keep [paused Live](../docs/architecture/record-checks.md#player-isolation),
 visible Mac input, VoiceOver and projection separate.
 
 ## Focus after a decision

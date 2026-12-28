@@ -164,7 +164,7 @@ priv fn link_rgb(bytes: [u8], x: u64, y: u64) -> u32 {
 // The semantic label can survive even when focus paints white type on
 // the unpainted surface of a wrapping text node. Sample actual BGRA8
 // pixels inside the first name, clear of borders and the focus ring.
-priv fn link_ink(w: ui.Window, area: ui.Rect) needs { ui.WindowHost } fails { contract.Problem } {
+priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowHost } fails { contract.Problem } {
     let size = w.pixel_size()
     if size.w != 1180 || size.h != 760 || area.w < 220.0 || area.h < 16.0 ||
         area.x < 0.0 || area.y < 0.0 || area.right() > 1180.0 || area.bottom() > 760.0 {
@@ -182,6 +182,22 @@ priv fn link_ink(w: ui.Window, area: ui.Rect) needs { ui.WindowHost } fails { co
         }
     }
     if ink < 24 { fail issue("probe.link-ink") }
+    if keyboard {
+        // Sample the horizontal ring above the target against the panel.
+        // A tint alone can leave a light native ring nearly invisible.
+        if top < 8 { fail issue("probe.link-ring-area") }
+        let marked: u64 = 0
+        for x in left+28..left+188 {
+            let surface = link_rgb(bytes,x,top-7)
+            for y in top-5..top {
+                if ui.tokens.meets_aa_large(link_rgb(bytes,x,y),surface) {
+                    marked += 1
+                    break
+                }
+            }
+        }
+        if marked < 150 { fail issue("probe.link-ring") }
+    }
 }
 
 priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
@@ -224,7 +240,9 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
             if w.sh.mode is .Headless {
                 let .Some(trigger) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
-                link_ink(w.sh,trigger)?
+                let keyboard = name == "record-key-card" || name == "record-key-dismissed"
+                if keyboard && (focus != node || !scene.focus_visible()) { fail issue("probe.link-focus") }
+                link_ink(w.sh,trigger,keyboard)?
             }
             let shown = scene.a11y.speak(node).contains("Miller")
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
