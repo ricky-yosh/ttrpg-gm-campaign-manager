@@ -14,7 +14,9 @@ exploration and implementation conformance on the small fixture.
 The script uses `build/blood-src` unless `BLOOD_SRC` selects another copy of
 the same release. It checks the [pinned compiler](../../scripts/blood) and the SHA-256
 of every copied upstream file, disables verdict caches and runs a temporary
-workspace. Production manifests have no dependency on the tests or
+workspace. The [pin list](verify.sha256) includes the SDK test sources
+required by the native `pkg/verify` batch. Only `pkg/verification` supplies
+Campaign GM model cases. Production manifests have no dependency on the tests or
 `pkg/verify`. Retain its output with the commit under test.
 
 ## Process witness
