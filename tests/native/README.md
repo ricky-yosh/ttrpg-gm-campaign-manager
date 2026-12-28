@@ -244,6 +244,8 @@ from a confirmed blank in the same session. Neither may commit.
 
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
+Use `reveal --case J3-M.3` for [Watermill publication](../../PROGRESS/layers25.md)
+and compare [layer order and Undo](mill_public.blood) while running and paused.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)
 and [delivery races](fences.blood) by journey. The [ordered receiver](capture.blood)
 checks each update against expected public pixels. The regular `render`
