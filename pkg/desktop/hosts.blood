@@ -494,7 +494,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
             side_panel(s, side, mut layer)
             host_link_card(s, id, mut layer)
         }
-        if !s.notice.is_empty() { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
+        if has_notice(s) { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
         safety_bar(s, mut body)
     }
     stamp(s, id, editor, first, mut v)

@@ -44,4 +44,5 @@ also covers later typing, lost authority, shielding and the failure notice.
 Compare `dev-evidence/dec28/visual/sheets/save25-{during,before-after,resolved}.jpg`.
 The status correction does not qualify the [notes layout](../docs/design/ux-editors.md#ux29),
 [native input or accessibility](../docs/architecture/verification.md#ui-completion).
+See [Save during a Live check](release25.md#save-during-a-live-check).
 Loss of the GM process or owner during Save remains separate.

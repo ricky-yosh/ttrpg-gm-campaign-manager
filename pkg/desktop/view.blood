@@ -23,13 +23,32 @@ priv fn state_label(s: State) -> str {
     "$saved · ${s.c.drafts.len()} drafts"
 }
 
-// A Save result confirms one edit. Re-evaluate the current draft state
-// on each host even when the user typed again after confirmation.
+// Temporary messages can be dismissed. A missing Live result belongs
+// to the session and remains visible even after an unrelated Save.
+priv fn has_notice(s: State) -> bool {
+    !s.notice.is_empty() || s.release.blocked || !s.release.key.is_empty()
+}
+
+priv fn dismissible(s: State) -> bool {
+    !s.notice.is_empty() && s.notice != CHECK_RELEASE && s.notice != REOPEN_RELEASE
+}
+
 priv fn notice_label(s: State) -> str {
-    if s.notice != EDIT_SAVED { return s.notice.clone() }
+    if dismissible(s) && s.notice != EDIT_SAVED { return s.notice.clone() }
     if !s.ctrl.trusted || s.c.isolated || s.c.cache.stale || s.writing { return state_label(s) }
-    if !client.can_close(s.c) { return "$EDIT_SAVED · Unsaved changes remain" }
-    EDIT_SAVED
+    let dirty = !client.can_close(s.c)
+    if s.release.blocked {
+        if dirty { return "Unsaved changes · Save, then Reopen to check Live" }
+        if s.notice == EDIT_SAVED { return "$EDIT_SAVED · Live blocked · Reopen to check" }
+        return REOPEN_RELEASE
+    }
+    if !s.release.key.is_empty() {
+        let progress = if s.release.awaiting { "Saving Live edit…" } else { CHECK_RELEASE }
+        if dirty { return "$progress · Unsaved changes remain" }
+        return progress
+    }
+    if dirty && s.notice == EDIT_SAVED { return "$EDIT_SAVED · Unsaved changes remain" }
+    s.notice.clone()
 }
 
 priv fn status(s: State, mut v: ui.View<Msg>) {
@@ -68,9 +87,9 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
-    if !s.notice.is_empty() {
+    if has_notice(s) {
         gmstyle.text(mut v, t, "message", notice_label(s), .Status)
-        gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss)
+        if dismissible(s) { gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss) }
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })
         if !session_bar(s) { v.text_box("output", "Player off", .Hug, .Hug, gmstyle.style(mut v, t, .Caption)) }

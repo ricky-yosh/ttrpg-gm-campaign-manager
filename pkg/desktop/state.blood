@@ -123,6 +123,7 @@ priv struct State {
     offersAt: u64 = 0,
     ctrl: Control = Control {},
     proposals: Proposals = Proposals {},
+    release: LiveRelease = LiveRelease {},
     table: Table = Table { current: stopped() },
     press: Option<Press> = .None,
     privateCall: Option<Request> = .None,

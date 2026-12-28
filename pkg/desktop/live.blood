@@ -43,7 +43,7 @@ priv fn readable_scope(raw: str) -> bool {
 
 priv fn available(s: State, tool: str) -> bool {
     let x = s.table.current
-    if s.tab != .Map || !gmmap.can_arm(s.board) || !s.ctrl.trusted || !s.safe || !client.ready(s.c) ||
+    if release_busy(s) || s.tab != .Map || !gmmap.can_arm(s.board) || !s.ctrl.trusted || !s.safe || !client.ready(s.c) ||
         s.ctx.generation == 0 ||
         !settled(x) || x.mode != "running" || x.liveScope.is_empty() || s.table.stop ||
         s.writing || s.ordinary.is_some() || s.table.inspect.is_some() || s.table.check { return false }
@@ -52,6 +52,8 @@ priv fn available(s: State, tool: str) -> bool {
     if tool == "move" { return gmmap.can_reveal(s.board) && !approved.token.is_empty() && approved.token == gmmap.live_token(s.board) }
     tool == "reveal" && approved.reveal && gmmap.can_reveal(s.board)
 }
+
+priv const LIVE_INSTRUCTION: str = "Live for one gesture. Drag or press Space on the map. Escape cancels."
 
 priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     if !available(s, tool) || !s.table.motion.tool.is_empty() || s.hosts.dispatch.host != 1 || !s.focused { fail blocked() }
@@ -62,13 +64,14 @@ priv fn arm(mut s: State, tool: str) fails { contract.Problem } {
     s.table.motion = Motion {
         tool: tool.clone(), board: approved.map, token: approved.token, host, data: s.ctx.generation, editor: s.active,
     }
-    s.notice = "Live for one gesture. Drag or press Space on the map. Escape cancels."
+    s.notice = LIVE_INSTRUCTION
 }
 
 priv fn clear_motion(mut s: State) {
     if s.table.motion.tool.is_empty() { return }
     if s.table.motion.editor == s.active { gmmap.cancel(mut s.board) }
     s.table.motion = Motion {}
+    if s.notice == LIVE_INSTRUCTION { s.notice = "" }
     s.changed = true
 }
 

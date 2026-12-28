@@ -53,7 +53,7 @@ tests player geometry without a public numeric label. Independent
 review confirmed the nearby readout and the visible original token.
 The synthetic bridge cannot establish the hierarchy over full artwork.
 
-Keep lost-reply reconciliation, protocol duplicates, progressive fog,
+Keep [lost-reply reconciliation](release25.md), protocol duplicates, progressive fog,
 mid-gesture fences, larger artwork, Mac input, VoiceOver and actual
 [projector observations](../docs/architecture/display.md#live-map-checks)
 separate from this result.

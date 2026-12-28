@@ -26,18 +26,28 @@ priv fn apply_output(mut owner: Owner, mut table: Table) -> str needs { vault.Na
     presenter.image(table.player).pixels
 }
 
-priv fn authorize_map(mut owner: Owner) -> Table
-    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+priv fn live_pair(mut owner: Owner, id: u64) -> Table fails { contract.Problem } {
     let gm = test_client(owner)
+    gm.id = id
+    gm.scope.installation = owner.installation.clone()
     gm.role = "gm"
-    gm.caller = "gm-1"
+    gm.caller = "gm-$id"
     gm.capabilities = ["gm.control"]
     connected(mut owner, gm)?
     let data = test_client(owner)
-    data.id = 2
+    data.id = id + 1
+    data.scope.installation = owner.installation.clone()
     data.caller = gm.caller.clone()
     data.role = "gm-data"
     connected(mut owner, data)?
+    Table { gm, data }
+}
+
+priv fn authorize_map(mut owner: Owner) -> Table
+    needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem } {
+    let table = live_pair(mut owner, 1)?
+    let gm = table.gm
+    let data = table.data
     let edit = test_edit(data, "setup", [
         contract.Put { id: "map:m", body: r#"{"name":"PRIVATE","width":4,"height":4,"fogWidth":4,"fogHeight":4}"# },
         contract.Put { id: "fog:f", body: r#"{"map":"map:m","cells":"f800"}"# },
@@ -45,7 +55,6 @@ priv fn authorize_map(mut owner: Owner) -> Table
         contract.Put { id: "token:trap", body: r#"{"map":"map:m","hidden":true,"x":1,"y":1,"label":"PRIVATE"}"# },
     ])
     let _ = submit(mut owner, data, edit)?
-    let table = Table { gm: gm.clone(), data }
     let s = control_call(mut owner, gm, "start", presenter.Start { deadline: 5100 })?
     assert s.mode == "starting" && apply_output(mut owner, mut table)?.is_empty()
     let scope = presenter.LiveScope { token: "token:t", reveal: true, bounds: [[0, 0, 4], [1, 0, 3], [2, 2, 3]] }
@@ -401,5 +410,64 @@ test "J3-V.4 an unacknowledged sample admits only the terminal result after a bu
         ack(mut owner, first.ack, 100)?
         assert apply_output(mut owner, mut table)?.starts_with("00000000000000000000665e")
         assert take_output(mut owner).is_empty()
+    }
+}
+
+test "J3-V.4 a new GM can settle the old Live receipt privately after the owner restarts" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("live-receipt-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let previous = {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            configure_access(mut owner, "original", [])
+            let table = authorize_map(mut owner)?
+            let req = press(owner, "move", "released")
+            let _ = control_call(mut owner, table.gm, "live.begin", req)?
+            req.x = 2.5
+            req.number = 1
+            // Neither the release reply nor the terminal frame reaches a client.
+            let _ = control_call(mut owner, table.gm, "live.release", req)?
+            assert revision(owner) == 2 && presenter.status(owner.display, owner.state.rows).pending
+            table.data.clone()
+        }
+        let query = r#"{"key":"released"}"#
+        for installation in ["original", "another"] {
+            let lock = ipc.acquire(path)?
+            defer ipc.release(move lock)
+            let owner = open(lock)?
+            defer close(move owner)?
+            configure_access(mut owner, installation, [])
+            let pair = live_pair(mut owner, 8)?
+            let fresh = pair.data
+            assert fresh.nonce != previous.nonce
+            let ordinary = test_client(owner)
+            ordinary.id = 10
+            ordinary.scope.installation = installation.clone()
+            let wrong = fresh.clone()
+            wrong.epoch = "wrong"
+            for peer in [previous.clone(), ordinary, wrong] {
+                let refused = try route(mut owner, peer, "receipt.get", query, 100) { _key => .None }
+                assert refused is .Err(e) && e.kind == "access.denied"
+            }
+            let reply = try route(mut owner, fresh, "receipt.get", query, 100) { _key => .None }
+            if installation == "original" {
+                let .Ok(raw) = reply else { fail stale_motion() }
+                let .Some(saved) = decode<LookupResult>(raw)?.receipt else { fail stale_motion() }
+                assert saved.key == "released" && saved.revision == "2" && saved.versions.get("token:t")? == "2"
+                let absent = route(mut owner, fresh, "receipt.get", r#"{"key":"missing"}"#, 100) { _key => .None }?
+                assert absent == r#"{"receipt":null}"#
+            } else { assert reply is .Err(e) && e.kind == "access.denied" }
+            let status = presenter.status(owner.display, owner.state.rows)
+            assert status.mode == "stopped" && status.generation.is_empty() && !status.pending
+            assert status.live.is_empty() && status.stage.is_empty() && !status.reviewed && take_output(mut owner).is_empty()
+            assert revision(owner) == 2 && owner.state.journal.len() == 2
+            assert history.keys(owner.stack, false).is_empty() && history.keys(owner.stack, true).is_empty()
+            assert decode<maps.Token>(owner.state.rows.get("token:t")?.body)?.x == 2
+        }
     }
 }

@@ -1,0 +1,115 @@
+namespace desktop;
+
+// Per GM session, outside the editor and Presenter. Neither switching
+// windows nor stopping the player can forget a possible durable edit.
+priv struct LiveRelease {
+    scope: str = "",
+    key: str = "",
+    awaiting: bool = false,
+    blocked: bool = false,
+}
+
+priv const CHECK_RELEASE: str = "Checking the saved result…"
+priv const REOPEN_RELEASE: str = "Live edits unavailable. Reopen to check the saved result."
+
+priv fn release_busy(s: State) -> bool {
+    s.release.blocked || !s.release.key.is_empty() ||
+        (!s.layoutScope.is_empty() && s.release.scope.is_empty())
+}
+
+priv fn release_problem(mut s: State) {
+    s.release.blocked = true
+    s.notice = REOPEN_RELEASE
+    s.changed = true
+}
+
+priv fn release_identity(s: State) -> str needs { diagnostics.Log, vault.Native } fails { contract.Problem } {
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.ctx.generation == 0 ||
+        s.layoutScope != layout_scope(s.layoutIdentity, s.ctx.campaign, s.ctx.epoch) {
+        fail issue("binding.mismatch")
+    }
+    release_scope(s.layoutScope)?
+}
+
+priv fn open_release(mut s: State) needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
+    if !s.release.scope.is_empty() || s.release.blocked || s.layoutScope.is_empty() ||
+        !s.safe || !s.ctrl.trusted || !client.ready(s.c) { return }
+    let scope = release_identity(s) catch { contract.Problem { .. } => { release_problem(mut s); return } }
+    let key = release_exchange(scope, .Load) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN && code != std.os.EINTR { release_problem(mut s) }
+            return
+        }
+    }
+    s.release = LiveRelease { scope, key }
+    if !s.release.key.is_empty() && s.notice.is_empty() { s.notice = CHECK_RELEASE }
+    s.changed = true
+}
+
+// Called once at the terminal send boundary, never for samples or cancel.
+// A failed flush can leave the marker present. Do not send or overwrite it.
+priv fn reserve_release(mut s: State, params: str) -> bool
+    needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
+    if release_busy(s) || s.release.scope.is_empty() ||
+        (release_identity(s) ?? "") != s.release.scope { return false }
+    let packet = std.json.decode<presenter.Gesture>(params) catch { std.json.Bad { .. } => return false }
+    if packet.generation != s.table.current.generation || packet.gesture == 0 ||
+        packet.gesture != s.table.current.gesture || !packet.key.starts_with("${s.session}-") { return false }
+    let key = release_exchange(s.release.scope, .Reserve(packet.key.clone())) catch {
+        std.os.Errno { .. } => return false
+    }
+    s.release.key = key
+    s.release.awaiting = true
+    s.changed = true
+    true
+}
+
+// Called after poll validates the control id, even when a queued Stop
+// must suppress the display part of the response. Until this barrier a
+// receipt can legitimately be absent while the owner can still commit.
+priv fn release_answer(mut s: State, error: str) fails { contract.Problem } {
+    if !s.release.awaiting || s.release.key.is_empty() { fail issue("invalid.response") }
+    if error == "write.uncertain" || error == "storage.unknown" { fail issue(error) }
+    s.release.awaiting = false
+    s.checking = true
+    if s.notice.is_empty() || s.notice.starts_with("Live edit saved ·") || s.notice == "No saved Live edit." {
+        s.notice = CHECK_RELEASE
+    }
+    s.changed = true
+}
+
+// The data worker delivered only a correlated answer at a current
+// cursor. Re-check local identity and clear only the very same marker.
+priv fn finish_release(mut s: State, answer: gmdata.ReleaseResult)
+    needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
+    if s.release.blocked || s.release.awaiting || answer.key != s.release.key || answer.key.is_empty() ||
+        answer.revision > s.c.cache.cursor || (release_identity(s) ?? "") != s.release.scope {
+        release_problem(mut s)
+        return
+    }
+    let _ = release_exchange(s.release.scope, .Clear(answer.key.clone())) catch {
+        std.os.Errno { .. } => { release_problem(mut s); return }
+    }
+    s.release.key = ""
+    if s.notice.is_empty() || s.notice == CHECK_RELEASE || s.notice == EDIT_SAVED {
+        s.notice = if answer.revision == 0 { "No saved Live edit." }
+            else { "Live edit saved · Revision ${answer.revision}" }
+    }
+    s.changed = true
+}
+
+// A data reconnect alone cannot resolve an outstanding control request.
+// Wait for its reply or a newly authorized window. Never resend the edit.
+priv fn release_data(mut s: State, mut link: gmdata.Link, binding: sync.Binding, answer: Option<gmdata.ReleaseResult>)
+    needs { std.sys.Env, std.os.Libc, diagnostics.Log, vault.Native } {
+    if !s.safe || !s.ctrl.trusted || s.release.blocked || !client.ready(s.c) { return }
+    open_release(mut s)
+    if s.release.blocked || s.release.awaiting || s.release.key.is_empty() { return }
+    if answer is .Some(result) { finish_release(mut s, result); return }
+    if !s.ready { return }
+    if (release_identity(s) ?? "") != s.release.scope { release_problem(mut s); return }
+    gmdata.check_release(mut link, s.c, binding, s.release.key) catch {
+        contract.Problem { .. } => { release_problem(mut s); return }
+    }
+    s.ready = false
+}

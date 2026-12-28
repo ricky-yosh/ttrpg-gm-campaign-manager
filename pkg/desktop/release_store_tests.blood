@@ -1,0 +1,95 @@
+namespace desktop;
+
+test "J3-V.4 a private Live receipt marker survives a restart without retaining an intent or approval" {
+    provide { std.sys.Host, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "release-key")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
+        provide { std.sys.Env.Fixed(move env), diagnostics.Native } {
+            let layout = layout_scope("pkg", "campaign", "epoch")
+            let scope = release_scope(layout)?
+            let name = "release-$scope.json"
+            let path = "$root/$name"
+            let unrelated = "$root/decision-$scope.json"
+            std.sys.write_text(unrelated, "untouched")?
+            let key = "${vault.nonce()}-17"
+            let other = "${vault.nonce()}-4"
+            assert release_exchange(scope, .Load)?.is_empty()
+            assert (try release_exchange("../../../other", .Reserve(key.clone()))).is_err()
+            for bad in ["", "token:trap", "${vault.nonce()}-0", "${vault.nonce()}-01", "${vault.nonce()}-1-2"] {
+                assert (try release_exchange(scope, .Reserve(bad.clone()))).is_err()
+            }
+            assert !std.sys.Fs.exists(path)?
+            assert release_exchange(scope, .Reserve(key.clone()))? == key
+            let bytes = std.sys.Fs.read_text(path)?
+            assert bytes == std.json.encode(ReleaseMarker { scope: scope.clone(), key: key.clone() })
+            assert (try release_exchange(scope, .Reserve(other.clone()))).is_err()
+            assert (try release_exchange(scope, .Clear(other.clone()))).is_err()
+            {
+                let dir = marker_dir()?
+                defer std.os.DirFd.close_quiet(move dir)
+                let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?
+                assert layout_private(info) && (std.sys.stat_mode(info) & 511) == 384
+                assert (try release_exchange(scope, .Clear(key.clone()))).is_err()
+            }
+            for changed in [layout_scope("new", "campaign", "epoch"), layout_scope("pkg", "next", "epoch"),
+                layout_scope("pkg", "campaign", "new")] {
+                assert release_exchange(release_scope(changed)?, .Load)?.is_empty()
+            }
+            let installation = "$root/installation"
+            let prior = std.sys.Fs.read_text(installation)?
+            std.sys.write_text(installation, vault.nonce())?
+            assert release_exchange(release_scope(layout)?, .Load)?.is_empty()
+            std.sys.write_text(installation, prior)?
+            assert std.sys.Fs.read_text(path)? == bytes && release_exchange(release_scope(layout)?, .Load)? == key
+            assert release_exchange(scope, .Clear(key.clone()))?.is_empty() && !std.sys.Fs.exists(path)?
+            assert (try release_exchange(scope, .Clear(key.clone()))).is_err()
+            assert std.sys.Fs.read_text(unrelated)? == "untouched"
+            assert std.sys.Fs.read_text(installation)? == prior
+        }
+    }
+}
+
+test "J3-V.4 malformed or aliased release markers cannot be cleared or overwritten" {
+    provide { std.sys.Host, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "release-unsafe")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let env = std.sys.EnvMap.from([("CGM_STATE_DIR", root.clone())])?
+        provide { std.sys.Env.Fixed(move env), diagnostics.Native } {
+            let key = "${vault.nonce()}-1"
+            for kind in ["malformed","extra","long","scope","symlink","hardlink"] {
+                let scope = release_scope(layout_scope("pkg", "campaign", kind))?
+                let name = "release-$scope.json"
+                let path = "$root/$name"
+                let raw = std.json.encode(ReleaseMarker { scope: scope.clone(), key: key.clone() })
+                let content = match kind {
+                    "malformed" => "{"
+                    "extra" => raw.replace("}",r#","review":true}"#)
+                    "long" => std.text.repeat("x",513)
+                    "scope" => raw.replace(scope, vault.digest("another"))
+                    _ => raw.clone()
+                }
+                let target = if kind == "symlink" || kind == "hardlink" { "target-$kind" } else { name.clone() }
+                {
+                    let dir = marker_dir()?
+                    defer std.os.DirFd.close_quiet(move dir)
+                    let fd = dir.open_at_bytes(target, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL, 384)?
+                    defer std.os.close(move fd)?
+                    std.os.write_all(fd, content)?
+                }
+                if kind == "symlink" { std.sys.Fs.symlink("$root/$target", path)? }
+                if kind == "hardlink" {
+                    std.sys.Fs.link_os(std.path.OsPath.from_str("$root/$target"), std.path.OsPath.from_str(path))?
+                }
+                assert (try release_exchange(scope,.Load)).is_err()
+                assert (try release_exchange(scope,.Clear(key.clone()))).is_err()
+                assert (try release_exchange(scope,.Reserve(key.clone()))).is_err()
+                assert std.sys.Fs.read_text("$root/$target")? == content && std.sys.Fs.exists(path)?
+            }
+        }
+    }
+}

@@ -48,3 +48,61 @@ test "J2.3 a Save confirmation cannot hide later unsaved text on either private 
         }
     }
 }
+
+test "J3-V.1 a private Save cannot hide an unresolved Live release on either host" {
+    for detached in [false,true] {
+        let s = activity_desk(1180.0)?
+        let main = s.active
+        let copy = mara_host(mut s)?
+        let editor = if detached { copy } else { main }
+        let held = hold_display(mut s)?
+        if detached { assert exchange(mut s, copy) }
+        let host = ui.FakeShell {}
+        let scene = ui.Scene.open<Msg>(2048,if detached { 820.0 } else { s.width },800.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let root = ui.key("root")
+        let id = if detached { root.child("message") } else { root.child("status").child("message") }
+        let saved = gmview.Reply { method: "campaign.edit", value: r#"{"key":"ordinary","revision":"1","versions":{"npc:mara":"1"},"undoable":true}"# }
+        s.release = LiveRelease { scope: "test-only", key: "secret-key", awaiting: true }
+        for phase in ["sent","checking","blocked","saved","draft","dismissed","failed","retrieved","hidden"] {
+            if phase == "checking" { release_answer(mut s,"")? }
+            if phase == "blocked" { release_problem(mut s) }
+            if phase == "saved" || phase == "draft" {
+                if phase == "draft" { client.edit_for(mut s.c,editor,"npc:mara",r#"{"name":"Pending changes"}"#)? }
+                editor_reply(mut s,editor,s.space,.Records,saved)
+                assert s.notice == EDIT_SAVED
+            }
+            if phase == "dismissed" || phase == "retrieved" {
+                let commands = ui.Cmds.new<Msg>()
+                update(mut s,.Dismiss,mut commands)?
+                assert s.notice.is_empty()
+            }
+            if phase == "failed" {
+                editor_reply(mut s,editor,s.space,.Records,gmview.Reply { method: "campaign.edit", error: "write.uncertain" })
+            }
+            if phase == "hidden" { s.c.shielded = true }
+            let drafts = s.c.drafts.clone()
+            scene.invalidate()
+            if detached { let _ = scene.step_with(s,mut host,ui.OutlineText {},replay_side) }
+            else { let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view) }
+            let message = replay_label(scene,id)
+            if phase == "sent" { assert message == "Saving Live edit…" }
+            else if phase == "checking" { assert message == CHECK_RELEASE }
+            else if phase == "failed" { assert message.contains(explain("write.uncertain")) }
+            else if phase == "hidden" { assert message.is_empty() }
+            else {
+                assert message.contains("Live") && message.contains("Reopen")
+                if phase == "saved" { assert message.contains("Edit saved") }
+                if phase == "draft" || phase == "dismissed" { assert message.contains("Unsaved") }
+            }
+            if !detached {
+                let clear = root.child("status").child("clear")
+                assert scene.control(clear).is_some() == (phase == "saved" || phase == "draft" || phase == "failed")
+            }
+            assert !message.contains("secret-key") && !message.contains("test-only")
+            assert s.active == editor && s.c.drafts == drafts && s.release.key == "secret-key" && release_busy(s)
+            assert_held(s,mut held)
+        }
+    }
+}

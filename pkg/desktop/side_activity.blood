@@ -188,7 +188,7 @@ priv fn side_area(s: State, h: Host) -> SideArea {
         overhead = 76.0 + chrome_bar(theme)
         if map_return(s, h.id, h.editor) { overhead += theme.control + 8.0 }
         if s.arrange.panel is .Dock(editor) && editor == h.editor { overhead += 3.0 * (theme.control + 8.0) }
-        if !s.notice.is_empty() { overhead += 34.0 }
+        if has_notice(s) { overhead += 34.0 }
     }
     let area = SideArea { editor:gmlayout.Rect { w, h:std.num.max(1.0, h.info.h - overhead) } }
     if has_panel(s, owner) {
