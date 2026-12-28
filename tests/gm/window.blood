@@ -136,7 +136,7 @@ priv fn puzzle_panel(s: State) -> ui.Id { layout_parent(s.active).child("workspa
 
 /// Wait for earlier requests and the mounted control. A click queues a new
 /// intent. The next step services it, so callers can check the state seen at click time.
-priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, revision: u64, id: ui.Id, click: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
@@ -178,7 +178,33 @@ priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
         }
         return
     }
-    fail issue("probe.puzzle.timeout-$revision")
+    fail issue("probe.mounted.timeout-$revision")
+}
+
+// Route only a blank player session. Stop stays usable above the
+// primary menu even while its canvas is protected from other clicks.
+priv fn stop_under_menu(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
+    let start = layout_parent(s.active).child("workspace").child("display").child("start")
+    let stop = ui.key("root").child("player").child("stop")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, start, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, stop, false)?
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 || s.table.route.is_none() {
+        fail issue("probe.ready")
+    }
+    let pane = gmlayout.current_pane(s.layout)
+    let trigger = ui.key("root").child("arrangement").child("heading").index(pane)
+        .child("tabs").child("tools").child("action")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, trigger, true)?
+    let menu = ui.key("root").child("arrangement").child("choices").child("cancel")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, menu, false)?
+    if !(s.arrange.panel is .Tools(i) && i == s.active) || stopping(s) { fail issue("probe.menu") }
+    mounted_step(mut r, mut s, mut channel, mut link, 3, stop, true)?
+    if !stopping(s) { fail issue("probe.menu-stop") }
+    mounted_step(mut r, mut s, mut channel, mut link, 3, start, false)?
+    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
 }
 
 priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } fails { contract.Problem } {
@@ -205,45 +231,45 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
     let display = layout_parent(s.active).child("workspace").child("display")
     let panels = display.child("previews")
     let next = panels.child("next")
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("probe.ready") }
     let generation = s.table.current.generation.clone()
     let live = ""
     let barriers: Vec<u64> = []
     for frame in 1..=2 {
         if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, center, true)?
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, center, true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
         let .Some(press) = s.press else { fail issue("probe.stage") }
         let .Stage(source) = press.action else { fail issue("probe.action") }
         if source != gmpuzzle.selected(s.puzzle) || !source.ends_with("_$frame") { fail issue("probe.source") }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child("review"), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, next.child("review"), true)?
         let preview = s.table.current.clone()
         let expected = if frame == 1 { "blank" } else { "paused" }
         if s.press.is_none() || preview.reviewed || preview.mode != expected || preview.frame != frame - 1 ||
             preview.live != live || preview.digest == live || s.table.next.id.is_none() { fail issue("probe.preview") }
         let action = if frame == 1 { "publish" } else { "resume" }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child(action), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, next.child(action), true)?
         if s.press.is_none() || !s.table.current.reviewed || s.table.current.digest != preview.digest {
             fail issue("probe.review")
         }
         barriers.push(s.table.renewAt - presenter.RENEW_MS + presenter.LEASE_MS)
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("pause"), frame == 1)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("pause"), frame == 1)?
         live = s.table.current.live.clone()
         if s.table.current.frame != frame || live != preview.digest || s.table.live.id.is_none() ||
             !s.table.next.id.is_none() { fail issue("probe.delivery") }
         if frame == 1 {
-            puzzle_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
+            mounted_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
         }
     }
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("blank"), true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("blank"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 || !s.table.current.stage.is_empty() ||
         s.table.current.generation != generation || s.table.current.reviewed || s.table.current.canContinue ||
         !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("probe.blank") }
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
     if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
     if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
     barriers
@@ -258,7 +284,7 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     let panel = puzzle_panel(s)
     let editor = panel.child("setup")
     let save = editor.child("actions").child("save")
-    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, save, false)?
     {
         let index = r.find_slot(1) ?? fail issue("probe.slot")
         let slot = r.take_slot(index)
@@ -270,8 +296,8 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
         }
     }
     if !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.setup") }
-    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, panel.child("library"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, save, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, panel.child("library"), false)?
     let id = ""
     for row in s.c.cache.rows.values_view() {
         if row.id.starts_with("puzzlesetup:") { id = row.id.clone() }
@@ -282,30 +308,30 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     let center = board.index(1).child("cell-4").child("press")
     let changed = ""
     for revision in [4u64, 5u64] {
-        puzzle_step(mut r, mut s, mut channel, mut link, revision, button, true)?
-        puzzle_step(mut r, mut s, mut channel, mut link, revision, center, false)?
+        mounted_step(mut r, mut s, mut channel, mut link, revision, button, true)?
+        mounted_step(mut r, mut s, mut channel, mut link, revision, center, false)?
         if !selected(s).is_empty() { fail issue("probe.stale") }
         if revision == 4 {
             let barriers = publish_puzzle(mut r, mut s, mut channel, mut link, center)?
             ipc.write(mut driver, wire.result(play, std.json.encode(barriers))?, 1000)?
             // A concurrent CLI edit must revoke this board before replay.
             changed = checkpoint(mut driver, "window.changed")?
-            puzzle_step(mut r, mut s, mut channel, mut link, 5, button, false)?
+            mounted_step(mut r, mut s, mut channel, mut link, 5, button, false)?
             if !selected(s).is_empty() || dirty(s) { fail issue("probe.revoke") }
         } else {
-            puzzle_step(mut r, mut s, mut channel, mut link, revision, center, true)?
-            puzzle_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
+            mounted_step(mut r, mut s, mut channel, mut link, revision, center, true)?
+            mounted_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
             if !selected(s).ends_with("_1") || !allowed_source(s, selected(s)) { fail issue("probe.move") }
         }
     }
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, board.child("finish"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, board.child("finish"), true)?
     let note = panel.child("note").child("session:one").child("save")
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, note, false)?
     if !selected(s).is_empty() || !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.result") }
     ipc.write(mut driver, wire.result(changed, "{}")?, 1000)?
     let result = checkpoint(mut driver, "window.result")?
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 6, button, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, note, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 6, button, false)?
     if dirty(s) || s.table.current != stopped() { fail issue("probe.result-save") }
     ipc.write(mut driver, wire.result(result, "{}")?, 1000)?
 }
@@ -372,6 +398,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     if std.os.linux() {
         let finish = checkpoint(mut driver, "window.finish")?
         settle(mut r, mut s, mut channel, mut link, mut inboxReads, 3)?
+        stop_under_menu(mut r, mut s, mut channel, mut link)?
         ipc.write(mut driver, wire.result(finish, "{}")?, 1000)?
         return
     }

@@ -87,6 +87,8 @@ Use `VK_DRIVER_FILES` only for a trusted local Vulkan installation outside
 the system search path. The hidden GM receives synthetic display facts.
 Type an unsaved note, move the pin through the ordinary CLI, detach and
 return the note, save and check both records with a fresh release owner.
+Before reopening, start blank and press Stop above an open pane menu.
+The lab receiver must see only Ready, content-free leases and a final blank.
 The [trial](mac.blood) closes the GM before reopening. It cannot qualify
 an open window across a restart, the Mac helper, VoiceOver or projection.
 
