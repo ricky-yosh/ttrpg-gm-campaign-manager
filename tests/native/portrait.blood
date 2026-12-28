@@ -125,6 +125,19 @@ priv fn render_portraits(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert nameAgain == name
     s.promote("publish",fresh,nameAgain)
     s.pause()
+    // Removing a caption is a new pixel choice, not permission to reuse
+    // the old review. Hold the named frame until an explicit new decision.
+    let (captioned,approved) = portrait_review(mut s,"alias")
+    assert approved == alias
+    let off = s.trial.control.call("presenter.inspect",hidden)
+    let (_,noText) = portrait_read(mut s,off,"presenter.inspectPart")
+    assert noText == anonymous
+    s.trial.control.deny("presenter.resume",captioned,"conflict.version")
+    let toggled = s.check("image-invalidates-alias")
+    assert toggled.yes("stale") && !toggled.yes("reviewed") && toggled.text("stage") == captioned.text("stage")
+    assert toggled.text("mode") == "paused" && s.live == fresh.text("digest")
+    let _ = s.trial.control.call("presenter.dismiss",token)
+    let _ = s.trial.control.call("presenter.discard",token)
     let (stale,_) = portrait_review(mut s,"alias")
     let revised = obj().put("npc:mara",npc.s("publicAlias","Changed"))
     let _ = s.trial.change("edit-alias",revised,guards(["npc:mara"],"2"),true)

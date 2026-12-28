@@ -107,6 +107,11 @@ alias and name, Escape and keyboard reopening. The [GM](../gm/portrait.blood)
 samples the rendered card at 1×. See [the evidence](../../PROGRESS/portrait25.md)
 and run [portrait publication](portrait.blood) separately.
 
+Use `--case portrait-live` to [open Records over Live](../gm/introduce.blood).
+The [driver](introduce.blood) checks image-only inspection, Pause and a
+reviewed Return via Resume. Require three [matching swaps](../../PROGRESS/introduction25.md)
+and a final blank. This uses a synthetic route and offscreen GM.
+
 For [held-edit](held_window.blood), use the [mounted GM](../gm/held.blood)
 to publish A, pause, review B and keep typing while the CLI moves a pin
 on another map. Check draft, focus, both image digests and receiver silence.

@@ -44,11 +44,9 @@ paired owner and receiver (`gm-prep25/build/evidence/native/run-HnFhzDrZ`,
 `portrait25-planes2.log`). That run covered publication, invalidation and
 deliberate map return through the trusted process adapter.
 
-## Still open
+## Next checks
 
-Compare [UX-81](../docs/design/ux-live.md#ux81) with actual portrait art.
-The flat fixture cannot establish fidelity. The separate
-[receiver trial](../tests/native/portrait.blood) covers publication and
-return. Repeat these actions from the GM over a live map, including
-reduced motion, visible focus on macOS, VoiceOver and the
+See [the mounted return and artwork](introduction25.md). This stopped
+fixture cannot establish visual fidelity or a physical cut. Check visible
+focus on macOS, VoiceOver and the
 [physical audience](../docs/architecture/display.md#live-map-checks).
