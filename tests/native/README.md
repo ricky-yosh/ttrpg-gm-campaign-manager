@@ -205,6 +205,12 @@ terminal reply. Check the final swap and receipt key digest, sever
 control, then reattach a fresh GM and receiver. Require saved revision
 3 without any new public frame. Reopen with the release owner.
 
+For [Reveal](../../PROGRESS/reveal25.md), run `live-reveal`,
+`live-reveal-escape` and `live-reveal-lost`. Authorize fog alone.
+Compare each held sample, the cancel fence and the release with
+the exact public cell mask. Recheck both terminal receipts through
+the original GM binding or a fresh trusted GM after loss.
+
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)

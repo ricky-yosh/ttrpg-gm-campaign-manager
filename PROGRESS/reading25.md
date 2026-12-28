@@ -32,6 +32,33 @@ session under `dev-evidence/dec28/visual/`.
   record 71/71 forms tests on `b8426b39` and `e3debed7`. The latter
   replaces the loop with Blood’s native `for … else` expression.
 
+## Preserve the reading position
+
+The [per-form anchor](../pkg/gmforms/reading.blood) records the visible
+block and offset. Within one long wrapped block it tracks the same
+fraction, an approximation of the line being read. It stores no text.
+A user scroll takes precedence. No document viewport read may disable
+Rune’s native live resize.
+
+- [Consecutive resizes](../pkg/gmforms/prep_tests.blood) cover
+  600 → 328 → 600 pt at 1.25×. On `b2bfad1e` the second resize lost the
+  anchor before a settled frame. Update the offset when requesting the
+  correction. Require the original lead within one point and let the
+  next 19 pt scroll stand.
+- [Two mounted hosts](../pkg/desktop/reading_tests.blood) use a long
+  synthetic Crossing session. Resize the detached reader from 640 to
+  its 400 pt minimum and back. Check the visible lead after feedback,
+  unchanged main-window draft, selection, Japanese preedit and focus,
+  paused pixels, reviewed Next and zero deliveries. The first fixture
+  requested a width below the host minimum. A short passage wrapped
+  identically at both sizes, so the test now requires measurable reflow.
+
+Blood 0.0.25 on Debian 13, tree `a3cbf6b5`, Rune headless.
+`studio/reading-anchor25-wrapped1.log` records 81/81 via `scripts/test.sh`
+with `pkg/gmforms` and the desktop reading, sibling, shield, Activity
+and appearance files. See `reading-anchor25-red3.log` and
+`reading-anchor25-host{1,2,3}.log` for the failing and focused runs.
+
 [Short panes](choices25.md#short-split-panes), native composition,
 VoiceOver and [Mac comparison](../tests/native/mac-comparison.md)
 require their own evidence.

@@ -362,11 +362,13 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     let inboxReads: u64 = 0
     let command = wire.parse_request(ipc.read(mut driver, 12000)?)?
     if command.id.is_empty() { fail issue("probe.sequence") }
-    if std.os.linux() && command.method == "window.recovered" {
-        recovered_release(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+    if std.os.linux() && (command.method == "window.recovered" || command.method == "window.recovered-reveal") {
+        let target = if command.method == "window.recovered-reveal" { "fog:f" } else { "token:t" }
+        recovered_release(mut driver,mut r,mut s,mut channel,mut link,command.id,target)?
         return
     }
-    let gestures: Vec<str> = ["window.live-move","window.live-escape","window.live-lost"]
+    let gestures: Vec<str> = ["window.live-move","window.live-escape","window.live-lost",
+        "window.live-reveal","window.live-reveal-escape","window.live-reveal-lost"]
     if std.os.linux() && gestures.contains(command.method) {
         gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
         return

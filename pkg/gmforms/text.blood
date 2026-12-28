@@ -162,6 +162,8 @@ pub fn capture_scroll<M>(mut s: State, mut c: client.State, scene: ui.Scene<M>) 
     let body = body_id(s)
     if scene.rect_of(body).is_none() { return }
     let offset = scene.scroll_of(body)
+    // The scroll target may change before Rune presents its geometry.
+    if !scene.scroll_moved { s.form.anchor = reading_point(s, scene, offset) }
     if s.scroll.lookup(s.form.base.id) != .Some(offset) { s.scroll.insert(selected(s), offset) }
     let input = client.input(c, s.editor)
     let scroll = std.f32.max(0.0, offset).to_u64()

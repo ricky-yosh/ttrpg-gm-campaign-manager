@@ -3,7 +3,7 @@ namespace desktop;
 // Read the real matching terminal reply before the next poll. The GM never
 // receives it. Let the observer check the commit and ACK before cutting control.
 priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
-    mut channel: ipc.Client, mut link: gmdata.Link, id: str, key: str)
+    mut channel: ipc.Client, mut link: gmdata.Link, id: str, key: str, reveal: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let until = ipc.now_ms()+8000
@@ -21,8 +21,9 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
     let status = std.json.decode<presenter.Status>(value) catch { std.json.Bad { .. } => fail issue("lost.status") }
     // The terminal owner has already closed the gesture. Its sequence
     // identifies the still-active gesture on the unnotified desktop.
-    if !status.pending || status.action != "release" || status.pendingFrame != 4 ||
-        status.pendingDigest != bridge_rgb("OOOTOFFFFFFFFFFF") || status.gesture != 0 ||
+    let expected = bridge_rgb(if reveal { "OOOOOOOFFFOFFFFF" } else { "OOOTOFFFFFFFFFFF" })
+    if !status.pending || status.action != "release" || status.pendingFrame != (if reveal { 6 } else { 4 }) ||
+        status.pendingDigest != expected || status.gesture != 0 ||
         status.generation != s.table.current.generation || status.sequence != s.table.current.gesture ||
         s.table.current.gesture == 0 { fail issue("lost.terminal") }
     // Even a current data cursor cannot settle this operation on its own.
@@ -48,7 +49,7 @@ priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut
 // Different GM process and owner, same synthetic package, account and
 // installation. Observe both sides of the automatic authenticated lookup.
 priv fn recovered_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
-    mut channel: ipc.Client, mut link: gmdata.Link, id: str)
+    mut channel: ipc.Client, mut link: gmdata.Link, id: str, target: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let until = ipc.now_ms()+8000
@@ -72,7 +73,7 @@ priv fn recovered_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>
         if key.is_empty() || release_busy(s) || !s.ready { continue }
         if s.release.scope != scope || s.c.cache.cursor != 3 || !s.notice.contains("Live edit saved · Revision 3") ||
             !(release_exchange(scope,.Load) ?? "unavailable").is_empty() { fail issue("cold.outcome") }
-        gmdata.gesture_receipt(mut link,s.c,key,true)?
+        gmdata.gesture_receipt(mut link,s.c,key,true,target)?
         let proof = std.enc.hex_32(std.crypto.sha256(key))
         ipc.write(mut driver,wire.result(id,std.json.encode(proof))?,1000)?
         return

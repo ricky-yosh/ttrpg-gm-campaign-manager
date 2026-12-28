@@ -299,3 +299,80 @@ test "UX-29 session reading groups separated hard lines without editing private 
     assert !a.sent && a.c.drafts == draft && value(a.s.form,"text") == text
     assert decode<model.Prep>(command(mut a,.Save)?.rows[0].body)?.text == text
 }
+
+test "UX-29 a scrolled session keeps its reading position across reflow without chasing subsequent scroll" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = ""
+    for n in 0..8 {
+        if n != 0 { text.push("\n\n") }
+        text.push("Scene $n\nThe ferry passed the mill in the night. Ask the gatekeeper about the west road before leaving the inn.")
+    }
+    local(mut a,type_text("text",text))?
+    local(mut a,.Document)?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.25, contrast: true, reduced: true })
+    let scene = ui.Scene.open<Msg>(768,600.0,560.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let body = body_id(a.s)
+    let target = body.child("notes/9")
+    configure(mut a.s,t,600.0,560.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(view) = scene.rect_of(body) else { fail invalid() }
+    let .Some(start) = scene.rect_of(target) else { fail invalid() }
+    let .Some(limits) = scene.scroll_range(view.x + 32.0, view.y + 32.0) else { fail invalid() }
+    assert limits.key == body.bits
+    assert scene.eph.scroll_by(body,start.y - view.y - 4.0,limits.most,0)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    capture_scroll(mut a.s,mut a.c,scene)
+    let .Some(held) = scene.rect_of(target) else { fail invalid() }
+    let before = held.y - view.y
+    assert before >= 3.0 && before <= 5.0
+    let draft = a.c.drafts.clone()
+    let focus = scene.focused()
+    let initial = scene.scroll_of(body)
+    for width in [328.0f32,600.0] {
+        configure(mut a.s,t,width,560.0)
+        scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)
+        // Match Runner's on_change draw after the host updates pane metrics.
+        // No viewport read in the document may disable native live resize.
+        assert !scene.reads_viewport()
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        let .Some(unadjusted) = scene.rect_of(target) else { fail invalid() }
+        assert std.f32.abs(unadjusted.y - area.y - before) > 20.0
+        assert restore_reading(mut a.s,a.c,mut scene)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        capture_scroll(mut a.s,mut a.c,scene)
+        let .Some(current) = scene.rect_of(target) else { fail invalid() }
+        assert std.f32.abs(current.y - area.y - before) < 1.0
+        assert !restore_reading(mut a.s,a.c,mut scene)
+        assert scene.focused() == focus && a.c.drafts == draft && !a.sent
+    }
+    assert std.f32.abs(scene.scroll_of(body) - initial) < 1.0
+    // Two host sizes can arrive on consecutive frames. Feedback runs
+    // before the corrected scroll target has been presented.
+    for width in [328.0f32,600.0] {
+        configure(mut a.s,t,width,560.0)
+        scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)
+        assert !scene.reads_viewport()
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert restore_reading(mut a.s,a.c,mut scene)
+        capture_scroll(mut a.s,mut a.c,scene)
+    }
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(steady) = scene.rect_of(target) else { fail invalid() }
+    assert std.f32.abs(steady.y - view.y - before) < 1.0
+    assert std.f32.abs(scene.scroll_of(body) - initial) < 1.0
+    assert a.c.drafts == draft && scene.focused() == focus && !a.sent
+    assert scene.eph.scroll_by(body,19.0,limits.most,0)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert !restore_reading(mut a.s,a.c,mut scene)
+    assert std.f32.abs(scene.scroll_of(body) - initial - 19.0) < 1.0
+    assert a.c.drafts == draft && value(a.s.form,"text") == text && !a.sent
+}
