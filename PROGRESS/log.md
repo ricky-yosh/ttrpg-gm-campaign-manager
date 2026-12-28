@@ -1,6 +1,6 @@
 # Integration log
 
-[Blood 0.0.25](blood25.md) · [Process and replay results](qualification25.md) · [Private UI comparisons](sea-glass25.md)
+[Blood 0.0.25](blood25.md) · [Debian and Ubuntu](joined25.md) · [Earlier replay](qualification25.md) · [Private UI comparisons](sea-glass25.md)
 
 [Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run) · [Private editors and generated walks](dev-interactions.md)
 
