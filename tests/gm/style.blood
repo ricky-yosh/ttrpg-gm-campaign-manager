@@ -1,0 +1,163 @@
+namespace desktop;
+
+// The same mounted widgets must show the shared token without losing
+// their distinct roles or accessible actions.
+priv struct PairStyle {
+    compare: ui.Style,
+    save: ui.Style,
+    discard: ui.Style,
+    more: ui.Style,
+}
+
+priv fn pair_record(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("records").child("session:one")
+}
+
+priv fn pair_field(editor: u64) -> ui.Id { pair_record(editor).child("body").child("text").child("line/0") }
+
+priv fn pair_input(mut r: ui.app.Runner<u64, Msg>, mut s: State)
+    fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("style.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("style.slot") }
+    defer r.restore_slot(index, move w)
+    let field = pair_field(s.active)
+    w.session.scene.input_with(mut s, .Focus(field), render, handle)
+    w.session.scene.input_with(mut s, .Commit { text: "Unsent", composed: false }, render, handle)
+    w.session.scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, render, handle)
+}
+
+priv fn pair_action(scene: ui.Scene<Msg>, key: ui.Id, label: str, expanded: bool)
+    -> ui.Style fails { contract.Problem } {
+    let .Some(i) = scene.slab.shown.find(key) else { fail issue("style.missing") }
+    let .Some(node) = scene.a11y.node(key) else { fail issue("style.name") }
+    if scene.control(key).is_none() || !(node.role is .Button) || !scene.a11y.speak(key).contains(label) ||
+        ((node.flags & ui.EXPANDED) != 0) != expanded || (node.flags & ui.DISABLED) != 0 {
+        fail issue("style.role")
+    }
+    scene.slab.shown.style[i]
+}
+
+// Sample the private GM framebuffer on each side of the CLI commit.
+// The two sites use fixture coordinates, not the desktop camera code.
+priv fn ford_pin(bytes: [u8], area: ui.Rect, x: f32, y: f32) -> bool {
+    let scale = std.f32.min(area.w / 300.0, area.h / 200.0)
+    let px = (area.x + area.w * 0.5 + (x + 0.5 - 150.0) * scale).to_u64()
+    let py = (area.y + area.h * 0.5 + (y + 0.5 - 100.0) * scale).to_u64()
+    if px >= 1180 || py >= 760 || px < 9 { return false }
+    let i = 4 * (py * 1180 + px)
+    // Rune read_pixels is BGRA8. This private pin has slate inside
+    // (#222837) and orange on the rim (#ae4912), never the public fill.
+    if bytes[i] != 55 || bytes[i+1] != 40 || bytes[i+2] != 34 || bytes[i+3] != 255 { return false }
+    for offset in 7..10 {
+        let edge = i - 4 * offset
+        if bytes[edge] == 18 && bytes[edge+1] == 73 && bytes[edge+2] == 174 && bytes[edge+3] == 255 { return true }
+    }
+    false
+}
+
+priv fn pair_frame(mut r: ui.app.Runner<u64, Msg>, mut s: State, board: u64, step: str)
+    -> PairStyle needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("style.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("style.slot") }
+    defer r.restore_slot(index, move w)
+    let field = pair_field(s.active)
+    let actions = pair_record(s.active).child("status").child("actions")
+    let panel = layout_parent(board).child("workspace").child("map").child("panel")
+    let compare = actions.child("compare")
+    let more = panel.child("dock").child("tools").child("more")
+    let expanded = step == "local"
+    let ready = PairStyle {
+        compare: pair_action(w.session.scene,compare,if expanded { "Hide comparison" } else { "Compare" },expanded)?,
+        save: pair_action(w.session.scene,actions.child("save"),"Save",false)?,
+        discard: pair_action(w.session.scene,actions.child("discard"),"Discard draft",false)?,
+        more: pair_action(w.session.scene,more,"More map tools",false)?,
+    }
+    if w.session.scene.focused() != field ||
+        !(w.session.scene.eph.selection is .Some(range) && range.field == field && range.anchor == 6 && range.head == 5) {
+        fail issue("style.selection")
+    }
+    let .Some(canvas) = w.session.scene.rect_of(panel.child("canvas")) else { fail issue("style.canvas") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("style.directory")
+    let size = w.sh.pixel_size()
+    if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/style-$step.png") { fail issue("style.capture") }
+    let bytes = Vec.filled<u8>(4*1180*760,0)
+    if w.sh.read_pixels(mut bytes) != bytes.len() ||
+        ford_pin(bytes,canvas,60.0,80.0) != (step != "pin") ||
+        ford_pin(bytes,canvas,180.0,120.0) != (step == "pin") { fail issue("style.pixels") }
+    if step == "shared" || step == "local" {
+        w.session.scene.input_with(mut s, .Activate(compare), render, handle)
+    }
+    ready
+}
+
+priv fn held_style(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, live: str, next: str) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let held = s.table.current.clone()
+    held_map(mut r,mut s,"map:ford")?
+    let board = s.active
+    if !r.send(mut s,1,.Activity(.Follow(true)),on) ||
+        !r.send(mut s,1,.Layout(.Split(.Right)),on) || !r.send(mut s,1,.Layout(.Accept),on) ||
+        s.active == board || !r.send(mut s,1,.Open(.Records),on) ||
+        !r.send(mut s,1,.Form(.Open("session:one")),on) { fail issue("style.split") }
+    let editor = s.active
+    let stop = ui.key("root").child("player").child("stop")
+    mounted_step(mut r,mut s,mut channel,mut link,2,pair_field(editor),false)?
+    pair_input(mut r,mut s)?
+    mounted_step(mut r,mut s,mut channel,mut link,2,stop,false)?
+    let drafts = s.c.drafts.clone()
+    let input = client.input(s.c,editor)
+    let layout = s.layout.tree.clone()
+    let mapTicket = ticket(s,1,board)
+    let recordTicket = ticket(s,1,editor)
+    let .Some(original) = s.editors.get_view(board) else { fail issue("style.board") }
+    let camera = gmmap.bookmark(original.board)
+    if gmmap.selected(original.board) != "map:ford" || !s.typing || s.focus != pair_field(editor) ||
+        input.anchor != 6 || input.caret != 5 ||
+        !(client.draft(s.c,editor,"session:one") is .Some(d) && d.local.contains("Unsent")) {
+        fail issue("style.draft")
+    }
+    let control = pair_frame(mut r,mut s,board,"control")?
+    if control.more.radius != 6.0 || control.compare.radius != 6.0 {
+        fail issue("style.initial")
+    }
+    // Change the same semantic source used by production's mounted
+    // editors. The application has no test-only preferences or RPC.
+    s.hosts.theme = gmstyle.themed(s.hosts.theme.prefs,gmstyle.Metrics { radius: 10 })
+    resize(mut s)
+    let finish = ""
+    for step in ["shared","local","pin"] {
+        let after = step == "pin"
+        if after {
+            ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+            finish = checkpoint(mut driver,"window.republish")?
+            mounted_step(mut r,mut s,mut channel,mut link,3,stop,false)?
+        }
+        // Draw after service has advanced the cache, not the frame
+        // painted just before service observed the CLI commit.
+        mounted_step(mut r,mut s,mut channel,mut link,if after { 3 } else { 2 },stop,false)?
+        let pair = pair_frame(mut r,mut s,board,step)?
+        let .Some(map) = s.editors.get_view(board) else { fail issue("style.map") }
+        if !s.ctrl.trusted || !layout_access(s,editor) || !layout_access(s,board) ||
+            !accepts(s,recordTicket) || !accepts(s,mapTicket) || s.layout.tree != layout || s.active != editor ||
+            s.c.drafts != drafts || client.input(s.c,editor) != input || s.focus != pair_field(editor) || !s.typing ||
+            gmmap.bookmark(map.board) != camera || s.table.current != held ||
+            !held_pixels(s.table.live,s.table.current.live,live) || !held_pixels(s.table.next,s.table.current.digest,next) {
+            fail issue("style.boundary")
+        }
+        let expected = ui.Style { radius: 10.0, ..control.compare }
+        if pair.more != (ui.Style { radius: 10.0, ..control.more }) ||
+            pair.save != (ui.Style { radius: 10.0, ..control.save }) ||
+            pair.discard != (ui.Style { radius: 10.0, ..control.discard }) { fail issue("style.siblings") }
+        if step == "local" {
+            let command = gmstyle.appearance(layout_theme(s),.Command)
+            if pair.compare.radius != expected.radius || pair.compare.color != command.color ||
+                pair.compare.color == expected.color { fail issue("style.override") }
+        } else if pair.compare != expected { fail issue("style.shared") }
+    }
+    finish
+}

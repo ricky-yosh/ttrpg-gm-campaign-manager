@@ -336,6 +336,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     fails { contract.Problem } {
     let s = initial(home, vault.nonce())
     let r = ui.app.Runner.open<u64, Msg>()
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
     defer { routing.close() }
     defer {

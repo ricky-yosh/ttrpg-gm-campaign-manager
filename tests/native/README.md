@@ -108,6 +108,14 @@ Blank must clear both views while keeping the generation. Require a new
 review and Publish for B. Verify exactly two swaps, both fence replies,
 the final blank and a release reopen. See [evidence](../../PROGRESS/observation25.md#pin-edit-during-pause).
 
+For [held-style](../gm/style.blood), mount Records beside Map. Change
+one shared radius and expand Compare in Records only. Require the
+expected styles, roles and selection in the mounted scene and capture
+the private pixels before and after the real CLI move. Repeat the same
+receiver and release checks as `held-edit`. End each case with Stop
+while the dirty close question is open, then Cancel. Compare
+the [frame and trace results](../../PROGRESS/style25.md).
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run

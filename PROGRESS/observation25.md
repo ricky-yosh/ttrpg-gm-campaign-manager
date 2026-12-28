@@ -109,4 +109,4 @@ records either the clean revision or the Git parent plus `dirty` before
 commit. The source checks and equal jj trees bind these results to the
 revisions above.
 
-Next → [Workspace choices](choices25.md) · [GM window comparisons](windows25.md)
+Next → [Paired styling](style25.md) · [Workspace choices](choices25.md) · [GM window comparisons](windows25.md)
