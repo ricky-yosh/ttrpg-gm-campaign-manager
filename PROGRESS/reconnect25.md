@@ -62,6 +62,22 @@ covers 241 source hashes, six binaries, driver, 1,549 events and 47 PNGs.
 second row of conflict actions with Activity open. Japanese composition
 bytes survived. This host drew missing-glyph boxes.
 
+## Combined run
+
+Tree `98971a05` passed all 14 mounted cases on the same target, eight
+watch schedules and both [Live inputs](motion25.md#held-ruler) included.
+In the same paths, see `run-1RUghorU` and
+`studio/holds25-{joined2,confirm2,driver}.log`. The check covered 248
+source files, six binaries and driver, 4,145 events and 69 captures.
+The native driver passed 10/10. Both Mac commands refused Linux.
+
+`visual/sheets/holds25-final-{caught,activity}.jpg` shows the
+[wrapped actions](../pkg/gmforms/layout.blood) after recovery. Review
+confirmed the controls fit alongside Activity. More fields require
+scrolling. The draft still has missing glyphs here. Compare UX-40/41
+for control placement only, since the fixture uses a grid and three
+private panes with the session paused.
+
 Keep [J2.1–4](../docs/architecture/journeys.md#j2-observe-an-agent)
 and [Follow](../docs/architecture/journeys.md#j2-live-comparisons) scoped.
 The continuous control also made edits. A no-edit baseline, overflow,

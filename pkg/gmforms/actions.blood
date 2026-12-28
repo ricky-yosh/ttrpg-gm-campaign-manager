@@ -236,7 +236,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
                 .Err(problem) => {
                     if !problem.affected.is_empty() {
                         let ids = std.text.join(problem.affected, ", ")
-                        s.saveIssue = "Check $ids. Save linked changes together."
+                        s.saveIssue = "Save together · $ids"
                     }
                     fail problem
                 }

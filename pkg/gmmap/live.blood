@@ -25,15 +25,30 @@ pub fn authorize(mut s: State, tool: str) {
 
 pub fn capturing(s: State) -> bool { s.gesture.active && s.gesture.presenting }
 
-pub fn live_distance(s: State) -> Option<u64> {
-    if !capturing(s) { return .None }
+@derive(Copy)
+priv struct Measurement {
+    start: maps.Point,
+    end: maps.Point,
+    pixels: u64,
+}
+
+// The private ruler and the accessible session status use one snapped
+// displacement. Only the owner can produce the separate player plane.
+priv fn measurement(s: State) -> Option<Measurement> {
+    if s.tool != .Move || !capturing(s) || s.marker != s.gesture.id { return .None }
     let .Some(i) = find(s.board, s.gesture.id) else { return .None }
+    if s.board.markers[i].hidden { return .None }
     let .Some(drag) = s.gesture.drag else { return .None }
-    let .Some(point) = drag.ghost() else { return .None }
-    let origin = s.board.markers[i].point
-    let dx = point.x.to_f64() - origin.x.to_f64()
-    let dy = point.y.to_f64() - origin.y.to_f64()
-    .Some(((dx * dx + dy * dy).sqrt() + 0.5).to_u64())
+    let .Some(end) = drag.ghost() else { return .None }
+    let start = s.board.markers[i].point
+    let dx = end.x.to_f64() - start.x.to_f64()
+    let dy = end.y.to_f64() - start.y.to_f64()
+    .Some(Measurement { start, end, pixels: ((dx * dx + dy * dy).sqrt() + 0.5).to_u64() })
+}
+
+pub fn live_distance(s: State) -> Option<u64> {
+    let .Some(span) = measurement(s) else { return .None }
+    .Some(span.pixels)
 }
 
 /// Selecting this option freezes only whole fog cells inside the current

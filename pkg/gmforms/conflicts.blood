@@ -31,15 +31,17 @@ priv fn requirement(f: Form) -> str {
 }
 
 /// Keep the field origin fixed from first edit through save and reconnect.
-/// The group switch stays with Save and Compare. A longer explanation or
-/// wrapped action can scroll here without pushing fields out of the pane.
-priv fn status_height(s: State) -> f32 {
+/// A linked Save failure can coexist with a new conflict. Reserve two
+/// lines even when clean. Longer ID lists and very short panes scroll
+/// without displacing the first field or hiding any affected record.
+priv fn status_height(s: State, stacked: bool) -> f32 {
     let t = s.theme
-    // Allocate the same two rows before editing so Save never moves the
-    // field. Reserve at least a field and the record title in short panes.
     let room = record_controls(s)
     if s.form.base.id.starts_with("npc:") && !s.form.deleting { room -= portrait_height(s) + t.gap }
-    std.f32.min(t.control * 2.0 + 4.0, std.f32.max(t.control, room))
+    let lines = ui.FontMetrics.fallback(t.scale).line_h() * 2.0 + 4.0
+    let rows: f32 = if stacked { 2.0 } else { 1.0 }
+    let height = lines + rows * (t.control + 4.0)
+    std.f32.min(height, std.f32.max(t.control, room))
 }
 
 priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role, text: str) -> f32 {
@@ -49,15 +51,25 @@ priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role,
 
 priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let area = v.open_scroll("status", ui.Box { h: .Fixed { pt: status_height(s) }, gap: 4.0 })
+    // A remote change can introduce a longer Compare label while the
+    // user is typing. Budget for both states from the first layout.
+    let save = if s.form.deleting { "Save deletion" } else { "Save" }
+    let role: gmstyle.Role = if s.form.deleting { .Danger } else { .Confirm }
+    let group = action_width(mut v, t, .Selected, "✓ Include in group")
+    let fixed = action_width(mut v, t, role, save) + action_width(mut v, t, .Danger, "Discard draft") + 8.0
+    let pair = std.f32.max(action_width(mut v, t, .Button, "Resolve conflict"),
+        action_width(mut v, t, .Command, "Hide comparison"))
+    let width = detail_width(s)
+    let height = status_height(s, width < fixed + group + 4.0 + pair)
+    let area = v.open_scroll("status", ui.Box { h: .Fixed { pt: height }, gap: 4.0 })
     defer v.end(move area)
     let id = selected(s)
     if !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
     let waiting = client.pending_for(c, s.editor)
     let composing = client.composing(c, s.editor)
     let unavailable = s.access == .Unavailable || c.isolated || c.shielded
-    let message = if unavailable { "GM access unavailable. Reopen the campaign to save." }
-        else if c.cache.stale { "Reconnecting. Wait for the latest version." }
+    let message = if unavailable { "GM access unavailable. Reopen to save." }
+        else if c.cache.stale { "Reconnecting. Wait for sync." }
         else if composing { "Finish entering text before saving." }
         else if waiting { "Save pending. Wait for confirmation." }
         else if s.access == .Syncing || !client.ready(c) { "Updating records. Wait for sync." } else { "" }
@@ -95,13 +107,8 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }
     // Reserve enough room for the group switch alongside the commands.
     // A narrower inspector reflows all four under the same action IDs.
-    let save = if s.form.deleting { "Save deletion" } else { "Save" }
-    let role: gmstyle.Role = if s.form.deleting { .Danger } else { .Confirm }
     let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
-    let group = action_width(mut v, t, .Selected, "✓ Include in group")
-    let width = detail_width(s)
-    let required = action_width(mut v, t, role, save) + action_width(mut v, t, .Button, compare)
-        + action_width(mut v, t, .Danger, "Discard draft") + 8.0 + (if c.isolated { 0.0 } else { group + 4.0 })
+    let required = fixed + action_width(mut v, t, .Button, compare) + (if c.isolated { 0.0 } else { group + 4.0 })
     let line = width >= required
     let box = ui.Box { gap: 4.0, align: .Center }
     let bar = if line { v.open_row("actions", box) }
