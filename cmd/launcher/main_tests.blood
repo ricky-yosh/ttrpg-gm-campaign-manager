@@ -8,7 +8,7 @@ test "Finder and create accept one absolute package path without traversal" {
     for name in ["", "  ", ".campaign", ".private", "../Other", "a/b", "two\nlines"] {
         assert (try destination("/GM", name)).is_err()
     }
-    for bad in ["Game.campaign", "/GM/Note", "/GM/../Game.campaign", "/.campaign", "/GM/a\tb.campaign",
+    for bad in ["Game.campaign", "/GM/Closed.CAMPAIGN", "/GM/Note", "/GM/../Game.campaign", "/.campaign", "/GM/a\tb.campaign",
                 "/GM/Outer.campaign/Nested.campaign", "/GM/Outer.CAMPAIGN/Nested.campaign"] {
         assert (try existing(bad)).is_err()
     }
@@ -114,10 +114,19 @@ test "the private chooser names blocked controls and dispatches keyboard Create 
         assert action.x + action.w <= 500.0 && input.w > 0.0 && input.x + input.w <= action.x
         scene.input_with(mut s, .Focus(button), chooser, handle)
         scene.input_with(mut s, .Key { key: .Space }, chooser, handle)
-        let request = std.mem.take(mut s.pending) ?? Request { path: "" }
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.control(first).is_none() && scene.control(button).is_none()
+        assert scene.a11y.speak(body.child("files-/GM-0").child("opening")).contains("Opening campaign")
+        let .Some(request) = std.mem.take(mut s.pending) else { assert false; return }
         assert request.create && request.path == "/GM/River.campaign"
+        // The runner has consumed the Create request. Present the directory
+        // again before using its pointer routes, which were retired above.
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
         assert scene.a11y.speak(first).contains("Game.campaign")
         let .Some(row) = scene.rect_of(first) else { assert false; return }
+        assert scene.control(first).is_some()
+        assert scene.pick(.Control, row.x + 3.0, row.y + 3.0) == scene.control(first)
         scene.input_with(mut s, .Down { x: row.x + 3.0, y: row.y + 3.0 }, chooser, handle)
         scene.input_with(mut s, .Up { x: row.x + 3.0, y: row.y + 3.0 }, chooser, handle)
         let opened = std.mem.take(mut s.pending) ?? Request { path: "" }
@@ -127,5 +136,191 @@ test "the private chooser names blocked controls and dispatches keyboard Create 
         update(mut s, .Create, mut cmds)
         update(mut s, .Browse(.Choose { folder: "/GM", name: "Game.campaign" }), mut cmds)
         assert s.pending.is_none() && s.name.value == "River"
+    }
+}
+
+test "Q09 a private directory keeps separate activation, recovery and pending routes at maximum text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Briar Glen.campaign")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        s.theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true, contrast: true })
+        s.name.set("Next crossing")
+        let scene = ui.Scene.open<Msg>(512, 500.0, 360.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("launcher")
+        let body = root.child("content")
+        let files = body.child("files-/GM-0")
+        let open = files.child("file-0")
+        let createID = body.child("new").child("create")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.a11y.speak(root.child("header").child("privacy")).contains("GM only")
+        assert scene.control(createID).is_none() && scene.control(files.child("folders").child("home")).is_none()
+        assert scene.a11y.speak(files.child("empty")).contains("Reading folder")
+        launchpad.load(mut s.browser)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let .Some(action) = scene.a11y.node(open) else { assert false; return }
+        assert action.role is .Button && scene.a11y.speak(open).contains("Briar Glen.campaign")
+        let .Some(view) = scene.rect_of(files) else { assert false; return }
+        let .Some(row) = scene.rect_of(open) else { assert false; return }
+        assert row.h > 0.0 && row.x >= view.x && row.right() <= view.right() && row.bottom() <= view.bottom()
+        for part in ["kind", "label", "next"] {
+            let id = open.child(part)
+            let .Some(box) = scene.rect_of(id) else { assert false; return }
+            assert box.w > 0.0 && box.x >= row.x && box.right() <= row.right()
+            assert scene.control(id).is_none() && scene.a11y.node(id).is_none()
+        }
+        scene.input_with(mut s, .Focus(open), chooser, handle)
+        assert scene.focused() == open
+        scene.input_with(mut s, .Key { key: .Space }, chooser, handle)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.control(open).is_none() && scene.control(createID).is_none()
+        assert scene.a11y.speak(files.child("opening")).contains("Opening campaign")
+        scene.input_with(mut s, .Activate(createID), chooser, handle)
+        let .Some(request) = std.mem.take(mut s.pending) else { assert false; return }
+        assert request.path == "/GM/Briar Glen.campaign" && !request.create
+        s.message = open_failure("storage.corrupt", false)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let recovery = body.child("files-/GM-0-recovery")
+        let home = recovery.child("folders").child("home")
+        assert scene.a11y.speak(recovery.child("status")).contains("quarantined")
+        assert scene.control(home).is_some() && scene.scroll_of(recovery) == 0.0
+        assert scene.control(open).is_none() && s.pending.is_none() && s.name.value == "Next crossing"
+        scene.input_with(mut s, .Activate(home), chooser, handle)
+        assert s.browser.pending && s.pending.is_none() && s.name.value == "Next crossing"
+    }
+}
+
+test "Q09 long campaign names keep their own action and page at maximum text" {
+    provide { std.sys.MemFs } {
+        let title = "The last ferry over the river at Briar Glen"
+        for i in 0..25 { std.sys.Fs.make_dir_all("/GM/$title $i.campaign")? }
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        s.theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true })
+        s.name.set("Next crossing")
+        launchpad.load(mut s.browser)
+        let scene = ui.Scene.open<Msg>(1024, 500.0, 360.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let files = body.child("files-/GM-0")
+        let first = files.child("file-0")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.a11y.speak(first).contains("Open") && scene.a11y.speak(first).contains(title)
+        let .Some(field) = scene.rect_of(body.child("new").child("name")) else { assert false; return }
+        let .Some(create) = scene.rect_of(body.child("new").child("create")) else { assert false; return }
+        let .Some(next) = scene.rect_of(files.child("pages").child("next")) else { assert false; return }
+        let .Some(range) = scene.rect_of(files.child("pages").child("range")) else { assert false; return }
+        let .Some(label) = scene.rect_of(first.child("label")) else { assert false; return }
+        let .Some(open) = scene.rect_of(first.child("next")) else { assert false; return }
+        assert field.w > 100.0 && field.right() <= create.x && create.bottom() <= next.y
+        assert next.right() <= range.x && range.right() <= 500.0 && next.bottom() <= 360.0
+        assert label.w > 150.0 && label.right() <= open.x && open.right() <= 500.0
+        assert label.h > s.theme.control && open.w > 30.0
+        scene.input_with(mut s, .Activate(files.child("pages").child("next")), chooser, handle)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let last = body.child("files-/GM-24").child("file-24")
+        assert scene.control(first).is_none() && scene.control(last).is_some()
+        scene.input_with(mut s, .Activate(first), chooser, handle)
+        assert s.pending.is_none() && s.name.value == "Next crossing"
+        scene.input_with(mut s, .Activate(last), chooser, handle)
+        let .Some(request) = std.mem.take(mut s.pending) else { assert false; return }
+        assert request.path.starts_with("/GM/$title ") && request.path.ends_with(".campaign") && !request.create
+    }
+}
+
+test "Q09 refreshing the directory keeps the active name and cannot submit a partial composition" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        let scene = ui.Scene.open<Msg>(256, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let next = ui.key("launcher").child("content").child("new")
+        let field = next.child("name")
+        let button = next.child("create")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Focus(field), chooser, handle)
+        scene.input_with(mut s, .Commit { text: "River", composed: false }, chooser, handle)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, chooser, handle)
+        assert scene.eph.preedit is .Some(before) && before.field == field && before.cursor_end == 6
+        let cmd = ui.Cmds.new<Msg>()
+        // A stale activation can be queued before the runner samples preedit.
+        update(mut s, .Create, mut cmd)
+        assert s.pending is .Some(prefix) && prefix.path == "/GM/River.campaign"
+        assert capture_name(mut s, scene) && s.pending.is_none()
+        update(mut s, .Browse(.Refresh), mut cmd)
+        assert s.browser.pending
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.focused() == field && scene.control(button).is_none()
+        launchpad.load(mut s.browser)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.focused() == field && s.name.value == "River"
+        assert scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_end == 6
+        assert std.text.from_utf8_slice(scene.eph.preedit_text())? == "ゆき"
+        assert s.name.selection.anchor == 5 && s.name.selection.caret == 5
+        assert !capture_name(mut s, scene)
+        assert scene.control(button).is_none()
+        assert scene.a11y.speak(button).contains("Finish entering")
+        update(mut s, .Create, mut cmd)
+        assert s.pending.is_none()
+        scene.input_with(mut s, .Commit { text: "雪", composed: true }, chooser, handle)
+        assert capture_name(mut s, scene) && !s.composing
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.control(button).is_some() && s.name.value == "River雪"
+        scene.input_with(mut s, .Activate(button), chooser, handle)
+        let .Some(request) = std.mem.take(mut s.pending) else { assert false; return }
+        assert request.create && request.path == "/GM/River雪.campaign"
+    }
+}
+
+test "Q09 the private launcher rebuilds Create as the visible name enters and leaves composition" {
+    provide { ui.WindowHost, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        s.name.set("River")
+        let r = ui.app.Runner.open_headless<u64, Msg>()
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        let group = ui.key("launcher").child("content").child("new")
+        let field = group.child("name")
+        let button = group.child("create")
+        assert r.next(mut s, shell, draw, update)
+        for mark in [true, false] {
+            let .Some(ix) = r.find_slot(1) else { assert false; return }
+            let slot = r.take_slot(ix)
+            let .Some(w) = move slot else { assert false; return }
+            if mark {
+                assert w.session.scene.control(button).is_some()
+                w.session.scene.input_with(mut s, .Focus(field), chooser, handle)
+                w.session.scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, chooser, handle)
+            } else {
+                assert w.session.scene.control(button).is_none()
+                w.session.scene.input_with(mut s, .Commit { text: "雪", composed: true }, chooser, handle)
+            }
+            r.restore_slot(ix, move w)
+            capture_chooser(mut s, mut r)
+            assert s.composing == mark && s.pending.is_none()
+            assert r.next(mut s, shell, draw, update)
+        }
+        let .Some(ix) = r.find_slot(1) else { assert false; return }
+        let slot = r.take_slot(ix)
+        let .Some(w) = move slot else { assert false; return }
+        defer r.restore_slot(ix, move w)
+        assert w.session.scene.control(button).is_some() && w.session.scene.focused() == field
+        assert s.name.value == "River雪" && s.pending.is_none()
     }
 }

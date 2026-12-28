@@ -3,7 +3,7 @@ namespace gmstyle;
 priv fn symbol_names() -> Vec<str> {
     [
         "arrow.uturn.backward", "arrow.uturn.forward", "arrow.uturn.backward.circle",
-        "globe", "book", "map", "person.2", "house",
+        "globe", "book", "folder", "photo", "arrow.clockwise", "map", "person.2", "house",
         "cursorarrow", "hand.raised", "sun.max", "cloud", "square.grid.3x3",
         "arrow.up.arrow.down", "arrow.left.arrow.right",
         "magnifyingglass", "magnifyingglass.plus", "magnifyingglass.minus", "plus", "minus",

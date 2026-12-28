@@ -65,6 +65,8 @@ priv fn list(folder: str, images: bool) -> Vec<Entry> needs { std.sys.Fs } fails
     let entries: Vec<Entry> = []
     for item in std.sys.Fs.list(folder)? {
         if item.hidden || item.name.starts_with(".") || item.name != ui.field_single_line(item.name) { continue }
+        // Match Finder and owner admission exactly. A different case is
+        // still an opaque boundary, never a way to browse package contents.
         let package = item.name.ends_with(".campaign")
         if item.kind == .Dir && !boundary(item.name) {
             entries.push(Entry { name: item.name.clone(), selectable: false })
@@ -127,14 +129,67 @@ pub fn draw<M>(s: Browser, mut v: ui.View<M>, send: |move Msg| -> M) {
 }
 
 pub fn draw_themed<M>(s: Browser, t: gmstyle.Theme, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let panel = gmstyle.style(mut v, t, .Panel)
-    let files = v.open_scroll("files-${s.folder}-${s.offset}", ui.Box { h: .Fill, gap: t.gap, style: panel })
-    defer v.end(move files)
-    v.row("folders", ui.Box.row(t.gap)) { mut v =>
-        gmstyle.button(mut v, t, "home", "Home", send(.Home))
-        gmstyle.action(mut v, t, "up", "Up one folder", gmstyle.Control { disabled: s.folder == "/" }, send(.Up))
-        gmstyle.button(mut v, t, "refresh", "Refresh", send(.Refresh))
+    directory(s, t, Status {}, mut v, send)
+}
+
+pub struct Status {
+    pub error: str = "",
+    pub opening: bool = false,
+}
+
+priv fn item<M>(entry: Entry, images: bool, key: str, t: gmstyle.Theme, mut v: ui.View<M>, move msg: M) {
+    let campaign = entry.selectable && !images
+    let action = if !entry.selectable { "Folder" } else if images { "Choose" } else { "Open" }
+    let mark = if campaign { "book" } else if entry.selectable { "photo" } else { "folder" }
+    let ink = gmstyle.appearance(t, .Link).color ?? ui.Color.clear()
+    let style = gmstyle.appearance(t, .List).with_focus_for(v.scope_id().child(key))
+    style.pressed_bg = style.hover_bg
+    let inset = ui.Insets.xy(t.gap, 0.5 * t.gap)
+    v.row(key, ui.Box { style: v.style(style), gap: 1.5 * t.gap, pad: inset, align: .Center }) { mut row =>
+        gmstyle.symbol(mut row, "kind", mark, t.scale * 18.0, ink)
+        let name = if campaign { entry.name[0..entry.name.len() - ".campaign".len()].clone() } else { entry.name.clone() }
+        let face = gmstyle.style(mut row, t, if campaign { .Section } else { .Reading })
+        row.text_box("label", name, .Fill, .Hug, face)
+        row.decorative()
+        if campaign {
+            let label = gmstyle.style(mut row, t, .Link)
+            row.text("next", "Open", label)
+            row.decorative()
+        } else {
+            gmstyle.symbol(mut row, "next", "chevron.right", t.scale * 14.0, ink)
+        }
     }
+    v.on_click(move msg)
+    v.describe(0, "$action  ${entry.name}")
+}
+
+/// Keep recovery guidance in the scroll view alongside its actions. A
+/// failed open must not leave the error above an old scroll position.
+pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let panel = gmstyle.style(mut v, t, .Panel)
+    let page = "files-${s.folder}-${s.offset}"
+    let key = if status.error.is_empty() { page } else { "$page-recovery" }
+    let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, style: panel })
+    defer v.end(move files)
+    if status.opening {
+        gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)
+        return
+    }
+    v.row("folders", ui.Box.row(t.gap)) { mut v =>
+        let root = s.folder == "/" || s.pending
+        if s.images {
+            let nav = gmstyle.Instrument { disabled: s.pending }
+            gmstyle.tool(mut v, t, "home", "house", "Home", nav, t.control, send(.Home))
+            gmstyle.tool(mut v, t, "up", "chevron.up", "Up one folder", gmstyle.Instrument { disabled: root }, t.control, send(.Up))
+            gmstyle.tool(mut v, t, "refresh", "arrow.clockwise", "Refresh", nav, t.control, send(.Refresh))
+        } else {
+            let nav = gmstyle.Control { role: .List, disabled: s.pending }
+            gmstyle.action(mut v, t, "home", "Home", nav, send(.Home))
+            gmstyle.action(mut v, t, "up", "Up one folder", gmstyle.Control { role: .List, disabled: root }, send(.Up))
+            gmstyle.action(mut v, t, "refresh", "Refresh", nav, send(.Refresh))
+        }
+    }
+    if !status.error.is_empty() { gmstyle.text(mut v, t, "status", status.error, .Error) }
     gmstyle.text(mut v, t, "folder", s.folder, .Status)
     if s.pending || s.failed || s.entries.is_empty() {
         let label = if s.pending { "Reading folder…" } else if s.failed {
@@ -146,16 +201,22 @@ pub fn draw_themed<M>(s: Browser, t: gmstyle.Theme, mut v: ui.View<M>, send: |mo
     let end = std.num.min(s.entries.len(), s.offset + PAGE)
     if s.entries.len() > PAGE {
         v.row("pages", ui.Box.row(t.gap)) { mut v =>
-            gmstyle.action(mut v, t, "prev", "Previous", gmstyle.Control { disabled: s.offset == 0 }, send(.Previous))
-            gmstyle.action(mut v, t, "next", "Next", gmstyle.Control { disabled: end == s.entries.len() }, send(.Next))
+            let first = s.offset == 0
+            let last = end == s.entries.len()
+            if s.images {
+                gmstyle.tool(mut v, t, "prev", "chevron.left", "Previous page", gmstyle.Instrument { disabled: first }, t.control, send(.Previous))
+                gmstyle.tool(mut v, t, "next", "chevron.right", "Next page", gmstyle.Instrument { disabled: last }, t.control, send(.Next))
+            } else {
+                gmstyle.action(mut v, t, "prev", "Previous", gmstyle.Control { disabled: first }, send(.Previous))
+                gmstyle.action(mut v, t, "next", "Next", gmstyle.Control { disabled: last }, send(.Next))
+            }
             gmstyle.text(mut v, t, "range", "${s.offset + 1}–$end of ${s.entries.len()}", .Status)
         }
     }
     for i in s.offset..end {
         let entry = s.entries[i]
-        let action = if !entry.selectable { "Folder" } else if s.images { "Choose" } else { "Open" }
         let msg = Msg.Choose { folder: s.folder.clone(), name: entry.name.clone() }
-        let spec = gmstyle.Control { role: .List, w: .Fill }
-        gmstyle.action(mut v, t, "file-$i", "$action   ${entry.name}", spec, send(move msg))
+        v.rect("line-$i", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
+        item(entry, s.images, "file-$i", t, mut v, send(move msg))
     }
 }

@@ -16,10 +16,10 @@ pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Colo
 
 @derive(Copy, std.Eq)
 priv enum Mark {
-    Undo, Redo, Return, Globe, Book, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
+    Undo, Redo, Return, Globe, Book, Folder, Photo, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
     Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Display, Frames, Portrait, Share, Edit,
     Brush, Move, Left, Right, Up, Down, More, Expand, Restore,
-    Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal,
+    Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
 }
 
 priv fn linux_mark(name: str) -> Option<Mark> {
@@ -36,6 +36,9 @@ priv fn linux_mark(name: str) -> Option<Mark> {
         "arrow.uturn.backward.circle" => .Some(.Return)
         "globe" => .Some(.Globe)
         "book" => .Some(.Book)
+        "folder" => .Some(.Folder)
+        "photo" => .Some(.Photo)
+        "arrow.clockwise" => .Some(.Refresh)
         "map" => .Some(.Map)
         "person.2" => .Some(.People)
         "house" => .Some(.House)
@@ -128,6 +131,31 @@ priv fn draw_mark(mut c: ui.canvas.Ctx, mark: Mark, side: f32, ink: ui.Color) {
             p.ring(mut c, 12.0, 12.0, 10.0)
             p.line(mut c, 2.0, 12.0, 22.0, 12.0)
             for x in [3.0f32, 21.0] { p.bend(mut c, 12.0, 2.0, x, 12.0, 12.0, 22.0) }
+        }
+        .Refresh => {
+            p.bend(mut c, 20.0, 8.0, 18.0, 3.0, 12.0, 3.0)
+            p.bend(mut c, 12.0, 3.0, 3.0, 3.0, 3.0, 12.0)
+            p.bend(mut c, 3.0, 12.0, 3.0, 21.0, 12.0, 21.0)
+            p.bend(mut c, 12.0, 21.0, 19.0, 21.0, 21.0, 14.0)
+            p.line(mut c, 20.0, 8.0, 20.0, 3.0)
+            p.line(mut c, 20.0, 8.0, 15.0, 8.0)
+        }
+        .Folder => {
+            p.line(mut c, 2.0, 5.0, 9.0, 5.0)
+            p.line(mut c, 9.0, 5.0, 11.0, 7.5)
+            p.line(mut c, 11.0, 7.5, 22.0, 7.5)
+            p.line(mut c, 22.0, 7.5, 22.0, 19.0)
+            p.line(mut c, 22.0, 19.0, 2.0, 19.0)
+            p.line(mut c, 2.0, 19.0, 2.0, 5.0)
+            p.line(mut c, 2.0, 10.0, 22.0, 10.0)
+        }
+        .Photo => {
+            p.rect(mut c, 2.0, 4.0, 22.0, 20.0)
+            p.ring(mut c, 7.0, 9.0, 1.5)
+            p.line(mut c, 3.0, 18.0, 8.5, 13.0)
+            p.line(mut c, 8.5, 13.0, 12.0, 16.0)
+            p.line(mut c, 12.0, 16.0, 17.0, 10.0)
+            p.line(mut c, 17.0, 10.0, 22.0, 15.0)
         }
         .Book => {
             for x in [2.0f32, 22.0] {
