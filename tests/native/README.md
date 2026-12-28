@@ -111,7 +111,8 @@ samples the rendered card at 1×. See [the evidence](../../PROGRESS/portrait25.m
 and run [portrait publication](portrait.blood) separately.
 
 Use `--case portrait-live` to [open Records over Live](../gm/introduce.blood).
-The [driver](introduce.blood) checks image-only inspection, Pause and a
+[Traverse the captions](../../PROGRESS/caption25.md), opt in privately and
+reopen image-only. The [driver](introduce.blood) checks Pause and a
 reviewed Return via Resume. Require three [matching swaps](../../PROGRESS/introduction25.md)
 and a final blank. This uses a synthetic route and offscreen GM.
 

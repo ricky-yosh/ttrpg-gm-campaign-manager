@@ -14,7 +14,8 @@ reopened the same synthetic rows and empty history.
 Use [matched products](joined25.md) and
 `scripts/test.sh --trial gm-offscreen --case portrait-live`.
 At 1180 × 760, 1×, the [Records probe](../tests/gm/introduce.blood)
-dismisses a private preview with Escape and reopens with Enter under
+[checks the caption choices](caption25.md), dismisses a private preview
+with Escape and reopens with Enter under
 reduced motion. Check visible focus, default image-only and separate
 Stage, Review and Publish. Return requires a fresh review before Resume.
 

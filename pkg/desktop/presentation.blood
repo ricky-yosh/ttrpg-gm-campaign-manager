@@ -125,6 +125,9 @@ priv fn present(mut s: State, move intent: Press, mut cmds: ui.Cmds<Msg>) fails 
         return
     }
     if intent.action is .Inspect(source) {
+        // The pending caption stays focusable. Repeated activation must
+        // not cancel or replace the in-flight private preview.
+        if s.table.inspect is .Some(i) && !i.source.portrait.is_empty() && awaiting_pixels(i) { return }
         if !inspection_ready(s) { fail blocked() }
         if s.table.current.nextKind == "portrait" && s.table.stagedSource == source.source {
             s.notice = "Discard the staged portrait before changing its caption."
