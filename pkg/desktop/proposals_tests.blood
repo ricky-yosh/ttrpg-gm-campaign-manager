@@ -686,3 +686,74 @@ test "editing underneath a proposal never queues a focus return on conflict" {
     proposal_conflict(mut s)
     assert s.proposals.restore.is_none() && s.focus == ui.key("notes")
 }
+
+test "a single proposed change keeps the decision close to its result inside Records" {
+    let s = offer_window()?
+    let _ = offer_start(mut s)?
+    let detail = offer_detail()
+    detail.fields = [detail.fields[1].clone()]
+    detail.selected = ["text"]
+    offer_reply(mut s, "proposal.review", std.json.encode(detail), "")?
+    let root = ui.key("private").child("forms").child("review").child("sheet")
+    let panel = root.child("proposal-panel")
+    let field = panel.child("text")
+    let host = ui.FakeShell {}
+    for (w,h) in [(1180.0f32,760.0f32),(1600.0,1000.0)] {
+        s.width = w
+        let scene = ui.Scene.open<Msg>(544,w,h)
+        defer scene.close()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        let .Some(sheet) = scene.rect_of(root) else { assert false; return }
+        let .Some(current) = scene.rect_of(field.child("Current")) else { assert false; return }
+        let .Some(proposed) = scene.rect_of(field.child("Proposed")) else { assert false; return }
+        let .Some(result) = scene.rect_of(field.child("Result")) else { assert false; return }
+        let .Some(choice) = scene.rect_of(field.child("choice")) else { assert false; return }
+        let .Some(accept) = scene.rect_of(root.child("decide").child("accept")) else { assert false; return }
+        let .Some(reject) = scene.rect_of(root.child("decide").child("reject")) else { assert false; return }
+        assert sheet.w >= 550.0 && sheet.x >= w * 0.5 - layout_theme(s).gap * 2.0 && sheet.x + sheet.w < w
+        assert sheet.y > layout_theme(s).control + 4.0 && sheet.y + sheet.h < h
+        assert current.y + current.h <= proposed.y && proposed.y + proposed.h <= result.y
+        assert result.y + result.h <= choice.y && choice.y + choice.h <= accept.y
+        assert accept.y - (choice.y + choice.h) <= layout_theme(s).gap * 4.0
+        assert reject.x + reject.w <= accept.x && accept.y + accept.h <= sheet.y + sheet.h
+        assert scene.control(root.child("decide").child("accept")).is_some()
+        assert scene.a11y.speak(field.child("Proposed").child("value")).contains("Head miller")
+        assert s.c.cache.cursor == 1 && s.table.current == stopped() && s.proposals.pending.is_none()
+    }
+}
+
+test "expanded values scroll separately from both proposal decisions inside compact and wide panes" {
+    let s = offer_window()?
+    let _ = offer_start(mut s)?
+    let detail = offer_detail()
+    let long = ""
+    for _ in 0..80 { long.push("A longer note about the old mill.\n") }
+    detail.fields[1].proposed = long.clone()
+    detail.fields[1].result = long.clone()
+    offer_reply(mut s, "proposal.review", std.json.encode(detail), "")?
+    let stamp = s.proposals.stamp
+    offer_action(mut s, .Expand(stamp, "text"))?
+    let sheet = ui.key("private").child("forms").child("review").child("sheet")
+    let panel = sheet.child("proposal-panel")
+    let accept = sheet.child("decide").child("accept")
+    let reject = sheet.child("decide").child("reject")
+    let host = ui.FakeShell {}
+    for (w,h) in [(232.0f32,450.0f32),(1180.0,760.0),(1600.0,1000.0)] {
+        s.width = w
+        let scene = ui.Scene.open<Msg>(545,w,h)
+        defer scene.close()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        let .Some(body) = scene.rect_of(panel) else { assert false; return }
+        let .Some(yes) = scene.rect_of(accept) else { assert false; return }
+        let .Some(no) = scene.rect_of(reject) else { assert false; return }
+        assert body.h > 0.0 && body.y + body.h <= no.y && body.y + body.h <= yes.y
+        assert yes.y + yes.h <= h && no.y + no.h <= h
+        assert yes.x >= 0.0 && yes.x + yes.w <= w && no.x >= 0.0 && no.x + no.w <= w
+        scene.input_with(mut s, .Wheel { x:body.x + body.w / 2.0, y:body.y + body.h / 2.0, dy:150.0 },
+            proposal_draw, proposal_event)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        assert scene.eph.scroll_at(panel, scene.now_ns).x > 0.0
+        assert scene.rect_of(accept) == .Some(yes) && scene.rect_of(reject) == .Some(no)
+        assert s.c.cache.cursor == 1 && s.table.current == stopped() && s.proposals.pending.is_none()
+    }
+}
