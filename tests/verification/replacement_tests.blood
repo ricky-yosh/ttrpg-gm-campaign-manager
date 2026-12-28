@@ -1,0 +1,132 @@
+namespace verification;
+
+// A schedule generator only. Use advance and the normal Runtime for
+// Presenter state. Keep complete prefixes so different orders that end
+// on the same plane cannot hide different intermediate output.
+@derive(Copy, Eq, Hash, Show)
+priv struct Slots {
+    chain: u64 = 0,
+    old: u64 = 8,
+    note: u64 = 8,
+}
+
+@derive(Copy, Eq, Hash, Show)
+priv enum Turn { Chain, Old, Note }
+
+@derive(Copy)
+priv struct Orders {}
+
+priv fn length(s: Slots) -> u64 {
+    s.chain + (if s.old == 8 { 0 } else { 1 }) + (if s.note == 8 { 0 } else { 1 })
+}
+
+impl verify.Model<Slots, Turn> for Orders {
+    fn init(_m: Self, mut out: Vec<Slots>) { out.push(Slots {}) }
+    fn actions(_m: Self, s: Slots, mut out: Vec<Turn>) {
+        if s.chain < 6 { out.push(.Chain) }
+        if s.old == 8 { out.push(.Old) }
+        if s.note == 8 { out.push(.Note) }
+    }
+    fn step(_m: Self, s: Slots, a: Turn) -> Option<Slots> {
+        let at = length(s)
+        match a {
+            .Chain => .Some(Slots { chain: s.chain+1, ..s })
+            .Old => .Some(Slots { old: at, ..s })
+            .Note => .Some(Slots { note: at, ..s })
+        }
+    }
+}
+
+priv fn checked_step(mut r: Runtime, a: Action) {
+    let expected = advance(r.observation.view,a)
+    apply_action(mut r,a)
+    assert r.observation == expected && expected.reply is .Ok
+}
+
+// Deliver the retained bytes directly at the real guard. Even with
+// identical frame number and raster, a new ACK cannot stand in for it.
+priv fn rejected_ack(mut r: Runtime, held: str) {
+    let before = std.json.encode(presenter.status(r.owner,r.rows))
+    let image = presenter.image(r.receiver).pixels
+    let result = try presenter.ack(mut r.owner,held,100+r.starts)
+    let after = std.json.encode(presenter.status(r.owner,r.rows))
+    let empty = presenter.take_output(mut r.owner).is_empty()
+    let kind = if r.generation.is_empty() { "presenter.delivery" } else { "conflict.version" }
+    assert result is .Err(problem) && problem.kind == kind
+    assert before == after && empty && presenter.image(r.receiver).pixels == image
+}
+
+priv fn replay_order(s: Slots, substitute: bool) -> bool {
+    let r = fresh()
+    let setup: Vec<Action> = [.Start,.StageB,.Review,.Publish]
+    for a in setup { checked_step(mut r,a) }
+    let first = r.generation.clone()
+    let held = r.ack.clone()
+    assert r.frame == 1 && r.confirmed == 0 && !held.is_empty()
+    let chain: Vec<Action> = [.Loss,.Start,.StageB,.Review,.Publish,.Ack]
+    let next: u64 = 0
+    let early = false
+    for i in 0..8 {
+        if i == s.note {
+            checked_step(mut r,.CliNote)
+        } else if i == s.old {
+            if next == 0 {
+                assert r.ack == held
+                checked_step(mut r,.Ack)
+            } else if substitute && next == 5 {
+                // Swap the two pending packets. This should confirm B
+                // early, the exact outcome forbidden for the old bytes.
+                checked_step(mut r,.Ack)
+                let actual = presenter.status(r.owner,r.rows)
+                assert !actual.pending && actual.frame == 1 && actual.live == digest(.B)
+                assert r.confirmed == 1 && r.confirmedDigest == actual.live && r.ack.is_empty()
+                early = true
+            } else { rejected_ack(mut r,held) }
+        } else {
+            let action = chain[next]
+            if action is .Ack && early { rejected_ack(mut r,held) }
+            else { checked_step(mut r,action) }
+            next += 1
+            if action is .Publish {
+                let hash = digest(.B)
+                let gen = r.generation
+                assert gen != first && r.confirmed == 0 && r.frame == 1 && r.observation.delivery is .B
+                assert held == "{\"generation\":\"$first\",\"frame\":1,\"digest\":\"$hash\"}\n"
+                assert r.ack == "{\"generation\":\"$gen\",\"frame\":1,\"digest\":\"$hash\"}\n"
+            }
+        }
+        // From loss through fresh review the receiver must stay blank.
+        if next >= 1 && next <= 4 {
+            assert r.confirmed == 0 && r.ack.is_empty() && presenter.image(r.receiver).pixels.is_empty()
+        }
+        if next == 5 && !early { assert r.confirmed == 0 && !r.ack.is_empty() }
+        if next == 6 || early { assert r.confirmed == 1 && r.ack.is_empty() }
+    }
+    assert next == 6 && r.revision == 2 && r.confirmedDigest == digest(.B)
+    !early
+}
+
+test "Old frame ACK and private note occupy every slot across loss and fresh publication" {
+    let spec = verify.spec<Orders,Slots,Turn>(Orders {})
+    let found = spec.try_explore(.{ name: "replacement-orders" })
+    found.verdict.assert_proved()
+    assert found.verdict is .Proved { stats: .Graph { states: 231, edges: 230, depth: 8, .. } }
+    assert found.space.is_exhausted()
+    let seen = Set.new<u64>()
+    let caught: u64 = 0
+    for i in 0..found.space.states_len() {
+        let .Some(s) = found.space.get_cloned(i) else { assert false; return }
+        if length(s) != 8 { continue }
+        assert s.chain == 6 && s.old < 8 && s.note < 8 && s.old != s.note
+        assert seen.insert(8*s.old+s.note)
+        assert replay_order(s,false)
+        // Independent negative control at every cut between the new
+        // publication and its confirmation. Exclude the private step.
+        let before = if s.note < s.old { s.old-1 } else { s.old }
+        if before == 5 {
+            assert !replay_order(s,true)
+            caught += 1
+        }
+    }
+    assert seen.len() == 56 && caught == 8
+}

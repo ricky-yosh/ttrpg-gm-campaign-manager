@@ -5,7 +5,7 @@ set -eu
 unset CDPATH BLOOD_DB
 export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-2}"
 if [ "$#" -eq 0 ]; then
-    count=7
+    count=8
 elif [ "$#" -eq 1 ] && [ "$1" = --focused ]; then
     # Two-order races, bounded seeded walks, and a planted privacy violation
     # with strict shrink/replay. Reserve graph exhaustion for the full run.

@@ -196,7 +196,7 @@ run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 | --- | --- | --- |
 | `focused` | Every pull request | Toolchain and dependency checks, app check, lint, native tests including properties, three focused Presenter model checks, dev and optimized builds, real process smoke |
 | `package` | Manual only | Focused work plus packaging and verification of the downloaded archives |
-| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
+| `full` | Every push to main and matching version tags | Eight Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
 
 Superseded PR runs cancel. Each platform can produce a verified download
 while the other is still running. Releases require both. If a runner was

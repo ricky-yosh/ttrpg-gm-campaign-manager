@@ -8,7 +8,7 @@ scripts/verify-models.sh --focused
 
 This is the [PR selection](../../docs/builds.md#choose-a-run) after preparation.
 It runs the two-order schedules, bounded model walks and strict shrink/replay
-control. Omit `--focused` for all seven native checks, including exact
+control. Omit `--focused` for all eight native checks, including exact
 exploration and implementation conformance on the small fixture.
 
 The script uses `build/blood-src` unless `BLOOD_SRC` selects another copy of
@@ -100,6 +100,11 @@ and timing independently.
   choice. Replay must match the enabled actors and every event. These
   are pure schedules. See the [migration comparison](../../docs/audit/concurrency.md)
   for the retained assertions and loss of independent scheduler coverage.
+- [Replacement orders](replacement_tests.blood) enumerate both slot
+  choices around loss, re-arm, Stage, Review, Publish and confirmation.
+  The private note and old ACK may each run once anywhere. Finish both
+  and the six ordered actions. No other terminal prefix is legal.
+  Check the [counts and swapped ACK controls](../../PROGRESS/replacement25.md).
 - [Walks](walk_tests.blood) supplement 128 model trials of at most 64 steps
   with 1,024 in-memory trials from seeds 0 through 1,023, each with at most
   16 actions after an acknowledged A. Every accepted promotion waits for
