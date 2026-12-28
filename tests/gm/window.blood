@@ -27,7 +27,13 @@ priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Cl
     mut link: gmdata.Link, mut inboxReads: u64, target: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
-    let deadline = ipc.now_ms() + 8000
+    settle_until(mut r, mut s, mut channel, mut link, mut inboxReads, target, ipc.now_ms() + 8000)?
+}
+
+priv fn settle_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, mut inboxReads: u64, target: u64, deadline: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < deadline {
@@ -315,7 +321,14 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     if !r.next(mut s, shell, draw, on) || !bind_primary(mut s, mut r) { fail issue("probe.bind") }
     defer { close_hosts(mut s, mut r); routing.close() }
     let inboxReads: u64 = 0
-    let edit = checkpoint(mut driver, "window.edit")?
+    let command = wire.parse_request(ipc.read(mut driver, 12000)?)?
+    if command.id.is_empty() { fail issue("probe.sequence") }
+    if std.os.linux() && command.method == "window.mill" {
+        mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
+        return
+    }
+    if command.method != "window.edit" { fail issue("probe.sequence") }
+    let edit = command.id
     settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     if !r.send(mut s, 1, .Activity(.Follow(true)), on) ||
         !r.send(mut s, 1, .Open(.Map), on) || !r.send(mut s, 1, .Notes, on) ||

@@ -90,6 +90,15 @@ return the note, save and check both records with a fresh release owner.
 The [trial](mac.blood) closes the GM before reopening. It cannot qualify
 an open window across a restart, the Mac helper, VoiceOver or projection.
 
+For [Watermill](mill_window.blood), compare the four `mill-*.png` files
+with `gm-interaction` hashes under the run directory. The CLI must refuse
+a locked move. Reorder, Undo and Redo must change exactly the expected
+overlap on the [private canvas](../gm/mill.blood), preserving the unsaved
+note, focus, caret and camera. Check the complete snapshot through
+release reopen. This covers part of [J1-M.10 and J2-M.7](../../docs/architecture/map-art-checks.md).
+[Scoped grants](map_art.blood), native layer gestures and player output
+need separate trials.
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run
