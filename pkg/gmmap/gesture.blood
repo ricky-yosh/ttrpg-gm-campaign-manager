@@ -60,6 +60,11 @@ priv fn preview(mut g: Gesture, p: maps.Sample, tool: Tool) fails { contract.Pro
 }
 
 priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample, keyboard: bool) fails { contract.Problem } {
+    begin_gesture(mut s, c, ctx, p, keyboard, .None)?
+}
+
+priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample,
+    keyboard: bool, approvedCells: Option<maps.Fog>) fails { contract.Problem } {
     cancel(mut s)
     if !inside(s.board.map, p) || !current(s, c, ctx) { return }
     if s.tool != .Pan && !s.sheet.todo.is_empty() {
@@ -88,8 +93,12 @@ priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample
         }
         g.id = s.board.fog.clone()
         g.version = s.board.fogVersion.clone()
-        let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
-        g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)
+        if approvedCells is .Some(mask) {
+            g.brush = .Some(maps.begin_reveal(binding(ctx), c.cache.rows, g.id, s.radius, mask)?)
+        } else {
+            let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
+            g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)
+        }
     }
     preview(mut g, p, s.tool)?
     s.gesture = move g

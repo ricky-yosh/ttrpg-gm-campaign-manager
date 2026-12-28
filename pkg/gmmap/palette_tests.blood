@@ -265,9 +265,9 @@ test "J2-U.7 and J3-V.1 pointer capture never samples or saves behind a foregrou
         event(mut scene, mut f, .Up { x, y })
         assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
         authorize(mut f.s, "move")
-        assert contact(mut f.s, f.c, f.ctx, token, down)? is .Begin { .. }
-        if cross { assert contact(mut f.s, f.c, f.ctx, token, drag)? is .Cancel }
-        else { assert contact(mut f.s, f.c, f.ctx, token, release)? is .Cancel }
+        assert contact(mut f.s, f.c, f.ctx, token, [], down)? is .Begin { .. }
+        if cross { assert contact(mut f.s, f.c, f.ctx, token, [], drag)? is .Cancel }
+        else { assert contact(mut f.s, f.c, f.ctx, token, [], release)? is .Cancel }
         cancel(mut f.s)
         assert update(mut f.s, mut f.c, f.ctx, .Input(release.clone()))? is .None
         assert f.c.cache.cursor == 1 && decode<maps.Token>(f.c.cache.rows.get("token:t")?.body)?.x == 1
@@ -307,13 +307,13 @@ test "J2-L.8 and J3-V.2 the mounted map and Live hit testing share the toolbar, 
                 let y = rect.y + 3.0
                 let block = live_event(.Down { button: .Left, clicks: 1 }, x, y)
                 block.rect = ui.Rect.new(0.0, 0.0, side, side)
-                assert contact(mut f.s, f.c, f.ctx, "", block)? is .Cancel && !capturing(f.s)
+                assert contact(mut f.s, f.c, f.ctx, "", [], block)? is .Cancel && !capturing(f.s)
                 let start = live_event(.Down { button: .Left, clicks: 1 }, side - 42.0 * scale, 65.0 * scale)
                 start.rect = block.rect
-                assert contact(mut f.s, f.c, f.ctx, "", start)? is .Begin { .. }
+                assert contact(mut f.s, f.c, f.ctx, "", [], start)? is .Begin { .. }
                 let sampleEvent = live_event(.Move, x, y)
                 sampleEvent.rect = block.rect
-                assert contact(mut f.s, f.c, f.ctx, "", sampleEvent)? is .Cancel
+                assert contact(mut f.s, f.c, f.ctx, "", [], sampleEvent)? is .Cancel
                 cancel(mut f.s)
                 event(mut scene, mut f, .Down { x, y })
                 event(mut scene, mut f, .Up { x, y })
@@ -384,7 +384,7 @@ test "J2-L.8 and J3-V.2 transient map notices reserve their mounted footprint fo
         authorize(mut f.s, "reveal")
         let down = live_event(.Down { button: .Left, clicks: 1 }, 130.0 * scale, 300.0 * scale)
         down.rect = ui.Rect.new(0.0, 0.0, width, height)
-        assert contact(mut f.s, f.c, f.ctx, "", down)? is .Begin { .. }
+        assert contact(mut f.s, f.c, f.ctx, "", [], down)? is .Begin { .. }
         f.s.status = "A layer changed. Check the map again."
         scene.invalidate()
         let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
@@ -396,11 +396,11 @@ test "J2-L.8 and J3-V.2 transient map notices reserve their mounted footprint fo
         assert inside(f.s.board.map, sample(transform(f.s.camera, f.s.board.map), x, y))
         let release = live_event(.Up { button: .Left }, x, y)
         release.rect = down.rect
-        assert contact(mut f.s, f.c, f.ctx, "", release)? is .Cancel
+        assert contact(mut f.s, f.c, f.ctx, "", [], release)? is .Cancel
         cancel(mut f.s)
         let blocked = live_event(.Down { button: .Left, clicks: 1 }, x, y)
         blocked.rect = down.rect
-        assert contact(mut f.s, f.c, f.ctx, "", blocked)? is .Cancel && !capturing(f.s)
+        assert contact(mut f.s, f.c, f.ctx, "", [], blocked)? is .Cancel && !capturing(f.s)
         let covers = view(f.s, f.c).covers
         assert covers.len() == 3
         let first = sample(transform(f.s.camera, f.s.board.map), rect.x, rect.y)

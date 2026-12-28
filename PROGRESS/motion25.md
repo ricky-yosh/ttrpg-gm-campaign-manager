@@ -57,3 +57,31 @@ Keep [lost-reply reconciliation](release25.md), protocol duplicates, progressive
 mid-gesture fences, larger artwork, Mac input, VoiceOver and actual
 [projector observations](../docs/architecture/display.md#live-map-checks)
 separate from this result.
+
+## Reviewed cells
+
+The [GM](../pkg/desktop/live.blood) keeps the published bounds from Arm.
+The [brush](../pkg/gmmap/live.blood) checks every swept cell before
+excluding already open ones. A radius crossing the edge at Down sends
+nothing. After Begin, a denied drag, Up or keyboard step discards queued
+samples and fences the gesture. The [owner](../pkg/engine/live.blood)
+checks the published basis independently. A private brush has no such
+public grant and cannot send a Live sample.
+
+On Debian 13 x86-64 with Blood 0.0.25 the
+[one-cell regression](../pkg/desktop/reveal_tests.blood) first failed at
+`3d7eada5` on Right. The GM retained an out-of-bounds preview. See
+`dev-evidence/dec28/studio/reveal25-bounds-red1.log`.
+The [pointer cases](../pkg/gmmap/live_tests.blood) include a gap between
+two eligible cells. The second endpoint alone cannot authorize the path.
+
+Tree `a8573908` passed 84/84 with native `scripts/test.sh` on `pkg/gmmap`,
+`pkg/desktop/{reveal,presentation}_tests.blood` and
+`pkg/maps/preview_tests.blood` (`reveal25-bounds-wrapped2.log`).
+Coverage includes both fog values, a later broader status and a
+queued point. On the [combined tree](reveal25.md#combined-run)
+plus this change, `2a1a1c8f` passed 97/97 with the same selection plus
+`pkg/desktop/reading_tests.blood` and `pkg/gmforms/prep_tests.blood`
+(`bounds-joined25-native1.log`).
+Repeat at the approved edge with a mounted receiver
+and on a physical display before closing [J3-V.2](../docs/architecture/live-checks.md#approved-motion).
