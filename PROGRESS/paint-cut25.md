@@ -33,3 +33,29 @@ a real worker inside the IPC loop. Compare the separate ordinary CLI
 checks for [pins and Undo](pin-revoke25.md), [pages and chunks](read-cut25.md)
 and [placements](placement-cut25.md). Keep the full per-operation comparison,
 Mac and projector checks open.
+
+## Two uploaders
+
+In [source-cut](../tests/native/source_cut.blood) A and B start the same
+270,015-byte P6. Revoke A just before the final request delimiter or
+after a completed transfer. Neither B’s incomplete transfer nor a new
+socket with B’s own credentials may attach the bytes. Compare the head,
+rows, stacks, receipt absence and Activity. Let B finish its own stream
+and use the ordinary CLI to import from disk. Check identical retries,
+changed input, one Activity entry per import and only lease traffic on
+the paused display. Review Next again without publishing.
+
+Run `scripts/test.sh --trial service --case source-cut` on the Linux
+profiles above with `849ba037` dev and release (63790566). In `eb7fac43`
+the driver matched two digests, revisions 2 and 3, and the saved rows
+after cold reopen. Session Undo correctly ended. A full GM probe
+distinguished an unused key from the two existing but inaccessible
+[caller-bound receipts](../pkg/engine/scoped_reads.blood). The revoked
+CLI could read neither. The original caller had checked both results
+before revocation. No post-restart right to read them was granted.
+
+`run-flrPgZg2` passed. Rechecked 183 inputs, six binaries, the driver,
+391 events, 16 CLI calls and six paused leases. See
+`dec28/studio/source-cut25-{case3,proof3,driver3}.log`. Keep
+[transparent reimport](../docs/architecture/source-art.md#transparent-import-checks)
+and a real in-flight terrain job separate.
