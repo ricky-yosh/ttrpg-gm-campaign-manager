@@ -57,7 +57,7 @@ priv struct Inspector {
 }
 
 pub fn reading_text(s: State) -> ui.Id {
-    if !s.form.reading.contains("document") { return ui.Id.none() }
+    if s.form.page != .Read { return ui.Id.none() }
     if spread(s) { page_prose(s) } else { page_prose(s).child("notes") }
 }
 

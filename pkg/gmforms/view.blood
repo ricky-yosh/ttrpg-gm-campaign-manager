@@ -9,7 +9,8 @@ priv fn note_spec<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, empty: bool)
     st.border_w = 0.0
     if empty { st.color = gmstyle.appearance(t, .Caption).color }
     else { st.bg = gmstyle.appearance(t, .Inset).bg }
-    ui.FieldSpec { style: v.style(st), font: .Some(st.font), h: .Fixed { pt: t.control } }
+    let height = std.f32.max(t.control,st.font.size_pt*1.45)
+    ui.FieldSpec { style: v.style(st), font: .Some(st.font), h: .Fixed { pt: height } }
 }
 
 /// Keep one keyboard and accessibility target per break. The return mark
@@ -34,6 +35,7 @@ priv fn join_action<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str, notes: boo
 priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(items) = s.form.fields.get_view(key) else { return }
     let notes = key == "text"
+    let t = if notes { page_type(s) } else { s.theme.clone() }
     let multiple = items.len() > 1
     let box = ui.Box { gap: if notes { 2.0 } else { 4.0 } }
     if notes {
@@ -45,10 +47,10 @@ priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |mov
         v.open_grid(key, box, [ui.GridTrack.Fr { n: 1.0 }, ui.GridTrack.Fixed { pt: 36.0 * s.theme.scale }])
     } else { v.open_col(key, box) }
     defer v.end(move root)
-    gmstyle.text(mut v, s.theme, "caption", caption, if notes { .Section } else { .Caption })
+    gmstyle.text(mut v, t, "caption", caption, if notes { .Section } else { .Caption })
     if multiple { v.spacer("corner", .Fill, .Hug) }
     for i in 0..items.len() {
-        let spec = if notes { note_spec(mut v, s.theme, "line/$i", items[i].value.is_empty()) }
+        let spec = if notes { note_spec(mut v, t, "line/$i", items[i].value.is_empty()) }
             else { gmstyle.field_spec(mut v, s.theme, "line/$i") }
         v.text_field("line/$i", "$caption · ${i+1}", items[i], spec) { move change =>
             send(.Edit { key: key.clone(), line: i, change: move change })
@@ -73,18 +75,42 @@ priv fn reading<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |m
     }
 }
 
+priv fn edit_notes<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    if kind(s.form.base.id) == "note" {
+        note_parent(s, c, mut v, send)
+        let change = if s.form.session.is_empty() { "Choose session" } else { "Change session" }
+        row_button(s, mut v, "session", change, send(.Pick(.Session)))
+    }
+    input(s, "text", "Private notes", mut v, send)
+    reading(s, "text", "notes", mut v, send)
+}
+
+priv fn directory_action<M>(t: gmstyle.Theme, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) -> f32 {
+    let link = gmstyle.appearance(t, .Link)
+    let back = if width < 228.0 * t.scale { "‹" } else { "‹ Records" }
+    let size = v.measure_text(back, link.font) + link.pad.left + link.pad.right + t.gap
+    gmstyle.action(mut v, t, "directory", back,
+        gmstyle.Control { role: .Link, name: "Back to Records" }, send(.Directory))
+    size
+}
+
 priv fn heading<M>(s: State, name: str, mark: f32, directory: bool, width: f32, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let bar = v.open_row("identity", ui.Box { h: .Fixed { pt: title_height(s) }, gap: t.gap, align: .Center })
+    let page = session_page(s)
+    let spec = ui.Box { h: .Fixed { pt: title_height(s) }, gap: t.gap }
+    let bar = if page { v.open_col("identity", spec) } else {
+        spec.align = .Center
+        v.open_row("identity", spec)
+    }
     defer v.end(move bar)
     let space = width
-    if directory {
-        let link = gmstyle.appearance(t, .Link)
-        let back = if space < 228.0 * t.scale { "‹" } else { "‹ Records" }
-        space -= v.measure_text(back, link.font) + link.pad.left + link.pad.right + t.gap
-        gmstyle.action(mut v, t, "directory", back,
-            gmstyle.Control { role: .Link, name: "Back to Records" }, send(.Directory))
-    }
+    if page {
+        let tools = v.open_row("tools", ui.Box { h:.Fixed { pt:t.control }, align:.Center, gap:t.gap })
+        let _ = directory_action(t,width,mut v,send)
+        v.spacer("space",.Fill,.Hug)
+        if can_read(s.form) { read_action(s,mut v,send) }
+        v.end(move tools)
+    } else if directory { space -= directory_action(t,width,mut v,send) }
     // Keep the title and keyboard target stationary during Follow. Long
     // titles remain readable in full in the scrolling name field below.
     let title = gmstyle.appearance(page_type(s), .Document)
@@ -145,32 +171,29 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     defer v.end(move body)
     if dirty && s.comparing { comparison(s, c, stale, mut v, send) }
     if !s.form.deleting {
-        if can_read(s.form) {
-            read_action(s, mut v, send)
-            if s.form.reading.contains("document") {
-                if k == "encounter" {
+        if session_page(s) {
+            draw_page(s, c, mut v, send)
+            if reading_page(s) { return }
+        } else {
+            if can_read(s.form) {
+                read_action(s, mut v, send)
+                if k == "encounter" && s.form.page == .Read {
                     initiative(s, c, mut v, send)
                     incoming(s, c, mut v, send)
-                } else { read_page(s,c,mut v,send) }
-                return
+                    return
+                }
             }
-        }
-        input(s, "name", "Name", mut v, send)
-        if map_kind(k) {
-            map_fields(s, c, mut v, send)
-        } else if k == "encounter" {
-            encounter(s, c, mut v, send)
-        } else if k == "affiliation" {
-            affiliation(s, c, mut v, send)
-        } else {
-            if k == "note" {
-                note_parent(s, c, mut v, send)
-                let change = if s.form.session.is_empty() { "Choose session" } else { "Change session" }
-                row_button(s, mut v, "session", change, send(.Pick(.Session)))
+            input(s, "name", "Name", mut v, send)
+            if map_kind(k) {
+                map_fields(s, c, mut v, send)
+            } else if k == "encounter" {
+                encounter(s, c, mut v, send)
+            } else if k == "affiliation" {
+                affiliation(s, c, mut v, send)
+            } else {
+                edit_notes(s, c, mut v, send)
+                linked(s, c, mut v, send)
             }
-            input(s, "text", "Private notes", mut v, send)
-            reading(s, "text", "notes", mut v, send)
-            linked(s, c, mut v, send)
         }
         if s.form.fields.contains("publicLabel") {
             rule(mut v, t, "public-divider")
@@ -182,7 +205,7 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         }
         access(s, mut v, send)
     } else { gmstyle.text(mut v, t, "deletion", "Save deletion to remove this record.", .Conflict) }
-    incoming(s, c, mut v, send)
+    if !session_page(s) || s.form.deleting { incoming(s, c, mut v, send) }
     if s.form.base.body != "null" {
         gmstyle.action(mut v, t, "delete", if s.form.deleting { "Cancel deletion" } else { "Prepare deletion" },
             gmstyle.Control { role: .Danger }, send(.Delete))

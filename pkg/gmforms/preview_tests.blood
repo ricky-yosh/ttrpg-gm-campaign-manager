@@ -339,7 +339,7 @@ test "J2-C.3 a saved unlink cannot become local through a lingering dirty source
 test "J2-C.2 reading a session keeps the saved link and omits link editing actions" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
-    a.s.form.reading.push("document")
+    local(mut a, .Document)?
     let scene = ui.Scene.open<Msg>(512, 940.0, 900.0)
     defer scene.close()
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
@@ -402,7 +402,7 @@ test "J2-C.2 inline note parents and actors expose a saved Preview without chang
             assert read.request == contract.PreviewRequest { source: source.clone(), target, relation, expected: "2" }
             assert reply_card(mut a,read,"GM only · Saved",11)?
             assert card_node(a.s) == node && a.c.drafts.is_empty() && a.s.picker.is_none()
-            assert selected(a.s) == source && a.s.form.reading.contains("document") == reading
+            assert selected(a.s) == source && (a.s.form.page == .Read) == reading
             assert dismiss_preview(mut a.s)
         }
     }

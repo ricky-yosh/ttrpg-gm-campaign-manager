@@ -66,7 +66,7 @@ The four cases above passed together at `d985144a`. See
 check matched 285 sources, the driver, six binaries, the release manifest
 and 510 events. Return to Dawn preserved both caret and anchor at 16.
 
-The directory still shifts the page on Edit and the mode action sits
-too low. Keep visual acceptance open. Repeat the [split](reading25.md),
+The [Edit retake](edit-page25.md) keeps the page in place and moves
+the mode action to the top. Keep visual acceptance open. Repeat the [split](reading25.md),
 [Mac and VoiceOver walk](../docs/architecture/record-checks.md)
 and independent projector checks.

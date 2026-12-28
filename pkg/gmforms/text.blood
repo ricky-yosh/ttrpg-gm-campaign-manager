@@ -31,8 +31,10 @@ priv fn value(f: Form, key: str) -> str {
 }
 
 priv fn field_id(s: State, id: str, key: str, line: u64) -> ui.Id {
-    s.scope.child("records").child(id)
-        .child("body").child(key).child("line/$line")
+    if id == selected(s) && (key == "name" || key == "text") {
+        return page_prose(s).child(key).child("line/$line")
+    }
+    s.scope.child("records").child(id).child("body").child(key).child("line/$line")
 }
 
 /// A committed sibling edit can change a clean row under the caret.
@@ -53,6 +55,7 @@ priv fn reload(previous: Form, current: contract.Row) -> Form fails { contract.P
         }
         next.fields.insert(key.clone(), items)
     }
+    next.page = previous.page
     next.reading = previous.reading.clone()
     next
 }

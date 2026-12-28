@@ -9,9 +9,13 @@ priv fn can_read(f: Form) -> bool {
 /// editable fields, commits their contents or requests a player frame.
 priv fn read_action<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let k = kind(s.form.base.id)
-    let action = if s.form.reading.contains("document") { "Edit $k" }
+    let action = if s.form.page == .Read { "Edit $k" }
         else if k == "encounter" { "Show initiative" } else { "Read $k" }
-    gmstyle.action(mut v, s.theme, "mode", action, gmstyle.Control { role: .Command }, send(.Document))
+    let narrow = session_page(s) && detail_width(s) < 215.0 * s.theme.scale
+    let label = if narrow { if reading_page(s) { "Edit" } else { "Read" } } else { action.clone() }
+    let primary = reading_page(s) && detail_width(s) >= 680.0 * s.theme.scale
+    gmstyle.action(mut v, s.theme, "mode", label,
+        gmstyle.Control { role: if primary { .Confirm } else { .Command }, name: action }, send(.Document))
 }
 
 priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {

@@ -20,9 +20,13 @@ priv fn record_padding(s: State) -> f32 {
 }
 
 priv fn title_height(s: State) -> f32 {
-    if s.height < s.theme.control * 7.0 { return s.theme.control }
-    if reading_page(s) { return gmstyle.appearance(page_type(s),.Document).font.size_pt * 1.3 }
-    36.0 * s.theme.scale
+    let t = s.theme
+    let short = s.height < t.control * 7.0
+    if session_page(s) {
+        let title = if short { t.control } else { gmstyle.appearance(page_type(s),.Document).font.size_pt * 1.3 }
+        return t.control + t.gap + title
+    }
+    if short { t.control } else { 36.0 * t.scale }
 }
 
 // Keep this independent of dirty state. A draft, portrait or refresh
@@ -41,7 +45,7 @@ priv fn regular_detail_width(s: State) -> f32 { 380.0 * s.theme.scale }
 
 priv fn compact(s: State) -> bool {
     let gutters = s.theme.gap * 5.0
-    s.portraitHost == .Inspecting || reading_page(s) ||
+    s.portraitHost == .Inspecting || session_page(s) ||
         s.width < directory_width(s) + s.theme.gap + regular_detail_width(s) + gutters
 }
 

@@ -17,7 +17,8 @@ priv fn record_walk() -> Vec<WalkPhase> {
     let mill = rail.child("link/location:mill").child("record").child("action")
     let thread = rail.child("link/thread:missing").child("record").child("action")
     let prose = page.child("prose").child("notes")
-    let back = records.child("session:ferry").child("identity").child("directory")
+    let tools = records.child("session:ferry").child("identity").child("tools")
+    let back = tools.child("directory")
     let review = workspace.child("proposal-bar").child("review")
     let accept = workspace.child("forms").child("review").child("sheet").child("decide").child("accept")
     [
@@ -48,7 +49,7 @@ priv fn record_walk() -> Vec<WalkPhase> {
             .Hover(prose), .Delay(350), .Capture("record-ferry"),
             .Hover(mill), .Capture("record-mill"), .VisitCard(mill,false), .VisitCard(mill,true),
             .Delay(350), .Capture("record-mill-parked"),
-            .Hover(ferry.child("mode")), .Delay(350), .Capture("record-left"),
+            .Hover(tools.child("mode")), .Delay(350), .Capture("record-left"),
             .Hover(thread), .Capture("record-thread"), .Key(27,0), .Delay(350), .Capture("record-exit"),
             .Click(back), .Click(index.child("session:dawn").child("action")), .Capture("record-back"),
         ] },
