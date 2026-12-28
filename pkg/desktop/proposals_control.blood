@@ -34,7 +34,7 @@ priv fn proposal_uncertain(mut s: State, lookup: bool) {
 
 priv fn proposal_finish(mut s: State, message: str) {
     s.proposals.pending = .None
-    proposal_close(mut s.proposals)
+    proposal_leave(mut s, false)
     s.proposals.offers.clear()
     s.proposals.reload = true
     s.notice = message.clone()
@@ -42,7 +42,7 @@ priv fn proposal_finish(mut s: State, message: str) {
 }
 
 priv fn proposal_conflict(mut s: State) {
-    proposal_close(mut s.proposals)
+    proposal_leave(mut s, true)
     s.notice = "Finish the overlapping draft, then review again."
     s.changed = true
 }
@@ -270,7 +270,7 @@ priv fn proposal_decision(mut s: State, result: gmview.Reply) {
                 d.revision = revision
                 d.phase = .Applying
                 s.proposals.pending = .Some(move d)
-                proposal_close(mut s.proposals)
+                proposal_leave(mut s, false)
                 s.notice = "Applying the saved change…"
                 s.checking = true
                 return

@@ -47,7 +47,28 @@ driver tests passed. See
 
 Compare `dec28/visual/sheets/{preview29,proposal16}-before25a.jpg`.
 The panel needs a clearer hierarchy. Decision buttons sit far below
-the values they affect. Focus dropped
-after the conflict and acceptance. These are open [design 16](../docs/design/README.md#d16)
-gaps. This run used stopped output. Keep [paused Live](../docs/architecture/record-checks.md#player-isolation),
+the values they affect. Track [design 16](../docs/design/README.md#d16)
+separately from keyboard focus. These cases used stopped output. Keep [paused Live](../docs/architecture/record-checks.md#player-isolation),
 visible Mac input, VoiceOver and projection separate.
+
+## Focus after a decision
+
+The original conflict and acceptance both cleared keyboard focus.
+Requiring a visible return failed at the conflict on `ce3288d2`
+(`run-Jsk4lSfZ`). Use `gm-qualifying-ce3288d2-full` for the matched
+binaries. The shorter directory captured a build in progress.
+
+On `38acb739`, `run-ct43xTVE` restored **Review agent proposal** at
+the conflict, **Close** during comparison and **Proposals** after the
+confirmed save. Both endpoints stayed at 16. All 18 proposal tests
+passed, including cancellation on an intervening draft, composition,
+loss of trust, window focus loss, remount or reconnect. See
+`dec28/studio/proposal-focus25-tests1.log` and
+`proposal-joined25-{run7,run8,confirm5}.log`.
+
+`4512727e` added an outcome check in the [mounted walk](../tests/gm/walk.blood).
+Rune’s speech test helper substitutes question marks for non-ASCII
+bytes (`run9`). Read the semantic value as UTF-8 to check the full
+conflict and “Change accepted · Saved” text. `run-xwDSSqMc` passed.
+See `proposal-joined25-{run10,confirm6}.log`. Exercise the announcement
+with VoiceOver separately.

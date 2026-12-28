@@ -97,7 +97,9 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
     if name == "record-return" { return target == "session:dawn" && s.c.cache.cursor == 3 }
     if target != "npc:mara" { return false }
     if name == "record-overlap" {
-        return s.c.cache.cursor == 1 && s.proposals.panel.is_none() && s.proposals.offers.len() == 1 &&
+        return observation.focus == layout_parent(s.active).child("workspace").child("proposal-bar").child("review").bits &&
+            observation.focusVisible && !observation.focusName.is_empty() &&
+            s.c.cache.cursor == 1 && s.proposals.panel.is_none() && s.proposals.offers.len() == 1 &&
             s.notice == "Finish the overlapping draft, then review again."
     }
     if name == "record-offer" { return s.proposals.panel.is_none() && s.proposals.offers.len() == 1 }
@@ -111,6 +113,8 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
         return f.name == "text" && f.base == "Miller" && f.current == "Miller" &&
             f.proposed == "Head miller" && f.result == "Head miller"
     }
-    name == "record-accepted" && s.c.cache.cursor == 3 && s.proposals.offers.is_empty() &&
+    name == "record-accepted" && observation.focusVisible && !observation.focusName.is_empty() &&
+        observation.focus == layout_parent(s.active).child("workspace").child("proposal-bar").child("inbox").bits &&
+        s.c.cache.cursor == 3 && s.proposals.offers.is_empty() &&
         s.proposals.panel.is_none() && s.notice == "Change accepted · Saved"
 }

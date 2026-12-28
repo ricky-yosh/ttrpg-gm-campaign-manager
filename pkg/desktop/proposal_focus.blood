@@ -1,0 +1,66 @@
+namespace desktop;
+
+// Only return keyboard focus when the disappearing review itself had it.
+// Never raise a window or return across a remount, selection or reconnect.
+priv struct ProposalReturn {
+    owner: Ticket,
+    generation: u64,
+    record: str,
+    origin: ui.Id,
+    review: bool,
+}
+
+priv fn proposal_controls(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("proposal-bar")
+}
+
+priv fn proposal_focusable(s: State, t: Ticket) -> bool {
+    let .Some(h) = host_at(s.hosts, t.host) else { return false }
+    h.info.focused && proposal_host(s, t) && s.proposals.connection == s.ctx.generation &&
+        s.active == t.editor && s.tab == .Records && !s.unavailable && !s.proposals.storeBlocked &&
+        !layout_pending(s) && !layout_composing(s) && !s.hosts.focus.contains(t.editor) &&
+        s.hosts.activityFocus.is_none()
+}
+
+priv fn proposal_leave(mut s: State, review: bool) {
+    if s.proposals.panel is .Some(p) && proposal_focusable(s, p.ticket) {
+        let t = p.ticket
+        let decide = layout_parent(t.editor).child("workspace").child("forms").child("review").child("sheet").child("decide")
+        let bar = proposal_controls(t.editor)
+        if s.focus == bar.child("close") || s.focus == decide.child("accept") || s.focus == decide.child("reject") {
+            s.proposals.restore = .Some(ProposalReturn { owner:t, generation:s.ctx.generation,
+                record:gmforms.selected(s.forms), origin:s.focus, review:review && p.focus == bar.child("review") })
+        }
+    }
+    proposal_close(mut s.proposals)
+}
+
+priv fn proposal_still_here(s: State, saved: ProposalReturn, focus: ui.Id) -> bool {
+    proposal_focusable(s, saved.owner) && saved.generation == s.ctx.generation &&
+        s.proposals.panel.is_none() && gmforms.selected(s.forms) == saved.record &&
+        (focus.is_none() || focus == saved.origin)
+}
+
+priv fn proposal_restore(mut s: State, mut r: ui.app.Runner<u64, Msg>)
+    needs { ui.WindowHost, routing.Native } {
+    let .Some(saved) = s.proposals.restore.take() else { return }
+    let t = saved.owner
+    if !proposal_still_here(s, saved, s.focus) || !routing.guard() || !origin_available(s, t) { return }
+    let .Some(h) = host_at(s.hosts, t.host) else { return }
+    let .Some(index) = r.find_slot(t.host) else { return }
+    let slot = r.take_slot(index)
+    if move slot is .Some(w) {
+        defer r.restore_slot(index, move w)
+        if w.sh.host_handle() != h.handle || w.session.scene.eph.preedit.is_some() ||
+            !proposal_still_here(s, saved, w.session.scene.focused()) { return }
+    } else { return }
+    // The receipt may precede the private feed. Discard on any intervening
+    // focus change. Never keep this request through an uncertain decision.
+    if s.proposals.pending is .Some(d) {
+        if d.phase == .Applying { s.proposals.restore = .Some(move saved) }
+        return
+    }
+    if !client.ready(s.c) { return }
+    let button = proposal_controls(t.editor).child(if saved.review { "review" } else { "inbox" })
+    let _ = r.send(mut s, t.host, .Host(.Focus(button)), on)
+}

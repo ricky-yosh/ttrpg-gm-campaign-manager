@@ -86,6 +86,7 @@ priv struct Proposals {
     stamp: u64 = 0,
     comparing: u64 = 0,
     pending: Option<ProposalDecision> = .None,
+    restore: Option<ProposalReturn> = .None,
 }
 
 priv fn proposal_online(s: State) -> bool {
@@ -231,6 +232,8 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
             command.digest = detail.digest.clone()
             dependencies = detail.dependencies.clone()
         }
+        // Keep a live anchor when the decision buttons disable in flight.
+        cmds.focus(proposal_controls(t.editor).child("close"))
         s.notice = ""
         s.proposals.pending = .Some(ProposalDecision {
             command, target: summary.target, dependencies, accepted: accept, before: s.c.cache.cursor,

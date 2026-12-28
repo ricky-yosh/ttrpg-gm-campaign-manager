@@ -641,3 +641,48 @@ test "denied follow-up comparison clears proposal values without losing form foc
     offer_action(mut s, .Decide(stamp, true))?
     assert s.proposals.pending.is_none() && s.c.drafts == drafts && s.c.cache.cursor == 1
 }
+
+test "an asynchronous review returns only in the same focused trusted Records mount" {
+    let s = offer_reviewed()?
+    let t = s.hosts.dispatch
+    s.active = t.editor
+    s.tab = .Records
+    s.hosts.entries[0].info.focused = true
+    let bar = proposal_controls(t.editor)
+    let .Some(p) = s.proposals.panel.take() else { assert false; return }
+    s.proposals.panel = .Some(ProposalPanel { focus:bar.child("review"), ..p })
+    s.focus = bar.child("close")
+    proposal_conflict(mut s)
+    let .Some(saved) = s.proposals.restore.take() else { assert false; return }
+    assert saved.review && proposal_still_here(s, saved, s.focus) && proposal_still_here(s, saved, ui.Id.none())
+    assert !proposal_still_here(s, saved, ui.key("typing"))
+    s.hosts.entries[0].info.focused = false
+    assert !proposal_still_here(s, saved, s.focus)
+    s.hosts.entries[0].info.focused = true
+    s.c.shielded = true
+    assert !proposal_still_here(s, saved, s.focus)
+    s.c.shielded = false
+    let input = client.Editor { composition: "も", caret: 6, anchor: 2, scroll: 50 }
+    client.set_input(mut s.c, s.active, input.clone())
+    assert !proposal_still_here(s, saved, s.focus) && client.input(s.c, s.active) == input
+    client.set_input(mut s.c, s.active, client.Editor {})
+    assert proposal_still_here(s, saved, s.focus)
+    s.ctx.generation += 1
+    s.proposals.connection = s.ctx.generation
+    assert !proposal_still_here(s, saved, s.focus)
+    let here = ProposalReturn { generation:s.ctx.generation, ..saved }
+    assert proposal_still_here(s, here, s.focus)
+    remount(mut s.hosts, t.editor)
+    assert !proposal_still_here(s, here, s.focus)
+}
+
+test "editing underneath a proposal never queues a focus return on conflict" {
+    let s = offer_reviewed()?
+    s.active = s.hosts.dispatch.editor
+    s.tab = .Records
+    s.hosts.entries[0].info.focused = true
+    s.focus = ui.key("notes")
+    assert proposal_focusable(s, s.hosts.dispatch)
+    proposal_conflict(mut s)
+    assert s.proposals.restore.is_none() && s.focus == ui.key("notes")
+}

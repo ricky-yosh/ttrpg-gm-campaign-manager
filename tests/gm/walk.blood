@@ -167,6 +167,16 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     if !name.is_empty() {
         if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if name == "record-overlap" || name == "record-accepted" {
+            let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
+                else { "Change accepted · Saved" }
+            // Access.speak substitutes a '?' for each non-ASCII byte.
+            // Compare the exact UTF-8 value passed to the native bridge.
+            let .Some(n) = scene.a11y.node(focus) else { fail issue("probe.proposal-node") }
+            let at = n.value_at.to_u64()
+            let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
+            if !value.contains(outcome) { fail issue("probe.proposal-outcome") }
+        }
         if name == "record-card" || name == "record-dismissed" ||
             name == "record-key-card" || name == "record-key-dismissed" {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
