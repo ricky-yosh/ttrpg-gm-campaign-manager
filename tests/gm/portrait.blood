@@ -1,0 +1,114 @@
+namespace desktop;
+
+// Read the composited Rune surface, not the texture or its source.
+// At 1× these are interior points of the two independent 960×600 Linux
+// glyph masks in tests/native/portrait_oracle.blood. Each selects ink on
+// one caption, ground on the other and the image on a fresh preview.
+priv fn portrait_sample(bytes: [u8], at: ui.Rect, x: u64, y: u64) -> u64 {
+    let px = (at.x + (x.to_f32()+0.5)*at.w/960.0).to_u64()
+    let py = (at.y + (y.to_f32()+0.5)*at.h/600.0).to_u64()
+    if px >= 1180 || py >= 760 { return 0 }
+    let offset = 4 * (py*1180 + px)
+    if bytes[offset+3] != 255 { return 0 }
+    bytes[offset+2].to_u64()*65536 + bytes[offset+1].to_u64()*256 + bytes[offset].to_u64()
+}
+
+priv fn portrait_surface(w: ui.Window, at: ui.Rect, choice: str) needs { ui.WindowHost } fails { contract.Problem } {
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != 1180*760*4 { fail issue("portrait.read") }
+    let gold: u64 = 0xecb167
+    let ground: u64 = 0x102823
+    let ink: u64 = 0xfff4de
+    let image = choice == "image"
+    let edge = if image { gold } else { ground }
+    if portrait_sample(bytes,at,60,300) != ground || portrait_sample(bytes,at,480,300) != gold ||
+        portrait_sample(bytes,at,215,300) != edge || portrait_sample(bytes,at,740,300) != edge {
+        fail issue("portrait.margins")
+    }
+    let alias = if choice == "alias" { ink } else { edge }
+    let name = if choice == "name" { ink } else { edge }
+    for (x,y) in [(371u64,548u64),(476,551),(555,555)] {
+        if portrait_sample(bytes,at,x,y) != alias { fail issue("portrait.alias-pixels") }
+    }
+    for (x,y) in [(375u64,548u64),(463,551),(555,548)] {
+        if portrait_sample(bytes,at,x,y) != name { fail issue("portrait.name-pixels") }
+    }
+}
+
+// The production overlay owns the only image. Report its exact preview
+// digest, never a record, caption, source path, token or pixel plane.
+priv fn portrait_frame(mut r: ui.app.Runner<u64, Msg>, s: State, show: ui.Id, choice: str, step: str)
+    -> str needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    if s.table.current != stopped() || s.table.route.is_some() || s.press.is_some() ||
+        s.table.check || dirty(s) || s.writing || s.ordinary.is_some() { fail issue("portrait.authority") }
+    let index = r.find_slot(1) ?? fail issue("portrait.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("portrait.slot") }
+    defer r.restore_slot(index,move w)
+    let card = preview_id()
+    let options = card.child("options")
+    let digest = ""
+    if choice.is_empty() {
+        if s.table.inspect.is_some() || w.session.scene.rect_of(card).is_some() ||
+            w.session.scene.focused() != show { fail issue("portrait.return") }
+    } else {
+        let .Some(i) = s.table.inspect else { fail issue("portrait.missing") }
+        if i.loading || i.status.stale || i.status.stage.is_empty() || i.status.reviewed ||
+            i.source.source != "npc:mara" || i.source.version != "2" || i.source.portrait != choice ||
+            i.picture.width != 960 || i.picture.height != 600 || i.picture.id.is_none() ||
+            !i.picture.pixels.is_empty() { fail issue("portrait.image") }
+        if s.table.returnFocus != show || w.session.scene.rect_of(card.child("stage")).is_some() ||
+            w.session.scene.rect_of(card.child("off")).is_none() { fail issue("portrait.overlay") }
+        if choice == "image" && w.session.scene.focused() != card.child("close") { fail issue("portrait.focus") }
+        for option in ["image","name","alias"] {
+            let captionText = if option == "image" { "Image only" } else if option == "name" { "Mara Venn" } else { "The Miller" }
+            if !w.session.scene.a11y.speak(options.child(option)).contains(captionText) {
+                fail issue("portrait.option")
+            }
+        }
+        let .Some(area) = w.session.scene.rect_of(card.child("preview")) else { fail issue("portrait.rect") }
+        portrait_surface(w.sh,area,choice)?
+        digest = i.status.digest.clone()
+    }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("portrait.directory")
+    let size = w.sh.pixel_size()
+    if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/portrait-$step.png") { fail issue("portrait.capture") }
+    digest
+}
+
+priv fn portrait_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, id: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let reads: u64 = 0
+    settle(mut r,mut s,mut channel,mut link,mut reads,2)?
+    if !r.send(mut s,1,.Open(.Records),on) || !r.send(mut s,1,.Form(.Open("npc:mara")),on) {
+        fail issue("portrait.open")
+    }
+    let show = layout_parent(s.active).child("workspace").child("forms").child("records")
+        .child("npc:mara").child("portrait").child("actions").child("show")
+    let options = preview_id().child("options")
+    let request = id.clone()
+    for choice in ["alias","name","reset"] {
+        if choice != "alias" { request = checkpoint(mut driver,"window.portrait-$choice")? }
+        mounted_step(mut r,mut s,mut channel,mut link,2,show,choice != "name")?
+        if choice == "name" {
+            // Escape returned to this button. No synthetic refocus.
+            watch_input(mut r,mut s,.Key { key:.Enter, mods:ui.Mods {} })?
+        }
+        mounted_step(mut r,mut s,mut channel,mut link,2,options.child("image"),false)?
+        let image = portrait_frame(mut r,s,show,"image","$choice-image")?
+        let captioned = ""
+        if choice != "reset" {
+            mounted_step(mut r,mut s,mut channel,mut link,2,options.child(choice),true)?
+            mounted_step(mut r,mut s,mut channel,mut link,2,options.child(choice),false)?
+            captioned = portrait_frame(mut r,s,show,choice,choice)?
+        }
+        watch_input(mut r,mut s,.Key { key:.Escape, mods:ui.Mods {} })?
+        mounted_step(mut r,mut s,mut channel,mut link,2,show,false)?
+        let _ = portrait_frame(mut r,s,show,"","$choice-return")?
+        let observed: Vec<str> = [image,captioned]
+        ipc.write(mut driver,wire.result(request,std.json.encode(observed))?,1000)?
+    }
+}

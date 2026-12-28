@@ -101,6 +101,12 @@ release reopen. This covers part of [J1-M.10 and J2-M.7](../../docs/architecture
 [Scoped grants](map_art.blood), native layer gestures and player output
 need separate trials.
 
+Use `--case portrait-private` to [inspect an NPC](portrait_window.blood)
+with output off. Compare all three private preview resets, explicit
+alias and name, Escape and keyboard reopening. The [GM](../gm/portrait.blood)
+samples the rendered card at 1×. See [the evidence](../../PROGRESS/portrait25.md)
+and run [portrait publication](portrait.blood) separately.
+
 For [held-edit](held_window.blood), use the [mounted GM](../gm/held.blood)
 to publish A, pause, review B and keep typing while the CLI moves a pin
 on another map. Check draft, focus, both image digests and receiver silence.

@@ -1,0 +1,38 @@
+namespace trial;
+
+// Drive the actual Records control while output is off. These independent
+// full-plane oracles also cover both opt-ins and a fresh anonymous preview.
+priv fn portrait_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    let _ = seed_portrait(mut t)
+    let rows = t.snapshot()
+    assert t.stop().is_empty()
+    let anonymous = fingerprint(anonymous_portrait(),960,600)
+    let name = fingerprint(caption_plane(true),960,600)
+    let alias = fingerprint(caption_plane(false),960,600)
+    assert anonymous != name && anonymous != alias && name != alias
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == rows
+    let before = t.state()
+    t.attach_receiver()
+    for step in ["alias","name","reset"] {
+        let method = if step == "alias" { "window.portrait" } else { "window.portrait-$step" }
+        let expected = if step == "alias" { alias } else if step == "name" { name } else { "" }
+        assert t.control.get(method) == words([anonymous.clone(),expected.clone()])
+        let frames: Vec<str> = ["$step-image"]
+        if step != "reset" { frames.push(step.clone()) }
+        frames.push("$step-return")
+        for frame in frames {
+            let item = obj().s("frame","portrait-$frame").s("revision","2").n("pixelWidth",1180).n("pixelHeight",760)
+            event("gm-interaction",gm_frame(item))
+        }
+        assert t.state() == before
+    }
+    assert t.stop() == [blank_event()]
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == before && t.stop().is_empty()
+}

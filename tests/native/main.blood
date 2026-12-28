@@ -67,7 +67,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits"],
         "gm" => if mac() { ["focus-save"] } else { [] },
-        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","held-edit","held-style",
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","held-edit","held-style",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save",
             "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
             "live-move","live-escape","live-lost"] } else { [] },
@@ -106,6 +106,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "gm-offscreen" => match name {
             "focus-save-reopen" => offscreen_trial(root),
             "watermill" => mill_window_trial(root),
+            "portrait-private" => portrait_window_trial(root),
             "held-edit" => held_window_trial(root,false),
             "held-style" => held_window_trial(root,true),
             "watch-control" | "watch-before" | "watch-race" | "watch-focus" | "watch-timer" | "watch-duplicate" | "watch-off" | "watch-gap" => watch_trial(root,name),

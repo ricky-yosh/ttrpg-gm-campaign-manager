@@ -371,6 +371,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
         return
     }
+    if std.os.linux() && command.method == "window.portrait" {
+        portrait_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+        return
+    }
     if std.os.linux() && command.method == "window.mill" {
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return
