@@ -196,6 +196,12 @@ test "Sea Glass group switch fits beside draft actions at large text and retains
     let group = status.child("actions").child("group")
     visible_switch(scene, status)?
     scene.input_with(mut a, .Focus(group), scene_draw, scene_update)
+    // The 940 × 600 workspace reserves room for the Live strip and tabs.
+    configure(mut a.s, t, 352.0, 314.0)
+    scene.input_with(mut a, .Resize { width: 352.0, height: 314.0 }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    visible_switch(scene, status)?
+    assert scene.focused() == group
     configure(mut a.s, t, 320.0, 540.0)
     scene.input_with(mut a, .Resize { width: 320.0, height: 540.0 }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
@@ -591,4 +597,86 @@ test "J2-U.7 reflow keeps the composing filter or note even before a first chara
         if filter { assert a.s.search.value == "春" && a.c.drafts == before }
         else { assert value(a.s.form, "text").contains("春") && a.s.search.value == "Inn" }
     }
+}
+
+test "J2-U.7 a short record shows all four dirty actions without first focusing the switch" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    let scene = ui.Scene.open<Msg>(768, 328.0, 314.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, t, 328.0, 314.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let record = records_root().child("session:s")
+    let status = record.child("status")
+    let .Some(body) = scene.rect_of(record.child("body")) else { fail invalid() }
+    local(mut a, type_text("text", "Meet at the ford"))?
+    scene.invalidate()
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    visible_switch(scene, status)?
+    let .Some(view) = scene.rect_of(status) else { fail invalid() }
+    for name in ["save", "discard", "compare", "group"] {
+        let key = status.child("actions").child(name)
+        let .Some(button) = scene.rect_of(key) else { fail invalid() }
+        assert button.y >= view.y && button.bottom() <= view.bottom()
+        assert button.x >= view.x && button.right() <= view.right() && scene.control(key).is_some()
+    }
+    assert scene.rect_of(record.child("body")) == .Some(body) && body.h >= t.control
+    assert !a.sent && a.c.cache.cursor == 1
+}
+
+test "J2-U.7 a linked NPC keeps its saved portrait, Back and an editable line in a short split" {
+    let a = fixture()?
+    let hash = std.text.repeat("a", 64)
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Ash", portrait: hash.clone() }))?
+    local(mut a, .Open("session:s"))?
+    let start = origin(a.s, a.c, context())
+    local(mut a, .Open("npc:ash"))?
+    a.s.inspect.back = .Some(start)
+    local(mut a, type_text("text", "Carry this draft"))?
+    let .Thumbnail(requested) = media(mut a.s, a.c, context()) else { fail invalid() }
+    assert requested == hash
+    reply(mut a.s, gmview.Reply {
+        method: "image.thumbnail",
+        value: std.json.encode(gmview.Thumbnail { digest: hash, width: 1, height: 1, pixels: "aabbcc" }),
+    })?
+    // The semantic scene has no GPU uploader. Test its loaded layout.
+    let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+    a.s.thumb.texture = ui.ImageId.external(slot)
+    a.s.thumb.dirty = false
+    let keep = a.c.drafts.clone()
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut a.s, t, 328.0, 314.0)
+    let scene = ui.Scene.open<Msg>(768, 328.0, 314.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let npc = records_root().child("npc:ash")
+    let .Some(body) = scene.rect_of(npc.child("body")) else { fail invalid() }
+    let .Some(pic) = scene.rect_of(npc.child("portrait")) else { fail invalid() }
+    let .Some(status) = scene.rect_of(npc.child("status")) else { fail invalid() }
+    assert body.h >= t.control && body.bottom() <= 314.0 && pic.h >= t.control && status.h >= t.control
+    assert status.bottom() <= pic.y && pic.bottom() <= body.y
+    let .Some(image) = scene.rect_of(npc.child("portrait").child("picture")) else { fail invalid() }
+    assert image.w > 0.0 && image.h == image.w && image.y >= pic.y && image.bottom() <= pic.bottom()
+    assert scene.control(npc.child("return-link")).is_some() && scene.control(npc.child("identity").child("directory")).is_some()
+    let group = npc.child("status").child("actions").child("group")
+    reveal(mut scene, mut a, npc.child("status"), group)?
+    visible_switch(scene, npc.child("status"))?
+    let line = npc.child("body").child("name").child("line/0")
+    reveal(mut scene, mut a, npc.child("body"), line)?
+    scene.input_with(mut a, .Focus(line), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(input) = scene.rect_of(line) else { fail invalid() }
+    assert scene.focused() == line && input.y >= body.y && input.bottom() <= body.bottom()
+    assert input.x >= body.x && input.right() <= body.right()
+    let back = npc.child("return-link")
+    assert scene.a11y.speak(back).contains("Back")
+    scene.input_with(mut a, .Focus(back), scene_draw, scene_update)
+    assert scene.focused() == back
+    scene.input_with(mut a, .Key { key: .Enter }, scene_draw, scene_update)
+    assert selected(a.s) == "session:s" && a.c.drafts == keep && !a.sent
 }

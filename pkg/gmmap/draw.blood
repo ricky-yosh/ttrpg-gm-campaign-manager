@@ -25,7 +25,7 @@ priv fn hint(s: State, c: client.State) -> str {
     if !s.status.is_empty() { return s.status.clone() }
     if !s.pending.method.is_empty() { return "Waiting for the saved artwork." }
     if !s.sheet.error.is_empty() { return "Artwork unavailable. Open Layers to retry." }
-    if !s.sheet.todo.is_empty() { return "Loading artwork…" }
+    if loading_layers(s) { return "Loading artwork…" }
     if s.gesture.active && map_tool(s.tool) {
         return "Private preview · ${tool_name(s.tool)} · (${s.gesture.cursor.x}, ${s.gesture.cursor.y})"
     }
@@ -141,16 +141,35 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
     let t = s.theme
     let stacked = picker_stacked(s, mut v)
     let box = ui.Box { gap: 4.0, align: if over_map(s) { .Start } else { .Center } }
-    let row = if stacked { v.open_col("picker", box) } else { v.open_row("picker", box) }
+    // In a short split the inline inspector has room for two rows. Keep
+    // the same reading order and IDs when it folds, including at 2×.
+    let inline = stacked && !s.vertical && !over_map(s) && !s.board.id.is_empty()
+    let two = (s.width - box.gap) * 0.5
+    let three = (s.width - box.gap * 2.0) / 3.0
+    let minimum = picker_width(mut v, gmstyle.appearance(t, .Command), "Import")
+    let grid = inline && two >= minimum
+    let switches = grid && s.ids.len() > 1 && three >= minimum
+    let cell = if switches { three } else { two }
+    let column = ui.GridTrack.fr(1.0)
+    let row = if switches { v.open_grid("picker", box, [column, column, column]) }
+        else if grid { v.open_grid("picker", box, [column, column]) }
+        else if stacked { v.open_col("picker", box) } else { v.open_row("picker", box) }
     defer v.end(move row)
     let item = gmstyle.Control {
         role: if over_map(s) { .List } else { .Button }, w: if stacked { .Fill } else { .Hug },
     }
     if !s.board.id.is_empty() {
-        gmstyle.text(mut v, t, "title", s.board.map.name, if over_map(s) { .Section } else { .Text })
+        let name = s.board.map.name
+        let label = if grid { gmstyle.fit_caption(mut v, name, gmstyle.appearance(t, .Text).font, cell - 2.0) }
+            else { name.clone() }
+        gmstyle.text(mut v, t, "title", label, if over_map(s) { .Section } else { .Text })
+        if label != name { v.describe(0, name) }
         if s.ids.len() > 1 {
-            gmstyle.action(mut v, t, "previous", "Prev map", item, send(.Map(false)))
-            gmstyle.action(mut v, t, "next", "Next map", item, send(.Map(true)))
+            let short = grid && cell < picker_width(mut v, gmstyle.appearance(t, .Button), "Next map")
+            gmstyle.action(mut v, t, "previous", if short { "Prev" } else { "Prev map" },
+                gmstyle.Control { name: "Previous map", ..item }, send(.Map(false)))
+            gmstyle.action(mut v, t, "next", if short { "Next" } else { "Next map" },
+                gmstyle.Control { name: "Next map", ..item }, send(.Map(true)))
         }
         let menu = popup(s) && over_map(s)
         if menu { map_options(s, mut v, send) }
@@ -161,8 +180,9 @@ priv fn picker<M>(s: State, ready: bool, mut v: ui.View<M>, send: |move Msg| -> 
     } else {
         gmstyle.text(mut v, t, "empty", "Import an image or create a map in Records.", .Status)
     }
-    gmstyle.action(mut v, t, "import", "Import image", gmstyle.Control {
-        role: if over_map(s) { .List } else { .Command }, w: item.w, disabled: !ready,
+    let short = grid && cell < picker_width(mut v, gmstyle.appearance(t, .Command), "Import image")
+    gmstyle.action(mut v, t, "import", if short { "Import" } else { "Import image" }, gmstyle.Control {
+        role: if over_map(s) { .List } else { .Command }, w: item.w, disabled: !ready, name: "Import image",
     }, send(.Pick))
 }
 
@@ -230,9 +250,13 @@ priv fn details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         else { tools(s, c, true, mut v, send) }
         if adjustable { adjust(s, mut v, send) }
     }
-    let error = !s.status.is_empty() || !s.art.error.is_empty()
-    let role: gmstyle.Role = if error { .Error } else if !ready { .Pending } else { .Status }
-    if !ready || error {
+    let error = !s.status.is_empty() || !s.art.error.is_empty() || !s.sheet.error.is_empty()
+    let pending = !ready || waiting_for_map(s)
+    let idle = !pending && !error && idle_move(s)
+    let folded = idle && !s.more && !s.vertical && !over_map(s) && s.layers.pane == .Closed &&
+        s.imported.is_none() && !s.board.id.is_empty() && picker_stacked(s, mut v)
+    let role: gmstyle.Role = if error { .Error } else if pending { .Pending } else { .Status }
+    if pending || error {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
         if !s.art.error.is_empty() { option(s, mut v, "retry", "Retry image", send(.Retry)) }
     }
@@ -244,7 +268,7 @@ priv fn details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         art_panel(s, mut v, send)
     } else {
         picker(s, ready, mut v, send)
-        selection(s, ready, mut v, send)
+        if !folded { selection(s, ready, mut v, send) }
     }
     if ready && !editing && s.imported.is_some() && !s.board.id.is_empty() {
         let admit = group(s, "admit", mut v)
@@ -254,7 +278,7 @@ priv fn details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         }
         v.end(move admit)
     }
-    if ready && !error && !s.board.id.is_empty() && !plain_menu(s) {
+    if !pending && !error && !s.board.id.is_empty() && !folded && !(idle && popup(s) && over_map(s)) {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
     }
 }

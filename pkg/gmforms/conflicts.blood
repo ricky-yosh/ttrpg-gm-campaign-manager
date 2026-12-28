@@ -35,7 +35,11 @@ priv fn requirement(f: Form) -> str {
 /// wrapped action can scroll here without pushing fields out of the pane.
 priv fn status_height(s: State) -> f32 {
     let t = s.theme
-    std.f32.min(t.control * 2.0 + 4.0, std.f32.max(t.control, s.height * 0.27))
+    // Allocate the same two rows before editing so Save never moves the
+    // field. Reserve at least a field and the record title in short panes.
+    let room = record_controls(s)
+    if s.form.base.id.starts_with("npc:") && !s.form.deleting { room -= portrait_height(s) + t.gap }
+    std.f32.min(t.control * 2.0 + 4.0, std.f32.max(t.control, room))
 }
 
 priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role, text: str) -> f32 {
@@ -112,8 +116,10 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
         role: if s.comparing { .Command } else { .Button }, w,
     }, send(.Compare))
     if s.comparing { v.describe(ui.EXPANDED, "") }
-    gmstyle.action(mut v, t, "discard", "Discard draft", gmstyle.Control {
-        role: .Danger, w, disabled: waiting || composing, name: if composing { "Finish entering text" } else if waiting { "Wait for confirmation" } else { "" },
+    let brief = !line && (width - 4.0) * 0.5 < action_width(mut v, t, .Danger, "Discard draft")
+    gmstyle.action(mut v, t, "discard", if brief { "Discard" } else { "Discard draft" }, gmstyle.Control {
+        role: .Danger, w, disabled: waiting || composing,
+        name: if composing { "Finish entering text" } else if waiting { "Wait for confirmation" } else if brief { "Discard draft" } else { "" },
     }, send(.Discard))
     if !c.isolated {
         let checked = s.group.contains(id)

@@ -102,6 +102,13 @@ pub fn resources(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
     s.thumb.dirty = false
 }
 
+priv fn portrait_height(s: State) -> f32 {
+    let t = s.theme
+    if s.form.portrait.is_empty() { return t.control }
+    let room = record_controls(s) - t.gap - (t.control * 2.0 + 4.0)
+    std.f32.clamp(room, t.control, 3.0 * t.control + 2.0 * t.gap)
+}
+
 /// Keep the strip separate from the scrollable fields. Resizing the image
 /// or entering Edit never moves the line the GM was reading.
 priv fn portrait_fields<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -111,7 +118,7 @@ priv fn portrait_fields<M>(s: State, c: client.State, mut v: ui.View<M>, send: |
     let loaded = has && f.portrait == s.thumb.digest && !s.thumb.dirty && !s.thumb.texture.is_none()
     // The surrounding column already gives Add portrait a gap on both
     // sides. Leave a complete editable line in a compact detached pane.
-    let height = if has { 3.0 * t.control + 2.0 * t.gap } else { t.control }
+    let height = portrait_height(s)
     let pane = v.open_row("portrait", ui.Box { h: .Fixed { pt: height }, gap: t.gap, align: .Center })
     defer v.end(move pane)
     if loaded {
