@@ -18,6 +18,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Which revision includes the completed audit and what has run since? | [Local integration and baseline](log.md#apple-silicon-integration) |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
 | What reached the lab receiver during an actual Map drag? | [Mounted Live motion](motion25.md) · [Lost reply](release25.md) · [Concurrent Save](release25.md#save-during-a-live-check) |
+| Does revoking one reader interrupt another? | [Scoped history and artwork](read-cut25.md) |
 | Can an ordinary caller retry a revoked pin edit? | [Move and Undo](pin-revoke25.md) |
 | Can a new brush alter a saved copy? | [Texture replacement](brush-copy25.md) |
 | Can a retrace change a saved tile? | [Stroke oracle](stroke25.md) |

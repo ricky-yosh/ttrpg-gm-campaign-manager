@@ -1,0 +1,116 @@
+namespace trial;
+
+// The second reader has exactly the same grants, not the first one's
+// history tokens or byte stream.
+priv fn reader_grant() -> J {
+    let grants = words(["catalog","state.read","record.read","history.query","media.read","media.release"])
+    let rules = array([access_rule("record.read",PIN), access_rule("history.query",PIN),
+        access_rule("record.read",HARBOR), access_rule("media.read",HARBOR).s("version","5")])
+    obj().put("capabilities",grants).put("rules",rules)
+}
+
+priv fn reader_pages(mut peer: Peer, query: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = peer.call("history.query",query)
+    query.s("cursor",exact_page(first,[moved_pin()],true))
+}
+
+priv fn next_caption(mut peer: Peer, page: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = exact_page(peer.call("history.query",page),[projected([caption()])],false)
+}
+
+// Check the receive queue even when a write would already fail.
+priv fn reader_closed(mut peer: Peer) needs { OS } {
+    assert peer.reader.pending.is_empty() && ready(peer.fd(),30000)
+    let byte = Vec.filled<u8>(1,0)
+    let count = OS.read(peer.fd(),mut byte.items.slice_mut(0,1))
+    assert count == 0 || count == -2
+    peer.close()
+}
+
+priv fn read_order(mut t: Trial, image: Asset, finish: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let a = t.control.call("access.grant",reader_grant())
+    let b = t.control.call("access.grant",reader_grant())
+    let proof = a.get("binding")
+    let caps = strings(proof.get("capabilities"))
+    let history = t.ordinary()
+    let chunks = t.ordinary()
+    let fresh = t.ordinary()
+    let _ = history.call("hello",proof)
+    let _ = chunks.call("hello",proof)
+    let _ = fresh.call("hello",b.get("binding"))
+    let query = target(PIN).n("limit",1)
+    let part = image.id().s("id",HARBOR).s("version","5").n("offset",0)
+    let rest = part.n("offset",PART)
+    let page = reader_pages(mut history,query)
+    let own = reader_pages(mut fresh,query)
+    let saved = exact_page(fresh.call("history.query",own),[projected([caption()])],false)
+    let resume = query.s("checkpoint",saved)
+    assert chunks.call("media.getPart",part) == image.part(0)
+    // Sharing a digest cannot authorize a different record. Even another
+    // connection with A's proof must open its own byte stream.
+    denied(mut chunks,"media.getPart",rest.s("id","map:twin"))
+    history.deny("media.getPart",rest,"invalid.params")
+    assert fresh.call("history.query",page) == incomplete()
+    assert fresh.call("media.getPart",part) == image.part(0)
+    assert audit_cli(t,["rpc","media.getPart",part.raw()],proof.raw(),caps,"") == image.part(0)
+    if finish {
+        next_caption(mut history,page)
+        assert chunks.call("media.getPart",rest) == image.part(PART)
+    } else {
+        // Send only the JSON bytes. The ordinary request helper appends
+        // the framing newline and would move us past this boundary.
+        let pageBytes = frame("page","history.query",page).raw()
+        let chunkBytes = frame("tail","media.getPart",rest).raw()
+        assert !pageBytes.contains("\n") && !chunkBytes.contains("\n")
+        send(history.fd(),pageBytes)
+        send(chunks.fd(),chunkBytes)
+    }
+    let _ = t.control.call("access.revoke",a.only(["caller"]))
+    reader_closed(mut history)
+    reader_closed(mut chunks)
+    for call in [["history.query",page.raw()],["media.getPart",rest.raw()]] {
+        let _ = audit_cli(t,["rpc",call[0].clone(),call[1].clone()],proof.raw(),caps,"access.denied")
+    }
+    assert fresh.call("history.query",page) == incomplete()
+    next_caption(mut fresh,own)
+    let _ = exact_page(fresh.call("history.query",resume),[],false)
+    assert fresh.call("media.getPart",rest) == image.part(PART)
+    assert fresh.call("media.release",image.id()) == obj()
+    fresh.close()
+    let _ = t.control.call("access.revoke",b.only(["caller"]))
+    event("read-cut",obj().put("completed",flag(finish)).n("offset",PART).n("bytes",image.size))
+}
+
+priv fn read_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let fixture = mill(mut t,true,1)
+    assert fixture.last == "4"
+    let image = asset(300,300,"6d804f")
+    image.upload(mut t.data)
+    let map = extent(300,300).s("name","Harbor").s("image",image.digest)
+    let rows = clue_rows(mut t).only(["map:a","map:b","fog:a","fog:b","token:a","token:b"])
+        .put(HARBOR,map).put("map:twin",map.s("name","Hidden twin"))
+    t.disconnect()
+    t.ensure_editor()
+    let seed = t.control.call("record.eligibility",seed_edit(t.binding,"read-basis",rows))
+    assert seed.text("revision") == "5"
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let stage = publish_and_pause(mut t)
+    let review = stage.only(["generation","stage","digest"])
+    let held = t.control.call("presenter.review",review)
+    let head = t.editor.get("state.head")
+    let activity = t.editor.get("activity.list")
+    let stack = t.editor.get("history.status")
+    let pinRow = t.editor.call("record.get",by_id(PIN))
+    assert held.yes("reviewed") && !held.yes("stale") && held.text("mode") == "paused"
+    for finish in [false,true] {
+        read_order(mut t,image,finish)
+        assert t.editor.get("state.head") == head && t.editor.get("activity.list") == activity
+        assert t.editor.get("history.status") == stack && t.editor.call("record.get",by_id(PIN)) == pinRow
+        assert t.status() == held
+        t.preview(review,plane(B,2))
+        t.quiet()
+    }
+    image.check(mut t.editor,0)
+    image.check(mut t.editor,PART)
+    t.end_view()
+}
