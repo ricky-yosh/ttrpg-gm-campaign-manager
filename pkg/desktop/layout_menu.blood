@@ -10,11 +10,11 @@ priv fn layout_zone(edge: gmlayout.Edge) -> str {
 
 priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let wide = s.arrange.panel is .Navigation | .Create
-    let card = sheet_bounds(s, t, (if wide { 528.0 } else { 414.0 }) * t.scale, menu_height(s, t))
+    let card = menu_bounds(s, t, wide)
     let width = card.w - 4.0 * t.gap
-    let sheet = open_sheet(mut v, t, "choices", card)
+    let sheet = open_sheet(s, mut v, t, "choices", card, wide)
     defer v.end(move sheet)
-    v.scroll("list", ui.Box { h: .Fill, gap: if wide { t.gap } else { t.gap * 0.5 } }) { mut v =>
+    v.scroll("list", ui.Box { h: .Fill, gap: menu_gap(s, t) }) { mut v =>
         match s.arrange.panel {
             .Navigation => layout_switcher(s, t, width, mut v)
             .Create => {
@@ -37,8 +37,12 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
             .Tools(editor) => {
                 let tab = tab_item(s, editor, width, true, true)
                 let title = if editor == 0 { "Empty pane" } else { tab.name.clone() }
-                let label = gmstyle.fit_caption(mut v, title, gmstyle.appearance(t, .Document).font, width)
-                gmstyle.text(mut v, t, "title", label, .Document)
+                let label = gmstyle.fit_caption(mut v, title, gmstyle.appearance(t, .Brand).font, width)
+                gmstyle.text(mut v, t, "title", label, .Brand)
+                v.describe_heading()
+                if card.h + t.gap * 2.0 < menu_height(s, t) {
+                    gmstyle.text(mut v, t, "more", "Scroll for more actions", .Caption)
+                }
                 let max = s.layout.maximized != 0
                 layout_action(mut v, t, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
                 layout_action(mut v, t, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
@@ -61,7 +65,8 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 }
             }
             .Tabs(id) => {
-                gmstyle.text(mut v, t, "title", "All tabs", .Document)
+                gmstyle.text(mut v, t, "title", "All tabs", .Brand)
+                v.describe_heading()
                 for p in s.layout.tree.panes {
                     if p.id != id { continue }
                     for tab in p.tabs {
@@ -77,14 +82,16 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 }
             }
             .NewTab(id) => {
-                gmstyle.text(mut v, t, "title", "New tab", .Document)
+                gmstyle.text(mut v, t, "title", "New tab", .Brand)
+                v.describe_heading()
                 for kind in [gmlayout.Kind.Records, .Map, .Puzzle, .Table, .Settings] {
                     let name = layout_kind_name(kind)
                     layout_action(mut v, t, name, name, .Add { pane: id, kind })
                 }
             }
             .Divider(id) => {
-                gmstyle.text(mut v, t, "title", "Resize panes", .Document)
+                gmstyle.text(mut v, t, "title", "Resize panes", .Brand)
+                v.describe_heading()
                 for b in s.layout.tree.splits {
                     if id != b.id { continue }
                     layout_action(mut v, t, "less", if b.across { "Move left" } else { "Move up" }, .Nudge { id, delta: -20.0 })
@@ -216,7 +223,7 @@ priv fn layout_pick(s: State, t: gmstyle.Theme, p: Preview, tile: gmlayout.Tile,
 priv fn layout_targets(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Msg>) {
     let m = p.request
     let card = sheet_bounds(s, t, 692.0 * t.scale, 476.0 * t.scale)
-    let body = open_sheet(mut v, t, "move", card)
+    let body = open_sheet(s, mut v, t, "move", card, true)
     defer v.end(move body)
     let title = if p.split { "Split pane" } else if m.whole { "Move pane with tabs" } else { "Move tab" }
     let name = layout_destination(s, m.target)
@@ -241,8 +248,10 @@ priv fn layout_targets(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Ms
     }
     v.row("position", line) { mut v =>
         if !p.split {
-            gmstyle.action(mut v, t, "center", if m.whole { "Swap slots" } else { "As tab" },
-                gmstyle.Control { role: .Tab, w: .Fill, h: .Fill, selected: m.edge.is_none() }, .Layout(.Zone(.None)))
+            gmstyle.action(mut v, t, "center", if m.whole { "Swap" } else { "As tab" }, gmstyle.Control {
+                role: .Tab, w: .Fill, h: .Fill, selected: m.edge.is_none(),
+                name: if m.whole { "Swap slots" } else { "As tab" },
+            }, .Layout(.Zone(.None)))
         }
         for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
             let label = layout_zone(edge)

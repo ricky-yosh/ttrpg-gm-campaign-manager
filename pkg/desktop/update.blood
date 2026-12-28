@@ -79,7 +79,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
     s.ctx.key = "${s.session}-${s.serial}"
     defer { s.ctx.key = "" }
     match move msg {
-        .Native(_, _) | .Placement(_, _) => fail issue("access.denied")
+        .Native(_, _) | .Placement(_, _) | .Escape(_) => fail issue("access.denied")
         .Host(event) => host_event(mut s, move event, mut cmds)
         .Page(down) => {
             s.pageOrigin = s.hosts.dispatch

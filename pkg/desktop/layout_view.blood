@@ -401,30 +401,43 @@ priv fn layout_picker(s: State) -> Option<LayoutPicker> {
     .None
 }
 
-priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
-    let t = layout_theme(s)
-    let surface = layout_surface(mut v, t, .Panel)
-    let root = v.open_stack("arrangement", ui.Box.fill().with_style(surface))
-    defer v.end(move root)
-    if layout_picker(s) is .Some(mode) {
+priv fn draw_picker(s: State, t: gmstyle.Theme, menu: Option<LayoutPicker>, mut v: ui.View<Msg>) {
+    if menu is .Some(mode) {
         match mode {
             .Menu => layout_menu(s, t, mut v)
             .Targets(p) => layout_targets(s, t, p, mut v)
         }
         if s.closeAsked {
             // Keep the form mounted under Quit, with one active decision.
-            v.describe(ui.DISABLED, "")
-            v.decorative()
+            cover_menu_background(mut v)
         }
+    }
+}
+
+priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
+    let t = layout_theme(s)
+    let surface = layout_surface(mut v, t, .Panel)
+    let root = v.open_stack("arrangement", ui.Box.fill().with_style(surface))
+    defer v.end(move root)
+    let menu = layout_picker(s)
+    let covered = menu.is_some()
+    // Navigation changes the whole workspace. A pending close decision
+    // also keeps its original editor and choices out of the picker.
+    if covered && ((s.arrange.panel is .Navigation | .Create) || s.askEditor != 0) {
+        draw_picker(s, t, menu, mut v)
         return
     }
-    if s.tab != .Import { layout_keys(s, mut v) }
+    if !covered && s.tab != .Import { layout_keys(s, mut v) }
     let (area, bar) = layout_regions(s, t)
-    if !s.layout.focus { layout_navigation(s, t, bar, mut v) }
+    if !s.layout.focus {
+        layout_navigation(s, t, bar, mut v)
+        if covered { cover_menu_background(mut v) }
+    }
     let readout: Option<gmlayout.Rect> = .None
     for tile in gmlayout.visible(s.layout, area, s.arrange.resize) {
         if tile.divider is .Some(b) {
             layout_splitter(t, tile, b, s.arrange.resize, mut v)
+            if covered { cover_menu_background(mut v) }
             if tile.id == s.arrange.resize.id { readout = .Some(tile.bounds) }
             continue
         }
@@ -438,12 +451,19 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
                 } else { layout_editor(s, p.active, body.w, body.h, mut v) }
             }
             v.end(move place)
+            if covered { cover_menu_background(mut v) }
             layout_tabs(s, t, p, tile.bounds, mut v)
+            if covered { cover_menu_background(mut v) }
         }
     }
     if s.arrange.preview is .Some(p) && p.moved { layout_hint(s, t, p, mut v) }
     if readout is .Some(handle) { resize_label(t, area, handle, s.arrange.resize.ratio, mut v) }
     draw_activity(s, mut v)
+    if covered {
+        if panel(s) { cover_menu_background(mut v) }
+        draw_picker(s, t, menu, mut v)
+        return
+    }
     link_card(s, mut v)
     preview_overlay(s, mut v)
 }

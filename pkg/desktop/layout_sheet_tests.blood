@@ -127,6 +127,7 @@ test "keyboard move has a contained preview and keeps the exact source when canc
     scene.input_with(mut s, .Key { key: .Char { ch: 'm' }, mods: ui.Mods { cmd: true, opt: true } }, command_view, command_input)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert scene.focused() == chooser.child("target").child("next") && scene.control(tab).is_none()
+    assert scene.rect_of(tab).is_some() && scene.a11y.node(tab).is_none()
     let .Some(frame) = scene.rect_of(root) else { fail mismatch() }
     let .Some(area) = scene.rect_of(chooser.child("preview")) else { fail mismatch() }
     let .Some(actions) = scene.rect_of(chooser.child("actions")) else { fail mismatch() }
@@ -394,4 +395,172 @@ test "only the detached Dock visit can cancel itself and cannot dismiss a later 
         assert !layout_pending(s) && s.layout.tree == tree && accepts(s, side)
         assert_held(s, mut held)
     }
+}
+
+test "a contextual sheet leaves the pane in place without sending keys, queued Save or clicks through it" {
+    let s = editor_pair()?
+    let held = hold_display(mut s)?
+    let editor = s.active
+    let pane = gmlayout.pane(s.layout, editor)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let area = root.child("arrangement")
+    let body = layout_parent(editor)
+    let record = body.child("workspace").child("forms").child("records").child("session:s")
+    let field = record.child("body").child("name").child("line/0")
+    let save = record.child("status").child("actions").child("save")
+    let tools = area.child("heading").index(pane).child("tabs").child("tools").child("action")
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " journal", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let old = delayed_control(s, save)?
+    let draft = s.c.drafts.clone()
+    let .Some(origin) = scene.rect_of(body) else { fail mismatch() }
+    let .Some(source) = scene.rect_of(tools) else { fail mismatch() }
+    let .Some(button) = scene.rect_of(save) else { fail mismatch() }
+    scene.input_with(mut s, .Focus(tools), command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, tools) }
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.arrange.panel is .Tools(i) && i == editor
+    let tree = s.layout.tree.clone()
+    let serial = s.serial
+    on(mut s, move old, mut cmds)
+    assert s.serial == serial && s.ordinary.is_none() && s.c.drafts == draft
+    let .Some(card) = scene.rect_of(area.child("backdrop").child("sheet")) else { fail mismatch() }
+    let list = area.child("choices").child("list")
+    let .Some(view) = scene.rect_of(list) else { fail mismatch() }
+    let .Some(last) = scene.rect_of(list.child("close")) else { fail mismatch() }
+    assert last.bottom() <= view.bottom()
+    assert scene.rect_of(list.child("more")).is_none()
+    assert scene.rect_of(body) == .Some(origin) && scene.rect_of(tools) == .Some(source)
+    assert card.right() <= origin.right() + 1.0 && card.x > origin.x && card.w < origin.w
+    assert scene.a11y.node(field).is_none() && scene.a11y.node(save).is_none()
+    assert scene.control(save).is_none() && scene.control(tools).is_none()
+    scene.input_with(mut s, .Activate(save), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Char { ch: 's' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    let x = button.x + 2.0
+    let y = button.y + 2.0
+    assert x < card.x
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Wheel { x, y, dy: 125.0 }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.scroll_of(record.child("body")) == 0.0 && s.arrange.panel is .Tools(_)
+    assert s.layout.tree == tree && s.active == editor && s.c.drafts == draft
+    assert_held(s, mut held)
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == tools && scene.control(save).is_some() && scene.rect_of(body) == .Some(origin)
+    assert !layout_pending(s) && s.c.drafts == draft
+    assert_held(s, mut held)
+}
+
+test "large text tools scroll to Close and the player safety controls stay above the picker" {
+    for action in ["pause", "blank", "stop"] {
+        let s = editor_pair()?
+        s.table.current = frame_test()
+        appearance_changed(mut s, routing.Preferences { contrast: true, reduced: true, scale: 2.0 })
+        let cmds = ui.Cmds.new<Msg>()
+        layout_update(mut s, .Menu(.Tools(s.active)), mut cmds)
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let root = ui.key("root")
+        let chooser = root.child("arrangement").child("choices")
+        let list = chooser.child("list")
+        let close = list.child("close")
+        let id = root.child("player").child(action)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(box) = scene.rect_of(list) else { fail mismatch() }
+        let .Some(before) = scene.rect_of(chooser.child("cancel")) else { fail mismatch() }
+        let .Some(safety) = scene.rect_of(id) else { fail mismatch() }
+        assert safety.bottom() <= box.y && scene.control(id).is_some()
+        assert scene.rect_of(list.child("more")).is_some()
+        scene.input_with(mut s, .Wheel { x: box.x + 6.0, y: box.y + 6.0, dy: 2000.0 }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(b) = scene.rect_of(close) else { fail mismatch() }
+        assert scene.scroll_of(list) > 0.0 && scene.control(close).is_some()
+        assert b.y >= box.y && b.bottom() <= box.bottom() && b.bottom() <= before.y
+        assert scene.rect_of(chooser.child("cancel")) == .Some(before)
+        // This isolated scene has no physical route. As in the
+        // detached shield trial, Stop must cancel the queued Blank.
+        let issued = s.serial
+        if action == "stop" {
+            assert s.table.route.is_none()
+            activity_click(mut s, mut scene, root.child("player").child("blank"))?
+            assert s.press is .Some(p) && p.action is .Blank
+        }
+        activity_click(mut s, mut scene, id)?
+        if action == "pause" { assert s.press is .Some(p) && p.action is .Pause }
+        if action == "blank" { assert s.press is .Some(p) && p.action is .Blank }
+        if action == "stop" { assert s.press.is_none() && s.serial == issued + 2 && !stopping(s) }
+        assert s.ordinary.is_none() && s.c.cache.cursor == 1 && s.table.current == frame_test()
+    }
+}
+
+test "a primary pane picker leaves a detached editor free to type and compose" {
+    let s = activity_desk(1380.0)?
+    let main = s.active
+    let copy = mara_host(mut s)?
+    let held = hold_display(mut s)?
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Menu(.Tools(main)), mut cmds)
+    let frame = ui.key("root").child("arrangement")
+    let cancel = frame.child("choices").child("cancel")
+    let root = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer root.close()
+    let side = ui.Scene.open<Msg>(4096, 820.0, 800.0)
+    defer side.close()
+    let host = ui.FakeShell {}
+    root.prefer(.Instant)
+    side.prefer(.Instant)
+    let _ = root.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    let old = delayed_control(s, cancel)?
+    let field = mara_body(copy).child("text").child("line/0")
+    side.input_with(mut s, .Focus(field), replay_side, command_input)
+    side.input_with(mut s, .Commit { text: "Side note", composed: false }, replay_side, command_input)
+    side.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 3, cursor_end: 6 }, replay_side, command_input)
+    assert side.eph.preedit is .Some(mark) && mark.field == field
+    provide { routing.Native } { let _ = capture_fields(mut s, s.hosts.entries[1], side, 150) }
+    assert s.active == copy && client.composing(s.c, copy)
+    on(mut s, move old, mut cmds)
+    assert s.arrange.panel is .Tools(i) && i == main
+    assert side.focused() == field && s.active == copy && client.composing(s.c, copy)
+    side.input_with(mut s, .Commit { text: "雪", composed: true }, replay_side, command_input)
+    let _ = side.step_with(s, mut host, ui.OutlineText {}, replay_side)
+    provide { routing.Native } { let _ = capture_fields(mut s, s.hosts.entries[1], side, 160) }
+    assert !client.composing(s.c, copy) && s.active == copy
+    assert client.draft(s.c, copy, "npc:mara") is .Some(d) && d.local.contains("Side note雪")
+    assert client.draft(s.c, main, "npc:mara").is_none()
+    assert_held(s, mut held)
+}
+
+test "an Escape sampled before a primary picker opens expires after the first visit" {
+    let s = editor_pair()?
+    let held = hold_display(mut s)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let saved: Option<Msg> = .None
+    scene.input_with(mut saved, .Key { key: .Escape }, { _, mut v => command_view(s, mut v) }, hold_prompt)
+    let .Some(escape) = move saved else { fail mismatch() }
+    let tree = s.layout.tree.clone()
+    layout_update(mut s, .Menu(.Navigation), mut cmds)
+    on(mut s, escape.clone(), mut cmds)
+    assert !layout_pending(s) && s.layout.tree == tree
+    layout_update(mut s, .Menu(.Navigation), mut cmds)
+    let serial = s.serial
+    on(mut s, move escape, mut cmds)
+    assert s.arrange.panel is .Navigation && s.serial == serial && s.layout.tree == tree
+    assert_held(s, mut held)
 }

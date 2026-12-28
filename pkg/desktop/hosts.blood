@@ -136,7 +136,7 @@ priv fn stamp(s: State, host: u64, editor: u64, first: u64, mut v: ui.View<Msg>)
     let t = ticket(s, host, editor)
     for i in first..v.msgs.len() {
         let msg = std.mem.replace(mut v.msgs[i], .Cancel)
-        let origin = if host == 1 && editor == 0 && msg is .Cancel {
+        let origin = if host == 1 && editor == 0 && (msg is .Cancel | .Escape(_)) {
             ticket(s, 1, gmlayout.active(s.layout))
         } else { t }
         v.msgs[i] = from_view(s, origin, move msg)
@@ -352,6 +352,16 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if !accepts(s, t) || (event is .Native(_, _)) { return }
             // Validate the visible origin before an action can claim focus.
             let action = match move event {
+                .Escape(shown) => {
+                    // A native Escape can follow the trigger before Rune
+                    // paints the new menu. Only allow that one transition.
+                    if t.host != 1 || s.closeAsked { return }
+                    let current = layout_visit(s)
+                    let opening = LayoutVisit { visit: shown.visit + 1, pending: shown.generation, ..shown }
+                    if current == shown && !layout_pending(s) { Msg.Cancel }
+                    else if layout_picker(s).is_some() && current == opening { Msg.Layout(.Dismiss) }
+                    else { return }
+                }
                 .Placement(shown, m) => {
                     if shown != layout_visit(s) { return }
                     Msg.Layout(move m)
@@ -362,6 +372,10 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // another host. Its own Cancel and Escape carry the visit.
             if action is .Cancel && layout_pending(s) &&
                 (t.host > 1 || s.arrange.panel is .Dock(_)) { return }
+            // The popup leaves the canvas mounted. An old editor action
+            // must not activate it or write while the picker is on top.
+            if t.host == 1 && layout_picker(s).is_some() &&
+                (action is .Panel(_, _) || (t.editor != 0 && !(action is .Layout(.Dismiss)))) { return }
             if action is .Layout(m) && t.host > 1 && !side_placement(s, t.editor, m) { return }
             // A detached safety control belongs to the host. Never switch
             // editors or disturb another window's composition to use it.

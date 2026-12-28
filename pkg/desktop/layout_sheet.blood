@@ -1,8 +1,5 @@
 namespace desktop;
 
-// The layout picker replaces the private workspace. Covered editors must
-// have no action, focus, selection or accessibility route. Global search
-// and the safety strip remain mounted above the sheet at every text size.
 priv fn sheet_bounds(s: State, t: gmstyle.Theme, width: f32, height: f32) -> gmlayout.Rect {
     let area = layout_frame(s)
     let w = std.num.min(area.w - t.gap * 4.0, width)
@@ -10,27 +7,81 @@ priv fn sheet_bounds(s: State, t: gmstyle.Theme, width: f32, height: f32) -> gml
     gmlayout.Rect { x: (area.w - w) * 0.5, y: (area.h - h) * 0.5, w, h }
 }
 
-priv fn open_sheet(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, card: gmlayout.Rect) -> ui.Group {
-    let margin = t.gap * 2.0
-    let panel = gmstyle.appearance(t, .Panel)
-    let edge = gmstyle.appearance(t, .Button)
-    let border = if t.prefs.contrast { edge.border } else { gmstyle.appearance(t, .Rule).bg }
-    let box = ui.Box {
-        h: .Fill, pad: ui.Insets.xy(card.x + margin, card.y + margin), gap: t.gap,
-        align: .End, style: layout_surface(mut v, t, .Chrome),
+// Keep the actual panes, editor identities and scroll positions underneath
+// the sheet. Each covered root leaves both the input and accessibility tree.
+priv fn cover_menu_background(mut v: ui.View<Msg>) {
+    v.describe(ui.DISABLED, "")
+    v.decorative()
+}
+
+priv fn menu_bounds(s: State, t: gmstyle.Theme, wide: bool) -> gmlayout.Rect {
+    let area = layout_frame(s)
+    let inset = t.gap * 2.0
+    let w = std.num.min(area.w - 2.0 * inset, (if wide { 528.0f32 } else { 276.0f32 }) * t.scale)
+    let h = std.num.min(area.h - inset, menu_height(s, t))
+    let card = gmlayout.Rect { x: (area.w - w) * 0.5, y: (area.h - h) * 0.5, w, h }
+    if wide { return card }
+    let pane = match s.arrange.panel {
+        .Tabs(id) | .NewTab(id) | .Divider(id) => id
+        .Tools(editor) => gmlayout.pane(s.layout, editor)
+        .Closed | .Dock(_) | .Create | .Navigation => 0
     }
-    let body = v.open_col(key, box)
-    let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(card.x, card.y, card.w, card.h), radius: edge.radius * 2.0,
-        border_w: edge.border_w, border_color: border ?? ui.Color.clear(), fill: panel.bg ?? ui.Color.clear(),
+    let body = layout_area(s)
+    for tile in gmlayout.visible(s.layout, body, s.arrange.resize) {
+        if tile.id != pane { continue }
+        let rect = tile.bounds
+        let x = rect.x + rect.w - w
+        let y = rect.y + layout_header(t)
+        if s.arrange.panel is .Divider(_) { x = rect.x + rect.w + t.gap; y = rect.y + t.gap }
+        card.x = std.num.max(inset, std.num.min(area.w - w - inset, x))
+        card.y = std.num.max(t.gap, std.num.min(area.h - h - t.gap, y))
+        break
+    }
+    card
+}
+
+priv fn sheet_insets(area: gmlayout.Rect, card: gmlayout.Rect, inset: f32) -> ui.Insets {
+    ui.Insets {
+        left: card.x + inset, top: card.y + inset,
+        right: area.w - card.x - card.w + inset, bottom: area.h - card.y - card.h + inset,
+    }
+}
+
+// The sheet and its content are parallel layers. Keep the stable command
+// IDs under choices while sharing the same border and shadow as Map.
+priv fn open_sheet(s: State, mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, card: gmlayout.Rect, dim: bool) -> ui.Group {
+    let area = layout_frame(s)
+    let ink = gmstyle.appearance(t, .Text).color ?? ui.Color.clear()
+    let shade = if dim { ink.with_alpha(0.26) } else { ui.Color.clear() }
+    let layer = ui.Style { overlay: true, snap_children: true, transition: .Snap }
+    let backdrop = v.style(ui.Style { bg: .Some(shade), ..layer })
+    v.col("backdrop", ui.Box { h: .Fill, pad: sheet_insets(area, card, 0.0), style: backdrop }) { mut v =>
+        v.rect("sheet", ui.Box.fill().with_style(gmstyle.floating(mut v, t)))
+    }
+    v.decorative()
+    let blocker = v.style(ui.Style { blocks_input: true, ..layer })
+    v.open_col(key, ui.Box {
+        h: .Fill, pad: sheet_insets(area, card, 2.0 * t.gap), gap: t.gap,
+        align: .End, style: blocker,
     })
-    move body
+}
+
+priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
+    // Tools has extra separators. Keep full button heights without
+    // doubling the surrounding space between action groups.
+    match s.arrange.panel {
+        .Navigation | .Create => t.gap
+        .Tools(_) => t.gap * 0.25
+        _ => t.gap * 0.5
+    }
 }
 
 priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
     let rows: u64 = match s.arrange.panel {
         .Navigation => s.layout.tree.spaces.len() + 5
-        .Tools(id) => if id == 0 { 3 } else if s.layout.maximized == 0 { 12 } else { 8 }
+        // Maximize, Focus and New are always present. Tabs, Duplicate,
+        // Detach and Close need an editor. Four more actions need room to split.
+        .Tools(id) => if id == 0 { 3 } else if s.layout.maximized == 0 { 11 } else { 7 }
         .Tabs(id) => {
             let count: u64 = 0
             for p in s.layout.tree.panes { if p.id == id { count = p.tabs.len() } }
@@ -41,7 +92,7 @@ priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
         .Closed | .Dock(_) => 0
     }
     // Reserve a stationary Cancel outside the scrolling list.
-    38.0 * t.scale + t.control + t.gap * 6.0 + rows.to_f32() * (t.control + t.gap * 0.5)
+    38.0 * t.scale + t.control + t.gap * 6.0 + rows.to_f32() * (t.control + menu_gap(s, t))
 }
 
 priv fn edge_label(edge: gmlayout.Edge) -> str {

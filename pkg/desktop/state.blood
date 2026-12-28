@@ -25,6 +25,7 @@ priv enum Msg {
     DiscardClose(CloseChoice)
     Layout(LayoutMsg)
     Placement(LayoutVisit, LayoutMsg)
+    Escape(LayoutVisit)
     Changed(ui.WindowInfo)
     Find
     Recent
