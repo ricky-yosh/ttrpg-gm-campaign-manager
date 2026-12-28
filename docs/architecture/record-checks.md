@@ -59,6 +59,6 @@ trusted control require [blank recovery](presenter.md#idle-and-reconnect).
 
 ## Player isolation
 
-- **J3-R.1** Stage a public label on Mara with “Miller” only in private text. Submit, inspect, revise and reject a change. Preserve the reviewed candidate and approval. Accept a fresh proposal changing private text on that captured record. Require identical public pixels but stale approval. Refuse promotion, stage again, review and explicitly Publish or Resume. Expect exactly one matching delivery with no private value or proposal metadata. Repeat with an unrelated record and require approval intact. Lose control during review and reject every old action after reattach.
+- **J3-R.1** Stage a public label on Mara with “Miller” only in private text. Submit, inspect, revise and reject a change. Preserve the reviewed candidate and approval. Accept a fresh proposal changing private text on that captured record. Require identical public pixels but stale approval. Refuse promotion, stage again, review and explicitly Publish or Resume. Expect exactly one matching delivery with no private value or proposal metadata. Repeat with an unrelated record and require approval intact. [Lose control during review](../../PROGRESS/proposal-loss25.md) and reject every old action after reattach. Accept only after fresh review. Retry once, require one revision and keep the player blank.
 
 Next → [Generated replay](presenter-checks.md#qualification-and-replay) · [Physical display](display.md#physical-checks)

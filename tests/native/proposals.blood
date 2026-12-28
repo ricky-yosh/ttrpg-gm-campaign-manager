@@ -233,8 +233,10 @@ priv fn proposal_recovery(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     if name == "record-review" { record_review_trial(root,.Owner); return }
     if name == "lifecycle" { proposal_lifecycle(root); return }
-    let t = start_trial(root,.Lab,name == "recovery")
-    if name != "player" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }
+    let t = prepare(root,.Lab,name == "recovery")
+    if name == "control-loss" { prepare_reattach(mut t) }
+    t.launch()
+    if name != "player" && name != "control-loss" && name != "relations" { let _ = t.cli("campaign.edit",proposal_record(t.binding)) }
     t.ensure_editor()
     match name {
         "decision" => proposal_decision(mut t)
@@ -243,6 +245,7 @@ priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env
         "scope" => proposal_scopes(mut t)
         "capacity" => proposal_capacity(mut t)
         "player" => proposal_player(mut t)
+        "control-loss" => proposal_control_loss(mut t)
         _ => { assert false }
     }
     assert t.stop().is_empty()
@@ -393,4 +396,58 @@ priv fn proposal_player(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.show("resume",fresh,plane(B,2))
     t.end_view()
     event("J3-R.1",obj().n("approvedDeliveries",2).put("publicPixelsEqual",flag(true)))
+}
+
+// Drop only the trusted control while a player frame, a reviewed Next
+// and an undecided private offer are all live. The owner stays running.
+priv fn proposal_control_loss(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = t.clue()
+    assert t.data.call("campaign.edit",proposal_record(t.binding)).text("revision") == "2"
+    let _ = t.baseline()
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let offer = t.data.call("proposal.submit",ordinary_offer(t.binding,"pending","2"))
+    let old = t.control.call("proposal.review",choose_fields(offer))
+    let commit = acceptance(t.binding,"lost-decision",old)
+    let before = t.state()
+    assert held.yes("reviewed") && t.status() == held
+    t.quiet()
+    assert OS.shutdown(t.control.fd(),1) == 0
+    assert t.blank() == [blank_event()]
+    assert ready(t.control.fd(),30000)
+    t.editor.close()
+    reattach(mut t)
+    expect_stopped(mut t)
+    t.data.deny("proposal.accept",commit,"access.denied")
+    t.data.deny("proposal.reject",decision(t.binding,"wrong-channel",offer),"access.denied")
+    t.ensure_editor()
+    t.control.deny("proposal.accept",commit,"conflict.version")
+    assert t.state() == before && t.body("npc:mara").text("text") == "Miller"
+    assert_pending(mut t,offer)
+    t.begin_view()
+    assert t.generation != proof.text("generation")
+    let blank = blank_status(t.token())
+    assert t.status() == blank
+    for method in ["presenter.review","presenter.publish","presenter.resume"] {
+        t.control.deny(method,proof,"conflict.version")
+    }
+    assert t.status() == blank
+    t.quiet()
+    let fresh = t.control.call("proposal.review",choose_fields(offer))
+    assert fresh.text("review") != old.text("review") && fresh.get("fields") == old.get("fields")
+    t.control.deny("proposal.accept",commit,"conflict.version")
+    assert t.state() == before && t.status() == blank
+    t.quiet()
+    // Require a fresh GM decision and prove its retry commits only once.
+    let accept = acceptance(t.binding,"new-decision",fresh)
+    let saved = t.control.call("proposal.accept",accept)
+    assert saved == receipt_expected("new-decision","3",["npc:mara"])
+    assert t.control.call("proposal.accept",accept) == saved
+    assert t.body("npc:mara").text("text") == "Head miller"
+    assert t.data.call("proposal.get",offer.only(["offer"])).text("outcome") == "accepted"
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    assert t.data.get("state.head").text("revision") == "3" && t.status() == blank
+    t.quiet()
+    t.end_view()
+    event("J3-R.1 control loss",obj().n("revision",3).n("deliveriesAfterLoss",0))
 }

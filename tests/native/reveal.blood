@@ -215,9 +215,7 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
     let t = prepare(root,.Lab,false)
     if name == "J3.5-paused" || name == "J3.5-pending" || name == "J3.5-expiry" ||
        name == "J3-V.4-loss-lease" || name == "J3-V.4-loss-control" {
-        executable_copy(t.lab,"$root/campaign-lab-owner")
-        executable_copy(executable(),"$root/campaign-gm")
-        t.lab = "$root/campaign-lab-owner"
+        prepare_reattach(mut t)
     }
     t.launch()
     assert t.clue().text("revision") == "1"

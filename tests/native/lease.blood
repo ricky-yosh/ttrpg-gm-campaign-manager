@@ -1,5 +1,13 @@
 namespace trial;
 
+priv fn prepare_reattach(mut t: Trial) needs { OS, std.sys.Fs } {
+    assert t.mode is .Lab && !t.debug && t.owner.pid < 0
+    let lab = "${t.root}/campaign-lab-owner"
+    executable_copy(t.lab,lab)
+    executable_copy(executable(),"${t.root}/campaign-gm")
+    t.lab = move lab
+}
+
 // Only a private fixture copy of the owner has this test sibling. Pass its
 // inherited GM socket on the fixture's listener, using real SCM_RIGHTS.
 priv fn pass_gm(root: str) needs { OS, std.sys.Fs } {
