@@ -288,6 +288,11 @@ test "compact pane headers retain overflow and restore the same tabs on a smalle
     assert scene.rect_of(list.child("max")).is_some() && scene.rect_of(list.child("new")).is_some()
     scene.input_with(mut s, .Activate(list.child("tabs")), layout_pass, layout_input)
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
+    let previous = gmlayout.active(s.layout)
+    assert previous != 4
     scene.input_with(mut s, .Activate(list.child("tab-3")), layout_pass, layout_input)
+    assert s.arrange.submit.is_some() && gmlayout.active(s.layout) == previous
+    let hostInfo = s.hosts.entries[0]
+    provide { routing.Native } { assert capture_fields(mut s, hostInfo, scene, 100) }
     assert gmlayout.active(s.layout) == 4 && !layout_pending(s) && gmlayout.editors(s.layout).len() == 9
 }

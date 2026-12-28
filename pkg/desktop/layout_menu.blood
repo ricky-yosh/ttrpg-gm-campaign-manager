@@ -8,12 +8,19 @@ priv fn layout_zone(edge: gmlayout.Edge) -> str {
     match edge { .Top => "Above", .Bottom => "Below", .Left => "Left", .Right => "Right" }
 }
 
+priv fn caption_matches(name: str, query: str) -> bool {
+    query.is_empty() || std.text.lower(name).contains(query)
+}
+
 priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let wide = s.arrange.panel is .Navigation | .Create
     let card = menu_bounds(s, t, wide)
     let width = card.w - 4.0 * t.gap
     let sheet = open_sheet(s, mut v, t, "choices", card, wide)
     defer v.end(move sheet)
+    if s.arrange.panel is .Tabs(_) {
+        gmstyle.field(mut v, t, "filter", "Search tabs", s.arrange.filter) { move c => .Layout(.Filter(move c)) }
+    }
     v.scroll("list", ui.Box { h: .Fill, gap: menu_gap(s, t) }) { mut v =>
         match s.arrange.panel {
             .Navigation => layout_switcher(s, t, width, mut v)
@@ -65,21 +72,27 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 }
             }
             .Tabs(id) => {
-                gmstyle.text(mut v, t, "title", "All tabs", .Brand)
-                v.describe_heading()
+                let query = std.text.lower(s.arrange.filter.value.trim())
+                let found = false
                 for p in s.layout.tree.panes {
                     if p.id != id { continue }
                     for tab in p.tabs {
                         let chosen = p.active == tab.editor
                         let item = tab_item(s, tab.editor, width, chosen, false)
+                        // Only search the authorized tab caption. Local
+                        // draft text and inaccessible titles are never read here.
+                        if !caption_matches(item.name, query) { continue }
+                        found = true
                         let title = if item.dirty { "• ${item.name}" } else { item.name.clone() }
                         let st = gmstyle.appearance(t, if chosen { .Selected } else { .List })
                         let text = gmstyle.fit_caption(mut v, title, st.font, width - 2.0 * t.gap - 24.0 * t.scale)
                         gmstyle.action(mut v, t, "tab-${tab.id}", text, gmstyle.Control {
                             role: .List, w: .Fill, h: .Fixed { pt: t.control }, selected: chosen, name: item.meaning,
-                        }, .Layout(.Select(tab.editor)))
+                            disabled: s.arrange.composing,
+                        }, .Layout(.PickTab { tab: tab.id, editor: tab.editor }))
                     }
                 }
+                if !found { gmstyle.text(mut v, t, "empty", "No matching tabs", .Caption) }
             }
             .NewTab(id) => {
                 gmstyle.text(mut v, t, "title", "New tab", .Brand)

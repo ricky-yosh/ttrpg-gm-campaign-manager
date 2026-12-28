@@ -35,6 +35,8 @@ priv enum LayoutMsg {
     Submit(u64)
     Menu(LayoutPanel)
     Name(ui.FieldChange)
+    Filter(ui.FieldChange)
+    PickTab { tab: u64, editor: u64 }
     Icon(gmlayout.Icon)
     Create
     Switch(u64)
@@ -70,13 +72,22 @@ priv struct Preview {
     moved: bool = false,
 }
 
+// The runner may deliver text composition and selection in one poll.
+// Sample the mounted field before acting on the committed prefix.
+@derive(Copy)
+priv enum PickerCommit {
+    Workspace(LayoutVisit)
+    Tab { visit: LayoutVisit, tab: u64, editor: u64 }
+}
+
 priv struct Arrangement {
     panel: LayoutPanel = .Closed,
     dockTarget: u64 = 0,
     generation: u64 = 0,
     name: ui.TextField = ui.TextField {},
+    filter: ui.TextField = ui.TextField {},
     composing: bool = false,
-    submit: Option<LayoutVisit> = .None,
+    submit: Option<PickerCommit> = .None,
     icon: gmlayout.Icon = .Book,
     focus: ui.Id = ui.Id.none(),
     preview: Option<Preview> = .None,
@@ -153,6 +164,7 @@ priv fn layout_choose(mut s: State, panel: LayoutPanel) {
     }
     s.layoutVisit += 1
     s.arrange.submit = .None
+    s.arrange.filter = ui.TextField {}
     s.arrange.panel = panel
 }
 
@@ -340,7 +352,7 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
         s.notice = "The layout changed. Choose a destination again."
         return
     }
-    if layout_composing(s) && !(m is .Name(_)) {
+    if layout_composing(s) && !(m is .Name(_) | .Filter(_)) {
         s.notice = "Finish composing text before changing the layout."
         layout_lost(mut s)
         return
@@ -357,7 +369,7 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             // As in the launcher, check the scene for a same-turn preedit
             // before accepting the last committed prefix as a whole name.
             if s.arrange.panel is .Create && s.arrange.name.rev == revision {
-                s.arrange.submit = .Some(layout_visit(s))
+                s.arrange.submit = .Some(.Workspace(layout_visit(s)))
             }
         }
         .Menu(panel) => {
@@ -376,6 +388,15 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
         .Name(change) => if s.arrange.panel is .Create {
             s.arrange.submit = .None
             let _ = s.arrange.name.apply_change(change)
+        }
+        .PickTab { tab, editor } => if s.arrange.panel is .Tabs(_) {
+            s.arrange.submit = .Some(.Tab { visit: layout_visit(s), tab, editor })
+        }
+        .Filter(change) => if s.arrange.panel is .Tabs(_) {
+            s.arrange.submit = .None
+            let previous = s.arrange.filter.rev
+            let _ = s.arrange.filter.apply_change(change)
+            if s.arrange.filter.rev != previous { s.layoutVisit += 1 }
         }
         .Icon(icon) => if s.arrange.panel is .Create {
             s.arrange.submit = .None

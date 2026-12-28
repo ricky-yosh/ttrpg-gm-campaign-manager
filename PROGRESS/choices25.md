@@ -42,4 +42,30 @@ must not dismiss a later primary picker. Quit suspends the picker.
 `studio/dock25-joined.log`. This includes both the button and
 Escape in a detached window. Keep native focus and IME checks open.
 
+## Find an existing tab
+
+Q59, [J2-U.2](../docs/architecture/workspace-checks.md#workspace-changes).
+`197fb67c` keeps the work visible beneath the pane menu.
+`studio/context25-final.log` passed 133/133. Compare
+`visual/sheets-25d/{pane-actions,live-actions}.png` with the empty
+backdrop above. Keep the safety controls available while the menu is open.
+
+[UX-61](../docs/design/ux-workspaces.md#ux61) leaves menu styling open.
+The count opens a private search across the pane’s committed captions.
+`visual/sheets/overflow-d.jpg` pairs the reference with a 1600 × 1000
+capture. In `visual/overflow-25d/recording.mp4` the GM filters and selects
+the existing session. The draft, selection and adjacent camera survive.
+This is a 20-frame Rune offscreen sequence at 1× on `b040055e`. The
+earlier `25c` sampling failed. The retake checks the selection before
+leaving, then after the restored field is mounted and painted.
+
+A click queued with preedit used to select the tab. The [input checks](../pkg/desktop/layout_sheet_tests.blood)
+now require feedback from the mounted scene before changing tabs.
+`studio/overflow25-wide2.log` caught a compact test expecting an
+immediate switch. The [retest](../pkg/desktop/layout_tests.blood)
+keeps all nine editors and requires activation after feedback.
+`503e0ef0` passed 134/134 in `studio/overflow25-wide3.log`. Only test
+changes separate the capture and test builds. Real keyboard, IME,
+VoiceOver and native timing remain unqualified.
+
 Next → [Host recovery](../docs/architecture/windows.md) · [Native comparison](../tests/native/mac-comparison.md)

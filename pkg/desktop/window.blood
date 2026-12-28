@@ -28,26 +28,44 @@ priv fn capture_editors(mut s: State, host: Host, scene: ui.Scene<Msg>) -> (bool
 }
 
 // Rune stores preedit on the scene, not the declared TextField. A
-// workspace name belongs to its sheet and must never mark a record draft.
-priv fn capture_workspace_name(mut s: State, scene: ui.Scene<Msg>) -> bool {
-    let name = ui.key("root").child("arrangement").child("choices").child("list").child("name")
+// workspace name or tab search must never mark a record draft.
+priv fn capture_picker_input(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let sheet = ui.key("root").child("arrangement").child("choices")
+    let name = if s.arrange.panel is .Create { sheet.child("list").child("name") } else { sheet.child("filter") }
     let composing = scene.eph.preedit is .Some(mark) && mark.field == name
     let changed = s.arrange.composing != composing
     if changed { s.layoutVisit += 1 }
     s.arrange.composing = composing
     s.focus = scene.focused()
     s.typing = s.focus == name
-    let .Some(origin) = s.arrange.submit.take() else { return changed }
-    if origin == layout_visit(s) && !composing && scene.rect_of(name).is_some() &&
-        s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated && client.ready(s.c) {
-        let cmds = ui.Cmds.new<Msg>()
-        dispatch(mut s, .Layout(.Create), mut cmds)
+    let .Some(request) = s.arrange.submit.take() else { return changed }
+    if layout_composing(s) || s.closeAsked || scene.rect_of(name).is_none() ||
+        !s.safe || !s.ctrl.trusted || s.c.shielded || s.c.isolated || !client.ready(s.c) { return true }
+    let cmds = ui.Cmds.new<Msg>()
+    match request {
+        .Workspace(visit) => if s.arrange.panel is .Create && visit == layout_visit(s) {
+            dispatch(mut s, .Layout(.Create), mut cmds)
+        }
+        .Tab { visit, tab, editor } => {
+            let .Tabs(pane) = s.arrange.panel else { return true }
+            if visit != layout_visit(s) || gmlayout.pane(s.layout, editor) != pane ||
+                scene.control(sheet.child("list").child("tab-$tab")).is_none() { return true }
+            let item = tab_item(s, editor, 0.0, false, false)
+            if !caption_matches(item.name, std.text.lower(s.arrange.filter.value.trim())) { return true }
+            dispatch(mut s, .Layout(.Select(editor)), mut cmds)
+            // The delayed dispatch has no runner command sink. Restore focus
+            // only once the chosen editor has actually mounted.
+            if !layout_pending(s) && s.active == editor && !s.hosts.focus.contains(editor) {
+                let field = editor_focus(s, editor)
+                if !field.is_none() { s.hosts.focus.insert(editor, Input { editor, field }) }
+            }
+        }
     }
     true
 }
 
 priv fn capture_fields(mut s: State, host: Host, scene: ui.Scene<Msg>, now: u64) -> bool needs { routing.Native } {
-    if host.id == 1 && s.arrange.panel is .Create { return capture_workspace_name(mut s, scene) }
+    if host.id == 1 && (s.arrange.panel is .Create | .Tabs(_)) { return capture_picker_input(mut s, scene) }
     let (refreshNeeded, focused) = capture_editors(mut s, host, scene)
     preview_feedback(mut s, scene, host.handle, host.id, host.generation, now)
     if gmlayout.host(s.layout, s.active) != host.id || s.hosts.focus.contains(s.active) ||
