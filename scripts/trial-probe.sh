@@ -114,13 +114,14 @@ EOF
         cp "$root/cmd/gm/package.blood" "$root/tests/gm/main.blood" cmd/gm/
         cp "$root/tests/gm/records.blood" pkg/desktop/smoke_records.blood
         cp "$root/tests/gm/linked_save.blood" pkg/desktop/smoke_linked_save.blood
+        cp "$root/tests/gm/initiative_walk.blood" pkg/desktop/smoke_initiative_walk.blood
         cp "$root/tests/gm/gesture_receipt.blood" pkg/gmdata/smoke_receipt.blood
         cp "$root/tests/gm/walk.blood" pkg/desktop/smoke_walk.blood
         if [ "$1" = gm-visible ]; then
             # Keep production display safety. Only the hidden probe fakes a route.
             cp "$root/tests/gm/visible.blood" pkg/desktop/smoke.blood
-            "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/gmdata/smoke_receipt.blood
-            "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/gmdata/smoke_receipt.blood
+            "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_initiative_walk.blood pkg/gmdata/smoke_receipt.blood
+            "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_initiative_walk.blood pkg/gmdata/smoke_receipt.blood
         else
             cp "$root/tests/gm/gesture.blood" pkg/desktop/smoke_gesture.blood
             cp "$root/tests/gm/gesture_restart.blood" pkg/desktop/smoke_gesture_restart.blood
@@ -165,12 +166,12 @@ Package {
     },
 }
 EOF
-                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
-                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \

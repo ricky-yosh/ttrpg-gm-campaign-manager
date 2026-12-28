@@ -26,6 +26,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | What passed on both x86-64 Linux targets? | [Blood 0.0.25](joined25.md) · [Earlier baseline](linux-native.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
+| Can the GM save a turn and conditions together? | [Encounter and stale actor](initiative25.md) |
 | Can the GM save just the linked drafts? | [One grouped receipt](linked-save25.md) |
 | Where do links go while reading? | [Session reading](session-page25.md) |
 | Did the private editor and player checks pass together? | [Joined Linux window check](window-check25.md) |

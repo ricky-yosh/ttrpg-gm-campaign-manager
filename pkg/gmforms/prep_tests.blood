@@ -147,7 +147,12 @@ test "J1-G.4 an excluded token repair cannot authorize a conflicting encounter a
     local(mut a, type_text("name", "Pursuit"))?
     pick(mut a, .Actor, "npc:fern")?
     pick(mut a, .Map, "map:gate")?
-    assert (try pick(mut a, .Token("npc:fern"), "token:one")).is_err()
+    let drafts = a.c.drafts.clone()
+    let cursor = a.c.cache.cursor
+    let .Err(wrong) = try pick(mut a, .Token("npc:fern"), "token:one") else { fail invalid() }
+    assert wrong.kind == "conflict.version"
+    assert a.s.form.map == "map:gate" && a.s.form.people[0].token.is_empty()
+    assert a.c.cache.cursor == cursor && a.c.drafts == drafts && !client.pending_for(a.c,a.s.editor)
     pick(mut a, .Map, "map:ferry")?
     pick(mut a, .Token("npc:fern"), "token:one")?
     local(mut a, .Include)?

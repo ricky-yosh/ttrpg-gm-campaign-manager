@@ -99,6 +99,8 @@ Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 
+Use `--case initiative` for [the encounter picker and Save](../../PROGRESS/initiative25.md).
+
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
 a locked move. Reorder, Undo and Redo must change exactly the expected
@@ -206,6 +208,10 @@ Reopen with a fresh owner and retry. The same inputs run on Linux with
 for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
+
+Use `--case initiative` for [reorder, token and conditions](../gm/initiative_walk.blood).
+Check the private draft and disabled Save after a concurrent [actor
+rename](initiative_walk.blood), then reopen the saved encounter.
 
 Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
 [Open the unsaved item](../gm/linked_save.blood) and return to the note.
