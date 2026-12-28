@@ -160,7 +160,14 @@ VoiceOver speech, player delivery or physical routing. Follow the separate
 [UI completion](../../docs/architecture/verification.md#ui-completion)
 procedure. Keep these captures out of distribution and diagnostics.
 
-## Future Live trials
+## Live trials
+
+On [offscreen Rune](#private-editing-on-linux), select `live-move` or
+`live-escape`. The [mounted GM](../gm/gesture.blood) reviews a frozen
+Move scope and holds twice before release or Escape. Verify each
+[receiver barrier](gesture_window.blood), one saved GM receipt or
+its absence, Stop and release reopen. Compare the [private and receiver
+evidence](../../PROGRESS/motion25.md) separately.
 
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.

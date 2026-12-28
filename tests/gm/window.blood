@@ -362,6 +362,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     let inboxReads: u64 = 0
     let command = wire.parse_request(ipc.read(mut driver, 12000)?)?
     if command.id.is_empty() { fail issue("probe.sequence") }
+    if std.os.linux() && (command.method == "window.live-move" || command.method == "window.live-escape") {
+        gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
+        return
+    }
     if std.os.linux() && command.method == "window.mill" {
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return

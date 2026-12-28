@@ -119,6 +119,8 @@ EOF
             "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
             "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
         else
+            cp "$root/tests/gm/gesture.blood" pkg/desktop/smoke_gesture.blood
+            cp "$root/tests/gm/gesture_receipt.blood" pkg/gmdata/smoke_receipt.blood
             cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
             cp "$root/tests/gm/mill.blood" pkg/desktop/smoke_mill.blood
             cp "$root/tests/gm/held.blood" pkg/desktop/smoke_held.blood
@@ -137,8 +139,8 @@ Package {
     },
 }
 EOF
-                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood
-                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood
+                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
+                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
             else
                 cp "$root/tests/gm/route.m" pkg/routing/route.m
             fi

@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · [Presenter](presenter.md) · [Q60](matrix.md#q60) · [Source gap](../audit/presentation.md#what-the-studies-add)
 
-**Accepted behavior, implementation pending.** The GM can deliberately act on an already published scene. The owner projects only allowed results against a frozen public basis. The current [local gestures](../../pkg/gmmap/gesture.blood) and still-only [player protocol](../../pkg/presenter/protocol.blood) do not implement this path.
+**Accepted, partly verified.** The GM can deliberately act on a published scene. The [owner](../../pkg/engine/live.blood) checks the frozen public basis separately from [private gestures](../../pkg/gmmap/gesture.blood). See the [mounted Move and Escape results](../../PROGRESS/motion25.md) and [remaining checks](live-checks.md).
 
 ## Separate the effects
 
