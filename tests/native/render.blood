@@ -161,6 +161,7 @@ priv fn render_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
         "cards" => render_cards(root,false),
         "cards-delivery" => render_cards(root,true),
         "portraits" => render_portraits(root),
+        "offer-label" => render_offer_label(root),
         _ => { assert false },
     }
 }

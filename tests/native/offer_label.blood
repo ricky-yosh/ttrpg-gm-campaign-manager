@@ -1,0 +1,81 @@
+namespace trial;
+
+// The Linux card starts at (48,48). Reuse only the independent glyph
+// specimen. Check every other pixel, including all space below the label.
+priv fn label_plane() -> str {
+    let ground = "111d24"
+    let pixels = repeat(ground,48*960)
+    for row in caption_mask(true) {
+        let letters = row.replace("#",repeat("e9f5fc",4)).replace(".",repeat(ground,4))
+        let left = repeat(ground,48)
+        let right = repeat(ground,960-48-row.len()*4)
+        pixels.push(repeat("$left$letters$right",4))
+    }
+    pixels.push(repeat(ground,(540-76)*960))
+    assert pixels.len() == 960*540*6
+    pixels
+}
+
+// An offer can change independently of the reviewed player label.
+priv fn label_proposals(mut s: Screen, approved: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let c = Cli { root: s.trial.root.clone(), path: s.trial.path.clone() }
+    let binding = s.trial.binding
+    let request = ordinary_offer(binding,"first","1")
+    let pending = c.call(["proposal","submit",request.raw()])
+    assert s.check("submit") == approved
+    let old = s.trial.control.call("proposal.review",choose_fields(pending))
+    assert old.get("fields").at(0).text("base") == "Miller"
+    assert s.check("inspect") == approved
+    let replace = request.s("key","replace").merge(offer_ref(pending)).put("changes",obj().s("text","Baker"))
+    let second = c.call(["proposal","replace",replace.raw()])
+    assert second.text("version") == "2" && second.text("offer") == pending.text("offer")
+    s.trial.control.deny("proposal.accept",acceptance(binding,"obsolete",old),"conflict.version")
+    let revised = s.trial.control.call("proposal.review",choose_fields(second))
+    assert revised.get("fields").at(0).text("proposed") == "Baker"
+    assert s.check("revise") == approved
+    let rejected = s.trial.control.call("proposal.reject",decision(binding,"reject",second))
+    assert rejected.text("outcome") == "rejected" && s.check("reject") == approved
+    let independent = mutation(binding,"other",guards(["npc:reference"],"1")).s("target","npc:reference")
+        .put("changes",obj().s("text","Unrelated private record"))
+    let separate = c.call(["proposal","submit",independent.raw()])
+    let reviewed = s.trial.control.call("proposal.review",choose_fields(separate))
+    let saved = s.trial.control.call("proposal.accept",acceptance(binding,"other-save",reviewed))
+    assert saved == receipt_expected("other-save","2",["npc:reference"])
+    assert s.check("unrelated") == approved && s.trial.body("npc:mara").text("text") == "Miller"
+    let fresh = c.call(["proposal","submit",request.s("key","new").raw()])
+    let fresh_review = s.trial.control.call("proposal.review",choose_fields(fresh))
+    assert s.check("fresh") == approved
+    let changed = s.trial.control.call("proposal.accept",acceptance(binding,"save",fresh_review))
+    assert changed == receipt_expected("save","3",["npc:mara"])
+    assert s.trial.body("npc:mara").text("text") == "Head miller"
+}
+
+priv fn render_offer_label(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let s = screen(root,"offer-label",960,540)
+    let label = obj().s("publicLabel","Mara Venn")
+    let records = obj().put("npc:reference",label.s("name","Reference"))
+        .put("npc:mara",label.s("name","Private NPC").s("text","Miller"))
+        .put("npc:control",obj().s("name","Reference").s("publicLabel","Ferry"))
+    render_seed(s.trial,records)
+    s.trial.ensure_editor()
+    s.start()
+    let (_,different) = s.preview("npc:control","")
+    let (_,expected) = s.preview("npc:reference","")
+    assert expected != different && expected != repeat("111d24",960*540)
+    if !mac() { assert expected == label_plane() }
+    let proof = s.stage("npc:mara",expected)
+    let approved = s.check("approved")
+    assert approved.yes("reviewed") && !approved.yes("stale")
+    label_proposals(mut s,approved)
+    let stale = s.check("dependency")
+    assert stale.yes("stale") && !stale.yes("reviewed") && stale.text("stage") == proof.text("stage")
+    s.trial.control.deny("presenter.publish",proof,"conflict.version")
+    let denied = s.check("refuse")
+    assert denied.yes("stale") && !denied.yes("reviewed") && s.frame == 0
+    let again = s.stage("npc:mara",expected)
+    assert again.text("stage") != proof.text("stage") && again.text("digest") == proof.text("digest")
+    s.promote("publish",again,expected)
+    assert s.frame == 1 && s.deliveries.len() == 1
+    s.stop()
+    let _ = s.finish()
+}

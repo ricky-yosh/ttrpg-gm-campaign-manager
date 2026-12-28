@@ -14,6 +14,7 @@ scripts/test.sh pkg/presenter
 scripts/test.sh --trial reveal --case J3.1 --case J3.5-paused
 scripts/test.sh --trial reveal --case J3-V.4
 scripts/test.sh --trial render --case portraits
+scripts/test.sh --trial render --case offer-label
 scripts/test.sh --trial proposals --case recovery
 scripts/test.sh --trial service --case fog-pages
 scripts/test.sh --trial service --case map-art
@@ -242,8 +243,10 @@ pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)
 and [delivery races](fences.blood) by journey. The [ordered receiver](capture.blood)
 checks each update against expected public pixels. The regular `render`
-suite also checks [portraits](portrait.blood) against matched private variants.
-Its capture and the four original captures must each match their recorded hash.
+suite checks [portraits](portrait.blood) against matched private variants
+and [offer-label](offer_label.blood) through the ordinary CLI. Require
+[one approved label](../../PROGRESS/proposal-loss25.md#identical-public-pixels)
+after a stale review. All six captures must match their recorded hashes.
 The [manifest](repro.blood) binds the Live contracts when these cases run.
 
 Keep [J3-V.1–6](../../docs/architecture/live-checks.md) open for any missing

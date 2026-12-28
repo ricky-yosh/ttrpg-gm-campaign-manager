@@ -65,7 +65,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "generated" => generated_cases(),
         "puzzle" => if mac() { ["J3-P.2","J3-P.2-pairs","J3-P.2-setups","J3-P.2-rejections",
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
-        "render" => ["lanes","fog","cards","portraits"],
+        "render" => ["lanes","fog","cards","portraits","offer-label"],
         "gm" => if mac() { ["focus-save"] } else { [] },
         "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","record-review","held-edit","held-style",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save",
@@ -218,7 +218,13 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if suite == "reveal" || suite == "puzzle" || suite == "generated" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
     if suite == "render" {
         let journeys: Vec<str> = []
-        if selected != ["portraits"] { journeys.append_cloned(["J3-M.1","J3-M.2"]) }
+        for name in selected {
+            if name != "portraits" && name != "offer-label" {
+                journeys.append_cloned(["J3-M.1","J3-M.2"])
+                break
+            }
+        }
+        if selected.contains("offer-label") { journeys.push("J3-R.1") }
         if selected.contains("portraits") { journeys.push("J3-V.6") }
         inputs = inputs.put("journeys",words(journeys)).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
             .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",

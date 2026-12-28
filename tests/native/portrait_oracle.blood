@@ -3,8 +3,8 @@ namespace trial;
 // A full independent plane on the Linux ASCII path. These two specimens
 // are seven rows high, with four device pixels per square. No production
 // font table, compositor, source bytes or private NPC fields are inputs.
-priv fn caption_plane(name: bool) -> str {
-    let mask: Vec<str> = if name { [
+priv fn caption_mask(name: bool) -> Vec<str> {
+    if name { [
         "#...#.........................#...#..................",
         "##.##.........................#...#..................",
         "#.#.#..###..#.##...###........#...#..###..####..####.",
@@ -21,6 +21,10 @@ priv fn caption_plane(name: bool) -> str {
         "..#...#...#.#...........#...#...#.....#.....#...#.....#....",
         "..#...#...#..###........#...#..###...###...###...###..#....",
     ] }
+}
+
+priv fn caption_plane(name: bool) -> str {
+    let mask = caption_mask(name)
     let ground = "102823"
     let side = repeat(ground,236)
     let body = repeat("$side${repeat("ecb167",488)}$side",488)

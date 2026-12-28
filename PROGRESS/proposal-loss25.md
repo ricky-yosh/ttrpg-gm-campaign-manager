@@ -37,5 +37,27 @@ events. Driver 10/10 and clean native check and lint. See
 `dec28/studio/offer-loss25-` logs `run1`, `proposals3`, `reveal3`,
 `confirm5`, `confirm6` and `driver2`.
 
-Check the [public label](../docs/architecture/record-checks.md#player-isolation)
-separately. Mac and [physical routing](../docs/architecture/display.md) remain open.
+## Identical public pixels
+
+Use `scripts/test.sh --trial render --case offer-label` for the other
+[J3-R.1](../docs/architecture/record-checks.md#player-isolation) path.
+The [ordinary CLI](../tests/native/offer_label.blood) submits a private
+edit to Mara and replaces it. Keep the public approval through inspection,
+replacement, rejection and accepting an unrelated offer. Accepting an
+edit on Mara must invalidate that approval even with the same public
+label. Deny Publish. Restage, review and explicitly publish once.
+
+Compare every pixel with a reference bearing the same label and different
+private contents. Use a second, distinct label as a negative control.
+Linux also checks an [independent mask](../tests/native/portrait_oracle.blood).
+On Mac compare CoreText output on that host.
+
+On the same Debian host, `run-ojRJXTxK` passed all five default render
+cases. The wrapper recorded dirty parent `a2fbb1fb`. Matched all 81
+source inputs to `6732cbd5`, the driver, five binary hashes, release
+manifest and 245 trace events. Reconstructed all 518,400 pixels from
+16 chunks. One swap, matching ACK and final blank in 39 observations.
+The [CI checks](../scripts/ci/test_integration.py) rejected missing and
+altered captures. See `dec28/studio/offer-label25-` logs `render3`,
+`confirm1`, `driver2` and `ci1`. This supplies Linux receiver evidence
+with the [matched build](joined25.md). Mac and physical output remain open.
