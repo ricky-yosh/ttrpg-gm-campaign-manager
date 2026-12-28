@@ -252,7 +252,7 @@ priv fn visit_walk() -> Vec<WalkPhase> {
             .Click(note), .Type("Wait here."), .Click(session.child("status").child("actions").child("group")),
             .Click(note), .Key('a',1), .Capture("visit-writing"),
             .TabTo(link), .Capture("visit-card"), .Key(13,0), .Capture("visit-open-key"),
-            .TabTo(back), .Capture("visit-open-back"), .Key(13,0), .Capture("visit-back-key"),
+            .Key(9,2), .Key(9,0), .Capture("visit-open-back"), .Key(13,0), .Capture("visit-back-key"),
         ] },
         WalkPhase { name:"visit-pointer", actions:[
             .Click(note), .Key('a',1), .Capture("visit-select"), .Click(link), .Capture("visit-open-click"),
@@ -277,6 +277,8 @@ priv fn visit_frame(s: State, sample: WalkObservation) -> bool {
     let name = sample.frame
     if s.tab != .Records || s.active != 4 || !sample.windowFocused || sample.player != "stopped" ||
         sample.revision != 1 || s.writing || s.ordinary.is_some() || s.privateCall.is_some() { return false }
+    let binding = gmlayout.binding(s.layout,4)
+    if binding.kind != .Records || binding.target != gmforms.selected(s.forms) { return false }
     let .Some(npc) = client.draft(s.c,4,"npc:mara") else { return false }
     if !npc.local.contains("Unsent miller") || !npc.base.body.contains("Miller") ||
         npc.base.version != "1" || npc.incoming.is_some() { return false }
@@ -304,6 +306,9 @@ priv fn visit_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
     let root = records_root()
     let npc = root.child("npc:mara")
     let visiting = name.starts_with("visit-open-")
+    let tab = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("tab-3")
+    let caption = if visiting || name == "visit-target" { "Mara Venn" } else { "The Midnight Crossing" }
+    if !scene.a11y.speak(tab).contains(caption) { fail issue("probe.visit-tab-$name") }
     let back = npc.child("return-link")
     if scene.control(back).is_some() != visiting { fail issue("probe.visit-back-$name") }
     let card = ui.key("root").child("arrangement").child("link-layer").child("card")
@@ -312,7 +317,9 @@ priv fn visit_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
         if scene.rect_of(card).is_some() || scene.a11y.node(trigger).is_some() {
             fail issue("probe.visit-stale-$name")
         }
-        if name == "visit-open-back" && (scene.focused() != back || !scene.focus_visible() ||
+        if name == "visit-open-click" && !scene.focused().is_none() { fail issue("probe.visit-click-focus") }
+        if (name == "visit-open-key" || name == "visit-open-back") &&
+            (scene.focused() != back || !scene.focus_visible() ||
             !scene.a11y.speak(back).contains("Back")) { fail issue("probe.visit-focus") }
     } else if name == "visit-card" && scene.rect_of(card).is_none() { fail issue("probe.visit-card") }
     if visiting || name == "visit-target" {

@@ -246,8 +246,9 @@ Check the private draft and disabled Save after a concurrent [actor
 rename](initiative_walk.blood), then reopen the saved encounter.
 
 Use `--case link-return` to edit an NPC, then a linked session.
-Select the note. Tab onto the link, Return to open, then use Tab and
-Return for Back. Repeat with clicks. Check that the description uses
+Select the note. Tab onto the link. Return opens the NPC with Back
+focused. Shift-Tab away, Tab back once and press Return. Repeat with
+clicks, checking for no keyboard focus on Open. The description uses
 only saved text, both drafts survive, focus returns to the initiating
 control and no Save occurred. Inspect VoiceOver separately.
 

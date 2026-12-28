@@ -35,6 +35,7 @@ priv struct ReturnPoint {
     draftOnly: bool,
     input: client.Editor,
     focus: ui.Id,
+    keyboard: bool,
     campaign: str,
     epoch: str,
 }

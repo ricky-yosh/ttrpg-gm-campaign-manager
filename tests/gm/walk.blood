@@ -626,25 +626,13 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 // Drive normal keyboard traversal. The recorded node cannot
                 // be focused directly by the test or supplied by the driver.
                 let order: Vec<u64> = []
-                let tabInput = saved.clone()
                 loop {
                     let input = send_input(mut r, action)?
                     advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
-                    // On the destination the route to Back goes through the
-                    // empty Records filter. Predict that field's selection
-                    // locally. Keep saved intact to compare after returning.
-                    if target == records_root().child("npc:mara").child("return-link") &&
-                        sample.focus == records_root().child("browser").child("filter").bits {
-                        let .Some(expected) = saved.clone() else { fail issue("probe.visit-source") }
-                        expected.focus = "records/search"
-                        expected.anchor = 0
-                        expected.caret = 0
-                        tabInput = .Some(move expected)
-                    }
-                    if tabInput != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
+                    if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
                         fail issue("probe.tab-input")
                     }
                     let reached = sample.focus == target.bits

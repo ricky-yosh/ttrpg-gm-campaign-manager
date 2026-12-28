@@ -15,7 +15,8 @@ pub fn take_link_visit(mut s: State) -> Option<LinkVisit> { s.inspect.visit.take
 
 priv fn origin(s: State, c: client.State, ctx: gmview.Context) -> ReturnPoint {
     let focus = if !s.inspect.keyboard && !s.inspect.lastField.is_none() { s.inspect.lastField } else { s.inspect.focus }
-    ReturnPoint { editor: s.editor, source: selected(s), focus, draftOnly: s.form.base.version == "0",
+    ReturnPoint { editor: s.editor, source: selected(s), focus, keyboard: s.inspect.keyboard,
+        draftOnly: s.form.base.version == "0",
         input: client.input(c, s.editor), campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone() }
 }
 
@@ -78,7 +79,12 @@ priv fn open_link(mut s: State, mut c: client.State, ctx: gmview.Context, card: 
         })
         return
     }
+    // Removing a keyboard trigger would otherwise leave the whole
+    // window unfocused. Move to the start of this record's actions.
+    let keyboard = point.keyboard && s.inspect.keyboard && point.focus == card.link.node &&
+        s.inspect.focus == card.link.node
     select(mut s, c, card.link.target)?
+    if keyboard { s.focus = .Some(s.scope.child("records").child(card.link.target).child("return-link")) }
     s.inspect.back = .Some(point)
     s.inspect.lastField = ui.Id.none()
 }
