@@ -366,8 +366,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return
     }
-    if std.os.linux() && (command.method == "window.hold" || command.method == "window.style") {
-        held_window(mut driver, mut r, mut s, mut channel, mut link, command.id, command.method == "window.style")?
+    let held: Vec<str> = ["window.hold","window.style","window.watch-control","window.watch-before","window.watch-race",
+        "window.watch-focus","window.watch-timer","window.watch-duplicate","window.watch-off"]
+    if std.os.linux() && held.contains(command.method) {
+        held_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
         return
     }
     if command.method != "window.edit" { fail issue("probe.sequence") }

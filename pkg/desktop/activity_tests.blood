@@ -237,3 +237,56 @@ test "J2-L.9 command, pin and close stay reachable at minimum size with large hi
     activity_click(mut s, mut scene, close)?
     assert !s.c.panel.open && !s.c.panel.pinned
 }
+
+test "J2-L.6 dismissal of a footer notice cannot consume the private recovery status" {
+    let s = activity_desk(1380.0)?
+    let h = hold_display(mut s)?
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+    client.disconnect(mut s.c,b,false)?
+    let next = sync.Binding { connection:2, ..b }
+    let cursor = client.attach(mut s.c,next,200)?
+    let request = sync.Request { binding:next.clone(), allowed:true, nowMs:201 }
+    let rows = s.c.cache.rows.clone()
+    rows.insert("npc:n7",contract.Row { id:"npc:n7", version:"2", body:r#"{"name":"Willow"}"# })
+    let stream = sync.stream()
+    let part = sync.start(mut stream,request,true,cursor,2,0,rows,[],sync.Limits {})?
+    let applied = client.accept(mut s.c,next,part,201,sync.Limits {})?
+    s.ctx.generation = next.connection
+    refresh(mut s)
+    editor_refresh(mut s)
+    resize(mut s)
+    let message = "History gap. Resynced from snapshot at 2"
+    assert applied.quiet && applied.snapshot && client.summary(s.c) == message && !s.c.panel.open
+    let cmds = ui.Cmds.new<Msg>()
+    s.notice = "Separate notice"
+    update(mut s,.Dismiss,mut cmds)?
+    assert s.notice.is_empty() && client.summary(s.c) == message && !s.c.panel.open
+    let scene = ui.Scene.open<Msg>(2048,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let footer = ui.key("root").child("status")
+    assert scene.a11y.node(footer.child("message")).is_none()
+    assert scene.a11y.speak(footer.child("status")).contains("Revision 2")
+    activity_search(mut s,mut scene,mut host)
+    let list = activity_parent(s.space).child("activity")
+    let summary = list.child("recovery")
+    assert scene.a11y.speak(summary).contains(message)
+    assert scene.control(list.child("dismiss-recovery")).is_some()
+    assert gmactivity.update(mut s.activity,mut s.c,s.ctx,.Ask(.Activity))? is .None
+    let effect = gmactivity.update(mut s.activity,mut s.c,s.ctx,.Confirm(.Activity))?
+    assert effect is .Call { method, .. } && method == "history.clearActivity"
+    reply(mut s,.Activity,gmview.Reply { method:"history.clearActivity", value:"{}" })?
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.node(summary).is_none() && gmactivity.waiting(s.activity,s.c)
+    client.observe(mut s.c,next,sync.head(request,2,2)?)?
+    refresh(mut s)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.a11y.speak(summary).contains("Resynced from snapshot") && !scene.a11y.speak(summary).contains("at 2")
+    scene.input_with(mut s,.Activate(list.child("dismiss-recovery")),command_view,command_input)
+    assert client.summary(s.c).is_empty() && s.c.panel.open && s.c.cache.cursor == 2 && !s.c.follow
+    assert_held(s,mut h)
+}

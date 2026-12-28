@@ -116,6 +116,14 @@ receiver and release checks as `held-edit`. End each case with Stop
 while the dirty close question is open, then Cancel. Compare
 the [frame and trace results](../../PROGRESS/style25.md).
 
+For the seven [watch cases](watch.blood), type in session notes at
+20, observe a CLI rename and move a pin twice. Keep the marked input
+and paused player intact. The [staged data worker](../gm/disconnect.blood)
+disconnects only the GM subscription. Check both orders of the fresh
+edit relative to the watch, dropped and duplicate hints, Follow off
+and the continuous control. Inspect the [captures and limits](../../PROGRESS/reconnect25.md)
+before claiming any [J2 coverage](../../docs/architecture/journeys.md#j2-observe-an-agent).
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run

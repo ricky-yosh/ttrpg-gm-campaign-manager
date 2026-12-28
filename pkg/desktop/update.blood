@@ -221,7 +221,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             cancel(mut s)
         }
         .Back => back(mut s, mut cmds)
-        .Dismiss => { s.notice = ""; client.dismiss_summary(mut s.c) }
+        .Dismiss => s.notice = ""
         .Close => {
             if s.closeAsked { return }
             if !dirty(s) { cmds.quit(); return }

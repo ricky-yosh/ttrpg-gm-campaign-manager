@@ -1,0 +1,50 @@
+# What survived a lost GM subscription?
+
+[Progress](README.md) · [Q17](../docs/architecture/matrix.md#q17) · [Q18](../docs/architecture/matrix.md#q18) · [Q36](../docs/architecture/matrix.md#q36)
+
+**The private split stayed in place through both watch orders on Linux.**
+The [mounted GM](../tests/gm/reconnect.blood) kept its unsent session,
+selection, marked input, camera and exact paused A and reviewed B. While
+offline it showed Reconnecting and refused both Save and Command-S. A
+previous build treated data loss as lost authority. [Editor access](../pkg/client/drafts.blood)
+now distinguishes the two. Lost trust still disables the editor.
+
+## What crossed the boundary
+
+Starting at 20, the [ordinary CLI](../tests/native/watch.blood) renamed
+Oak to Willow at 21 and moved Mill from B3 through D4 to E5 at 22–23.
+The link label and actual map pixels updated. Revision 24 added a location.
+The driver compared all cached rows to the owner at installation and
+catch-up, then reopened the saved result with the release owner. Only the
+row counts remain in the trace. The digest comparison ran in memory.
+
+| Schedule | Observed |
+| --- | --- |
+| Continuous | Same connection, no recovery notice |
+| Before watch | 24 landed before the request. Quiet through 24. |
+| After watch | Held the actual reply at 23. The pending hint led to 24 and one quiet command cue. |
+| Lost final hint | Head checks on injected focus and on the real timer at 334 and 5,018 ms respectively, measured from the previous check |
+| Duplicate final hint | One new cue with Follow on, none with it off. No extra head check. |
+
+After reattach the [private Activity status](../pkg/gmactivity/view.blood)
+appeared on request and dismissed once. A stale dismissal cannot cover a
+newer range. The receiver stayed on A through recovery. Only fresh review
+and explicit Publish after Blank put B on the receiver.
+
+## Reproduce and challenge
+
+Debian 13 x86-64, Blood 0.0.25, [paired binaries](joined25.md), Rune
+1180 × 760 at 1×. Run [gm-offscreen](../tests/native/README.md#private-editing-on-linux)
+with the synthetic fixture. Tree `9bb2c139`, run `run-is3JTqnH` in
+`gm-qual25/build/evidence/native/`, passed 11/11 including seven watch
+cases. Under `dev-evidence/dec28/`, `studio/watch25-{joined3,confirm1}.log`
+covers 241 source hashes, six binaries, driver, 1,549 events and 47 PNGs.
+`visual/sheets/watch25-first-{caught,activity}.jpg` shows a clipped
+second row of conflict actions with Activity open. Japanese composition
+bytes survived. This host drew missing-glyph boxes.
+
+Keep [J2.1–4](../docs/architecture/journeys.md#j2-observe-an-agent)
+and [Follow](../docs/architecture/journeys.md#j2-live-comparisons) scoped.
+The continuous control also made edits. A no-edit baseline, overflow,
+expired history, ambiguous Save, deletion, epoch isolation, native Mac
+input, VoiceOver and physical routing need separate evidence.

@@ -118,7 +118,23 @@ pub fn summary(state: State) -> str {
     "Recovered $first–${range.last}"
 }
 
-pub fn dismiss_summary(mut state: State) { state.recovery = .None }
+/// A recovery belongs to one connection, completed watch head and
+/// visible history cutoff. Distinct recoveries can have the same text.
+@derive(Copy, std.Eq)
+pub struct RecoveryKey {
+    priv connection: u64,
+    priv through: u64,
+    priv cutoff: u64,
+}
+
+pub fn recovery_key(state: State) -> RecoveryKey {
+    let through = if state.recovery is .Some(range) { range.last } else { 0u64 }
+    RecoveryKey { connection: state.binding.connection, through, cutoff: state.cache.cutoff }
+}
+
+pub fn dismiss_summary(mut state: State, key: RecoveryKey) {
+    if key.through != 0 && !state.cache.stale && key == recovery_key(state) { state.recovery = .None }
+}
 
 /// Call only for the correlated watch, continuation or changesSince response.
 pub fn accept(mut state: State, binding: sync.Binding, part: sync.Part, nowMs: u64,

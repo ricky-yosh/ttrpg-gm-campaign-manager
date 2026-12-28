@@ -100,7 +100,8 @@ test "J2 live edits and rewatch preserve a composing draft and recover lost fina
     commit(mut state, "npc:n7", r#"{"name":"Oak"}"#, "unknown", 5101)?
     assert ready(state) && state.cache.cursor == 24 && frame(mut state, View {}, 5101).quiet
     assert entries(state).len() == 4 && state.drafts == draft && state.editor == typing()
-    dismiss_summary(mut state)
+    let key = recovery_key(state)
+    dismiss_summary(mut state, key)
     assert summary(state).is_empty()
 }
 

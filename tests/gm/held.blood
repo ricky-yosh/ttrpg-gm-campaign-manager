@@ -102,7 +102,7 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
 // Exercise Stop with a real lab route. A dirty close may shade the editor,
 // never the safety bar. Keep the prompt and its draft after stopping.
 priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, start: ui.Id)
+    mut link: gmdata.Link, start: ui.Id, revision: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let editor = s.active
@@ -111,63 +111,68 @@ priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
     let cancel = card.child("actions").child("cancel")
     let stop = ui.key("root").child("player").child("stop")
     if !editor_dirty(s,editor) || !r.send(mut s,1,.Layout(.Close(editor)),on) { fail issue("held.close") }
-    mounted_step(mut r,mut s,mut channel,mut link,3,cancel,false)?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,cancel,false)?
     if !close_visible(s) || s.askEditor != editor || s.table.route.is_none() || stopping(s) ||
         s.table.current.mode != "running" || s.table.current.frame != 2 { fail issue("held.card") }
-    mounted_step(mut r,mut s,mut channel,mut link,3,stop,true)?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,stop,true)?
     if !stopping(s) || !close_visible(s) || s.c.drafts != drafts { fail issue("held.close-stop") }
-    mounted_step(mut r,mut s,mut channel,mut link,3,start,false)?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,start,false)?
     if s.table.current != stopped() || s.table.route.is_some() || !close_visible(s) ||
         s.askEditor != editor || s.c.drafts != drafts { fail issue("held.stop") }
-    mounted_step(mut r,mut s,mut channel,mut link,3,cancel,true)?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,cancel,true)?
     if s.askEditor != 0 || s.active != editor || s.c.drafts != drafts ||
         s.table.current != stopped() || s.table.route.is_some() { fail issue("held.cancel") }
 }
 
 priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
-    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, style: bool)
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, method: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let a = "0000ff0000ff0000ff0000ff"
     let b = "ffffff0000ff0000ff0000ff"
+    let watch = method.starts_with("window.watch-")
+    let base: u64 = if watch { 20 } else { 2 }
+    let end: u64 = if watch { 24 } else { 3 }
     let reads: u64 = 0
-    settle(mut r,mut s,mut channel,mut link,mut reads,2)?
+    settle(mut r,mut s,mut channel,mut link,mut reads,base)?
     if !r.send(mut s,1,.Open(.Table),on) { fail issue("held.table") }
     let start = layout_parent(s.active).child("workspace").child("display").child("start")
     let bar = ui.key("root").child("player")
-    mounted_step(mut r,mut s,mut channel,mut link,2,start,true)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,start,true)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("stop"),false)?
     if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("held.start") }
     let generation = s.table.current.generation.clone()
-    held_stage(mut r,mut s,mut channel,mut link,2,"map:a",a,"")?
-    let first = held_publish(mut r,mut s,mut channel,mut link,2,a,1)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("pause"),true)?
-    mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
+    held_stage(mut r,mut s,mut channel,mut link,base,"map:a",a,"")?
+    let first = held_publish(mut r,mut s,mut channel,mut link,base,a,1)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("pause"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,base,bar.child("stop"),false)?
     if s.table.current.mode != "paused" || s.table.current.frame != 1 || !held_pixels(s.table.live,s.table.current.live,a) {
         fail issue("held.pause")
     }
-    held_stage(mut r,mut s,mut channel,mut link,2,"map:b",b,"")?
+    held_stage(mut r,mut s,mut channel,mut link,base,"map:b",b,"")?
     let reviewed = s.table.current.clone()
-    let finish = if style {
+    let finish = if watch {
+        watch_edit(mut driver,mut r,mut s,mut channel,mut link,begin,method,(a.clone(),b.clone()))?
+    } else if method == "window.style" {
         held_style(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
     } else {
         held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
     }
     // A split creates a new editor with its own display controls.
     start = layout_parent(s.active).child("workspace").child("display").child("start")
-    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("blank"),true)?
+    mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("blank"),true)?
     if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||
         !(s.press is .Some(p) && p.action is .Blank) { fail issue("held.boundary") }
     let second = held_lease(s)
-    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),false)?
+    mounted_step(mut r,mut s,mut channel,mut link,end,bar.child("stop"),false)?
     let hidden = s.table.current.clone()
     if hidden.mode != "blank" || hidden.frame != 0 || !hidden.stage.is_empty() || !hidden.live.is_empty() ||
         hidden.generation != generation || s.table.route.is_none() || hidden.reviewed || hidden.canContinue ||
         !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("held.blank") }
-    held_stage(mut r,mut s,mut channel,mut link,3,"map:b",b,reviewed.stage)?
-    let third = held_publish(mut r,mut s,mut channel,mut link,3,b,2)?
+    held_stage(mut r,mut s,mut channel,mut link,end,"map:b",b,reviewed.stage)?
+    let third = held_publish(mut r,mut s,mut channel,mut link,end,b,2)?
     if s.table.current.generation != generation { fail issue("held.generation") }
-    held_close(mut r,mut s,mut channel,mut link,start)?
+    held_close(mut r,mut s,mut channel,mut link,start,end)?
     let leases: Vec<u64> = [first,second,third]
     ipc.write(mut driver,wire.result(finish,std.json.encode(leases))?,1000)?
 }

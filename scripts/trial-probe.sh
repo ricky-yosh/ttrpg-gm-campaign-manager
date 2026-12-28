@@ -123,6 +123,19 @@ EOF
             cp "$root/tests/gm/mill.blood" pkg/desktop/smoke_mill.blood
             cp "$root/tests/gm/held.blood" pkg/desktop/smoke_held.blood
             cp "$root/tests/gm/style.blood" pkg/desktop/smoke_style.blood
+            cp "$root/tests/gm/reconnect.blood" pkg/desktop/smoke_reconnect.blood
+            cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
+            cp "$root/tests/gm/head_clock.blood" pkg/client/smoke_clock.blood
+            # Only the worker owns its socket. Interrupt it in this copy at
+            # a checked boundary. No production method, role or socket hook.
+            awk '
+                $0 == "            if work.method == \"close\" { return }" {
+                    sites++
+                    print "            if work.method == \"trial.drop-subscription\" { ipc.abort(mut session.client); continue }"
+                }
+                { print }
+                END { if (sites != 1) exit 1 }
+            ' "$root/pkg/gmdata/worker.blood" >pkg/gmdata/worker.blood
             if [ "$1" = gm-offscreen ]; then
                 test "$(uname -s)" = Linux
                 # The fixture contains only C. Link it solely into this
@@ -137,8 +150,10 @@ Package {
     },
 }
 EOF
-                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood
-                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood
+                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                    pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood
+                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                    pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood
             else
                 cp "$root/tests/gm/route.m" pkg/routing/route.m
             fi

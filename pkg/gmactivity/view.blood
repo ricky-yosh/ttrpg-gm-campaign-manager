@@ -119,6 +119,13 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             gmstyle.text(mut panel, t, "waiting", "Waiting for current Activity.", .Pending)
             return
         }
+        let recovery = client.summary(c)
+        if !recovery.is_empty() {
+            gmstyle.text(mut panel, t, "recovery", recovery, .Status)
+            gmstyle.action(mut panel, t, "dismiss-recovery", "Dismiss recovery",
+                gmstyle.Control { w: .Fill, role: .Link },
+                send(.DismissRecovery { generation: ctx.generation, key: client.recovery_key(c) }))
+        }
         let entries = client.entries(c)
         if entries.is_empty() { gmstyle.text(mut panel, t, "empty", "No retained changes match this filter.", .Status) }
         let selected = detail(s, c, ctx.view)
