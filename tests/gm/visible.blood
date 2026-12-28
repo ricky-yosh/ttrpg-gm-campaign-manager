@@ -32,6 +32,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
         else if first.method == "window.turn-start" { initiative_walk() }
         else if first.method == "window.plan-open" { plan_walk() }
         else if first.method == "window.max-start" { maximize_walk() }
+        else if first.method == "window.space-start" { workspace_walk() }
         else if first.method == "window.art-clean-open" || first.method == "window.art-loss-open" {
                 artwork_walk(first.method == "window.art-loss-open")
             } else { private_walk() }

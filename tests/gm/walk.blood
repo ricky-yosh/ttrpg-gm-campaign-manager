@@ -362,6 +362,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
+        if name.starts_with("space-") { workspace_scene(s,scene,name)? }
         if name.starts_with("max-") {
             if scene.slab.v.vw != s.width || scene.slab.v.vh != s.height ||
                 info.w != s.width || info.h != s.height { fail issue("probe.viewport-$name") }
@@ -503,6 +504,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
+    if name.starts_with("space-") { return workspace_frame(s,observation) }
     if name.starts_with("art-") {
         return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
             observation.draftCount == 0 && observation.player == "stopped"
@@ -670,6 +672,15 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
             }
             if name.starts_with("max-") { compare_split(mut split,s,sample)? }
+            if name == "space-note" {
+                saved = .Some(client.input(s.c,4))
+                drafts = s.c.drafts.clone()
+            }
+            if name.starts_with("space-") {
+                if saved != .Some(client.input(s.c,4)) || drafts != s.c.drafts { fail issue("probe.workspace-input-$name") }
+                if name == "space-map" { camera = .Some(gmmap.bookmark(s.board)) }
+                if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
+            }
             if name == "turn-again" { drafts = s.c.drafts.clone() }
             if (name == "turn-conflict" || name == "turn-retained") && drafts != s.c.drafts {
                 fail issue("probe.draft-$name")

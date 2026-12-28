@@ -102,6 +102,7 @@ conflict values, explicit Save and release reopen with player output off.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case workspace-path` for [Prep and the four navigation edges](../../PROGRESS/workspace-path25.md).
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
@@ -224,6 +225,7 @@ for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
 
+Use `--case workspace-path` for the [World and Prep navigation walk](../gm/workspace_walk.blood).
 Use `--case maximize` for [Maximize and Restore Layout](../gm/maximize_walk.blood).
 Compare the Map, notes, zoom focus and quiet cue with [UX-13](../../docs/design/ux-workspaces.md#ux13).
 Repeat [independently with native fullscreen](../../docs/architecture/workspace-checks.md#workspace-changes).

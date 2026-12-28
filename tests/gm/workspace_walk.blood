@@ -1,0 +1,113 @@
+namespace desktop;
+
+// The same private, fixed script drives the Linux surface and the visible Mac.
+priv fn workspace_walk() -> Vec<WalkPhase> {
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame").child("navigation")
+    let world = nav.child("space-1").child("action")
+    let prep = nav.child("space-5").child("action")
+    let rail = nav.child("rail").child("action")
+    let options = nav.child("options").child("action")
+    let list = root.child("choices").child("list")
+    let edge = list.child("edge")
+    let note = records_root().child("session:twelve").child("body").child("text").child("line/0")
+    let zoom = layout_parent(8).child("workspace").child("map").child("panel")
+        .child("zoom").child("actions").child("in").child("action")
+    [
+        WalkPhase { name:"space-start", actions:[
+            .Until(1), .Click(records_root().child("browser").child("index").child("session:twelve").child("action")),
+            .Click(note), .Type("Return to the mill."), .Key('a',1), .Capture("space-note"),
+            .Key('k',1), .Type("New workspace"), .Key(13,0), .Capture("space-create"),
+            .Type("Prep"), .Click(list.child("icons").child("Book").child("action")), .Capture("space-icon"),
+            .Click(list.child("create")), .Capture("space-prep"),
+            .Key('k',1), .Type("Map"), .Key(13,0), .Click(zoom), .Click(zoom), .Capture("space-map"),
+            .Click(world), .Capture("space-return"), .Click(prep), .Capture("space-again"),
+            .Click(rail), .Capture("space-wide"), .Click(rail), .Capture("space-left"),
+        ] },
+        WalkPhase { name:"space-edges", actions:[
+            .Key('k',1), .Type("Workspace navigation"), .Key(13,0), .Capture("space-picker"),
+            .Click(edge.child("Right").child("action")), .Capture("space-right"),
+            .Click(rail), .Capture("space-right-wide"), .Click(rail),
+            .Click(options), .Click(edge.child("Top").child("action")), .Capture("space-top"),
+            .Click(options), .Click(edge.child("Bottom").child("action")), .Capture("space-bottom"),
+            .Click(options), .Click(edge.child("Left").child("action")), .Capture("space-reset"),
+            .Click(world), .Capture("space-input"),
+        ] },
+    ]
+}
+
+priv fn workspace_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let t = s.layout.tree
+    let input = client.input(s.c,4)
+    if !sample.windowFocused || sample.player != "stopped" || sample.revision != 1 ||
+        sample.draftCount != 1 || !s.table.current.stage.is_empty() || s.table.inspect.is_some() ||
+        s.press.is_some() || s.writing || s.privateCall.is_some() || s.ordinary.is_some() ||
+        !gmlayout.valid(t) || !t.detached.is_empty() || !t.splits.is_empty() || s.layout.maximized != 0 ||
+        input.anchor != 0 || input.caret != 19 { return false }
+    let .Some(draft) = client.draft(s.c,4,"session:twelve") else { return false }
+    if draft.base.version != "1" || draft.incoming.is_some() || !draft.local.contains("Return to the mill.") {
+        return false
+    }
+    let original = name == "space-note" || name == "space-create" || name == "space-icon"
+    let world = original || name == "space-return" || name == "space-input"
+    if t.spaces.len() != (if original { 1u64 } else { 2u64 }) || t.panes.len() != t.spaces.len() ||
+        t.spaces[0].id != 1 || t.spaces[0].active != 2 || t.panes[0].tabs.len() != 1 ||
+        t.panes[0].tabs[0].id != 3 || t.panes[0].active != 4 { return false }
+    if !original && (t.spaces[1].name != "Prep" || t.spaces[1].icon != .Book || t.spaces[1].id != 5 ||
+        t.spaces[1].active != 6 || t.panes[1].tabs.len() != 1 || t.panes[1].tabs[0].id != 7 ||
+        t.panes[1].active != 8) { return false }
+    let edge: gmlayout.Edge = match name {
+        "space-right" | "space-right-wide" => gmlayout.Edge.Right
+        "space-top" => .Top
+        "space-bottom" => .Bottom
+        _ => .Left
+    }
+    if t.edge != edge || t.expanded != (name == "space-wide" || name == "space-right-wide") { return false }
+    if world { return t.current == 1 && s.active == 4 && s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" }
+    if t.current != 5 || s.active != 8 { return false }
+    if name == "space-prep" { return s.tab == .Records && client.input(s.c,8) != input }
+    s.tab == .Map && gmmap.selected(s.board) == "map:ford" && gmmap.view(s.board,s.c).left > 24.0
+}
+
+priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame").child("navigation")
+    let list = root.child("choices").child("list")
+    if name == "space-create" || name == "space-icon" {
+        if !(s.arrange.panel is .Create) || scene.control(nav.child("options").child("action")).is_some() ||
+            scene.control(list.child("name")).is_none() { fail issue("probe.create-$name") }
+        if name == "space-create" && scene.focused() != list.child("name") { fail issue("probe.naming") }
+        if name == "space-icon" && (s.arrange.name.value != "Prep" || s.arrange.icon != .Book ||
+            scene.control(list.child("create")).is_none()) { fail issue("probe.icon") }
+        return
+    }
+    if name == "space-picker" {
+        let left = list.child("edge").child("Left").child("action")
+        if !(s.arrange.panel is .Navigation) || scene.focused() != left ||
+            !scene.a11y.speak(left).contains("selected") { fail issue("probe.edge-focus") }
+        return
+    }
+    let .Some(bar) = scene.rect_of(nav) else { fail issue("probe.nav-$name") }
+    let t = s.layout.tree
+    let side = t.edge == .Left || t.edge == .Right
+    if scene.control(nav.child("rail").child("action")).is_some() != side { fail issue("probe.rail-$name") }
+    let .Some(body) = scene.rect_of(layout_parent(s.active)) else {
+        fail issue("probe.body-$name")
+    }
+    let separate = match t.edge {
+        .Left => bar.right() <= body.x
+        .Right => bar.x >= body.right()
+        .Top => bar.bottom() <= body.y
+        .Bottom => bar.y >= body.bottom()
+    }
+    if !separate { fail issue("probe.overlap-$name") }
+    for ws in t.spaces {
+        let item = nav.child("space-${ws.id}")
+        let id = if side && !t.expanded { item.child("action") } else { item.child("icon").child("action") }
+        let label = if ws.id == 1 { "World · Globe" } else { "Prep · Book" }
+        let .Some(node) = scene.a11y.node(id) else { fail issue("probe.nav-node-$name") }
+        if scene.control(id).is_none() || accessible(scene,id) != label ||
+            ((node.flags & ui.SELECTED) != 0) != (ws.id == t.current) { fail issue("probe.nav-choice-$name") }
+    }
+}
