@@ -79,6 +79,17 @@ revokes play before a fresh game and a separate private note save.
 Use the [paired Mac checks](mac-comparison.md) before retiring their Python
 references. Keep the [manual gates](../../docs/architecture/gates.md) open.
 
+### Private editing on Linux
+
+With [offscreen Rune](../../PROGRESS/rune-linux.md) available, run
+`scripts/test.sh --trial gm-offscreen` after building both profiles.
+Use `VK_DRIVER_FILES` only for a trusted local Vulkan installation outside
+the system search path. The hidden GM receives synthetic display facts.
+Type an unsaved note, move the pin through the ordinary CLI, detach and
+return the note, save and check both records with a fresh release owner.
+The [trial](mac.blood) closes the GM before reopening. It cannot qualify
+an open window across a restart, the Mac helper, VoiceOver or projection.
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run

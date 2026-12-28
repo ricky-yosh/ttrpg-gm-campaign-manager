@@ -67,6 +67,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits"],
         "gm" => if mac() { ["focus-save"] } else { [] },
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen"] } else { [] },
         "gm-visible" => if mac() { ["private-editing","record-review"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
@@ -99,6 +100,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         },
         "render" => render_trial(root,name),
         "gm" => window_trial(root),
+        "gm-offscreen" => offscreen_trial(root),
         "gm-visible" => if name == "record-review" { record_review_trial(root,true) } else { visible_trial(root) },
         "player" => player_trial(root,name),
         "gate-r" => ui_trial(root,name),
@@ -164,7 +166,7 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let hashes = obj()
     let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
     if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
-       suite == "collection" || suite == "storage" || suite == "gm" || suite == "gm-visible" || suite == "player" {
+       suite == "collection" || suite == "storage" || suite == "gm" || suite == "gm-visible" || suite == "gm-offscreen" || suite == "player" {
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
     }

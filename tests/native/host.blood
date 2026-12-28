@@ -73,11 +73,19 @@ pub fn Trial.attach_lab(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     send(clients[18],"${t.key}\n")
     t.routes = clients.slice(2,18)
     if t.window_probe {
-        assert mac() && !t.debug
+        let suite = env("TRIAL_SUITE")
+        assert !t.debug && ((mac() && (suite == "gm" || suite == "gm-visible")) ||
+            (std.os.linux() && suite == "gm-offscreen"))
         let (adapter, child) = pair(true)
-        let visible = env("TRIAL_SUITE") == "gm-visible"
-        let gm = command(t.root,[probe(if visible { "gm-visible" } else { "gm" }),t.path.clone()])
+        let visible = suite == "gm-visible"
+        let gm = command(t.root,[probe(suite),t.path.clone()])
         if visible { gm.set("CGM_TEST_GM_FRAMES",env("TRIAL_LOG")) }
+        if suite == "gm-offscreen" {
+            // External Vulkan installs can supply an explicit ICD to
+            // this probe only. Retain the isolated HOME and runtime.
+            gm.set("VK_DRIVER_FILES",env("VK_DRIVER_FILES"))
+            gm.set("XDG_RUNTIME_DIR",t.root)
+        }
         gm.pass = [clients[0],child]
         t.window = gm.start()
         t.window.close_in()

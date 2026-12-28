@@ -23,6 +23,11 @@ case ${1:-} in
                 exit 1
             fi
         done ;;
+    gm-offscreen)
+        if [ "$(uname -s)" != Linux ]; then
+            echo "Use gm or gm-visible on macOS." >&2
+            exit 2
+        fi ;;
     gm|gm-visible|player|gate-r|gate-h|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
@@ -34,7 +39,7 @@ esac
 # always inspect this checkout's own builds.
 unset TRIAL_DEV TRIAL_RELEASE
 case ${1:-} in
-    history|media|service|audit|proposals|reveal|generated|render|gm|gm-visible|puzzle|campaign|recovery|incident|cli|runtime)
+    history|media|service|audit|proposals|reveal|generated|render|gm|gm-visible|gm-offscreen|puzzle|campaign|recovery|incident|cli|runtime)
         suite=$1
         shift
         while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
@@ -81,7 +86,7 @@ mode=${1:-}
 run_trial() (
     driver="$TRIAL_BIN/trial"
     case ${1:-} in
-        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|gm-offscreen|player|gate-r) scripts/trial-probe.sh "$1" ;;
         generated)
             driver="$TRIAL_BIN/generated-trial"
             if [ "${2:-}" = --replay ]; then

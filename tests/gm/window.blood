@@ -8,8 +8,23 @@ priv fn checkpoint(mut driver: ipc.Client, method: str) -> str needs { ipc.Nativ
     request.id
 }
 
+// A clean fixture has no proposal pages or decisions. The only traffic
+// allowed on the control channel is a single scheduled inbox read at a
+// time. An in-flight read can outlive the refresh that requested it.
+priv fn private_control(c: Control, refresh: bool, mut reads: u64) -> bool {
+    if !c.trusted || c.stopQueued || c.cancelStart { return false }
+    if c.method.is_empty() { return c.serial == reads }
+    if c.method != "proposal.inbox" || c.port != .Proposals || c.editor != 0 || c.space != 0 {
+        return false
+    }
+    if c.serial == reads { return reads > 0 }
+    if !refresh || c.serial != reads + 1 { return false }
+    reads += 1
+    true
+}
+
 priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, target: u64)
+    mut link: gmdata.Link, mut inboxReads: u64, target: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let deadline = ipc.now_ms() + 8000
@@ -17,8 +32,17 @@ priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Cl
     r.wake_now()
     while ipc.now_ms() < deadline {
         if !r.next(mut s, shell, draw, on) || !r.is_open(1) || !s.safe { fail issue("probe.window") }
+        // service polls and dispatches controls before data can schedule
+        // another refresh. Check both sides, even across settle calls.
+        if !private_control(s.ctrl, false, mut inboxReads) { fail issue("probe.control-gap") }
+        let refresh = s.proposals.reload
         service(mut s, mut r, mut link, mut channel)
-        if !s.ctrl.trusted || s.ctrl.serial != 0 || s.press.is_some() || s.table.current != stopped() {
+        if !s.ctrl.trusted { fail issue("probe.lost-trust") }
+        if s.press.is_some() || s.table.current != stopped() || s.table.route.is_some() {
+            fail issue("probe.player-output")
+        }
+        if !private_control(s.ctrl, refresh, mut inboxReads) || !s.proposals.page.next.is_empty() ||
+            !s.proposals.offers.is_empty() || s.proposals.pending.is_some() || s.proposals.panel.is_some() {
             fail issue("probe.control")
         }
         if s.ready && s.c.cache.cursor == target { return }
@@ -50,7 +74,7 @@ priv fn type_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract
 /// Exercise the production shell, guard, camera/resource handoff and a
 /// native close while a mounted multiline note still has an unsent draft.
 priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, focus: ui.Id, caret: u64)
+    mut link: gmdata.Link, mut inboxReads: u64, focus: ui.Id, caret: u64)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let editor = gmlayout.active(s.layout)
@@ -62,7 +86,7 @@ priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
     let side = Ticket {}
     while ipc.now_ms() < deadline {
         r.wake_now()
-        settle(mut r, mut s, mut channel, mut link, 2)?
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
         let id = gmlayout.host(s.layout, editor)
         if id <= 1 || !r.is_open(id) || s.hosts.focus.contains(editor) { continue }
         side = ticket(s, id, editor)
@@ -82,7 +106,7 @@ priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
     if side.host == 0 { fail issue("probe.detach") }
     while ipc.now_ms() < deadline {
         r.wake_now()
-        settle(mut r, mut s, mut channel, mut link, 2)?
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
         if r.is_open(side.host) || gmlayout.host(s.layout, editor) != 1 || s.hosts.focus.contains(editor) { continue }
         if !s.ctrl.trusted || s.writing || s.closeAsked || accepts(s, old) || accepts(s, side) ||
             gmlayout.active(s.layout) != editor || !accepts(s, ticket(s, 1, editor)) {
@@ -93,7 +117,7 @@ priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ip
             !r.send(mut s, 1, .Native(side, .Close), on) || s.serial != serial || s.closeAsked {
             fail issue("probe.stale")
         }
-        settle(mut r, mut s, mut channel, mut link, 2)?
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
         if s.focus != focus || client.input(s.c, editor).caret != caret || !s.typing {
             fail issue("probe.return-focus")
         }
@@ -290,23 +314,24 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     r.wake_now()
     if !r.next(mut s, shell, draw, on) || !bind_primary(mut s, mut r) { fail issue("probe.bind") }
     defer { close_hosts(mut s, mut r); routing.close() }
+    let inboxReads: u64 = 0
     let edit = checkpoint(mut driver, "window.edit")?
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     if !r.send(mut s, 1, .Activity(.Follow(true)), on) ||
         !r.send(mut s, 1, .Open(.Map), on) || !r.send(mut s, 1, .Notes, on) ||
         !r.send(mut s, 1, .Form(.Open("session:one")), on) { fail issue("probe.map") }
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     type_note(mut r, mut s)?
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     let index = r.find_slot(1) ?? fail issue("probe.slot")
     let slot = r.take_slot(index)
     if move slot is .Some(window) {
         defer r.restore_slot(index, move window)
         window.session.scene.input_with(mut s, .Commit { text: "note", composed: false }, render, handle)
     }
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     let .Some(before) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.draft") }
-    let draft = before.clone()
+    let draft = before.to_owned()
     let focus = s.focus
     let caret = client.input(s.c, s.active).caret
     if focus.is_none() || !s.typing { fail issue("probe.focus") }
@@ -315,21 +340,28 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     ipc.write(mut driver, wire.result(edit, "{}")?, 1000)?
 
     let save = checkpoint(mut driver, "window.save")?
-    settle(mut r, mut s, mut channel, mut link, 2)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
     let .Some(current) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.overwrite") }
     let .Some(other) = s.c.cache.rows.lookup("pin:mill") else { fail issue("probe.catchup") }
     if other.version != "2" || current.local != draft.local || s.focus != focus || client.input(s.c, s.active).caret != caret ||
         !notes(s) || gmforms.selected(s.forms) != "session:one" { fail issue("probe.catchup") }
     if !s.ctx.frame.quiet || !s.ctx.frame.highlights.is_empty() { fail issue("probe.feedback") }
-    round_trip(mut r, mut s, mut channel, mut link, focus, caret)?
+    round_trip(mut r, mut s, mut channel, mut link, mut inboxReads, focus, caret)?
     let .Some(returned) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.lost") }
     if returned.local != draft.local || !notes(s) || gmforms.selected(s.forms) != "session:one" {
         fail issue("probe.lost")
     }
     if !r.send(mut s, 1, .Form(.Save), on) { fail issue("probe.save") }
-    settle(mut r, mut s, mut channel, mut link, 3)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 3)?
+    if inboxReads == 0 { fail issue("probe.inbox") }
     if !s.c.drafts.is_empty() || !client.can_close(s.c) { fail issue("probe.receipt") }
     ipc.write(mut driver, wire.result(save, "{}")?, 1000)?
+    if std.os.linux() {
+        let finish = checkpoint(mut driver, "window.finish")?
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 3)?
+        ipc.write(mut driver, wire.result(finish, "{}")?, 1000)?
+        return
+    }
     play_puzzle(mut driver, mut r, mut s, mut channel, mut link)?
 }
 
