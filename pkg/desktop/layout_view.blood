@@ -457,9 +457,11 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
     defer v.end(move root)
     let menu = layout_picker(s)
     let covered = menu.is_some()
-    // Navigation changes the whole workspace. A pending close decision
-    // also keeps its original editor and choices out of the picker.
-    if covered && ((s.arrange.panel is .Navigation | .Create) || s.askEditor != 0) {
+    // Keep a private planning canvas in place under the sheet. A live
+    // session, a loss of trust or a pending close still conceals it.
+    let workspace = s.arrange.panel is .Navigation | .Create
+    if covered && (s.askEditor != 0 || (workspace &&
+        (s.table.current.mode != "stopped" || !layout_access(s,s.active)))) {
         draw_picker(s, t, menu, mut v)
         return
     }

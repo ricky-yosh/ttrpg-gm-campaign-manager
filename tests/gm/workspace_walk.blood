@@ -19,7 +19,7 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
             .Click(note), .Type("Return to the mill."), .Key('a',1), .Capture("space-note"),
             .Key('k',1), .Type("New workspace"), .Key(13,0), .Capture("space-create"),
             .Type("Prep"), .Click(list.child("icons").child("Book").child("action")), .Capture("space-icon"),
-            .Click(list.child("create")), .Capture("space-prep"),
+            .Click(root.child("choices").child("actions").child("create")), .Capture("space-prep"),
             .Key('k',1), .Type("Map"), .Key(13,0), .Click(zoom), .Click(zoom), .Capture("space-map"),
             .Click(world), .Capture("space-return"), .Click(prep), .Capture("space-again"),
             .Click(rail), .Capture("space-wide"), .Click(rail), .Capture("space-left"),
@@ -79,7 +79,7 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
             scene.control(list.child("name")).is_none() { fail issue("probe.create-$name") }
         if name == "space-create" && scene.focused() != list.child("name") { fail issue("probe.naming") }
         if name == "space-icon" && (s.arrange.name.value != "Prep" || s.arrange.icon != .Book ||
-            scene.control(list.child("create")).is_none()) { fail issue("probe.icon") }
+            scene.control(root.child("choices").child("actions").child("create")).is_none()) { fail issue("probe.icon") }
         return
     }
     if name == "space-picker" {

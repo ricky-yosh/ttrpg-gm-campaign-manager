@@ -49,7 +49,7 @@ test "workspace position choices have one focused edge, accessible measurements 
         assert s.arrange.panel is .Create && scene.focused() == list.child("name")
         scene.input_with(mut s, .Commit { text: "New voyage", composed: false }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        assert s.arrange.name.value == "New voyage" && scene.control(list.child("create")).is_some()
+        assert s.arrange.name.value == "New voyage" && scene.control(panel.child("actions").child("create")).is_some()
         scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert scene.focused() == brand && scene.control(first).is_none() && !layout_pending(s)
@@ -223,7 +223,7 @@ test "a workspace name stays in composition through delayed Create, Enter and la
     let cmds = ui.Cmds.new<Msg>()
     let list = ui.key("root").child("arrangement").child("choices").child("list")
     let name = list.child("name")
-    let create = list.child("create")
+    let create = ui.key("root").child("arrangement").child("choices").child("actions").child("create")
     layout_update(mut s, .Menu(.Create), mut cmds)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     scene.input_with(mut s, .Focus(name), command_view, command_input)
@@ -264,14 +264,14 @@ test "a reflow or blur expires a queued picker activation and preserves the open
         let held = hold_display(mut s)?
         let cmds = ui.Cmds.new<Msg>()
         let main = ticket(s, 1, 0)
-        let list = ui.key("root").child("arrangement").child("choices").child("list")
+        let actions = ui.key("root").child("arrangement").child("choices").child("actions")
         let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
         defer scene.close()
         let host = ui.FakeShell {}
         layout_update(mut s, .Menu(.Create), mut cmds)
         s.arrange.name.set("Night watch")
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
-        let queued = delayed_control(s, list.child("create"))?
+        let queued = delayed_control(s, actions.child("create"))?
         let old = s.layout.tree.clone()
         if transition == "submit" || transition == "reconnect" { on(mut s, queued.clone(), mut cmds) }
         if transition == "reconnect" {
@@ -343,7 +343,7 @@ test "quit temporarily covers the picker, returns the name and expires the old C
     layout_update(mut s, .Menu(.Create), mut cmds)
     s.arrange.name.value = "Next table"
     let sheet = ui.key("root").child("arrangement").child("choices")
-    let cancel = sheet.child("cancel")
+    let cancel = sheet.child("actions").child("cancel")
     let queued = delayed_control(s, cancel)?
     on(mut s, .Close, mut cmds)
     assert s.closeAsked
@@ -668,4 +668,102 @@ test "tab search filters saved captions, protects preedit and cannot activate a 
     scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
     assert !layout_pending(s) && s.active == first && s.c.drafts == drafts
     assert_held(s, mut h)
+}
+
+test "J2-U.2 workspace sheets leave the same two private panes visible but inert until Escape" {
+    let s = editor_pair()?
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let list = root.child("choices").child("list")
+    let trigger = root.child("nav-frame").child("navigation").child("options").child("action")
+    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let second = layout_parent(s.layout.tree.panes[1].active)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    scene.input_with(mut s,.Focus(field),command_view,command_input)
+    scene.input_with(mut s,.Commit { text:" still editing", composed:false },command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let .Some(keep) = scene.rect_of(field) else { fail mismatch() }
+    let .Some(map) = scene.rect_of(second) else { fail mismatch() }
+    let before = s.layout.tree.clone()
+    let drafts = s.c.drafts.clone()
+    assert drafts.len() == 1 && scene.control(trigger).is_some()
+    scene.input_with(mut s,.Focus(trigger),command_view,command_input)
+    provide { routing.Native } { remember_origin(mut s,scene,trigger) }
+    scene.input_with(mut s,.Key { key:.Space },command_view,command_input)
+    for creating in [false,true] {
+        if creating { scene.input_with(mut s,.Activate(list.child("create")),command_view,command_input) }
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let first = if creating { list.child("name") } else { list.child("edge").child("Left").child("action") }
+        assert scene.focused() == first && scene.control(first).is_some()
+        assert scene.rect_of(field) == .Some(keep) && scene.rect_of(second) == .Some(map)
+        for id in [trigger,field] {
+            assert scene.control(id).is_none() && scene.a11y.node(id).is_none()
+            scene.input_with(mut s,.Activate(id),command_view,command_input)
+            assert scene.focused() == first
+        }
+        assert s.layout.tree == before && s.c.drafts == drafts && s.press.is_none() && s.ordinary.is_none()
+    }
+    scene.input_with(mut s,.Key { key:.Escape },command_view,command_input)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    assert scene.focused() == trigger && scene.control(field).is_some() && scene.rect_of(field) == .Some(keep)
+    assert s.layout.tree == before && s.c.drafts == drafts && s.c.cache.cursor == 1 && s.table.current == stopped()
+}
+
+test "J2-U.2 centered workspace choices and one fixed decision row fit both text scales" {
+    for large in [false,true] {
+        let scale = if large { 2.0f32 } else { 1.0f32 }
+        let s = chrome_fixture(940.0,600.0,scale)?
+        let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let minimum = layout_theme(s).control
+        let frame = ui.key("root").child("arrangement")
+        let panel = frame.child("choices")
+        let list = panel.child("list")
+        let actions = panel.child("actions")
+        let cmds = ui.Cmds.new<Msg>()
+        layout_update(mut s,.Menu(.Navigation),mut cmds)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        for name in ["Left","Right","Top","Bottom"] {
+            let id = list.child("edge").child(name).child("action")
+            let ink = shown_style(scene,id)?
+            assert ink.text_align == .Some(.Center) && ink.text_trim == .Cap
+            assert scene.control(id).is_some() && scene.a11y.speak(id).contains(name)
+        }
+        scene.input_with(mut s,.Activate(list.child("create")),command_view,command_input)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let create = actions.child("create")
+        let cancel = actions.child("cancel")
+        assert scene.control(create).is_none() && scene.a11y.speak(create).contains("Create workspace")
+        let .Some(area) = scene.rect_of(frame) else { fail mismatch() }
+        let .Some(body) = scene.rect_of(list) else { fail mismatch() }
+        let .Some(left) = scene.rect_of(cancel) else { fail mismatch() }
+        let .Some(right) = scene.rect_of(create) else { fail mismatch() }
+        assert left.x >= body.x && left.right() < right.x && left.y == right.y && right.right() <= body.right()
+        assert body.bottom() <= left.y && right.bottom() < area.bottom() && right.h >= minimum
+        scene.input_with(mut s,.Commit { text:"Prep", composed:false },command_view,command_input)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        assert scene.control(cancel).is_some() && scene.control(create).is_some()
+        assert scene.rect_of(cancel) == .Some(left) && scene.rect_of(create) == .Some(right)
+        let at = body.x
+        for name in ["Globe","Book","Map","People","Star","House"] {
+            let id = list.child("icons").child(name).child("action")
+            let .Some(tile) = scene.rect_of(id) else { fail mismatch() }
+            assert scene.a11y.speak(id).contains(name) && scene.control(id).is_some()
+            assert tile.x >= at && tile.right() <= body.right() + 0.1 && tile.w >= minimum
+            assert tile.h > minimum && shown_style(scene,id)?.text_trim == .Cap
+            at = tile.right()
+        }
+        let book = list.child("icons").child("Book").child("action")
+        scene.input_with(mut s,.Activate(book),command_view,command_input)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        assert scene.a11y.speak(book).contains("selected") && s.arrange.icon == .Book
+        assert scene.rect_of(cancel) == .Some(left) && scene.rect_of(create) == .Some(right)
+        scene.input_with(mut s,.Activate(cancel),command_view,command_input)
+        assert !layout_pending(s) && s.layout.tree.spaces.len() == 1 && s.press.is_none()
+    }
 }
