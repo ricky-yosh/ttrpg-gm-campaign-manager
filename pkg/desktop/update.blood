@@ -60,6 +60,20 @@ priv fn dirty(s: State) -> bool {
             s.ctrl.method != "map.offers" && s.ctrl.method != "puzzle.status")
 }
 
+priv fn cancel_close_prompt(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if recovery_host(s).is_some() { return }
+    let id = std.mem.replace(mut s.askEditor, 0)
+    // Cancel may have keyboard focus. Return it only to the same
+    // visible puzzle field, leaving other hosts and IME alone.
+    if s.hosts.dispatch.host == 1 && s.active == id && gmlayout.active(s.layout) == id &&
+        puzzle_editor(s, id) && s.ctrl.trusted && !s.c.isolated && !s.c.shielded &&
+        !s.hosts.focus.contains(id) && !layout_composing(s) && !close_busy(s, id) &&
+        accepts(s, ticket(s, 1, id)) {
+        let field = editor_focus(s, id)
+        if gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), field) { cmds.focus(field) }
+    }
+}
+
 priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
     s.serial += 1
     s.ctx.key = "${s.session}-${s.serial}"
@@ -188,22 +202,18 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Show(press) => present(mut s, move press, mut cmds)?
         .Stop => stop_presenting(mut s)
+        .CancelClose(serial) => {
+            if serial == s.closeSerial && s.askEditor != 0 && !s.closeAsked &&
+                !s.c.isolated && !s.c.shielded && layout_picker(s).is_none() {
+                cancel_close_prompt(mut s, mut cmds)
+            }
+        }
         .Cancel => {
             // The Quit warning is displayed above a pending draft close.
             if s.closeAsked { s.closeAsked = false; return }
             if s.askEditor != 0 {
                 if layout_picker(s).is_some() { let _ = layout_cancel(mut s, mut cmds); return }
-                if recovery_host(s).is_some() { return }
-                let id = std.mem.replace(mut s.askEditor, 0)
-                // Cancel may have keyboard focus. Return it only to the same
-                // visible puzzle field, leaving other hosts and IME alone.
-                if s.hosts.dispatch.host == 1 && s.active == id && gmlayout.active(s.layout) == id &&
-                    puzzle_editor(s, id) && s.ctrl.trusted && !s.c.isolated && !s.c.shielded &&
-                    !s.hosts.focus.contains(id) && !layout_composing(s) && !close_busy(s, id) &&
-                    accepts(s, ticket(s, 1, id)) {
-                    let field = editor_focus(s, id)
-                    if gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), field) { cmds.focus(field) }
-                }
+                cancel_close_prompt(mut s, mut cmds)
                 return
             }
             if layout_cancel(mut s, mut cmds) || cancel_presenter(mut s, mut cmds) ||
@@ -213,8 +223,18 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         .Back => back(mut s, mut cmds)
         .Dismiss => { s.notice = ""; client.dismiss_summary(mut s.c) }
         .Close => {
-            if dirty(s) { s.closeAsked = true } else { cmds.quit() }
+            if s.closeAsked { return }
+            if !dirty(s) { cmds.quit(); return }
+            s.closeSerial += 1
+            s.closeAsked = true
         }
-        .Discard => if s.closeAsked { cmds.quit() }
+        .KeepEditing(serial) => {
+            if s.closeAsked && serial == s.closeSerial { s.closeAsked = false }
+        }
+        .Leave { serial, drafts } => {
+            if !s.closeAsked || serial != s.closeSerial || drafts != client.draft_serial(s.c) { return }
+            s.closeAsked = false
+            cmds.quit()
+        }
     }
 }
