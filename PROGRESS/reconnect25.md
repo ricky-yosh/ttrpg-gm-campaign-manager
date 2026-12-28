@@ -78,9 +78,18 @@ scrolling. The draft still has missing glyphs here. Compare UX-40/41
 for control placement only, since the fixture uses a grid and three
 private panes with the session paused.
 
-Keep [J2.1–4](../docs/architecture/journeys.md#j2-observe-an-agent)
-and [Follow](../docs/architecture/journeys.md#j2-live-comparisons) scoped.
-The continuous control also made edits. A no-edit baseline, overflow,
-deletion, epoch isolation, native Mac
-input, VoiceOver and physical routing need separate evidence.
-See [lost Save reply](save25.md) for the separate foreground test.
+## No-edit controls
+
+On the same host and profiles, tree `af3bd88b` passed
+`watch-idle watch-idle-loss watch-control watch-race` together. The first
+pair stayed at 20 with 34 rows, once connected and once after data
+reconnect. The second pair reached 24. All four matched the initial
+draft, base, input, composition, selection and camera digest
+(`39eaf618…`). Each held A until deliberate Blank and reviewed
+publication of B. Inspect `gm-upgrade/build/evidence/native/run-WnG5j6rV`
+and `studio/idle25-{paired1,confirm1}.log` for the 248 inputs, binary
+identities, 595 events and [comparison procedure](../tests/native/README.md#private-editing-on-linux).
+
+[Lost Save reply](save25.md) uses a different foreground schedule.
+Overflow, deletion, epoch isolation, Mac input, VoiceOver and
+physical routing still need separate [J2 evidence](../docs/architecture/journeys.md#j2-observe-an-agent).

@@ -116,7 +116,13 @@ receiver and release checks as `held-edit`. End each case with Stop
 while the dirty close question is open, then Cancel. Compare
 the [frame and trace results](../../PROGRESS/style25.md).
 
-For the eight [watch cases](watch.blood), type in session notes at
+Run `watch-idle watch-idle-loss watch-control watch-race` together.
+Compare the `watch-input` digest across all four traces. Each compares
+against its own initial state too. Both [no-edit controls](../../PROGRESS/reconnect25.md#no-edit-controls)
+must keep 34 rows at 20 with Oak and Mill at B3. Only the loss variant
+replaces its subscription. Neither should add a cue.
+
+For the eight [watch schedules with edits](watch.blood), type in session notes at
 20, observe a CLI rename and move a pin twice. Keep the marked input
 and paused player intact. The [staged data worker](../gm/disconnect.blood)
 disconnects only the GM subscription. Check both orders of the fresh

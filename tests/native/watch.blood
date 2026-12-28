@@ -46,7 +46,7 @@ priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { 
     }
     hashes.sort()
     assert strings(result.get("hashes")) == hashes && result.num("revision") == revision
-    let count = if name == "watch-control" { 1u64 } else if name == "watch-gap" { 3u64 } else { 2u64 }
+    let count = if name == "watch-control" || name == "watch-idle" { 1u64 } else if name == "watch-gap" { 3u64 } else { 2u64 }
     assert result.num("generation") == count
     if stage == "caught" {
         if name == "watch-timer" { assert result.num("interval") >= 5000 }
@@ -64,6 +64,12 @@ priv fn watch_match(mut t: Trial, name: str, stage: str, revision: u64) needs { 
     event("window-watch",result.without(["hashes"]).s("phase",stage).n("rows",hashes.len()))
 }
 
+priv fn confirm_input(mut t: Trial, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let digest = t.control.get("window.inputs").string()
+    assert digest.len() == 64 && lowercase_hex(digest)
+    event("watch-input",obj().s("case",name).s("digest",digest))
+}
+
 priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
@@ -75,6 +81,26 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     assert t.snapshot() == before
     t.attach_receiver()
     assert t.control.get("window.$name") == obj()
+    if name == "watch-idle" || name == "watch-idle-loss" {
+        watch_match(mut t,name,"unchanged",20)
+        confirm_input(mut t,name)
+        for phase in ["editing","offline","unchanged"] {
+            if phase == "offline" && name == "watch-idle" { continue }
+            event("gm-interaction",gm_frame(obj().s("frame","$name-$phase").s("revision","20")
+                .n("pixelWidth",1180).n("pixelHeight",760)))
+        }
+        let leases = t.control.get("window.republish")
+        held_frames(t.blank(),leases)
+        event("window-review-leases",leases)
+        assert t.snapshot() == before && t.data.get("state.head").text("revision") == "20"
+        assert t.stop().is_empty()
+        t.window_probe = false
+        t.mode = .Release
+        t.launch()
+        assert t.snapshot() == before && t.data.get("state.head").text("revision") == "20"
+        assert t.stop().is_empty()
+        return
+    }
     let specs = describe_service(mut t)
     let rename = rename_npc(t,"willow",20,"Willow").s("actor","agent")
     assert valid(specs.get("npc.update").get("params"),rename)
@@ -97,6 +123,7 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     // duplicate final hints, wait until that refresh is complete.
     if late || gap { watch_last(t,head) }
     watch_match(mut t,name,"caught",head)
+    confirm_input(mut t,name)
     let leases = t.control.get("window.republish")
     if name != "watch-control" {
         for phase in ["activity","dismissed"] {

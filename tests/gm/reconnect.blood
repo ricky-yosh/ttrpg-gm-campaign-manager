@@ -73,13 +73,14 @@ priv fn watch_scene(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchVie
         w.session.scene.input_with(mut s,.Activate(save),render,handle)
         w.session.scene.input_with(mut s,.Key { key:.Char { ch:'s' }, mods:ui.Mods { cmd:true } },render,handle)
         watch_guard(s,view)?
-        if client.pending_for(s.c,s.active) || s.c.cache.cursor != 21 || w.session.scene.focused() != field {
+        let at: u64 = if name == "watch-idle-loss" { 20 } else { 21 }
+        if client.pending_for(s.c,s.active) || s.c.cache.cursor != at || w.session.scene.focused() != field {
             fail issue("watch.offline-save")
         }
         return
     }
     let link = record.child("body").child("link/npc:n7").child("record")
-    let expected = if phase == "editing" { "Oak" } else { "Willow" }
+    let expected = if phase == "editing" || phase == "unchanged" { "Oak" } else { "Willow" }
     if !w.session.scene.a11y.speak(link).contains(expected) { fail issue("watch.link") }
     if !status.contains("Revision ${s.c.cache.cursor}") { fail issue("watch.footer") }
     if w.session.scene.a11y.speak(cue_id()).contains("Recent changes") != s.ctx.frame.quiet {
@@ -291,7 +292,11 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     watch_until(mut r,mut s,mut channel,mut link,view,20,false,false)?
     if !client.summary(s.c).is_empty() || s.ctx.frame.quiet { fail issue("watch.initial") }
     watch_scene(mut r,mut s,view,name,"editing")?
+    let initial = watch_signature(s,view)?
     ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    if name == "watch-idle" || name == "watch-idle-loss" {
+        return idle_watch(mut driver,mut r,mut s,mut channel,mut link,view,name,stop,initial)?
+    }
     let barrier = checkpoint(mut driver,"window.loss")?
     watch_until(mut r,mut s,mut channel,mut link,view,21,false,false)?
     watch_changes(s.c,21)?
@@ -371,6 +376,7 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     } else { watch_changes(s.c,head)? }
     watch_scene(mut r,mut s,view,name,"caught")?
     watch_result(mut driver,caught,s,interval)?
+    watch_compare(mut driver,s,view,initial)?
     let finish = checkpoint(mut driver,"window.republish")?
     // Only the explicit end of marked input may let the GM move focus.
     watch_mark(mut r,mut s,"")?
@@ -426,4 +432,60 @@ priv fn gap_history(c: client.State, head: u64) fails { contract.Problem } {
             fail issue("gap.entry")
         }
     }
+}
+
+// Same fields in each schedule. Only a digest of disposable input
+// leaves the GM. Check exact local values separately on every turn.
+priv fn watch_signature(s: State, view: WatchView) -> str fails { contract.Problem } {
+    watch_guard(s,view)?
+    let .Some(draft) = client.draft(s.c,view.record.editor,"session:one") else { fail issue("watch.draft") }
+    let .Some(map) = s.editors.get_view(view.board.editor) else { fail issue("watch.pane") }
+    let camera = gmmap.view(map.board,s.c)
+    if camera.map != "map:ford" || camera.right <= camera.left || camera.bottom <= camera.top {
+        fail issue("watch.viewport")
+    }
+    let input = client.input(s.c,view.record.editor)
+    let fields: Vec<str> = [
+        std.json.encode(draft.base), draft.local.clone(), input.route.clone(), input.focus.clone(),
+        input.composition.clone(), input.search.clone(), "${input.anchor}", "${input.caret}", "${input.scroll}",
+        camera.map.clone(), camera.geometry.clone(), std.json.encode(camera.left), std.json.encode(camera.top),
+        std.json.encode(camera.right), std.json.encode(camera.bottom), std.json.encode(camera.beforeRadius),
+    ]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
+}
+
+priv fn watch_compare(mut driver: ipc.Client, s: State, view: WatchView, initial: str)
+    needs { ipc.Native } fails { contract.Problem } {
+    let id = checkpoint(mut driver,"window.inputs")?
+    let final = watch_signature(s,view)?
+    if initial != final { fail issue("watch.changed-input") }
+    ipc.write(mut driver,wire.result(id,std.json.encode(final))?,1000)?
+}
+
+priv fn idle_watch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, view: WatchView, name: str, stop: ui.Id, initial: str) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let old = s.ctx.generation
+    let lost = name == "watch-idle-loss"
+    if lost {
+        gmdata.drop_subscription(mut link,s.c)?
+        watch_until(mut r,mut s,mut channel,mut link,view,20,true,false)?
+        watch_scene(mut r,mut s,view,name,"offline")?
+    }
+    watch_until(mut r,mut s,mut channel,mut link,view,20,false,false)?
+    if lost { gmdata.late_subscription(mut link,mut s.c,old,ipc.now_ms())? }
+    if s.ctx.generation != old + (if lost { 1 } else { 0 }) || !s.c.follow ||
+        !client.summary(s.c).is_empty() || s.ctx.frame.quiet || !client.probe_cues(s.c,false,20) {
+        fail issue("watch.idle")
+    }
+    watch_scene(mut r,mut s,view,name,"unchanged")?
+    let stable = checkpoint(mut driver,"window.unchanged")?
+    watch_result(mut driver,stable,s,0)?
+    watch_compare(mut driver,s,view,initial)?
+    let finish = checkpoint(mut driver,"window.republish")?
+    watch_mark(mut r,mut s,"")?
+    mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
+    if client.composing(s.c,view.record.editor) || s.c.drafts != view.drafts { fail issue("watch.unmark") }
+    finish
 }
