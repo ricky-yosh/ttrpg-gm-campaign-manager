@@ -1,0 +1,133 @@
+namespace gmactivity;
+
+test "J2-L.9 the compact history header fits beside its switches and replay has a distinct return path" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    configure(mut w.state, gmstyle.sea_glass(gmstyle.Preferences {}), 346.0, 720.0)
+    let scene = ui.Scene.open<Msg>(384, 346.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    let root = ui.key("history")
+    let header = root.child("header")
+    let heading = header.child("title")
+    let pin = focus_id(root)
+    let close = header.child("actions").child("close")
+    let list = root.child("activity")
+    let entry = list.child("group").index(2)
+    let .Some(a) = scene.rect_of(heading) else { fail stale() }
+    let .Some(b) = scene.rect_of(pin) else { fail stale() }
+    let .Some(c) = scene.rect_of(close) else { fail stale() }
+    let .Some(scroll) = scene.rect_of(list) else { fail stale() }
+    assert a.right() <= b.x && b.right() <= c.x && c.right() < 346.0
+    assert a.y < b.bottom() && b.y < a.bottom() && scroll.y <= 58.0
+    let .Some(title) = scene.slab.shown.find(heading) else { fail stale() }
+    assert scene.slab.shown.style[title].font == gmstyle.appearance(w.state.theme, .Section).font
+    scene.input_with(mut w, .Focus(pin), view, input)
+    scene.input_with(mut w, .Key { key: .Space }, view, input)
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    assert w.c.panel.pinned && scene.focused() == pin && scene.rect_of(pin) == .Some(b)
+    let .Some(checked) = scene.a11y.node(pin) else { fail stale() }
+    assert checked.role is .Switch && (checked.flags & ui.CHECKED) != 0
+    for name in ["follow", "motion"] {
+        let switchID = list.child("feedback").child(name)
+        let .Some(toggle) = scene.a11y.node(switchID) else { fail stale() }
+        let .Some(i) = scene.slab.shown.find(switchID) else { fail stale() }
+        assert toggle.role is .Switch && scene.slab.shown.style[i].border_w == 0.0
+    }
+    assert scene.rect_of(entry.child("coordinates")).is_none()
+    scene.input_with(mut w, .Activate(entry.child("inspect")), view, input)
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    assert scene.a11y.speak(entry.child("show")).contains("Show on Map")
+    assert scene.rect_of(entry.child("back")).is_none()
+    scene.input_with(mut w, .Activate(entry.child("show")), view, input)
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    assert w.shown == "map:m" && !w.rejected
+    let back = entry.child("back")
+    assert scene.a11y.speak(back).contains("Back to previous view")
+    assert scene.a11y.speak(entry.child("show")).contains("Replay on Map")
+    assert scene.a11y.speak(entry.child("coordinates")).contains("After (5, 5)")
+    scene.input_with(mut w, .Focus(back), view, input)
+    scene.input_with(mut w, .Key { key: .Space }, view, input)
+    assert w.shown.is_empty() && w.c.panel.selected == 0 && w.c.panel.pinned && !w.rejected
+}
+
+test "J2-L.9 Activity chrome wraps a compact heading without losing keyboard or switch state at enlarged text" {
+    for scale in [1.0f32, 2.0] {
+        for room in [200.0f32, 232.0] {
+            let w = Window { state: open(), c: fixture()?, ctx: context() }
+            let width = room * scale
+            let height = 620.0 * scale
+            let theme = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast: true, reduced: true })
+            configure(mut w.state, theme, width, height)
+            let scene = ui.Scene.open<Msg>(512, width, height)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+            let root = ui.key("history")
+            let header = root.child("header")
+            let pin = focus_id(root)
+            let close = header.child("actions").child("close")
+            let .Some(a) = scene.rect_of(header.child("title")) else { fail stale() }
+            let .Some(b) = scene.rect_of(pin) else { fail stale() }
+            let .Some(c) = scene.rect_of(close) else { fail stale() }
+            let .Some(scroll) = scene.rect_of(root.child("activity")) else { fail stale() }
+            for rect in [a, b, c] {
+                assert rect.w > 0.0 && rect.h > 0.0 && rect.x > 0.0 && rect.right() < width
+                assert rect.y > 0.0 && rect.bottom() <= scroll.y
+            }
+            assert a.bottom() <= b.y && scroll.bottom() <= height && scroll.h > 0.0
+            if room < 230.0 { assert b.bottom() <= c.y }
+            else { assert b.right() <= c.x && b.y < c.bottom() && c.y < b.bottom() }
+            scene.input_with(mut w, .Focus(pin), view, input)
+            for checked in [true, false] {
+                scene.input_with(mut w, .Key { key: .Space }, view, input)
+                let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+                let .Some(toggle) = scene.a11y.node(pin) else { fail stale() }
+                assert toggle.role is .Switch && ((toggle.flags & ui.CHECKED) != 0) == checked
+                assert scene.focused() == pin && w.c.panel.pinned == checked
+                assert scene.rect_of(pin) == .Some(b) && scene.rect_of(close) == .Some(c)
+                assert scene.a11y.speak(pin).contains("Pin Activity")
+            }
+        }
+    }
+}
+
+test "J2-L.9 a keyboard user can inspect the same Activity row after a second commit" {
+    let w = Window { state: open(), c: fixture()?, ctx: context() }
+    let _ = update(mut w.state, mut w.c, w.ctx, .Pin(true))?
+    let editor = w.c.editor.clone()
+    configure(mut w.state, gmstyle.sea_glass(gmstyle.Preferences {}), 346.0, 720.0)
+    let scene = ui.Scene.open<Msg>(384, 346.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("history")
+    let group = root.child("activity").child("group")
+    let row = group.index(2)
+    let action = row.child("inspect")
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    scene.input_with(mut w, .Focus(focus_id(root)), view, input)
+    for _ in 0..12 {
+        if scene.focused() == action { break }
+        scene.input_with(mut w, .Key { key: .Tab }, view, input)
+    }
+    assert scene.focused() == action
+    let .Some(initial) = scene.a11y.node(action) else { fail stale() }
+    assert initial.role is .Button && (initial.flags & ui.SELECTABLE) != 0 && (initial.flags & ui.SELECTED) == 0
+    assert scene.a11y.speak(action).contains("Moved pin:a")
+    move_pin(mut w.c, "agent", 3)?
+    refresh(mut w.state, w.c, w.ctx)
+    scene.invalidate()
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    assert scene.focused() == action && scene.a11y.node(group.index(3).child("inspect")).is_some()
+    assert w.c.panel.selected == 0 && w.c.editor == editor && w.shown.is_empty()
+    scene.input_with(mut w, .Key { key: .Space }, view, input)
+    let _ = scene.step_with(w, mut host, ui.OutlineText {}, view)
+    let .Some(selected) = scene.a11y.node(action) else { fail stale() }
+    assert (selected.flags & ui.SELECTED) != 0 && scene.focused() == action
+    assert w.c.panel.selected == 2 && w.c.editor == editor && w.shown.is_empty() && !w.rejected
+    assert scene.a11y.speak(row.child("show")).contains("Show on Map")
+    assert scene.a11y.speak(row.child("coordinates")).contains("After (5, 5)")
+}

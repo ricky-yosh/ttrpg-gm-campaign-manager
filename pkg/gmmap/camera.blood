@@ -45,10 +45,11 @@ pub fn resize(mut s: State, w: f32, h: f32) {
         else { std.f32.clamp(h * 0.42, s.theme.control * 2.0, s.theme.control * 4.0) }
     let rail = if editing { std.f32.min(w * 0.54, 318.0 * s.theme.scale) }
         else { std.f32.min(w * 0.4, 148.0 * s.theme.scale) }
-    let width = if s.vertical { std.f32.max(1.0, w - rail) } else { s.width }
-    let height = if s.vertical { s.height } else { std.f32.max(1.0, h - controls) }
+    let full = over_map(s)
+    let width = if s.vertical && !full { std.f32.max(1.0, w - rail) } else { s.width }
+    let height = if s.vertical || full { s.height } else { std.f32.max(1.0, h - controls) }
     if s.camera.w == width && s.camera.h == height { return }
-    cancel(mut s)
+    release_capture(mut s)
     s.camera.w = width
     s.camera.h = height
 }
@@ -80,7 +81,7 @@ priv fn pan(mut c: Camera, m: maps.MapRecord, dx: f64, dy: f64) {
 }
 
 priv fn zoom(mut s: State, more: bool) {
-    cancel(mut s)
+    release_capture(mut s)
     let old = s.camera.zoom
     s.camera.zoom = std.f64.clamp(if more { old * 2.0 } else { old / 2.0 }, 1.0, 128.0)
     s.camera.dx *= s.camera.zoom / old
@@ -123,12 +124,22 @@ priv fn hit(b: Board, p: maps.Sample, t: Transform) -> Option<u64> {
 }
 
 pub fn view(s: State, c: client.State) -> client.View {
-    if s.board.id.is_empty() || c.cache.stale || c.shielded { return client.View { editor: s.editor } }
+    if !s.trusted || c.isolated || c.shielded || c.cache.stale || s.board.id.is_empty() {
+        return client.View { editor: s.editor }
+    }
     let m = s.board.map
     let t = transform(s.camera, m)
     let lo = sample(t, 0.0, 0.0)
     let hi = sample(t, s.camera.w, s.camera.h)
+    let covers: Vec<client.Cover> = []
+    for r in overlay_rects(s, c) {
+        if r.w <= 0.0 { continue }
+        let start = sample(t, r.x, r.y)
+        let end = sample(t, r.right(), r.bottom())
+        covers.push(client.Cover { left: start.x, top: start.y, right: end.x, bottom: end.y })
+    }
     client.View {
+        covers: move covers,
         editor: s.editor, map: s.board.id.clone(), geometry: s.board.version.clone(),
         left: std.f64.max(0.0, lo.x), top: std.f64.max(0.0, lo.y),
         right: std.f64.min(m.width.to_f64(), hi.x), bottom: std.f64.min(m.height.to_f64(), hi.y),

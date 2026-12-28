@@ -346,7 +346,9 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
             if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
-                !(action is .Show(_) || action is .Stop || action is .Host(_)) {
+                // The primary prompt must work during composition in a detached field.
+                !(action is .Show(_) || action is .Stop || action is .Host(_) ||
+                    action is .KeepEditing(_) || action is .Leave { .. } || action is .CancelClose(_)) {
                 if !editor_activate(mut s, gmlayout.active(s.layout)) { return }
             }
             if t.editor != 0 && !safety {

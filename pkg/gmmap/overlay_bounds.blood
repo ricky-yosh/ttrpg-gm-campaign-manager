@@ -1,0 +1,85 @@
+namespace gmmap;
+
+// Use the same local rectangles to place private controls, cancel captured
+// pointers, and reserve the visible area for historical marker comparisons.
+priv const TOOL_SIZE: f32 = 36.0
+priv const ZOOM_SIZE: f32 = 32.0
+priv const GAP: f32 = 2.0
+priv const PAD: f32 = 6.0
+priv const INSET: f32 = 14.0
+
+priv fn tool_rect(s: State) -> ui.Rect {
+    let scale = s.theme.scale
+    let inset = INSET * scale
+    let count = (on_bar(s) + 2).to_f32()
+    let span = (2.0 * PAD + count * (TOOL_SIZE + GAP) - GAP) * scale
+    let side = (2.0 * PAD + TOOL_SIZE) * scale
+    if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }
+    ui.Rect.new((s.width - span) / 2.0, s.height - inset - side, span, side)
+}
+
+priv fn zoom_rect(s: State) -> ui.Rect {
+    if !show_zoom(s) { return ui.Rect.zero() }
+    let scale = s.theme.scale
+    let inset = INSET * scale
+    let height = (2.0 * PAD + 3.0 * ZOOM_SIZE + 2.0 * GAP) * scale
+    let top = if s.vertical || s.width < 490.0 * scale { inset } else { s.height - inset - height }
+    ui.Rect.new(inset, top, (ZOOM_SIZE + 2.0 * PAD) * scale, height)
+}
+
+priv fn sheet_rect(s: State) -> ui.Rect {
+    if !has_inspector(s) { return ui.Rect.zero() }
+    let scale = s.theme.scale
+    let pad = INSET * scale
+    let width = sheet_width(s)
+    let tools = tool_rect(s)
+    let bottom = if s.vertical { s.height - pad } else { tools.y - pad }
+    let right = s.width - pad
+    let height = bottom - pad
+    if popup(s) {
+        // A short action list opens beside the trigger. Larger tool sets
+        // and enlarged labels scroll in this same sheet.
+        let anchor = tools.right() - (PAD + TOOL_SIZE * 0.5) * scale + width * 0.5
+        right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
+        let basic = on_bar(s) == 6 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
+        let short: f32 = if s.layers.layer.is_empty() { 204.0 } else { 234.0 }
+        height = std.f32.min(height, (if basic { short } else { 406.0 }) * scale)
+    }
+    ui.Rect.new(right - width, bottom - height, width, height)
+}
+
+// The transient notice and the inspector are mutually exclusive. Reserve
+// whichever is mounted, including while a pointer is already captured.
+priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
+    let private = s.trusted && !c.isolated && !c.shielded
+    if private {
+        if has_inspector(s) { return ui.Rect.zero() }
+        let idle = !s.gesture.keyboard && s.author.is_none() && s.status.is_empty()
+        if idle && client.ready(c) && !waiting_for_map(s) { return ui.Rect.zero() }
+    }
+    let scale = s.theme.scale
+    let pad = INSET * scale
+    let zoom = zoom_rect(s)
+    let left = if zoom.w > 0.0 && zoom.y == pad { zoom.right() + pad } else { pad }
+    let width = std.f32.min(sheet_width(s), s.width - pad - left)
+    let height: f32 = if width < 224.0 * scale { 108.0 } else { 68.0 }
+    ui.Rect.new(s.width - pad - width, pad, width, height * scale)
+}
+
+priv fn overlay_rects(s: State, c: client.State) -> [ui.Rect; 3] {
+    if !over_map(s) { return [ui.Rect.zero(), ui.Rect.zero(), ui.Rect.zero()] }
+    let notice = notice_rect(s, c)
+    [tool_rect(s), zoom_rect(s), if notice.w > 0.0 { notice } else { sheet_rect(s) }]
+}
+
+priv fn over_control(s: State, c: client.State, e: ui.InputEvent) -> bool {
+    if !(e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. }) { return false }
+    for r in overlay_rects(s, c) {
+        if r.contains(e.x, e.y) { return true }
+    }
+    false
+}
+
+priv fn anchored(r: ui.Rect) -> ui.Box {
+    ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y }, snap: true }
+}

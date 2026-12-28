@@ -18,7 +18,8 @@ pub struct Metrics {
 }
 
 /// Register this family on the private Runner before it opens any windows.
-pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "serif" } }
+/// Rune registers exact family names. A Fontconfig alias silently falls back to sans.
+pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu Serif" } }
 
 @derive(Copy, std.Eq)
 pub enum Role {
@@ -168,6 +169,19 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         caret_ink: if field { .Some(focus) } else { .None },
         ..base
     }
+}
+
+/// A floating sheet occludes pointer input only within its own bounds.
+/// Keep placement wrappers transparent so the canvas around it stays usable.
+pub fn floating<M>(mut v: ui.View<M>, t: Theme) -> ui.StyleId {
+    let panel = appearance(t, .Panel)
+    let edge = appearance(t, .Button)
+    v.style(ui.Style {
+        overlay: true, blocks_input: true, snap_children: true, transition: .Snap,
+        border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
+        border_w: edge.border_w, radius: edge.radius * 2.0,
+        shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.18, ..panel
+    })
 }
 
 pub fn style<M>(mut v: ui.View<M>, t: Theme, role: Role) -> ui.StyleId {

@@ -94,7 +94,7 @@ priv fn art_dialog<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         let ready = s.sheet.preview.dirty.is_empty() && s.sheet.error.is_empty()
         gmstyle.action(mut v, s.theme, "confirm", title, gmstyle.Control {
             role: .Confirm, disabled: !ready, name: if ready { title.clone() } else { "Wait for the preview" },
-            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+            w: if stacked(s) { .Fill } else { .Hug },
         }, send(.Art(.Confirm)))
     }
     v.end(move row)
@@ -113,7 +113,7 @@ priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
         }
         gmstyle.action(mut v, s.theme, title, title, gmstyle.Control {
             role: .Tab, selected: s.layers.pane == pane,
-            w: if s.vertical || s.width < 470.0 * s.theme.scale { .Fill } else { .Hug },
+            w: if stacked(s) { .Fill } else { .Hug },
         }, send(.Art(.Pane(pane))))
     }
 }
@@ -121,7 +121,7 @@ priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
 priv fn art_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let section = v.open_col("layers", ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) })
     defer v.end(move section)
-    art_tabs(s, mut v, send)
+    if s.layers.form.method.is_empty() { art_tabs(s, mut v, send) }
     if !s.pending.method.is_empty() {
         gmstyle.text(mut v, s.theme, "pending", "Saving ${s.pending.method}. Waiting for confirmation.", .Pending)
     }

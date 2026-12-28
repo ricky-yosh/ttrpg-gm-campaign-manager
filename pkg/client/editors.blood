@@ -13,8 +13,15 @@ pub fn draft_revision(state: State, editor: u64) -> u64 {
     state.draftRevisions.get(editor) ?? 0
 }
 
+/// Quit covers every editor, including hidden work and native composition.
+/// Its buttons only need this in-memory counter, never the draft contents.
+pub fn draft_serial(state: State) -> u64 {
+    state.draftSerial
+}
+
 /// Setup, result and plan fields can change before any row draft exists.
 pub fn advance_draft(mut state: State, editor: u64) {
+    state.draftSerial += 1
     let next = draft_revision(state, editor) + 1
     state.draftRevisions.insert(editor, next)
 }
@@ -87,7 +94,7 @@ pub fn close_editor(mut state: State, editor: u64) fails { contract.Problem } {
     if !can_close_editor(state, editor) { fail conflict() }
     if editor == 0 { state.editor = Editor {} }
     else { let _ = state.inputs.remove(editor) }
-    let _ = state.draftRevisions.remove(editor)
+    if state.draftRevisions.remove(editor).is_some() { state.draftSerial += 1 }
     let _ = state.returnTo.remove(editor)
 }
 

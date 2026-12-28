@@ -1,5 +1,13 @@
 namespace client;
 
+/// Private foreground controls measured in the same map coordinates as the view.
+pub struct Cover {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
 /// Map bounds are half-open map units in the current GM framing. Only pass
 /// fully visible fields and rows with reserved read-only comparison space.
 pub struct View {
@@ -16,6 +24,7 @@ pub struct View {
     pub tokenOffset: f64 = 0.5,
     pub beforeRadius: f64 = 0.0,
     pub afterRadius: f64 = 0.0,
+    pub covers: Vec<Cover> = [],
     pub fields: Map<str, Vec<str>> = Map.new(),
     pub reserved: Vec<u64> = [],
     pub typing: bool = false,
@@ -24,6 +33,10 @@ pub struct View {
 priv fn inside(view: View, point: maps.Point, offset: f64, radius: f64) -> bool {
     let x = point.x.to_f64() + offset
     let y = point.y.to_f64() + offset
+    for cover in view.covers {
+        if x + radius >= cover.left && x - radius < cover.right &&
+            y + radius >= cover.top && y - radius < cover.bottom { return false }
+    }
     radius >= 0.0 && x < view.right && y < view.bottom &&
         x - radius >= view.left && x + radius <= view.right &&
         y - radius >= view.top && y + radius <= view.bottom
@@ -180,7 +193,7 @@ priv fn retained(detail: Detail, field: str) -> bool {
 /// quiet even if focus or framing changes before the next frame.
 pub fn frame(mut state: State, view: View, nowMs: u64) -> Frame {
     let result = Frame { animated: !state.reduced }
-    if !state.follow || state.cache.stale || state.shielded { return result }
+    if !state.follow || state.isolated || state.cache.stale || state.shielded { return result }
     for key in state.cues.keys_view().to_vec() {
         let .Some(cue) = state.cues.remove(key) else { continue }
         if !active(state, cue, nowMs) { continue }

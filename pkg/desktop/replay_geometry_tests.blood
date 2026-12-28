@@ -15,7 +15,7 @@ test "J2-L.8 a snapped historical marker must fit its entire badge before showin
             assert client.command(mut s.c, "Agent Activity")
             navigate(mut s, .Map)
             let .Some(box) = editor_area(s, s.active) else { fail mismatch() }
-            s.height += 64.0 * scale + layout_theme(s).control * 4.0 - box.h
+            s.height += 64.0 * scale - box.h
             resize(mut s)
             let h = hold_display(mut s)?
             let camera = gmmap.bookmark(s.board)

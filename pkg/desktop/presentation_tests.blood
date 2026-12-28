@@ -472,6 +472,29 @@ test "main safety bar stays in bounds alongside a map with every supported publi
         let .Some(rect) = scene.rect_of(row.child(key)) else { fail mismatch() }
         assert rect.w > 0.0 && rect.x >= 0.0 && rect.right() <= 908.0 && rect.bottom() <= s.height
     }
+    // A private layer form covers both Live gesture routes, including
+    // events queued just before the palette changed. Safety stays mounted.
+    let held = s.table.current.clone()
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].info.focused = true
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    assert !live_host(s).is_empty()
+    let stale = observed(s.table, .Arm("move"))
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Pane(.Stack)))?
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Create("terrain")))?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert !available(s, "move") && !available(s, "reveal")
+    assert scene.rect_of(row.child("move")).is_none() && scene.rect_of(row.child("reveal")).is_none()
+    for key in ["pause", "blank", "stop"] { assert scene.rect_of(row.child(key)).is_some() }
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try present(mut s, stale, mut cmds)).is_err()
+    assert s.table.motion.tool.is_empty() && s.press.is_none() && s.table.current == held && !gmmap.can_arm(s.board)
+    let _ = gmmap.update(mut s.board, mut s.c, s.ctx, .Art(.Cancel))?
+    assert available(s, "move") && available(s, "reveal")
+    present(mut s, observed(s.table, .Arm("move")), mut cmds)?
+    assert s.table.motion.tool == "move" && s.table.current == held
+    cancel_motion(mut s)
     s.c.cache.stale = true
     assert !available(s, "move") && !available(s, "reveal")
 }
