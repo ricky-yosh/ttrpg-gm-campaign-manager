@@ -200,7 +200,7 @@ priv fn reveal_cases() -> Vec<str> {
     ["J3.1-controls","J3.2-private","J3.2-reference","J3.2-visibility","J3.2-membership","J3.2-collection",
      "J3.2-transform","J3.2-fog","J3.2-media","J3.3-edit","J3.3-resume","J3.4-rejections","J3.4-identical-publish","J3.4-identical-resume",
      "J3.5-stop","J3.5-restart","J3.5-duplicate","J3.5-partial","J3.5-timeout","J3.5-paused","J3.5-pending","J3.5-expiry",
-     "J3.6-journal","J3.6-snapshot","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
+     "J3.6-journal","J3.6-snapshot","J3.6-ack","J3.7-running-stop","J3.7-paused-stop","J3.7-running-loss","J3.7-paused-loss",
      "J3-M.3-layers","J3-M.3-paused",
      "J3-M.4-poison","J3-M.4-ground",
      "J3-M.4-order-edit","J3-M.4-order-publish","J3-M.4-order-edit-paused","J3-M.4-order-resume",
@@ -300,7 +300,10 @@ priv fn reveal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env }
             else { reveal_lost(mut t,parts[1]) }
         },
         "J3.7" => reveal_idle(mut t,parts[1] == "paused",parts[2] == "stop"),
-        "J3.6" => reveal_reconnect(mut t,parts[1] == "journal"),
+        "J3.6" => {
+            if parts[1] == "ack" { replacement_ack(mut t) }
+            else { reveal_reconnect(mut t,parts[1] == "journal") }
+        },
         "J3.4" => {
             if parts[1] == "rejections" { reveal_rejections(mut t) }
             else { reveal_identical(mut t,parts[2]) }

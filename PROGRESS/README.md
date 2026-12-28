@@ -24,6 +24,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Does Undo restore a stale review? | [Watermill publication and private layers](layers25.md) |
 | Can overlapping PNGs survive a restored copy? | [Source and player bytes](overlap25.md) |
 | What passed on both x86-64 Linux targets? | [Blood 0.0.25](joined25.md) · [Earlier baseline](linux-native.md) |
+| Can a stale ACK confirm a replacement? | [Same frame and digest](replacement25.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
 | Where do links go while reading? | [Session reading](session-page25.md) |

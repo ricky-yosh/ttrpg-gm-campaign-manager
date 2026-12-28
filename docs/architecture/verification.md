@@ -107,7 +107,7 @@ Keep them independent of app transitions, serializers and sanitizers.
 
 ## Concurrency
 
-The [v0.0.23 audit](../audit/concurrency.md) bounds the existing result to two
+The [v0.0.23 audit](../audit/concurrency.md) bounds the original result to two
 one-shot pairs. Explore both orders of dependency edit and Resume, and loss racing an
 acknowledgement. Enumerate the [two possible serializations](../../tests/verification/schedules_tests.blood)
 of each pair. Both actors conflict on the owner queue. Compare the pair-specific
@@ -118,6 +118,11 @@ against exhaustive runs before relying on it. Retain the failure identity
 through shrinking and replay. Declare conflicts,
 blocked and cancelled actions, deadlock detection and all bounds. Repeat
 the actual queue orders, loss and deadlines in [J3](journeys.md#j3-reveal-a-clue).
+
+For a replacement display, keep the [same number and digest](../../PROGRESS/replacement25.md)
+across generations. Vary the order of the old ACK and an unrelated private
+edit. Only the new ACK may confirm the replacement. Check the
+[process interval](../../tests/native/replacement_ack.blood) separately.
 
 For [owner races](storage-checks.md#one-owner) record client, invocation and
 return order on a common clock, request, answer and operation key. Use

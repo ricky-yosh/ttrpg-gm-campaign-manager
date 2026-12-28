@@ -248,6 +248,8 @@ from a confirmed blank in the same session. Neither may commit.
 
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
+Use `reveal --case J3.6-ack` for [a replacement display](replacement_ack.blood)
+with the same frame number and digest. Check [both ACK orders](../../PROGRESS/replacement25.md).
 Use `reveal --case J3-M.3` for [Watermill publication](../../PROGRESS/layers25.md)
 and compare [layer order and Undo](mill_public.blood) while running and paused.
 Use `reveal --case J3-M.4` for [tile-edge delivery](../../PROGRESS/seam25.md),

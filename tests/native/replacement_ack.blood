@@ -1,0 +1,57 @@
+namespace trial;
+
+// Hold the real receiver's ACK for frame 1, after checking the exact
+// candidate, delivered bytes and swap. The normal drain waits for the
+// owner to confirm, so seal this interval without releasing the ACK.
+priv fn pending_clue(mut t: Trial, mut relay: Relay) -> (str,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.begin_view()
+    let proof = t.stage("map:b",B)
+    let before = t.status()
+    relay.command("ack\n")
+    let pending = blank_status(t.token()).n("sequence",before.num("sequence")+1)
+        .s("mode","pending").s("action","publish").put("pending",flag(true))
+        .n("pendingFrame",1).s("pendingDigest",frame_digest(B))
+    assert t.control.call("presenter.publish",proof) == pending
+    let ack = relay.take()
+    let expected = t.token().n("frame",1).s("digest",frame_digest(B))
+    assert ack == "${expected.raw()}\n"
+    t.deadline = std.num.max(now()+4500,t.deadline+1)
+    let marker = lease(t.generation,t.deadline)
+    let _ = t.control.call("presenter.renew",marker)
+    let events = t.capture(marker)
+    check_events(events,t.generation,t.deadline,0,plane(B,1))
+    assert events[2].text("raw") == ack && t.status() == pending
+    (ack,pending)
+}
+
+// J3.6. No generation is part of the actual pixels. Reuse the same
+// frame number and digest to isolate the generation check on both sides
+// of the replacement ACK. All three packets travel on one ordered stream.
+priv fn replacement_ack(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = interpose(mut t,false)
+    let (old,prior) = pending_clue(mut t,mut first)
+    first.disconnect()
+    assert t.blank() == [blank_event()]
+    expect_stopped(mut t)
+    let second = interpose(mut t,false)
+    let (fresh,pending) = pending_clue(mut t,mut second)
+    assert prior.text("generation") != t.generation && old != fresh
+    assert json(old).s("generation",t.generation) == json(fresh)
+    second.inject(true,old)
+    let note = t.body("note:one").s("text","Still private")
+    let receipt = t.change("unrelated",obj().put("note:one",note),guards(["note:one","session:one"],"1"),false)
+    assert receipt.text("revision") == "2" && t.body("note:one") == note
+    assert t.status() == pending
+    event("old-before",pending)
+    second.inject(true,fresh)
+    t.quiet()
+    let shown = blank_status(t.token()).n("sequence",pending.num("sequence"))
+        .s("mode","running").s("liveKind","map").s("live",frame_digest(B)).n("frame",1)
+    assert t.status() == shown
+    second.inject(true,old)
+    t.quiet()
+    assert t.status() == shown && t.data.get("state.head").text("revision") == "2"
+    event("old-after",shown)
+    t.end_view()
+    second.disconnect()
+}
