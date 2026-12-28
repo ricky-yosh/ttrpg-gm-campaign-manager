@@ -329,7 +329,7 @@ dependency for outstanding work on the target you need.
 | J2-M.8 | [Paint and cancel at two zooms while preserving live map edits](../docs/architecture/map-art-checks.md#visible-map-editing) | accepted | J2-M.7 J2-M.1 J2-L.2 J3-M.4 | pending | [Mounted selection](dev-interactions.md#private-editors) · [Stroke preview](../pkg/gmmap/stroke_tests.blood) · Verify visible editing and CLI conflict on Mac |
 | J2-M.9 | [Measure large stacks and fill, resync and reopen a full terrain leaf](../docs/architecture/map-art-checks.md#visible-map-editing) | accepted | J2-M.8 | pending | - |
 | J3-M.3 | [Compare eligible artwork and invalidate stale layer order](../docs/architecture/map-art-checks.md#player-pixels) | accepted | J1-M.11 sink J1-M.14 | implemented | [Static delivery and Undo](layers25.md) · [PNG overlap](overlap25.md) · Repeat on Mac and the physical display. |
-| J3-M.4 | [Keep private paint, exposed ground and fog out of unapproved deliveries](../docs/architecture/map-art-checks.md#player-pixels) | accepted | J3-M.3 J1-M.13 | pending | [Linux tile pixels](seam25.md) · [Watermill underlay pairs](dev-interactions.md#generated-process-checks) · Publication orders, route loss and Mac open |
+| J3-M.4 | [Keep private paint, exposed ground and fog out of unapproved deliveries](../docs/architecture/map-art-checks.md#player-pixels) | accepted | J3-M.3 J1-M.13 | implemented | [Linux tile pixels and orders](seam25.md) · [Watermill underlay pairs](dev-interactions.md#generated-process-checks) · Repeat on Mac and physical display |
 
 ## Record previews and proposals
 

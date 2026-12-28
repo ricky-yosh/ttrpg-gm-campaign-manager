@@ -8,9 +8,8 @@ approved strip produced identical saved pixels with different provenance.
 A new clearance, review and Resume were required.
 
 Run `scripts/test.sh --trial reveal --case J3-M.4` with the
-[matched products](../tests/native/README.md). The [eight trials](../tests/native/seam_public.blood)
-use disposable maps with no markers. Change one variable at a time
-when interpreting the following comparisons.
+[matched products](../tests/native/README.md). The [eight raster trials](../tests/native/seam_public.blood) and [eight order trials](../tests/native/seam_order.blood)
+use disposable maps with no markers. Check the following cases.
 
 - Repeat the [tile-edge stroke](../docs/architecture/terrain.md#one-footprint-at-every-zoom).
   Compare the complete 256 × 128 preview, then the received frame.
@@ -41,6 +40,31 @@ and checked each swap, acknowledgement, Pause fence and final blank.
 At (127,9) it found green for the strip and RGB8 (188,0,187) for PNG.
 Fog covered the changed samples beyond x = 127.
 
-Keep publication races, display loss, [visible editing](../docs/architecture/map-art-checks.md#visible-map-editing),
+## Publication order and route loss
+
+Run the same selector. Cross a one-texel erasure with Publish and
+paused Resume. Repeat each order with the display connection cut.
+
+- The GM data reply is ready but unread. The owner must reject the stale
+  review and keep the prior frame.
+- The real receiver has swapped but its acknowledgement is withheld.
+  The edit cannot replace those pixels. A second decision must fail.
+  Release the receipt and require exactly the approved frame.
+- On loss require a final blank, stop, new generation and blank Start.
+  Reject the old proof and the edited leaf. Show a new frame only after
+  fresh review and Publish.
+
+With the same products, `6d45124e` matched 83 source hashes in
+`run-VzWxl7yq` (2,488 events) and 86 in `run-apcjLDsD` (23,345).
+The manifests record `5dff28ff-dirty`. All 80 reveal and 10 driver
+tests passed. The first attempt to hold a receipt blocked on a full
+observation pipe. Drain the [bounded observation buffer](../tests/native/capture.blood)
+before waiting. Check the original bytes in order with unchanged deadlines.
+Keep logs `order2`, `order3`, `orders-driver`, `orders-full`,
+`order-proof1`, `order-proof2` and `order-seam` under the prefix above.
+`verify-order25a.py` checked 12 generations and all eight erase receipts
+in each run. The eight raster trials also matched the earlier oracle.
+
+Keep [visible editing](../docs/architecture/map-art-checks.md#visible-map-editing),
 macOS and projector checks open. See [layer ordering](layers25.md) and
 [restoring transparent sources](overlap25.md).
