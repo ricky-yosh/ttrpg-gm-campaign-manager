@@ -1,0 +1,208 @@
+namespace trial;
+
+// J1-M.13. Build guards from records in the current epoch only.
+priv fn brush_versions(mut t: Trial, expected: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    // Reversal receipts include generated link guards. Compare those
+    // versions too, even though they are absent from the visible art rows.
+    let first = t.editor.get("state.changesSince")
+    assert first.yes("resyncRequired")
+    let versions = obj()
+    let bodies = obj()
+    for page in transfer(mut t.editor,first,false).pages {
+        for row in page.get("rows").list() {
+            let id = row.text("id")
+            assert !versions.has(id)
+            versions = versions.s(id,row.text("version"))
+            if id.starts_with("links") { continue }
+            let record = t.editor.call("record.get",by_id(id))
+            assert record.get("body") == row.get("body") && record.text("version") == row.text("version")
+            bodies = bodies.put(id,row.get("body"))
+        }
+    }
+    assert bodies == expected
+    versions
+}
+
+priv fn beyond_note(mut t: Trial, mut versions: J, fill: J, refs: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let before = art_rows(mut t)
+    let head = decimal(t.editor.get("state.head").text("revision"))
+    let request = art_request(t,versions,"new-pool",fill,refs)
+    let grant = t.control.call("access.grant",art_grant("terrain.paint",request,before,""))
+    let binding = grant.get("binding")
+    let peer = t.ordinary()
+    let _ = peer.call("hello",binding)
+    let args = art_alias("terrain.paint",request,t.root)
+    let caps = strings(binding.get("capabilities"))
+    let receipt = audit_cli(t,args,binding.raw(),caps,"")
+    assert receipt.yes("undoable") && receipt.text("revision") == "${head+1}"
+    let after = art_rows(mut t)
+    let right: Vec<str> = ["layer:right","tile:right_0_0","tile:right_1_0"]
+    assert after != before && after.only(right) == before.only(right)
+    checked_tiles(mut t,mut peer,receipt,after,before)
+    versions = versions.merge(receipt.get("versions"))
+    strip_read(mut t,versions,"left",.Blue,"new-pool")
+
+    // The brush grant cannot read or reverse the GM's unrelated note.
+    let previous = before.get("note:ford")
+    assert previous.text("session") == "session:ford" && previous.text("text") == "At dusk"
+    assert previous.text("visibility") == "private" && previous.get("shared") == array([]) && previous.get("links") == array([])
+    let note = previous.s("text","Keep the ferry in the morning")
+    let patch = obj().put("note:ford",note)
+    let expected = versions.only(["session:ford","note:ford"])
+    let unrelated = edit(t.binding,"morning",expected,patch)
+    let saved = t.editor.call("campaign.edit",unrelated)
+    assert saved.text("revision") == "${head+2}"
+    peer.deny("record.get",by_id("note:ford"),"access.denied")
+    denied(mut peer,"history.undo",reversal(t,"wrong-undo","morning"))
+    assert art_rows(mut t) == after.merge(patch)
+    let undo = art_reversal(t,mut peer,binding,"undo","new-pool")
+    assert undo.text("revision") == "${head+3}" && art_rows(mut t) == before.merge(patch)
+    checked_tiles(mut t,mut peer,undo,before,after)
+    versions = versions.merge(saved.get("versions")).merge(undo.get("versions"))
+    strip_read(mut t,versions,"left",.First,"undo-pool")
+    let redo = art_reversal(t,mut peer,binding,"redo",undo.text("key"))
+    assert redo.text("revision") == "${head+4}" && art_rows(mut t) == after.merge(patch)
+    checked_tiles(mut t,mut peer,redo,after,before)
+    versions = versions.merge(redo.get("versions"))
+    strip_read(mut t,versions,"left",.Blue,"redo-pool")
+    assert t.editor.call("record.get",by_id("note:ford")).text("version") == versions.text("note:ford")
+    assert audit_cli(t,args,binding.raw(),caps,"") == receipt
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(peer,"\n")
+    peer.close()
+    let _ = audit_cli(t,args,binding.raw(),caps,"access.denied")
+    assert t.editor.get("state.head").text("revision") == "${head+4}"
+    event("stroke-note",obj().n("paint",head+1).n("note",head+2).n("undo",head+3).n("redo",head+4))
+}
+
+priv fn paint_copy(mut t: Trial, baseline: J, prior: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let versions = brush_versions(mut t,baseline)
+    strip_read(mut t,versions,"left",.First,"restored-left")
+    strip_read(mut t,versions,"right",.First,"restored-right")
+    let blue = unhex(asset(1,1,"0000ff").data)
+    admit_source(mut t,mut versions,"source:pool","source:strip",blue,blue,1,1)
+    assert art_rows(mut t).only(baseline.keys()) == baseline
+    let fill = seam_stroke("layer:left").s("source","source:pool").n("diameter",512).n("softness",0)
+        .put("points",array([point(32768,16384)]))
+    let refs: Vec<str> = ["source:strip","tile:left_0_0","tile:left_1_0"]
+    beyond_note(mut t,mut versions,fill,refs)
+    refs.push("source:pool")
+    art_step(mut t,mut versions,"terrain.erase","pool-bank",seam_stroke("layer:left"),refs)
+    strip_read(mut t,versions,"left",.CutBlue,"cut-pool")
+    strip_read(mut t,versions,"right",.First,"untouched-right")
+    let head = t.editor.get("state.head")
+    let saved = art_rows(mut t)
+    assert brush_versions(mut t,saved) == versions
+    let stable: Vec<str> = ["layer:right","tile:right_0_0","tile:right_1_0","source:strip","session:ford"]
+    assert saved.only(stable) == baseline.only(stable)
+    assert saved.get("note:ford").text("text") == "Keep the ferry in the morning"
+    assert t.stop().is_empty()
+    assert restricted_reopen(mut t,prior) == head
+    assert brush_versions(mut t,saved) == versions
+    strip_read(mut t,versions,"left",.CutBlue,"offline-left")
+    strip_read(mut t,versions,"right",.First,"offline-right")
+}
+
+priv fn two_banks(mut t: Trial) -> (J,J,J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let map = extent(256,128).s("name","Watermill").n("fogWidth",2).n("fogHeight",1)
+    let rows = obj().put("map:mill",map).put("session:ford",obj().s("name","Crossing"))
+        .put("note:ford",obj().s("session","session:ford").s("text","At dusk"))
+    let versions = t.data.call("campaign.edit",seed_edit(t.binding,"original",rows)).get("versions")
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    let strip = unhex("50360a3320310a3235350aff000000ff000000ff")
+    admit_source(mut t,mut versions,"source:strip","",strip,strip,3,1)
+    for layer in ["left","right"] {
+        let id = "layer:$layer"
+        art_step(mut t,mut versions,"layer.create",layer,mill_layer(id,"terrain",layer),[])
+        let brush = seam_stroke(id).s("source","source:strip")
+        art_step(mut t,mut versions,"terrain.paint","paint-$layer",brush,["tile:${layer}_0_0","tile:${layer}_1_0"])
+        strip_read(mut t,versions,layer,.First,"original-$layer")
+    }
+    let baseline = art_rows(mut t)
+    let head = t.editor.get("state.head")
+    assert brush_versions(mut t,baseline) == versions
+    (baseline,versions,head)
+}
+
+// Outstanding proof remains in this process only. Neither restoring a new
+// epoch nor retaining the original campaign authorizes another connection.
+priv fn active_brush(mut t: Trial, baseline: J, versions: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let original = seam_stroke("layer:left").s("source","source:strip")
+    let request = art_request(t,versions,"dusk",original,["tile:left_0_0","tile:left_1_0"])
+    let grant = t.control.call("access.grant",art_grant("terrain.paint",request,baseline,""))
+    let binding = grant.get("binding")
+    let p = t.ordinary()
+    let _ = p.call("hello",binding)
+    assert strings(p.get("catalog.methods")).contains("terrain.paint")
+    p.close()
+    assert t.control.get("access.status").get("callers") == words([grant.text("caller")])
+    binding
+}
+
+priv fn restricted_reopen(mut t: Trial, old: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    t.attach_lab()
+    t.ensure_editor()
+    let status = t.control.get("access.status")
+    assert status.yes("restricted") && status.get("callers") == array([]) && !status.has("pipe")
+    let head = t.editor.get("state.head")
+    let _ = t.machine(["head"],"access.denied")
+    let stale = t.ordinary()
+    stale.deny("hello",old,"binding.mismatch")
+    stale.close()
+    let current = old.merge(t.binding.only(["packageId","nonce","campaign","epoch"]))
+    let replay = t.ordinary()
+    replay.deny("hello",current,"access.denied")
+    replay.close()
+    assert t.editor.get("state.head") == head && t.editor.get("history.status") == empty_history()
+    event("stroke-reopen",head.only(["revision","cutoff"]).put("restricted",flag(true)))
+    head
+}
+
+priv fn unchanged_banks(mut t: Trial, old: J, head: J, baseline: J, versions: J, label: str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    assert restricted_reopen(mut t,old) == head
+    assert art_rows(mut t) == baseline && brush_versions(mut t,baseline) == versions
+    strip_read(mut t,versions,"left",.First,"$label-left")
+    strip_read(mut t,versions,"right",.First,"$label-right")
+}
+
+priv fn stroke_fork(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let (baseline,versions,head) = two_banks(mut t)
+    let prior = active_brush(mut t,baseline,versions)
+    assert t.stop().is_empty()
+    let source = snapshot_files(t.path)
+    // Restore preserves the campaign ID. Independently seed another
+    // campaign with identical record IDs, brush bytes and leaf geometry.
+    let other = start_trial(nested(t.root,"second"),.Lab,true)
+    let (twin,guards,twinHead) = two_banks(mut other)
+    assert twinHead.text("campaign") != head.text("campaign") && twinHead.text("epoch") != head.text("epoch")
+    assert twin == baseline && guards == versions && inventory(other.path) == inventory(t.path)
+    assert other.stop().is_empty()
+    let untouched = snapshot_files(other.path)
+    let backup = "${t.root}/fork-backup.campaign"
+    // Each lab owner independently verifies its own fixed path and identity.
+    let root = nested(t.root,"ford")
+    dir("$root/state")
+    let dest = "$root/fixture.campaign"
+    offline(t.root,"backup",[t.path.clone(),backup.clone()],"")
+    let copy = snapshot_files(backup)
+    separate_copy(source,copy)
+    offline(t.root,"restore",[backup.clone(),dest.clone()],"")
+    let fork = Trial { root:root.clone(),path:dest.clone(),key:identity(dest),lab:t.lab.clone() }
+    let fresh = restricted_reopen(mut fork,prior)
+    assert fresh.text("campaign") == head.text("campaign") && fresh.text("epoch") != head.text("epoch")
+    assert fresh.text("revision") == head.text("revision") && fresh.text("cutoff") == head.text("revision")
+    assert fork.editor.call("receipt.get",by_key("paint-left")) == obj().put("receipt",J {})
+    assert brush_versions(mut fork,baseline) == versions
+    paint_copy(mut fork,baseline,prior)
+    assert fork.stop().is_empty()
+    assert snapshot_files(t.path) == source && snapshot_files(backup) == copy
+    assert snapshot_files(other.path) == untouched
+    unchanged_banks(mut other,prior,twinHead,twin,guards,"second")
+    assert other.stop().is_empty()
+    unchanged_banks(mut t,prior,head,baseline,versions,"source")
+    event("stroke-fork",obj().s("revision",head.text("revision")).n("tiles",4))
+}

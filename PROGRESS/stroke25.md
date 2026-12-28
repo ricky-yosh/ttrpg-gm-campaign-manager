@@ -36,5 +36,5 @@ Keep `dec28/studio/stroke-bytes25-` logs and `gm-qual25/build/evidence/native`.
   blends against separate full strokes.
 
 Check [delivery](seam25.md) separately. Repeat the oracle on Mac.
-J1-M.13 still needs the second campaign, later replacement texture,
-intervening note and remaining recovery and access cases.
+Check [J1-M.13](brush-copy25.md) for a second campaign, texture
+replacement, an unrelated note and remaining recovery and access cases.
