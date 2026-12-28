@@ -1,0 +1,115 @@
+namespace gmdata;
+
+priv fn check_live(mut f: Fixture) fails { contract.Problem } {
+    let binding = f.link.state.binding.clone()
+    check_release(mut f.link,f.client,binding,"live-1")?
+    assert !pending_for(f.link,0) && client.pending_key(f.client).is_empty()
+    assert !ready(f.link,f.client)
+    assert (try check_release(mut f.link,f.client,binding,"another")).is_err()
+    assert (try submit(mut f.link,mut f.client,.Call { method: "history.status", params: "{}" })).is_err()
+}
+
+test "J3-V.4 a Live receipt can predate a fresh watch but cannot precede the authenticated baseline" {
+    let f = fixture()
+    defer finish(move f)
+    let cold = pump(mut f.link,mut f.client,800,false)
+    assert (try check_release(mut f.link,f.client,cold.binding,"live-1")).is_err()
+    watch(mut f,4,Map.new())?
+    let baseline = answer(mut f,"activity.list",r#"{"groups":[],"cutoff":"0","more":false}"#,"")
+    assert baseline.ready && f.client.cache.cursor == 4
+    let wrong = baseline.binding.clone()
+    wrong.epoch = "wrong"
+    assert (try check_release(mut f.link,f.client,wrong,"live-1")).is_err()
+    wrong = baseline.binding.clone()
+    wrong.connection += 1
+    assert (try check_release(mut f.link,f.client,wrong,"live-1")).is_err()
+    for key in ["",std.text.repeat("x",129)] {
+        assert (try check_release(mut f.link,f.client,baseline.binding,key)).is_err()
+    }
+    client.edit(mut f.client,"npc:n7","newer typing")?
+    let drafts = f.client.drafts.clone()
+    check_live(mut f)?
+    let work = take(f,"receipt.get")
+    assert work.generation == 1 && work.params == r#"{"key":"live-1"}"#
+    let value = r#"{"receipt":{"key":"live-1","revision":"2","versions":{"token:t":"2"},"undoable":true}}"#
+    assert f.output.try_send(Event { generation: 1, method: "receipt.get", value }).is_ok()
+    let update = pump(mut f.link,mut f.client,1000,false)
+    assert update.ready && update.reply.is_none() && update.error.is_empty()
+    assert update.release is .Some(result) && result.key == "live-1" && result.revision == 2
+    assert f.client.cache.cursor == 4 && f.client.drafts == drafts && f.input.len() == 0
+    let again = pump(mut f.link,mut f.client,1001,false)
+    assert again.ready && again.release.is_none()
+    check_live(mut f)?
+    let missing = answer(mut f,"receipt.get",r#"{"receipt":null,"optional":true}"#,"")
+    assert missing.release is .Some(absent) && absent.key == "live-1" && absent.revision == 0
+    assert missing.ready && missing.reply.is_none() && f.client.drafts == drafts && f.input.len() == 0
+}
+
+test "J3-V.4 an uncertain editor is never borrowed for a release query" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    create(mut f)?
+    let binding = f.link.state.binding.clone()
+    assert (try check_release(mut f.link,f.client,binding,"live-1")).is_err()
+    let lost = answer(mut f,"campaign.edit","","write.uncertain")
+    assert !lost.ready && lost.release.is_none() && client.pending_key(f.client) == "save"
+    assert (try check_release(mut f.link,f.client,binding,"live-1")).is_err()
+    let _ = take(f,"close")
+    assert f.input.len() == 0 && f.link.state.pending.key == "save"
+}
+
+test "J3-V.4 lost or denied authority and malformed release replies cannot settle a marker" {
+    for reason in ["access.denied","ipc.closed","missing","other","zero","control"] {
+        let f = fixture()
+        defer finish(move f)
+        connect(mut f)?
+        check_live(mut f)?
+        let value = match reason {
+            "missing" => "{}"
+            "other" => r#"{"receipt":{"key":"wrong","revision":"1","versions":{"token:t":"1"},"undoable":true}}"#
+            "zero" => r#"{"receipt":{"key":"live-1","revision":"0","versions":{"token:t":"1"},"undoable":true}}"#
+            _ => r#"{"receipt":null}"#
+        }
+        let error = if reason == "access.denied" || reason == "ipc.closed" { reason.clone() } else { "" }
+        if reason == "control" { lost_control(mut f.link) }
+        let failed = answer(mut f,"receipt.get",value,error)
+        assert !failed.ready && failed.release.is_none() && failed.reply.is_none() && f.client.cache.stale
+        if reason == "access.denied" || reason == "control" { assert f.client.shielded }
+        let _ = take(f,"close")
+        assert f.input.len() == 0
+    }
+}
+
+test "J3-V.4 a recent release waits for the committed head and remains private across a dropped read" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let old = f.link.state.binding.clone()
+    check_live(mut f)?
+    let lost = answer(mut f,"receipt.get","","ipc.closed")
+    assert !lost.ready && lost.release.is_none()
+    let _ = take(f,"close")
+    f.time = 1601
+    let _ = pump(mut f.link,mut f.client,f.time,false)
+    watch(mut f,0,Map.new())?
+    let attached = answer(mut f,"activity.list",r#"{"groups":[],"cutoff":"0","more":false}"#,"")
+    assert attached.ready && attached.binding.connection == 2 && attached.release.is_none()
+    assert (try check_release(mut f.link,f.client,old,"live-1")).is_err()
+    check_live(mut f)?
+    assert f.output.try_send(Event { generation: 1, method: "receipt.get", value: r#"{"receipt":null}"# }).is_ok()
+    let value = r#"{"receipt":{"key":"live-1","revision":"1","versions":{"token:t":"1"},"undoable":true}}"#
+    let known = answer(mut f,"receipt.get",value,"")
+    assert !known.ready && known.release.is_none() && known.reply.is_none()
+    assert f.client.cache.cursor == 0 && f.client.cache.latest == 1
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("token:t",contract.Row { id: "token:t", version: "1", body: r#"{"x":2,"y":0}"# })
+    let stream = sync.stream()
+    let request = sync.Request { binding: attached.binding.clone(), allowed: true, nowMs: 1602 }
+    let part = sync.start(mut stream,request,false,sync.Cursor {},1,0,rows,[],sync.Limits {})?
+    let installed = answer(mut f,"state.changesSince",std.json.encode(part),"")
+    assert installed.release is .Some(result) && result.key == "live-1" && result.revision == 1
+    assert f.client.cache.cursor == 1 && installed.reply.is_none() && !pending_for(f.link,0)
+    let _ = take(f,"activity.list")
+    assert f.input.len() == 0
+}
