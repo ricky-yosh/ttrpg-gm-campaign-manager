@@ -235,6 +235,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
         if name.starts_with("group-") { group_scene(scene,name)? }
+        if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("history-") { history_scene(scene,name)? }
         if name == "record-overlap" || name == "record-accepted" {
             let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
@@ -353,6 +354,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
 priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
     if name.starts_with("group-") { return linked_frame(s,observation) }
+    if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("history-") { return history_frame(s,observation) }
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
@@ -471,6 +473,10 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 saved = .Some(client.input(s.c,s.active))
             }
             if name.starts_with("history-") && (drafts != s.c.drafts || saved != .Some(client.input(s.c,s.active))) {
+                fail issue("probe.draft-$name")
+            }
+            if name == "turn-again" { drafts = s.c.drafts.clone() }
+            if (name == "turn-conflict" || name == "turn-retained") && drafts != s.c.drafts {
                 fail issue("probe.draft-$name")
             }
             if name == "group-note" {

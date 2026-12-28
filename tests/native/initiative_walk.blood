@@ -1,0 +1,57 @@
+namespace trial;
+
+priv fn advanced_turn() -> J {
+    let fight = encounter(1,"Prone")
+    let people = fight.get("participants")
+    let first = people.at(1).s("token","token:ash").put("conditions",words(["Slowed"]))
+    fight.put("participants",array([first,people.at(0)]))
+}
+
+priv fn initiative_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let image = gate_image()
+    assert t.cli("media.put",image) == image.only(["digest"])
+    let records = gate_scene()
+    let scout = records.get("token:guard").s("target","npc:ash").n("x",0).s("label","Scout")
+    let fixture = records.put("token:ash",scout).put("token:other",scout.s("map","map:other"))
+    let refs = scene_guards()
+    refs.push("linksmap:other")
+    let (before,_,_) = t.seed(fixture,refs)
+    visible_steps(mut t,"turn-start",["turn-first","turn-ordered","turn-choose","turn-initiative","turn-condition","turn-advanced"])
+    assert t.state() == before
+    visible_steps(mut t,"turn-save",["turn-saved","turn-again"])
+    let after = t.state()
+    let expected = obj()
+    let changes = with_references(obj().put("encounter:gate",advanced_turn()),["linkstoken:ash"])
+    for id in changes.keys() { expected = expected.put(id,row(id,changes.get(id)).s("version","2")) }
+    let rows = before.get("rows")
+    assert after.get("rows") == rows.merge(expected) && after.get("head") == before.get("head").s("revision","2")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && group.text("revision") == "2" && group.text("actor") == "human"
+    assert group.text("method") == "campaign.edit" && group.text("origin") == "gm"
+    let seen = Set.new<str>()
+    for change in group.get("changes").list() {
+        let id = change.get("after").text("id")
+        assert seen.insert(id.clone()) && expected.has(id) && change.get("after") == expected.get(id)
+        assert change.get("before") == rows.or(id,row(id,J {}).s("version","0"))
+    }
+    assert seen.len() == 2 && after.get("stacks") == stacks(["seed",key.clone()],[])
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    let rename = obj().put("npc:ash",named("Ash Grey"))
+    let (renamed,_) = t.commit(after,"campaign.edit",edit(t.binding,"rename",guards(["npc:ash"],"1"),rename),rename)
+    visible_steps(mut t,"turn-stale",["turn-conflict","turn-retained"])
+    assert t.state() == renamed
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == renamed.put("stacks",empty_history())
+    assert t.cli("record.get",by_id("encounter:gate")).get("body") == advanced_turn()
+    event("initiative-window",obj().put("visible",flag(visible)).s("group",key).s("reopened","3").n("changed",seen.len()))
+    assert t.stop().is_empty()
+}

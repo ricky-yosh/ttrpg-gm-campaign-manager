@@ -1,0 +1,88 @@
+namespace desktop;
+
+// One private encounter draft, one Save. Keep the stale turn open when
+// an ordinary peer changes an actor on which the encounter depends.
+priv fn initiative_walk() -> Vec<WalkPhase> {
+    let root = records_root()
+    let nav = root.child("browser")
+    let index = nav.child("index")
+    let select = index.child("encounter:gate").child("action")
+    let record = root.child("encounter:gate")
+    let body = record.child("body")
+    let save = record.child("status").child("actions").child("save")
+    [
+        WalkPhase { name:"turn-start", actions:[
+            .Until(1), .Click(select), .Click(body.child("mode")), .Capture("turn-first"),
+            .Click(body.child("mode")),
+            .Click(body.child("order/npc:river").child("down")), .Capture("turn-ordered"),
+            .Click(body.child("token/npc:ash")), .Capture("turn-choose"),
+            .Click(nav.child("picker").child("token:ash").child("action")),
+            .Click(body.child("mode")), .Capture("turn-initiative"),
+            .Click(body.child("add/npc:ash")), .Type("Slowed"), .Capture("turn-condition"),
+            .Click(body.child("next")), .Capture("turn-advanced"),
+        ] },
+        WalkPhase { name:"turn-save", actions:[
+            .Save(save,2), .Capture("turn-saved"),
+            // Saving keeps initiative mounted, including the conditions.
+            .Click(body.child("next")), .Capture("turn-again"),
+        ] },
+        WalkPhase { name:"turn-stale", actions:[
+            .Until(3), .Capture("turn-conflict"), .Click(save), .Capture("turn-retained"),
+        ] },
+    ]
+}
+
+priv fn initiative_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = records_root()
+    let record = root.child("encounter:gate")
+    let body = record.child("body")
+    if name == "turn-choose" {
+        let picker = root.child("browser").child("picker")
+        if scene.control(picker.child("token:ash").child("action")).is_none() ||
+            scene.control(picker.child("token:other").child("action")).is_some() ||
+            scene.control(picker.child("token:guard").child("action")).is_some() { fail issue("probe.token-set") }
+    }
+    // Read actual UTF-8 names. The SDK speech simulator maps every
+    // non-ASCII byte (including the separator) to a question mark.
+    let active = accessible(scene,body.child("current").child("action"))
+    let nowRiver = name == "turn-advanced" || name == "turn-saved"
+    if !active.contains(if nowRiver { "River" } else { "Ash" }) { fail issue("probe.current-$name") }
+    let ash = accessible(scene,body.child("actor/npc:ash").child("action"))
+    let river = accessible(scene,body.child("actor/npc:river").child("action"))
+    // Inspect both participants in the compact list. The editor
+    // scrolls and only its first actor is above the fold.
+    if name == "turn-first" {
+        if !ash.contains("2 · Ash") || !river.contains("1 · River") { fail issue("probe.initial-order") }
+    } else if !ash.contains("1 · ") { fail issue("probe.first-$name") }
+    if name != "turn-first" && name != "turn-ordered" && name != "turn-choose" {
+        if !river.contains("2 · River") || !river.contains("Prone") || river.contains("Slowed") || ash.contains("Prone") ||
+            ash.contains("Slowed") != (name != "turn-initiative") || ash.contains("HP") || river.contains("HP") ||
+            scene.control(body.child("stats/npc:ash").child("line/0")).is_some() {
+            fail issue("probe.conditions-$name")
+        }
+    }
+    if name == "turn-conflict" || name == "turn-retained" {
+        let status = record.child("status")
+        if !scene.a11y.speak(status.child("reason")).contains("Conflict. Compare before saving.") ||
+            !scene.a11y.speak(status.child("actions").child("save")).contains("dimmed") ||
+            scene.control(status.child("actions").child("save")).is_some() { fail issue("probe.turn-stale") }
+    }
+}
+
+priv fn initiative_frame(s: State, sample: WalkObservation) -> bool {
+    if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" ||
+        gmforms.selected(s.forms) != "encounter:gate" || client.pending_for(s.c,s.active) ||
+        s.privateCall.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    let name = sample.frame
+    if name == "turn-first" || name == "turn-saved" {
+        return sample.draftCount == 0 && sample.revision == (if name == "turn-first" { 1u64 } else { 2u64 })
+    }
+    let .Some(draft) = client.draft(s.c,s.active,"encounter:gate") else { return false }
+    if sample.draftCount != 1 || draft.incoming.is_some() || !draft.local.contains("HP 8") ||
+        !draft.local.contains("HP 12") || !draft.local.contains("Prone") { return false }
+    if name == "turn-again" || name == "turn-conflict" || name == "turn-retained" {
+        return draft.base.version == "2" && draft.local.contains("Slowed") && draft.local.contains("token:ash") &&
+            sample.revision == (if name == "turn-again" { 2u64 } else { 3u64 })
+    }
+    draft.base.version == "1" && sample.revision == 1
+}

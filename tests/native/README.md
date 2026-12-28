@@ -100,6 +100,8 @@ through the release owner on Linux. The test-only window runs headless.
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md).
 
+Use `--case initiative` for [the encounter picker and Save](../../PROGRESS/initiative25.md).
+
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
 a locked move. Reorder, Undo and Redo must change exactly the expected
@@ -212,6 +214,10 @@ Use `--case history-window` to [review a reversal](../gm/reversals.blood)
 before the [regular CLI](reversals.blood) changes the head. Confirm
 while the window still shows the old revision. Inspect cancellation,
 the conflict, fresh review, the draft and the reopened owner separately.
+
+Use `--case initiative` for [reorder, token and conditions](../gm/initiative_walk.blood).
+Check the private draft and disabled Save after a concurrent [actor
+rename](initiative_walk.blood), then reopen the saved encounter.
 
 Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
 [Open the unsaved item](../gm/linked_save.blood) and return to the note.
