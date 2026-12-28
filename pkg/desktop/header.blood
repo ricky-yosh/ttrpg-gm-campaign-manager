@@ -66,6 +66,7 @@ priv fn status_height(s: State, t: gmstyle.Theme) -> f32 {
 // The two rules frame the whole workspace. Navigation, Activity and tab
 // targets must share this same origin even during a large-text session.
 priv fn workspace_insets(s: State) -> ui.Insets {
+    if canvas_focus(s) { return ui.Insets.zero() }
     let t = layout_theme(s)
     let session = if session_bar(s) { session_height(t) } else { 0.0 }
     ui.Insets { top: header_height(t) + 1.0 + session, bottom: status_height(s, t) + 1.0 }

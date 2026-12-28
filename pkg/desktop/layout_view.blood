@@ -47,7 +47,7 @@ priv fn layout_bounds(s: State, editor: u64) -> Option<gmlayout.Rect> {
     let (area, _) = layout_regions(s, t)
     for tile in gmlayout.visible(s.layout, area, s.arrange.resize) {
         for p in s.layout.tree.panes {
-            if p.id == tile.id && p.active == editor { return .Some(layout_body(t, tile.bounds)) }
+            if p.id == tile.id && p.active == editor { return .Some(if canvas_focus(s) { tile.bounds } else { layout_body(t, tile.bounds) }) }
         }
     }
     .None
@@ -479,7 +479,8 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
         }
         for p in s.layout.tree.panes {
             if p.id != tile.id { continue }
-            let body = document_area(s,p.active,layout_body(t, tile.bounds))
+            let quiet = canvas_focus(s)
+            let body = if quiet { tile.bounds } else { document_area(s,p.active,layout_body(t, tile.bounds)) }
             let place = v.open_col_at("place", p.active, layout_place(body))
             v.col("editor", ui.Box.fill().with_style(surface)) { mut v =>
                 if p.active == 0 {
@@ -488,7 +489,7 @@ priv fn layout_draw(s: State, mut v: ui.View<Msg>) {
             }
             v.end(move place)
             if covered { cover_menu_background(mut v) }
-            layout_tabs(s, t, p, tile.bounds, mut v)
+            if !quiet { layout_tabs(s, t, p, tile.bounds, mut v) }
             if covered { cover_menu_background(mut v) }
         }
     }

@@ -96,7 +96,10 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             navigate(mut s, pane)
         }
         .Layout(m) => layout_update(mut s, move m, mut cmds)
-        .Find => cmds.focus(query_id())
+        .Find => {
+            if s.hosts.dispatch.host == 1 && canvas_focus(s) { s.focusSearch = true }
+            cmds.focus(query_id())
+        }
         .Recent => {
             let t = s.hosts.dispatch
             if t.host > 1 {
@@ -118,6 +121,7 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
         }
         .Run => {
             if s.hosts.dispatch.host > 1 { run_side(mut s, mut cmds); return }
+            s.focusSearch = false
             let command = search(s)
             if layout_run(mut s, command, mut cmds) { s.query.set("") }
             else { run_search(mut s, mut cmds) }
@@ -160,6 +164,12 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
+            if m is .Input(e) && canvas_focus(s) &&
+                e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
+                focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {
+                if !gmmap.focus_idle(s.board) { gmmap.cancel(mut s.board) }
+                return
+            }
             if live_input(mut s, m)? { return }
             if m is .Choose(.Author) { s.authoring = true; display_plan(mut s) }
             let effect = gmmap.update(mut s.board, mut s.c, s.ctx, move m)?
@@ -223,6 +233,15 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             }
             if layout_cancel(mut s, mut cmds) || cancel_presenter(mut s, mut cmds) ||
                 proposal_cancel(mut s, mut cmds) { return }
+            if s.hosts.dispatch.host == 1 && canvas_focus(s) && !layout_composing(s) && gmmap.focus_idle(s.board) {
+                if s.focusSearch || !s.query.value.is_empty() {
+                    s.focusSearch = false
+                    s.query.set("")
+                    cmds.focus(focus_canvas_id(s))
+                } else { layout_update(mut s, .Focus, mut cmds) }
+                return
+            }
+            if s.hosts.dispatch.host == 1 && !layout_composing(s) { s.focusSearch = false }
             cancel(mut s)
         }
         .Back => back(mut s, mut cmds)

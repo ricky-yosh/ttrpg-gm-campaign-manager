@@ -35,6 +35,14 @@ and the ten driver tests. The earlier manifest binds only part of the
 staged source. `dec28/visual/private-edit25a/recording.mp4` shows
 captured steps with runner intervals, without native timing credit.
 
+With [complete package fingerprints](trial-inputs25.md), `f967619b`
+repeated private editing, Maximize, Plans and grouped Save on the
+same release build. All four passed in
+`gm-window25/build/evidence/native/run-BrFcmP9L`. Checked 1,532 source
+hashes, 352 interactions, 101 PNGs and 28 checkpoints. Also passed
+267 desktop, Map and Activity tests. See
+`dec28/studio/join-focus-edit25-{walk1,walkproof1,wrap1,names1}.log`.
+
 Compare `sheets/activity-edit25a.jpg` and `sheets/mara-conflict25a.jpg`
 under the same visual directory against [UX-41 and UX-45](../docs/design/ux-activity.md).
 Keep [sibling conflicts](../docs/architecture/workspace-checks.md#editors),

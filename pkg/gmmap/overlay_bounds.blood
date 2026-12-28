@@ -63,12 +63,14 @@ priv fn notice_rect(s: State, c: client.State) -> ui.Rect {
     let left = if zoom.w > 0.0 && zoom.y == pad { zoom.right() + pad } else { pad }
     let width = std.f32.min(sheet_width(s), s.width - pad - left)
     let height: f32 = if width < 224.0 * scale { 108.0 } else { 68.0 }
-    ui.Rect.new(s.width - pad - width, pad, width, height * scale)
+    let top = if s.quietCanvas { s.height - pad - height * scale } else { pad }
+    ui.Rect.new(s.width - pad - width, top, width, height * scale)
 }
 
 priv fn overlay_rects(s: State, c: client.State) -> [ui.Rect; 3] {
     if !over_map(s) { return [ui.Rect.zero(), ui.Rect.zero(), ui.Rect.zero()] }
     let notice = notice_rect(s, c)
+    if s.quietCanvas { return [ui.Rect.zero(), ui.Rect.zero(), notice] }
     [tool_rect(s), zoom_rect(s), if notice.w > 0.0 { notice } else { sheet_rect(s) }]
 }
 

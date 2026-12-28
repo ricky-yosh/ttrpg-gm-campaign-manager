@@ -57,6 +57,7 @@ pub struct State {
     height: f32 = 380.0,
     access: client.EditorAccess = .Ready,
     vertical: bool = false,
+    quietCanvas: bool = false,
     more: bool = false,
     grid: bool = true,
     tool: Tool = .Move,

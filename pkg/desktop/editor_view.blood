@@ -45,6 +45,7 @@ priv struct EditorMount {
     // Detached editors have no primary window strip.
     strip: Option<bool>,
     inspecting: bool = false,
+    quiet: bool = false,
 }
 
 priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
@@ -61,7 +62,7 @@ priv fn prepare_editor(mount: EditorMount, body: Body, t: gmstyle.Theme,
         else if body.plans { std.num.max(1.0, (side - body.gap) * 0.5) }
         else { side }
     gmforms.configure(mut forms, t, fw, fh)
-    gmmap.configure_shell(mut board, t, body.w, body.h, mount.strip)
+    gmmap.configure_shell(mut board, t, body.w, body.h, mount.strip, mount.quiet)
 }
 
 /// Recompute geometry from the actual pane on each host. The editor ID
@@ -85,6 +86,7 @@ priv fn resize(mut s: State) {
         if id == s.active {
             let document = document_area(s,id,area)
             mount.inspecting = document.w < area.w
+            mount.quiet = primary && canvas_focus(s)
             let body = body_size(t, document.w, document.h, s.tab, s.notes, s.authoring)
             prepare_editor(mount, body, t, mut s.forms, mut s.board)
         } else if s.editors.remove(id) is .Some(e) {
