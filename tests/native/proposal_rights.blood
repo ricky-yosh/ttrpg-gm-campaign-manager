@@ -1,0 +1,126 @@
+namespace trial;
+
+// Bind discovery and the entire mutation path to one delegated caller.
+// The descriptor is public. Never put the secret binding in argv or events.
+priv fn proposal_grant(writer: bool) -> J {
+    let op = if writer { "record.write" } else { "record.propose" }
+    let grants: Vec<str> = ["catalog","state.read","record.read",op.clone()]
+    if writer { grants.push("state.write") }
+    let rules: Vec<J> = [access_rule("record.read","npc:mara"),access_rule(op,"npc:mara").s("field","text")]
+    obj().put("capabilities",words(grants)).put("rules",array(rules))
+}
+
+priv fn proposal_catalog(t: Trial, mut p: Peer, binding: J, writer: bool) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let grants = strings(binding.get("capabilities"))
+    let _ = p.call("hello",binding)
+    let cli = audit_cli(t,["--help"],binding.raw(),grants,"")
+    assert p.get("catalog.methods") == cli.get("methods")
+    let methods = strings(cli.get("methods"))
+    let visible = if writer { "campaign.edit" } else { "proposal.submit" }
+    assert methods.contains(visible)
+    for method in ["proposal.inbox","proposal.review","proposal.reject","proposal.accept",
+        "presenter.publish","map.apply","gm.launch","access.grant"] {
+        assert !methods.contains(method)
+        p.deny("catalog.describe",obj().s("method",method),"method.not_found")
+        denied(mut p,method,obj())
+    }
+    for method in ["proposal.submit","proposal.get","proposal.receipt","proposal.replace","proposal.withdraw"] {
+        assert methods.contains(method) != writer
+    }
+    assert methods.contains("campaign.edit") == writer
+    let hidden = if writer { "proposal.submit" } else { "campaign.edit" }
+    p.deny("catalog.describe",obj().s("method",hidden),"method.not_found")
+    let spec = p.call("catalog.describe",obj().s("method",visible))
+    assert audit_cli(t,["describe",visible],binding.raw(),grants,"") == spec
+    spec.get("params")
+}
+
+priv fn proposal_rights_trial(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.disconnect()
+    t.ensure_editor()
+    let locked = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    assert locked.yes("restricted")
+    let original = t.editor.call("record.get",by_id("npc:mara"))
+    let stack = t.editor.get("history.status")
+    let grant = t.control.call("access.grant",proposal_grant(false))
+    let b = grant.get("binding")
+    let rights = strings(b.get("capabilities"))
+    let author = t.ordinary()
+    let schema = proposal_catalog(t,mut author,b,false)
+    let request = ordinary_offer(b,"only-offer","1")
+    assert valid(schema,request) && !valid(schema,request.put("changes",obj()))
+    let update = original.get("body").s("text","Direct writer")
+    let direct = edit(b,"only-direct",guards(["npc:mara"],"1"),obj().put("npc:mara",update))
+    denied(mut author,"campaign.edit",direct)
+    let _ = audit_cli(t,["edit",direct.raw()],b.raw(),rights,"access.denied")
+    denied(mut author,"proposal.submit",request.put("changes",obj().s("name","Not granted")))
+    denied(mut author,"proposal.submit",request.s("epoch","not-current"))
+    author.deny("proposal.submit",request.s("actor","gm"),"invalid.params")
+    denied(mut author,"campaign.edit",direct.s("actor","human"))
+    let saved = audit_cli(t,["proposal","submit",request.raw()],b.raw(),rights,"")
+    assert saved.text("outcome") == "pending" && saved.text("version") == "1"
+    assert author.call("proposal.submit",request) == saved
+    assert author.call("proposal.receipt",by_key("only-offer")) == saved
+    let id = saved.only(["offer"])
+    let second = t.control.call("access.grant",proposal_grant(false))
+    let other = t.ordinary()
+    let _ = other.call("hello",second.get("binding"))
+    let random = obj().s("offer","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert refused(mut other,"proposal.get",id,"record.missing") ==
+        refused(mut other,"proposal.get",random,"record.missing")
+    denied(mut other,"proposal.receipt",by_key("only-offer"))
+    denied(mut other,"proposal.submit",request)
+    for guess in [id.clone(),random] {
+        let reference = guess.s("version","1")
+        let replace = request.s("key","replace-other").merge(reference)
+        let withdraw = decision(b,"withdraw-other",reference)
+        let _ = refused(mut other,"proposal.replace",replace,"record.missing")
+        let _ = refused(mut other,"proposal.withdraw",withdraw,"record.missing")
+    }
+    let reviewed = t.control.call("proposal.review",choose_fields(saved))
+    assert reviewed.get("fields").at(0).text("proposed") == "Head miller"
+    let accept = acceptance(t.binding,"after-revoke",reviewed)
+    denied(mut author,"proposal.accept",accept)
+    denied(mut other,"proposal.accept",accept)
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    expect_closed(author,"\n")
+    author.close()
+    t.control.deny("proposal.accept",accept,"conflict.version")
+    let blocked = t.control.call("proposal.review",choose_fields(saved))
+    assert blocked.get("summary").yes("blocked") && blocked.get("fields").len() == 0
+    assert blocked.text("review").is_empty() && blocked.text("digest").is_empty() && !blocked.raw().contains("Head miller")
+    let _ = audit_cli(t,["proposal","submit",request.raw()],b.raw(),rights,"access.denied")
+    let _ = audit_cli(t,["proposal","receipt","only-offer"],b.raw(),rights,"access.denied")
+    let stale = t.ordinary()
+    stale.deny("hello",b,"access.denied")
+    stale.close()
+    other.deny("proposal.get",id,"record.missing")
+    other.close()
+    assert t.editor.call("record.get",by_id("npc:mara")) == original
+    assert t.editor.get("history.status") == stack && t.editor.get("state.head").text("revision") == "1"
+    let reject = decision(t.binding,"reject-revoked",saved)
+    assert t.control.call("proposal.reject",reject).text("outcome") == "rejected"
+    let writer = t.control.call("access.grant",proposal_grant(true)).get("binding")
+    let peer = t.ordinary()
+    let editSchema = proposal_catalog(t,mut peer,writer,true)
+    denied(mut peer,"proposal.submit",request.s("key","wrong-role"))
+    assert valid(editSchema,direct)
+    let receipt = audit_cli(t,["edit",direct.raw()],writer.raw(),strings(writer.get("capabilities")),"")
+    assert receipt.text("revision") == "2" && peer.call("campaign.edit",direct) == receipt
+    assert t.editor.call("record.get",by_id("npc:mara")).get("body") == update
+    assert t.editor.get("state.head").text("revision") == "2"
+    peer.close()
+    // The ordinary bridge must remain denied when this policy reopens.
+    assert t.stop().is_empty()
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted")
+    let _ = t.machine(["head"],"access.denied")
+    assert t.editor.call("record.get",by_id("npc:mara")).get("body") == update
+    assert t.editor.get("state.head").text("revision") == "2"
+    assert t.control.get("proposal.inbox").get("offers").len() == 0
+    let _ = audit_cli(t,["edit",direct.raw()],writer.raw(),strings(writer.get("capabilities")),"access.denied")
+    assert t.editor.get("state.head").text("revision") == "2"
+    event("J2-R.1 grants",obj().n("reviewed",1).n("revoked",1).n("accepted",0).n("direct",1))
+}

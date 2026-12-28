@@ -55,7 +55,7 @@ priv fn cases(suite: str) -> Vec<str> {
         "recovery" => recovery_cases(),
         "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
         "campaign" => campaign_cases(),
-        "proposals" => ["lifecycle","decision","relations","recovery","scope","capacity","player","control-loss","record-review"],
+        "proposals" => ["lifecycle","decision","relations","recovery","scope","grants","capacity","player","control-loss","record-review"],
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
         "media" => ["transfer","readers","staged","backup","png","jpeg","ppm","alpha-overlap"],
         "collection" => ["cleanup-and-rollback"],

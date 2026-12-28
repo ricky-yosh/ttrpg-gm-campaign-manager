@@ -52,7 +52,7 @@ smoke and distribution checks to this checkout’s own builds.
 | [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
 | [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
-| [proposals](proposals.blood) | Ordinary record offers, trusted field decisions, [control loss](../../PROGRESS/proposal-loss25.md), owner restart, rollback and lost replies |
+| [proposals](proposals.blood) | [Scoped offers and direct edits](../../PROGRESS/offer-rights25.md), trusted field decisions, [control loss](../../PROGRESS/proposal-loss25.md), owner restart, rollback and lost replies |
 | [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [independent readers](read_cut.blood), [placement retries](../../PROGRESS/placement-cut25.md), [upload revocation](source_cut.blood), [worker revocation](raster_cut.blood), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |

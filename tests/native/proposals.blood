@@ -243,6 +243,7 @@ priv fn proposal_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env
         "relations" => proposal_relations(mut t)
         "recovery" => proposal_recovery(mut t)
         "scope" => proposal_scopes(mut t)
+        "grants" => proposal_rights_trial(mut t)
         "capacity" => proposal_capacity(mut t)
         "player" => proposal_player(mut t)
         "control-loss" => proposal_control_loss(mut t)
