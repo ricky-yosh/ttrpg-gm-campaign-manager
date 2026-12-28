@@ -100,7 +100,7 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
 }
 
 priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
-    mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, style: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let a = "0000ff0000ff0000ff0000ff"
@@ -123,7 +123,13 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     }
     held_stage(mut r,mut s,mut channel,mut link,2,"map:b",b,"")?
     let reviewed = s.table.current.clone()
-    let finish = held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
+    let finish = if style {
+        held_style(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
+    } else {
+        held_edit(mut driver,mut r,mut s,mut channel,mut link,begin,a,b)?
+    }
+    // A split creates a new editor with its own display controls.
+    start = layout_parent(s.active).child("workspace").child("display").child("start")
     mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("blank"),true)?
     if s.table.current != reviewed || !held_pixels(s.table.live,s.table.current.live,a) || !held_pixels(s.table.next,s.table.current.digest,b) ||
         !(s.press is .Some(p) && p.action is .Blank) { fail issue("held.boundary") }

@@ -44,7 +44,7 @@ priv fn held_frames(events: Vec<J>, leases: J) needs { OS } {
     assert phase == 7 && i+1 == events.len() && events[i] == blank_event()
 }
 
-priv fn held_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn held_window_trial(root: str, style: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     // The fixture GM approves two synthetic public sources. Close that
     // owner completely before starting the real mounted GM on the same synthetic package.
@@ -59,7 +59,7 @@ priv fn held_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     t.launch()
     assert t.snapshot() == before
     t.attach_receiver()
-    assert t.control.get("window.hold") == obj()
+    assert t.control.get(if style { "window.style" } else { "window.hold" }) == obj()
     let movePin = mutation(t.binding,"move",guards(["pin:mill","map:ford"],"2"))
         .s("actor","agent").s("id","pin:mill").s("map","map:ford").merge(point(180,120))
     let receipt = t.cli("pin.move",movePin)
@@ -67,6 +67,13 @@ priv fn held_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let leases = t.control.get("window.republish")
     held_frames(t.blank(),leases)
     event("window-review-leases",leases)
+    if style {
+        for step in ["control","shared","local","pin"] {
+            let rev = if step == "pin" { "3" } else { "2" }
+            let item = obj().s("frame","style-$step").s("revision",rev).n("pixelWidth",1180).n("pixelHeight",760)
+            event("gm-interaction",gm_frame(item))
+        }
+    }
     let final = t.snapshot()
     let pin = before.get("pin:mill")
     let moved = pin.s("version","3").put("body",pin.get("body").merge(point(180,120)))

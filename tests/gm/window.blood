@@ -352,6 +352,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
     defer { ipc.abort(mut channel) }
     let s = initial("/", vault.nonce())
@@ -365,8 +366,8 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return
     }
-    if std.os.linux() && command.method == "window.hold" {
-        held_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
+    if std.os.linux() && (command.method == "window.hold" || command.method == "window.style") {
+        held_window(mut driver, mut r, mut s, mut channel, mut link, command.id, command.method == "window.style")?
         return
     }
     if command.method != "window.edit" { fail issue("probe.sequence") }
