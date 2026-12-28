@@ -28,6 +28,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Can a stale ACK confirm a replacement? | [Same frame and digest](replacement25.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
+| What if artwork removal fails after unlink? | [Settings and recovery](cleanup25.md) |
 | Can the GM save a turn and conditions together? | [Encounter and stale actor](initiative25.md) |
 | Can the GM save just the linked drafts? | [One grouped receipt](linked-save25.md) |
 | Where do links go while reading? | [Session reading](session-page25.md) · [Edit](edit-page25.md) · [Split resize](prose25.md) |

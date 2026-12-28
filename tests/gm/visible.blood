@@ -80,7 +80,10 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     let phases = if first.method == "window.record-preview" { record_walk() }
         else if first.method == "window.group-note" { linked_save_walk() }
         else if first.method == "window.history-draft" { reversal_walk() }
-        else if first.method == "window.turn-start" { initiative_walk() } else { walk() }
+        else if first.method == "window.turn-start" { initiative_walk() }
+        else if first.method == "window.art-clean-open" || first.method == "window.art-loss-open" {
+                artwork_walk(first.method == "window.art-loss-open")
+            } else { walk() }
     run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move first,phases)?
 }
 

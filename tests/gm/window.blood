@@ -380,7 +380,8 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
     }
     if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.group-note" ||
         command.method == "window.history-draft" ||
-        command.method == "window.turn-start") {
+        command.method == "window.turn-start" ||
+        command.method == "window.art-clean-open" || command.method == "window.art-loss-open") {
         let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("walk.directory")
         if !directory.contains("/build/evidence/native/run-") { fail issue("walk.directory") }
         // A headless host has no OS activation. Deliver focus through
@@ -392,7 +393,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         if !mounted || !queued { fail issue("walk.focus") }
         let phases = if command.method == "window.group-note" { linked_save_walk() }
             else if command.method == "window.history-draft" { reversal_walk() }
-            else if command.method == "window.turn-start" { initiative_walk() } else { record_walk() }
+            else if command.method == "window.turn-start" { initiative_walk() }
+            else if command.method == "window.art-clean-open" || command.method == "window.art-loss-open" {
+                artwork_walk(command.method == "window.art-loss-open")
+            } else { record_walk() }
         run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move command,phases)?
         return
     }

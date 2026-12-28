@@ -86,6 +86,12 @@ mode=${1:-}
 run_trial() (
     driver="$TRIAL_BIN/trial"
     case ${1:-} in
+        gm-offscreen|gm-visible)
+            case " $* " in
+                " gm-offscreen "|" gm-visible "|*" --case artwork-loss "*) scripts/trial-probe.sh collection ;;
+            esac ;;
+    esac
+    case ${1:-} in
         gm-offscreen)
             case " $* " in
                 " gm-offscreen "|*" --case watch-overflow "*) scripts/trial-probe.sh pressure-owner ;;

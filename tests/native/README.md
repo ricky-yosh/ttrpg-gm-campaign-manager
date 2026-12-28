@@ -101,6 +101,7 @@ Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md)
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md).
 
 Use `--case initiative` for [the encounter picker and Save](../../PROGRESS/initiative25.md).
+Use `--case artwork-clean --case artwork-loss` for [Settings cleanup](../../PROGRESS/cleanup25.md).
 
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
@@ -214,6 +215,11 @@ Use `--case history-window` to [review a reversal](../gm/reversals.blood)
 before the [regular CLI](reversals.blood) changes the head. Confirm
 while the window still shows the old revision. Inspect cancellation,
 the conflict, fresh review, the draft and the reopened owner separately.
+
+Use `--case artwork-clean --case artwork-loss` to [cancel and confirm
+removal](../gm/artwork.blood). The [driver](artwork_settings.blood)
+checks the inventory after a changed head, removal and release reopen.
+Only the loss case launches the separately built collection fault owner.
 
 Use `--case initiative` for [reorder, token and conditions](../gm/initiative_walk.blood).
 Check the private draft and disabled Save after a concurrent [actor
