@@ -266,8 +266,9 @@ priv fn reply(mut s: State, port: Port, result: gmview.Reply) fails { contract.P
         return
     }
     if result.method == "history.clearActivity" && result.error.is_empty() {
+        // Hide the old comparison. The pending cutoff suppresses the
+        // recovery status until its visible range can be recomputed.
         client.dismiss(mut s.c)
-        client.dismiss_summary(mut s.c)
     }
     if result.method == "history.clearUndo" && result.error.is_empty() {
         let _ = cancel_reversal(mut s)

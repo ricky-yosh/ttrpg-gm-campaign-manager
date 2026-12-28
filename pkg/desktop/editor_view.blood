@@ -126,7 +126,7 @@ priv fn parked_replay(s: State, id: u64) -> Option<client.View> {
 priv fn activity_content(s: State, mut v: ui.View<Msg>) {
     if gmactivity.replay_editor(s.activity) is .Some(id) && parked_replay(s, id) is .Some(view) {
         // The live row reservations still belong to this same panel.
-        let panel = gmview.Context { view:move view }
+        let panel = gmview.Context { generation:s.ctx.generation, view:move view }
         panel.view.reserved = s.ctx.view.reserved.clone()
         panel.frame.inlineRows = s.ctx.frame.inlineRows.clone()
         gmactivity.draw(s.activity, s.c, panel, mut v) { move m => .Panel(s.space, move m) }

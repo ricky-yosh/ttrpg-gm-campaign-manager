@@ -365,7 +365,12 @@ priv fn data(mut s: State, mut link: gmdata.Link, now: u64) {
         editor_reply(mut s, incoming.editor, s.destinationSpace, s.destination, result)
     }
     preview_data(mut s, mut link, std.json.encode(binding))
-    if !incoming.error.is_empty() { s.notice = explain(incoming.error); s.changed = true }
+    // A reconnecting subscription already has a live status. Do not
+    // leave an interruption notice over the restored view or clear
+    // another operation's warning when the subscription comes back.
+    let retrying = s.c.cache.stale && s.ctrl.trusted &&
+        (incoming.error == "ipc.closed" || incoming.error == "ipc.timeout")
+    if !incoming.error.is_empty() && !retrying { s.notice = explain(incoming.error); s.changed = true }
     if !s.ctrl.trusted { return }
     if s.ordinary is .Some(queued) {
         if !s.ready && !s.c.cache.stale && !s.c.isolated { return }

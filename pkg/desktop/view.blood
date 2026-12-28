@@ -53,9 +53,8 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
         gmstyle.action(mut v, t, "plans", "Plans", gmstyle.Control { selected: plans(s) }, .Authoring)
         gmstyle.action(mut v, t, "notes", "Notes", gmstyle.Control { selected: notes(s) }, .Notes)
     }
-    let text = if s.notice.is_empty() { client.summary(s.c) } else { s.notice.clone() }
-    if !text.is_empty() {
-        gmstyle.text(mut v, t, "message", text, .Status)
+    if !s.notice.is_empty() {
+        gmstyle.text(mut v, t, "message", s.notice, .Status)
         gmstyle.button(mut v, t, "clear", "Dismiss", .Dismiss)
     } else {
         gmstyle.text(mut v, t, "status", state_label(s), if s.writing { .Pending } else { .Status })

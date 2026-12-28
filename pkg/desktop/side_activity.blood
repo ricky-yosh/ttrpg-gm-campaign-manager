@@ -65,7 +65,8 @@ priv fn has_panel(s: State, t: Ticket) -> bool {
 
 priv fn activity_action(m: gmactivity.Msg) -> bool {
     m is .Pin(_) || m is .Close || m is .Filter(_) || m is .Inspect { .. } ||
-        m is .Replay { .. } || m is .Dismiss || m is .Back || m is .Follow(_) || m is .Reduced(_)
+        m is .Replay { .. } || m is .Dismiss || m is .DismissRecovery { .. } || m is .Back ||
+        m is .Follow(_) || m is .Reduced(_)
 }
 
 // Native focus requests run after dispatch, when Runner and routing are
