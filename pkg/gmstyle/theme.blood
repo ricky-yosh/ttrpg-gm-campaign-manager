@@ -17,11 +17,6 @@ pub struct Metrics {
     pub spacing: u8 = 8,
 }
 
-// App-owned roles live after Rune's reserved kit range.
-priv const TINT: ui.tokens.TokColor = ui.tokens.TokColor { ix: 256 }
-priv const LINE: ui.tokens.TokColor = ui.tokens.TokColor { ix: 257 }
-priv const WASH: ui.tokens.TokColor = ui.tokens.TokColor { ix: 258 }
-
 /// Register this family on the private Runner before it opens any windows.
 pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "serif" } }
 
@@ -38,22 +33,47 @@ pub struct Theme {
     pub scale: f32,
     pub gap: f32,
     pub control: f32,
-    priv bank: ui.tokens.ThemeBank,
-    priv id: ui.tokens.ThemeId,
+    priv colors: Palette,
 }
 
-priv fn palette(contrast: bool) -> ui.tokens.ThemeSpec {
+// Rune owns the base colors. The remaining colors describe private GM
+// interactions that need a distinct tone (for example selection vs. submit).
+priv struct Palette {
+    base: ui.Theme,
+    raised: ui.Color,
+    primary: ui.Color,
+    activeHover: ui.Color,
+    hover: ui.Color,
+    focus: ui.Color,
+    warning: ui.Color,
+    danger: ui.Color,
+    tint: ui.Color,
+    line: ui.Color,
+    wash: ui.Color,
+}
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn palette(contrast: bool) -> Palette {
     if contrast {
-        return ui.tokens.ThemeSpec {
-            tones: [0xe2f6f1, 0xffffff, 0xffffff, 0x00291f, 0x004738],
-            inks: [0x00180f, 0x1a4039, 0x244a43, 0x004738, 0x004236, 0x003927, 0x552d00, 0x730e1d],
-            is_dark: false, border_rgb: 0x284b42, border_alpha: 1.0, focus_rgb: 0x00180f,
+        return Palette {
+            base: ui.Theme {
+                bg: ink(0xe2f6f1), surface: ink(0xffffff), border: ink(0x284b42),
+                text: ink(0x00180f), muted: ink(0x1a4039), subtle: ink(0x244a43), accent: ink(0x004738),
+            },
+            raised: ink(0xffffff), primary: ink(0x004738), activeHover: ink(0x00291f),
+            hover: ink(0xd0f0e8), focus: ink(0x00180f), warning: ink(0x552d00), danger: ink(0x730e1d),
+            tint: ink(0xb5e6da), line: ink(0x284b42), wash: ink(0xe2f6f1),
         }
     }
-    ui.tokens.ThemeSpec {
-        tones: [0xe6f2ee, 0xfbfdfa, 0xffffff, 0x004d43, 0x007968],
-        inks: [0x103831, 0x406059, 0x4b625c, 0x00695e, 0x005e54, 0x176042, 0x743d07, 0x952536],
-        is_dark: false, border_rgb: 0x66877d, border_alpha: 1.0, focus_rgb: 0x003f36,
+    Palette {
+        base: ui.Theme {
+            bg: ink(0xe6f2ee), surface: ink(0xfbfdfa), border: ink(0x66877d),
+            text: ink(0x103831), muted: ink(0x406059), subtle: ink(0x4b625c), accent: ink(0x00695e),
+        },
+        raised: ink(0xffffff), primary: ink(0x007968), activeHover: ink(0x004d43),
+        hover: ink(0xe3f4ee), focus: ink(0x003f36), warning: ink(0x743d07), danger: ink(0x952536),
+        tint: ink(0xdaf1e9), line: ink(0xb5ccc6), wash: ink(0xeef5f2),
     }
 }
 
@@ -61,82 +81,53 @@ pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
 
 pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
     let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
-    let key = ui.tokens.ThemeKey.pack(ui.tokens.ThemeAxes {
-        scheme: ui.tokens.SCHEME_LIGHT, platform: ui.tokens.PLATFORM_MACOS,
-        contrast: if prefs.contrast { ui.tokens.CONTRAST_HIGH } else { ui.tokens.CONTRAST_STANDARD },
-        motion: if prefs.reduced { ui.tokens.MOTION_REDUCED } else { ui.tokens.MOTION_FULL },
-    }) ?? ui.tokens.ThemeKey.zero()
-    let draft = ui.tokens.ThemeDraft.from_spec(key, palette(prefs.contrast))
-    let _ = draft.set_color_rgb(ui.tokens.TOK_HOVER, if prefs.contrast { 0xd0f0e8 } else { 0xe3f4ee })
-    let _ = draft.set_color_rgb(TINT, if prefs.contrast { 0xb5e6da } else { 0xdaf1e9 })
-    let _ = draft.set_color_rgb(LINE, if prefs.contrast { 0x284b42 } else { 0xb5ccc6 })
-    let _ = draft.set_color_rgb(WASH, if prefs.contrast { 0xe2f6f1 } else { 0xeef5f2 })
-    let _ = draft.set_dim_pt(ui.tokens.TOK_DIM_RADIUS_MD, std.f32.min(12.0, metrics.radius.to_f32()))
-    let _ = draft.set_dim_pt(ui.tokens.TOK_DIM_SPACE_SM, std.f32.clamp(metrics.spacing.to_f32(), 4.0, 12.0))
-    let _ = draft.set_face(.App(1), ui.tokens.FaceId { ix: ui.FACE_USER.to_u16() })
-    let _ = draft.set_face(.Display, ui.tokens.FaceId { ix: ui.FACE_SEMIBOLD.to_u16() })
-    let _ = draft.set_face(.App(0), ui.tokens.FaceId { ix: ui.FACE_MEDIUM.to_u16() })
-    draft.set_surface(.Topbar, ui.tokens.SurfaceRow {
-        fill: ui.tokens.TOK_SURFACE_SUNKEN, ..ui.tokens.SurfaceRow.identity()
-    })
-    let bank = ui.tokens.ThemeBank.with_capacity(1)
-    let checks = [
-        ui.tokens.ContrastCheck.aaa(ui.tokens.TOK_INK_TEXT, ui.tokens.TOK_SURFACE_BASE, .Canvas),
-        ui.tokens.ContrastCheck.aaa(ui.tokens.TOK_INK_TEXT, ui.tokens.TOK_SURFACE_BASE, .Topbar),
-        ui.tokens.ContrastCheck.aa(ui.tokens.TOK_INK_QUIET, ui.tokens.TOK_SURFACE_BASE, .Topbar),
-        ui.tokens.ContrastCheck.aa(ui.tokens.TOK_SURFACE_RAISED, ui.tokens.TOK_SURFACE_SELECTED, .Canvas),
-        ui.tokens.ContrastCheck.aa(ui.tokens.TOK_INK_DANGER, ui.tokens.TOK_HOVER, .Canvas),
-        ui.tokens.ContrastCheck.aa(ui.tokens.TOK_INK_WARN, ui.tokens.TOK_SURFACE_BASE, .Topbar),
-    ]
-    let id = bank.install(draft, [], checks) ?? ui.tokens.ThemeId { ix: 0 }
-    let gap = bank.dim(id, ui.tokens.TOK_DIM_SPACE_SM) ?? ui.tokens.Pt64.from_pt(8)
-    Theme { prefs, metrics, scale, gap: gap.to_f32(), control: 10.0 + 20.0 * scale, bank, id }
+    let gap = std.f32.clamp(metrics.spacing.to_f32(), ui.tokens.SPACE_XS, ui.tokens.SPACE_MD)
+    Theme { prefs, metrics, scale, gap, control: 10.0 + 20.0 * scale, colors: palette(prefs.contrast) }
 }
 
 /// Parked editors may have missed a change to either source while hidden.
-/// Reuse the installed bank until one of its inputs actually changes.
 pub fn sync(mut current: Theme, source: Theme) {
     if current.prefs != source.prefs || current.metrics != source.metrics {
         current = source.clone()
     }
 }
 
-priv fn token(role: Role, contrast: bool) -> ui.StyleToken {
-    let recipe = ui.StyleToken.empty().with_bg(ui.tokens.TOK_SURFACE_BASE)
-        .with_fg(ui.tokens.TOK_INK_TEXT).with_border(ui.tokens.TOK_BORDER)
-        .with_radius(ui.tokens.TOK_DIM_RADIUS_MD)
-        .with_pad_x(ui.tokens.TOK_DIM_SPACE_SM).with_pad_y(ui.tokens.TOK_DIM_SPACE_XS)
-        .with_border_w(if contrast { ui.tokens.TOK_DIM_BORDER_FOCUS } else { ui.tokens.TOK_DIM_BORDER_HAIRLINE })
-        .with_hover_bg(ui.tokens.TOK_HOVER).with_selected_bg(ui.tokens.TOK_SURFACE_SELECTED)
+priv fn face(role: Role) -> u8 {
     match role {
-        .Title | .Brand => recipe.with_font(.Display)
-        .Document | .Section => recipe.with_font(.App(1))
-        .Status | .Caption | .Disabled => recipe.with_fg(ui.tokens.TOK_INK_QUIET)
-        .Link => recipe.with_fg(ui.tokens.TOK_INK_LINK).with_font(.App(0))
-        .Selected => recipe.with_bg(TINT).with_selected_bg(TINT).with_font(.Display)
-        .Inset => recipe.with_bg(TINT)
-        .Header => recipe.with_bg(WASH)
-        .Rule => recipe.with_bg(LINE)
-        .Error | .Danger => recipe.with_fg(ui.tokens.TOK_INK_DANGER)
-        .Conflict => recipe.with_fg(ui.tokens.TOK_INK_WARN)
-        .Pending | .Command => recipe.with_fg(ui.tokens.TOK_INK_LINK).with_font(.App(0))
-        .Field => recipe.with_bg(ui.tokens.TOK_SURFACE_RAISED)
-        .Confirm | .Active => recipe.with_bg(ui.tokens.TOK_SURFACE_SELECTED)
-            .with_fg(ui.tokens.TOK_SURFACE_RAISED).with_hover_bg(ui.tokens.TOK_SURFACE_OVERLAY)
-            .with_selected_bg(ui.tokens.TOK_INK_TEXT).with_font(.Display)
-        .Button | .List | .Tab => recipe.with_font(.App(0))
-        .Splitter => recipe.with_bg(ui.tokens.TOK_BORDER)
-        .Panel | .Text | .Chrome | .Reading | .Tool => recipe
+        .Title | .Brand | .Selected | .Confirm | .Active => ui.FACE_SEMIBOLD
+        .Document | .Section => ui.FACE_USER
+        .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        _ => ui.FACE_REGULAR
     }
 }
 
-/// Resolve one role locally. In particular, choosing a different role on an
-/// action never mutates the theme table or the next sibling's appearance.
+priv fn foreground(p: Palette, role: Role) -> ui.Color {
+    match role {
+        .Status | .Caption | .Disabled => p.base.muted
+        .Link | .Pending | .Command => p.base.accent
+        .Error | .Danger => p.danger
+        .Conflict => p.warning
+        .Confirm | .Active => p.raised
+        _ => p.base.text
+    }
+}
+
+priv fn background(p: Palette, role: Role) -> ui.Color {
+    match role {
+        .Chrome | .Tab | .Tool | .Disabled => p.base.bg
+        .Selected | .Inset => p.tint
+        .Header => p.wash
+        .Rule => p.line
+        .Field => p.raised
+        .Confirm | .Active => p.primary
+        .Splitter => p.base.border
+        .Panel | .Brand | .Title | .Document | .Section | .Reading | .Text | .Caption | .Status
+        | .Error | .Conflict | .Pending | .Button | .Command | .Danger | .List | .Link => p.base.surface
+    }
+}
+
+/// Resolve each role locally without mutating the next sibling's appearance.
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
-    let chrome = role is .Chrome | .Tab | .Tool | .Disabled
-    let scopes = ui.ThemeScopeStack.with_root(t.id, if chrome { .Topbar } else { .Canvas })
-    let .Some(r) = scopes.resolve_style(t.bank, ui.FontRegistry.new(), token(role, t.prefs.contrast))
-        else { return ui.Style { transition: .Snap } }
     let point: f32 = match role {
         .Document => 28.0
         .Title | .Section => 20.0
@@ -145,33 +136,34 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         .Text | .Field => 14.0
         _ => 13.0
     }
-    let font = ui.Font.sized(point * t.scale, r.face.ix.to_u8())
+    let font = ui.Font.sized(point * t.scale, face(role))
     let base = ui.Style {
-        color: .Some(ui.Color.from_packed_linear_premul(r.fg)), font,
+        color: .Some(foreground(t.colors, role)), font,
         transition: if t.prefs.reduced { .Snap } else { .Inherit }, snap_children: t.prefs.reduced,
     }
     if role is .Brand | .Title | .Document | .Section | .Reading | .Caption | .Text | .Status | .Error | .Conflict | .Pending {
         return base
     }
-    let bg = ui.Color.from_packed_linear_premul(r.bg)
+    let bg = background(t.colors, role)
+    let radius = std.f32.min(ui.tokens.RADIUS_XL, t.metrics.radius.to_f32())
     if role is .Chrome | .Panel | .Rule | .Header { return ui.Style { bg: .Some(bg), ..base } }
-    if role == .Inset { return ui.Style { bg: .Some(bg), radius: r.radius.to_f32(), ..base } }
+    if role == .Inset { return ui.Style { bg: .Some(bg), radius, ..base } }
     let solid = role is .Confirm | .Active
-    let hover = ui.Color.from_packed_linear_premul(r.hover_bg)
-    let pressed = ui.Color.from_packed_linear_premul(r.selected_bg)
-    let edge = ui.Color.from_packed_linear_premul(r.border)
-    let focus = ui.Color.from_packed_linear_premul(scopes.resolve_color(t.bank, ui.tokens.TOK_FOCUS) ?? r.border)
+    let hover = if solid { t.colors.activeHover } else { t.colors.hover }
+    let pressed = if solid { t.colors.base.text } else if role == .Selected { bg } else { t.colors.primary }
+    let edge = t.colors.base.border
+    let focus = t.colors.focus
     let field = role == .Field
     let quiet = role is .List | .Splitter | .Tab | .Tool | .Link | .Selected
     ui.Style {
         bg: .Some(bg), hover_bg: .Some(if field { bg } else { hover }),
         pressed_bg: .Some(if field { bg } else { pressed }),
-        pressed_color: if solid || field || role == .Selected { base.color } else { .Some(ui.Color.from_rgb(0xffffff, 1.0)) },
+        pressed_color: if solid || field || role == .Selected { base.color } else { .Some(t.colors.raised) },
         pressed_border: .Some(focus), hover_border: .Some(focus),
         border: if solid || role == .Command || role == .Danger { if solid { .Some(bg) } else { base.color } } else { .Some(edge) },
-        border_w: if quiet { 0.0 } else { r.border_w.to_f32() },
-        radius: if role == .Splitter { 0.0 } else { r.radius.to_f32() },
-        pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(r.pad_x.to_f32(), r.pad_y.to_f32()) },
+        border_w: if quiet { 0.0 } else if t.prefs.contrast { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE },
+        radius: if role == .Splitter { 0.0 } else { radius },
+        pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, ui.tokens.SPACE_XS) },
         text_align: .Some(if field || role is .List | .Link { .Left } else { .Center }),
         caret_ink: if field { .Some(focus) } else { .None },
         ..base

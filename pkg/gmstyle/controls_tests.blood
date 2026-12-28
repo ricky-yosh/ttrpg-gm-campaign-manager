@@ -31,17 +31,24 @@ priv fn record(mut s: Sample, move hit: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds
 priv fn luminance(c: ui.Color) -> f32 { 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b }
 
 priv fn assert_contrast(fg: Option<ui.Color>, bg: Option<ui.Color>) {
+    require_ratio(fg, bg, 4.5)
+}
+
+priv fn require_ratio(fg: Option<ui.Color>, bg: Option<ui.Color>, minimum: f32) {
     let .Some(ink) = fg else { assert false; return }
     let .Some(fill) = bg else { assert false; return }
+    assert ink.a == 1.0 && fill.a == 1.0
     let a = luminance(ink)
     let b = luminance(fill)
-    assert (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) >= 4.5
+    assert (std.f32.max(a, b) + 0.05) / (std.f32.min(a, b) + 0.05) >= minimum
 }
 
 test "Sea Glass resolves contrast, hover, focus and reduced motion in both private themes" {
     let regular = sea_glass(Preferences {})
     let contrast = sea_glass(Preferences { scale: 1.5, contrast: true, reduced: true })
-    assert regular.bank.len() == 1 && contrast.bank.len() == 1
+    assert appearance(regular, .Chrome).bg == .Some(ui.Color.from_rgb(0xe6f2ee, 1.0))
+    assert appearance(regular, .Panel).bg == .Some(ui.Color.from_rgb(0xfbfdfa, 1.0))
+    assert appearance(contrast, .Panel).bg == .Some(ui.Color.from_rgb(0xffffff, 1.0))
     assert appearance(regular, .Chrome).bg != appearance(regular, .Panel).bg
     for role in [Role.Button, .Command, .Confirm, .Danger, .Active, .Tab, .Field, .List, .Disabled, .Link, .Tool, .Selected] {
         let a = appearance(regular, role)
@@ -58,6 +65,21 @@ test "Sea Glass resolves contrast, hover, focus and reduced motion in both priva
     for role in [Role.Status, .Text, .Pending, .Conflict, .Error, .Title, .Document, .Section, .Reading, .Caption, .Brand] {
         assert_contrast(appearance(regular, role).color, appearance(regular, .Chrome).bg)
         assert_contrast(appearance(contrast, role).color, appearance(contrast, .Chrome).bg)
+    }
+    for t in [regular, contrast] {
+        let body = appearance(t, .Text)
+        require_ratio(body.color, appearance(t, .Panel).bg, 7.0)
+        require_ratio(body.color, appearance(t, .Chrome).bg, 7.0)
+        let field = appearance(t, .Field)
+        assert field.caret_ink.is_some() && field.caret_ink == field.pressed_border
+        assert_contrast(field.caret_ink, field.bg)
+        for role in [Role.Button, .Confirm, .Field, .Danger, .Command] {
+            let action = appearance(t, role)
+            assert field.caret_ink == action.hover_border && field.caret_ink == action.pressed_border
+            // Check the outer edge against both possible surrounding surfaces.
+            require_ratio(action.hover_border, appearance(t, .Chrome).bg, 3.0)
+            require_ratio(action.pressed_border, appearance(t, .Panel).bg, 3.0)
+        }
     }
 }
 

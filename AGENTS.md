@@ -28,7 +28,7 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only appr
 
 ## Verify and hand off
 
-- Use Blood v0.0.23 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
+- Use Blood v0.0.25 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
 - For UI work, [compare running screenshots and test interactions](docs/architecture/verification.md#ui-completion). Keep the [Mac comparisons](tests/native/mac-comparison.md) until agreement is documented.
 - Keep stable IDs, one contract per decision and the [matrix](docs/architecture/matrix.md), [journeys](docs/architecture/journeys.md), milestones and queue in sync. [Record evidence](PROGRESS/README.md#updating-a-result) per target. Reopen affected dependents. Separate scope, implementation and verification.
 - Run `python3 scripts/check-coverage.py`, `python3 scripts/check-doc-links.py` and `python3 -B scripts/test-coverage.py`. These give no runtime credit.

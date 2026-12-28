@@ -1,6 +1,6 @@
 # Presenter model checks
 
-Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.23 source](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af).
+Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.25 source](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46).
 
 ```sh
 scripts/verify-models.sh --focused

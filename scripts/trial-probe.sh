@@ -127,7 +127,7 @@ EOF
         ;;
     player)
         cp "$root/workspace.blood" .
-        packages abi ui verify contract ipc vault presenter routing
+        packages abi color gpu motion ui verify contract ipc vault presenter routing
         mkdir cmd/player
         cp "$root/cmd/player/package.blood" "$root/cmd/player/receiver.blood" cmd/player/
         cp "$root/tests/player/hidden.blood" cmd/player/main.blood
@@ -135,7 +135,7 @@ EOF
         exit
         ;;
     gate-r)
-        packages abi ui verify contract ipc vault presenter sync wire
+        packages abi color gpu motion ui verify contract ipc vault presenter sync wire
         mkdir tests
         cp -R "$root/tests/rprobe" tests/
         sed 's|"cmd/\*"|"tests/rprobe"|' "$root/workspace.blood" >workspace.blood
