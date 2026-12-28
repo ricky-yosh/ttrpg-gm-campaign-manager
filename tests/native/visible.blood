@@ -60,17 +60,24 @@ priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, s
     assert frames == expected
 }
 
-priv fn visible_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
-    let t = prepare(root,.Lab,false)
+priv fn private_edit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
     t.window_probe = true
     t.launch()
     let image = ford_image()
-    assert t.cli("media.put",image) == image.only(["digest"])
+    // Keep the synthetic artwork off the Linux single-argument limit.
+    // The actual edits below must cross the ordinary CLI boundary.
+    if visible { assert t.cli("media.put",image) == image.only(["digest"]) }
+    else { assert t.data.call("media.put",image) == image.only(["digest"]) }
     let records = visible_records(image.text("digest"))
     event("gm-fixture",records)
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let seeded = t.state()
+    visible_steps(mut t,"seed-activity",["seed-cleared"])
     let original = t.state()
-    visible_steps(mut t,"draft",["records","map","map-narrow","search","activity","notes","narrow","scaled","restored"])
+    assert original == seeded.put("head",seeded.get("head").s("cutoff","1"))
+        .put("activity",json(r#"{"groups":[],"cutoff":"1","more":false}"#))
+    visible_steps(mut t,"draft",["records","map-tools","map","map-narrow","search","activity","again","notes","narrow","scaled","restored"])
     assert t.state() == original
     let first = mutation(t.binding,"mill",guards(["pin:mill","map:ford"],"1")).s("actor","agent")
         .s("id","pin:mill").s("map","map:ford").merge(point(72,72))
@@ -82,7 +89,7 @@ priv fn visible_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
         .s("id","pin:mill").s("map","map:ford").merge(point(88,88))
     assert t.cli("pin.move",second).text("revision") == "4"
     let moved = t.state()
-    visible_steps(mut t,"replay",["filtered","reduced","movement","replay","back","npc-draft"])
+    visible_steps(mut t,"replay",["filtered","reduced","three","human","movement","dismissed","replay-first","replay","back","npc-draft"])
     assert t.state() == moved
     let incoming = named("Mara Venn").s("text","North Bridge")
     let conflict = edit(t.binding,"conflict",guards(["npc:n7"],"1"),obj().put("npc:n7",incoming)).s("actor","agent")

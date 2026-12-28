@@ -96,6 +96,10 @@ The lab receiver must see only Ready, content-free leases and a final blank.
 The [trial](mac.blood) closes the GM before reopening. It cannot qualify
 an open window across a restart, the Mac helper, VoiceOver or projection.
 
+Use `--case private-editing` for the [shared editing walk](../../PROGRESS/private-edit25.md).
+Check both searches, pinned filters, repeat replay, Back, all three
+conflict values, explicit Save and release reopen with player output off.
+
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).

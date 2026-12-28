@@ -67,7 +67,7 @@ priv fn cases(suite: str) -> Vec<str> {
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
         "render" => ["lanes","fog","cards","portraits","offer-label"],
         "gm" => if mac() { ["focus-save"] } else { [] },
-        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","record-review","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss","held-edit","held-style",
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","private-editing","record-review","linked-save","history-window","initiative","plan-history","maximize","artwork-clean","artwork-loss","held-edit","held-style",
             "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save",
             "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
             "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
@@ -108,6 +108,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             "watermill" => mill_window_trial(root),
             "portrait-private" => portrait_window_trial(root),
             "portrait-live" => introduction_trial(root),
+            "private-editing" => private_edit_trial(root,false),
             "record-review" => record_review_trial(root,.Offscreen),
             "linked-save" => linked_save_trial(root,false),
             "history-window" => reversal_window_trial(root,false),
@@ -131,7 +132,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
             else if name == "plan-history" { plan_trial(root,true) }
             else if name == "maximize" { maximize_trial(root,true) }
             else if name == "artwork-clean" || name == "artwork-loss" { artwork_trial(root,true,name == "artwork-loss") }
-            else { visible_trial(root) },
+            else { assert name == "private-editing"; private_edit_trial(root,true) },
         "player" => player_trial(root,name),
         "gate-r" => ui_trial(root,name),
         "incident" => incident_trial(root),
