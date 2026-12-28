@@ -42,4 +42,4 @@ must not dismiss a later primary picker. Quit suspends the picker.
 `studio/dock25-joined.log`. This includes both the button and
 Escape in a detached window. Keep native focus and IME checks open.
 
-Next → [Host recovery](../docs/architecture/windows.md) · [Native comparison](../tests/native/mac-comparison.md)
+Next → [Interactive owner and CLI](observation25.md) · [Host recovery](../docs/architecture/windows.md) · [Native comparison](../tests/native/mac-comparison.md)
