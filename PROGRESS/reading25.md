@@ -9,6 +9,8 @@ Compare [UX-08](../docs/design/ux-workspaces.md#ux08),
 This is a private editor. Reading, editing and cancelling a close do
 not change the paused publication or reviewed Next.
 
+For a full-width [session and its links](session-page25.md), check the separate reading comparison.
+
 ## Read and edit
 
 [Reading](../pkg/gmforms/prep.blood) uses the shared section and reading

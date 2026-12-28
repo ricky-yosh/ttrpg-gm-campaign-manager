@@ -1,0 +1,40 @@
+# Can the GM check a link without leaving the page?
+
+[Progress](README.md) · [Linked previews](../docs/architecture/link-previews.md) · [D31](../docs/design/README.md#d31)
+
+**Reading a linked session or note folds the directory.** A wide
+[page](../pkg/gmforms/read_page.blood) puts the references beside the
+prose. Narrow panes stack them in the same scroll area. Back to Records
+returns to the index. Only real references can open a card. Matching
+names and IDs in the text stay inert.
+
+## Reproduce on Debian 13
+
+Use Blood 0.0.25 x86-64 and disposable data. Keep
+`dec28/studio/sheet-read25-` and `dec28/visual/session-page25b`.
+
+- At `c64a9b8f` the prose crossed the intended rail. After the change,
+  65 [Records](../pkg/gmforms/prep_tests.blood) and desktop tests passed
+  (`fit1`). At `026a5d9b` all 13 prep tests passed (`scale1`).
+  D31a follows a focused reference through wide, narrow and wide again
+  at 1×, 1.8× and 2×, then checks the draft on return to the directory.
+- Run `scripts/test.sh --trial gm-offscreen --case record-review`
+  with [matched CLI and owners](joined25.md). At `7b4abf8a` the
+  [walk](../tests/gm/records.blood) passed (`window1`, `run-uoDC3Utz`).
+  The driver records its Git parent plus a dirty flag. `proof1` matched
+  277 source hashes against the jj snapshot, the driver, six binaries,
+  release manifest, events and 21 images. The hovered mill card stayed
+  open for 532 ms. Escape, a second link and return to Dawn preserved
+  the existing edit and caret.
+- Compare `sheets/session-{read,edit}25b.jpg` and the 17 captured frames
+  in `recording.mp4`. The separate Rune fixture at `7b4abf8a` resizes the
+  main window to 940 × 680, 1585 × 992, 1586 × 992 and 1840 × 1160.
+  Its first run asked for 730 points. Rune enforces the 940-point
+  [minimum](../pkg/desktop/hosts.blood). The retake uses real resize events.
+  Local text, paused pixels and reviewed Next survived. The video pads
+  the right edge by one pixel for H.264. This is capture cadence.
+
+The title and text are undersized and the directory shifts the page
+on Edit. Keep visual acceptance open. Repeat the [split](reading25.md),
+[Mac and VoiceOver walk](../docs/architecture/record-checks.md)
+and independent projector checks.

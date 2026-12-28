@@ -89,9 +89,11 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
             let x = anchor.x + anchor.w / 2.0
             let y = anchor.y + anchor.h / 2.0
-            if body.x > anchor.right() {
+            if body.x > anchor.right() || body.right() < anchor.x {
                 if y < body.y || y >= body.bottom() { fail issue("probe.visit-path") }
-                x = if inside { body.x + body.w / 2.0 } else { (body.x + anchor.right()) / 2.0 }
+                x = if inside { body.x + body.w / 2.0 }
+                    else if body.x > anchor.right() { (body.x + anchor.right()) / 2.0 }
+                    else { (body.right() + anchor.x) / 2.0 }
             } else {
                 if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
                 let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }

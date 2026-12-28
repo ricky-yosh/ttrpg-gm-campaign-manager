@@ -345,9 +345,11 @@ test "J2-C.2 reading a session keeps the saved link and omits link editing actio
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let body = link_body(a.s)
-    let link = body.child("link/npc:ash")
+    let rail = body.child("page").child("references")
+    let link = rail.child("link/npc:ash")
     assert scene.a11y.node(link.child("record").child("action")) is .Some(button) && button.role is .Button
     assert scene.rect_of(link.child("unlink")).is_none() && scene.rect_of(body.child("link")).is_none()
+    assert scene.rect_of(rail.child("link")).is_none()
     assert inspecting(mut a, 10, "npc:ash", false)
     assert issue_card(mut a)?.request.source == "session:s" && a.c.drafts.is_empty()
 }
@@ -384,7 +386,8 @@ test "J2-C.2 inline note parents and actors expose a saved Preview without chang
             defer scene.close()
             let window = ui.Window.headless(ui.tokens.Theme.Dark)
             let _ = scene.step_with(a,mut window,ui.OutlineText {},scene_draw)
-            let root = link_body(a.s)
+            let bodyNode = link_body(a.s)
+            let root = if reading && !encounter { bodyNode.child("page").child("prose") } else { bodyNode }
             let node = root.child(if encounter { "actor/npc:ash" } else { "parent" }).child("action")
             assert scene.a11y.node(node) is .Some(button) && button.role is .Button
             if encounter {

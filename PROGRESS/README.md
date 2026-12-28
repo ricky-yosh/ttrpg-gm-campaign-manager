@@ -23,6 +23,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | What passed on both x86-64 Linux targets? | [Blood 0.0.25](joined25.md) · [Earlier baseline](linux-native.md) |
 | Why did the 2048² trial blank under load? | [Deadline reproduction](render-observer.md) · [Ubuntu renewal failure](render-renewal.md) |
 | What did the Linux dependency scan find? | [Ubuntu release and Debian host](linux-dependencies.md) |
+| Where do links go while reading? | [Session reading](session-page25.md) |
 | Did the private editor and player checks pass together? | [Joined Linux window check](window-check25.md) |
 | Which extra Rune tests ran offscreen? | [CLI with a mounted GM](observation25.md) · [Shared styling](style25.md) · [Reconnect](reconnect25.md) · [Prerequisites](rune-linux.md) |
 | What did the UI audit establish? | [Source and design checks](log.md#pre-implementation-ui-audit) · [Blood migration limits](../docs/audit/concurrency.md) |

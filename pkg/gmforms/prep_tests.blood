@@ -84,8 +84,8 @@ test "D31 Session reading and editing preserve private links, the original selec
     scene.input_with(mut a, .Activate(mode), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(mode).contains("Edit session") && scene.rect_of(text).is_none()
-    assert scene.a11y.speak(body.child("notes")).contains("Ferry")
-    assert scene.rect_of(body.child("link/npc:ash").child("record").child("action")).is_some()
+    assert scene.a11y.speak(body.child("page").child("prose").child("notes")).contains("Ferry")
+    assert scene.rect_of(body.child("page").child("references").child("link/npc:ash").child("record").child("action")).is_some()
     scene.input_with(mut a, .Focus(mode), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
@@ -277,11 +277,12 @@ test "UX-29 session reading groups separated hard lines without editing private 
     assert scene.slab.shown.style[action].bg == gmstyle.appearance(t,.Command).bg
     assert scene.slab.shown.style[action].color == gmstyle.appearance(t,.Command).color
     assert scene.a11y.speak(mode).contains("Edit session")
-    assert scene.a11y.speak(body.child("section")).contains("Private notes")
-    assert scene.a11y.node(body.child("public")).is_none()
+    let prose = body.child("page").child("prose")
+    assert scene.a11y.speak(prose.child("section")).contains("Private notes")
+    assert scene.a11y.node(prose.child("public")).is_none() && scene.a11y.node(body.child("public")).is_none()
     for i in [0u64,3,6] {
-        let title = body.child(if i == 0 { "notes" } else { "notes/$i" })
-        let detail = body.child("notes/${i+1}")
+        let title = prose.child(if i == 0 { "notes" } else { "notes/$i" })
+        let detail = prose.child("notes/${i+1}")
         let .Some(lead) = scene.slab.shown.find(title) else { fail invalid() }
         let .Some(row) = scene.slab.shown.find(detail) else { fail invalid() }
         assert scene.slab.shown.style[lead].font == gmstyle.appearance(t,.Section).font
@@ -316,7 +317,7 @@ test "UX-29 a scrolled session keeps its reading position across reflow without 
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let body = body_id(a.s)
-    let target = body.child("notes/9")
+    let target = body.child("page").child("prose").child("notes/9")
     configure(mut a.s,t,600.0,560.0)
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
     let .Some(view) = scene.rect_of(body) else { fail invalid() }
@@ -375,4 +376,53 @@ test "UX-29 a scrolled session keeps its reading position across reflow without 
     assert !restore_reading(mut a.s,a.c,mut scene)
     assert std.f32.abs(scene.scroll_of(body) - initial - 19.0) < 1.0
     assert a.c.drafts == draft && value(a.s.form,"text") == text && !a.sent
+}
+
+test "D31a session read keeps one typed reference and the same prose through a compact reflow" {
+    for scale in [1.0f32,1.8,2.0] { reading_width(scale)? }
+}
+
+priv fn reading_width(scale: f32) fails { contract.Problem } {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = "At the mill\nAsh was standing in the doorway.\n\nWhat changed\nThe wheel stopped."
+    local(mut a,type_text("text",text))?
+    let draft = a.c.drafts.clone()
+    local(mut a,.Document)?
+    let height = 760.0f32 * scale
+    let scene = ui.Scene.open<Msg>(1536,1180.0*scale,height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast:scale > 1.0, reduced:true })
+    let file = records_root().child("session:s")
+    let back = file.child("identity").child("directory")
+    let prose = file.child("body").child("page").child("prose").child("notes")
+    let link = preview_links(a.s)[0].node
+    for width in [1180.0f32*scale,440.0,1500.0*scale,940.0,1680.0] {
+        configure(mut a.s,t,width,height)
+        scene.input_with(mut a,.Resize { width,height },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(left) = scene.rect_of(prose) else { fail invalid() }
+        let .Some(right) = scene.rect_of(link) else { fail invalid() }
+        let .Some(area) = scene.rect_of(link_body(a.s)) else { fail invalid() }
+        if width >= 1180.0*scale || width == 1680.0 || (width == 940.0 && scale == 1.0) {
+            assert left.right() < right.x && left.w > area.w*0.52 && right.w > area.w*0.30
+            assert right.y < left.bottom()+t.control*2.0
+            assert scene.rect_of(records_root().child("browser")).is_none()
+        } else {
+            assert right.y > left.bottom() && right.w > area.w*0.85
+        }
+        assert right.right() <= area.right() && left.x >= area.x
+        assert scene.a11y.speak(back).contains("Back to Records")
+        assert scene.a11y.speak(prose).contains("At the mill") && scene.a11y.speak(link).contains("Ash")
+        assert scene.control(link).is_some() && scene.a11y.node(prose) is .Some(n) && !(n.role is .Button)
+        if width == 1180.0*scale { scene.input_with(mut a,.Focus(link),scene_draw,scene_update) }
+        assert scene.focused() == link && value(a.s.form,"text") == text && a.c.drafts == draft && !a.sent
+    }
+    scene.input_with(mut a,.Activate(back),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.rect_of(records_root().child("browser")).is_some() && scene.rect_of(prose).is_none()
+    assert value(a.s.form,"text") == text && a.c.drafts == draft && !a.sent
 }

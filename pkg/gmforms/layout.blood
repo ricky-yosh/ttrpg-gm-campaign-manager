@@ -39,7 +39,7 @@ priv fn regular_detail_width(s: State) -> f32 { 380.0 * s.theme.scale }
 
 priv fn compact(s: State) -> bool {
     let gutters = s.theme.gap * 5.0
-    s.width < directory_width(s) + s.theme.gap + regular_detail_width(s) + gutters
+    reading_page(s) || s.width < directory_width(s) + s.theme.gap + regular_detail_width(s) + gutters
 }
 
 priv fn detail_space(s: State) -> f32 {
