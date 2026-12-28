@@ -1,0 +1,654 @@
+namespace desktop;
+
+priv fn chrome_fixture(width: f32, height: f32, scale: f32) -> State fails { contract.Problem } {
+    let s = arranged()?
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].handle = 100
+    s.width = width
+    s.height = height
+    s.hosts.preferences = routing.Preferences { scale, reduced: true }
+    resize(mut s)
+    s
+}
+
+test "drag over the lower edge of a large-text tab still offers insertion in that tab strip" {
+    let s = chrome_fixture(1180.0, 760.0, 1.5)?
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Split(.Right), mut cmds)
+    layout_update(mut s, .Accept, mut cmds)
+    let from = gmlayout.active(s.layout)
+    assert from != 4
+    let before = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let root = ui.key("root").child("arrangement")
+    let target = root.child("heading").index(2).child("tabs").child("tab-3")
+    let .Some(rect) = scene.rect_of(target) else { fail mismatch() }
+    let .Some(source) = scene.rect_of(root.child("heading").index(gmlayout.pane(s.layout, from)).child("tabs"))
+        else { fail mismatch() }
+    let x = rect.x + 4.0
+    let y = rect.bottom() - 2.0
+    let start = ui.DragEvent { kind: .Start, x: source.x, y: source.y, start_x: source.x, start_y: source.y,
+        dx: 0.0, dy: 0.0, rect: source }
+    layout_tab_drag(mut s, from, false, start, mut cmds)
+    layout_tab_drag(mut s, from, false, ui.DragEvent {
+        kind: .Move, x, y, dx: x - source.x, dy: y - source.y, ..start
+    }, mut cmds)
+    let .Some(drop) = s.arrange.preview else { fail mismatch() }
+    assert drop.request.target == 2 && drop.request.edge.is_none() && drop.request.before == 4
+    assert s.layout.tree == before && s.press.is_none()
+    layout_tab_drag(mut s, from, false, ui.DragEvent { kind: .Cancel, ..start }, mut cmds)
+    assert !layout_pending(s) && s.layout.tree == before && s.c.cache.cursor == 1
+}
+
+test "small GM windows retain privacy, a centered command area and the measured primary editor bounds" {
+    for scale in [1.0f32, 1.5, 2.0] {
+        let s = chrome_fixture(940.0, 600.0, scale)?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let root = ui.key("root")
+        let bar = root.child("toolbar")
+        let .Some(search) = scene.rect_of(bar.child("search")) else { fail mismatch() }
+        let .Some(cue) = scene.rect_of(bar.child("cue")) else { fail mismatch() }
+        assert search.right() <= cue.x && search.w >= 160.0
+        assert ((search.x + cue.right() - s.width) * 0.5).abs() < 32.0
+        assert (std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("GM only")
+        let access = bar.child("access")
+        let .Some(lock) = scene.rect_of(access.child("lock")) else { fail mismatch() }
+        let .Some(privacy) = scene.rect_of(access.child("privacy")) else { fail mismatch() }
+        let .Some(hint) = scene.rect_of(access.child("inactive")) else { fail mismatch() }
+        assert cue.right() <= lock.x && lock.right() <= privacy.x && privacy.right() <= hint.x
+        assert hint.right() <= s.width && scene.control(access.child("inactive")).is_none()
+        let .Some(body) = scene.rect_of(root.child("arrangement")) else { fail mismatch() }
+        let .Some(actual) = scene.rect_of(layout_parent(4)) else { fail mismatch() }
+        let .Some(bounds) = layout_bounds(s, 4) else { fail mismatch() }
+        let .Some(rail) = scene.rect_of(root.child("arrangement").child("nav-frame").child("navigation"))
+            else { fail mismatch() }
+        let .Some(strip) = scene.rect_of(root.child("arrangement").child("heading").index(2).child("tabs"))
+            else { fail mismatch() }
+        assert body.x == 0.0 && body.w == s.width && body.y == workspace_insets(s).top
+        assert rail.x == 0.0 && rail.y == body.y && rail.bottom() == body.bottom()
+        assert actual.x == rail.right() && actual.right() == s.width && actual.y == strip.bottom()
+        assert actual.x == body.x + bounds.x && actual.y == body.y + bounds.y
+        assert actual.w == bounds.w && actual.h == bounds.h && actual.bottom() == body.bottom()
+        assert search.bottom() <= body.y && cue.bottom() <= body.y
+        let .Some(status) = scene.rect_of(root.child("status")) else { fail mismatch() }
+        assert body.bottom() <= status.y && status.bottom() <= s.height
+    }
+}
+
+test "the GM header keeps package directories, directional overrides and stale private names out of view" {
+    let name = "Briar Glen · 渡し場の探索 · The last ferry and the river crossing"
+    let path = "/private/another-account/$name.campaign"
+    let overrideName = std.json.decode<str>(r#""Briar\u202e Glen.campaign""#) ?? ""
+    assert !overrideName.is_empty()
+    assert package_title(path) == name
+    for value in [overrideName, ".campaign", "vault", "Plan\ngame.campaign", "C:\\hidden\\title.campaign"] {
+        assert package_title(value).is_empty()
+    }
+    let s = chrome_fixture(940.0, 600.0, 1.5)?
+    assert trusted_title(s) == s.layout.tree.spaces[0].name
+    s.campaignTitle = package_title(path)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let bar = ui.key("root").child("toolbar")
+    let brand = bar.child("identity").child("campaign").child("action")
+    let undo = bar.child("identity").child("undo").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let text = std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? ""
+    assert !text.contains("another-account") && !text.contains(".campaign")
+    // Access.speak renders every non-ASCII byte as '?'. Read the exact
+    // UTF-8 value the host receives for this action.
+    let .Some(item) = scene.a11y.node(brand) else { fail mismatch() }
+    let begin = item.value_at.to_u64()
+    let end = begin + item.value_len.to_u64()
+    let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[begin..end]) ?? ""
+    assert item.role is .Button && value == "$name · Workspace navigation"
+    let .Some(label) = scene.rect_of(brand) else { fail mismatch() }
+    let .Some(button) = scene.rect_of(undo) else { fail mismatch() }
+    assert label.right() < button.x && label.w > 0.0
+    scene.input_with(mut s, .Activate(brand), command_view, command_input)
+    assert s.arrange.panel is .Navigation && s.press.is_none()
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    assert !layout_pending(s)
+    s.ctrl.trusted = false
+    assert trusted_title(s) == "Campaign GM"
+    s.ctrl.trusted = true
+    s.c.cache.stale = true
+    assert trusted_title(s) == "Campaign GM"
+    s.c.cache.stale = false
+    s.c.shielded = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !((std.text.from_utf8_slice(scene.slab.v.decl.bytes) ?? "").contains("Briar"))
+    assert scene.control(brand).is_none() && scene.a11y.node(brand).is_none()
+}
+
+test "the private header previews a saved row and restores focus without resizing or publishing" {
+    for scale in [1.0f32, 1.5] {
+        let s = chrome_fixture(940.0, 600.0, scale)?
+        gmforms.refresh(mut s.forms, s.c, s.ctx)
+        gmforms.select(mut s.forms, s.c, "session:s")?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let trigger = ui.key("root").child("toolbar").child("access").child("preview").child("action")
+        let body = ui.key("root").child("arrangement")
+        let area = scene.rect_of(body)
+        let query = scene.rect_of(query_id())
+        let cue = scene.rect_of(cue_id())
+        let .Some(rect) = scene.rect_of(trigger) else { fail mismatch() }
+        assert scene.control(trigger).is_some() && scene.a11y.speak(trigger).contains("Player preview")
+        assert rect.right() <= s.width && cue.is_some() && query.is_some() && area.is_some()
+        s.ctx.frame.quiet = true
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(query_id()) == query && scene.rect_of(cue_id()) == cue
+        assert scene.a11y.speak(cue_id()).contains("Recent changes")
+        scene.input_with(mut s, .Activate(trigger), command_view, command_input)
+        assert s.press is .Some(p) && p.action is .Inspect(source) && source.source == "session:s"
+        assert s.table.current == stopped() && s.table.inspect.is_some() && s.table.returnFocus == trigger
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(body) == area && scene.rect_of(preview_id()).is_some()
+        scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == trigger && scene.rect_of(body) == area
+        assert s.table.inspect.is_none() && s.press.is_none() && s.table.current == stopped() && s.c.cache.cursor == 1
+    }
+}
+
+test "the private frame reserves the safety strip across live transitions and a workspace menu" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = chrome_fixture(940.0, 600.0, 1.5)?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let before = s.measuredChrome
+        s.table.current = frame_test()
+        s.changed = false
+        redraw(mut s, mut r, 2500)
+        assert s.measuredChrome == workspace_insets(s) && s.measuredChrome.top > before.top
+        let cmds = ui.Cmds.new<Msg>()
+        layout_update(mut s, .Menu(.Navigation), mut cmds)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let root = ui.key("root")
+        let .Some(body) = scene.rect_of(root.child("arrangement")) else { fail mismatch() }
+        let .Some(controls) = scene.rect_of(root.child("player")) else { fail mismatch() }
+        assert controls.bottom() <= body.y && body.y == s.measuredChrome.top
+        for key in ["pause", "blank", "stop"] {
+            let id = root.child("player").child(key)
+            let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+            assert rect.x >= 0.0 && rect.right() <= s.width && rect.bottom() <= body.y && scene.control(id).is_some()
+        }
+        assert s.press.is_none() && s.table.current == frame_test()
+        s.table.current = stopped()
+        redraw(mut s, mut r, 3000)
+        assert s.measuredChrome == before && s.press.is_none()
+    }
+}
+
+test "a quiet cue keeps the wide command input and its IME mark beside a retained Records draft" {
+    let s = chrome_fixture(1380.0, 840.0, 1.0)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: "AB", composed: false }, command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods { shift: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let _ = gmforms.capture_input(mut s.forms, mut s.c, scene)
+    let drafts = s.c.drafts.clone()
+    let saved = client.input(s.c, s.active)
+    assert drafts.len() == 1 && saved.anchor == 5 && saved.caret == 4
+    scene.input_with(mut s, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id()
+    scene.input_with(mut s, .Commit { text: "Ag", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(query) = scene.rect_of(query_id()) else { fail mismatch() }
+    let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+    assert ((query.x + cue.right() - s.width) * 0.5).abs() < 32.0
+    scene.input_with(mut s, .Preedit { text: "はる", cursor_start: 3, cursor_end: 6 }, command_view, command_input)
+    s.ctx.frame.quiet = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(query_id()) == .Some(query) && scene.rect_of(cue_id()) == .Some(cue)
+    assert scene.a11y.speak(cue_id()).contains("Changed") && scene.a11y.speak(cue_id()).contains("Agent Activity")
+    assert s.query.value == "Ag" && scene.focused() == query_id()
+    assert scene.eph.preedit is .Some(mark) && mark.field == query_id() && mark.cursor_start == 3 && mark.cursor_end == 6
+    assert std.text.from_utf8_slice(scene.eph.preedit_text())? == "はる"
+    let kept = client.input(s.c, s.active)
+    assert kept.anchor == saved.anchor && kept.caret == saved.caret && kept.focus == saved.focus
+    assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
+}
+
+test "starting a player route retires private preview triggers and refuses delayed inspection" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    s.hosts.dispatch = ticket(s, 1, 0)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    let root = ui.key("root")
+    let idle = root.child("toolbar").child("access").child("preview").child("action")
+    let active = root.child("player").child("preview")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(idle).is_some() && scene.control(active).is_none()
+    let target = selection(s, "session:s")
+    // A real Route requires two approved displays. Model the brief
+    // preflight interval without manufacturing a routing capability.
+    assert preview_state(stopped(), false) && !preview_state(stopped(), true)
+    assert preview_state(frame_test(), true)
+    let start = observed(s.table, .Start)
+    present(mut s, start, mut cmds)?
+    for queued in [true, false] {
+        if !queued {
+            s.press = .None
+            s.ctrl.method = "presenter.start"
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(idle).is_none() && scene.control(active).is_none()
+        let received = observed(s.table, .Inspect(target.clone()))
+        assert (try present(mut s, received, mut cmds)).is_err()
+        assert s.table.inspect.is_none() && s.table.current == stopped() && s.press.is_some() == queued
+        if queued { assert s.press is .Some(p) && p.action is .Start }
+    }
+    let repeated = observed(s.table, .Start)
+    assert (try present(mut s, repeated, mut cmds)).is_err()
+    s.ctrl.method = ""
+    let starting = stopped()
+    starting.mode = "starting"
+    starting.generation = "new"
+    starting.pending = true
+    starting.action = "ready"
+    s.table.current = starting.clone()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(idle).is_none() && scene.control(active).is_none()
+    assert scene.control(root.child("player").child("stop")).is_some()
+    let transition = selection(s, "session:s")
+    let delayed = observed(s.table, .Inspect(transition.clone()))
+    assert (try present(mut s, delayed, mut cmds)).is_err()
+    assert (try command(s.table, observed(s.table, .Inspect(transition)), 123)).is_err()
+    assert s.table.current == starting && s.press.is_none() && s.table.inspect.is_none()
+    s.table.current = frame_test()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(active).is_some() && scene.control(idle).is_none()
+    let next = selection(s, "session:s")
+    let ready = observed(s.table, .Inspect(next))
+    present(mut s, ready, mut cmds)?
+    let .Some(valid) = s.press.take() else { fail mismatch() }
+    assert command(s.table, valid, 125)?.method == "presenter.inspect"
+    assert s.table.inspect.is_some() && s.table.current == frame_test() && s.c.cache.cursor == 1
+}
+
+test "the campaign, history, search and saved preview keep a visible keyboard route on compact screens" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    s.query.set("review")
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let bar = ui.key("root").child("toolbar")
+    let identity = bar.child("identity")
+    let preview = bar.child("access").child("preview").child("action")
+    let brand = identity.child("campaign").child("action")
+    scene.input_with(mut s, .Focus(brand), command_view, command_input)
+    assert scene.focused() == brand
+    for id in [identity.child("undo").child("action"), identity.child("redo").child("action"), query_id(), cue_id(), preview] {
+        scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == id && scene.focus_visible()
+        let .Some(index) = scene.slab.shown.find(id) else { fail mismatch() }
+        assert scene.slab.shown.focus_anchor.to_u64() == index && scene.slab.shown.style[index].focus_for == id
+    }
+    assert scene.a11y.speak(cue_id()).contains("Review map proposals")
+    assert s.query.value == "review" && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
+}
+
+priv fn panned_notes() -> State fails { contract.Problem } {
+    let s = replay_fixture()?
+    s.height = 840.0
+    s.notes = true
+    gmmap.select(mut s.board, s.c, "map:a")?
+    navigate(mut s, .Map)
+    refresh(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    for _ in 0..2 { update(mut s, .Board(.Zoom(true)), mut cmds)? }
+    update(mut s, .Board(.Choose(.Pan)), mut cmds)?
+    update(mut s, .Board(.More), mut cmds)?
+    for key in [ui.KeyIn.Left, .Up] { update(mut s, .Board(.Adjust(key)), mut cmds)? }
+    update(mut s, .Board(.More), mut cmds)?
+    let view = gmmap.view(s.board, s.c)
+    // Fourfold zoom on a square map. Neither axis is clamped to an edge.
+    assert view.map == "map:a" && view.left > 0.0 && view.right < 64.0 && view.top > 0.0 && view.bottom < 64.0
+    assert view.left + view.right < 63.0 && view.top + view.bottom < 63.0
+    assert (view.bottom - view.top - 16.0).abs() < 0.000001
+    s
+}
+
+priv fn same_framing(original: client.View, now: client.View) {
+    assert now.map == original.map && now.geometry == original.geometry
+    assert (now.left + now.right - original.left - original.right).abs() < 0.000001
+    assert (now.top + now.bottom - original.top - original.bottom).abs() < 0.000001
+    assert (now.bottom - now.top - 16.0).abs() < 0.000001
+}
+
+// Inject synthetic control replies through the same asynchronous desktop
+// status handler. No real display route is created by these view tests.
+priv fn bar_status(mut s: State, phase: str) fails { contract.Problem } {
+    let value = stopped()
+    let method = "presenter.status"
+    if phase == "starting" {
+        value.mode = phase.clone()
+        value.pending = true
+        value.generation = "abc"
+        method = "presenter.start"
+    } else if phase == "stopped" { method = "presenter.stop" }
+    else { value = frame_test() }
+    response(mut s, gmview.Reply { method, value: std.json.encode(value) }, 300)?
+    assert s.table.current == value
+}
+
+test "the first session strip and full Stop preserve a panned map, notes selection and dirty input" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = panned_notes()?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let editor = s.active
+        let workspace = layout_parent(editor).child("workspace")
+        let canvas = workspace.child("map").child("panel").child("canvas")
+        let body = workspace.child("forms").child("records").child("session:s").child("body")
+        replay_view(mut s, mut scene, mut host, mut r)
+        let field = activity_type(mut s, mut scene, mut host, body)?
+        let value = client.input(s.c, editor)
+        let drafts = s.c.drafts.clone()
+        let original = gmmap.view(s.board, s.c)
+        let .Some(idle) = scene.rect_of(canvas) else { fail mismatch() }
+        let base = s.measuredChrome
+        let strip = ui.key("root").child("player")
+        assert scene.rect_of(strip).is_none() && original.map == "map:a"
+        for phase in ["starting", "running", "stopped"] {
+            bar_status(mut s, phase)?
+            replay_view(mut s, mut scene, mut host, mut r)
+            let .Some(now) = scene.rect_of(canvas) else { fail mismatch() }
+            assert s.measuredChrome == workspace_insets(s)
+            if phase == "stopped" {
+                assert scene.rect_of(strip).is_none() && now == idle && s.measuredChrome == base
+                assert s.ctx.view.beforeRadius == original.beforeRadius
+            } else {
+                let .Some(bar) = scene.rect_of(strip) else { fail mismatch() }
+                assert now.y == idle.y + bar.h && now.h == idle.h - bar.h && now.w == idle.w
+                assert s.ctx.view.beforeRadius > original.beforeRadius
+            }
+            same_framing(original, s.ctx.view)
+            assert scene.focused() == field && scene.scroll_of(body).to_u64() == value.scroll
+            assert scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+            assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
+            assert s.c.drafts == drafts && client.input(s.c, editor) == value && s.active == editor
+            assert s.c.cache.cursor == 4 && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+        }
+    }
+}
+
+test "a changing session strip reprojects only eligible comparison labels and Back retains the original map center" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = panned_notes()?
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let editor = s.active
+        let original = gmmap.view(s.board, s.c)
+        let workspace = layout_parent(editor).child("workspace")
+        let canvas = workspace.child("map").child("panel").child("canvas")
+        let ghost = canvas.child("comparison-pin:p")
+        let label = ghost.child("before").child("label")
+        let group = activity_parent(s.space).child("activity").child("group").index(2)
+        let body = workspace.child("forms").child("records").child("session:s").child("body")
+        replay_view(mut s, mut scene, mut host, mut r)
+        let field = activity_type(mut s, mut scene, mut host, body)?
+        let drafts = s.c.drafts.clone()
+        let input = client.input(s.c, editor)
+        for pass in 0..2 {
+            activity_click(mut s, mut scene, group.child("inspect"))?
+            replay_view(mut s, mut scene, mut host, mut r)
+            activity_click(mut s, mut scene, group.child("show"))?
+            replay_view(mut s, mut scene, mut host, mut r)
+            let .Some(before) = scene.rect_of(label) else { fail mismatch() }
+            assert s.ctx.map == "map:m" && s.back.is_some() && s.c.drafts == drafts && s.c.panel.pinned
+            if pass == 0 {
+                bar_status(mut s, "starting")?
+                replay_view(mut s, mut scene, mut host, mut r)
+                let .Some(after) = scene.rect_of(label) else { fail mismatch() }
+                let .Some(area) = scene.rect_of(canvas) else { fail mismatch() }
+                assert before != after && after.x >= area.x && after.right() <= area.right()
+                assert after.y >= area.y && after.bottom() <= area.bottom() && scene.control(ghost).is_none()
+                activity_click(mut s, mut scene, group.child("back"))?
+                replay_view(mut s, mut scene, mut host, mut r)
+                assert scene.focused() == field && s.back.is_none() && s.ctx.map == "map:a"
+                same_framing(original, s.ctx.view)
+                assert scene.rect_of(label).is_none() && client.input(s.c, editor) == input
+            } else {
+                let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+                client.disconnect(mut s.c, b, false)?
+                bar_status(mut s, "stopped")?
+                replay_view(mut s, mut scene, mut host, mut r)
+                assert scene.rect_of(label).is_none() && scene.rect_of(ghost.child("after").child("label")).is_none()
+                assert s.c.cache.stale && !replay_ready(s) && s.table.current == stopped()
+            }
+            assert s.c.drafts == drafts && s.c.cache.cursor == 4 && s.active == editor
+            assert s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+        }
+    }
+}
+
+test "an inactive workspace keeps its private camera until its own first session reflow" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let s = panned_notes()?
+        let home = s.space
+        let editor = s.active
+        let mark = gmmap.bookmark(s.board)
+        let original = gmmap.view(s.board, s.c)
+        assert gmlayout.create(mut s.layout, "Prep", .Book)
+        materialize(mut s)
+        let sibling = s.active
+        assert s.space != home && s.active != editor && !panel(s)
+        bar_status(mut s, "starting")?
+        redraw(mut s, mut r, 320)
+        assert s.editors.get_view(editor) is .Some(previous) && gmmap.bookmark(previous.board) == mark
+        assert gmlayout.switch_to(mut s.layout, home)
+        materialize(mut s)
+        assert s.active == editor && panel(s) && s.c.panel.pinned
+        same_framing(original, gmmap.view(s.board, s.c))
+        assert s.editors.get_view(sibling) is .Some(other) && other.tab == .Records
+        assert s.c.cache.cursor == 4 && s.ordinary.is_none() && s.press.is_none()
+    }
+}
+
+test "Q26 Pause and Blank retire private Preview until the owner settles, even before the next status" {
+    for blank in [false, true] {
+        let s = chrome_fixture(940.0, 600.0, 1.0)?
+        gmforms.refresh(mut s.forms, s.c, s.ctx)
+        gmforms.select(mut s.forms, s.c, "session:s")?
+        s.hosts.dispatch = ticket(s, 1, 0)
+        s.table.current = frame_test()
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let cmds = ui.Cmds.new<Msg>()
+        let player = ui.key("root").child("player")
+        let preview = player.child("preview")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(preview).is_some()
+        let old = selection(s, "session:s")
+        let intent = observed(s.table, if blank { Action.Blank } else { Action.Pause })
+        present(mut s, move intent, mut cmds)?
+        for queued in [true, false] {
+            if !queued {
+                let .Some(next) = s.press.take() else { fail mismatch() }
+                let sent = command(s.table, next, 123)?
+                s.ctrl.method = sent.method
+                assert s.ctrl.method == (if blank { "presenter.blank" } else { "presenter.pause" })
+            }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert scene.control(preview).is_none() && scene.control(player.child("stop")).is_some()
+            assert scene.control(player.child("pause")).is_none()
+            assert scene.control(player.child("blank")).is_some() != blank
+            assert scene.control(player.child("stage")).is_none() && scene.control(player.child("check")).is_none()
+            let repeated = observed(s.table, .Pause)
+            present(mut s, move repeated, mut cmds)?
+            assert s.press.is_some() == queued
+            if queued && blank { assert s.press is .Some(p) && p.action is .Blank }
+            let stale = observed(s.table, .Stage("session:s"))
+            assert (try present(mut s, move stale, mut cmds)).is_err()
+            let delayed = observed(s.table, .Inspect(old.clone()))
+            assert (try present(mut s, delayed, mut cmds)).is_err()
+            assert s.press.is_some() == queued && s.table.inspect.is_none()
+            assert s.table.current == frame_test() && s.c.cache.cursor == 1
+        }
+        s.ctrl.method = ""
+        s.table.current.mode = if blank { "blank" } else { "paused" }
+        s.table.current.sequence += 1
+        if blank {
+            s.table.current.frame = 0
+            s.table.current.live = ""
+            s.table.current.liveKind = ""
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(preview).is_some() && scene.control(player.child("stop")).is_some()
+        let before = s.table.current.clone()
+        let fresh = selection(s, "session:s")
+        let request = observed(s.table, .Inspect(fresh))
+        present(mut s, move request, mut cmds)?
+        let .Some(valid) = s.press.take() else { fail mismatch() }
+        assert command(s.table, valid, 124)?.method == "presenter.inspect"
+        assert s.table.inspect.is_some() && s.table.current == before && s.c.cache.cursor == 1
+    }
+}
+
+test "Q26 main display safety buttons keep their visible names and focus as text doubles" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    s.table.current = frame_test()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let player = ui.key("root").child("player")
+    let stop = player.child("stop")
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        s.hosts.preferences.scale = scale
+        resize(mut s)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(strip) = scene.rect_of(player) else { fail mismatch() }
+        let .Some(state) = scene.rect_of(player.child("state")) else { fail mismatch() }
+        assert strip.bottom() <= workspace_insets(s).top && state.w >= 120.0 * scale
+        let previous = state.right()
+        for key in ["pause", "blank", "stop"] {
+            let label = if key == "pause" { "Pause" } else if key == "blank" { "Blank" } else { "Stop" }
+            let id = player.child(key)
+            let .Some(rect) = scene.rect_of(id) else { fail mismatch() }
+            assert scene.control(id).is_some() && scene.a11y.speak(id).contains(label)
+            assert rect.x >= previous && rect.right() <= s.width && rect.y >= strip.y && rect.bottom() <= strip.bottom()
+            assert rect.w >= 28.0 * scale && rect.h >= 17.0 * scale
+            previous = rect.right()
+        }
+        if scale == 1.0 { scene.input_with(mut s, .Focus { id: stop }, command_view, command_input) }
+        assert scene.eph.focus == stop && s.table.current == frame_test() && s.press.is_none()
+    }
+}
+
+test "Q26 only Pause retains the confirmed picture when Blank supersedes it" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    s.hosts.dispatch = ticket(s, 1, 0)
+    s.tab = .Table
+    s.table.current = frame_test()
+    s.table.live = tested_picture(1)
+    s.table.next = tested_picture(2)
+    s.table.current.stage = "prepared"
+    s.table.current.reviewed = true
+    let scene = ui.Scene.open<Msg>(1024, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    let panels = ui.key("root").child("arrangement").child("presenter").child("previews")
+    let last = panels.child("live")
+    let next = panels.child("next")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(last.child("preview")).is_some()
+    assert scene.rect_of(next.child("preview")).is_some()
+    let hold = observed(s.table, .Pause)
+    present(mut s, move hold, mut cmds)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(last.child("preview")).is_some() && scene.rect_of(next.child("preview")).is_none()
+    let hide = observed(s.table, .Blank)
+    present(mut s, move hide, mut cmds)?
+    assert s.press is .Some(p) && p.action is .Blank
+    for queued in [true, false] {
+        if !queued {
+            let .Some(b) = s.press.take() else { fail mismatch() }
+            s.ctrl.method = command(s.table, b, 120)?.method
+            assert s.ctrl.method == "presenter.blank"
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+        assert scene.rect_of(last.child("preview")).is_none()
+        assert scene.rect_of(last.child("blanking")).is_some()
+        assert scene.rect_of(next.child("preview")).is_none()
+        assert scene.control(next.child("publish")).is_none()
+        assert s.table.current.frame == 1 && s.table.live.id.raw == 1
+    }
+    let pending = stopped()
+    pending.mode = "pending"
+    pending.generation = "abc"
+    pending.sequence = 5
+    pending.pending = true
+    pending.action = "blank"
+    s.ctrl.method = ""
+    status_update(mut s.table, "presenter.blank", pending)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(last.child("blanking")).is_some() && s.table.live.id.is_none() && s.table.next.id.is_none()
+    pending.pending = false
+    pending.action = ""
+    pending.mode = "blank"
+    status_update(mut s.table, "presenter.status", pending)?
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, test_display)
+    assert scene.rect_of(last.child("blank")).is_some() && scene.rect_of(last.child("blanking")).is_none()
+    assert s.table.current.generation == "abc" && !s.table.current.reviewed
+    assert (try command(s.table, observed(s.table, .Publish), 122)).is_err()
+}

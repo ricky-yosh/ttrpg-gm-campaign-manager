@@ -198,10 +198,11 @@ priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
     let original = ticket(s, h.id, h.editor)
     let target = gmlayout.current_pane(s.layout)
     let seen = s.layout.generation
-    v.row("recover-${h.id}", ui.Box.row(8.0)) { mut row =>
-        row.label("Private editor needs a window")
-        row.button("retry", "Retry window", .Host(.Retry(original, 0, seen)))
-        if target != 0 { row.button("dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
+    let t = layout_theme(s)
+    v.row("recover-${h.id}", status_box(s, t)) { mut row =>
+        gmstyle.text(mut row, t, "waiting", "Private editor needs a window", .Conflict)
+        gmstyle.button(mut row, t, "retry", "Retry window", .Host(.Retry(original, 0, seen)))
+        if target != 0 { gmstyle.button(mut row, t, "dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
     }
     true
 }
@@ -345,6 +346,10 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
                 (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
             if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
             if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
+            // Reject a delayed tab close before it can reclaim a detached
+            // editor's keyboard focus, even if the home pane is unchanged.
+            if action is .Layout(.CloseTab(shown)) &&
+                (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 // The primary prompt must work during composition in a detached field.
                 !(action is .Show(_) || action is .Stop || action is .Host(_) ||
@@ -399,7 +404,10 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let editor = h.editor
     if gmlayout.host(s.layout, editor) != id { return }
-    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }
+    // Detached windows have their own Rune surface. Paint its chrome even
+    // when shielding the editor, so notices and safety buttons keep contrast.
+    let t = layout_theme(s)
+    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
     // The Dock destination, notices and link card can carry private
     // content outside the editor. Protect the entire detached window.
     if s.c.shielded || s.c.isolated {
@@ -439,7 +447,7 @@ priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
             side_panel(s, side, mut layer)
             host_link_card(s, id, mut layer)
         }
-        if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, ui.StyleId.none()) }
+        if !s.notice.is_empty() { body.text_box("message", s.notice, .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
         safety_bar(s, mut body)
     }
     stamp(s, id, editor, first, mut v)

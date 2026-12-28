@@ -1,0 +1,430 @@
+namespace desktop;
+
+test "a named workspace keeps one keyboard action on every navigation edge" {
+    let s = chrome_fixture(940.0, 600.0, 1.5)?
+    let cmds = ui.Cmds.new<Msg>()
+    let name = "Session prep and notes for the last ferry"
+    layout_update(mut s, .Menu(.Create), mut cmds)
+    s.arrange.name.set(name)
+    layout_update(mut s, .Icon(.Book), mut cmds)
+    layout_update(mut s, .Create, mut cmds)
+    let current = s.layout.tree.current
+    assert current != 1
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let rail = root.child("nav-frame").child("navigation")
+    let item = rail.child("space-$current")
+    let go = item.child("icon").child("action")
+    for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
+        layout_update(mut s, .Edge(edge), mut cmds)
+        if !s.layout.tree.expanded && edge == .Left { layout_update(mut s, .Retract, mut cmds) }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let .Some(rect) = scene.rect_of(go) else { fail mismatch() }
+        let .Some(bar) = scene.rect_of(rail) else { fail mismatch() }
+        let .Some(bounds) = scene.rect_of(item) else { fail mismatch() }
+        assert rect == bounds && scene.control(item.child("name")).is_none()
+        assert rect.x >= bar.x && rect.right() <= bar.right() && rect.y >= bar.y && rect.bottom() <= bar.bottom()
+        let label = scene.a11y.speak(go)
+        assert label.contains(name) && label.contains("Book") && label.contains("selected")
+        for key in ["create", "options"] {
+            let id = rail.child(key).child("action")
+            let .Some(tool) = scene.rect_of(id) else { fail mismatch() }
+            assert scene.control(id).is_some() && tool.bottom() <= bar.bottom() && tool.right() <= bar.right()
+        }
+        scene.input_with(mut s, .Focus(go), command_view, command_input)
+        scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == rail.child("create").child("action")
+    }
+    s.c.cache.stale = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !scene.a11y.speak(go).contains(name) && scene.a11y.speak(go).contains("Book")
+    s.c.cache.stale = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.a11y.speak(go).contains(name)
+    scene.input_with(mut s, .Activate(rail.child("space-1").child("icon").child("action")), command_view, command_input)
+    assert s.layout.tree.current == 1 && s.press.is_none() && s.c.cache.cursor == 1
+}
+
+test "mounted tabs retain the saved title and editor kind while private document names are unsent" {
+    let s = editor_pair()?
+    let row = s.layout.tree.panes[0].tabs[0].clone()
+    let board = s.layout.tree.panes[1].tabs[0].clone()
+    assert row.binding.target == "session:s" && board.binding.target == "map:m"
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement").child("heading")
+    let list = root.index(gmlayout.pane(s.layout, row.editor)).child("tabs")
+    let tab = list.child("tab-${row.id}")
+    let map = root.index(gmlayout.pane(s.layout, board.editor)).child("tabs").child("tab-${board.id}")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let name = scene.a11y.speak(tab)
+    let savedMap = scene.a11y.speak(map)
+    assert name.contains("Inn") && name.contains("Records") && name.contains("selected")
+    assert savedMap.contains("Mill") && savedMap.contains("Map")
+    let .Some(strip) = scene.rect_of(list) else { fail mismatch() }
+    let .Some(box) = scene.rect_of(tab) else { fail mismatch() }
+    let .Some(plus) = scene.rect_of(list.child("new").child("action")) else { fail mismatch() }
+    let .Some(close) = scene.rect_of(list.child("close-${row.id}").child("action")) else { fail mismatch() }
+    assert box.x - strip.x < 8.0 && close.x >= box.right() && close.x - box.right() < 8.0
+    assert plus.x >= close.right() && plus.x - close.right() < 8.0
+    let editor = s.active
+    let field = layout_parent(editor).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("Inn private")
+    let drafts = s.c.drafts.clone()
+    let dirty = scene.a11y.speak(tab)
+    assert dirty.contains("Inn") && !dirty.contains("private") && dirty.contains("Unsaved")
+    let marker = root.index(gmlayout.pane(s.layout, row.editor)).child("faces").child("tab-${row.id}").child("dirty")
+    assert scene.rect_of(marker).is_some() && scene.a11y.node(marker).is_none() && scene.focused() == field
+    s.c.cache.stale = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let stale = scene.a11y.speak(tab)
+    assert stale.contains("Records") && stale.contains("Unsaved") && !stale.contains("Inn") && !stale.contains("private")
+    assert !scene.a11y.speak(map).contains("Mill")
+    assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.press.is_none() && s.ordinary.is_none()
+}
+
+test "pane dividers have a full drag target and an aligned ratio in either direction" {
+    for across in [true, false] {
+        let s = chrome_fixture(940.0, 600.0, 1.5)?
+        let edge = if across { gmlayout.Edge.Right } else { gmlayout.Edge.Bottom }
+        let cmds = ui.Cmds.new<Msg>()
+        layout_update(mut s, .Split(edge), mut cmds)
+        layout_update(mut s, .Accept, mut cmds)
+        let before = s.layout.tree.clone()
+        assert before.splits.len() == 1
+        let id = before.splits[0].id
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let root = ui.key("root").child("arrangement")
+        let handle = root.child("divider").index(id).child("resize")
+        let readout = root.child("proportion").child("ratio")
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+        let .Some(original) = scene.rect_of(handle) else { fail mismatch() }
+        let .Some(parent) = scene.rect_of(root) else { fail mismatch() }
+        assert (if across { original.w } else { original.h }) == 10.0
+        assert scene.rect_of(readout).is_none() && scene.a11y.speak(handle).contains("50%")
+        let x = original.x + (if across { 1.0 } else { original.w / 2.0 })
+        let y = original.y + (if across { original.h / 2.0 } else { 1.0 })
+        scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+        assert scene.is_dragging() && s.arrange.resize.id == id
+        scene.input_with(mut s, .Move { x: if across { x - 36.0 } else { x },
+            y: if across { y } else { y - 36.0 } }, command_view, command_input)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+        let .Some(now) = scene.rect_of(handle) else { fail mismatch() }
+        let .Some(info) = scene.rect_of(readout) else { fail mismatch() }
+        assert (if across { now.x < original.x && info.x <= now.x && info.right() >= now.right() }
+            else { now.y < original.y && info.y <= now.y && info.bottom() >= now.bottom() })
+        assert info.x >= parent.x && info.y >= parent.y && info.right() <= parent.right() && info.bottom() <= parent.bottom()
+        let percent = s.arrange.resize.ratio / 100
+        assert percent < 50 && scene.a11y.speak(handle).contains("$percent%")
+        assert scene.control(readout).is_none() && s.layout.tree == before
+        scene.input_with(mut s, .Cancel, command_view, command_input)
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+        assert scene.rect_of(handle) == .Some(original) && scene.rect_of(readout).is_none()
+        assert !layout_pending(s) && s.layout.tree == before && s.c.cache.cursor == 1
+    }
+}
+
+test "the revision footer counts drafts independently when two tabs edit the same record" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    let first = s.active
+    assert state_label(s) == "Revision 1"
+    assert gmlayout.add(mut s.layout, 2, gmlayout.Binding {})
+    materialize(mut s)
+    let second = s.active
+    assert first != second
+    client.edit_for(mut s.c, first, "session:s", r#"{"name":"First unsent"}"#)?
+    assert state_label(s) == "Revision 1 · 1 draft"
+    client.edit_for(mut s.c, second, "session:s", r#"{"name":"Second unsent"}"#)?
+    assert state_label(s) == "Revision 1 · 2 drafts"
+    s.c.cache.stale = true
+    assert state_label(s) == "Reconnecting · Drafts retained" && s.c.drafts.len() == 2
+    assert s.ordinary.is_none() && s.c.cache.cursor == 1 && s.press.is_none()
+}
+
+test "only the active wide tab offers direct close and protects an edited document before reclaiming space" {
+    let s = editor_pair()?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let row = s.layout.tree.panes[0].tabs[0].clone()
+    let board = s.layout.tree.panes[1].tabs[0].clone()
+    let root = ui.key("root")
+    let heading = root.child("arrangement").child("heading")
+    let list = heading.index(gmlayout.pane(s.layout, row.editor)).child("tabs")
+    let tab = list.child("tab-${row.id}")
+    let close = list.child("close-${row.id}").child("action")
+    let other = heading.index(gmlayout.pane(s.layout, board.editor)).child("tabs")
+        .child("close-${board.id}").child("action")
+    let field = layout_parent(row.editor).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(button) = scene.rect_of(close) else { fail mismatch() }
+    let .Some(kept) = scene.rect_of(layout_parent(board.editor)) else { fail mismatch() }
+    assert scene.control(close).is_some() && scene.control(other).is_none()
+    assert scene.a11y.speak(close).contains("Close tab") && scene.a11y.speak(close).contains("Inn")
+    let .Some(bounds) = scene.rect_of(tab) else { fail mismatch() }
+    assert button.x >= bounds.right() && button.w >= 22.0 && button.h >= 22.0
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " draft", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let drafts = s.c.drafts.clone()
+    let original = s.layout.tree.clone()
+    assert drafts.len() == 1
+    let x = button.x + button.w * 0.5
+    let y = button.y + button.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+    scene.input_with(mut s, .Up { x, y }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.askEditor == row.editor && s.c.drafts == drafts && s.layout.tree == original
+    let status = root.child("status")
+    for label in ["cancel", "save", "discard"] { assert scene.control(status.child(label)).is_some() }
+    let caption = scene.a11y.speak(status.child("dirty"))
+    assert caption.contains("Inn") && !caption.contains("Inn draft")
+    let save = scene.a11y.speak(status.child("save"))
+    assert save.contains("Save & close") && save.contains("Inn") && !save.contains("Inn draft")
+    scene.input_with(mut s, .Activate(status.child("cancel")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.askEditor == 0 && s.c.drafts == drafts && s.layout.tree == original
+    assert scene.rect_of(layout_parent(board.editor)) == .Some(kept)
+    scene.input_with(mut s, .Activate(close), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.askEditor == row.editor
+    scene.input_with(mut s, .Activate(status.child("discard")), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(grown) = scene.rect_of(layout_parent(board.editor)) else { fail mismatch() }
+    assert grown.w > kept.w && s.c.drafts.is_empty() && s.askEditor == 0 && s.active == board.editor
+    assert scene.control(close).is_none() && scene.control(other).is_some()
+    assert s.c.cache.cursor == 1 && s.ordinary.is_none() && s.press.is_none()
+}
+
+test "a direct close cannot follow a remount, changed epoch, new pane selection or intervening draft" {
+    let s = editor_pair()?
+    let row = s.layout.tree.panes[0].tabs[0].clone()
+    let board = s.layout.tree.panes[1].tabs[0].clone()
+    let cmds = ui.Cmds.new<Msg>()
+    let host = ticket(s, 1, 0)
+    let original = s.layout.tree.clone()
+    let old = tab_close_target(s, row.editor)
+    assert tab_close_ready(s, old)
+    remount(mut s.hosts, row.editor)
+    on(mut s, .Native(host, .Layout(.CloseTab(old))), mut cmds)
+    assert s.askEditor == 0 && s.layout.tree == original
+    let stale = tab_close_target(s, row.editor)
+    let epoch = s.ctx.epoch.clone()
+    s.ctx.epoch = "replacement"
+    on(mut s, .Native(host, .Layout(.CloseTab(stale))), mut cmds)
+    assert s.askEditor == 0 && s.layout.tree == original
+    s.ctx.epoch = epoch
+    let changed = tab_close_target(s, row.editor)
+    let generation = s.layout.generation
+    navigate(mut s, .Settings)
+    let switched = s.layout.tree.clone()
+    assert s.layout.generation == generation && switched != original
+    on(mut s, .Native(host, .Layout(.CloseTab(changed))), mut cmds)
+    assert s.layout.tree == switched && s.active == row.editor && s.askEditor == 0
+    navigate(mut s, .Records)
+    assert s.layout.tree == original
+    let moved = tab_close_target(s, row.editor)
+    layout_update(mut s, .Select(board.editor), mut cmds)
+    let both = s.layout.tree.clone()
+    assert s.active == board.editor
+    on(mut s, .Native(host, .Layout(.CloseTab(moved.clone()))), mut cmds)
+    assert s.active == board.editor && s.layout.tree == both
+    layout_update(mut s, .Select(row.editor), mut cmds)
+    on(mut s, .Native(host, .Layout(.CloseTab(moved))), mut cmds)
+    assert s.active == row.editor && s.layout.tree == original
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let before = tab_close_target(s, row.editor)
+    let field = layout_parent(row.editor).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+    let drafts = s.c.drafts.clone()
+    assert drafts.len() == 1
+    on(mut s, .Native(host, .Layout(.CloseTab(before))), mut cmds)
+    assert s.askEditor == 0 && s.layout.tree == original && s.c.drafts == drafts
+    layout_update(mut s, .Select(board.editor), mut cmds)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+    let close = ui.key("root").child("arrangement").child("heading").index(gmlayout.pane(s.layout, board.editor))
+        .child("tabs").child("close-${board.id}").child("action")
+    assert scene.control(close).is_some()
+    scene.input_with(mut s, .Focus(close), command_view, command_input)
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+    assert s.active == row.editor && s.askEditor == 0 && scene.control(close).is_none()
+    assert gmlayout.host(s.layout, board.editor) == 0 && scene.rect_of(field).is_some()
+    assert s.c.drafts == drafts && s.c.cache.cursor == 1 && s.ordinary.is_none() && s.press.is_none()
+}
+
+test "a delayed inline close cannot reclaim focus from the active detached editor" {
+    let s = activity_desk(1760.0)?
+    let other = mara_host(mut s)?
+    let cmds = ui.Cmds.new<Msg>()
+    let original = s.active
+    let primary = ticket(s, 1, 0)
+    let side = ticket(s, 2, other)
+    let before = s.layout.tree.clone()
+    let shown = tab_close_target(s, original)
+    assert tab_close_ready(s, shown)
+    on(mut s, .Host(.Changed(primary, ui.WindowInfo { w: 1760.0, h: 840.0 })), mut cmds)
+    on(mut s, .Host(.Changed(side, ui.WindowInfo { focused: true, w: 820.0, h: 800.0 })), mut cmds)
+    assert s.active == other && gmlayout.active(s.layout) == original && s.layout.tree == before
+    assert !tab_close_ready(s, shown)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
+    let tab = s.layout.tree.panes[0].tabs[0]
+    let close = ui.key("root").child("arrangement").child("heading").index(gmlayout.pane(s.layout, original))
+        .child("tabs").child("close-${tab.id}").child("action")
+    assert scene.rect_of(close).is_some() && scene.control(close).is_none()
+    assert scene.a11y.speak(close).contains("Close tab")
+    on(mut s, .Native(primary, .Layout(.CloseTab(shown))), mut cmds)
+    assert s.active == other && s.askEditor == 0 && s.layout.tree == before && accepts(s, side)
+    assert s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
+}
+
+test "tab insertion uses the rendered midpoint including the inline Close slot" {
+    for scale in [1.0f32, 1.5] {
+        let s = chrome_fixture(1180.0, 760.0, scale)?
+        let cmds = ui.Cmds.new<Msg>()
+        let pane = gmlayout.current_pane(s.layout)
+        let original = gmlayout.active(s.layout)
+        layout_update(mut s, .Add { pane, kind: .Map }, mut cmds)
+        layout_update(mut s, .Add { pane, kind: .Settings }, mut cmds)
+        layout_update(mut s, .Select(original), mut cmds)
+        let before = s.layout.tree.clone()
+        let tabs = before.panes[0].tabs
+        assert tabs.len() == 3 && tabs[0].editor == original
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let bar = ui.key("root").child("arrangement").child("heading").index(pane).child("tabs")
+        let .Some(left) = scene.rect_of(bar.child("tab-${tabs[0].id}")) else { fail mismatch() }
+        let .Some(close) = scene.rect_of(bar.child("close-${tabs[0].id}").child("action")) else { fail mismatch() }
+        let .Some(next) = scene.rect_of(bar.child("tab-${tabs[1].id}")) else { fail mismatch() }
+        let .Some(source) = scene.rect_of(bar.child("tab-${tabs[2].id}")) else { fail mismatch() }
+        assert close.x >= left.right() && next.x >= close.right()
+        let mid = (left.x + next.x) * 0.5
+        assert mid - 2.0 > left.x + left.w * 0.5
+        let y = source.y + source.h * 0.5
+        let start = ui.DragEvent { kind: .Start, x: source.x, y, start_x: source.x, start_y: y,
+            dx: 0.0, dy: 0.0, rect: source }
+        let from = tabs[2].editor
+        layout_tab_drag(mut s, from, false, start, mut cmds)
+        for i in 0..2 {
+            let x = mid + (if i == 0 { -2.0 } else { 2.0 })
+            layout_tab_drag(mut s, from, false, ui.DragEvent { kind: .Move, x, dx: x - source.x, ..start }, mut cmds)
+            let .Some(drop) = s.arrange.preview else { fail mismatch() }
+            assert drop.request.target == pane && drop.request.edge.is_none() && drop.request.before == tabs[i].editor
+        }
+        layout_tab_drag(mut s, from, false, ui.DragEvent { kind: .Cancel, ..start }, mut cmds)
+        assert s.layout.tree == before && !layout_pending(s) && s.c.cache.cursor == 1 && s.press.is_none()
+    }
+}
+
+test "a queued inline close cannot outlive private access or its connection" {
+    for boundary in ["shield", "isolate", "disconnect", "replace", "control", "stale"] {
+        let s = editor_pair()?
+        let editor = s.active
+        let cmds = ui.Cmds.new<Msg>()
+        let primary = ticket(s, 1, 0)
+        let shown = tab_close_target(s, editor)
+        let original = s.layout.tree.clone()
+        assert tab_close_ready(s, shown)
+        if boundary == "shield" { s.c.shielded = true }
+        if boundary == "isolate" { s.c.isolated = true }
+        if boundary == "disconnect" {
+            let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+            client.disconnect(mut s.c, b, false)?
+        }
+        if boundary == "replace" { s.ctx.generation += 1 }
+        if boundary == "control" { s.ctrl.trusted = false }
+        if boundary == "stale" { s.c.cache.stale = true }
+        assert !tab_close_ready(s, shown)
+        on(mut s, .Native(primary, .Layout(.CloseTab(shown))), mut cmds)
+        assert s.layout.tree == original && s.active == editor && s.askEditor == 0
+        assert s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none() && s.c.cache.cursor == 1
+    }
+}
+
+test "close scopes a parked draft and a group to the chosen editor without borrowing its visible title" {
+    for group in [false, true] {
+        let s = editor_pair()?
+        let editor = s.active
+        let sibling = s.layout.tree.panes[1].tabs[0].editor
+        let cmds = ui.Cmds.new<Msg>()
+        s.c.cache.rows.insert("session:p", contract.Row { id: "session:p", version: "1", body: r#"{"name":"Harbor"}"# })
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        for id in ["session:p", "session:s"] {
+            gmforms.select(mut s.forms, s.c, id)?
+            bind_editor(mut s)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+            if id == "session:s" && !group { continue }
+            let field = layout_parent(editor).child("workspace").child("forms").child("records")
+                .child(id).child("body").child("name").child("line/0")
+            assert scene.rect_of(field).is_some()
+            scene.input_with(mut s, .Focus(field), command_view, command_input)
+            scene.input_with(mut s, .Commit { text: " private", composed: false }, command_view, command_input)
+            assert client.draft(s.c, editor, id) is .Some(d) && d.local.contains(" private")
+        }
+        client.edit_for(mut s.c, sibling, "session:p", r#"{"name":"Separate input"}"#)?
+        assert gmlayout.binding(s.layout, editor).target == "session:s"
+        layout_close(mut s, editor, mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
+        let prompt = ui.key("root").child("status")
+        let save = prompt.child("save")
+        let label = scene.a11y.speak(save)
+        let caption = scene.a11y.speak(prompt.child("dirty"))
+        for text in [caption.clone(), label.clone()] {
+            assert !text.contains("Inn") && !text.contains(" private") && !text.contains("Separate input")
+        }
+        if group {
+            assert label.contains("Save all & close") && caption.contains("2 drafts")
+            assert scene.a11y.speak(prompt.child("discard")).contains("Discard all")
+        } else { assert label.contains("Save & close") }
+        scene.input_with(mut s, .Activate(save), command_view, command_input)
+        let .Some(write) = s.ordinary else { fail mismatch() }
+        let .Save(edit) = write.effect else { fail mismatch() }
+        assert write.editor == editor && write.port == .Records && s.saveEditor == editor
+        assert edit.rows.len() == (if group { 2 } else { 1 })
+        let parked = false
+        let active = false
+        for item in edit.rows {
+            if item.id == "session:p" { parked = item.body.contains("Harbor private") }
+            if item.id == "session:s" { active = item.body.contains("Inn private") }
+        }
+        assert parked && active == group && s.c.cache.cursor == 1 && s.press.is_none()
+        assert client.draft(s.c, sibling, "session:p") is .Some(d) && d.local.contains("Separate input")
+    }
+}

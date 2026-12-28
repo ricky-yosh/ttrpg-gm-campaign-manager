@@ -13,11 +13,11 @@ test "J2-L.8 a snapped historical marker must fit its entire badge before showin
             activity_change(mut s, "agent", "token.move", "token:t",
                 std.json.encode(maps.Token { map:"map:m", label:"Guard", x:9, y:1 }), "1")?
             assert client.command(mut s.c, "Agent Activity")
+            let h = hold_display(mut s)?
             navigate(mut s, .Map)
             let .Some(box) = editor_area(s, s.active) else { fail mismatch() }
             s.height += 64.0 * scale - box.h
             resize(mut s)
-            let h = hold_display(mut s)?
             let camera = gmmap.bookmark(s.board)
             let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
             defer scene.close()
@@ -136,8 +136,8 @@ test "J2-L.8 unavailable geometry, changed transform with cached artwork and off
             activity_change(mut s, "agent", "pin.move", "pin:p", std.json.encode(pin),
                 if fault == "missing" { "" } else { "1" })?
             assert client.command(mut s.c, "Agent Activity")
-            navigate(mut s, .Map)
             let h = hold_display(mut s)?
+            navigate(mut s, .Map)
             let cmds = ui.Cmds.new<Msg>()
             if fault == "transform" {
                 assert gmmap.media(mut s.board, s.c) is .Call { method:"media.getPart", .. }

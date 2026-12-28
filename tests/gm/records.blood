@@ -13,19 +13,19 @@ priv fn record_walk() -> Vec<WalkPhase> {
     let accept = workspace.child("forms").child("review").child("sheet").child("decide").child("accept")
     [
         WalkPhase { name: "record-preview", actions: [
-            .Until(1), .Click(index.child("session:twelve")), .Click(note), .Type("Meet Mara before dawn."),
+            .Until(1), .Click(index.child("session:twelve").child("action")), .Click(note), .Type("Meet Mara before dawn."),
             .Capture("record-writing"), .Hover(linked), .Capture("record-card"),
             .Key(27,0), .Capture("record-dismissed"),
         ] },
         WalkPhase { name: "record-review", actions: [
             .Capture("record-arrival"), .Hover(note), .TabTo(linked), .Capture("record-key-card"),
             .Key(27,0), .Capture("record-key-dismissed"),
-            .Click(index.child("npc:mara")), .Capture("record-offer"),
+            .Click(index.child("npc:mara").child("action")), .Capture("record-offer"),
             .Press(review), .Capture("record-comparison"),
         ] },
         WalkPhase { name: "record-accept", actions: [
             .Press(accept), .Until(2), .Capture("record-accepted"),
-            .Click(index.child("session:twelve")), .Capture("record-return"),
+            .Click(index.child("session:twelve").child("action")), .Capture("record-return"),
         ] },
     ]
 }

@@ -48,4 +48,4 @@ during preedit. Sample the active Rune composition before submitting.
 See `chooser25-{base,ime-scene,ime-runner,green}.log`. Mounted checks
 passed 4/4 and the focused selection 17/17.
 
-Next → [Matrix](../docs/architecture/matrix.md#q58) · [Native comparisons](../docs/architecture/verification.md#ui-completion)
+Next → [Records and workspace controls](windows25.md) · [Matrix](../docs/architecture/matrix.md#q58) · [Native comparisons](../docs/architecture/verification.md#ui-completion)

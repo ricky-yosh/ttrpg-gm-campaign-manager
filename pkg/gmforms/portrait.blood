@@ -109,7 +109,9 @@ priv fn portrait_fields<M>(s: State, c: client.State, mut v: ui.View<M>, send: |
     let t = s.theme
     let has = !f.portrait.is_empty()
     let loaded = has && f.portrait == s.thumb.digest && !s.thumb.dirty && !s.thumb.texture.is_none()
-    let height = if has { 3.0 * t.control + 2.0 * t.gap } else { t.control + t.gap }
+    // The surrounding column already gives Add portrait a gap on both
+    // sides. Leave a complete editable line in a compact detached pane.
+    let height = if has { 3.0 * t.control + 2.0 * t.gap } else { t.control }
     let pane = v.open_row("portrait", ui.Box { h: .Fixed { pt: height }, gap: t.gap, align: .Center })
     defer v.end(move pane)
     if loaded {

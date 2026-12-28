@@ -88,7 +88,7 @@ priv fn show_map(mut s: State, port: Port, id: str) fails { contract.Problem } {
     if s.back.is_none() {
         s.back = .Some(ReturnTo {
             origin, destination:here, space:s.space, pane, focus,
-            binding:target, previousTab:previous, board:original,
+            binding:target, previousTab:previous, board:original, sessionBar:session_bar(s),
         })
     }
     navigate(mut s, .Map)
@@ -151,7 +151,7 @@ priv fn back(mut s: State, mut cmds: ui.Cmds<Msg>) {
         s.notice = "The original editor is unavailable."
         return
     }
-    let restored = gmmap.restore(mut s.board, s.c, previous.board)
+    let restored = gmmap.restore_shell(mut s.board, s.c, previous.board, previous.sessionBar)
     refresh(mut s)
     if source == destination {
         navigate(mut s, previous.pane)

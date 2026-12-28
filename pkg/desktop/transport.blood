@@ -249,11 +249,6 @@ priv fn controls(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client, n
             s.changed = true
             return
         }
-        // A safety press can race the reply for an already submitted
-        // publication or sample. Only carry it within that same generation.
-        if intent.action is .Pause | .Blank && intent.seen.generation == s.table.current.generation {
-            intent.seen = s.table.current.clone()
-        }
         let next = command(s.table, intent, now) catch {
             e => {
                 if intent.action is .Inspect(_) { dismiss(mut s.table) }

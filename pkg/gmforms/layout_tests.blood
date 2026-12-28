@@ -4,6 +4,252 @@ priv fn records_root() -> ui.Id {
     ui.key("root").child("workspace").child("forms").child("records")
 }
 
+test "Sea Glass Records filters named rows and keeps one accessible selection across layouts" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    let scene = ui.Scene.open<Msg>(768, 960.0, 710.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    configure(mut a.s, t, 960.0, 710.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let browser = records_root().child("browser")
+    let title = browser.child("heading").child("title")
+    let index = browser.child("index")
+    let row = index.child("npc:ash")
+    let ash = row.child("action")
+    let filter = browser.child("filter")
+    assert scene.a11y.speak(title).contains("Records") && scene.a11y.speak(browser.child("count")).contains("4 records")
+    assert scene.rect_of(browser.child("find")).is_none() && scene.a11y.speak(filter).contains("Find by name or ID")
+    let .Some(node) = scene.a11y.node(ash) else { fail invalid() }
+    assert node.role is .Button && node.label_len > 0 && (node.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(ash).split("Ash").len() == 2 && scene.a11y.speak(ash).contains("npc:ash")
+    let copy = row.child("label")
+    assert scene.a11y.node(copy).is_none() && scene.a11y.node(copy.child("name")).is_none()
+    assert scene.a11y.node(copy.child("info")).is_none()
+    let .Some(name) = scene.slab.shown.find(copy.child("name")) else { fail invalid() }
+    let .Some(info) = scene.slab.shown.find(copy.child("info")) else { fail invalid() }
+    assert scene.slab.shown.style[name].font == gmstyle.appearance(t, .Reading).font
+    assert scene.slab.shown.style[info].font == gmstyle.appearance(t, .Caption).font
+    let .Some(i) = scene.slab.shown.find(ash) else { fail invalid() }
+    let .Some(j) = scene.slab.shown.find(title) else { fail invalid() }
+    assert scene.slab.shown.style[i].bg == gmstyle.appearance(t, .Selected).bg
+    assert scene.slab.shown.style[j].font.face == ui.FACE_USER
+    let rule = index.child("separator/npc:ash")
+    assert scene.a11y.node(rule).is_none() && scene.rect_of(rule) is .Some(line) && line.h == 1.0
+    scene.input_with(mut a, .Focus(filter), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text: "session:", composed: false }, scene_draw, scene_update)
+    configure(mut a.s, t, 350.0, 540.0)
+    scene.input_with(mut a, .Resize { width: 350.0, height: 540.0 }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let session = index.child("session:s").child("action")
+    assert scene.focused() == filter && scene.rect_of(ash).is_none() && scene.control(session).is_some()
+    assert scene.a11y.speak(browser.child("count")).contains("1 record")
+    scene.input_with(mut a, .Focus(session), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert selected(a.s) == "session:s" && scene.rect_of(filter).is_none()
+    assert !a.sent && a.c.drafts.is_empty() && a.c.cache.cursor == 1
+}
+
+test "Sea Glass distinguishes duplicate Unicode names under one named action per record" {
+    let a = fixture()?
+    let label = "雪の渡し守 · Maëlle de la Rivière"
+    for id in ["npc:ash", "npc:fern"] {
+        feed(mut a, id, std.json.encode(model.Prep { name: label.clone() }))?
+    }
+    let scene = ui.Scene.open<Msg>(512, 350.0, 880.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { scale: 1.25, reduced: true }), 350.0, 880.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let index = records_root().child("browser").child("index")
+    let shown = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    let bottom: f32 = 0.0
+    for id in ["npc:ash", "npc:fern"] {
+        let row = index.child(id)
+        let action = row.child("action")
+        let .Some(box) = scene.rect_of(action) else { fail invalid() }
+        let .Some(info) = scene.rect_of(row.child("label").child("info")) else { fail invalid() }
+        assert info.bottom() <= box.bottom() && box.y >= bottom
+        assert shown.contains("NPC  ·  $id")
+        // Access.speak substitutes '?' for every non-ASCII byte. Check the
+        // actual UTF-8 label used by the native accessibility bridge.
+        let .Some(node) = scene.a11y.node(action) else { fail invalid() }
+        let start = node.label_at.to_u64()
+        let end = start + node.label_len.to_u64()
+        assert std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..end])? == "$label\n$id"
+        assert scene.a11y.speak(action).contains(id) && scene.control(action).is_some()
+        bottom = box.bottom()
+    }
+    let .Some(fern) = scene.rect_of(index.child("npc:fern").child("action")) else { fail invalid() }
+    let x = fern.x + fern.w * 0.5
+    let y = fern.y + fern.h * 0.5
+    scene.input_with(mut a, .Down { x, y }, scene_draw, scene_update)
+    scene.input_with(mut a, .Up { x, y }, scene_draw, scene_update)
+    assert selected(a.s) == "npc:fern" && !a.sent && a.c.drafts.is_empty()
+}
+
+test "Sea Glass notes keep the field still on first edit and links readable in a compact document" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    let scene = ui.Scene.open<Msg>(768, 416.0, 770.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.25, contrast: true, reduced: true })
+    configure(mut a.s, t, 416.0, 770.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let record = records_root().child("session:s")
+    let body = record.child("body")
+    let notes = body.child("text")
+    let field = notes.child("line/0")
+    let .Some(origin) = scene.rect_of(field) else { fail invalid() }
+    let .Some(area) = scene.rect_of(body) else { fail invalid() }
+    let .Some(i) = scene.slab.shown.find(notes) else { fail invalid() }
+    assert scene.slab.shown.style[i].bg == gmstyle.appearance(t, .Inset).bg
+    assert origin.y >= area.y && origin.y + origin.h <= area.y + area.h
+    scene.input_with(mut a, .Focus(field), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text: "Ferry", composed: false }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let status = record.child("status")
+    assert scene.control(status.child("actions").child("save")).is_some() && scene.control(status.child("actions").child("group")).is_some()
+    assert scene.focused() == field && scene.rect_of(body) == .Some(area) && scene.rect_of(field) == .Some(origin)
+    assert scene.scroll_of(body) == 0.0
+    let draft = a.c.drafts.clone()
+    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let link = body.child("link/npc:ash").child("record")
+    let .Some(j) = scene.slab.shown.find(body.child("notes")) else { fail invalid() }
+    let .Some(k) = scene.slab.shown.find(link) else { fail invalid() }
+    assert scene.slab.shown.style[j].font == gmstyle.appearance(t, .Reading).font
+    assert scene.slab.shown.style[k].color == gmstyle.appearance(t, .Link).color
+    assert scene.a11y.speak(link).contains("Ash") && scene.control(link).is_some()
+    assert scene.a11y.speak(body.child("notes")).contains("Ferry") && !a.sent && a.c.drafts == draft
+}
+
+test "Sea Glass note breaks share a writing surface and retain keyboard and pointer joins" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Mara\n left\n at dawn."))?
+    let scene = ui.Scene.open<Msg>(768, 420.0, 710.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    configure(mut a.s, t, 420.0, 710.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let notes = records_root().child("session:s").child("body").child("text")
+    let first = notes.child("line/0")
+    let line = notes.child("line/1")
+    let join = notes.child("join/1").child("action")
+    let .Some(a0) = scene.rect_of(first) else { fail invalid() }
+    let .Some(a1) = scene.rect_of(line) else { fail invalid() }
+    let .Some(button) = scene.rect_of(join) else { fail invalid() }
+    assert a0.x == a1.x && a1.y >= a0.bottom() && a1.y - a0.bottom() <= 4.0
+    assert button.x >= a1.x + a1.w && button.y == a1.y && button.h >= 24.0
+    let .Some(index) = scene.slab.shown.find(line) else { fail invalid() }
+    assert scene.slab.shown.style[index].border_w == 0.0
+    assert scene.slab.shown.style[index].font == gmstyle.appearance(t, .Reading).font
+    assert scene.a11y.speak(join).contains("Join previous line") && scene.a11y.node(notes.child("join/1").child("glyph")).is_none()
+    let x = button.x + button.w * 0.5
+    let y = button.y + button.h * 0.5
+    scene.input_with(mut a, .Move { x, y }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.rect_of(line) == .Some(a1) && scene.a11y.speak(join).contains("Join previous line")
+    scene.input_with(mut a, .Down { x, y }, scene_draw, scene_update)
+    scene.input_with(mut a, .Up { x, y }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == first && value(a.s.form, "text") == "Mara left\n at dawn."
+    assert a.s.form.fields.get("text")?[0].selection.caret == 4
+    scene.input_with(mut a, .Focus(join), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == first && scene.rect_of(join).is_none() && value(a.s.form, "text") == "Mara left at dawn."
+    assert a.s.form.fields.get("text")?[0].selection.caret == 9 && !a.sent && a.c.cache.cursor == 1
+}
+
+priv fn visible_switch(scene: ui.Scene<Msg>, status: ui.Id) fails { contract.Problem } {
+    let target = status.child("actions").child("group")
+    let .Some(view) = scene.rect_of(status) else { fail invalid() }
+    let .Some(button) = scene.rect_of(target) else { fail invalid() }
+    assert button.y >= view.y && button.bottom() <= view.bottom()
+    assert button.x >= view.x && button.right() <= view.right()
+    assert scene.a11y.node(target) is .Some(node) && node.role is .Switch
+    assert scene.a11y.speak(target).contains("Include in group") && scene.control(target).is_some()
+}
+
+test "Sea Glass group switch fits beside draft actions at large text and retains keyboard focus when reflowing" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Cross the river"))?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
+    let scene = ui.Scene.open<Msg>(768, 850.0, 285.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, t, 850.0, 285.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let status = records_root().child("session:s").child("status")
+    let group = status.child("actions").child("group")
+    visible_switch(scene, status)?
+    scene.input_with(mut a, .Focus(group), scene_draw, scene_update)
+    configure(mut a.s, t, 320.0, 540.0)
+    scene.input_with(mut a, .Resize { width: 320.0, height: 540.0 }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    visible_switch(scene, status)?
+    assert scene.focused() == group
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert a.s.group.contains("session:s") && !a.sent && a.c.cache.cursor == 1
+}
+
+test "Sea Glass compares a short NPC conflict without scrolling past the decision" {
+    let a = fixture()?
+    let id = "npc:ash"
+    feed(mut a, id, std.json.encode(model.Prep { name: "Mara Venn", text: "Old Watermill" }))?
+    local(mut a, .Open(id.clone()))?
+    local(mut a, type_text("text", "East Ferry, "))?
+    feed(mut a, id, std.json.encode(model.Prep { name: "Mara Venn", text: "West Ferry" }))?
+    let keep = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(768, 1080.0, 510.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1080.0, 510.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let record = records_root().child(id)
+    let body = record.child("body")
+    let rebase = body.child("decisions").child("rebase")
+    let actions = record.child("status").child("actions")
+    visible_switch(scene, record.child("status"))?
+    assert scene.a11y.node(actions.child("save")) is .Some(item) && (item.flags & ui.DISABLED) != 0
+    scene.input_with(mut a, .Activate(actions.child("compare")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.comparing && a.c.drafts == keep && !a.sent
+    visible_switch(scene, record.child("status"))?
+    let comparison = body.child("comparison")
+    let original = comparison.child("original")
+    let draft = comparison.child("draft")
+    let incoming = comparison.child("incoming")
+    assert scene.a11y.speak(original.child("field/text")).contains("Old Watermill")
+    assert scene.a11y.speak(draft.child("field/text")).contains("East Ferry")
+    assert scene.a11y.speak(incoming.child("field/text")).contains("West Ferry")
+    for group in [draft, incoming] {
+        let .Some(index) = scene.slab.shown.find(group) else { fail invalid() }
+        assert scene.slab.shown.style[index].bg == gmstyle.appearance(a.s.theme, .Inset).bg
+    }
+    let .Some(copy) = scene.rect_of(body.child("decisions").child("duplicate")) else { fail invalid() }
+    let .Some(view) = scene.rect_of(body) else { fail invalid() }
+    let .Some(decision) = scene.rect_of(rebase) else { fail invalid() }
+    assert decision.y == copy.y && decision.x > copy.right() && decision.w < view.w
+    assert decision.y >= view.y && decision.bottom() <= view.bottom() && scene.control(rebase).is_some()
+    scene.input_with(mut a, .Activate(rebase), scene_draw, scene_update)
+    assert !a.s.comparing && value(a.s.form, "text") == "East Ferry, Old Watermill"
+    assert command(mut a, .Save)?.expected.get(id)? == "3" && !a.sent && a.c.cache.cursor == 3
+}
+
 test "J2-U.7 a narrow pane retains the field, selection, IME composition and draft through resize" {
     let a = fixture()?
     local(mut a, .Open("session:s"))?
@@ -110,6 +356,58 @@ priv fn reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id, target: ui
     assert scene.control(target).is_some()
 }
 
+test "Sea Glass narrow conflict retains the reason and reaches each choice at twice the text size" {
+    let a = fixture()?
+    let id = "npc:ash"
+    local(mut a, .Open(id.clone()))?
+    local(mut a, type_text("text", "East Ferry"))?
+    feed(mut a, id, std.json.encode(model.Prep { name: "Ash", text: "West Ferry" }))?
+    let drafts = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(768, 320.0, 540.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true }), 320.0, 540.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let record = records_root().child(id)
+    let status = record.child("status")
+    let actions = status.child("actions")
+    let group = actions.child("group")
+    let compare = actions.child("compare")
+    let blocked = status.child("reason")
+    assert scene.a11y.speak(blocked).contains("Conflict. Compare before saving.")
+    let .Some(bounds) = scene.rect_of(status) else { fail invalid() }
+    let .Some(reason) = scene.rect_of(blocked) else { fail invalid() }
+    assert reason.y >= bounds.y && reason.bottom() <= bounds.bottom()
+    reveal(mut scene, mut a, status, group)?
+    visible_switch(scene, status)?
+    scene.input_with(mut a, .Focus(group), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert a.s.group.contains(id) && a.c.drafts == drafts && !a.sent
+    reveal(mut scene, mut a, status, compare)?
+    scene.input_with(mut a, .Activate(compare), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.comparing && a.c.drafts == drafts && !a.sent
+    reveal(mut scene, mut a, status, group)?
+    visible_switch(scene, status)?
+    let body = record.child("body")
+    let cards = body.child("comparison")
+    let .Some(original) = scene.rect_of(cards.child("original")) else { fail invalid() }
+    let .Some(local) = scene.rect_of(cards.child("draft")) else { fail invalid() }
+    let .Some(incoming) = scene.rect_of(cards.child("incoming")) else { fail invalid() }
+    assert local.y >= original.bottom() && incoming.y >= local.bottom()
+    let choices = body.child("decisions")
+    let rebase = choices.child("rebase")
+    reveal(mut scene, mut a, body, choices.child("duplicate"))?
+    reveal(mut scene, mut a, body, rebase)?
+    let .Some(button) = scene.rect_of(rebase) else { fail invalid() }
+    assert button.w > 0.0 && button.x >= 0.0 && button.right() <= 320.0
+    scene.input_with(mut a, .Focus(rebase), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    assert !a.s.comparing && value(a.s.form, "text") == "East Ferry"
+    assert command(mut a, .Save)?.expected.get(id)? == "2" && !a.sent && a.c.cache.cursor == 2
+}
+
 test "J2-U.7 narrow roster and initiative wrap long names and preserve keyboard actions" {
     let a = fixture()?
     feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Ash, Keeper of the Silver Lantern · 雪山" }))?
@@ -180,6 +478,24 @@ priv fn map_notes(a: Fixture, mut v: ui.View<Msg>) {
     v.col("map", ui.Box.fill()) { mut v =>
         draw_notes(a.s, a.c, mut v) { move msg => move msg }
     }
+}
+
+test "Sea Glass Map note list keeps local names, group state and raw IDs on the original action" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("name", "Lantern "))?
+    local(mut a, .Include)?
+    local(mut a, .Open("npc:ash"))?
+    let scene = ui.Scene.open<Msg>(512, 420.0, 520.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    let target = ui.key("map").child("records").child("other").child("session:s")
+    let text = scene.a11y.speak(target)
+    assert text.contains("Group") && text.contains("Lantern") && text.contains("Saved as") && text.contains("session:s")
+    scene.input_with(mut a, .Activate(target), map_notes, scene_update)
+    assert selected(a.s) == "session:s" && value(a.s.form, "name") == "Lantern session:s"
+    assert a.s.group.contains("session:s") && !a.sent && a.c.cache.cursor == 1
 }
 
 test "J2-U.7 resizing Map notes preserves the private selection and input route" {

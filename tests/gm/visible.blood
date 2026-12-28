@@ -40,7 +40,7 @@ priv fn walk() -> Vec<WalkPhase> {
     let show = group.child("show")
     [
         WalkPhase { name: "draft", actions: [
-            .Until(1), .Click(index.child("npc:n7")), .Hover(records.child("browser").child("new")),
+            .Until(1), .Click(index.child("npc:n7").child("action")), .Hover(records.child("browser").child("heading").child("new")),
             .Capture("records"), .Key('k',1), .Type("Map"), .Key(13,0),
             .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
             .Hover(layout_parent(4).child("workspace").child("map").child("panel").child("inspector")
@@ -48,7 +48,7 @@ priv fn walk() -> Vec<WalkPhase> {
             .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
             .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
-            .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve")),
+            .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve").child("action")),
             .Key('k',1), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
             .Click(panel.child("feedback").child("follow")), .Click(gmactivity.focus_id(activity_parent(1))),
             .Press(panel.child("actors").child("Agent")), .Click(note), .Type("Meet Mara before dawn."),
@@ -64,13 +64,13 @@ priv fn walk() -> Vec<WalkPhase> {
             .Click(group.child("inspect")),
             .Capture("movement"), .Click(show), .Click(show), .Capture("replay"),
             .Click(group.child("back")), .Capture("back"),
-            .Click(activity_parent(1).child("header").child("actions").child("close")), .Click(index.child("npc:n7")),
+            .Click(activity_parent(1).child("header").child("actions").child("close")), .Click(index.child("npc:n7").child("action")),
             .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("East Ferry"),
             .Capture("npc-draft"),
         ] },
         WalkPhase { name: "conflict", actions: [
             .Until(5), .Key('s',1), .Capture("blocked"), .Click(actions.child("compare")), .Capture("comparison"),
-            .Click(npc.child("body").child("rebase")), .Capture("resolved"),
+            .Click(npc.child("body").child("decisions").child("rebase")), .Capture("resolved"),
         ] },
         WalkPhase { name: "save", actions: [
             .Save(actions.child("save"),6), .Capture("saved"), .Close, .Capture("close"),

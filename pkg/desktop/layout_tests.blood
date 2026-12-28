@@ -9,7 +9,7 @@ priv fn arranged() -> State fails { contract.Problem } {
 }
 
 priv fn layout_pass(s: State, mut v: ui.View<Msg>) {
-    let root = v.open_col("root", ui.Box { h: .Fill, pad: ui.Insets { left: 16.0, right: 16.0, top: 76.0, bottom: 96.0 } })
+    let root = v.open_col("root", ui.Box { h: .Fill, pad: workspace_insets(s) })
     defer v.end(move root)
     v.key(.Escape, ui.Mods {}, .Cancel)
     layout_draw(s, mut v)
@@ -53,17 +53,19 @@ test "layout previews cancel on Escape, composition, stale generation or a missi
 test "search toggles independent Focus and Maximize with unchanged saved layout and player" {
     let s = arranged()?
     let cmds = ui.Cmds.new<Msg>()
+    // The paused window already has its safety strip when the GM maximizes.
+    s.table.current.mode = "paused"
+    s.table.current.frame = 7
+    s.table.current.stage = "private-next"
+    s.table.current.reviewed = true
+    let held = s.table.current.clone()
+    resize(mut s)
     let area = layout_area(s)
     assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding { kind: .Map }, area)
     let old = s.layout.tree.clone()
     let editor = gmlayout.active(s.layout)
     let before = layout_bounds(s, editor)
     assert before.is_some() && layout_bounds(s, 4).is_some()
-    s.table.current.mode = "paused"
-    s.table.current.frame = 7
-    s.table.current.stage = "private-next"
-    s.table.current.reviewed = true
-    let held = s.table.current.clone()
     for name in ["Maximize", "Focus mode", "Restore Layout", "Focus mode"] {
         s.query.set(name)
         assert search(s) == name
@@ -122,7 +124,9 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     assert scene.a11y.speak(first).contains("Records") && scene.rect_of(editor).is_some()
     let .Some(frame) = scene.rect_of(editor) else { assert false; return }
     let .Some(bounds) = layout_bounds(s, 4) else { assert false; return }
-    assert frame.x == bounds.x + 16.0 && frame.y == bounds.y + 76.0 && frame.w == bounds.w && frame.h == bounds.h
+    let .Some(workspace) = scene.rect_of(root) else { fail mismatch() }
+    assert frame.x == bounds.x + workspace.x && frame.y == bounds.y + workspace.y
+    assert frame.w == bounds.w && frame.h == bounds.h
     scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
     assert s.layout.tree.expanded
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)

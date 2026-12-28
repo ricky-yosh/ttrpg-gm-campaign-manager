@@ -10,7 +10,16 @@ pub fn configure(mut s: State, theme: gmstyle.Theme, width: f32, height: f32) {
 
 pub fn accessible(mut s: State, trusted: bool) { s.trusted = trusted }
 
-priv fn directory_width(s: State) -> f32 { 208.0 * s.theme.scale }
+priv fn directory_width(s: State) -> f32 {
+    std.f32.clamp(s.width * 0.34, 216.0 * s.theme.scale, 320.0 * s.theme.scale)
+}
+
+priv fn record_padding(s: State) -> f32 {
+    let size = if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
+    if size < 340.0 { s.theme.gap * 1.5 } else { s.theme.gap * 2.5 }
+}
+
+priv fn title_height(s: State) -> f32 { 36.0 * s.theme.scale }
 
 priv fn compact(s: State) -> bool {
     s.width < directory_width(s) + s.theme.gap + 308.0 * s.theme.scale
@@ -18,7 +27,12 @@ priv fn compact(s: State) -> bool {
 
 priv fn detail_width(s: State) -> f32 {
     let width = if compact(s) { s.width } else { s.width - directory_width(s) - s.theme.gap }
-    std.f32.max(1.0, width - s.theme.gap * 2.0)
+    std.f32.max(1.0, width - record_padding(s) * 2.0)
+}
+
+priv fn rule<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) {
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
+    v.decorative()
 }
 
 priv fn narrow(s: State) -> bool { detail_width(s) < 380.0 * s.theme.scale }
