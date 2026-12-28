@@ -1,0 +1,89 @@
+namespace desktop;
+
+// The 1× Rune surface returns BGRA8. Derive the fit from the mounted
+// canvas, independently of the camera and the artwork compositor.
+priv fn mill_rgb(bytes: [u8], w: u64, h: u64, area: ui.Rect, x: f32, y: f32) -> u64 {
+    let scale = std.num.min(area.w / 256.0, area.h / 128.0)
+    let px = (area.x + area.w * 0.5 + (x + 0.5 - 128.0) * scale).to_u64()
+    let py = (area.y + area.h * 0.5 + (y + 0.5 - 64.0) * scale).to_u64()
+    if px >= w || py >= h { return 0 }
+    let i = 4 * (py * w + px)
+    if bytes[i+3] != 255 { return 0 }
+    bytes[i+2].to_u64() * 65536 + bytes[i+1].to_u64() * 256 + bytes[i].to_u64()
+}
+
+priv fn mill_pixels(mut r: ui.app.Runner<u64, Msg>, editor: u64, step: str, blue: bool, retain: bool) -> bool
+    needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("mill.slot")
+    let slot = r.take_slot(index)
+    let .Some(window) = move slot else { fail issue("mill.slot") }
+    defer r.restore_slot(index, move window)
+    let canvas = layout_parent(editor).child("workspace").child("map").child("panel").child("canvas")
+    let .Some(box) = window.session.scene.rect_of(canvas) else { return false }
+    let size = window.sh.pixel_size()
+    let w = size.w.to_u64()
+    let h = size.h.to_u64()
+    if w == 0 || h == 0 || !(window.sh.mode is .Headless) { fail issue("mill.surface") }
+    let bytes = Vec.filled<u8>(4*w*h,0)
+    if window.sh.read_pixels(mut bytes) != 4*w*h { fail issue("mill.read") }
+    let overlap = mill_rgb(bytes,w,h,box,10.0,13.0)
+    let top = mill_rgb(bytes,w,h,box,10.0,9.0)
+    let road = mill_rgb(bytes,w,h,box,4.0,13.0)
+    let base = mill_rgb(bytes,w,h,box,40.0,40.0)
+    let ready = overlap == (if blue { 255 } else { 16711680 }) &&
+        top == 16711680 && road == 255 && base == 16777215
+    if ready || retain {
+        let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("mill.directory")
+        if !window.sh.screenshot("$dir/mill-$step.png") { fail issue("mill.capture") }
+    }
+    ready
+}
+
+priv fn mill_check(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, mut reads: u64, target: u64, step: str, blue: bool)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms() + 8000
+    while ipc.now_ms() < deadline {
+        settle_until(mut r,mut s,mut channel,mut link,mut reads,target,deadline)?
+        if mill_pixels(mut r,s.active,step,blue,false)? { return }
+    }
+    let _ = mill_pixels(mut r,s.active,step,blue,true)?
+    fail issue("mill.pixels-$step")
+}
+
+priv fn mill_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let reads: u64 = 0
+    settle(mut r,mut s,mut channel,mut link,mut reads,10)?
+    if !r.send(mut s,1,.Open(.Map),on) || !r.send(mut s,1,.Notes,on) ||
+        !r.send(mut s,1,.Form(.Open("session:one")),on) || !r.send(mut s,1,.Board(.Grid),on) {
+        fail issue("mill.open")
+    }
+    settle(mut r,mut s,mut channel,mut link,mut reads,10)?
+    type_note(mut r,mut s)?
+    settle(mut r,mut s,mut channel,mut link,mut reads,10)?
+    let editor = s.active
+    let .Some(before) = client.draft(s.c,editor,"session:one") else { fail issue("mill.draft") }
+    let draft = before.to_owned()
+    let focus = s.focus
+    let caret = client.input(s.c,editor)
+    let camera = gmmap.bookmark(s.board)
+    if !draft.local.contains("Unsent") || focus.is_none() || !s.typing { fail issue("mill.note") }
+    let revision: u64 = 10
+    let response = begin.clone()
+    for step in ["mill","order","undo","redo"] {
+        if step != "mill" { response = checkpoint(mut driver,"window.$step")? }
+        mill_check(mut r,mut s,mut channel,mut link,mut reads,revision,step,step == "order" || step == "redo")?
+        let .Some(after) = client.draft(s.c,editor,"session:one") else { fail issue("mill.lost") }
+        if s.active != editor || !notes(s) || s.ctx.map != "map:mill" || !s.typing || s.focus != focus ||
+            client.input(s.c,editor) != caret || gmmap.bookmark(s.board) != camera ||
+            after.local != draft.local || after.incoming.is_some() || s.c.cache.cursor != revision {
+            fail issue("mill.changed-$step")
+        }
+        ipc.write(mut driver,wire.result(response,"{}")?,1000)?
+        revision += 1
+    }
+}

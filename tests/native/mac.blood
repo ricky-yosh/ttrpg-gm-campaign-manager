@@ -51,9 +51,9 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
     assert frame == 2 && held && hidden && i+1 == events.len() && events[i] == blank_event()
 }
 
-// These cases need a real Mac. The GM adapter receives only explicit
-// checkpoints on FD 4. FD 3 and the private data proof stay in the window.
-priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+// The hidden GM adapter receives only explicit checkpoints on FD 4.
+// FD 3 and the private data proof stay in the window.
+priv fn window_edit(root: str) -> (Trial,J) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Lab,false)
     t.window_probe = true
     t.launch()
@@ -69,6 +69,26 @@ priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let final = t.snapshot()
     assert final.get("session:one").get("body").text("text") == "Unsent\nnote"
     assert final.get("pin:mill").get("body").only(["x","y"]) == point(180,120)
+    (move t,move final)
+}
+
+// Linux has no sandboxed Mac puzzle helper. Prove the saved state
+// survives a normal release owner reopen after the Rune and lab exit.
+priv fn offscreen_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let (t,final) = window_edit(root)
+    assert t.control.get("window.finish") == obj()
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+}
+
+priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert mac()
+    let (t,final) = window_edit(root)
     t.attach_receiver()
     let barriers = t.control.get("window.puzzle")
     window_boards(t.blank(),barriers)

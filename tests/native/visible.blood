@@ -30,6 +30,18 @@ priv fn visible_records(digest: str) -> J {
         .put("location:ferry",named("East Ferry"))
 }
 
+// Call only after matching the frame name against the fixture.
+priv fn gm_frame(item: J) -> J needs { std.sys.Fs, std.sys.Env } {
+    let name = item.text("frame")
+    let png = "${env("TRIAL_LOG")}/$name.png"
+    assert stat(png).kind == .File && permissions(png) == 384
+    let bytes = read_bytes(png)
+    assert bytes.len() > 24 && bytes.slice(0,8) == [137u8,80,78,71,13,10,26,10]
+    assert std.bytes.load_u32_be(bytes,16).to_u64() == item.num("pixelWidth")
+    assert std.bytes.load_u32_be(bytes,20).to_u64() == item.num("pixelHeight")
+    item.s("pngSha256",sha(bytes))
+}
+
 // Bind every required frame to the input and state trace. The GM returns
 // observations on the inherited adapter socket, never its control proof.
 priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -40,14 +52,8 @@ priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, s
         let record = item.clone()
         if !name.is_empty() {
             assert frames.len() < expected.len() && expected[frames.len()] == name
-            let png = "${env("TRIAL_LOG")}/$name.png"
-            assert stat(png).kind == .File && permissions(png) == 384
-            let bytes = read_bytes(png)
-            assert bytes.len() > 24 && bytes.slice(0,8) == [137u8,80,78,71,13,10,26,10]
-            assert std.bytes.load_u32_be(bytes,16).to_u64() == item.num("pixelWidth")
-            assert std.bytes.load_u32_be(bytes,20).to_u64() == item.num("pixelHeight")
             frames.push(name.clone())
-            record = record.s("pngSha256",sha(bytes))
+            record = gm_frame(item)
         }
         event("gm-interaction",record)
     }

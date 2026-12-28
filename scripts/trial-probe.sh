@@ -107,7 +107,7 @@ EOF
         "$blood" build subscriber.main -o "$target/service"
         exit
         ;;
-    gm|gm-visible)
+    gm|gm-visible|gm-offscreen)
         cp "$root/workspace.blood" .
         cp -R "$root/pkg/." pkg/
         mkdir cmd/gm
@@ -120,7 +120,26 @@ EOF
             "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
         else
             cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
-            cp "$root/tests/gm/route.m" pkg/routing/route.m
+            cp "$root/tests/gm/mill.blood" pkg/desktop/smoke_mill.blood
+            if [ "$1" = gm-offscreen ]; then
+                test "$(uname -s)" = Linux
+                # The fixture contains only C. Link it solely into this
+                # disposable Runner build, never a distribution package.
+                cp "$root/tests/gm/route.m" pkg/routing/route.c
+                cat >pkg/routing/package.blood <<'EOF'
+Package {
+    name: "routing",
+    ffi: Ffi {
+        symbols: ["cgm_route_*"],
+        linux: Link { c_sources: ["route.c"], c_flags: ["-std=c11", "-Wall", "-Wextra"] },
+    },
+}
+EOF
+                "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood
+                "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood
+            else
+                cp "$root/tests/gm/route.m" pkg/routing/route.m
+            fi
         fi
         "$blood" build --dev gm.main -o "$target/$1"
         exit
