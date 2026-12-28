@@ -419,7 +419,7 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         return
     }
     let held: Vec<str> = ["window.hold","window.style","window.watch-control","window.watch-before","window.watch-race",
-        "window.watch-focus","window.watch-timer","window.watch-duplicate","window.watch-off","window.watch-gap","window.watch-save",
+        "window.watch-focus","window.watch-timer","window.watch-duplicate","window.watch-off","window.watch-gap","window.watch-save","window.watch-sibling",
         "window.watch-idle","window.watch-idle-loss","window.watch-pressure","window.watch-overflow"]
     if std.os.linux() && held.contains(command.method) {
         held_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?

@@ -136,6 +136,7 @@ EOF
             cp "$root/tests/gm/held.blood" pkg/desktop/smoke_held.blood
             cp "$root/tests/gm/style.blood" pkg/desktop/smoke_style.blood
             cp "$root/tests/gm/reconnect.blood" pkg/desktop/smoke_reconnect.blood
+            cp "$root/tests/gm/sibling.blood" pkg/desktop/smoke_sibling.blood
             cp "$root/tests/gm/uncertain.blood" pkg/desktop/smoke_uncertain.blood
             cp "$root/tests/gm/lost_ack.blood" pkg/gmdata/smoke_lost_ack.blood
             cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
@@ -171,12 +172,12 @@ Package {
 }
 EOF
                 "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
-                    pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
+                    pkg/desktop/smoke_uncertain.blood pkg/desktop/smoke_sibling.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
                 "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_portrait.blood pkg/desktop/smoke_introduce.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
-                    pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
+                    pkg/desktop/smoke_uncertain.blood pkg/desktop/smoke_sibling.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/gmdata/smoke_pressure.blood pkg/ipc/smoke_backlog.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood

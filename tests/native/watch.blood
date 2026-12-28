@@ -2,7 +2,7 @@ namespace trial;
 
 // The real owner builds every committed revision. At 20 the selected
 // session links to n7. The unrelated Ford map uses 16-pixel grid cells.
-priv fn watch_start(mut t: Trial, pressure: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn watch_start(mut t: Trial, pressure: bool, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.clue().text("revision") == "1"
     let ford = obj().put("map:ford",extent(300,200).s("name","Ford").n("gridSize",16))
         .put("pin:mill",point(24,40).s("map","map:ford").s("label","Mill"))
@@ -16,7 +16,7 @@ priv fn watch_start(mut t: Trial, pressure: bool) needs { OS, std.sys.Fs, std.sy
         let row = obj().put("location:place$n",place)
         assert t.cli("campaign.edit",seed_edit(t.binding,"place$n",row)).text("revision") == "$n"
     }
-    let linked = obj().put("npc:n7",obj().s("name","Oak"))
+    let linked = obj().put("npc:n7",obj().s("name",name))
         .put("session:one",obj().s("name","Game").put("links",words(["npc:n7"])))
     // note:one already links to the session. Guard the saved session
     // and the new reference target, not a nonexistent incoming set.
@@ -79,7 +79,7 @@ priv fn watch_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } 
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
     let pressure = name == "watch-pressure" || name == "watch-overflow"
-    watch_start(mut t,pressure)
+    watch_start(mut t,pressure,"Oak")
     let before = t.snapshot()
     assert t.stop().is_empty()
     if name == "watch-overflow" { t.lab = probe("pressure-owner") }
@@ -210,7 +210,7 @@ priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
 priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
-    watch_start(mut t,false)
+    watch_start(mut t,false,"Oak")
     let before = t.snapshot()
     assert t.stop().is_empty()
     t.window_probe = true
@@ -239,5 +239,46 @@ priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     t.mode = .Release
     t.launch()
     assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    assert t.stop().is_empty()
+}
+
+// Two private editors, one owner. Neither the lost reply nor its exact
+// retry may commit a second time. Only a separate guarded resolution can.
+priv fn sibling_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    watch_start(mut t,false,"Mara Venn")
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get("window.watch-sibling") == obj()
+    let npc = before.get("npc:n7")
+    let first = npc.s("version","21").put("body",npc.get("body").s("text","Main"))
+    let saved = before.put("npc:n7",first)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-sibling","settled",21)
+    watch_match(mut t,"watch-sibling","retried",21)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-sibling","resolved",22)
+    let last = npc.s("version","22").put("body",npc.get("body").s("text","Side雪春"))
+    let final = before.put("npc:n7",last)
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
+    for phase in ["conflict","comparison","resolved"] {
+        let revision = if phase == "resolved" { "22" } else { "21" }
+        event("gm-interaction",gm_frame(obj().s("frame","sibling-$phase").s("revision",revision)
+            .n("pixelWidth",640).n("pixelHeight",680)))
+    }
+    let leases = t.control.get("window.republish")
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final && journal_since(mut t,20,22,false).len() == 2
     assert t.stop().is_empty()
 }

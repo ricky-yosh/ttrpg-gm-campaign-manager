@@ -176,6 +176,8 @@ and the same input and receiver checks as the watch race.
 For [`watch-save`](../../PROGRESS/save25.md), submit at 20 and interrupt
 the data subscription after commit. Keep typing, confirm the exact
 receipt on rewatch and challenge the owner with one identical retry.
+Pair it with [`watch-sibling`](../../PROGRESS/detached-save25.md) for
+a second, detached draft of the same record and a guarded conflict resolution.
 
 ### Visible private editing
 

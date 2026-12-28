@@ -2,7 +2,7 @@ namespace gmdata;
 
 // Disposable probe only. Discard the real answer before the foreground
 // sees it, then drop this data socket. No new work enters the owner.
-pub fn withhold_save(mut link: Link, c: client.State, key: str) -> contract.Receipt fails { contract.Problem } {
+pub fn withhold_save(mut link: Link, c: client.State, key: str, target: str) -> contract.Receipt fails { contract.Problem } {
     let binding = link.state.binding
     if key.is_empty() || link.state.waiting != "campaign.edit" || link.state.pending.key != key ||
         link.state.pending.controlled || client.pending_key(c) != key || binding.connection != 1 ||
@@ -21,7 +21,7 @@ pub fn withhold_save(mut link: Link, c: client.State, key: str) -> contract.Rece
         if event.method != "campaign.edit" { fail problem("save.result") }
         let receipt = decode<contract.Receipt>(event.value)?
         if receipt.key != key || receipt.revision != "21" || !receipt.undoable ||
-            receipt.versions.lookup("session:one") != .Some("21") { fail problem("save.commit") }
+            receipt.versions.lookup(target) != .Some("21") { fail problem("save.commit") }
         let drop = Work { generation: 1, method: "trial.drop-subscription" }
         if link.input.try_send(move drop).is_err() { fail problem("save.drop") }
         return receipt
@@ -43,10 +43,10 @@ pub fn observed_save(mut link: Link, c: client.State, receipt: contract.Receipt)
 
 // Only after the foreground has settled. Explicitly repeat the identical
 // authenticated edit as a separate idempotence challenge in this fixture.
-pub fn exact_retry(mut link: Link, c: client.State, edit: contract.Edit, receipt: contract.Receipt)
+pub fn exact_retry(mut link: Link, c: client.State, edit: contract.Edit, receipt: contract.Receipt, target: str)
     fails { contract.Problem } {
     if !subscription_idle(link,c) || link.state.binding.connection != 2 || c.cache.cursor != 21 ||
-        edit.key != receipt.key || edit.rows.len() != 1 || edit.rows[0].id != "session:one" {
+        edit.key != receipt.key || edit.rows.len() != 1 || edit.rows[0].id != target {
         fail problem("save.retry")
     }
     let params = wire.canonical(std.json.encode(edit))?
