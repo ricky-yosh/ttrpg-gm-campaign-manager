@@ -17,7 +17,7 @@ scripts/test.sh --trial render --case portraits
 scripts/test.sh --trial render --case offer-label
 scripts/test.sh --trial proposals --case recovery
 scripts/test.sh --trial service --case fog-pages
-scripts/test.sh --trial service --case access-cut --case access
+scripts/test.sh --trial service --case read-cut --case access-cut --case access
 scripts/test.sh --trial service --case map-art
 scripts/test.sh --trial service --case stroke-pixels
 scripts/test.sh --trial service --case stroke-fork
@@ -53,7 +53,7 @@ smoke and distribution checks to this checkout’s own builds.
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
 | [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
 | [proposals](proposals.blood) | Ordinary record offers, trusted field decisions, [control loss](../../PROGRESS/proposal-loss25.md), owner restart, rollback and lost replies |
-| [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
+| [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [independent readers](read_cut.blood), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
 | [reveal](reveal.blood), [render](render.blood) | Ordered [receiver](capture.blood) events and public pixels |
@@ -98,6 +98,7 @@ an open window across a restart, the Mac helper, VoiceOver or projection.
 
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
+Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
 and `--case plan-history` for [Plans and clearing both stacks](../../PROGRESS/plan-reversal25.md).
@@ -212,6 +213,10 @@ Reopen with a fresh owner and retry. The same inputs run on Linux with
 for the owner-only missing guard, receipt and duplicate decision.
 Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architecture/record-checks.md)
 separate.
+
+Use `--case maximize` for [Maximize and Restore Layout](../gm/maximize_walk.blood).
+Compare the Map, notes, zoom focus and quiet cue with [UX-13](../../docs/design/ux-workspaces.md#ux13).
+Repeat [independently with native fullscreen](../../docs/architecture/workspace-checks.md#workspace-changes).
 
 Use `--case history-window` to [review a reversal](../gm/reversals.blood)
 before the [regular CLI](reversals.blood) changes the head. Confirm

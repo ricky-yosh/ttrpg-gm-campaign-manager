@@ -1,0 +1,34 @@
+namespace trial;
+
+// The editor is already open. One real ordinary CLI request must be
+// the only campaign change across both Maximize entry points.
+priv fn maximize_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let image = ford_image()
+    // The full P6 hex exceeds Linux's single-argument limit. Feed this
+    // synthetic fixture through the normal data socket before the CLI edit.
+    assert t.data.call("media.put",image) == image.only(["digest"])
+    let records = visible_records(image.text("digest"))
+    event("gm-fixture",records)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let original = t.state()
+    visible_steps(mut t,"max-start",["max-note","max-split","max-search","max-held"])
+    assert t.state() == original
+    let request = mutation(t.binding,"offscreen",guards(["pin:mill","map:ford"],"1")).s("actor","agent")
+        .s("id","pin:mill").s("map","map:ford").merge(point(12,56))
+    let moved = original.get("rows").get("pin:mill").get("body").merge(point(12,56))
+    let (after,_) = t.commit(original,"pin.move",request,obj().put("pin:mill",moved))
+    assert after.get("activity").get("groups").at(1).text("actor") == "agent"
+    visible_steps(mut t,"max-peer",["max-observed","max-restored","max-key","max-small","max-resized",
+        "max-again","max-focus","max-both","max-focus-back","max-only","max-by-name","max-reduced","max-still","max-input"])
+    assert t.state() == after
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == after.put("stacks",empty_history())
+    event("maximize-window",obj().put("visible",flag(visible)).s("reopened","2"))
+    assert t.stop().is_empty()
+}

@@ -72,6 +72,12 @@ pub fn invalidate(mut registry: Registry) {
     registry.tokens = Map.new()
 }
 
+/// Revoking one delegation leaves every other caller's fixed interval
+/// intact. Changes to the shared policy still invalidate all tokens.
+pub fn forget_caller(mut registry: Registry, caller: str) {
+    registry.tokens.retain { _, token => token.scope.caller != caller }
+}
+
 pub fn disclose(mut registry: Registry, scope: Scope, revision: u64) {
     let anchor = Anchor { scope: scope.clone(), revision: revision }
     if registry.disclosed.contains(anchor) { return }

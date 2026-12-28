@@ -125,6 +125,11 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
         }
         .Resize(width,height) => {
             w.sh.set_logical_size(width,height)
+            // A headless shell resizes its backing surface without an OS
+            // notification. Post the matching viewport size in 1/16 pt.
+            if w.sh.mode is .Headless {
+                post(w.sh,ui.engine.EV_RESIZE,0,width.to_i32()*16,height.to_i32()*16)?
+            }
             "Resize $width × $height"
         }
         .Scale(milli) => {
@@ -242,6 +247,11 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
+        if name.starts_with("max-") {
+            if scene.slab.v.vw != s.width || scene.slab.v.vh != s.height ||
+                info.w != s.width || info.h != s.height { fail issue("probe.viewport-$name") }
+            maximize_scene(scene,name)?
+        }
         if name.starts_with("art-") { artwork_scene(scene,name)? }
         if name.starts_with("history-") { history_scene(scene,name)? }
         if name.starts_with("plan-") { plan_scene(scene,name)? }
@@ -363,6 +373,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
     if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
+    if name.starts_with("max-") { return maximize_frame(s,observation) }
     if name.starts_with("art-") {
         return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
             observation.draftCount == 0 && observation.player == "stopped"
@@ -438,6 +449,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let original = ui.Id.none()
     let reading: Option<WalkObservation> = .None
     let camera: Option<gmmap.Bookmark> = .None
+    let split: Option<SplitWitness> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
         let method = "window.${phase.name}"
@@ -482,7 +494,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
-            if name == "history-draft" || name == "plan-draft" || name == "group-note" {
+            if name == "history-draft" || name == "plan-draft" || name == "group-note" || name == "max-split" {
                 drafts = s.c.drafts.clone()
                 saved = .Some(client.input(s.c,s.active))
             }
@@ -495,6 +507,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                     fail issue("probe.draft-$name")
                 }
             }
+            if name.starts_with("max-") { compare_split(mut split,s,sample)? }
             if name == "turn-again" { drafts = s.c.drafts.clone() }
             if (name == "turn-conflict" || name == "turn-retained") && drafts != s.c.drafts {
                 fail issue("probe.draft-$name")

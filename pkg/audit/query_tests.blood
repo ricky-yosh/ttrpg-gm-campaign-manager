@@ -254,3 +254,34 @@ test "retention gaps and a fresh registry never continue an old interval" {
     fixture.journal = [fixture.journal[0].clone(), fixture.journal[2].clone()]
     assert read(mut registry, fixture, scope, r#"{"target":"pin:mill"}"#, 5)? == incomplete()
 }
+
+test "revoking a caller expires its cursors and checkpoints without ending an independent read" {
+    let registry = Registry.new()
+    let fixture = mill(true)?
+    let a = limited()
+    let b = Scope { caller:"independent", ..a.clone() }
+    let first = r#"{"target":"pin:mill","limit":1}"#
+    let page = read(mut registry,fixture,a,first,1)?
+    let next = "{\"target\":\"pin:mill\",\"cursor\":\"${page.next}\"}"
+    let end = read(mut registry,fixture,a,next,2)?
+    let checkpoint = "{\"target\":\"pin:mill\",\"checkpoint\":\"${end.checkpoint}\"}"
+    assert page.next == nonce(1) && end.checkpoint == nonce(2)
+    let sibling = read(mut registry,fixture,b,first,3)?
+    let own = "{\"target\":\"pin:mill\",\"cursor\":\"${sibling.next}\"}"
+    let saved = read(mut registry,fixture,b,own,7)?
+    let resume = "{\"target\":\"pin:mill\",\"checkpoint\":\"${saved.checkpoint}\"}"
+    disclose(mut registry,b,120)
+    forget_caller(mut registry,a.caller)
+    assert read(mut registry,fixture,a,next,4)? == incomplete()
+    assert read(mut registry,fixture,a,checkpoint,4)? == incomplete()
+    assert read(mut registry,fixture,b,next,4)? == incomplete()
+    assert read(mut registry,fixture,b,own,4)?.groups == end.groups
+    let still = read(mut registry,fixture,b,resume,8)?
+    assert still == Page { checkpoint:nonce(8) }
+    let since = r#"{"target":"pin:mill","since":"120"}"#
+    assert read(mut registry,fixture,b,since,5)?.count == 2
+    assert (try read(mut registry,fixture,a,since,6)).is_err()
+    invalidate(mut registry)
+    assert read(mut registry,fixture,b,own,6)? == incomplete()
+    assert read(mut registry,fixture,b,resume,6)? == incomplete()
+}

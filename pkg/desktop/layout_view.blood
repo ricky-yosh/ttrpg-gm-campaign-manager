@@ -328,7 +328,23 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
         let max = s.layout.maximized != 0
         let symbol = if max { "arrow.down.right.and.arrow.up.left" } else { "arrow.up.left.and.arrow.down.right" }
         let title = if max { "Restore Layout" } else { "Maximize" }
-        gmstyle.icon(mut v, t, "max", symbol, title, false, t.control, .Layout(.Maximize(!max)))
+        // Use the spare space after the measured tabs. Never shrink or
+        // hide a tab for the label. Both sizes keep a single action ID.
+        let room = r.w - 4.0 - strip.width * strip.count.to_f32() - 2.0 * (t.control + 2.0)
+        let caption = v.measure_text(title, gmstyle.appearance(t,.Link).font) + 2.0 * t.gap + 2.0
+        let split = false
+        for space in s.layout.tree.spaces {
+            if space.id == s.layout.tree.current { split = space.root != p.id }
+        }
+        if (max || split) && room >= caption {
+            let box = v.open_stack("max",ui.Box.fixed(caption,t.control))
+            gmstyle.action(mut v,t,"action",title,gmstyle.Control {
+                role:.Link, w:.Fill, h:.Fixed { pt:t.control }, name:title.clone(),
+            },.Layout(.Maximize(!max)))
+            v.end(move box)
+        } else {
+            gmstyle.icon(mut v,t,"max",symbol,title,false,t.control,.Layout(.Maximize(!max)))
+        }
     } else if active != 0 {
         pane_tools(mut v, t, "max", active, current)
     }
