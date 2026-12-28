@@ -1,5 +1,13 @@
 namespace gmmap;
 
+/// Focus can hide idle instructions, never an inspector or a pending operation.
+pub fn focus_ready(s: State) -> bool {
+    !has_inspector(s) && s.status.is_empty() && !waiting_for_map(s) && s.author.is_none() &&
+        s.layers.form.method.is_empty() && (s.tool is .Move | .Pan)
+}
+
+pub fn focus_idle(s: State) -> bool { !s.gesture.active && !s.gesture.keyboard }
+
 // A session strip can arrive in a desktop controller reply with no window
 // resize or map navigation. Keep the old map point at the center of the
 // measured canvas. Ordinary resizes continue to use screen-point offsets.
@@ -16,7 +24,8 @@ priv fn keep_center(mut s: State, old: Camera) {
 
 /// Each map measures its own primary shell. Hidden workspaces retain the
 /// last visible basis. Detached windows have independent geometry.
-pub fn configure_shell(mut s: State, theme: gmstyle.Theme, width: f32, height: f32, strip: Option<bool>) {
+pub fn configure_shell(mut s: State, theme: gmstyle.Theme, width: f32, height: f32, strip: Option<bool>, quiet: bool = false) {
+    s.quietCanvas = quiet
     let previous = s.primaryStrip
     let old = s.camera
     s.primaryStrip = strip

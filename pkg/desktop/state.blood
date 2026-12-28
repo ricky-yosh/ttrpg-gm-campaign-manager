@@ -103,6 +103,7 @@ priv struct State {
     importPort: Option<Port> = .None,
     reverse: Option<Reversal> = .None,
     query: ui.TextField = ui.TextField {},
+    focusSearch: bool = false,
     tab: Pane = .Records,
     authoring: bool = false,
     notes: bool = false,

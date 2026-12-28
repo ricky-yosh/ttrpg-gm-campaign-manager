@@ -332,6 +332,7 @@ priv fn canvas<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View
     }
     v.describe(0, "Private map · ${tool_name(s.tool)} · ${marker_label(s)} · ${hint(s, c)}")
     v.on_input { move e =>
+        if s.quietCanvas && focus_idle(s) && e.kind is .Key { key:.Escape, .. } { return .Pass }
         let hover = (s.tool is .Paint | .Erase) && (e.kind is .Move | .Leave || (s.layers.hover.is_some() && e.kind is .Blur | .Cancel))
         if s.access == .Ready && (accepts(e, s.gesture.active) || hover) { .Send(send(.Input(move e))) } else { .Pass }
     }

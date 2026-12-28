@@ -456,7 +456,10 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
             return
         }
         .Maximize(yes) => gmlayout.maximize(mut s.layout, yes)
-        .Focus => gmlayout.focus_mode(mut s.layout, !focus)
+        .Focus => {
+            s.focusSearch = false
+            gmlayout.focus_mode(mut s.layout, !focus)
+        }
         .Split(edge) => {
             layout_preview(mut s, active, false, .Some(edge), false)
             menu_focus(s, mut cmds)

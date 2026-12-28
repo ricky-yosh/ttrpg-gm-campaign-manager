@@ -101,7 +101,9 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let box = if s.c.shielded || s.c.isolated {
         ui.Box.fill().with_gap(t.gap).with_pad(header_pad(t))
     } else { ui.Box.fill() }
-    let root = v.open_col("root", box.with_style(gmstyle.style(mut v, t, .Chrome)))
+    let quiet = canvas_focus(s)
+    let frame = box.with_style(gmstyle.style(mut v, t, .Chrome))
+    let root = if quiet { v.open_stack("root", frame) } else { v.open_col("root", frame) }
     defer v.end(move root)
     let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) }
         else if layout_pending(s) { .Cancel } else { .Escape(layout_visit(s)) }
@@ -114,6 +116,11 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
+    if quiet {
+        layout_draw(s, mut v)
+        focus_strip(s, t, mut v)
+        return
+    }
     let from = v.msgs.len()
     toolbar(s, mut v)
     stamp(s, 1, 0, from, mut v)

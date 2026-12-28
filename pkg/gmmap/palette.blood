@@ -4,6 +4,7 @@ namespace gmmap;
 // canvas beside an inspector. A shorter split keeps the inline scroller.
 priv fn over_map(s: State) -> bool {
     let step = s.theme.control
+    if s.quietCanvas { return true }
     return s.width >= 240.0 * s.theme.scale &&
         (s.height >= 480.0 * s.theme.scale || (s.width >= 22.0 * step && s.height >= 390.0 * s.theme.scale))
 }
@@ -163,7 +164,7 @@ priv fn palette<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
 priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let private = s.access == .Ready && !c.isolated && !c.shielded
-    if private { palette(s, c, mut v, send) }
+    if private && !s.quietCanvas { palette(s, c, mut v, send) }
     if private && has_inspector(s) {
         let sheet = sheet_rect(s)
         v.col("inspector", anchored(sheet)) { mut v =>
