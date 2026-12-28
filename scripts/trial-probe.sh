@@ -121,11 +121,28 @@ EOF
         cp "$root/tests/gm/artwork.blood" pkg/desktop/smoke_artwork.blood
         cp "$root/tests/gm/gesture_receipt.blood" pkg/gmdata/smoke_receipt.blood
         cp "$root/tests/gm/walk.blood" pkg/desktop/smoke_walk.blood
+        cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
+        # Only the worker owns its socket. Interrupt it in this copy at
+        # a checked boundary. No production method, role or socket hook.
+        awk -v suite="$1" '
+            $0 == "            if work.method == \"close\" { return }" {
+                sites++
+                print "            if work.method == \"trial.drop-subscription\" { ipc.abort(mut session.client); continue }"
+                if (suite != "gm-visible") {
+                    print "            if work.method == \"trial.pressure\" {"
+                    print "                let _ = output.send(pressure_witness(mut session,generation))"
+                    print "                continue"
+                    print "            }"
+                }
+            }
+            { print }
+            END { if (sites != 1) exit 1 }
+        ' "$root/pkg/gmdata/worker.blood" >pkg/gmdata/worker.blood
         if [ "$1" = gm-visible ]; then
             # Keep production display safety. Only the hidden probe fakes a route.
             cp "$root/tests/gm/visible.blood" pkg/desktop/smoke.blood
-            "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood
-            "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood
+            "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood pkg/gmdata/smoke_disconnect.blood
+            "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_walk.blood pkg/desktop/smoke_records.blood pkg/desktop/smoke_linked_save.blood pkg/desktop/smoke_reversals.blood pkg/desktop/smoke_initiative_walk.blood pkg/desktop/smoke_plan_history.blood pkg/desktop/smoke_maximize_walk.blood pkg/desktop/smoke_artwork.blood pkg/gmdata/smoke_receipt.blood pkg/gmdata/smoke_disconnect.blood
         else
             cp "$root/tests/gm/gesture.blood" pkg/desktop/smoke_gesture.blood
             cp "$root/tests/gm/edge.blood" pkg/desktop/smoke_edge.blood
@@ -140,24 +157,9 @@ EOF
             cp "$root/tests/gm/sibling.blood" pkg/desktop/smoke_sibling.blood
             cp "$root/tests/gm/uncertain.blood" pkg/desktop/smoke_uncertain.blood
             cp "$root/tests/gm/lost_ack.blood" pkg/gmdata/smoke_lost_ack.blood
-            cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
             cp "$root/tests/gm/pressure.blood" pkg/gmdata/smoke_pressure.blood
             cp "$root/tests/gm/backlog.blood" pkg/ipc/smoke_backlog.blood
             cp "$root/tests/gm/head_clock.blood" pkg/client/smoke_clock.blood
-            # Only the worker owns its socket. Interrupt it in this copy at
-            # a checked boundary. No production method, role or socket hook.
-            awk '
-                $0 == "            if work.method == \"close\" { return }" {
-                    sites++
-                    print "            if work.method == \"trial.drop-subscription\" { ipc.abort(mut session.client); continue }"
-                    print "            if work.method == \"trial.pressure\" {"
-                    print "                let _ = output.send(pressure_witness(mut session,generation))"
-                    print "                continue"
-                    print "            }"
-                }
-                { print }
-                END { if (sites != 1) exit 1 }
-            ' "$root/pkg/gmdata/worker.blood" >pkg/gmdata/worker.blood
             if [ "$1" = gm-offscreen ]; then
                 test "$(uname -s)" = Linux
                 # The fixture contains only C. Link it solely into this

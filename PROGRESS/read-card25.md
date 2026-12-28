@@ -28,5 +28,48 @@ The stale session, lost control and former campaign receive access denials.
   running or paused inspections, then blank. The GM separately checked
   the held Next pixels. See `link-authority25-{service1,wire1}.log`.
 
-The simulated grant cuts are engine checks. Keep [mounted card behavior](ferry25.md),
-loss while typing, visible Mac input, VoiceOver and hardware separate.
+The simulated grant cuts are engine checks. See [mounted card behavior](ferry25.md)
+and this separate [J2-C.3](../docs/architecture/record-checks.md#preview-a-saved-link) check.
+
+## Lose the subscription
+
+At revision 1 [hold a genuine preview reply](../tests/gm/disconnect.blood)
+in the foreground mailbox. Close the worker’s data socket before
+the window can install the reply. Wait for the actual loss and replacement
+watch. Deliver the old event through normal receive. The editor must
+reject it, keep text, selection, focus and drafts, and show neither
+a card nor its accessible description. Leave the pointer still for
+another 350 ms. Move off the link and back to request a fresh summary.
+
+On the same Linux profiles, `5d0ad1f7` passed `scripts/test.sh --trial gm-offscreen --case record-review`.
+In `run-O5lhKFTL` the note held anchor and caret 22 throughout
+the interruption. Only re-entry showed Mara’s card. The remaining
+walk saved the note, accepted one offer and reopened at 3. Checked
+1,537 inputs, six binaries, driver, 22 captures and 62 interaction
+records. Ten driver checks passed. Inspect
+`dec28/studio/card-rejoin25-{walk1,check1,driver1}.log` and
+`dec28/visual/sheets/card-rejoin25a.jpg`.
+
+This cuts the connection **after** the response reached the worker.
+Keep expired journals, simultaneous mutations, permission loss, input
+composition and [Mac and VoiceOver](../tests/native/mac-comparison.md) open.
+
+## Visible fixture
+
+The visible probe copied the walk but omitted its disconnect gate.
+The [staging script](../scripts/trial-probe.sh) now includes the
+gate in both GM variants and [fingerprints](../tests/native/repro.blood)
+its source. The gate lives only in the disposable probe tree.
+
+At `ba538890` on Debian, staging the visible probe progressed from
+missing WatchGate symbols to passing Blood check and lint. Linux
+cannot link the 14 macOS routing symbols. Both Mac entry points
+correctly refused this host. Run `scripts/test.sh --trial gm-visible`
+on an awake Mac before crediting that path.
+
+The paired Linux run `9umJAXVb` passed `record-review` and
+`watch-race` with 1,537 source hashes, six binaries, the driver and
+both traces checked. The saved-link walk reopened at 3. The second walk
+installed revision 24 on generation 2 after the edit at the revision 23
+reply barrier. Only approved A and B swapped. Ten driver checks passed.
+See `dec28/studio/visible-data25-{before,after,offscreen,check2,driver1}.log`.

@@ -109,7 +109,7 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
             "tests/gm/backlog.blood","tests/gm/pressure.blood",
             "tests/gm/uncertain.blood","tests/gm/sibling.blood","tests/gm/lost_ack.blood","tests/gm/reconnect.blood","tests/gm/disconnect.blood","tests/gm/head_clock.blood",
             "tests/gm/gesture.blood","tests/gm/edge.blood","tests/gm/gesture_restart.blood","tests/gm/gesture_receipt.blood","tests/gm/route.m","cmd/gm/package.blood"],
-        "gm-visible" => ["tests/gm/main.blood","tests/gm/visible.blood","tests/gm/walk.blood","tests/gm/records.blood","tests/gm/linked_save.blood","tests/gm/reversals.blood","tests/gm/initiative_walk.blood","tests/gm/plan_history.blood","tests/gm/maximize_walk.blood","tests/gm/artwork.blood","tests/gm/gesture_receipt.blood","cmd/gm/package.blood"],
+        "gm-visible" => ["tests/gm/main.blood","tests/gm/visible.blood","tests/gm/disconnect.blood","tests/gm/walk.blood","tests/gm/records.blood","tests/gm/linked_save.blood","tests/gm/reversals.blood","tests/gm/initiative_walk.blood","tests/gm/plan_history.blood","tests/gm/maximize_walk.blood","tests/gm/artwork.blood","tests/gm/gesture_receipt.blood","cmd/gm/package.blood"],
         "player" => ["tests/player/hidden.blood","cmd/player/package.blood","cmd/player/receiver.blood"],
         "gate-r" => ["tests/rprobe"],
         "gate-h" => ["cmd/puzzleprobe","cmd/puzzlepreview"],

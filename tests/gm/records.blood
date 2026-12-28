@@ -24,7 +24,8 @@ priv fn record_walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name: "record-preview", actions: [
             .Until(1), .Click(index.child("session:twelve").child("action")), .Click(note), .Type("Meet Mara before dawn."),
-            .Capture("record-writing"), .Hover(linked), .Capture("record-card"),
+            .Capture("record-writing"), .ReconnectCard(linked),
+            .Hover(note), .Hover(linked), .Capture("record-card"),
             .VisitCard(linked,false), .VisitCard(linked,true), .Delay(350), .Capture("record-parked"),
             .Key(27,0), .Capture("record-dismissed"),
         ] },
@@ -121,7 +122,7 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
         return !gmforms.has_preview(s.forms)
     }
     let keyboard = name == "record-key-card" || name == "record-key-dismissed"
-    if name == "record-writing" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" || keyboard {
+    if name == "record-writing" || name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" || keyboard {
         if target != "session:twelve" || s.proposals.panel.is_some() { return false }
         if keyboard {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
@@ -197,5 +198,35 @@ priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { cont
                 fail issue("probe.link-overlap-$name")
             }
         }
+    }
+}
+
+// Keep the pointer stationary through the real resubscription and a
+// second dwell. A fresh pointer entry follows in the ordinary walk.
+priv struct CardCut {
+    held: Option<gmdata.WatchGate> = .None,
+    offline: bool = false,
+    released: u64 = 0,
+    editor: u64,
+    focus: ui.Id,
+    input: client.Editor,
+    drafts: Map<str,client.Draft>,
+}
+
+priv fn card_turn(mut cut: CardCut, mut s: State, mut link: gmdata.Link, now: u64)
+    fails { contract.Problem } {
+    if !s.typing || s.focus != cut.focus || s.active != cut.editor || client.input(s.c,s.active) != cut.input ||
+        s.c.drafts != cut.drafts { fail issue("probe.card-draft") }
+    if gmdata.probe_waiting(link) == "record.preview" && cut.held.is_none() {
+        if cut.offline || cut.released != 0 { fail issue("probe.card-refetched") }
+        cut.held = .Some(gmdata.interrupt_card(mut link,s.c)?)
+    }
+    if s.c.cache.stale { cut.offline = true }
+    if !cut.offline { return }
+    if gmforms.has_preview(s.forms) || !s.links.node.is_none() { fail issue("probe.card-reopened") }
+    if cut.released == 0 && gmdata.subscription_idle(link,s.c) {
+        let .Some(saved) = cut.held.take() else { fail issue("probe.card-not-cut") }
+        gmdata.obsolete_card(mut link,mut s.c,move saved,now)?
+        cut.released = now
     }
 }

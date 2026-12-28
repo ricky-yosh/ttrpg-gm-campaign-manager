@@ -1,0 +1,135 @@
+namespace trial;
+
+// The first session may finish transferring the bytes. Nothing has
+// admitted a source record yet. B has the same grants and its own first
+// chunk. Neither the digest nor the other connection grants admission.
+priv fn source_order(mut t: Trial, finish: bool, held: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = if finish { "complete" } else { "partial" }
+    let id = "source:$key"
+    let image = asset(300,300,if finish { "137456" } else { "247697" })
+    let bytes = unhex(image.data)
+    let input = "${t.root}/${image.digest}.image"
+    write_bytes(input,bytes)
+    let body = by_id(id).s("digest",image.digest).n("width",300).n("height",300)
+    let params = art_request(t,obj(),key,body,[])
+    let args = art_alias("source.import",params,t.root)
+    let before = art_rows(mut t)
+    let activity = t.editor.get("activity.list")
+    let stack = t.editor.get("history.status")
+    let head = t.editor.get("state.head")
+    let scope = art_grant("source.import",params,before,"")
+    let a = t.control.call("access.grant",scope)
+    let b = t.control.call("access.grant",scope)
+    let old = a.get("binding")
+    let fresh = b.get("binding")
+    let caps = strings(old.get("capabilities"))
+    let upload = t.ordinary()
+    let other = t.ordinary()
+    let _ = upload.call("hello",old)
+    let _ = other.call("hello",fresh)
+    let first = image.part(0).s("id",id).s("version","0")
+    let last = image.part(PART).s("id",id).s("version","0")
+    let start = image.id().n("next",PART).put("complete",flag(false))
+    let done = image.id().n("next",image.size).put("complete",flag(true))
+    assert upload.call("media.putPart",first) == start && other.call("media.putPart",first) == start
+    if finish {
+        assert upload.call("media.putPart",last) == done
+    } else {
+        let partial = frame("tail","media.putPart",last).raw()
+        assert !partial.contains("\n")
+        send(upload.fd(),partial)
+    }
+    let _ = t.control.call("access.revoke",a.only(["caller"]))
+    reader_closed(mut upload)
+    let _ = audit_cli(t,["rpc","media.putPart",last.raw()],old.raw(),caps,"access.denied")
+    let _ = audit_cli(t,args,old.raw(),caps,"access.denied")
+    other.deny("source.import",params,"media.upload_required")
+    assert t.editor.get("state.head") == head && t.editor.get("activity.list") == activity
+    assert t.editor.get("history.status") == stack && art_rows(mut t) == before
+    assert t.editor.call("receipt.get",by_key(key)) == obj().put("receipt",J {})
+    assert t.status() == held
+    t.quiet()
+
+    // B's own transfer survived. Even another socket for B must do
+    // its own upload. The actual CLI reads the file and commits once.
+    assert other.call("media.putPart",last) == done
+    let separate = t.ordinary()
+    let _ = separate.call("hello",fresh)
+    separate.deny("source.import",params,"media.upload_required")
+    assert t.editor.get("state.head") == head
+    let rights = strings(fresh.get("capabilities"))
+    let receipt = audit_cli(t,args,fresh.raw(),rights,"")
+    let next = decimal(head.text("revision")) + 1
+    assert receipt.text("key") == key && receipt.text("revision") == "$next" && receipt.yes("undoable")
+    assert audit_cli(t,args,fresh.raw(),rights,"") == receipt
+    assert other.call("source.import",params) == receipt && other.call("receipt.get",by_key(key)).get("receipt") == receipt
+    other.deny("source.import",params.s("actor","human"),"conflict.key")
+    let _ = audit_cli(t,["receipt",key.clone()],old.raw(),caps,"access.denied")
+    let saved = body.without(["id"]).s("previous","").put("eligible",flag(false))
+    assert art_rows(mut t) == before.put(id,saved)
+    assert read_bytes("${t.path}/assets/${image.digest}") == bytes
+    assert t.editor.get("state.head") == head.s("revision","$next")
+    let keys = strings(activity.get("groups").column("key"))
+    keys.push(key.clone())
+    let groups = t.editor.get("activity.list")
+    assert !groups.yes("more") && groups.get("groups").column("key") == words(keys)
+    let undo = strings(stack.get("undo"))
+    undo.push(key.clone())
+    assert t.editor.get("history.status") == stacks(undo,[])
+    let _ = t.control.call("access.revoke",b.only(["caller"]))
+    reader_closed(mut other)
+    reader_closed(mut separate)
+    let _ = audit_cli(t,args,fresh.raw(),rights,"access.denied")
+    assert t.status() == held
+    t.quiet()
+    remove(input)
+    event("source-cut",obj().put("completed",flag(finish)).s("revision","$next").s("digest",image.digest))
+    fresh
+}
+
+priv fn source_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = clue_rows(mut t)
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("record.eligibility",seed_edit(t.binding,"seed",rows))
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let proof = publish_and_pause(mut t).only(["generation","stage","digest"])
+    let held = t.control.call("presenter.review",proof)
+    assert held.yes("reviewed") && !held.yes("stale") && held.text("mode") == "paused"
+    let revoked: Vec<J> = []
+    for finish in [false,true] {
+        revoked.push(source_order(mut t,finish,held))
+        t.preview(proof,plane(B,2))
+        t.quiet()
+    }
+    t.end_view()
+    let saved = art_rows(mut t)
+    let effects = t.editor.get("activity.list")
+    let current = t.editor.get("state.head")
+    assert t.stop().is_empty()
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted") && t.status().text("mode") == "stopped"
+    for old in revoked {
+        let _ = audit_cli(t,["--help"],old.raw(),strings(old.get("capabilities")),"access.denied")
+    }
+    assert t.editor.get("state.head") == current && t.editor.get("activity.list") == effects
+    assert art_rows(mut t) == saved && t.editor.get("history.status") == empty_history()
+    // Reopen clears the session stacks. Durable receipts still belong
+    // to the original caller. A full GM lookup distinguishes a missing
+    // key, but cannot read either agent's receipt.
+    assert t.editor.call("receipt.get",by_key("missing")) == obj().put("receipt",J {})
+    for i in 0..revoked.len() {
+        let key = if i == 0 { "partial" } else { "complete" }
+        let id = "source:$key"
+        let group = effects.get("groups").at(i+1)
+        assert group.text("key") == key && group.text("method") == "source.import" &&
+            group.text("revision") == "${i+2}"
+        t.editor.deny("receipt.get",by_key(key),"access.denied")
+        let old = revoked[i]
+        let _ = audit_cli(t,["receipt",key],old.raw(),strings(old.get("capabilities")),"access.denied")
+        let digest = saved.get(id).text("digest")
+        assert sha(read_bytes("${t.path}/assets/$digest")) == digest
+    }
+    event("source-reopened",obj().s("revision",current.text("revision")))
+}

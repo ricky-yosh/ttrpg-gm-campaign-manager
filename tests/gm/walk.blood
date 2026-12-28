@@ -11,6 +11,7 @@ priv enum Interaction {
     Press(ui.Id)
     Confirm(ui.Id,u64)
     Hover(ui.Id)
+    ReconnectCard(ui.Id)
     VisitCard(ui.Id,bool)
     TabTo(ui.Id)
     Type(str)
@@ -153,7 +154,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
                 id.bits.to_u32().to_i32(), (id.bits >> 32).to_u32().to_i32())?
             "Accessibility press $label"
         }
-        .Hover(id) => pointer(w, id, false)?
+        .Hover(id) | .ReconnectCard(id) => pointer(w, id, false)?
         .VisitCard(id,inside) => {
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
             let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
@@ -379,7 +380,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
             if !value.contains(outcome) { fail issue("probe.proposal-outcome") }
         }
-        if name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
+        if name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
             name == "record-key-card" || name == "record-key-dismissed" {
             let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
             if w.sh.mode is .Headless {
@@ -438,6 +439,11 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
     fails { contract.Problem } {
     let key = ""
     let sent = false
+    let cut: Option<CardCut> = .None
+    if capture == "record-rejoined" {
+        cut = .Some(CardCut { editor: s.active, focus: s.focus, input: client.input(s.c,s.active),
+            drafts: s.c.drafts.clone() })
+    }
     let target = ipc.now_ms() + duration
     let ready = false
     r.invalidate(1)
@@ -461,6 +467,12 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
             submitting = true
         }
         service(mut s, mut r, mut link, mut channel)
+        let dwelling = false
+        if cut.take() is .Some(step) {
+            card_turn(mut step,mut s,mut link,ipc.now_ms())?
+            dwelling = step.released == 0 || ipc.now_ms() < step.released + 350
+            cut = .Some(move step)
+        }
         if submitting {
             if s.ctrl.serial != serial+1 || s.ctrl.port != .History || s.ctrl.method.is_empty() ||
                 s.privateCall.is_some() { fail issue("probe.history-wire") }
@@ -470,7 +482,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
             s.table.route.is_some() { fail issue("probe.control") }
         // A commit may arrive in service after drawing. Require another
         // native turn at the same cursor before observing the new scene.
-        if !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
+        if dwelling || !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
             (witness is .Reverse(_) && (!s.ctrl.method.is_empty() || s.reverse.is_some())) ||
             s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
         if ready {
@@ -639,7 +651,8 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if action is .Confirm(_,target) { revision = target }
             if action is .PlanButton("Apply to campaign") { revision += 1 }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
-            let name = if action is .Capture(shot) { shot.clone() } else { "" }
+            let name = if action is .Capture(shot) { shot.clone() }
+                else if action is .ReconnectCard(_) { "record-rejoined" } else { "" }
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
@@ -691,8 +704,9 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                     fail issue("probe.input-$name")
                 }
             }
-            if name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" {
-                if s.focus != original || sample.focus != original.bits || saved != .Some(client.input(s.c, s.active)) {
+            if name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" {
+                if s.focus != original || sample.focus != original.bits || drafts != s.c.drafts ||
+                    saved != .Some(client.input(s.c, s.active)) {
                     fail issue("probe.input-$name")
                 }
             }
