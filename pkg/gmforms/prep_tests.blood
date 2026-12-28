@@ -266,7 +266,7 @@ test "Q18 compose in one editor without exposing a parked note or losing text to
 test "UX-29 session reading groups separated hard lines without editing private text" {
     let a = fixture()?
     local(mut a,.Open("session:s"))?
-    let text = "At the mill\nMara waited by the wheel.\n\nWhat changed\nShe heard a cart.\n\nNext session\nReturn after dark."
+    let text = "At the mill\nMara waited by the wheel.\n\nWhat changed\nShe heard a cart.\n  \nNext session\nReturn after dark."
     local(mut a,type_text("text",text))?
     let scene = ui.Scene.open<Msg>(768,464.0,930.0)
     defer scene.close()
@@ -307,6 +307,28 @@ test "UX-29 session reading groups separated hard lines without editing private 
     }
     scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let editor = prose.child("text")
+    for i in [0u64,3,6] {
+        let key = editor.child("line/$i")
+        let .Some(first) = scene.slab.shown.find(key) else { fail invalid() }
+        let .Some(row) = scene.slab.shown.find(editor.child("line/${i+1}")) else { fail invalid() }
+        let style = scene.slab.shown.style[first]
+        assert style.font == gmstyle.appearance(t,.Section).font
+        assert style.bg == gmstyle.appearance(t,.Panel).bg && style.border_w == 0.0
+        assert style.hover_bg == gmstyle.appearance(t,.Inset).bg && style.focus_for == key
+        assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
+        assert scene.a11y.speak(key).contains("Private notes")
+    }
+    let blank = editor.child("line/2")
+    let .Some(gap) = scene.slab.shown.find(blank) else { fail invalid() }
+    let hint = scene.slab.shown.style[gap]
+    assert hint.font == gmstyle.appearance(t,.Caption).font && hint.bg == gmstyle.appearance(t,.Panel).bg
+    assert scene.a11y.speak(blank).contains("Note line 3")
+    let space = editor.child("line/5")
+    assert scene.a11y.speak(space).contains("Note line 6")
+    let .Some(clear) = scene.slab.shown.find(space) else { fail invalid() }
+    assert scene.slab.shown.style[clear].font == hint.font
+    assert scene.a11y.speak(editor.child("join/2").child("action")).contains("Join previous line")
     let now = a.s.form.fields.get("text")?[1].selection
     assert caret.anchor == now.anchor && caret.caret == now.caret
     assert !a.sent && a.c.drafts == draft && value(a.s.form,"text") == text
