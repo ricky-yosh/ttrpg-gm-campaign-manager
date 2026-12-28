@@ -12,9 +12,12 @@ priv fn record_walk() -> Vec<WalkPhase> {
     let save = records.child("session:twelve").child("status").child("actions").child("save")
     let other = records.child("session:dawn").child("body").child("text").child("line/0")
     let ferry = records.child("session:ferry").child("body")
-    let mill = ferry.child("link/location:mill").child("record").child("action")
-    let thread = ferry.child("link/thread:missing").child("record").child("action")
-    let prose = ferry.child("notes")
+    let page = ferry.child("page")
+    let rail = page.child("references")
+    let mill = rail.child("link/location:mill").child("record").child("action")
+    let thread = rail.child("link/thread:missing").child("record").child("action")
+    let prose = page.child("prose").child("notes")
+    let back = records.child("session:ferry").child("identity").child("directory")
     let review = workspace.child("proposal-bar").child("review")
     let accept = workspace.child("forms").child("review").child("sheet").child("decide").child("accept")
     [
@@ -47,7 +50,7 @@ priv fn record_walk() -> Vec<WalkPhase> {
             .Delay(350), .Capture("record-mill-parked"),
             .Hover(ferry.child("mode")), .Delay(350), .Capture("record-left"),
             .Hover(thread), .Capture("record-thread"), .Key(27,0), .Delay(350), .Capture("record-exit"),
-            .Click(index.child("session:dawn").child("action")), .Capture("record-back"),
+            .Click(back), .Click(index.child("session:dawn").child("action")), .Capture("record-back"),
         ] },
     ]
 }
@@ -98,7 +101,7 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
     if ferry_frame(name) {
         if target != "session:ferry" || s.c.cache.cursor != 3 || s.proposals.panel.is_some() ||
             !s.proposals.offers.is_empty() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
-        let body = gmforms.link_body(s.forms)
+        let body = gmforms.link_body(s.forms).child("page").child("references")
         if name == "record-mill" || name == "record-mill-parked" {
             return gmforms.card_node(s.forms) == body.child("link/location:mill").child("record").child("action") &&
                 gmforms.card_text(s.forms,s.c) == "GM only · Location\nOld Watermill\nMara Venn\nRiver district"
@@ -157,13 +160,18 @@ priv fn check_record(s: State, observation: WalkObservation) -> bool {
 // prose deliberately contains both a display name and an ID.
 priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { contract.Problem } {
     let body = gmforms.link_body(s.forms)
-    let mill = body.child("link/location:mill").child("record").child("action")
-    let thread = body.child("link/thread:missing").child("record").child("action")
+    let page = body.child("page")
+    let prose = page.child("prose").child("notes")
+    let rail = page.child("references")
+    let mill = rail.child("link/location:mill").child("record").child("action")
+    let thread = rail.child("link/thread:missing").child("record").child("action")
     let location = name == "record-mill" || name == "record-mill-parked"
     let story = name == "record-thread"
     let card = ui.key("root").child("arrangement").child("link-layer").child("card")
     let summary = scene.rect_of(card)
-    if scene.rect_of(body.child("notes")).is_none() || scene.rect_of(body.child("text")).is_some() ||
+    let .Some(noteRect) = scene.rect_of(prose) else { fail issue("probe.ferry-notes") }
+    let .Some(railRect) = scene.rect_of(rail) else { fail issue("probe.ferry-links") }
+    if noteRect.right() >= railRect.x || scene.rect_of(body.child("text")).is_some() ||
         summary.is_some() != (location || story) ||
         !scene.a11y.speak(mill).contains("Old Watermill") || !scene.a11y.speak(thread).contains("The missing apprentice") ||
         scene.a11y.speak(mill).contains("Mara Venn") != location ||
@@ -171,7 +179,7 @@ priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { cont
         scene.a11y.speak(mill).contains("River district") != location ||
         scene.a11y.speak(thread).contains("At the jetty") != story { fail issue("probe.ferry-description-$name") }
     if summary is .Some(panel) {
-        let .Some(notes) = scene.rect_of(body.child("notes")) else { fail issue("probe.ferry-notes") }
+        let notes = noteRect
         if panel.x < notes.right() && panel.right() > notes.x && panel.y < notes.bottom() && panel.bottom() > notes.y {
             fail issue("probe.prose-overlap-$name")
         }

@@ -71,8 +71,9 @@ priv fn over_link_card(scene: ui.Scene<Msg>, layer: ui.Id, anchor: ui.Rect) -> b
     let x = scene.eph.pointer_x
     let y = scene.eph.pointer_y
     if card.contains(x, y) { return true }
-    if card.x > anchor.right() && y >= card.y && y < card.bottom() && y >= anchor.y && y < anchor.bottom() {
-        return x >= anchor.right() && x < card.x
+    if y >= card.y && y < card.bottom() && y >= anchor.y && y < anchor.bottom() {
+        if card.x > anchor.right() { return x >= anchor.right() && x < card.x }
+        if card.right() < anchor.x { return x >= card.right() && x < anchor.x }
     }
     if x < card.x || x >= card.right() || x < anchor.x || x >= anchor.right() { return false }
     (y >= anchor.bottom() && y < card.y) || (y >= card.bottom() && y < anchor.y)

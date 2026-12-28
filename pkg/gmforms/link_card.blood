@@ -36,16 +36,20 @@ priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
 // the card and trigger share an edge, inside the same document.
 priv fn beside_link(p: Placement, scale: f32) -> Option<ui.Rect> {
     let margin: f32 = 6.0
-    if p.prose.w <= 0.0 || p.prose.bottom()+margin > p.anchor.y || p.anchor.h <= 0.0 { return .None }
-    let x = p.anchor.right()+margin
+    if p.prose.w <= 0.0 || p.anchor.h <= 0.0 { return .None }
+    let left = p.prose.right()+margin <= p.anchor.x
+    let top = std.num.max(p.prose.bottom()+margin,p.anchor.y)
+    if top > p.anchor.y + (if left { p.anchor.h*0.5 } else { 0.0 }) { return .None }
     let end = p.pane.bottom()-margin
-    let width = std.num.min(408.0*scale,p.pane.right()-x-margin)
-    if width < 292.0*scale || end-p.anchor.y < 156.0*scale { return .None }
+    let room = if left { p.anchor.x-p.pane.x } else { p.pane.right()-p.anchor.right() }
+    let width = std.num.min(408.0*scale,room-2.0*margin)
+    if width < 292.0*scale || end-top < 156.0*scale { return .None }
+    let x = if left { p.anchor.x-width-margin } else { p.anchor.right()+margin }
     for r in [p.focus,p.caretLine] {
         if r.w > 0.0 && r.right()+margin > x && r.x < x+width+margin &&
             r.bottom()+margin > p.anchor.y && r.y < end+margin { return .None }
     }
-    .Some(ui.Rect.new(x,p.anchor.y,width,end-p.anchor.y))
+    .Some(ui.Rect.new(x,top,width,end-top))
 }
 
 // Prefer to leave the source paragraph readable. Unlike input focus,

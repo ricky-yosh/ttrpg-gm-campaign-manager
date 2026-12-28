@@ -58,7 +58,7 @@ priv struct Inspector {
 
 pub fn reading_text(s: State) -> ui.Id {
     if !s.form.reading.contains("document") { return ui.Id.none() }
-    link_body(s).child("notes")
+    if spread(s) { page_prose(s) } else { page_prose(s).child("notes") }
 }
 
 pub fn link_body(s: State) -> ui.Id {
@@ -67,12 +67,12 @@ pub fn link_body(s: State) -> ui.Id {
 
 pub fn preview_links(s: State) -> Vec<Link> {
     let source = selected(s)
-    let body = link_body(s)
+    let body = page_references(s)
     let links: Vec<Link> = []
     if !s.form.deleting {
         if source.starts_with("note:") && !s.form.session.is_empty() {
             links.push(Link { source: source.clone(), relation: "session", target: s.form.session.clone(),
-                node: body.child("parent").child("action") })
+                node: page_prose(s).child("parent").child("action") })
         }
         if source.starts_with("encounter:") {
             for i in 0..s.form.people.len() {
