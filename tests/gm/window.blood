@@ -391,6 +391,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move command,record_walk())?
         return
     }
+    if std.os.linux() && command.method == "window.portrait-live" {
+        introduce_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+        return
+    }
     if std.os.linux() && command.method == "window.portrait" {
         portrait_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
         return

@@ -8,6 +8,8 @@ and the permitted exposure, then explicitly published Move for one
 token. No reveal was allowed. The [driver](../tests/native/gesture_window.blood)
 waited for each observation before sending more input.
 
+Compare the [private Reveal brush](brush25.md) separately.
+
 ## Compare the paths
 
 - Start with the public token at (0, 0) on a 4 × 4 synthetic bridge.

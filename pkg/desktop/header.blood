@@ -149,6 +149,10 @@ priv fn preview_ready(s: State, id: str) -> bool {
         inspection_ready(s) && allowed_source(s, id)
 }
 
+priv fn portrait_shortcut(s: State, id: str) -> bool {
+    portrait(s,id).is_some() && !(s.tab == .Records && gmforms.portrait_action(s.forms,s.c,id))
+}
+
 priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
     let id = selected(s)
     let ready = preview_ready(s, id)
@@ -160,7 +164,7 @@ priv fn idle_preview(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
         return
     }
     let choice = selection(s, id)
-    if portrait(s, id).is_some() {
+    if portrait_shortcut(s,id) {
         let photo = choice.clone()
         photo.portrait = "image"
         gmstyle.icon(mut v, t, "portrait", "person.crop.square", "Show portrait", false, t.control,

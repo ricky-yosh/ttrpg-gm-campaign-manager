@@ -9,9 +9,8 @@ pub fn rehost(mut s: State, mut window: ui.Window) needs { ui.WindowHost } {
         window.release_image(s.art.texture)
         s.art.texture = ui.ImageId.none()
     }
-    if !s.fog.texture.is_none() {
-        window.release_image(s.fog.texture)
-        s.fog.texture = ui.ImageId.none()
+    if !s.fog.tiles.is_empty() || s.fog.failed {
+        release_fog(mut s.fog,mut window)
         s.fog.dirty = true
     }
 }

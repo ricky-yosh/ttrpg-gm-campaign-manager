@@ -380,7 +380,7 @@ priv fn table_bar(s: State, mut v: ui.View<Msg>) {
         let id = selected(s)
         if preview_ready(s, id) {
             let candidate = selection(s, id)
-            if portrait(s, id).is_some() {
+            if portrait_shortcut(s,id) {
                 let photo = candidate.clone()
                 photo.portrait = "image"
                 bar_action(mut v, theme, "portrait", "Show portrait", "person.crop.square", inspect_choice(t, move photo))
