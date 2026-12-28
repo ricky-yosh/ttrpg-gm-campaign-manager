@@ -99,6 +99,31 @@ priv fn held_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s:
     finish
 }
 
+// Exercise Stop with a real lab route. A dirty close may shade the editor,
+// never the safety bar. Keep the prompt and its draft after stopping.
+priv fn held_close(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, start: ui.Id)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let editor = s.active
+    let drafts = s.c.drafts.clone()
+    let card = ui.key("root").child("arrangement").child("decision").child("confirm")
+    let cancel = card.child("actions").child("cancel")
+    let stop = ui.key("root").child("player").child("stop")
+    if !editor_dirty(s,editor) || !r.send(mut s,1,.Layout(.Close(editor)),on) { fail issue("held.close") }
+    mounted_step(mut r,mut s,mut channel,mut link,3,cancel,false)?
+    if !close_visible(s) || s.askEditor != editor || s.table.route.is_none() || stopping(s) ||
+        s.table.current.mode != "running" || s.table.current.frame != 2 { fail issue("held.card") }
+    mounted_step(mut r,mut s,mut channel,mut link,3,stop,true)?
+    if !stopping(s) || !close_visible(s) || s.c.drafts != drafts { fail issue("held.close-stop") }
+    mounted_step(mut r,mut s,mut channel,mut link,3,start,false)?
+    if s.table.current != stopped() || s.table.route.is_some() || !close_visible(s) ||
+        s.askEditor != editor || s.c.drafts != drafts { fail issue("held.stop") }
+    mounted_step(mut r,mut s,mut channel,mut link,3,cancel,true)?
+    if s.askEditor != 0 || s.active != editor || s.c.drafts != drafts ||
+        s.table.current != stopped() || s.table.route.is_some() { fail issue("held.cancel") }
+}
+
 priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
@@ -136,9 +161,7 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     held_stage(mut r,mut s,mut channel,mut link,3,"map:b",b,reviewed.stage)?
     let third = held_publish(mut r,mut s,mut channel,mut link,3,b,2)?
     if s.table.current.generation != generation { fail issue("held.generation") }
-    mounted_step(mut r,mut s,mut channel,mut link,3,bar.child("stop"),true)?
-    mounted_step(mut r,mut s,mut channel,mut link,3,start,false)?
-    if s.table.current != stopped() || s.table.route.is_some() { fail issue("held.stop") }
+    held_close(mut r,mut s,mut channel,mut link,start)?
     let leases: Vec<u64> = [first,second,third]
     ipc.write(mut driver,wire.result(finish,std.json.encode(leases))?,1000)?
 }

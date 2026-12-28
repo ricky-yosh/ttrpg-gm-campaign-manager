@@ -22,8 +22,56 @@ Compare `visual/sheets/split-{fit,session,close}-{a,b}`. In
 the map legible beside the session at 1600 × 1000. The 20 frames in
 `recording.mp4` cover note editing and cancelling Close with exact held
 Live and reviewed Next bytes and zero deliveries. The 940 × 600 stills
-include 2× text. The footer prompt and enlarged control placement still
-need work against [UX-59](../docs/design/ux-workspaces.md#ux59).
+include 2× text. This first take exposed a footer prompt and clipped
+enlarged controls. Compare [UX-59](../docs/design/ux-workspaces.md#ux59).
+
+## Short split panes
+
+**Q05, Q56, Q58, Q59 · J2-U.7.** Compare the 940 × 600 retake at 2×
+text in `visual/sheets/split-2x-d.jpg` with `visual/canvas-25c/work-enlarged.png`.
+The later `canvas-25d` on `08a7b851` also records a 1600 × 1000
+edit and Cancel. The Map keeps six controls and puts idle instructions
+behind More when space runs out. Notes reserve room for the four draft
+actions. [Back from a linked NPC](../pkg/gmforms/layout_tests.blood)
+keeps the draft and at least one editable line. That test supplies a
+texture slot for geometry only. It cannot qualify portrait rendering.
+
+In `studio/adaptive25-request-red.log` the loading cue vanished
+before the [Watermill reply](../pkg/gmmap/tools_tests.blood) arrived.
+`24325aef` keeps it visible. `studio/adaptive25-request-green.log`
+passed 7/7 and
+`studio/adaptive25-wide2.log` passed 127/127 across Map, forms, preview
+and appearance. The capture predates this pending-state fix. On
+`5fd6102d` the stronger [field check](../pkg/gmforms/layout_tests.blood)
+scrolls the NPC name into view and asserts focus and all four bounds.
+`studio/adaptive25-line.log` passed 18/18. Native sizing, actual
+keyboard and VoiceOver remain open.
+
+## Docked close
+
+**Q03, Q16, Q58, Q59 · J2-U.4.** The [UX-59 decision](../pkg/desktop/layout_decision.blood)
+uses the saved title and leaves the editor mounted through composition.
+The shade intercepts presses and wheel input over the workspace.
+The [routed Stop trial](observation25.md#stop-during-a-dirty-close)
+checks the safety bar. Native Close on a detached editor still means Return.
+
+In `visual/sheets/split-close-e.jpg` the 1× button labels sat 48–62
+pixels left of center. The [shared single-line action](../pkg/gmstyle/controls.blood)
+uses Rune’s cap alignment for fixed heights. Compare `split-close-f.jpg`
+with [UX-59](../docs/design/ux-workspaces.md#ux59). Both sets of labels
+measure within half a pixel of center in `visual/ink-{ux59,25f}.log`.
+The smaller serif heading keeps explicit record wording. Discard keeps
+its destructive cue. The card centers on the private work area.
+
+`visual/canvas-25f` on `2d98edcf` has 940 × 600 stills at 1× and 2×
+text and a 20-frame 1600 × 1000 recording of Edit → Close → Cancel.
+It does not show Save or Discard. The [keyboard and draft tests](../pkg/desktop/layout_items_tests.blood)
+and [mixed-puzzle tests](../pkg/desktop/puzzle_hosts_tests.blood) cover
+guarded actions. `studio/close25-keys2.log` passed 45/45 and
+`studio/close25-wide.log` passed 147/147. Verify Mac focus and VoiceOver separately.
+At `8e64151c`, `studio/panes25-wide.log` passed 295/295 across desktop,
+gmstyle, gmmap and gmforms. [All three paired workflows](observation25.md#stop-during-a-dirty-close)
+also passed on that joined source.
 
 ## Placement and focus
 

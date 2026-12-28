@@ -110,17 +110,20 @@ priv fn map_options<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     option(s, mut v, "axis", label, send(.Orientation))
 }
 
+// A swatch or preview may be fetching its source even after all visible
+// regions have been drawn. Only the reply completes that request.
+priv fn loading_layers(s: State) -> bool { !s.sheet.todo.is_empty() || !s.sheet.request.id.is_empty() }
+
 priv fn waiting_for_map(s: State) -> bool {
-    if !s.pending.method.is_empty() || !s.sheet.todo.is_empty() { return true }
+    if !s.pending.method.is_empty() || loading_layers(s) { return true }
     !s.art.digest.is_empty() && s.art.texture.is_none()
 }
 
-// Omit the idle move hint in a short menu. Keep errors, pending work,
-// selection and keyboard preview instructions discoverable.
-priv fn plain_menu(s: State) -> bool {
-    if !popup(s) || !over_map(s) || s.tool != .Move { return false }
-    if !s.marker.is_empty() || s.author.is_some() || s.gesture.keyboard { return false }
-    s.sheet.error.is_empty() && !waiting_for_map(s)
+// Only generic idle instructions can move behind More. Keep errors,
+// progress, selected markers and private previews in the inspector.
+priv fn idle_move(s: State) -> bool {
+    s.tool == .Move && s.marker.is_empty() && s.author.is_none() &&
+        !s.gesture.active && !s.gesture.keyboard
 }
 
 priv fn has_inspector(s: State) -> bool {

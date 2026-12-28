@@ -68,6 +68,24 @@ Five renewals carried no content. Stop ended blank. The release owner
 reopened only the saved pin change. This Linux dev GM and lab receiver
 supply no visible Mac, projector, gesture, Resume or reconnect result.
 
+## Stop during a dirty close
+
+**Q16, Q26, Q59.** The [mounted GM](../tests/gm/held.blood) opens
+the decision while B is live. Stop must clear the route and end blank
+without dismissing the question or changing the draft. Cancel returns
+to that editor. `run-9LjkG4uz` on `b1880f09` passed this extension
+before the [caption correction](choices25.md#docked-close). See
+`studio/close25-{mounted1,mount-check}.log` for the 72-event trace,
+including 20 receiver events and two swaps.
+
+In `gm-qual25`, `run-9WaKWPi8` on the joined `8e64151c` passed all
+three cases after the caption and [short pane](choices25.md#short-split-panes)
+changes. `studio/panes25-{mounted,confirm}.log` checks 236 source hashes,
+six binaries, the driver, manifest and 287 events. The held case had
+21 receiver events with five content-free renewals and exactly two
+swaps. The release owner reopened the saved change after Stop and
+Cancel. The lab session ended blank. It did not restart.
+
 ## Build and trace
 
 - `run-6466SABB` used `2cdb8d20`, the source tree of `f6e2ea2e`.
@@ -87,7 +105,8 @@ supply no visible Mac, projector, gesture, Resume or reconnect result.
 The runs used `scripts/test.sh --trial gm-offscreen --dev ../gm-join25/build/dev --release ../gm-join25/build/release`
 from `gm-upgrade` or `gm-qual25` as indicated with the [matched processes](joined25.md) at `26fee729`.
 Find each manifest under the running workspace’s `build/evidence/native/`. The wrapper
-records the Git parent plus `dirty` before commit. The source checks and
-equal jj trees bind these results to the revisions above.
+records either the clean revision or the Git parent plus `dirty` before
+commit. The source checks and equal jj trees bind these results to the
+revisions above.
 
 Next → [Workspace choices](choices25.md) · [GM window comparisons](windows25.md)

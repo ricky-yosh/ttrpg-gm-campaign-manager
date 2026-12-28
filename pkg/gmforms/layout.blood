@@ -19,7 +19,18 @@ priv fn record_padding(s: State) -> f32 {
     if size < 340.0 { s.theme.gap * 1.5 } else { s.theme.gap * 2.5 }
 }
 
-priv fn title_height(s: State) -> f32 { 36.0 * s.theme.scale }
+priv fn title_height(s: State) -> f32 {
+    if s.height < s.theme.control * 7.0 { s.theme.control } else { 36.0 * s.theme.scale }
+}
+
+// Keep this independent of dirty state. A draft, portrait or refresh
+// must not push the body out of a short pane.
+priv fn record_controls(s: State) -> f32 {
+    let t = s.theme
+    let room = s.height - title_height(s) - 2.0 * record_padding(s) - t.gap * 2.0 - t.control
+    if s.inspect.back.is_some() { room -= t.control + t.gap }
+    room
+}
 
 // Keep a second column only when the document can still use the
 // horizontal action row after its two gutters. A split beside Map

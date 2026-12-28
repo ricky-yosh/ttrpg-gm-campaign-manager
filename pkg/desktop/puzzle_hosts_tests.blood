@@ -87,7 +87,7 @@ priv fn puzzle_close_prompt(mut s: State, editor: u64, reason: str) {
     defer scene.close()
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
-    let prompt = ui.key("root").child("status")
+    let prompt = draft_card().child("actions")
     let save = prompt.child("save")
     let .Some(control) = scene.a11y.node(save) else { assert false; return }
     if reason.is_empty() {
@@ -176,7 +176,7 @@ test "Cancel returns the mounted puzzle focus and selection without taking over 
     let (_, owner) = capture_editors(mut s, host, scene)
     let original = client.input(s.c, editor)
     assert owner == editor && original.anchor == 5 && original.caret == 1
-    let cancel = ui.key("root").child("status").child("cancel")
+    let cancel = draft_card().child("actions").child("cancel")
     for keyboard in [true, false] {
         layout_close(mut s, editor, mut cmds)
         scene.invalidate()
@@ -250,7 +250,7 @@ test "Keep editing dismisses Quit before a covered puzzle close and protects its
     assert owner == editor && gmpuzzle.can_save_close(s.puzzle, editor)
     let prompt = ui.key("root").child("status")
     let keep = prompt.child("keep")
-    let cancel = prompt.child("cancel")
+    let cancel = draft_card().child("actions").child("cancel")
     layout_close(mut s, editor, mut cmds)
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
@@ -538,7 +538,7 @@ test "close decisions expire on a same-field edit and canceled IME but survive u
         let fresh = close_choice(s, editor)
         client.edit_for(mut s.c, 4, "session:s", r#"{"name":"Sibling"}"#)?
         assert current_close(s, fresh)
-        scene.input_with(mut s, .Activate(ui.key("root").child("status").child("save")), command_view, command_input)
+        scene.input_with(mut s, .Activate(draft_card().child("actions").child("save")), command_view, command_input)
         let .Some(write) = s.ordinary else { assert false; return }
         let .Save(edit) = write.effect else { assert false; return }
         assert write.editor == editor && edit.rows.len() == 1
@@ -569,7 +569,7 @@ test "mixed close names the puzzle write and leaves the parked record for an exp
         assert gmpuzzle.dirty_for(s.puzzle, editor) && puzzle_editor(s, editor) != setupFirst
         assert client.draft(s.c, editor, "session:s") is .Some(d) && d.local.contains("InnAB")
         let keep = s.c.drafts.clone()
-        let prompt = ui.key("root").child("status")
+        let prompt = draft_card().child("actions")
         let save = prompt.child("save")
         let discard = prompt.child("discard")
         layout_close(mut s, editor, mut cmds)
@@ -656,6 +656,7 @@ test "sibling close controls cannot discard a hidden puzzle under a maximized ed
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
     let prompt = ui.key("root").child("status")
+    assert scene.rect_of(draft_card()).is_none()
     assert scene.rect_of(prompt.child("save")).is_none() && scene.rect_of(prompt.child("discard")).is_none()
     assert scene.rect_of(prompt.child("cancel")).is_some()
     scene.input_with(mut s, .Activate(prompt.child("cancel")), command_view, command_input)
@@ -677,7 +678,7 @@ test "sibling close actions expire when a layout picker temporarily replaces the
     let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
     defer scene.close()
     let shell = ui.FakeShell {}
-    let prompt = ui.key("root").child("status")
+    let prompt = draft_card().child("actions")
     let layout = ui.key("root").child("arrangement")
     for preview in [false, true] {
         let old = ui.View.empty<Msg>(s.width, s.height)
@@ -723,7 +724,7 @@ test "sibling close actions cannot outlive a covering private window recovery" {
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
     let retry = ui.key("root").child("recover-2").child("retry")
-    let prompt = ui.key("root").child("status")
+    let prompt = draft_card().child("actions")
     let save = prompt.child("save")
     let cancel = prompt.child("cancel")
     assert scene.rect_of(retry).is_some() && scene.rect_of(cancel).is_none()
@@ -772,7 +773,7 @@ priv fn close_sibling_during_save(unsent: bool) fails { contract.Problem } {
         defer scene.close()
         let shell = ui.FakeShell {}
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, command_view)
-        let cancel = ui.key("root").child("status").child("cancel")
+        let cancel = draft_card().child("actions").child("cancel")
         assert scene.rect_of(cancel).is_some()
         scene.input_with(mut s, .Activate(cancel), command_view, command_input)
         assert s.askEditor == 0 && gmpuzzle.dirty_for(s.puzzle, 4) && accepts(s, sibling)
@@ -797,7 +798,8 @@ priv fn hold_prompt(mut held: Option<Msg>, move msg: Msg, move cmds: ui.Cmds<Msg
 }
 
 priv fn delayed_prompt(s: State, button: str) -> Msg fails { contract.Problem } {
-    delayed_control(s, ui.key("root").child("status").child(button))?
+    let parent = if button == "cancel" { draft_card().child("actions") } else { ui.key("root").child("status") }
+    delayed_control(s, parent.child(button))?
 }
 
 priv fn delayed_control(s: State, field: ui.Id) -> Msg fails { contract.Problem } {
