@@ -9,12 +9,26 @@ pub struct Preferences {
     pub reduced: bool = false,
 }
 
+/// Match the full Rune identity, including its editor and row. An
+/// instance can change the shape of an action without restyling every
+/// occurrence of a label, replacing its role or changing its hit area.
+@derive(Copy, std.Eq)
+pub struct ActionRadius {
+    pub id: ui.Id,
+    pub radius: u8,
+}
+
 /// Editable Sea Glass measurements. Kept separate from accessibility
 /// preferences so a palette or text-scale change cannot reset them.
 @derive(Copy, std.Eq)
 pub struct Metrics {
     pub radius: u8 = 6,
     pub spacing: u8 = 8,
+    pub local: Option<ActionRadius> = .None,
+}
+
+priv fn radius_pt(radius: u8) -> f32 {
+    std.f32.min(ui.tokens.RADIUS_XL, radius.to_f32())
 }
 
 /// Rune paints the focus ring and native chrome from the host palette.
@@ -177,7 +191,7 @@ pub fn appearance(t: Theme, role: Role) -> ui.Style {
         return base
     }
     let bg = background(t.colors, role)
-    let radius = std.f32.min(ui.tokens.RADIUS_XL, t.metrics.radius.to_f32())
+    let radius = radius_pt(t.metrics.radius)
     if role is .Chrome | .Panel | .Rule | .Header { return ui.Style { bg: .Some(bg), ..base } }
     if role == .Inset { return ui.Style { bg: .Some(bg), radius, ..base } }
     let solid = role is .Confirm | .Active

@@ -139,7 +139,9 @@ review and Publish for B. Verify exactly two swaps, both fence replies,
 the final blank and a release reopen. See [evidence](../../PROGRESS/observation25.md#pin-edit-during-pause).
 
 For [held-style](../gm/style.blood), mount Records beside Map. Change
-one shared radius and expand Compare in Records only. Require the
+one shared radius from 6 to 10. Override only the collapsed Compare
+action to 4. Expand it, then remove the override for the pin step.
+Require the
 expected styles, roles and selection in the mounted scene and capture
 the private pixels before and after the real CLI move. Repeat the same
 receiver and release checks as `held-edit`. End each case with Stop
