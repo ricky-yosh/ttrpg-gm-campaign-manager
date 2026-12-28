@@ -127,6 +127,11 @@ priv fn activity_click(mut s: State, mut scene: ui.Scene<Msg>, id: ui.Id) fails 
 /// selection or scroll offset to stand in for the mounted controls.
 priv fn activity_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id)
     -> ui.Id fails { contract.Problem } {
+    activity_record_type(mut s, mut scene, mut host, body, "session:s")?
+}
+
+priv fn activity_record_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeShell, body: ui.Id, id: str)
+    -> ui.Id fails { contract.Problem } {
     let field = body.child("text").child("line/5")
     let .Some(view) = scene.rect_of(body) else { fail mismatch() }
     let .Some(target) = scene.rect_of(field) else { fail mismatch() }
@@ -141,9 +146,9 @@ priv fn activity_type(mut s: State, mut scene: ui.Scene<Msg>, mut host: ui.FakeS
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert !gmforms.capture_input(mut s.forms, mut s.c, scene)
     let input = client.input(s.c, s.active)
-    assert input.focus == "session:s/text/5" && input.anchor == 15 && input.caret == 14
+    assert input.focus == "$id/text/5" && input.anchor == 15 && input.caret == 14
     assert input.scroll == scene.scroll_of(body).to_u64() && input.scroll > 0
-    assert client.draft(s.c, s.active, "session:s") is .Some(d) && d.local.contains("At the mill雪X")
+    assert client.draft(s.c, s.active, id) is .Some(d) && d.local.contains("At the mill雪X")
     field
 }
 

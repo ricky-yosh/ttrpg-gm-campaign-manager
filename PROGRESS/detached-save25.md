@@ -46,6 +46,6 @@ fallback. Neither this host’s default nor DejaVu Sans or Noto Sans
 covers those characters. Noto Sans CJK JP does, but Rune did not
 select it. See `sibling25-fonts3.log` for font, SDK and frame hashes.
 
-Repeat the same inputs and check each glyph and caret on Mac. Keep
-[Activity replay](../docs/architecture/journeys.md#j2-live-comparisons)
-from both contexts, Mac focus and physical output open.
+Repeat the same inputs and check each glyph and caret on Mac. The
+[two-editor replay](sibling-replay25.md) is mounted separately.
+Keep native focus and physical output open.
