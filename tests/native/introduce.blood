@@ -42,7 +42,7 @@ priv fn introduction_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let leases = t.control.response(id,"")
     introduction_output(events,t.generation,leases,image)
     event("window-introduction-leases",leases)
-    for step in ["first","dismissed","private","portrait-next","portrait-reviewed","portrait-live",
+    for step in ["first","named","dismissed","private","portrait-next","portrait-reviewed","portrait-live",
             "paused","map-next","map-reviewed","map-live"] {
         let item = obj().s("frame","intro-$step").s("revision","2").n("pixelWidth",1180).n("pixelHeight",760)
         event("gm-interaction",gm_frame(item))

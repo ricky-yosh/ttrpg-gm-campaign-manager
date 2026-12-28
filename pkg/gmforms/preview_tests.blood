@@ -202,7 +202,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
     let body = link_body(state.fixture.s)
-    let link = body.child("link/npc:ash").child("record")
+    let link = body.child("link/npc:ash").child("record").child("action")
     let .Some(rect) = scene.rect_of(link) else { assert false; return }
     let .Some(area) = scene.rect_of(ui.key("root")) else { assert false; return }
     let scroll = scene.scroll_of(body)
@@ -223,6 +223,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     assert card.bottom() <= rect.y - 4.0 || card.y >= rect.bottom() + 4.0
     assert card.x >= area.x && card.right() <= area.right() && card.bottom() <= area.bottom()
     assert scene.a11y.node(key).is_none() && scene.a11y.node(key.child("line/1")).is_none()
+    assert scene.a11y.node(link) is .Some(named) && named.label_len > 0 && named.value_len > 0
     assert scene.a11y.speak(link).contains("Keeper of the mill")
     assert scene.a11y.speak(link).contains("npc:ash") && scene.focused() == link
     assert scene.rect_of(link) == .Some(rect) && scene.scroll_of(body) == scroll
@@ -325,7 +326,12 @@ test "J2-C.3 a saved unlink cannot become local through a lingering dirty source
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
+    assert scene.a11y.node(link.node) is .Some(off) && (off.flags & ui.DISABLED) != 0
+    assert scene.control(link.node).is_none()
+    let .Some(rect) = scene.rect_of(link.node) else { fail invalid() }
     scene.input_with(mut a, .Activate(link.node), scene_draw, scene_update)
+    scene.input_with(mut a, .Down { x: rect.x + 4.0, y: rect.y + 4.0 }, scene_draw, scene_update)
+    scene.input_with(mut a, .Up { x: rect.x + 4.0, y: rect.y + 4.0 }, scene_draw, scene_update)
     assert selected(a.s) == "session:s" && a.s.inspect.card.is_none()
     assert client.draft(a.c, a.s.editor, "session:s") is .Some(d) && d.local.contains("Draft source")
 }
@@ -340,7 +346,7 @@ test "J2-C.2 reading a session keeps the saved link and omits link editing actio
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
     let body = link_body(a.s)
     let link = body.child("link/npc:ash")
-    assert scene.a11y.node(link.child("record")) is .Some(button) && button.role is .Button
+    assert scene.a11y.node(link.child("record").child("action")) is .Some(button) && button.role is .Button
     assert scene.rect_of(link.child("unlink")).is_none() && scene.rect_of(body.child("link")).is_none()
     assert inspecting(mut a, 10, "npc:ash", false)
     assert issue_card(mut a)?.request.source == "session:s" && a.c.drafts.is_empty()
@@ -379,10 +385,10 @@ test "J2-C.2 inline note parents and actors expose a saved Preview without chang
             let window = ui.Window.headless(ui.tokens.Theme.Dark)
             let _ = scene.step_with(a,mut window,ui.OutlineText {},scene_draw)
             let root = link_body(a.s)
-            let node = root.child(if encounter { "actor/npc:ash" } else { "parent" })
+            let node = root.child(if encounter { "actor/npc:ash" } else { "parent" }).child("action")
             assert scene.a11y.node(node) is .Some(button) && button.role is .Button
             if encounter {
-                assert scene.a11y.node(root.child("current")) is .Some(current) && current.role is .Button
+                assert scene.a11y.node(root.child("current").child("action")) is .Some(current) && current.role is .Button
             } else if !reading {
                 assert scene.a11y.node(root.child("session")) is .Some(change) && change.role is .Button
             }
@@ -447,4 +453,20 @@ test "J2-C.2 inline note parents and actors use target only for a new draft rela
             assert card_text(a.s, a.c).is_empty()
         }
     }
+}
+
+test "J2-C.2 a saved caret line and a separate focus ring constrain both sides of the link" {
+    let area = ui.Rect.new(0.0,0.0,360.0,600.0)
+    let anchor = ui.Rect.new(22.0,360.0,300.0,36.0)
+    let caret = ui.Rect.new(16.0,280.0,328.0,32.0)
+    let p = Placement { area, anchor, caretLine:caret, focus:anchor, center:172.0 }
+    let (below, first) = card_space(p,1.8)
+    assert !first && below.y > anchor.bottom() && below.bottom() <= area.bottom()
+    assert below.x >= area.x && below.right() <= area.right()
+    p.focus = ui.Rect.new(16.0,548.0,328.0,32.0)
+    let (limited, second) = card_space(p,1.8)
+    assert !second && limited.y > anchor.bottom() && limited.bottom() < p.focus.y
+    p.caretLine = ui.Rect.new(16.0,120.0,328.0,32.0)
+    let (above, third) = card_space(p,1.8)
+    assert third && above.bottom() < anchor.y && above.y > p.caretLine.bottom()
 }

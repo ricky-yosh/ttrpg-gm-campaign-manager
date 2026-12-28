@@ -608,3 +608,55 @@ test "preview read-ahead requests the exact missing tail and never the end offse
     assert t.live.id.is_none() && t.live.pixels.len() == 256 * 129 * 6 && upkeep(t, 11).is_none()
     assert (try preview(mut t, reply)).is_err()
 }
+
+test "a keyboard caption choice holds focus through the private portrait reload" {
+    let s = connected()?
+    s.safe = true
+    s.width = 1180.0
+    s.height = 760.0
+    s.hosts.dispatch = Ticket { host: 1, generation: 1, editor: 0 }
+    let id = "npc:mara"
+    let npc = model.Prep {
+        name: "Private title", publicLabel: "Mara", publicAlias: "The Miller",
+        portrait: "pinned", publicPortrait: "pinned",
+    }
+    s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(),version:"3",body:std.json.encode(npc) })
+    gmforms.select(mut s.forms,s.c,id)?
+    let choice = selection(s,id)
+    choice.portrait = "image"
+    let ready = stopped()
+    ready.stage = "image"
+    let basis = s.table.current.clone()
+    s.table.inspect = .Some(Inspection { source:choice.clone(), status:ready.clone(), loading:false, picture:tested_picture(8) })
+    let scene = ui.Scene.open<Msg>(1024,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let card = preview_id()
+    let options = card.child("options")
+    let name = options.child("name")
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.rect_of(name).is_some()
+    scene.input_with(mut s,.Focus(card.child("close")),test_display,test_action)
+    for (option,reverse) in [("image",false),("name",false),("alias",false),("name",true)] {
+        scene.input_with(mut s,.Key { key:.Tab, mods:ui.Mods { shift:reverse } },test_display,test_action)
+        let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+        assert scene.focused() == options.child(option) && scene.focus_visible() && s.press.is_none()
+    }
+    scene.input_with(mut s,.Key { key:.Enter },test_display,test_action)
+    let .Some(p) = s.press.take() else { fail mismatch() }
+    let .Inspect(request) = p.action else { fail mismatch() }
+    assert request.portrait == "name" && p.inspected == "image"
+    s.table.inspect = .Some(Inspection { source:request.clone() })
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.rect_of(card.child("preview")).is_none() && scene.rect_of(card.child("stage")).is_none()
+    assert scene.focused() == name && scene.focus_visible()
+    scene.input_with(mut s,.Key { key:.Enter },test_display,test_action)
+    assert s.press.is_none() && s.table.inspect is .Some(i) && i.source.portrait == "name" && i.loading
+    ready.stage = "name"
+    s.table.inspect = .Some(Inspection { source:request.clone(), status:ready, loading:false, picture:tested_picture(9) })
+    scene.invalidate()
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},test_display)
+    assert scene.focused() == name && scene.focus_visible() && scene.a11y.speak(name).contains("Mara")
+    assert s.table.current == basis && s.press.is_none() && s.c.drafts.is_empty()
+}

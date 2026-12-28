@@ -9,6 +9,7 @@ priv enum Interaction {
     Press(ui.Id)
     Confirm(ui.Id,u64)
     Hover(ui.Id)
+    VisitCard(ui.Id,bool)
     TabTo(ui.Id)
     Type(str)
     Key(i32,u32)
@@ -82,6 +83,19 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             "Accessibility press $label"
         }
         .Hover(id) => pointer(w, id, false)?
+        .VisitCard(id,inside) => {
+            let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+            let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
+            let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
+            let x = anchor.x + anchor.w / 2.0
+            if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
+            let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
+                else { (body.bottom() + anchor.y) / 2.0 }
+            let y = if inside { body.y + body.h / 2.0 } else { gap }
+            if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
+            post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
+            if inside { "Enter linked preview" } else { "Cross preview gap" }
+        }
         .TabTo(_) => {
             post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
             "Tab"
@@ -142,6 +156,50 @@ priv struct WalkObservation {
     player: str,
 }
 
+priv fn link_rgb(bytes: [u8], x: u64, y: u64) -> u32 {
+    let i = 4 * (y * 1180 + x)
+    (bytes[i+2].to_u32() << 16) | (bytes[i+1].to_u32() << 8) | bytes[i].to_u32()
+}
+
+// The semantic label can survive even when focus paints white type on
+// the unpainted surface of a wrapping text node. Sample actual BGRA8
+// pixels inside the first name, clear of borders and the focus ring.
+priv fn link_ink(w: ui.Window, area: ui.Rect, keyboard: bool) needs { ui.WindowHost } fails { contract.Problem } {
+    let size = w.pixel_size()
+    if size.w != 1180 || size.h != 760 || area.w < 220.0 || area.h < 16.0 ||
+        area.x < 0.0 || area.y < 0.0 || area.right() > 1180.0 || area.bottom() > 760.0 {
+        fail issue("probe.link-size")
+    }
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("probe.link-pixels") }
+    let left = area.x.to_u64()
+    let top = area.y.to_u64()
+    let bg = link_rgb(bytes,area.right().to_u64()-16,top + area.h.to_u64()/2)
+    let ink: u64 = 0
+    for y in top+4..area.bottom().to_u64()-4 {
+        for x in left+6..left+96 {
+            if ui.tokens.meets_aa(link_rgb(bytes,x,y),bg) { ink += 1 }
+        }
+    }
+    if ink < 24 { fail issue("probe.link-ink") }
+    if keyboard {
+        // Sample the horizontal ring above the target against the panel.
+        // A tint alone can leave a light native ring nearly invisible.
+        if top < 8 { fail issue("probe.link-ring-area") }
+        let marked: u64 = 0
+        for x in left+28..left+188 {
+            let surface = link_rgb(bytes,x,top-7)
+            for y in top-5..top {
+                if ui.tokens.meets_aa_large(link_rgb(bytes,x,y),surface) {
+                    marked += 1
+                    break
+                }
+            }
+        }
+        if marked < 150 { fail issue("probe.link-ring") }
+    }
+}
+
 priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str, directory: str) -> WalkObservation
     needs { ui.WindowHost, ipc.Native, routing.Native } fails { contract.Problem } {
     let .Some(info) = r.window(1) else { fail issue("probe.info") }
@@ -177,13 +235,31 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             let value = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+n.value_len.to_u64()]) ?? ""
             if !value.contains(outcome) { fail issue("probe.proposal-outcome") }
         }
-        if name == "record-card" || name == "record-dismissed" ||
+        if name == "record-card" || name == "record-parked" || name == "record-dismissed" ||
             name == "record-key-card" || name == "record-key-dismissed" {
-            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record")
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
+            if w.sh.mode is .Headless {
+                let .Some(trigger) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                let keyboard = name == "record-key-card" || name == "record-key-dismissed"
+                if keyboard && (focus != node || !scene.focus_visible()) { fail issue("probe.link-focus") }
+                link_ink(w.sh,trigger,keyboard)?
+            }
             let shown = scene.a11y.speak(node).contains("Miller")
             let card = ui.key("root").child("arrangement").child("link-layer").child("card")
-            if shown != (name == "record-card" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
+            if shown != (name == "record-card" || name == "record-parked" || name == "record-key-card") || scene.rect_of(card).is_some() != shown {
                 fail issue("probe.link-description")
+            }
+            if shown {
+                let .Some(panel) = scene.rect_of(card) else { fail issue("probe.link-card") }
+                let .Some(link) = scene.rect_of(node) else { fail issue("probe.link-trigger") }
+                let note = gmforms.link_body(s.forms).child("text").child("line/0")
+                let .Some(line) = scene.rect_of(note) else { fail issue("probe.link-note") }
+                for field in [link,line] {
+                    if panel.x < field.right() && panel.right() > field.x &&
+                        panel.y < field.bottom() && panel.bottom() > field.y {
+                        fail issue("probe.link-overlap-$name")
+                    }
+                }
             }
         }
         if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -361,7 +437,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                     fail issue("probe.input-$name")
                 }
             }
-            if name == "record-card" || name == "record-dismissed" || name == "record-arrival" {
+            if name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" {
                 if s.focus != original || sample.focus != original.bits || saved != .Some(client.input(s.c, s.active)) {
                     fail issue("probe.input-$name")
                 }

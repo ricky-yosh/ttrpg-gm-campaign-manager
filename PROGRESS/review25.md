@@ -46,7 +46,8 @@ driver tests passed. See
 `proposal-joined25-{run6,confirm3,driver2,suite2,reattach2,confirm4}.log`.
 
 Compare `dec28/visual/sheets/{preview29,proposal16}-before25a.jpg`.
-See the [decision sheet retake](decision25.md) for layout and scrolling.
+See the [decision sheet retake](decision25.md) for layout and scrolling
+and [the focus ring](link25.md#keyboard-outline) for the linked card.
 These cases used stopped output. Keep [paused Live](../docs/architecture/record-checks.md#player-isolation),
 visible Mac input, VoiceOver and projection separate.
 

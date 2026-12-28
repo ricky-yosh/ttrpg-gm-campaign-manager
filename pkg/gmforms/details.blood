@@ -23,7 +23,7 @@ priv fn inline_reference<M>(s: State, c: client.State, link: InlineReference, mu
 priv fn reference_label<M>(s: State, c: client.State, key: str, id: str, relation: str, revoked: bool,
                            text: str, role: gmstyle.Role, mut v: ui.View<M>, send: |move Msg| -> M) {
     if !kinds().contains(kind(id)) { v.label("Map reference · $id"); return }
-    let node = v.scope_id().child(key)
+    let node = v.scope_id().child(key).child("action")
     let link = Link { source: selected(s), target: id.clone(), relation: relation.clone(), node }
     let local = !s.catalog.names.contains(id) && client.draft(c, s.editor, id) is .Some(d) && d.base.version == "0"
     let inspectable = link_kind(kind(id)) && !local
@@ -33,7 +33,7 @@ priv fn reference_label<M>(s: State, c: client.State, key: str, id: str, relatio
         (s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(node)))
     let spec = gmstyle.Control { role, w: .Fill, name: description, disabled }
     let action = if inspectable { Msg.Follow(link) } else { Msg.Open(id.clone()) }
-    gmstyle.action(mut v, s.theme, key, if disabled { "Record unavailable" } else { text }, spec, send(action))
+    gmstyle.reference_action(mut v, s.theme, key, if disabled { "Record unavailable" } else { text }, spec, send(action))
 }
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {

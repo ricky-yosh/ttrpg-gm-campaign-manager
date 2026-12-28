@@ -200,7 +200,7 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
         local(mut a,.Open("npc:ash"))?
         primary(mut a.s,true)
         let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
-        a.s.thumb = Thumbnail { digest:hash, generation:1, texture:ui.ImageId.external(slot), width:187, height:256 }
+        a.s.thumb = Thumbnail { digest:hash.clone(), generation:1, dirty:true }
         let (width,height) = size
         configure(mut a.s,a.s.theme.clone(),width,height)
         let scene = ui.Scene.open<Msg>(768,width,height)
@@ -213,6 +213,13 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
         let actions = photo.child("actions")
         let show = actions.child("show")
         let title = photo.child("intro").child("identity").child("title").child("heading")
+        let .Some(waiting) = scene.rect_of(title) else { fail invalid() }
+        let .Some(fields) = scene.rect_of(root.child("body")) else { fail invalid() }
+        assert scene.control(show).is_none() && scene.rect_of(actions.child("loading")).is_some()
+        a.s.thumb = Thumbnail { digest:hash, generation:1, texture:ui.ImageId.external(slot), width:187, height:256 }
+        scene.invalidate()
+        let _ = scene.step_with(a,mut w,ui.OutlineText {},scene_draw)
+        assert scene.rect_of(title) == .Some(waiting) && scene.rect_of(root.child("body")) == .Some(fields)
         let .Some(name) = scene.rect_of(title) else { fail invalid() }
         let .Some(pic) = scene.rect_of(photo.child("frame").child("picture")) else { fail invalid() }
         let .Some(button) = scene.rect_of(show) else { fail invalid() }
@@ -221,6 +228,11 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
         assert pic.h >= 76.0 && pic.right() < name.x && name.right() <= button.x
         assert name.y < pic.bottom() && name.bottom() > pic.y
         assert name.x - pic.right() <= 60.0 && body.w <= 828.0
+        if width >= 1180.0 {
+            assert pic.h >= height * 0.28 && pic.h <= height * 0.40
+            assert body.h >= height * 0.36 && body.bottom() <= height
+            assert (pic.w * 256.0 - pic.h * 187.0).abs() < 1.0
+        }
         assert bar.right() <= width && body.x == pic.x
         assert button.y >= bar.y && button.bottom() <= bar.bottom() && button.right() <= bar.right()
         assert scene.a11y.node(show) is .Some(node) && node.role is .Button

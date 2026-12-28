@@ -79,7 +79,7 @@ priv fn watch_scene(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchVie
         }
         return
     }
-    let link = record.child("body").child("link/npc:n7").child("record")
+    let link = record.child("body").child("link/npc:n7").child("record").child("action")
     let expected = if phase == "editing" || phase == "unchanged" { "Oak" } else { "Willow" }
     if !w.session.scene.a11y.speak(link).contains(expected) { fail issue("watch.link") }
     if !status.contains("Revision ${s.c.cache.cursor}") { fail issue("watch.footer") }

@@ -59,13 +59,18 @@ priv fn map_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut
     }
 }
 
-priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, mut v: ui.View<Msg>) {
+priv fn awaiting_pixels(i: Inspection) -> bool {
+    i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none())
+}
+
+priv fn portrait_options(s: State, theme: gmstyle.Theme, choice: presenter.Stage, waiting: bool, mut v: ui.View<Msg>) {
     for option in ["image", "name", "alias"] {
         let change = choice.clone()
         change.portrait = option.clone()
         let label = caption(s, change) catch { contract.Problem { .. } => continue }
         gmstyle.action(mut v, theme, option, label, gmstyle.Control {
-            selected: choice.portrait == option, disabled: !s.table.current.stage.is_empty(), w: .Fill,
+            selected: choice.portrait == option,
+            disabled: !s.table.current.stage.is_empty() || (waiting && option != choice.portrait), w: .Fill,
         }, inspect_choice(s.table, move change))
     }
 }
@@ -99,12 +104,22 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     }
     let .Some(i) = t.inspect else { return }
     gmstyle.text(mut v, theme, "title", "Player preview · Private", .Pending)
-    if i.loading || (!i.status.stage.is_empty() && i.picture.id.is_none()) {
+    let waiting = awaiting_pixels(i)
+    let portraitChoice = !i.source.portrait.is_empty()
+    if waiting && (!portraitChoice || !valid_selection(s, i.source) || private_portrait(s, i.source)) {
         gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
         return
     }
     if !valid_selection(s, i.source) { gmstyle.text(mut v, theme, "stale", "Selection changed.", .Conflict); return }
-    if i.picture.id.is_none() {
+    if waiting {
+        // Reserve the public plane without retaining pixels from the
+        // previous choice. Keep its successor at the same keyboard stop.
+        let loading = v.open_col("checking", ui.Box {
+            h: .Fixed { pt: std.num.min(room * 0.625, height * 0.40) }, justify: .Center,
+        })
+        gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status)
+        v.end(move loading)
+    } else if i.picture.id.is_none() {
         gmstyle.text(mut v, theme, "error", "Preview unavailable. Check the selection and its permissions.", .Error)
     } else {
         image(i.picture, room, height * 0.40, mut v)
@@ -114,9 +129,10 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         return
     }
     v.scroll("options", ui.Box.fill().with_gap(4.0)) { mut v =>
-        if !i.source.portrait.is_empty() { portrait_options(s, theme, i.source, mut v) }
+        if portraitChoice { portrait_options(s, theme, i.source, waiting, mut v) }
         if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
     }
+    if waiting { return }
     if !t.current.stage.is_empty() {
         gmstyle.button(mut v, theme, "discard", "Discard existing Next", press(t, .Discard))
     } else if t.current.mode == "stopped" {

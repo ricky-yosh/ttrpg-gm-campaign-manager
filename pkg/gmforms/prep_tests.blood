@@ -85,7 +85,7 @@ test "D31 Session reading and editing preserve private links, the original selec
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     assert scene.a11y.speak(mode).contains("Edit session") && scene.rect_of(text).is_none()
     assert scene.a11y.speak(body.child("notes")).contains("Ferry")
-    assert scene.rect_of(body.child("link/npc:ash").child("record")).is_some()
+    assert scene.rect_of(body.child("link/npc:ash").child("record").child("action")).is_some()
     scene.input_with(mut a, .Focus(mode), scene_draw, scene_update)
     scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
@@ -111,7 +111,7 @@ test "J1-G.4 compact initiative advances once and keeps pending conditions with 
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
     scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    assert scene.a11y.speak(body.child("current")).contains("Ash")
+    assert scene.a11y.speak(body.child("current").child("action")).contains("Ash")
     assert scene.rect_of(body.child("stats/npc:ash")).is_none()
     let add = body.child("add/npc:ash")
     reveal(mut scene, mut a, body, add)?
@@ -123,8 +123,8 @@ test "J1-G.4 compact initiative advances once and keeps pending conditions with 
     reveal(mut scene, mut a, body, body.child("next"))?
     scene.input_with(mut a, .Activate(body.child("next")), scene_draw, scene_update)
     let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
-    assert scene.a11y.speak(body.child("actor/npc:ash")).contains("Slowed")
-    assert scene.a11y.speak(body.child("current")).contains("npc:fern")
+    assert scene.a11y.speak(body.child("actor/npc:ash").child("action")).contains("Slowed")
+    assert scene.a11y.speak(body.child("current").child("action")).contains("npc:fern")
     assert !a.sent && a.c.cache.cursor == 1
     let edit = command(mut a, .Save)?
     let fight = decode<model.Encounter>(edit.rows[0].body)?

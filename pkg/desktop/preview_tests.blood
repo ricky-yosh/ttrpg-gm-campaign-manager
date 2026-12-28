@@ -168,6 +168,10 @@ test "J2-C.2 Tab from dirty Notes reaches the private linked record and Escape k
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
         let card = ui.key("root").child("arrangement").child("link-layer").child("card")
         assert scene.rect_of(card).is_some() && scene.a11y.speak(target).contains("Private miller")
+        let .Some(panel) = scene.rect_of(card) else { assert false; return }
+        let .Some(notes) = scene.rect_of(gmforms.link_body(s.forms).child("text")) else { assert false; return }
+        let .Some(link) = scene.rect_of(target) else { assert false; return }
+        assert clipped(panel, notes).w == 0.0 && clipped(panel, link).w == 0.0
         assert scene.focused() == target && scene.focus_visible() && s.c.drafts == saved
         scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)

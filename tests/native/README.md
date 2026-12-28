@@ -112,7 +112,8 @@ samples the rendered card at 1×. See [the evidence](../../PROGRESS/portrait25.m
 and run [portrait publication](portrait.blood) separately.
 
 Use `--case portrait-live` to [open Records over Live](../gm/introduce.blood).
-The [driver](introduce.blood) checks image-only inspection, Pause and a
+[Traverse the captions](../../PROGRESS/caption25.md), opt in privately and
+reopen image-only. The [driver](introduce.blood) checks Pause and a
 reviewed Return via Resume. Require three [matching swaps](../../PROGRESS/introduction25.md)
 and a final blank. This uses a synthetic route and offscreen GM.
 
@@ -186,8 +187,11 @@ Use `--case record-review` for the [second campaign](record_review.blood).
 Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 [the proposal](../../docs/design/README.md#d16). The [window](../gm/records.blood)
 keeps a dirty session, its selection and focus across pointer preview,
-Escape and an incoming offer. Move the pointer away, Tab to the link, and
-check that Escape removes the description and card without moving keyboard
+Escape and an incoming offer. [Cross the gap](../../PROGRESS/link25.md),
+linger on the card, then dismiss. Move away and Tab to the link.
+Check the [label](../../PROGRESS/link25.md#keyboard-contrast) and
+[keyboard outline](../../PROGRESS/link25.md#keyboard-outline).
+Verify that Escape removes the description and card without moving keyboard
 focus. [Prove the linked draft blocks review](../../PROGRESS/review25.md).
 Save that note explicitly, type in an unrelated session and review again.
 Accept once, then return to the second draft and check its caret. Reopen

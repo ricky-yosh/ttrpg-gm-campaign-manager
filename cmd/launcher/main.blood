@@ -71,7 +71,7 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
             min: .Some(ui.app.Size.new(500.0, 360.0)),
             visible: s.visible, close: .Ask,
         },
-        screen_share_private: true,
+        screen_share_private: true, theme: gmstyle.window_theme(),
         motion: if s.theme.prefs.reduced { .Reduced } else { .Full },
     })
     sh.on_close(.Quit)

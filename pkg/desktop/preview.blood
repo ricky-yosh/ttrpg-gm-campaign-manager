@@ -124,7 +124,9 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let focus = scene.rect_of(scene.focused()) ?? ui.Rect.zero()
     let center = if s.links.node == node && s.links.place.anchor == anchor { s.links.place.center }
         else if scene.hovered() == node { scene.eph.pointer_x } else { anchor.x + anchor.w * 0.5 }
-    let place = gmforms.Placement { area, anchor, focus, center }
+    let field = gmforms.focused(s.forms, s.c)
+    let caretLine = clipped(scene.rect_of(field) ?? ui.Rect.zero(), bounds)
+    let place = gmforms.Placement { area, anchor, focus, caretLine, center }
     if !node.is_none() && s.links.place != place { s.changed = true }
     s.links.place = place
     s.links.node = node

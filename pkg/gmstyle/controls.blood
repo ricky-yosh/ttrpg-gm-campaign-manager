@@ -9,6 +9,12 @@ pub struct Control {
     pub name: str = "",
 }
 
+// A wrapping label has fixed ink. Its surface may change on focus or press.
+priv fn wrap_ink(t: Theme, role: Role, mut st: ui.Style) {
+    if !(role is .Active | .Selected | .Confirm) { st.pressed_bg = .Some(t.colors.tint) }
+    st.pressed_color = st.color
+}
+
 /// A disabled action has no message route, including through accessibility
 /// activation. A wide list cell uses a wrapping text target for long names.
 pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Control, move msg: M) {
@@ -29,24 +35,53 @@ pub fn action<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, spec: Contro
         v.describe(flags | ui.DISABLED, spec.name)
         return
     }
-    if spec.w is .Fill && spec.h is .Hug && role is .Confirm | .Active | .Selected {
-        // Rune wraps Text but skips its GPU surface. Give the named
-        // action a painted container and let its only label measure it.
-        // These actions keep the same foreground while pressed.
+    if spec.w is .Fill && spec.h is .Hug {
+        // Rune wraps Text but skips its GPU surface. A focused leaf can
+        // switch to light ink without painting the matching dark fill.
+        // Paint the target and keep its single wrapping label legible.
+        let solid = role is .Confirm | .Active | .Selected
+        wrap_ink(t, role, mut st)
         let box = v.open_col(key, ui.Box {
-            w: spec.w, h: spec.h, min_h: t.control, justify: .Center, pad: st.pad, style: v.style(st),
+            w: spec.w, h: spec.h, min_h: if solid { t.control } else { 0.0 },
+            justify: .Center, pad: st.pad, style: v.style(st),
         })
         let label_style = ui.Style { font: st.font, color: st.color, text_align: st.text_align }
         v.text_box("label", text, .Fill, .Hug, v.style(label_style))
         v.end(move box)
         v.on_click(move msg)
-    } else if spec.w is .Fill && spec.h is .Hug {
-        v.text_box(key, text, spec.w, spec.h, v.style(st))
-        v.on_click(move msg)
     } else {
         v.button_box(key, text, spec.w, spec.h, v.style(st), move msg)
     }
     if flags != 0 || !spec.name.is_empty() { v.describe(flags, spec.name) }
+}
+
+/// A preview adds a description to a wrapping reference. Rune derives a
+/// container name from its children only while its value is empty. Keep a
+/// native button with a stable title and let the decorative text size it.
+pub fn reference_action<M>(mut v: ui.View<M>, t: Theme, key: str, title: str, spec: Control, move msg: M) {
+    let row = v.open_stack(key, ui.Box { w: .Fill })
+    defer v.end(move row)
+    if spec.disabled {
+        v.text_box("action", title, .Fill, .Hug, style(mut v, t, .Disabled))
+        v.describe(ui.DISABLED, "")
+        return
+    }
+    let st = appearance(t, if spec.role == .Title { .Link } else { spec.role })
+    if spec.role == .Title {
+        let heading = appearance(t, .Title)
+        st.font = heading.font
+        st.color = heading.color
+        st.pad = ui.Insets.zero()
+    }
+    let ink = ui.Style { font: st.font, color: st.color, text_align: st.text_align, pad: st.pad }
+    st.focus_for = v.scope_id().child("action")
+    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
+    st.pad = ui.Insets.zero()
+    wrap_ink(t, spec.role, mut st)
+    v.button_box("action", title, .Fill, .Fill, v.style(st), move msg)
+    v.describe(if spec.role is .List { ui.SELECTABLE } else { 0 }, spec.name)
+    v.text_box("label", title, .Fill, .Hug, v.style(ink))
+    v.decorative()
 }
 
 pub fn button<M>(mut v: ui.View<M>, t: Theme, key: str, label: str, move msg: M) {

@@ -67,33 +67,33 @@ pub fn preview_links(s: State) -> Vec<Link> {
     if !s.form.deleting {
         if source.starts_with("note:") && !s.form.session.is_empty() {
             links.push(Link { source: source.clone(), relation: "session", target: s.form.session.clone(),
-                node: body.child("parent") })
+                node: body.child("parent").child("action") })
         }
         if source.starts_with("encounter:") {
             for i in 0..s.form.people.len() {
                 let id = s.form.people[i].actor
                 if i == s.form.turn {
                     links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
-                        node: body.child("current") })
+                        node: body.child("current").child("action") })
                 }
                 links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
-                    node: body.child("actor/$id") })
+                    node: body.child("actor/$id").child("action") })
             }
         }
         for target in s.form.links {
             links.push(Link { source: source.clone(), relation: "links", target: target.clone(),
-                node: body.child("link/$target").child("record") })
+                node: body.child("link/$target").child("record").child("action") })
         }
     }
     for target in s.members {
         links.push(Link { source: source.clone(), relation: "member", target: target.clone(),
-            node: body.child("member/$target") })
+            node: body.child("member/$target").child("action") })
     }
     if s.catalog.incoming.get_view(source) is .Some(ids) {
         for target in ids.view_of() {
             if link_kind(kind(target)) {
                 links.push(Link { source: source.clone(), relation: "incoming", target: target.clone(),
-                    node: body.child("from/$target") })
+                    node: body.child("from/$target").child("action") })
             }
         }
     }

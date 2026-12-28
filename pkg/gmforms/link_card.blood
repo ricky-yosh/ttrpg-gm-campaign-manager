@@ -5,6 +5,7 @@ pub struct Placement {
     pub area: ui.Rect = ui.Rect.zero(),
     pub anchor: ui.Rect = ui.Rect.zero(),
     pub focus: ui.Rect = ui.Rect.zero(),
+    pub caretLine: ui.Rect = ui.Rect.zero(),
     pub center: f32 = 0.0,
 }
 
@@ -17,9 +18,11 @@ priv fn card_space(p: Placement, scale: f32) -> (ui.Rect, bool) {
     let left = std.f32.clamp(p.center - width * 0.5, p.area.x + margin, p.area.right() - width - margin)
     let top = p.area.y + margin
     let bottom = p.area.bottom() - margin
-    if p.focus.w > 0.0 && p.focus.x < left + width && p.focus.right() > left {
-        if p.focus.bottom() <= p.anchor.y { top = std.num.max(top, p.focus.bottom() + margin) }
-        if p.focus.y >= p.anchor.bottom() { bottom = std.num.min(bottom, p.focus.y - margin) }
+    // Tab moves focus to the link. The source editor still has a caret.
+    for field in [p.focus, p.caretLine] {
+        if field.w <= 0.0 || field.x >= left + width + margin || field.right() <= left - margin { continue }
+        if field.y < p.anchor.y { top = std.num.max(top, field.bottom() + margin) }
+        if field.bottom() > p.anchor.bottom() { bottom = std.num.min(bottom, field.y - margin) }
     }
     let above = p.anchor.y - margin - top
     let below = bottom - p.anchor.bottom() - margin
