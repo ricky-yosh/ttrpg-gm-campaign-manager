@@ -56,6 +56,11 @@ priv struct Inspector {
     visit: Option<LinkVisit> = .None,
 }
 
+pub fn reading_text(s: State) -> ui.Id {
+    if !s.form.reading.contains("document") { return ui.Id.none() }
+    link_body(s).child("notes")
+}
+
 pub fn link_body(s: State) -> ui.Id {
     s.scope.child("records").child(selected(s)).child("body")
 }

@@ -53,8 +53,8 @@ The wrapper passed check, lint and 153/153 app cases in `bound3`.
 Independent review confirmed the text and noted the card can overlap
 an inactive public field. The active line and trigger stay clear.
 
-Keep the [second session](../docs/architecture/link-previews.md),
-Mac keyboard, enlarged text, VoiceOver and physical checks separate.
+Compare [The Last Ferry](ferry25.md) separately. Mac keyboard,
+enlarged text, VoiceOver and physical checks remain open.
 
 ## Keyboard outline
 

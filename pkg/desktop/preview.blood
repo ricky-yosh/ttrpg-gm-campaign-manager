@@ -71,6 +71,9 @@ priv fn over_link_card(scene: ui.Scene<Msg>, layer: ui.Id, anchor: ui.Rect) -> b
     let x = scene.eph.pointer_x
     let y = scene.eph.pointer_y
     if card.contains(x, y) { return true }
+    if card.x > anchor.right() && y >= card.y && y < card.bottom() && y >= anchor.y && y < anchor.bottom() {
+        return x >= anchor.right() && x < card.x
+    }
     if x < card.x || x >= card.right() || x < anchor.x || x >= anchor.right() { return false }
     (y >= anchor.bottom() && y < card.y) || (y >= card.bottom() && y < anchor.y)
 }
@@ -126,7 +129,12 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
         else if scene.hovered() == node { scene.eph.pointer_x } else { anchor.x + anchor.w * 0.5 }
     let field = gmforms.focused(s.forms, s.c)
     let caretLine = clipped(scene.rect_of(field) ?? ui.Rect.zero(), bounds)
-    let place = gmforms.Placement { area, anchor, focus, caretLine, center }
+    let text = gmforms.reading_text(s.forms)
+    let prose = if text.is_none() { ui.Rect.zero() } else { clipped(scene.rect_of(text) ?? ui.Rect.zero(),bounds) }
+    // Clip the trigger to its scrolled body but let the card use the
+    // editor's full height. The host can also contain unrelated panes.
+    let tile = scene.rect_of(layout_parent(pane.origin.editor)) ?? bounds
+    let place = gmforms.Placement { area, pane:clipped(area,tile), anchor, focus, caretLine, prose, center }
     if !node.is_none() && s.links.place != place { s.changed = true }
     s.links.place = place
     s.links.node = node

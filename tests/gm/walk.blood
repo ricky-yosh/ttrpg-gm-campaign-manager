@@ -88,10 +88,16 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
             let .Some(body) = w.session.scene.rect_of(card) else { fail issue("probe.visit-card") }
             let .Some(anchor) = w.session.scene.rect_of(id) else { fail issue("probe.visit-link") }
             let x = anchor.x + anchor.w / 2.0
-            if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
-            let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
-                else { (body.bottom() + anchor.y) / 2.0 }
-            let y = if inside { body.y + body.h / 2.0 } else { gap }
+            let y = anchor.y + anchor.h / 2.0
+            if body.x > anchor.right() {
+                if y < body.y || y >= body.bottom() { fail issue("probe.visit-path") }
+                x = if inside { body.x + body.w / 2.0 } else { (body.x + anchor.right()) / 2.0 }
+            } else {
+                if x < body.x || x >= body.right() { fail issue("probe.visit-path") }
+                let gap = if body.y > anchor.y { (body.y + anchor.bottom()) / 2.0 }
+                    else { (body.bottom() + anchor.y) / 2.0 }
+                y = if inside { body.y + body.h / 2.0 } else { gap }
+            }
             if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
             post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
             if inside { "Enter linked preview" } else { "Cross preview gap" }
@@ -262,6 +268,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
                 }
             }
         }
+        if ferry_frame(name) { check_ferry_card(scene,s,name)? }
         if name == "map" || name == "map-tools" || name == "map-narrow" {
             let root = layout_parent(4).child("workspace").child("map").child("panel")
             let more = root.child("dock").child("tools").child("more")
@@ -378,6 +385,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let saved: Option<client.Editor> = .None
     let drafts: Map<str,client.Draft> = Map.new()
     let original = ui.Id.none()
+    let reading: Option<WalkObservation> = .None
     let camera: Option<gmmap.Bookmark> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
@@ -429,7 +437,13 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if name == "record-overlap" || name == "record-comparison" || name == "record-accepted" || name == "record-return" {
                 if drafts != s.c.drafts { fail issue("probe.draft-$name") }
             }
-            if name == "record-key-card" || name == "record-key-dismissed" ||
+            if ferry_frame(name) {
+                if name == "record-ferry" { reading = .Some(sample.clone()) }
+                let .Some(held) = reading else { fail issue("probe.ferry-start") }
+                if sample.focus != held.focus || sample.editor != held.editor || sample.caret != held.caret ||
+                    sample.anchor != held.anchor || s.c.drafts != drafts { fail issue("probe.input-$name") }
+            }
+            if name == "record-key-card" || name == "record-key-dismissed" || name == "record-back" ||
                 name == "record-comparison" || name == "record-accepted" || name == "record-return" {
                 let .Some(editor) = saved else { fail issue("probe.no-input") }
                 if editor != client.input(s.c, s.active) || sample.editor != editor.focus ||

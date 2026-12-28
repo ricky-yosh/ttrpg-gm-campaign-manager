@@ -215,7 +215,7 @@ test "J2-C.2 mounted Rune link description, Tab, Return, click and AXPress share
     assert scene.a11y.speak(link).contains("Loading") && scene.focused() == link
     let issued = issue_card(mut state.fixture)?
     assert reply_card(mut state.fixture, issued, text, 20)?
-    state.place = Placement { area, anchor: rect, focus: rect, center: rect.right() }
+    state.place = Placement { area, pane:area, anchor: rect, focus: rect, center: rect.right() }
     scene.invalidate()
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw_link_scene)
     let key = ui.key("root").child("link-layer").child("card")
@@ -253,10 +253,10 @@ test "J2-C.2 enlarged edge placement protects the origin and focused input" {
     let area = ui.Rect.new(16.0, 76.0, 440.0, 670.0)
     let field = ui.Rect.new(44.0, 470.0, 390.0, 38.0)
     let trigger = ui.Rect.new(350.0, 399.0, 80.0, 56.0)
-    let (above, flip) = card_space(Placement { area, focus: field, anchor: trigger, center: 429.0 }, 2.0)
+    let (above, flip) = card_space(Placement { area, pane:area, focus: field, anchor: trigger, center: 429.0 }, 2.0)
     assert flip && above.w <= area.w && above.right() <= area.right() && above.bottom() < trigger.y
     let (below, flipped) = card_space(Placement {
-        area, focus: field, anchor: ui.Rect.new(22.0, 100.0, 172.0, 42.0), center: 25.0,
+        area, pane:area, focus: field, anchor: ui.Rect.new(22.0, 100.0, 172.0, 42.0), center: 25.0,
     }, 2.0)
     assert !flipped && below.x >= area.x && below.bottom() < field.y && below.y > 142.0
 }
@@ -459,7 +459,7 @@ test "J2-C.2 a saved caret line and a separate focus ring constrain both sides o
     let area = ui.Rect.new(0.0,0.0,360.0,600.0)
     let anchor = ui.Rect.new(22.0,360.0,300.0,36.0)
     let caret = ui.Rect.new(16.0,280.0,328.0,32.0)
-    let p = Placement { area, anchor, caretLine:caret, focus:anchor, center:172.0 }
+    let p = Placement { area, pane:area, anchor, caretLine:caret, focus:anchor, center:172.0 }
     let (below, first) = card_space(p,1.8)
     assert !first && below.y > anchor.bottom() && below.bottom() <= area.bottom()
     assert below.x >= area.x && below.right() <= area.right()
@@ -469,4 +469,61 @@ test "J2-C.2 a saved caret line and a separate focus ring constrain both sides o
     p.caretLine = ui.Rect.new(16.0,120.0,328.0,32.0)
     let (above, third) = card_space(p,1.8)
     assert third && above.bottom() < anchor.y && above.y > p.caretLine.bottom()
+}
+
+test "J2-C.2 leave the reading line visible when the whole card fits below a saved link" {
+    let area = ui.Rect.new(0.0,0.0,520.0,600.0)
+    let anchor = ui.Rect.new(22.0,360.0,400.0,36.0)
+    let text = ui.Rect.new(16.0,280.0,410.0,32.0)
+    let p = Placement { area, pane:area,anchor,prose:text,center:190.0 }
+    let (space,above) = card_space(p,1.0)
+    assert above
+    let y = card_y(p,1.0,space,above,118.0)
+    assert y > anchor.bottom() && y+118.0 <= area.bottom()
+    // Do not move an already clear card. An enlarged summary still
+    // fits above, so it need not truncate in the smaller space below.
+    assert card_y(p,1.0,space,above,34.0)+34.0 == space.bottom()
+    assert card_y(p,1.0,space,above,225.0)+225.0 == space.bottom()
+    p.focus = ui.Rect.new(16.0,480.0,410.0,32.0)
+    let (limited,flip) = card_space(p,1.0)
+    assert flip && card_y(p,1.0,limited,flip,118.0) < anchor.y
+    p.caretLine = text
+    let (tight,caret) = card_space(p,1.0)
+    assert !caret && tight.bottom() < p.focus.y
+    assert card_y(p,1.0,tight,caret,68.0) > anchor.bottom()
+}
+
+test "J2-C.2 a wide reading card stays to the right of both links and yields to input" {
+    let pane = ui.Rect.new(400.0,210.0,784.0,470.0)
+    let p = Placement { area:ui.Rect.new(0.0,0.0,1200.0,700.0),pane,
+        anchor:ui.Rect.new(400.0,380.0,362.0,34.0),prose:ui.Rect.new(400.0,295.0,784.0,47.0) }
+    p.focus = p.anchor
+    let .Some(card) = beside_link(p,1.0) else { assert false; return }
+    assert card.x > p.anchor.right() && card.y == p.anchor.y && card.y > p.prose.bottom()
+    assert card.right() <= pane.right() && card.bottom() <= pane.bottom()
+    assert beside_link(p,1.75).is_none()
+    p.focus = ui.Rect.new(880.0,460.0,120.0,40.0)
+    assert beside_link(p,1.0).is_none()
+    p.focus = ui.Rect.zero()
+    p.caretLine = ui.Rect.new(400.0,490.0,760.0,30.0)
+    assert beside_link(p,1.0).is_none()
+    p.caretLine = ui.Rect.zero()
+    p.anchor.y = 558.0
+    assert beside_link(p,1.0).is_none()
+}
+
+test "J2-C.2 a vertical preview stays within its split even at large text" {
+    let area = ui.Rect.new(0.0,60.0,1480.0,840.0)
+    let pane = ui.Rect.new(182.0,280.0,416.0,340.0)
+    let anchor = ui.Rect.new(220.0,388.0,368.0,38.0)
+    let place = Placement { area,pane,anchor,focus:anchor,center:580.0 }
+    for scale in [1.0f32,1.8f32] {
+        let (below,flip) = card_space(place,scale)
+        assert !flip && below.x >= pane.x && below.right() <= pane.right()
+        assert below.y > anchor.bottom() && below.bottom() <= pane.bottom()
+        let second = Placement { caretLine:ui.Rect.new(220.0,474.0,368.0,36.0),..place }
+        let (above,again) = card_space(second,scale)
+        assert again && above.y >= pane.y && above.bottom() < anchor.y
+        assert above.x >= pane.x && above.right() <= pane.right()
+    }
 }
