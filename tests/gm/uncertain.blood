@@ -1,0 +1,133 @@
+namespace desktop;
+
+// Preserve the same mounted editor, the other pane and both exact
+// images even between the held reply and the matching data rewatch.
+priv fn save_guard(s: State, view: WatchView) fails { contract.Problem } {
+    let .Some(map) = s.editors.get_view(view.board.editor) else { fail issue("save.board") }
+    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != view.held ||
+        !held_pixels(s.table.live,s.table.current.live,view.live) ||
+        !held_pixels(s.table.next,s.table.current.digest,view.next) { fail issue("save.review") }
+    if s.layout.tree != view.layout || !accepts(s,view.board) || !accepts(s,view.record) ||
+        s.active != view.record.editor || gmmap.bookmark(map.board) != view.camera ||
+        gmmap.selected(map.board) != "map:ford" || s.c.panel.open { fail issue("save.navigation") }
+    if s.focus != pair_field(s.active) || !s.typing || client.input(s.c,s.active) != view.input {
+        fail issue("save.focus")
+    }
+}
+
+priv fn save_frame(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchView, phase: str)
+    needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    r.invalidate(1)
+    r.wake_now()
+    if !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("save.window") }
+    save_guard(s,view)?
+    let index = r.find_slot(1) ?? fail issue("save.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("save.slot") }
+    defer r.restore_slot(index,move w)
+    let field = pair_field(s.active)
+    let status = pair_record(s.active).child("status")
+    let save = status.child("actions").child("save")
+    if w.session.scene.focused() != field { fail issue("save.lost") }
+    if phase != "reconciled" {
+        let label = if phase == "pending" { "Save pending" } else { "Reconnecting" }
+        if w.session.scene.control(save).is_some() || !w.session.scene.a11y.speak(status.child("reason")).contains(label) {
+            fail issue("save.status-$phase")
+        }
+    } else if w.session.scene.control(save).is_none() { fail issue("save.unavailable") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("save.directory")
+    let size = w.sh.pixel_size()
+    if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/watch-save-$phase.png") { fail issue("save.capture") }
+}
+
+priv fn save_assertion(s: State, receipt: contract.Receipt, text: str) fails { contract.Problem } {
+    let .Some(d) = client.draft(s.c,s.active,"session:one") else { fail issue("save.draft") }
+    let .Some(row) = s.c.cache.rows.get_view("session:one") else { fail issue("save.row") }
+    if s.writing || !s.ready || client.pending_for(s.c,s.active) || client.can_close(s.c) ||
+        s.c.cache.cursor != 21 || s.ctx.generation != 2 || d.base.version != "21" || d.base.body != row.body ||
+        d.incoming.is_some() || d.local != text || !row.body.contains("Unsent") || row.body.contains("later") {
+        fail issue("save.base")
+    }
+    let .Some(op) = client.operation(s.c,receipt.key) else { fail issue("save.operation") }
+    let entries = client.entries(s.c)
+    if op.revision != 21 || op.actor != "human" || op.targets != ["session:one"] ||
+        entries.len() < 2 || entries[0].revision != 21 || entries[1].revision != 20 {
+        fail issue("save.activity")
+    }
+}
+
+priv fn uncertain_window(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, mut driver: ipc.Client, begin: str, board: u64, pair: (str,str)) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let (live,next) = pair
+    let editor = s.active
+    let .Some(map) = s.editors.get_view(board) else { fail issue("save.pane") }
+    let view = WatchView {
+        record: ticket(s,1,editor), board: ticket(s,1,board), layout: s.layout.tree.clone(),
+        camera: gmmap.bookmark(map.board), drafts: s.c.drafts.clone(), input: client.input(s.c,editor),
+        held: s.table.current.clone(), live: live.clone(), next: next.clone(),
+    }
+    watch_until(mut r,mut s,mut channel,mut link,view,20,false,false)?
+    watch_input(mut r,mut s,.Key { key:.Char { ch:'s' }, mods:ui.Mods { cmd:true } })?
+    let .Some(queued) = s.ordinary else { fail issue("save.enqueue") }
+    let .Save(edit) = queued.effect else { fail issue("save.command") }
+    let original = edit.clone()
+    if queued.editor != editor || edit.rows.len() != 1 || edit.rows[0].id != "session:one" ||
+        edit.expected.lookup("session:one") != .Some("20") || !edit.rows[0].body.contains("Unsent") {
+        fail issue("save.submitted")
+    }
+    service(mut s,mut r,mut link,mut channel)
+    let receipt = gmdata.withhold_save(mut link,s.c,original.key)?
+    save_frame(mut r,mut s,view,"pending")?
+    // The selected final letter survives submission. Move to its end
+    // and append a different value before allowing any receipt query.
+    watch_input(mut r,mut s,.Key { key:.Right })?
+    watch_input(mut r,mut s,.Commit { text:" later", composed:false })?
+    let .Some(changed) = client.draft(s.c,editor,"session:one") else { fail issue("save.missing") }
+    let text = changed.local.clone()
+    view.input = client.input(s.c,editor)
+    if changed.base.version != "20" || !text.contains("Unsent later") || view.input.caret != 12 ||
+        !s.writing || client.pending_key(s.c) != original.key { fail issue("save.typing") }
+    ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    let settle = checkpoint(mut driver,"window.settled")?
+    let offline = false
+    let observed = false
+    let deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("save.closed") }
+        service(mut s,mut r,mut link,mut channel)
+        save_guard(s,view)?
+        let .Some(draft) = client.draft(s.c,editor,"session:one") else { fail issue("save.removed") }
+        if draft.local != text || s.ctx.generation > 2 { fail issue("save.overwrite") }
+        let retained = draft.base.version == "20"
+        if !offline && s.c.cache.stale {
+            if s.c.cache.cursor != 20 || s.ready || !retained ||
+                client.pending_key(s.c) != original.key { fail issue("save.early") }
+            offline = true
+            save_frame(mut r,mut s,view,"offline")?
+        }
+        if gmdata.probe_waiting(link) == "receipt.get" {
+            if !offline || observed || !retained { fail issue("save.order") }
+            gmdata.observed_save(mut link,s.c,receipt)?
+            observed = true
+        }
+        if s.ready && gmdata.subscription_idle(link,s.c) { break }
+    }
+    if !observed || !gmdata.subscription_idle(link,s.c) { fail issue("save.timeout") }
+    save_assertion(s,receipt,text)?
+    save_frame(mut r,mut s,view,"reconciled")?
+    let drafts = s.c.drafts.clone()
+    let serial = client.draft_revision(s.c,editor)
+    watch_result(mut driver,settle,s,0)?
+    let retried = checkpoint(mut driver,"window.retried")?
+    gmdata.exact_retry(mut link,s.c,original,receipt)?
+    mounted_step(mut r,mut s,mut channel,mut link,21,pair_field(editor),false)?
+    save_guard(s,view)?
+    save_assertion(s,receipt,text)?
+    if s.c.drafts != drafts || serial != client.draft_revision(s.c,editor) { fail issue("save.repeated") }
+    watch_result(mut driver,retried,s,0)?
+    checkpoint(mut driver,"window.republish")?
+}

@@ -81,5 +81,6 @@ private panes with the session paused.
 Keep [J2.1–4](../docs/architecture/journeys.md#j2-observe-an-agent)
 and [Follow](../docs/architecture/journeys.md#j2-live-comparisons) scoped.
 The continuous control also made edits. A no-edit baseline, overflow,
-ambiguous Save, deletion, epoch isolation, native Mac
+deletion, epoch isolation, native Mac
 input, VoiceOver and physical routing need separate evidence.
+See [lost Save reply](save25.md) for the separate foreground test.

@@ -1,0 +1,58 @@
+namespace gmdata;
+
+// Disposable probe only. Discard the real answer before the foreground
+// sees it, then drop this data socket. No new work enters the owner.
+pub fn withhold_save(mut link: Link, c: client.State, key: str) -> contract.Receipt fails { contract.Problem } {
+    let binding = link.state.binding
+    if key.is_empty() || link.state.waiting != "campaign.edit" || link.state.pending.key != key ||
+        link.state.pending.controlled || client.pending_key(c) != key || binding.connection != 1 ||
+        c.cache.cursor != 20 { fail problem("save.flight") }
+    for i in 0..2 {
+        let .Ok(event) = link.output.recv_timeout(1000000000) else { fail problem("save.reply") }
+        if event.generation != 1 || !event.error.is_empty() { fail problem("save.response") }
+        // A hint buffered alongside the completed reply is lost with it.
+        if event.method == "state.changed" && i == 0 {
+            let head = decode<sync.Head>(event.value)?
+            if head.campaign != binding.campaign || head.epoch != binding.epoch || head.revision != "21" {
+                fail problem("save.head")
+            }
+            continue
+        }
+        if event.method != "campaign.edit" { fail problem("save.result") }
+        let receipt = decode<contract.Receipt>(event.value)?
+        if receipt.key != key || receipt.revision != "21" || !receipt.undoable ||
+            receipt.versions.lookup("session:one") != .Some("21") { fail problem("save.commit") }
+        let drop = Work { generation: 1, method: "trial.drop-subscription" }
+        if link.input.try_send(move drop).is_err() { fail problem("save.drop") }
+        return receipt
+    }
+    fail problem("save.overflow")
+}
+
+// Observe the existing worker's authenticated lookup and put its message
+// back for the actual foreground. Never synthesize a successful answer.
+pub fn observed_save(mut link: Link, c: client.State, receipt: contract.Receipt) fails { contract.Problem } {
+    if link.state.binding.connection != 2 || link.state.waiting != "receipt.get" ||
+        !link.state.attached || c.cache.stale || c.cache.cursor != 21 ||
+        client.pending_key(c) != receipt.key { fail problem("save.correlation") }
+    let .Ok(event) = link.output.recv_timeout(1000000000) else { fail problem("save.lookup") }
+    if event.generation != 2 || event.method != "receipt.get" || !event.error.is_empty() ||
+        !(decode<Found>(event.value)?.receipt is .Some(found) && std.json.encode(found) == std.json.encode(receipt)) { fail problem("save.mismatch") }
+    if link.output.try_send(move event).is_err() { fail problem("save.queue") }
+}
+
+// Only after the foreground has settled. Explicitly repeat the identical
+// authenticated edit as a separate idempotence challenge in this fixture.
+pub fn exact_retry(mut link: Link, c: client.State, edit: contract.Edit, receipt: contract.Receipt)
+    fails { contract.Problem } {
+    if !subscription_idle(link,c) || link.state.binding.connection != 2 || c.cache.cursor != 21 ||
+        edit.key != receipt.key || edit.rows.len() != 1 || edit.rows[0].id != "session:one" {
+        fail problem("save.retry")
+    }
+    let params = wire.canonical(std.json.encode(edit))?
+    let work = Work { generation: 2, method: "campaign.edit", params }
+    if link.input.try_send(move work).is_err() { fail problem("save.send") }
+    let .Ok(event) = link.output.recv_timeout(1000000000) else { fail problem("save.repeat") }
+    if event.generation != 2 || !event.error.is_empty() || event.method != "campaign.edit" ||
+        wire.canonical(event.value)? != wire.canonical(std.json.encode(receipt))? { fail problem("save.duplicate") }
+}

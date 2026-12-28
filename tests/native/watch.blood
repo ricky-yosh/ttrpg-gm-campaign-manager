@@ -146,3 +146,41 @@ priv fn expire_watch(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert retained.at(0).text("key") == "e5" && retained.at(999).text("key") == "note-1022"
     event("watch-gap",obj().n("after",21).n("first",23).n("head",1022).n("retained",retained.len()))
 }
+
+// Withhold a completed Save at the worker mailbox. The foreground types
+// again, disconnects, then identifies the original receipt on rewatch.
+// Check committed contents independently, including after an exact retry.
+priv fn uncertain_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    watch_start(mut t)
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get("window.watch-save") == obj()
+    let saved = t.snapshot()
+    let session = before.get("session:one")
+    let expected = session.s("version","21").put("body",session.get("body").s("text","Unsent"))
+    assert saved == before.put("session:one",expected)
+    assert journal_since(mut t,20,21,false).len() == 1
+    watch_match(mut t,"watch-save","settled",21)
+    watch_match(mut t,"watch-save","retried",21)
+    for phase in ["pending","offline","reconciled"] {
+        let revision = if phase == "reconciled" { "21" } else { "20" }
+        event("gm-interaction",gm_frame(obj().s("frame","watch-save-$phase").s("revision",revision)
+            .n("pixelWidth",1180).n("pixelHeight",760)))
+    }
+    let leases = t.control.get("window.republish")
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == saved && journal_since(mut t,20,21,false).len() == 1
+    assert t.stop().is_empty()
+}

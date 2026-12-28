@@ -126,6 +126,8 @@ EOF
             cp "$root/tests/gm/held.blood" pkg/desktop/smoke_held.blood
             cp "$root/tests/gm/style.blood" pkg/desktop/smoke_style.blood
             cp "$root/tests/gm/reconnect.blood" pkg/desktop/smoke_reconnect.blood
+            cp "$root/tests/gm/uncertain.blood" pkg/desktop/smoke_uncertain.blood
+            cp "$root/tests/gm/lost_ack.blood" pkg/gmdata/smoke_lost_ack.blood
             cp "$root/tests/gm/disconnect.blood" pkg/gmdata/smoke_disconnect.blood
             cp "$root/tests/gm/head_clock.blood" pkg/client/smoke_clock.blood
             # Only the worker owns its socket. Interrupt it in this copy at
@@ -153,9 +155,11 @@ Package {
 }
 EOF
                 "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                    pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
                 "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
+                    pkg/desktop/smoke_uncertain.blood pkg/gmdata/smoke_lost_ack.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
                     pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
             else

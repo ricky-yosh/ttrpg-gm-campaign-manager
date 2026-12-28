@@ -132,7 +132,7 @@ priv fn held_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     let b = "ffffff0000ff0000ff0000ff"
     let watch = method.starts_with("window.watch-")
     let base: u64 = if watch { 20 } else { 2 }
-    let end: u64 = if method == "window.watch-gap" { 1023 } else if watch { 24 } else { 3 }
+    let end: u64 = if method == "window.watch-save" { 21 } else if method == "window.watch-gap" { 1023 } else if watch { 24 } else { 3 }
     let reads: u64 = 0
     settle(mut r,mut s,mut channel,mut link,mut reads,base)?
     if !r.send(mut s,1,.Open(.Table),on) { fail issue("held.table") }

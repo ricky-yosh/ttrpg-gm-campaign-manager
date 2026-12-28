@@ -273,6 +273,9 @@ priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s
     mounted_step(mut r,mut s,mut channel,mut link,20,pair_field(editor),false)?
     pair_input(mut r,mut s)?
     mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
+    if name == "watch-save" {
+        return uncertain_window(mut r,mut s,mut channel,mut link,mut driver,begin,board,pair)?
+    }
     watch_mark(mut r,mut s,"ゆき")?
     mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
     let .Some(map) = s.editors.get_view(board) else { fail issue("watch.board") }

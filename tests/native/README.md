@@ -128,6 +128,10 @@ the latest 500 Activity groups and only the new cue.
 Inspect the [captures and limits](../../PROGRESS/reconnect25.md)
 before claiming any [J2 coverage](../../docs/architecture/journeys.md#j2-observe-an-agent).
 
+For [`watch-save`](../../PROGRESS/save25.md), submit at 20 and interrupt
+the data subscription after commit. Keep typing, confirm the exact
+receipt on rewatch and challenge the owner with one identical retry.
+
 ### Visible private editing
 
 On an isolated Mac with one private built-in display and no audience, run
