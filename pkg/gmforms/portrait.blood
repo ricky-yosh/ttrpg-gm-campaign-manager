@@ -106,7 +106,12 @@ priv fn portrait_height(s: State) -> f32 {
     let t = s.theme
     if s.form.portrait.is_empty() { return t.control }
     let room = record_controls(s) - t.gap - (t.control * 2.0 + 4.0)
-    std.f32.clamp(room, t.control, 3.0 * t.control + 2.0 * t.gap)
+    // Keep the compact identity strip beside a Map. Let a wide document
+    // use room for the portrait while leaving the majority for its fields.
+    let strip = 3.0 * t.control + 2.0 * t.gap
+    let extra = std.f32.max(0.0, detail_width(s) - 560.0 * t.scale) * 0.75
+    let limit = std.f32.min(strip + extra, s.height * 0.40 - title_height(s) - t.gap)
+    std.f32.clamp(room, t.control, std.f32.max(strip, limit))
 }
 
 // Use the existing title and portrait height budget. Never depend on
@@ -167,22 +172,26 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     let pane = v.open_row("portrait",ui.Box { h:.Fixed { pt:height },gap,align:.Center })
     defer v.end(move pane)
     let width = detail_width(s)
-    let available = std.f32.min(height,width * (if inline { 0.31 } else { 0.36 }))
+    let column = width * (if inline { 0.31 } else { 0.36 })
     // Give the image its own column. Changing the zoom inside it must
     // leave the title and action positions identical at fractional widths.
-    let reserved = available
+    // Reserve a portrait-shaped slot before the image dimensions arrive.
+    // Fit the full texture inside that slot in either orientation.
+    let reserved = std.f32.min(height * 0.75,column)
     if loaded {
         let extent = std.num.max(s.thumb.width,s.thumb.height).to_f32()
-        let side = if f.expanded || f.editPortrait { available } else { available * 0.66 }
+        let proportion = s.thumb.width.to_f32() / extent
+        let available = std.f32.min(height,reserved / proportion)
+        let inset = std.f32.min(available * 0.34, 1.5 * t.control)
+        let side = if f.expanded || f.editPortrait { available } else { available - inset }
         let scale = side / extent
-        reserved = (available / extent) * s.thumb.width.to_f32()
         let frame = v.open_col("frame",ui.Box {
             w:.Fixed { pt:reserved },h:.Fill,justify:.Center,align:.Start,
         })
         v.image("picture",ui.Size { w:scale*s.thumb.width.to_f32(),h:scale*s.thumb.height.to_f32() },s.thumb.texture)
         v.describe(0,"NPC portrait")
         v.end(move frame)
-    } else if inline {
+    } else if has {
         v.spacer("frame",.Fixed { pt:reserved },.Fixed { pt:1.0 })
     }
     let layout = ui.Box { h:.Fill,gap:t.gap }

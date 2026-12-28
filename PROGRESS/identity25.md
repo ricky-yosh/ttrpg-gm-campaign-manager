@@ -45,3 +45,26 @@ includes the fixture, four layouts and a 14-frame MP4. Compare
 This synthetic thumbnail and in-process Presenter do not establish
 [UX-81](../docs/design/ux-live.md#ux81), live owner delivery,
 Mac input, VoiceOver or physical projection.
+
+## Loading the image
+
+A 99 pt image stayed small even with the whole editor available.
+At `7f00bed7` the 1180 pt check failed. The first size correction
+passed but review caught a shift when the thumbnail arrived. The
+[loading test](../pkg/gmforms/portrait_tests.blood) reproduced it
+at `d1fcecc9`. Reserve the same column before decoding, fit the full
+texture within it and keep room for the notes. Wait for the saved
+thumbnail before enabling Show portrait.
+
+On `9cb5d993672a1f0aa499d3bea19cd6608f36fb83` the same Linux host
+passed 28 focused form and layout checks. The title and body kept
+their exact bounds through loading. The 1180 and 1810 pt fixtures
+check aspect ratio and portrait and body height. The wrapper passed
+check, lint and 117 selected tests.
+
+See `dec28/studio/record-scale25-` logs `red1`, `green1`, `red2`, `green2`
+and `wrapped1`. Compare `dec28/visual/sheets/mara26-loading25c.jpg`,
+`mara26-scale25c.jpg`, `mara27-scale25c.jpg` and `mara81-width25c.jpg`
+with `dec28/visual/mara-scale25b/recording.mp4` (14 frames).
+Independent review covered the split and wide Records views. The
+[open inspector](caption25.md#artwork-comparison) needs a separate check.
