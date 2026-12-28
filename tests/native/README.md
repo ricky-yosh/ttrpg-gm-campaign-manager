@@ -203,7 +203,9 @@ Use `--case record-review` for the [second campaign](record_review.blood).
 Compare [the linked card](../../docs/design/ux-editors.md#ux33) with
 [the proposal](../../docs/design/README.md#d16). The [window](../gm/records.blood)
 keeps a dirty session, its selection and focus across pointer preview,
-Escape and an incoming offer. [Cross the gap](../../PROGRESS/link25.md),
+Escape and an incoming offer. [Lose the subscription](../../PROGRESS/read-card25.md#lose-the-subscription)
+with Mara’s reply held. Require a fresh pointer entry after reconnect.
+[Cross the gap](../../PROGRESS/link25.md),
 linger on the card, then dismiss. Move away and Tab to the link.
 Check the [label](../../PROGRESS/link25.md#keyboard-contrast) and
 [keyboard outline](../../PROGRESS/link25.md#keyboard-outline).

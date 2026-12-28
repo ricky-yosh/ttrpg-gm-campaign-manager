@@ -28,5 +28,28 @@ The stale session, lost control and former campaign receive access denials.
   running or paused inspections, then blank. The GM separately checked
   the held Next pixels. See `link-authority25-{service1,wire1}.log`.
 
-The simulated grant cuts are engine checks. Keep [mounted card behavior](ferry25.md),
-loss while typing, visible Mac input, VoiceOver and hardware separate.
+The simulated grant cuts are engine checks. See [mounted card behavior](ferry25.md)
+and this separate [J2-C.3](../docs/architecture/record-checks.md#preview-a-saved-link) check.
+
+## Lose the subscription
+
+At revision 1 [hold a genuine preview reply](../tests/gm/disconnect.blood)
+in the foreground mailbox. Close the worker’s data socket before
+the window can install the reply. Wait for the actual loss and replacement
+watch. Deliver the old event through normal receive. The editor must
+reject it, keep text, selection, focus and drafts, and show neither
+a card nor its accessible description. Leave the pointer still for
+another 350 ms. Move off the link and back to request a fresh summary.
+
+On the same Linux profiles, `5d0ad1f7` passed `scripts/test.sh --trial gm-offscreen --case record-review`.
+In `run-O5lhKFTL` the note held anchor and caret 22 throughout
+the interruption. Only re-entry showed Mara’s card. The remaining
+walk saved the note, accepted one offer and reopened at 3. Checked
+1,537 inputs, six binaries, driver, 22 captures and 62 interaction
+records. Ten driver checks passed. Inspect
+`dec28/studio/card-rejoin25-{walk1,check1,driver1}.log` and
+`dec28/visual/sheets/card-rejoin25a.jpg`.
+
+This cuts the connection **after** the response reached the worker.
+Keep expired journals, simultaneous mutations, permission loss, input
+composition and [Mac and VoiceOver](../tests/native/mac-comparison.md) open.
