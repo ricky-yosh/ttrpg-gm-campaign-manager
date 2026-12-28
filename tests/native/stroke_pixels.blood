@@ -1,0 +1,146 @@
+namespace trial;
+
+// J1-M.12. The ordinary CLI edits the real owner. Only GM data can
+// read back an exact saved tile including its private linear samples.
+@derive(Copy, std.Eq)
+priv enum StripState { First, Second, Sharp, Blue, OverBlue, CutBlue }
+
+priv fn shore_bytes(tile: u64, state: StripState) -> Vec<u8> {
+    // Analytic distance to the horizontal segment (125.5,10)–(131.5,10).
+    // This test does not import the map engine, tile codec or renderer.
+    let bytes: Vec<u8> = Vec.with_capacity(10+128*128*8)
+    bytes.push_str("CGMTILE1")
+    bytes.push(128)
+    bytes.push(128)
+    let ramp: Vec<u64> = [0,32768,65535,65535,32768,0]
+    for y in 0..128 {
+        for i in 0..128 {
+            let x = 128*tile+i
+            let dx = if x < 125 { 125-x } else if x > 131 { x-131 } else { 0 }
+            let dy = y.to_f64()-9.5
+            let distance = std.f64.sqrt((dx*dx).to_f64()+dy*dy)
+            let falloff = if state == .Sharp { 1.0f64 } else { 2.0f64 }
+            let weight = (65535.0*std.f64.clamp((2.5-distance)/falloff,0.0,1.0)+0.5).to_u64()
+            if x == 126 && y >= 7 && y <= 12 {
+                if state == .Sharp { assert weight == (if y >= 8 && y <= 11 { 65535 } else { 0 }) }
+                else { assert weight == ramp[y-7] }
+            }
+            if state == .Second {
+                weight += (weight*(65535-weight)+32767)/65535
+                if x == 126 && y == 8 { assert weight == 49152 }
+            }
+            let color = if state is .Blue | .CutBlue { 0u64 } else { weight }
+            let base = if state == .Blue { 65535u64 }
+                else if state is .OverBlue | .CutBlue { 65535-weight } else { 0 }
+            bytes.push_u16_be((if x%3 == 0 { color } else { 0 }).to_u16())
+            bytes.push_u16_be((if x%3 == 1 { color } else { 0 }).to_u16())
+            bytes.push_u16_be((base+(if x%3 == 2 { color } else { 0 })).to_u16())
+            bytes.push_u16_be((base+color).to_u16())
+        }
+    }
+    bytes
+}
+
+priv fn strip_read(mut t: Trial, versions: J, layer: str, state: StripState, phase: str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let hashes = obj()
+    for x in 0..2 {
+        let id = "tile:${layer}_${x}_0"
+        let row = t.editor.call("record.get",by_id(id))
+        let version = versions.text(id)
+        let tile = row.get("body")
+        assert row.text("version") == version && tile.text("leaf") == "layer:$layer"
+        let request = tile.only(["map","leaf","x","y"]).s("version",version)
+        t.editor.deny("terrain.tile",request.s("version","0"),"access.denied")
+        t.editor.deny("terrain.tile",request.s("map","map:other"),"access.denied")
+        let expected = shore_bytes(x,state)
+        let digest = sha(expected)
+        assert tile.text("digest") == digest
+        assert t.editor.call("terrain.tile",request) == obj().s("hex",std.text.to_hex(expected))
+        hashes = hashes.s(id,digest)
+    }
+    event("stroke-raster",obj().s("phase",phase).put("tiles",hashes))
+}
+
+priv fn stroke_pixels(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let map = extent(256,128).s("name","Watermill").n("fogWidth",2).n("fogHeight",1)
+    let pin = obj().s("map","map:mill").n("x",126).n("y",9)
+    let rows = obj().put("map:mill",map).put("pin:mill",pin).put("token:mill",pin.n("x",129))
+        .put("fog:mill",obj().s("map","map:mill").s("cells","8"))
+    let versions = t.data.call("campaign.edit",seed_edit(t.binding,"ford",rows)).get("versions")
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    let original = art_rows(mut t)
+    let strip = unhex("50360a3320310a3235350aff000000ff000000ff")
+    admit_source(mut t,mut versions,"source:strip","",strip,strip,3,1)
+    let blue = unhex(asset(1,1,"0000ff").data)
+    admit_source(mut t,mut versions,"source:pool","",blue,blue,1,1)
+    for layer in ["left","right"] {
+        let leaf = mill_layer("layer:$layer","terrain",layer)
+        art_step(mut t,mut versions,"layer.create",layer,leaf,[])
+    }
+    let brush = seam_stroke("layer:left").s("source","source:strip")
+    let refs: Vec<str> = ["tile:left_0_0","tile:left_1_0"]
+    let peers: Vec<str> = ["tile:right_0_0","tile:right_1_0"]
+    art_step(mut t,mut versions,"terrain.paint","first",brush,refs)
+    strip_read(mut t,versions,"left",.First,"first")
+    let start = point(32128,2560)
+    let mid = point(32768,2560)
+    let end = point(33664,2560)
+    let retrace = brush.put("points",array([start.clone(),mid.clone(),end,mid,start]))
+    art_step(mut t,mut versions,"terrain.paint","retrace",retrace.s("leaf","layer:right"),peers)
+    strip_read(mut t,versions,"right",.First,"retrace")
+    let stable = art_rows(mut t).only(peers)
+    art_step(mut t,mut versions,"terrain.paint","second",retrace,refs)
+    strip_read(mut t,versions,"left",.Second,"second")
+    let erase = seam_stroke("layer:left")
+    let painted = refs.clone()
+    painted.push("source:strip")
+    art_step(mut t,mut versions,"terrain.erase","clear",erase.n("diameter",8).n("softness",0),painted)
+    let cleared = art_rows(mut t)
+    for tile in refs { assert !cleared.has(tile) }
+    art_step(mut t,mut versions,"terrain.paint","sharp",brush.n("softness",0),refs)
+    strip_read(mut t,versions,"left",.Sharp,"sharp")
+    let fill = brush.s("source","source:pool").n("diameter",512).n("softness",0)
+        .put("points",array([point(32768,16384)]))
+    art_step(mut t,mut versions,"terrain.paint","blue",fill,painted)
+    strip_read(mut t,versions,"left",.Blue,"blue")
+    let mixed = painted.clone()
+    mixed.push("source:pool")
+    art_step(mut t,mut versions,"terrain.paint","over-blue",brush,mixed)
+    strip_read(mut t,versions,"left",.OverBlue,"over-blue")
+    art_step(mut t,mut versions,"terrain.paint","refill",fill,mixed)
+    strip_read(mut t,versions,"left",.Blue,"refill")
+    art_step(mut t,mut versions,"terrain.erase","cut-blue",erase,mixed)
+    strip_read(mut t,versions,"left",.CutBlue,"cut-blue")
+    let saved = art_rows(mut t)
+    assert saved.only(peers) == stable && saved.only(rows.keys()) == original
+    let head = t.editor.get("state.head")
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
+    t.restart()
+    t.ensure_editor()
+    assert t.editor.get("state.head") == head && art_rows(mut t) == saved
+    strip_read(mut t,versions,"left",.CutBlue,"reopen-left")
+    strip_read(mut t,versions,"right",.First,"reopen-right")
+}
+
+// Every receipt must name a readable new tile or a tombstone. Use
+// the dedicated GM route, never raw access through the editing grant.
+priv fn checked_tiles(mut t: Trial, mut peer: Peer, receipt: J, current: J, other: J)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let versions = receipt.get("versions")
+    for id in versions.keys() {
+        if !id.starts_with("tile:") { continue }
+        let old = !current.has(id)
+        let tile = if old { other.get(id) } else { current.get(id) }
+        let request = tile.only(["map","leaf","x","y"]).s("version",versions.text(id))
+        peer.deny("terrain.tile",request,"access.denied")
+        if old {
+            t.editor.deny("terrain.tile",request,"access.denied")
+        } else {
+            let saved = t.editor.call("terrain.tile",request)
+            assert saved.len() == 1 && sha(unhex(saved.text("hex"))) == tile.text("digest")
+        }
+    }
+}

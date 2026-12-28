@@ -201,6 +201,7 @@ priv fn service_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env 
         "fog-pages" => fog_pages(mut t),
         "access" => access_trial(mut t),
         "map-art" => map_art_trial(mut t),
+        "stroke-pixels" => stroke_pixels(mut t),
         _ => { assert false },
     }
     assert t.stop().is_empty()

@@ -254,6 +254,7 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
     let after = art_rows(mut t)
     assert before != after
     if method.starts_with("terrain.") {
+        checked_tiles(mut t,mut p,receipt,after,before)
         let limited = t.control.call("access.grant",art_grant(method,params,before,"media.write"))
         let blocked = t.ordinary()
         let _ = blocked.call("hello",limited.get("binding"))
@@ -263,8 +264,10 @@ priv fn art_step(mut t: Trial, mut versions: J, method: str, key: str, body: J, 
     }
     let undo = undo_art(mut t,mut p,binding,method,params,before,receipt)
     assert undo.text("revision") == "${head+2}" && art_rows(mut t) == before
+    if method.starts_with("terrain.") { checked_tiles(mut t,mut p,undo,before,after) }
     let redo = art_reversal(t,mut p,binding,"redo",undo.text("key"))
     assert redo.text("revision") == "${head+3}" && art_rows(mut t) == after
+    if method.starts_with("terrain.") { checked_tiles(mut t,mut p,redo,after,before) }
     assert sorted(receipt.get("versions").keys()) == sorted(redo.get("versions").keys())
     versions = versions.merge(redo.get("versions"))
     let _ = t.control.call("access.revoke",grant.only(["caller"]))

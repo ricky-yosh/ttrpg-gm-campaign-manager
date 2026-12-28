@@ -18,6 +18,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Which revision includes the completed audit and what has run since? | [Local integration and baseline](log.md#apple-silicon-integration) |
 | Did Blood 0.0.23 run on Linux? | [Compiler, verified SDK inputs, replay and race controls](log.md#linux-toolchain-and-race-controls) |
 | What reached the lab receiver during an actual Map drag? | [Mounted Live motion](motion25.md) · [Lost reply](release25.md) · [Concurrent Save](release25.md#save-during-a-live-check) |
+| Can a retrace change a saved tile? | [Stroke oracle](stroke25.md) |
 | Can overpainting clear private input? | [Terrain at a tile boundary](seam25.md) |
 | Does Undo restore a stale review? | [Watermill publication and private layers](layers25.md) |
 | Can overlapping PNGs survive a restored copy? | [Source and player bytes](overlap25.md) |
