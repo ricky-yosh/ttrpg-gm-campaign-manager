@@ -1,0 +1,13 @@
+namespace gmstyle;
+
+test "Sea Glass document headings resolve to a registered host family on the private window" {
+    provide { ui.WindowHost } {
+        let sh = ui.Window.open(320.0, 240.0, "Type", .Light, .Headless { scale: .Scale1x })
+        defer sh.close()
+        assert sh.is_open() && sh.mode is .Headless
+        let t = sea_glass(Preferences {})
+        let face = appearance(t, .Document).font.face
+        assert face == ui.FACE_USER && face == appearance(t, .Section).font.face
+        assert sh.font(face, document_family(), ui.FACE_BOLD)
+    }
+}

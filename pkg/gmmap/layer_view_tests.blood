@@ -8,10 +8,15 @@ test "J2-M.7 private map UI opens Layers and routes a named row and one keyboard
     let host = ui.FakeShell {}
     resize(mut f.s, 820.0, 720.0)
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
-    let options = ui.key("panel").child("options")
+    let root = ui.key("panel")
+    let options = root.child("inspector").child("options")
+    assert scene.rect_of(options).is_none()
+    let initial = bookmark(f.s)
+    press_control(mut scene, mut f, root.child("dock").child("tools").child("more"))?
+    assert bookmark(f.s) == initial
     let layers = options.child("picker").child("layers")
     event(mut scene, mut f, .Activate(layers))
-    assert f.s.layers.pane == .Stack
+    assert f.s.layers.pane == .Stack && bookmark(f.s) == initial
     let row = options.child("layers").child("rows").child("layer:mill")
     let button = row.child("row")
     reveal(mut scene, mut f, options, button)?
@@ -112,7 +117,7 @@ test "J2-M.8 choose an admitted texture inside Terrain, keep the selected leaf a
     scene.prefer(.Instant)
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
-    let options = ui.key("panel").child("options")
+    let options = ui.key("panel").child("inspector").child("options")
     let panel = options.child("layers")
     let open = panel.child("textures")
     assert scene.a11y.speak(open).contains("Choose texture")

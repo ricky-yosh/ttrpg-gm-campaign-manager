@@ -71,7 +71,7 @@ priv fn properties(body: str) -> Map<str, std.json.Value> {
 /// policy withholds the entire comparison, including any derived motion.
 priv fn detail(state: State, change: contract.Change, revision: u64) -> Option<Detail> {
     let id = change.after.id
-    if state.cache.stale || state.shielded || revision <= state.activity.floor ||
+    if state.isolated || state.cache.stale || state.shielded || revision <= state.activity.floor ||
         change.before.id != id || change.after.version != "$revision" { return .None }
     let grants: Map<str, contract.Access> = Map.new()
     current(mut grants, state, id)

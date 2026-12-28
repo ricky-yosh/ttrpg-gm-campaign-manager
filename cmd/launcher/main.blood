@@ -15,6 +15,7 @@ priv struct State {
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
     page: Option<bool> = .None,
     name: ui.TextField = ui.TextField {},
+    composing: bool = false,
     message: str = "",
     pending: Option<Request> = .None,
     visible: bool = false,
@@ -80,8 +81,34 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
 priv fn creation_block(s: State) -> str {
     if s.pending.is_some() || s.browser.pending { return "Waiting for the folder" }
     if s.browser.failed { return "Choose a readable folder" }
+    if s.composing { return "Finish entering the campaign name" }
     if s.name.value.trim().is_empty() { return "Enter a campaign name" }
     ""
+}
+
+/// Rune keeps transient marked text in the scene, outside the committed
+/// field value. Sample it before accepting even a same-turn Create action.
+priv fn capture_name(mut s: State, scene: ui.Scene<Msg>) -> bool {
+    let field = ui.key("launcher").child("content").child("new").child("name")
+    let composing = scene.eph.preedit is .Some(mark) && mark.field == field
+    let changed = s.composing != composing
+    s.composing = composing
+    if composing && s.pending is .Some(action) && action.create {
+        s.pending = .None
+        return true
+    }
+    changed
+}
+
+priv fn capture_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>) {
+    let .Some(ix) = runner.find_slot(1) else { return }
+    let slot = runner.take_slot(ix)
+    let .Some(window) = move slot else { return }
+    defer runner.restore_slot(ix, move window)
+    if capture_name(mut s, window.session.scene) { window.session.invalidate() }
+    if std.mem.take(mut s.page) is .Some(down) {
+        let _ = gmstyle.page(mut window.session.scene, down)
+    }
 }
 
 priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
@@ -93,20 +120,31 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     defer v.end(move root)
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
-    v.row("header", ui.Box { gap: t.gap, pad: ui.Insets.xy(18.0, 12.0), style: chrome }) { mut v =>
-        gmstyle.text(mut v, t, "title", "Campaigns", .Title)
-        let style = gmstyle.style(mut v, t, .Status)
-        v.text("privacy", "GM only", style)
+    let large = t.scale >= 1.5
+    let margin = 18.0
+    let block = ui.Box {
+        gap: t.gap, pad: ui.Insets.xy(margin, t.gap), style: chrome, align: .Center,
     }
-    v.col("content", ui.Box { h: .Fill, pad: ui.Insets.all(18.0), gap: t.gap }) { mut v =>
-        v.row("new", ui.Box.row(t.gap)) { mut v =>
+    v.row("header", block) { mut v =>
+        if large { gmstyle.text(mut v, t, "title", "Campaigns", .Section) }
+        else { gmstyle.text(mut v, t, "brand", "Campaign GM", .Brand) }
+        let quiet = gmstyle.appearance(t, .Status)
+        gmstyle.symbol(mut v, "lock", "lock", 14.0 * t.scale, quiet.color ?? ui.Color.clear())
+        v.text("privacy", "GM only", v.style(quiet))
+    }
+    v.col("content", ui.Box { h: .Fill, pad: ui.Insets.xy(margin, t.gap * 1.5), gap: t.gap }) { mut v =>
+        if !large {
+            gmstyle.text(mut v, t, "title", "Campaigns", .Document)
+            v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
+        }
+        v.row("new", ui.Box { gap: t.gap, align: .Center }) { mut v =>
             gmstyle.field(mut v, t, "name", "New campaign name", s.name) { move edit => .Name(move edit) }
             let reason = creation_block(s)
             let spec = gmstyle.Control { role: .Confirm, disabled: !reason.is_empty(), name: reason }
             gmstyle.action(mut v, t, "create", "Create and open", spec, .Create)
         }
-        if !s.message.is_empty() { gmstyle.text(mut v, t, "status", s.message, .Error) }
-        launchpad.draw_themed(s.browser, t, mut v) { move msg => .Browse(move msg) }
+        let status = launchpad.Status { error: s.message.clone(), opening: s.pending.is_some() }
+        launchpad.directory(s.browser, t, status, mut v) { move msg => .Browse(move msg) }
     }
 }
 
@@ -229,13 +267,7 @@ priv fn run(args: Vec<str>, home: str) -> u8
             s.theme = gmstyle.sea_glass(theme)
             runner.invalidate(1)
         }
-        if std.mem.take(mut s.page) is .Some(down) && runner.find_slot(1) is .Some(ix) {
-            let slot = runner.take_slot(ix)
-            if move slot is .Some(window) {
-                defer runner.restore_slot(ix, move window)
-                let _ = gmstyle.page(mut window.session.scene, down)
-            }
-        }
+        capture_chooser(mut s, mut runner)
         let event = finder() catch {
             contract.Problem { .. } => {
                 s.message = "Choose one .campaign package."

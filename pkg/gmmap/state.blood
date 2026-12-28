@@ -118,13 +118,19 @@ pub fn restore(mut s: State, c: client.State, mark: Bookmark) -> bool {
     true
 }
 
-pub fn cancel(mut s: State) {
+// A layout or camera change ends a captured stroke, never a layer dialog.
+// An explicit cancel or access loss also discards its private preview.
+priv fn release_capture(mut s: State) {
     s.gesture = Gesture {}
     s.layers.drag = Organizing {}
     s.layers.hover = .None
     s.layers.choosingTexture = false
+    if s.layers.form.method.is_empty() { discard_preview(mut s.sheet) }
+}
+
+pub fn cancel(mut s: State) {
     s.layers.form = Form {}
-    discard_preview(mut s.sheet)
+    release_capture(mut s)
 }
 pub fn drawn(mut s: State) -> Vec<maps.Point> { std.mem.replace(mut s.path, []) }
 pub fn overlay(mut s: State, parts: Option<Vec<structure.Part>>) {

@@ -66,15 +66,17 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
     defer v.end(move row)
     if s.closeAsked {
         gmstyle.text(mut v, t, "quit", "Leave the campaign? Unsent work will be lost. Submitted changes may still finish.", .Conflict)
-        gmstyle.button(mut v, t, "keep", "Keep editing", .Cancel)
-        gmstyle.action(mut v, t, "close", "Leave", gmstyle.Control { role: .Danger }, .Discard)
+        gmstyle.button(mut v, t, "keep", "Keep editing", .KeepEditing(s.closeSerial))
+        gmstyle.action(mut v, t, "close", "Leave", gmstyle.Control { role: .Danger }, .Leave {
+            serial: s.closeSerial, drafts: client.draft_serial(s.c),
+        })
         return
     }
     if s.askEditor != 0 {
         let id = s.askEditor
         if !close_visible(s) {
             gmstyle.text(mut v, t, "dirty", "Return to the original editor to finish closing it.", .Conflict)
-            if layout_picker(s).is_none() { gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel) }
+            if layout_picker(s).is_none() { gmstyle.button(mut v, t, "cancel", "Cancel", .CancelClose(s.closeSerial)) }
             return
         }
         let choice = close_choice(s, id)
@@ -96,7 +98,7 @@ priv fn status(s: State, mut v: ui.View<Msg>) {
             else { "Save the puzzle setup and close?" }
         }
         gmstyle.text(mut v, t, "dirty", prompt, .Conflict)
-        gmstyle.button(mut v, t, "cancel", "Cancel", .Cancel)
+        gmstyle.button(mut v, t, "cancel", "Cancel", .CancelClose(s.closeSerial))
         let discard = if count > 1 { "Discard all" } else { "Discard" }
         let busy = close_busy(s, id)
         gmstyle.action(mut v, t, "discard", discard, gmstyle.Control {
@@ -136,7 +138,8 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     let box = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets { top: 32.0, left: 16.0, right: 16.0, bottom: 10.0 } }
     let root = v.open_col("root", box.with_style(gmstyle.style(mut v, t, .Chrome)))
     defer v.end(move root)
-    v.key(.Escape, ui.Mods {}, .Cancel)
+    let escape: Msg = if s.closeAsked { .KeepEditing(s.closeSerial) } else { .Cancel }
+    v.key(.Escape, ui.Mods {}, move escape)
     if s.c.shielded || s.c.isolated {
         gmstyle.text(mut v, t, "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
         if s.closeAsked { status(s, mut v) }

@@ -71,6 +71,10 @@ priv fn pointer(mut s: State, c: client.State, ctx: gmview.Context, e: ui.InputE
         if e.kind is .Key { key: .Escape, .. } | .Cancel { cancel(mut s) }
         return .None
     }
+    if over_control(s, c, e) {
+        if !s.gesture.keyboard { release_capture(mut s) }
+        return .None
+    }
     let t = transform(s.camera, s.board.map)
     let p = sample(t, e.x, e.y)
     match e.kind {
@@ -116,6 +120,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         cancel(mut s)
         fail contract.Problem { kind: "access.denied" }
     }
+    if !s.layers.form.method.is_empty() && msg is .Choose(_) | .Adjust(_) | .Map(_) | .Pick | .Art(.Pane(_)) {
+        return .None
+    }
     match move msg {
         .Art(action) => return art_update(mut s, c, ctx, move action) catch {
             e => {
@@ -125,7 +132,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
             }
         }
         .Orientation => {
-            cancel(mut s)
+            release_capture(mut s)
             s.vertical = !s.vertical
             s.more = false
             let width = s.width
@@ -134,7 +141,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         }
         .More => {
             s.more = !s.more
-            if !s.more { cancel(mut s) }
+            if !s.more { release_capture(mut s) }
         }
         .Adjust(k) => {
             if !s.more || !client.ready(c) || s.board.id.is_empty() ||
@@ -186,7 +193,7 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context, move msg: 
         .EditMarker if !s.marker.is_empty() => return .Select(s.marker.clone())
         .Zoom(more) => zoom(mut s, more)
         .Fit => {
-            cancel(mut s)
+            release_capture(mut s)
             fit(mut s.camera)
         }
         .Grid => s.grid = !s.grid

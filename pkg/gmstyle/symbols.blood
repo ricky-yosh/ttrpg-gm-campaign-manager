@@ -1,0 +1,384 @@
+namespace gmstyle;
+
+/// The parent control owns both the action and its accessible name. Keep SF
+/// Symbols on Mac and let Rune resolve any symbol outside the Linux subset.
+pub fn symbol<M>(mut v: ui.View<M>, key: str, name: str, side: f32, ink: ui.Color) {
+    if std.os.linux() && linux_mark(name) is .Some(mark) {
+        v.canvas_static(key, ui.Size { w: side, h: side }) { mut c =>
+            c.set_clip(ui.Rect.new(0.0, 0.0, side, side))
+            draw_mark(mut c, mark, side, ink)
+        }
+    } else {
+        v.system_symbol(key, name, side, side * 0.9, ui.FACE_MEDIUM, .Color { color: ink })
+    }
+    v.decorative()
+}
+
+@derive(Copy, std.Eq)
+priv enum Mark {
+    Undo, Redo, Return, Globe, Book, Folder, Photo, Map, People, House, Search, ZoomIn, ZoomOut, Plus, Minus,
+    Private, Locked, Open, Eye, Hide, Blank, Pause, Stop, Display, Frames, Portrait, Share, Edit,
+    Brush, Move, Left, Right, Up, Down, More, Expand, Restore,
+    Pointer, Pan, Reveal, Conceal, Grid, Vertical, Horizontal, Refresh,
+}
+
+priv fn linux_mark(name: str) -> Option<Mark> {
+    match name {
+        "cursorarrow" => .Some(.Pointer)
+        "hand.raised" => .Some(.Pan)
+        "sun.max" => .Some(.Reveal)
+        "cloud" => .Some(.Conceal)
+        "square.grid.3x3" => .Some(.Grid)
+        "arrow.up.arrow.down" => .Some(.Vertical)
+        "arrow.left.arrow.right" => .Some(.Horizontal)
+        "arrow.uturn.backward" => .Some(.Undo)
+        "arrow.uturn.forward" => .Some(.Redo)
+        "arrow.uturn.backward.circle" => .Some(.Return)
+        "globe" => .Some(.Globe)
+        "book" => .Some(.Book)
+        "folder" => .Some(.Folder)
+        "photo" => .Some(.Photo)
+        "arrow.clockwise" => .Some(.Refresh)
+        "map" => .Some(.Map)
+        "person.2" => .Some(.People)
+        "house" => .Some(.House)
+        "magnifyingglass" => .Some(.Search)
+        "magnifyingglass.plus" => .Some(.ZoomIn)
+        "magnifyingglass.minus" => .Some(.ZoomOut)
+        "plus" => .Some(.Plus)
+        "minus" => .Some(.Minus)
+        "lock" => .Some(.Private)
+        "lock.fill" => .Some(.Locked)
+        "lock.open" => .Some(.Open)
+        "eye" => .Some(.Eye)
+        "eye.slash" => .Some(.Hide)
+        "eye.slash.circle" => .Some(.Blank)
+        "pause.circle" => .Some(.Pause)
+        "stop.circle" => .Some(.Stop)
+        "display" => .Some(.Display)
+        "rectangle.on.rectangle" => .Some(.Frames)
+        "person.crop.square" => .Some(.Portrait)
+        "square.and.arrow.up" => .Some(.Share)
+        "square.and.pencil" => .Some(.Edit)
+        "paintbrush" => .Some(.Brush)
+        "arrow.up.and.down.and.arrow.left.and.right" => .Some(.Move)
+        "chevron.left" => .Some(.Left)
+        "chevron.right" => .Some(.Right)
+        "chevron.up" => .Some(.Up)
+        "chevron.down" => .Some(.Down)
+        "ellipsis" => .Some(.More)
+        "arrow.up.left.and.arrow.down.right" => .Some(.Expand)
+        "arrow.down.right.and.arrow.up.left" => .Some(.Restore)
+        _ => .None
+    }
+}
+
+// Coordinates are on a 24 pt grid. Encircled marks scale their center
+// drawing independently to keep the stroke legible inside the outer ring.
+priv struct Pen {
+    unit: f32,
+    inset: f32 = 0.0,
+    mirror: bool = false,
+    style: ui.canvas.StrokeStyle,
+}
+
+priv fn Pen.at(p: Pen, x: f32, y: f32) -> ui.canvas.Pt {
+    let u = if p.mirror { 24.0 - x } else { x }
+    ui.canvas.Pt.new(p.inset + u * p.unit, p.inset + y * p.unit)
+}
+
+priv fn Pen.line(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, u: f32, v: f32) {
+    c.line(p.at(x, y), p.at(u, v), p.style)
+}
+
+priv fn Pen.bend(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, a: f32, b: f32, u: f32, v: f32) {
+    c.quad_bezier(p.at(x, y), p.at(a, b), p.at(u, v), p.style)
+}
+
+priv fn Pen.ring(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, r: f32) {
+    c.arc(p.at(x, y), r * p.unit, 0.0, 6.2831855, p.style)
+}
+
+priv fn Pen.rect(p: Pen, mut c: ui.canvas.Ctx, x: f32, y: f32, u: f32, v: f32) {
+    p.line(mut c, x, y, u, y)
+    p.line(mut c, u, y, u, v)
+    p.line(mut c, u, v, x, v)
+    p.line(mut c, x, v, x, y)
+}
+
+priv fn draw_mark(mut c: ui.canvas.Ctx, mark: Mark, side: f32, ink: ui.Color) {
+    let unit = side / 24.0
+    let style = ui.canvas.StrokeStyle { width: 1.8 * unit, ink, caps: ui.CAP_ROUND }
+    let p = Pen { unit, style, mirror: mark is .Redo | .Right }
+    if mark is .Blank | .Pause | .Stop | .Return { p.ring(mut c, 12.0, 12.0, 10.0) }
+    if mark is .Blank | .Return {
+        p.unit = unit * 0.62
+        p.inset = 4.56 * unit
+        p.style.width = 1.6 * unit
+    }
+    match mark {
+        .Pointer | .Pan | .Reveal | .Conceal | .Grid | .Vertical | .Horizontal =>
+            draw_instrument(mut c, mark, unit, style)
+        .Undo | .Redo | .Return => {
+            p.line(mut c, 8.0, 3.0, 3.0, 8.0)
+            p.line(mut c, 3.0, 8.0, 8.0, 13.0)
+            p.line(mut c, 3.0, 8.0, 15.0, 8.0)
+            p.bend(mut c, 15.0, 8.0, 21.0, 8.0, 21.0, 14.0)
+            p.bend(mut c, 21.0, 14.0, 21.0, 20.0, 15.0, 20.0)
+            p.line(mut c, 15.0, 20.0, 11.0, 20.0)
+        }
+        .Globe => {
+            p.ring(mut c, 12.0, 12.0, 10.0)
+            p.line(mut c, 2.0, 12.0, 22.0, 12.0)
+            for x in [3.0f32, 21.0] { p.bend(mut c, 12.0, 2.0, x, 12.0, 12.0, 22.0) }
+        }
+        .Refresh => {
+            p.bend(mut c, 20.0, 8.0, 18.0, 3.0, 12.0, 3.0)
+            p.bend(mut c, 12.0, 3.0, 3.0, 3.0, 3.0, 12.0)
+            p.bend(mut c, 3.0, 12.0, 3.0, 21.0, 12.0, 21.0)
+            p.bend(mut c, 12.0, 21.0, 19.0, 21.0, 21.0, 14.0)
+            p.line(mut c, 20.0, 8.0, 20.0, 3.0)
+            p.line(mut c, 20.0, 8.0, 15.0, 8.0)
+        }
+        .Folder => {
+            p.line(mut c, 2.0, 5.0, 9.0, 5.0)
+            p.line(mut c, 9.0, 5.0, 11.0, 7.5)
+            p.line(mut c, 11.0, 7.5, 22.0, 7.5)
+            p.line(mut c, 22.0, 7.5, 22.0, 19.0)
+            p.line(mut c, 22.0, 19.0, 2.0, 19.0)
+            p.line(mut c, 2.0, 19.0, 2.0, 5.0)
+            p.line(mut c, 2.0, 10.0, 22.0, 10.0)
+        }
+        .Photo => {
+            p.rect(mut c, 2.0, 4.0, 22.0, 20.0)
+            p.ring(mut c, 7.0, 9.0, 1.5)
+            p.line(mut c, 3.0, 18.0, 8.5, 13.0)
+            p.line(mut c, 8.5, 13.0, 12.0, 16.0)
+            p.line(mut c, 12.0, 16.0, 17.0, 10.0)
+            p.line(mut c, 17.0, 10.0, 22.0, 15.0)
+        }
+        .Book => {
+            for x in [2.0f32, 22.0] {
+                p.line(mut c, x, 4.0, x, 18.0)
+                p.bend(mut c, x, 4.0, 12.0, 3.0, 12.0, 6.0)
+                p.bend(mut c, x, 18.0, 12.0, 17.0, 12.0, 20.0)
+            }
+            p.line(mut c, 12.0, 6.0, 12.0, 20.0)
+        }
+        .Map => {
+            for y in [3.0f32, 18.0] {
+                p.line(mut c, 3.0, y + 3.0, 9.0, y)
+                p.line(mut c, 9.0, y, 15.0, y + 3.0)
+                p.line(mut c, 15.0, y + 3.0, 21.0, y)
+            }
+            for x in [3.0f32, 15.0] {
+                p.line(mut c, x, 6.0, x, 21.0)
+                p.line(mut c, x + 6.0, 3.0, x + 6.0, 18.0)
+            }
+        }
+        .People => {
+            p.ring(mut c, 9.0, 8.0, 3.5)
+            p.bend(mut c, 2.0, 20.0, 2.0, 14.5, 9.0, 14.5)
+            p.bend(mut c, 9.0, 14.5, 16.0, 14.5, 16.0, 20.0)
+            p.line(mut c, 2.0, 20.0, 16.0, 20.0)
+            p.bend(mut c, 16.0, 5.0, 22.0, 8.0, 16.0, 11.0)
+            p.bend(mut c, 18.0, 14.5, 22.0, 15.0, 22.0, 20.0)
+            p.line(mut c, 22.0, 20.0, 19.0, 20.0)
+        }
+        .House => {
+            p.line(mut c, 2.0, 11.0, 12.0, 3.0)
+            p.line(mut c, 12.0, 3.0, 22.0, 11.0)
+            for x in [5.0f32, 19.0] { p.line(mut c, x, 9.0, x, 21.0) }
+            p.line(mut c, 5.0, 21.0, 19.0, 21.0)
+            p.rect(mut c, 10.0, 14.0, 14.0, 21.0)
+        }
+        .Search | .ZoomIn | .ZoomOut => {
+            p.ring(mut c, 10.0, 10.0, 7.0)
+            p.line(mut c, 15.0, 15.0, 21.0, 21.0)
+            if mark != .Search { p.line(mut c, 7.0, 10.0, 13.0, 10.0) }
+            if mark == .ZoomIn { p.line(mut c, 10.0, 7.0, 10.0, 13.0) }
+        }
+        .Plus | .Minus => {
+            p.line(mut c, 4.0, 12.0, 20.0, 12.0)
+            if mark == .Plus { p.line(mut c, 12.0, 4.0, 12.0, 20.0) }
+        }
+        .Private | .Locked | .Open => {
+            let x = if mark == .Open { 22.0f32 } else { 8.0 }
+            let middle = (x + 16.0) * 0.5
+            p.rect(mut c, 5.0, 10.0, 19.0, 21.0)
+            p.line(mut c, 16.0, 10.0, 16.0, 7.0)
+            p.bend(mut c, 16.0, 7.0, 16.0, 2.0, middle, 2.0)
+            p.bend(mut c, middle, 2.0, x, 2.0, x, 7.0)
+            if mark != .Open { p.line(mut c, x, 7.0, x, 10.0) }
+            if mark == .Locked {
+                p.style.caps = 0
+                p.style.width = 11.0 * unit
+                p.line(mut c, 5.0, 15.5, 19.0, 15.5)
+            } else {
+                p.line(mut c, 12.0, 14.0, 12.0, 17.0)
+            }
+        }
+        .Eye | .Hide | .Blank => {
+            p.bend(mut c, 2.0, 12.0, 12.0, -2.0, 22.0, 12.0)
+            p.bend(mut c, 2.0, 12.0, 12.0, 26.0, 22.0, 12.0)
+            if mark == .Eye { p.ring(mut c, 12.0, 12.0, 3.0) }
+            else { p.line(mut c, 4.0, 3.0, 20.0, 21.0) }
+        }
+        .Pause => {
+            p.style.width = 2.8 * unit
+            for x in [9.0f32, 15.0] { p.line(mut c, x, 8.0, x, 16.0) }
+        }
+        .Stop => {
+            p.style.caps = 0
+            p.style.width = 8.0 * unit
+            p.line(mut c, 8.0, 12.0, 16.0, 12.0)
+        }
+        .Display => {
+            p.rect(mut c, 2.0, 4.0, 22.0, 17.0)
+            p.line(mut c, 12.0, 17.0, 12.0, 21.0)
+            p.line(mut c, 7.0, 21.0, 17.0, 21.0)
+        }
+        .Frames => {
+            p.rect(mut c, 2.0, 9.0, 17.0, 21.0)
+            p.line(mut c, 7.0, 5.0, 7.0, 3.0)
+            p.line(mut c, 7.0, 3.0, 22.0, 3.0)
+            p.line(mut c, 22.0, 3.0, 22.0, 15.0)
+            p.line(mut c, 22.0, 15.0, 21.0, 15.0)
+        }
+        .Portrait => {
+            p.rect(mut c, 3.0, 3.0, 21.0, 21.0)
+            p.ring(mut c, 12.0, 9.0, 3.0)
+            p.bend(mut c, 6.0, 21.0, 6.0, 15.0, 12.0, 15.0)
+            p.bend(mut c, 12.0, 15.0, 18.0, 15.0, 18.0, 21.0)
+        }
+        .Share => {
+            p.line(mut c, 4.0, 10.0, 4.0, 21.0)
+            p.line(mut c, 4.0, 21.0, 20.0, 21.0)
+            p.line(mut c, 20.0, 21.0, 20.0, 10.0)
+            p.line(mut c, 12.0, 2.0, 12.0, 15.0)
+            for x in [7.0f32, 17.0] { p.line(mut c, 12.0, 2.0, x, 7.0) }
+        }
+        .Edit => {
+            p.line(mut c, 12.0, 4.0, 3.0, 4.0)
+            p.line(mut c, 3.0, 4.0, 3.0, 21.0)
+            p.line(mut c, 3.0, 21.0, 20.0, 21.0)
+            p.line(mut c, 20.0, 21.0, 20.0, 12.0)
+            p.line(mut c, 9.0, 15.0, 19.0, 3.0)
+            p.line(mut c, 19.0, 3.0, 21.0, 5.0)
+            p.line(mut c, 21.0, 5.0, 9.0, 15.0)
+        }
+        .Brush => {
+            p.line(mut c, 8.0, 13.0, 18.0, 3.0)
+            p.bend(mut c, 18.0, 3.0, 23.0, 1.0, 21.0, 6.0)
+            p.line(mut c, 21.0, 6.0, 11.0, 16.0)
+            p.bend(mut c, 11.0, 16.0, 10.0, 22.0, 2.0, 21.0)
+            p.bend(mut c, 2.0, 21.0, 5.0, 20.0, 5.0, 16.0)
+            p.bend(mut c, 5.0, 16.0, 5.0, 13.0, 8.0, 13.0)
+            p.line(mut c, 8.0, 13.0, 11.0, 16.0)
+        }
+        .Move => {
+            p.line(mut c, 2.0, 12.0, 22.0, 12.0)
+            p.line(mut c, 12.0, 2.0, 12.0, 22.0)
+            for x in [8.0f32, 16.0] {
+                p.line(mut c, x, 6.0, 12.0, 2.0)
+                p.line(mut c, x, 18.0, 12.0, 22.0)
+                p.line(mut c, 6.0, x, 2.0, 12.0)
+                p.line(mut c, 18.0, x, 22.0, 12.0)
+            }
+        }
+        .Left | .Right => {
+            for y in [5.0f32, 19.0] { p.line(mut c, 15.5, y, 8.5, 12.0) }
+        }
+        .Up | .Down => {
+            let y = if mark == .Up { 8.5f32 } else { 15.5 }
+            for x in [5.0f32, 19.0] { p.line(mut c, x, 24.0 - y, 12.0, y) }
+        }
+        .More => {
+            p.style.width = 3.3 * unit
+            for x in [5.0f32, 12.0, 19.0] { p.line(mut c, x - 0.1, 12.0, x + 0.1, 12.0) }
+        }
+        .Expand | .Restore => {
+            for x in [3.0f32, 21.0] {
+                let y = if x < 12.0 { 10.0f32 } else { 14.0 }
+                let tip = if mark == .Expand { x } else { y }
+                let tail = if mark == .Expand { y } else { x }
+                p.line(mut c, x, x, y, y)
+                p.line(mut c, tip, tip, tip, tail)
+                p.line(mut c, tip, tip, tail, tip)
+            }
+        }
+    }
+}
+
+priv fn draw_instrument(mut c: ui.canvas.Ctx, mark: Mark, unit: f32, style: ui.canvas.StrokeStyle) {
+    let p = Pen { unit, style }
+    match mark {
+        .Pointer => {
+            p.line(mut c, 4.0, 2.0, 20.0, 12.0)
+            p.line(mut c, 20.0, 12.0, 14.0, 13.0)
+            p.line(mut c, 14.0, 13.0, 18.0, 20.0)
+            p.line(mut c, 18.0, 20.0, 14.0, 22.0)
+            p.line(mut c, 14.0, 22.0, 10.0, 15.0)
+            p.line(mut c, 10.0, 15.0, 5.0, 19.0)
+            p.line(mut c, 5.0, 19.0, 4.0, 2.0)
+        }
+        .Pan => {
+            p.line(mut c, 7.5, 12.0, 4.0, 9.0)
+            p.bend(mut c, 4.0, 9.0, 0.5, 8.0, 2.5, 12.0)
+            p.line(mut c, 2.5, 12.0, 8.0, 20.0)
+            p.bend(mut c, 8.0, 20.0, 12.0, 24.0, 18.0, 21.0)
+            p.bend(mut c, 18.0, 21.0, 21.5, 19.0, 21.5, 14.0)
+            p.line(mut c, 21.5, 14.0, 21.5, 8.0)
+            for i in 0..4 {
+                let x = 7.5 + 3.5 * i.to_f32()
+                let y = match i { 0 => 6.0f32, 1 => 4.0, 2 => 5.0, _ => 8.0 }
+                p.line(mut c, x, if i == 0 { 12.0 } else { 10.0 }, x, y)
+                p.bend(mut c, x, y, x + 1.75, y - 3.8, x + 3.5, y)
+            }
+        }
+        .Reveal => {
+            p.ring(mut c, 12.0, 12.0, 4.5)
+            for x in [2.0f32, 22.0] {
+                let y = if x < 12.0 { 4.5f32 } else { 19.5 }
+                p.line(mut c, x, 12.0, y, 12.0)
+                p.line(mut c, 12.0, x, 12.0, y)
+            }
+            for x in [5.0f32, 19.0] {
+                let u = if x < 12.0 { 7.0f32 } else { 17.0 }
+                p.line(mut c, x, 5.0, u, 7.0)
+                p.line(mut c, x, 19.0, u, 17.0)
+            }
+        }
+        .Conceal => {
+            p.line(mut c, 6.0, 18.5, 18.0, 18.5)
+            p.bend(mut c, 18.0, 18.5, 22.5, 18.5, 22.5, 14.0)
+            p.bend(mut c, 22.5, 14.0, 22.5, 10.0, 18.5, 9.5)
+            p.bend(mut c, 18.5, 9.5, 17.5, 4.5, 12.5, 4.5)
+            p.bend(mut c, 12.5, 4.5, 7.0, 4.5, 6.0, 10.0)
+            p.bend(mut c, 6.0, 10.0, 1.5, 10.5, 1.5, 14.0)
+            p.bend(mut c, 1.5, 14.0, 1.5, 18.5, 6.0, 18.5)
+        }
+        .Grid => {
+            p.rect(mut c, 3.0, 3.0, 21.0, 21.0)
+            for i in [9.0f32, 15.0] {
+                p.line(mut c, i, 3.0, i, 21.0)
+                p.line(mut c, 3.0, i, 21.0, i)
+            }
+        }
+        .Vertical | .Horizontal => {
+            for i in [7.0f32, 17.0] {
+                let tip = if i < 12.0 { 3.0f32 } else { 21.0 }
+                if mark == .Vertical {
+                    p.line(mut c, i, 3.0, i, 21.0)
+                    p.line(mut c, i, tip, i - 4.0, i)
+                    p.line(mut c, i, tip, i + 4.0, i)
+                } else {
+                    p.line(mut c, 3.0, i, 21.0, i)
+                    p.line(mut c, tip, i, i, i - 4.0)
+                    p.line(mut c, tip, i, i, i + 4.0)
+                }
+            }
+        }
+        _ => {}
+    }
+}

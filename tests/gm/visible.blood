@@ -41,8 +41,12 @@ priv fn walk() -> Vec<WalkPhase> {
     [
         WalkPhase { name: "draft", actions: [
             .Until(1), .Click(index.child("npc:n7")), .Hover(records.child("browser").child("new")),
-            .Capture("records"), .Key('k',1), .Type("Map"), .Key(13,0), .Hover(layout_parent(4).child("workspace")
-                .child("map").child("panel").child("options").child("picker").child("import")), .Capture("map"),
+            .Capture("records"), .Key('k',1), .Type("Map"), .Key(13,0),
+            .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
+            .Hover(layout_parent(4).child("workspace").child("map").child("panel").child("inspector")
+                .child("options").child("picker").child("import")), .Capture("map-tools"),
+            .Click(layout_parent(4).child("workspace").child("map").child("panel").child("dock").child("tools").child("more")),
+            .Capture("map"),
             .Resize(960,660), .Capture("map-narrow"), .Resize(1180,760),
             .Key('k',1), .Type("Records"), .Key(13,0), .Click(index.child("session:twelve")),
             .Key('k',1), .Type("Agent Activity"), .Capture("search"), .Key(13,0), .Capture("activity"),
@@ -222,6 +226,14 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
                 fail issue("probe.link-description")
             }
         }
+        if name == "map" || name == "map-tools" || name == "map-narrow" {
+            let root = layout_parent(4).child("workspace").child("map").child("panel")
+            let more = root.child("dock").child("tools").child("more")
+            let options = root.child("inspector").child("options")
+            if !scene.a11y.speak(more).contains("More map tools") ||
+                scene.rect_of(options).is_some() != (name == "map-tools") ||
+                scene.rect_of(root.child("canvas")) != scene.rect_of(root) { fail issue("probe.palette") }
+        }
         if name == "comparison" {
             let body = records_root().child("npc:n7").child("body")
             for side in ["original", "draft", "incoming"] {
@@ -264,7 +276,7 @@ priv fn check_frame(s: State, observation: Observation) -> bool {
     let name = observation.frame
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
-    if name == "map" || name == "map-narrow" {
+    if name == "map" || name == "map-tools" || name == "map-narrow" {
         return s.tab == .Map && s.ctx.map == "map:ford" && (name != "map-narrow" || observation.width == 960)
     }
     if name == "search" { return s.focus == query_id() && s.query.value == "Agent Activity" }

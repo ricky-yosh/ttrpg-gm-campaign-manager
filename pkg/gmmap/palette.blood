@@ -1,0 +1,187 @@
+namespace gmmap;
+
+// Allow room for the tool rail at either orientation and for reading the
+// canvas beside an inspector. A shorter split keeps the inline scroller.
+priv fn over_map(s: State) -> bool {
+    let step = s.theme.control
+    return s.width >= 240.0 * s.theme.scale &&
+        (s.height >= 480.0 * s.theme.scale || (s.width >= 22.0 * step && s.height >= 390.0 * s.theme.scale))
+}
+
+priv fn popup(s: State) -> bool { s.more && s.layers.pane == .Closed && s.imported.is_none() }
+
+priv fn sheet_width(s: State) -> f32 {
+    let scale = s.theme.scale
+    let reserve = if s.vertical { 92.0 } else { 28.0 }
+    let width = if popup(s) { 250.0 } else { 334.0 }
+    std.f32.min(width * scale, s.width - reserve * scale)
+}
+
+priv fn inspector_width(s: State) -> f32 {
+    if over_map(s) { return sheet_width(s) - 28.0 * s.theme.scale }
+    if s.vertical { s.width - s.camera.w } else { s.width }
+}
+
+priv fn stacked(s: State) -> bool {
+    s.vertical || inspector_width(s) < 470.0 * s.theme.scale
+}
+
+priv fn on_bar(s: State) -> u64 {
+    if s.vertical { return 6 }
+    // Keep a stable place for orientation and More at every width.
+    std.f32.clamp((s.width / s.theme.scale - 40.0) / 38.0 - 2.0, 0.0, 6.0).to_u64()
+}
+
+priv fn zoom_pad(s: State) -> bool {
+    if s.vertical { return s.height >= 510.0 * s.theme.scale }
+    // Keep zoom at the top of a medium split, even beside the short More menu.
+    if s.width >= 490.0 * s.theme.scale { return true }
+    popup(s) && s.width >= 340.0 * s.theme.scale
+}
+
+priv fn instrument(tool: Tool) -> str {
+    match tool {
+        .Move => "cursorarrow"
+        .Pan => "hand.raised"
+        .Reveal => "sun.max"
+        .Conceal => "cloud"
+        .Author => "square.and.pencil"
+        .Artwork => "arrow.up.and.down.and.arrow.left.and.right"
+        .Paint | .Erase => "paintbrush"
+    }
+}
+
+priv fn choices<M>(s: State, c: client.State, overflow: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let side = TOOL_SIZE * t.scale
+    let count = on_bar(s)
+    let list = [Tool.Move, .Pan, .Reveal, .Conceal, .Author]
+    let ready = client.ready(c)
+    for i in 0..list.len() {
+        if (i >= count) != overflow { continue }
+        let tool = list[i]
+        let name = tool_name(tool)
+        let disabled = s.board.id.is_empty() || !s.layers.form.method.is_empty() || (!ready && tool != .Pan)
+        if overflow {
+            gmstyle.action(mut v, t, name, name, gmstyle.Control {
+                role: .List, w: .Fill, selected: s.tool == tool, disabled,
+            }, send(.Choose(tool)))
+        } else {
+            let state = gmstyle.Instrument { selected: s.tool == tool, disabled }
+            gmstyle.tool(mut v, t, name, instrument(tool), name, state, side, send(.Choose(tool)))
+        }
+    }
+    if overflow {
+        if count < 6 {
+            gmstyle.action(mut v, t, "grid", "Grid", gmstyle.Control { role: .List, w: .Fill, selected: s.grid }, send(.Grid))
+        }
+        if !zoom_pad(s) {
+            option(s, mut v, "in", "Zoom +", send(.Zoom(true)))
+            option(s, mut v, "fit", "Fit", send(.Fit))
+            option(s, mut v, "out", "Zoom −", send(.Zoom(false)))
+        }
+        return
+    }
+    if count == 6 {
+        gmstyle.icon(mut v, t, "grid", "square.grid.3x3", "Grid", s.grid, side, send(.Grid))
+    }
+    let (axis, mark) = if s.vertical { ("Horizontal", "arrow.left.arrow.right") }
+        else { ("Vertical", "arrow.up.arrow.down") }
+    gmstyle.icon(mut v, t, "orientation", mark, "Use $axis tools", false, side, send(.Orientation))
+    gmstyle.action(mut v, t, "more", "•••", gmstyle.Control {
+        role: if s.more { .Active } else { .Tab }, w: .Fixed { pt: side }, h: .Fixed { pt: side },
+    }, send(.More))
+    v.describe(if s.more { ui.EXPANDED } else { 0 }, "More map tools")
+}
+
+priv fn map_options<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    // Offer the existing editors for this selection. Opening More never
+    // changes layers, arms a Live tool or implies permission to paint.
+    if s.board.art.tree.layers.get_view(s.layers.layer) is .Some(layer) {
+        if layer.kind == "terrain" {
+            option(s, mut v, "terrain", "Paint or erase terrain", send(.Art(.Pane(.Brush))))
+        }
+        if layer.kind == "artwork" {
+            option(s, mut v, "artwork", "Edit artwork", send(.Art(.Pane(.Drawing))))
+        }
+    }
+    option(s, mut v, "sources", "Artwork sources", send(.Art(.Pane(.Sources))))
+    let label = if s.vertical { "Use horizontal toolbar" } else { "Use vertical toolbar" }
+    option(s, mut v, "axis", label, send(.Orientation))
+}
+
+priv fn waiting_for_map(s: State) -> bool {
+    if !s.pending.method.is_empty() || !s.sheet.todo.is_empty() { return true }
+    !s.art.digest.is_empty() && s.art.texture.is_none()
+}
+
+// Omit the idle move hint in a short menu. Keep errors, pending work,
+// selection and keyboard preview instructions discoverable.
+priv fn plain_menu(s: State) -> bool {
+    if !popup(s) || !over_map(s) || s.tool != .Move { return false }
+    if !s.marker.is_empty() || s.author.is_some() || s.gesture.keyboard { return false }
+    s.sheet.error.is_empty() && !waiting_for_map(s)
+}
+
+priv fn has_inspector(s: State) -> bool {
+    s.more || s.layers.pane != .Closed || s.imported.is_some() || s.board.id.is_empty() ||
+        !s.art.error.is_empty() || !s.sheet.error.is_empty()
+}
+
+priv fn show_zoom(s: State) -> bool {
+    zoom_pad(s) || (!s.vertical && !has_inspector(s))
+}
+
+priv fn palette<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let tools = tool_rect(s)
+    let bar = ui.Box {
+        w: .Fixed { pt: tools.w }, h: .Fixed { pt: tools.h }, align: .Center, style: gmstyle.floating(mut v, t),
+        pad: ui.Insets.all(PAD * t.scale), gap: GAP * t.scale, snap: true,
+    }
+    v.col("dock", anchored(tools)) { mut v =>
+        let rail = if s.vertical { v.open_col("tools", bar) } else { v.open_row("tools", bar) }
+        choices(s, c, false, mut v, send)
+        v.end(move rail)
+    }
+    let zoom = zoom_rect(s)
+    if zoom.w > 0.0 {
+        v.col("zoom", anchored(zoom)) { mut v =>
+            v.col("actions", ui.Box { w: .Fixed { pt: zoom.w }, h: .Fixed { pt: zoom.h }, ..bar }) { mut v =>
+                let side = ZOOM_SIZE * t.scale
+                gmstyle.icon(mut v, t, "in", "plus", "Zoom in", false, side, send(.Zoom(true)))
+                gmstyle.icon(mut v, t, "fit", "arrow.up.left.and.arrow.down.right", "Fit map", false, side, send(.Fit))
+                gmstyle.icon(mut v, t, "out", "minus", "Zoom out", false, side, send(.Zoom(false)))
+            }
+        }
+    }
+}
+
+priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let t = s.theme
+    let private = s.trusted && !c.isolated && !c.shielded
+    if private { palette(s, c, mut v, send) }
+    if private && has_inspector(s) {
+        let sheet = sheet_rect(s)
+        v.col("inspector", anchored(sheet)) { mut v =>
+            v.scroll("options", ui.Box {
+                w: .Fixed { pt: sheet.w }, h: .Fixed { pt: sheet.h },
+                gap: t.gap, pad: ui.Insets.all(INSET * t.scale),
+                style: gmstyle.floating(mut v, t), snap: true,
+            }) { mut v => details(s, c, mut v, send) }
+        }
+        return
+    }
+    let notice = notice_rect(s, c)
+    if notice.w <= 0.0 { return }
+    let error = !private || !s.status.is_empty()
+    let pending = !client.ready(c) || waiting_for_map(s)
+    v.col("notice", anchored(notice)) { mut v =>
+        v.scroll("card", ui.Box {
+            w: .Fixed { pt: notice.w }, h: .Fixed { pt: notice.h }, pad: ui.Insets.all(t.gap),
+            style: gmstyle.floating(mut v, t), snap: true,
+        }) { mut v =>
+            gmstyle.text(mut v, t, "hint", hint(s, c), if error { .Error } else if pending { .Pending } else { .Status })
+        }
+    }
+}

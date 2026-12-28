@@ -41,7 +41,7 @@ priv fn layer_row<M>(s: State, mut v: ui.View<M>, id: str, item: maps.Layer, sen
         style: v.style(style), h: .Fixed { pt: size }, align: .Center,
     })
     defer v.end(move row)
-    let compact = (if s.vertical { s.width - s.camera.w } else { s.width }) < 235.0 * t.scale
+    let compact = inspector_width(s) < 235.0 * t.scale
     let position = s.board.art.tree.parents.get(id) ?? ""
     let indent: u64 = 0
     while !position.is_empty() {
@@ -144,7 +144,7 @@ priv fn source_view<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
     let .Some(row) = s.board.art.rows.get_view(id) else { return }
     gmstyle.text(mut v, s.theme, "source", "$id · v${row.version} · ${source.width} × ${source.height} px", .Text)
     if s.sheet.swatchId != "$id/${row.version}" { return }
-    let width = if s.vertical { s.width - s.camera.w } else { s.width }
+    let width = inspector_width(s)
     if s.layers.pane == .Brush {
         let w = std.f32.max(1.0, std.f32.min(width - 12.0, 128.0 * s.theme.scale))
         v.image("repeat", ui.Size { w, h: w / 2.0 }, s.sheet.swatch)
