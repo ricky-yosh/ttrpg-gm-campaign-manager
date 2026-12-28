@@ -86,6 +86,10 @@ mode=${1:-}
 run_trial() (
     driver="$TRIAL_BIN/trial"
     case ${1:-} in
+        service)
+            case " $* " in
+                " service "|*" --case raster-cut "*) scripts/trial-probe.sh raster-owner ;;
+            esac ;;
         gm-offscreen|gm-visible)
             case " $* " in
                 " gm-offscreen "|" gm-visible "|*" --case artwork-loss "*) scripts/trial-probe.sh collection ;;

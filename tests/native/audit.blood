@@ -16,7 +16,7 @@ priv fn refused(mut p: Peer, method: str, params: J, kind: str) -> J needs { OS,
 priv fn denied(mut p: Peer, method: str, params: J) needs { OS, std.sys.Fs, std.sys.Env } { let _ = refused(mut p,method,params,"access.denied") }
 priv fn sorted(items: Vec<str>) -> Vec<str> { let result = items.clone(); result.sort(); result }
 priv fn token32(value: str) -> bool { value.len() == 32 && lowercase_hex(value) }
-priv fn audit_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn start_scoped_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>) -> Job needs { OS, std.sys.Env } {
     // Never use a proof as an argument or retain proof/anchor values.
     let argv: Vec<str> = [binary(),"--package",t.path.clone()]
     for grant in grants { argv.append_cloned(["--capability",grant.clone()]) }
@@ -25,6 +25,11 @@ priv fn audit_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>, error:
     argv.push("--json")
     let child = command(t.root,argv).start()
     if !proof.is_empty() { send(child.input,proof) }
+    child.close_in()
+    child
+}
+priv fn audit_cli(t: Trial, args: Vec<str>, proof: str, grants: Vec<str>, error: str) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let child = start_scoped_cli(t,args,proof,grants)
     let result = child.finish()
     assert result.err == ""
     if error.is_empty() && result.code != 0 && result.out.lines().len() == 1 {

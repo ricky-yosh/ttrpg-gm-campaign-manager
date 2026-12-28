@@ -212,6 +212,35 @@ EOF
         done
         exit
         ;;
+    raster-owner)
+        # Witness worker pickup and foreground consumption. Keep the
+        # queue, access checks, rasterizer and server dispatch intact.
+        cp "$root/workspace.blood" "$root/package.lock" .
+        cp -R "$root/pkg/." pkg/
+        cp -R "$root/cmd/labowner" cmd/
+        cp "$root/tests/gm/raster_witness.blood" pkg/ipc/smoke_raster.blood
+        awk '
+            /^priv fn raster\(/ { signature += sub(/ \{$/, " needs { ipc.Native } {") }
+            $0 == "        if output.send(engine.render_paint(move job)).is_err() { return }" {
+                picked++
+                print "        ipc.hold_brush()"
+            }
+            { print }
+            END { if (signature != 1 || picked != 1) exit 1 }
+        ' "$root/pkg/runtime/terrain.blood" >pkg/runtime/terrain.blood
+        awk '
+            { print }
+            $0 == "        if queue.output.try_recv() is .Ok(ready) {" {
+                consumed++
+                print "            defer ipc.brush_consumed()"
+            }
+            END { if (consumed != 1) exit 1 }
+        ' "$root/pkg/runtime/owner.blood" >pkg/runtime/owner.blood
+        "$blood" check pkg/ipc/smoke_raster.blood
+        "$blood" lint pkg/ipc/smoke_raster.blood
+        "$blood" build labowner.main --dev -o "$target/raster-owner"
+        exit
+        ;;
     pressure-owner)
         # Same lab owner with one observation at the real send queue.
         # Keep the unmodified development owner for the control case.

@@ -79,7 +79,9 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
     // All three GM probes copy pkg/ in full before adding test adapters.
     // Fingerprint that tree once, including the prepared SDK sources.
     let gm = suite == "gm" || suite == "gm-offscreen" || suite == "gm-visible"
-    if gm { paths.append_cloned(["pkg","package.lock","scripts/blood-sources.sh","scripts/prepare.sh"]) }
+    let raster = suite == "service" && selected.contains("raster-cut")
+    if gm || raster { paths.append_cloned(["pkg","package.lock","scripts/blood-sources.sh","scripts/prepare.sh"]) }
+    if raster { paths.append_cloned(["tests/gm/raster_witness.blood","cmd/labowner"]) }
     // The witnessed owner is built separately from all staged packages.
     let witnessed = suite == "gm-offscreen" && selected.contains("watch-overflow")
     if (suite == "gm-offscreen" || suite == "gm-visible") && selected.contains("artwork-loss") {
@@ -120,8 +122,10 @@ priv fn trial_sources(suite: str, selected: Vec<str>) -> J needs { std.sys.Fs, s
         "collection" => ["cmd/labowner","tests/vault/faults.c"],
         "generated" => ["tests/verification/probe.py","tests/verification/core","tests/verification/process","tests/package.lock","package.lock","pkg/bsqlite","pkg/storage",
             "pkg/presenter","cmd/labowner","scripts/blood-sources.sh","scripts/build.sh"],
-        "service" => ["tests/service","pkg/contract","pkg/client","pkg/maps","pkg/sync",
-            "pkg/audit","pkg/history","pkg/model","pkg/structure","pkg/roads"],
+        "service" => if raster { ["tests/service"] } else {
+            ["tests/service","pkg/contract","pkg/client","pkg/maps","pkg/sync",
+                "pkg/audit","pkg/history","pkg/model","pkg/structure","pkg/roads"]
+        },
         _ => [],
     }
     paths.append_cloned(adapter)
