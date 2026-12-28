@@ -1,0 +1,50 @@
+namespace desktop;
+
+priv struct PlanVisit {
+    origin: Ticket,
+    source: ui.Id,
+    target: ui.Id,
+    generation: u64,
+    revision: u64,
+    scrolled: bool = false,
+}
+
+priv fn plans_content(s: State) -> ui.Id {
+    gmauthor.content(s.author,layout_parent(s.active).child("workspace").child("forms"))
+}
+
+// Only follow an explicit Tab across a long description. Scroll once,
+// then require a presented, admitted control in the same editor. Never
+// focus a changed host or invoke the action attached to the control.
+priv fn visit_plan(mut s: State, mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost, routing.Native } {
+    let .Some(step) = s.planVisit.take() else { return }
+    if !s.safe || !routing.guard() || !origin_available(s,step.origin) { return }
+    plan_focus(mut s,mut r,move step)
+}
+
+priv fn plan_focus(mut s: State, mut r: ui.app.Runner<u64, Msg>, move step: PlanVisit) needs { ui.WindowHost } {
+    let t = step.origin
+    if !plans(s) || s.active != t.editor || !accepts(s,t) || !s.ctrl.trusted || !s.safe ||
+        s.c.shielded || s.c.isolated || s.ctx.generation != step.generation || s.closeAsked ||
+        client.draft_revision(s.c,t.editor) != step.revision ||
+        layout_pending(s) || s.hosts.focus.contains(t.editor) || layout_composing(s) { return }
+    let .Some(host) = host_at(s.hosts,t.host) else { return }
+    if !host.info.focused { return }
+    let .Some(index) = r.find_slot(t.host) else { return }
+    let slot = r.take_slot(index)
+    if move slot is .Some(w) {
+        defer r.restore_slot(index,move w)
+        if w.sh.host_handle() != host.handle || w.session.scene.eph.preedit.is_some() ||
+            w.session.scene.eph.grip.is_some() || w.session.scene.eph.drag.is_some() ||
+            w.session.scene.eph.input_grip.is_some() ||
+            w.session.scene.focused() != step.source || !w.session.scene.focus_visible() { return }
+        if !step.scrolled && gmstyle.reveal_row(mut w.session.scene,plans_content(s),step.target,step.source) {
+            step.scrolled = true
+            s.planVisit = .Some(move step)
+            w.session.dirty = true
+            return
+        }
+        if w.session.scene.control(step.target).is_none() { return }
+    } else { return }
+    let _ = r.send(mut s,t.host,.Host(.Focus(step.target)),on)
+}

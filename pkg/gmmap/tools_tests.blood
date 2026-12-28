@@ -276,3 +276,42 @@ test "J2-U.7 a pending Watermill asset stays visible after the region queue drai
     assert text.y >= body.y && text.bottom() <= body.bottom()
     assert layer_media(mut f.s) is .None && f.c.cache.cursor == 1 && f.calls.is_empty()
 }
+
+test "J2-U.7 a short Map shows the private review instead of half a marker instruction" {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "map:n", maps.MapRecord { name: "Briar Glen", width: 8, height: 8 })
+    select(mut f.s, f.c, "map:n")?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, reduced: true })
+    configure(mut f.s, theme, 882.0, 268.0)
+    let scene = ui.Scene.open<Msg>(768, 882.0, 268.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("panel")
+    let options = root.child("options")
+    let marker = options.child("selection").child("marker")
+    let help = options.child("hint")
+    let more = root.child("tools").child("more")
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let bounds = scene.rect_of(root.child("canvas"))
+    assert scene.rect_of(marker).is_none() && scene.rect_of(help).is_none()
+    assert scene.control(options.child("picker").child("layers")).is_some()
+    overlay(mut f.s, .Some([]))
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let .Some(view) = scene.rect_of(options) else { fail invalid() }
+    let .Some(label) = scene.rect_of(help) else { fail invalid() }
+    assert label.y >= view.y && label.bottom() <= view.bottom()
+    assert scene.a11y.speak(help).contains("Private proposal") && scene.rect_of(marker).is_none()
+    event(mut scene, mut f, .Activate(more))
+    reveal(mut scene, mut f, options, marker)?
+    assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
+    assert scene.control(options.child("picker").child("layers")).is_some()
+    assert scene.rect_of(root.child("canvas")) == bounds
+    assert f.calls.is_empty() && f.errors.is_empty()
+    f.s.gesture.keyboard = true
+    f.s.gesture.active = true
+    assert hint(f.s, f.c).contains("Escape cancels")
+    f.s.art.error = "Unavailable"
+    assert hint(f.s, f.c).contains("Image unavailable")
+}

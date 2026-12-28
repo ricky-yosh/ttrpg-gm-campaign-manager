@@ -62,6 +62,7 @@ pub struct State {
 }
 
 pub enum Msg {
+    Visit { pub source: ui.Id, pub target: ui.Id }
     Page(str)
     Tool(str)
     Edit { pub id: str, pub change: ui.FieldChange }

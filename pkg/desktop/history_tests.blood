@@ -28,7 +28,7 @@ priv fn with_plan() -> State fails { contract.Problem } {
 
 priv fn displayed_reversal(s: State, redo: bool) -> gmauthor.Msg fails { contract.Problem } {
     let panel = ui.View.empty<gmauthor.Msg>(320.0, 560.0)
-    gmauthor.draw(s.author, s.c, s.ctx, mut panel) { move msg => move msg }
+    gmauthor.draw(s.author, s.c, s.ctx, layout_theme(s), mut panel) { move msg => move msg }
     for msg in panel.msgs {
         if (redo && msg is .Redo(_)) || (!redo && msg is .Undo(_)) { return msg.clone() }
     }

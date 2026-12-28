@@ -314,3 +314,35 @@ test "a wrapping control keeps one named focus target with readable ink on its o
         }
     }
 }
+
+priv fn wrapping_tabs(s: Sample, mut v: ui.View<u64>) {
+    let column = v.open_col("wrapped", ui.Box.fill().with_gap(s.theme.gap))
+    defer v.end(move column)
+    action(mut v, s.theme, "plans", "Plans 1",
+        Control { role: .Tab, w: .Fill, name: "Plans 1", selected: s.selected }, 1)
+    action(mut v, s.theme, "import", "Import image",
+        Control { role: .List, w: .Fill, name: "Import image" }, 2)
+}
+
+test "Plans and Import keep a named button rather than only a value when their captions wrap" {
+    for checked in [false, true] {
+        let s = Sample { theme: sea_glass(Preferences { scale: 2.0 }), selected: checked }
+        let scene = ui.Scene.open<u64>(16, 170.0, 450.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, wrapping_tabs)
+        for (key, label) in [("plans","Plans 1"), ("import","Import image")] {
+            let id = ui.key("wrapped").child(key)
+            let .Some(button) = scene.a11y.node(id) else { assert false; return }
+            assert button.role is .Button && button.label_len > 0 && button.value_len == 0
+            let start = button.label_at.to_u64()
+            let name = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+button.label_len.to_u64()]) ?? ""
+            assert name.contains(label) && (button.flags & ui.SELECTABLE) != 0
+            assert ((button.flags & ui.SELECTED) != 0) == (checked && key == "plans")
+            scene.input_with(mut s, .Focus(id), wrapping_tabs, record)
+            scene.input_with(mut s, .Key { key: .Space }, wrapping_tabs, record)
+            assert scene.focused() == id
+        }
+        assert s.hits == [1,2]
+    }
+}
