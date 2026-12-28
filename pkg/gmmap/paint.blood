@@ -14,12 +14,16 @@ priv fn fill<M>(mut v: ui.View<M>, at: ui.Rect, color: ui.Color) {
 /// End alignment keeps negative offsets under zoom without modifying the
 /// source texture. The outer canvas clips both image and geometric layers.
 priv fn image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId) {
+    styled_image(mut v,id,at,texture,ui.StyleId.none())
+}
+
+priv fn styled_image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId, style: ui.StyleId) {
     if texture.is_none() { return }
     let parent = v.open_col(id, ui.Box {
         w: .Fixed { pt: at.right() }, h: .Fixed { pt: at.bottom() },
         align: .End, justify: .End,
     })
-    v.image("raster", ui.Size { w: at.w, h: at.h }, texture)
+    v.image_styled("raster", ui.Size { w: at.w, h: at.h }, texture,style)
     v.end(move parent)
 }
 
@@ -58,11 +62,8 @@ priv fn grid<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
 }
 
 priv fn runs<M>(mut v: ui.View<M>, m: maps.MapRecord, t: Transform, spans: Vec<Vec<u64>>, ink: ui.Color) {
-    let w = m.width.to_f64() / m.fogWidth.to_f64()
-    let h = m.height.to_f64() / m.fogHeight.to_f64()
     for span in spans {
-        fill(mut v, box(t, span[1].to_f64() * w, span[0].to_f64() * h,
-            (span[2] - span[1]).to_f64() * w, h), ink)
+        fog_band(mut v,t,m,maps.Stamp { left:span[1], top:span[0], right:span[2], bottom:span[0]+1 },ink)
     }
 }
 
@@ -95,26 +96,55 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
         }
     } else if s.tool == .Author {
         for p in s.gesture.points { badge(mut v, t, center(s.board.map, false, p), true, ink, selection, 5.0) }
-    } else if s.tool == .Reveal || s.tool == .Conceal {
-        badge(mut v, t, s.gesture.cursor, true, ui.Color.clear(), selection, 6.0)
     }
 }
 
-priv fn caption_box(c: Camera, at: ui.Rect, text: str) -> ui.Rect {
-    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return ui.Rect.zero() }
-    let w = std.f32.min(104.0, std.f32.max(42.0, 8.0 + text.len().to_f32() * 7.0))
-    let x = if at.x + w + 12.0 <= c.w { at.x + 12.0 } else { std.f32.max(0.0, at.x - 12.0 - w) }
-    let y = std.f32.max(0.0, std.f32.min(c.h - 18.0, at.y - 9.0))
-    ui.Rect.new(x, y, w, 18.0)
+priv fn marker_caption(a: Marker) -> str {
+    let label = short(a.name, 14)
+    if a.hidden { "GM only · $label" } else { label }
 }
 
-priv fn caption<M>(mut v: ui.View<M>, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
+// Keep a GM label attached to its own marker. On a tight board, use
+// the longer side with ellipsis instead of covering the marker itself.
+priv fn caption_box(c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> ui.Rect {
+    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h || h > c.h { return ui.Rect.zero() }
+    let left = at.x - 12.0
+    let right = c.w - at.x - 12.0
+    let width = std.f32.min(w, std.f32.max(left, right))
+    if width < 18.0 { return ui.Rect.zero() }
+    let y = std.f32.clamp(at.y - h / 2.0, 0.0, c.h - h)
+    let x = if right >= width { at.x + 12.0 } else { left - width }
+    let normal = ui.Rect.new(x, y, width, h)
+    if !covers(normal, stamp) { return normal }
+    // Avoid obscuring the reveal and its outline. Do not move the pin,
+    // change hit tests or pan to make room.
+    for top in [y, at.y - h - 12.0, at.y + 12.0] {
+        if top < 0.0 || top + h > c.h { continue }
+        for side in [x, left - width] {
+            let label = ui.Rect.new(side, top, width, h)
+            if side >= 0.0 && !covers(label, stamp) { return label }
+        }
+    }
+    normal
+}
+
+priv fn label_rect<M>(mut v: ui.View<M>, s: State, at: ui.Rect, text: str, stamp: ui.Rect) -> ui.Rect {
+    let font = gmstyle.appearance(s.theme, .Caption).font
+    let width = std.f32.min(v.measure_text(text, font) + 2.0 * s.theme.gap, 200.0 * s.theme.scale)
+    caption_box(s.camera, at, width, 22.0 * s.theme.scale, stamp)
+}
+
+priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
     if at.w == 0.0 { return }
+    let .Some(ink) = gmstyle.appearance(t, .Text).color else { return }
+    let font = gmstyle.appearance(t, .Caption).font
+    let width = std.f32.max(0.0, at.w - 2.0 * t.gap)
+    let shown = gmstyle.fit_caption(mut v, text, font, width)
     let pad = ui.Insets { left: at.x, top: at.y }
-    v.stack(key, ui.Box { h: .Fill, pad }) { mut v =>
-        // Text nodes paint only the glyphs. Draw the backing on their parent.
-        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.srgb(21, 31, 45, 0.92), radius: 4.0 })
-        v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
+    v.stack(key, ui.Box { h: .Fill, pad, snap: true }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32() })
+        v.text_box("label", shown, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
+        if text != shown { v.describe(0, text) }
     }
 }
 
@@ -124,22 +154,21 @@ priv fn badge_box(at: ui.Rect, radius: f32) -> ui.Rect {
 
 // Move only historical captions. Try both sides of the endpoint before
 // stepping a line away. Keep the real marker and its hit area fixed.
-priv fn comparison_box(c: Camera, at: ui.Rect, text: str, avoid: [ui.Rect; 8]) -> ui.Rect {
-    let label = caption_box(c, at, text)
+priv fn comparison_box<M>(mut v: ui.View<M>, s: State, at: ui.Rect, text: str, avoid: [ui.Rect; 8]) -> ui.Rect {
+    let c = s.camera
+    let label = label_rect(mut v, s, at, text, ui.Rect.zero())
     if label.w == 0.0 { return label }
     for line in [0.0f32, -1.0f32, 1.0f32, -2.0f32, 2.0f32] {
         let y = label.y + line * (label.h + 2.0)
         if y < 0.0 || y + label.h > c.h { continue }
         for x in [at.x + 16.0, at.x - 16.0 - label.w] {
             if x < 0.0 || x + label.w > c.w { continue }
-            let clear = true
-            for r in avoid {
+            let clear = for r in avoid {
                 if r.w > 0.0 && x < r.right() + 1.0 && x + label.w + 1.0 > r.x &&
                     y < r.bottom() + 1.0 && y + label.h + 1.0 > r.y {
-                    clear = false
-                    break
+                    break false
                 }
-            }
+            } else { true }
             if clear { return ui.Rect.new(x, y, label.w, label.h) }
         }
     }
@@ -165,12 +194,13 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, p
     let controls = overlay_rects(s, c)
     let avoid = [
         badge_box(start, BEFORE_RADIUS.to_f32()), badge_box(end, AFTER_RADIUS.to_f32()),
-        badge_box(current, 12.0), caption_box(s.camera, current, short(marker.name, 14)), ui.Rect.zero(),
+        badge_box(current, 12.0), label_rect(mut v, s, current, marker_caption(marker), ui.Rect.zero()), ui.Rect.zero(),
         controls[0], controls[1], controls[2],
     ]
-    avoid[4] = comparison_box(s.camera, start, "Before", avoid)
-    caption(mut v, avoid[4], "before", "Before", style)
-    caption(mut v, comparison_box(s.camera, end, "After", avoid), "after", "After", style)
+    avoid[4] = comparison_box(mut v, s, start, "Before", avoid)
+    caption(mut v, s.theme, avoid[4], "before", "Before", style)
+    let after = comparison_box(mut v, s, end, "After", avoid)
+    caption(mut v, s.theme, after, "after", "After", style)
     v.end(move ghost)
 }
 
@@ -190,27 +220,31 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     draw_regions(mut v, s, t)
     if s.sheet.preview.isolated { return }
     let terrain = v.open_stack("terrain", ui.Box.fill())
-    let shade = ui.Color.srgb(24, 36, 65, 0.56)
-    if !s.board.fog.is_empty() && s.board.cells.cells.is_empty() { fill(mut v, at, shade) }
-    if !s.fog.dirty { runs(mut v, m, t, s.fog.runs, shade) }
+    fog_plane(mut v, s, t, at)
     v.end(move terrain)
-    if !s.fog.dirty { image(mut v, "fog", at, s.fog.texture) }
+    draw_fog_tiles(mut v, s, t)
     let figures = v.open_stack("figures", ui.Box.fill())
     grid(mut v, s, t, at)
-    let tint = if s.tool == .Reveal { ui.Color.srgb(37, 220, 159, 0.54) } else { ui.Color.srgb(33, 37, 85, 0.7) }
-    runs(mut v, m, t, s.gesture.preview, tint)
+    if s.tool == .Conceal && !s.gesture.preview.is_empty() {
+        if gmstyle.appearance(s.theme, .Text).color is .Some(color) {
+            runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
+        }
+    }
+    let stamp = fog_cursor(mut v, s, c, t)
     mark(mut v, s, t)
     if measurement(s) is .Some(span) && span.pixels != 0 {
         ruler(mut v, s, c, t, span)
     }
     let style = v.style(ui.Style {
-        color: .Some(ui.Color.srgb(255, 255, 255, 1.0)),
-        font: ui.Font.sized(11.0, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 0.0),
+        color: gmstyle.appearance(s.theme, .Active).color,
+        font: gmstyle.appearance(s.theme, .Caption).font,
+        pad: ui.Insets.xy(s.theme.gap, 3.0 * s.theme.scale),
     })
     for a in s.board.markers {
         let p = center(m, a.id.starts_with("token:"), a.point)
-        let name = short(a.name, 14)
-        caption(mut v, caption_box(s.camera, box(t, p.x, p.y, 0.0, 0.0), name), a.id, name, style)
+        let name = marker_caption(a)
+        let label = label_rect(mut v, s, box(t, p.x, p.y, 0.0, 0.0), name, stamp)
+        caption(mut v, s.theme, label, a.id, name, style)
     }
     v.end(move figures)
     draw_brush(mut v, s, t, at)

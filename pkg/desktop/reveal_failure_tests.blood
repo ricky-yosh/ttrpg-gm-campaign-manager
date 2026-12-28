@@ -1,0 +1,49 @@
+namespace desktop;
+
+test "J3-V.2 a failed GM mask upload fences Live and discards even a queued release" {
+    for phase in ["ending","held","unsent","armed"] {
+        let s = arranged()?
+        s.tab = .Map
+        s.hosts.entries[0].phase = .Mounted
+        s.hosts.entries[0].info.focused = true
+        let editor = s.active
+        s.hosts.dispatch = ticket(s,1,editor)
+        let board = maps.MapRecord { name:"Bridge", width:256,height:256,fogWidth:256,fogHeight:256 }
+        let fog = maps.Fog { map:"map:m", cells:std.text.repeat("a",16384) }
+        s.c.cache.rows.insert("map:m",contract.Row { id:"map:m",version:"1",body:std.json.encode(board) })
+        s.c.cache.rows.insert("fog:f",contract.Row { id:"fog:f",version:"1",body:std.json.encode(fog) })
+        gmmap.refresh(mut s.board,s.c,s.ctx)
+        s.table.current = frame_test()
+        s.table.current.liveScope = std.json.encode(presenter.LiveScope { map:"map:m",reveal:true })
+        let rows = s.c.cache.rows.clone()
+        let sent = phase == "held" || phase == "ending"
+        arm(mut s,"reveal")?
+        if phase != "armed" {
+            let down = reveal_event(.Down { button:.Left,clicks:1 },281.5,130.5)
+            assert live_input(mut s,down)? && gmmap.capturing(s.board)
+            if sent {
+                assert stream(mut s) is .Some(req) && req.method == "presenter.live.begin"
+                s.table.current.gesture = s.table.current.sequence + 1
+                assert live_input(mut s,reveal_event(.Move,283.5,130.5))?
+                assert s.table.motion.queue.len() == 1
+                if phase == "ending" {
+                    assert live_input(mut s,reveal_event(.Up { button:.Left },285.5,130.5))?
+                    assert s.table.motion.ending && s.table.motion.queue.len() == 2
+                }
+            }
+        }
+        let original = s.table.current.clone()
+        // No device on this Window. The first real tile upload will fail.
+        let w = ui.Window.headless(.Dark)
+        provide { ui.WindowHost } { editor_resource(mut s,editor,mut w,.Upload) }
+        assert !gmmap.can_reveal(s.board) && !gmmap.capturing(s.board)
+        assert s.table.motion.queue.is_empty()
+        assert s.notice.contains("Fog") && !available(s,"reveal")
+        if sent {
+            assert s.table.motion.cancelled
+            assert stream(mut s) is .Some(req) && req.method == "presenter.live.cancel"
+        }
+        assert s.table.motion.tool.is_empty() && stream(mut s).is_none() && !release_busy(s)
+        assert s.table.current == original && s.c.cache.rows == rows && s.ordinary.is_none() && !s.writing
+    }
+}

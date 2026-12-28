@@ -127,6 +127,12 @@ priv fn background(p: Palette, role: Role) -> ui.Color {
     }
 }
 
+/// Give both GM fog renderers one pigment. During a Live reveal
+/// cover concealed areas without replacing any map textures.
+pub fn fog_color(t: Theme, live: bool) -> ui.Color {
+    t.colors.base.text.with_alpha(if live { 1.0 } else { 0.56 })
+}
+
 /// Resolve each role locally without mutating the next sibling's appearance.
 pub fn appearance(t: Theme, role: Role) -> ui.Style {
     let point: f32 = match role {
