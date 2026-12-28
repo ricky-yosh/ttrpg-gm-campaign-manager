@@ -33,13 +33,13 @@ priv fn reference_label<M>(s: State, c: client.State, key: str, id: str, relatio
         (s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(node)))
     let spec = gmstyle.Control { role, w: .Fill, name: description, disabled }
     let action = if inspectable { Msg.Follow(link) } else { Msg.Open(id.clone()) }
-    gmstyle.reference_action(mut v, s.theme, key, if disabled { "Record unavailable" } else { text }, spec, send(action))
+    gmstyle.reference_action(mut v, page_type(s), key, if disabled { "Record unavailable" } else { text }, spec, send(action))
 }
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
     if s.form.reading.contains("document") && s.form.links.is_empty() { return }
     rule(mut v, s.theme, "links-divider")
-    gmstyle.text(mut v, s.theme, "linked-heading", "Linked records", .Section)
+    gmstyle.text(mut v, page_type(s), "linked-heading", "Linked records", .Section)
     let current = row(c, selected(s))
     let changed = current.version != s.form.base.version
     // Between a full spread and phone-sized panes, leave room to
@@ -72,7 +72,7 @@ priv fn incoming<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Ms
     }
     if s.catalog.incoming.get_view(id) is .Some(ids) {
         rule(mut v, s.theme, "incoming-divider")
-        gmstyle.text(mut v, s.theme, "incoming", "Linked from", .Section)
+        gmstyle.text(mut v, page_type(s), "incoming", "Linked from", .Section)
         for source in ids.view_of() { reference(s, c, "from/$source", source, "incoming", false, mut v, send) }
     }
 }

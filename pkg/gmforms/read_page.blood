@@ -6,6 +6,11 @@ priv fn reading_page(s: State) -> bool {
     s.form.reading.contains("document") && can_read(s.form) && kind(s.form.base.id) != "encounter"
 }
 
+priv fn page_type(s: State) -> gmstyle.Theme {
+    if !reading_page(s) { return s.theme.clone() }
+    gmstyle.page_theme(s.theme, detail_width(s), s.height)
+}
+
 priv fn spread(s: State) -> bool {
     reading_page(s) && detail_width(s) >= 780.0*s.theme.scale &&
         (!s.form.links.is_empty() || s.catalog.incoming.get_view(selected(s)).is_some())
@@ -22,21 +27,21 @@ priv fn page_references(s: State) -> ui.Id {
 }
 
 priv fn read_page<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let t = s.theme
+    let gap = gmstyle.page_gap(page_type(s))
     let across = spread(s)
-    let inset = t.gap*2.0
+    let inset = gap*2.0
     let flow = if across { v.open_row("page",ui.Box { gap:inset }) }
-        else { v.open_col("page",ui.Box { gap:t.gap*1.5 }) }
+        else { v.open_col("page",ui.Box { gap:gap*1.5 }) }
     defer v.end(move flow)
-    let prose = v.open_col("prose",ui.Box { gap:t.gap*1.5 })
+    let prose = v.open_col("prose",ui.Box { gap:gap*1.5 })
     read_session(s,c,mut v,send)
     v.end(move prose)
     let width = if across { ui.Sizing.Fixed { pt:detail_width(s)*0.36 } } else { ui.Sizing.Fill }
     if across {
-        v.rect("gutter",ui.Box { w:.Fixed { pt:1.0 },h:.Fill,style:gmstyle.style(mut v,t,.Rule) })
+        v.rect("gutter",ui.Box { w:.Fixed { pt:1.0 },h:.Fill,style:gmstyle.style(mut v,s.theme,.Rule) })
         v.decorative()
     }
-    let rail = v.open_col("references",ui.Box { w:width,gap:t.gap*1.5 })
+    let rail = v.open_col("references",ui.Box { w:width,gap:gap*1.5 })
     defer v.end(move rail)
     linked(s,c,mut v,send)
     incoming(s,c,mut v,send)

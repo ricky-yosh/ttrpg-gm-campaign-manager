@@ -41,5 +41,5 @@ at `51af9f6a`. See `gm-window25/build/evidence/native/run-RMnB2bHv`,
 tile digests and permission counts matched the archive checks.
 
 Check [delivery](seam25.md) separately. Repeat the oracle on Mac.
-J1-M.13 still needs the second campaign, later replacement texture,
-intervening note and remaining recovery and access cases.
+Check [J1-M.13](brush-copy25.md) for a second campaign, texture
+replacement, an unrelated note and remaining recovery and access cases.
