@@ -104,6 +104,9 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             if s.active != 0 && gmlayout.host(s.layout, s.active) == host.id && gmforms.restore_link_scroll(mut s.forms) {
                 if gmforms.restore_scroll(s.forms, s.c, mut w.session.scene, r.now_ns()) { w.session.dirty = true }
             }
+            if host.id == 1 && inspecting_editor(s) != 0 && gmstyle.reveal_stop(mut w.session.scene,preview_id(),s.focus) {
+                w.session.dirty = true
+            }
             if s.pageOrigin.host == host.id && s.page is .Some(down) {
                 let origin = std.mem.replace(mut s.pageOrigin, Ticket {})
                 s.page = .None
@@ -137,7 +140,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
 priv fn redraw(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) {
     // Owner responses may start or stop a session outside a UI event.
     // Reflow before publishing the next set of private pointer targets.
-    if s.safe && s.measuredChrome != workspace_insets(s) {
+    if s.safe && (s.measuredChrome != workspace_insets(s) || s.measuredPortrait != inspecting_editor(s)) {
         resize(mut s)
         s.changed = true
     }

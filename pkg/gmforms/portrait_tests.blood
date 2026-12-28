@@ -165,7 +165,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     let window = ui.Window.headless(ui.tokens.Theme.Dark)
     let root = ui.key("root").child("workspace").child("forms").child("records").child("npc:ash")
     let show = root.child("portrait").child("actions").child("show")
-    primary(mut a.s, true)
+    portrait_host(mut a.s, .Primary)
     let privateNpc = model.Prep { publicPortrait: "", ..npc.clone() }
     feed(mut a, "npc:ash", std.json.encode(privateNpc))?
     let _ = scene.step_with(a, mut window, ui.OutlineText {}, scene_draw)
@@ -173,7 +173,7 @@ test "Q61 the trusted primary can inspect saved portraits before and after eligi
     assert a.c.drafts.is_empty() && a.s.form.publicPortrait.is_empty() && !a.sent
     feed(mut a, "npc:ash", std.json.encode(npc))?
     for host in ["secondary", "lost", "main", "dirty"] {
-        primary(mut a.s, host != "secondary")
+        portrait_host(mut a.s, if host == "secondary" { .Detached } else { .Primary })
         accessible(mut a.s, if host != "lost" { .Ready } else { .Unavailable })
         if host == "dirty" { local(mut a, type_text("text", "Draft"))? }
         scene.invalidate()
@@ -198,7 +198,7 @@ test "UX-26 and UX-27 put the portrait beside its identity without moving the no
             publicAlias:"The Miller", text:"Stays by the water." }
         feed(mut a,"npc:ash",std.json.encode(npc))?
         local(mut a,.Open("npc:ash"))?
-        primary(mut a.s,true)
+        portrait_host(mut a.s,.Primary)
         let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
         a.s.thumb = Thumbnail { digest:hash.clone(), generation:1, dirty:true }
         let (width,height) = size
@@ -268,7 +268,7 @@ test "Q61 a draft of the same NPC in another pane blocks inspection without chan
     refresh(mut other,a.c,context())
     select(mut a.s,a.c,id)?
     select(mut other,a.c,id)?
-    primary(mut a.s,true)
+    portrait_host(mut a.s,.Primary)
     let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
     a.s.thumb = Thumbnail { digest:hash,generation:1,texture:ui.ImageId.external(slot),width:4,height:3 }
     let scene = ui.Scene.open<Msg>(512,820.0,510.0)

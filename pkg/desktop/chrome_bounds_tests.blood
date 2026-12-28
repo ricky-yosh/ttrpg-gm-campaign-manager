@@ -652,3 +652,274 @@ test "Q26 only Pause retains the confirmed picture when Blank supersedes it" {
     assert s.table.current.generation == "abc" && !s.table.current.reviewed
     assert (try command(s.table, observed(s.table, .Publish), 122)).is_err()
 }
+
+test "UX-81 the portrait inspector leaves the active Records document and workspace header visible" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+        defer runner.close()
+        for (width,height) in [(1180.0f32,760.0f32),(1600.0f32,1000.0f32)] {
+            let s = chrome_fixture(width,height,1.0)?
+            let id = "npc:mara"
+            let npc = model.Prep { name:"Secret private title", publicLabel:"Mara Venn",
+                publicAlias:"The Miller", portrait:"pinned", publicPortrait:"pinned" }
+            s.c.cache.rows.insert(id.clone(), contract.Row { id:id.clone(),version:"3",body:std.json.encode(npc) })
+            gmforms.refresh(mut s.forms,s.c,s.ctx)
+            gmforms.select(mut s.forms,s.c,id)?
+            s.table.current = frame_test()
+            resize(mut s)
+            let tree = s.layout.tree.clone()
+            let basis = s.table.current.clone()
+            let scene = ui.Scene.open<Msg>(4096,width,height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            let file = layout_parent(s.active).child("workspace").child("forms").child("records").child(id)
+            let photo = file.child("portrait")
+            let title = photo.child("intro").child("identity").child("title").child("heading")
+            let fields = file.child("body")
+            let .Some(area) = scene.rect_of(fields) else { fail mismatch() }
+            let .Some(label) = scene.rect_of(title) else { fail mismatch() }
+            let .Some(tabs) = scene.rect_of(ui.key("root").child("arrangement").child("heading").index(2).child("tabs"))
+                else { fail mismatch() }
+            let choice = selection(s,id)
+            choice.portrait = "image"
+            s.table.inspect = .Some(Inspection { source:choice.clone() })
+            for loaded in [false,true] {
+                if loaded {
+                    s.table.inspect = .Some(Inspection { source:choice.clone(), loading:false, picture:tested_picture(8) })
+                }
+                s.changed = true
+                redraw(mut s,mut runner,500)
+                scene.invalidate()
+                let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+                let .Some(preview) = scene.rect_of(preview_id()) else { fail mismatch() }
+                assert preview.right() <= width && preview.bottom() <= height
+                if width == 1600.0 {
+                    assert preview.w >= 418.0 && preview.w <= 444.0
+                    let frame = preview_id().child(if loaded { "preview" } else { "checking" })
+                    let .Some(bounds) = scene.rect_of(frame) else { fail mismatch() }
+                    assert bounds.h >= 232.0 && bounds.bottom() < preview.bottom()
+                } else { assert preview.w <= 350.0 }
+                for node in [title,photo.child("actions"),fields] {
+                    let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
+                    assert rect.w > 0.0 && rect.h > 0.0 && rect.right() < preview.x
+                }
+                // Fold the directory with a keyboard route back so
+                // this title still fits alongside the inspector.
+                assert scene.control(photo.child("intro").child("directory")).is_some()
+                assert scene.a11y.speak(title).contains("Secret private title")
+                assert tabs.bottom() <= preview.y && s.layout.tree == tree && s.table.current == basis
+                assert s.press.is_none() && s.c.drafts.is_empty()
+            }
+            dismiss(mut s.table)
+            s.changed = true
+            redraw(mut s,mut runner,501)
+            scene.invalidate()
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            assert scene.rect_of(preview_id()).is_none() && scene.rect_of(title) == .Some(label)
+            assert scene.rect_of(fields) == .Some(area) && s.layout.tree == tree && s.table.current == basis
+        }
+    }
+}
+
+test "UX-81 a private preview cannot occupy the adjacent Map or Activity panel" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+        defer runner.close()
+        for (width,history,scale) in [(1180.0f32,false,1.0f32),(1640.0f32,true,1.0f32),(990.0f32,false,1.0f32),
+                (1790.0f32,false,1.8f32),(2220.0f32,false,2.0f32),(1180.0f32,false,2.0f32)] {
+            let s = editor_pair()?
+            s.hosts.preferences.scale = scale
+            s.width = width
+            s.height = 760.0
+            let id = "npc:mara"
+            let npc = model.Prep { name:"Mara Venn", portrait:"pinned",publicPortrait:"pinned" }
+            s.c.cache.rows.insert(id.clone(),contract.Row { id:id.clone(),version:"2",body:std.json.encode(npc) })
+            gmforms.select(mut s.forms,s.c,id)?
+            bind_editor(mut s)
+            let h = hold_display(mut s)?
+            resize(mut s)
+            let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            if history { activity_search(mut s,mut scene,mut host) }
+            assert panel(s) == history
+            let tile = layout_parent(s.active)
+            let .Some(before) = scene.rect_of(tile) else { fail mismatch() }
+            let board = gmlayout.editors(s.layout)[1]
+            let map = layout_parent(board).child("workspace").child("map").child("panel").child("canvas")
+            let .Some(canvas) = scene.rect_of(map) else { fail mismatch() }
+            let .Some(editor) = s.editors.get_view(board) else { fail mismatch() }
+            let camera = gmmap.bookmark(editor.board)
+            let tree = s.layout.tree.clone()
+            let choice = selection(s,id)
+            choice.portrait = "image"
+            s.table.inspect = .Some(Inspection { source:choice,loading:false,picture:tested_picture(8) })
+            s.changed = true
+            redraw(mut s,mut runner,500)
+            scene.invalidate()
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            let .Some(card) = scene.rect_of(preview_id()) else { fail mismatch() }
+            assert layout_theme(s).scale == scale
+            assert card.x >= before.x && card.right() <= before.right() && card.y >= before.y && card.bottom() <= before.bottom()
+            let .Some(closeBox) = scene.rect_of(preview_id().child("close")) else { fail mismatch() }
+            assert closeBox.x >= card.x && closeBox.right() <= card.right() && closeBox.bottom() < card.bottom()
+            assert scene.rect_of(map) == .Some(canvas) && scene.control(preview_id().child("close")).is_some()
+            assert s.editors.get_view(board) is .Some(e) && gmmap.bookmark(e.board) == camera
+            let file = tile.child("workspace").child("forms").child("records").child(id)
+            let intro = file.child("portrait").child("intro")
+            let inline = scene.rect_of(intro).is_some()
+            let identity = if inline { intro.child("identity") } else { file.child("identity") }
+            let title = identity.child("title").child("heading")
+            assert scene.rect_of(title).is_some() && scene.rect_of(file.child("body")).is_some()
+            for node in [title,file.child("body")] {
+                let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
+                if scale == 2.0 && width == 1180.0 {
+                    // A full-size overlay within this very narrow tile.
+                    // Return through Close before editing the record.
+                    assert rect.w > 0.0 && rect.h > 0.0 && rect.right() > card.x
+                    assert card.w > before.w * 0.85 && card.right() < canvas.x
+                } else { assert rect.w > 0.0 && rect.h > 0.0 && rect.right() < card.x }
+            }
+            let back = if inline { intro.child("directory") } else { identity.child("directory") }
+            if scale == 2.0 && width == 1180.0 {
+                let .Some(under) = scene.rect_of(back) else { fail mismatch() }
+                let x = under.x+under.w*0.5
+                let y = under.y+under.h*0.5
+                assert x > card.x && x < card.right() && y > card.y && y < card.bottom()
+                // The image and its empty margins may never operate an
+                // obscured menu or text input on behalf of the user.
+                assert scene.pick(.Control,x,y).is_none() || scene.pick(.Control,x,y) != scene.control(back)
+                assert scene.a11y.node(back).is_none()
+            } else {
+                assert scene.a11y.speak(title).contains("Mara Venn")
+                assert scene.control(back).is_some() && scene.a11y.speak(back).contains("Back to Records")
+            }
+            assert panel(s) == history && s.layout.tree == tree
+            assert_held(s,mut h)
+            let cmds = ui.Cmds.new<Msg>()
+            layout_update(mut s,.Select(board),mut cmds)
+            redraw(mut s,mut runner,501)
+            scene.invalidate()
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            assert s.active == board && s.table.inspect.is_none() && scene.rect_of(preview_id()).is_none()
+            assert scene.rect_of(tile) == .Some(before) && scene.rect_of(map) == .Some(canvas)
+            assert gmmap.bookmark(s.board) == camera
+            if scale == 2.0 && width == 1180.0 {
+                assert scene.a11y.speak(title).contains("Mara Venn")
+                assert scene.control(back).is_some() && scene.a11y.speak(back).contains("Back to Records")
+            }
+            let .Some(close) = upkeep(s.table,100) else { fail mismatch() }
+            assert close.method == "presenter.dismiss"
+            let result = presenter.handle(mut h.owner,7,100,close.method,close.params,"", presenter.Candidate {},
+                s.c.cache.rows,display_digest)?
+            response(mut s,gmview.Reply { method:close.method, value:result },100)?
+            assert_held(s,mut h)
+        }
+    }
+}
+
+test "UX-81 a short stacked inspector scrolls through its choices without covering Map or safety controls" {
+    provide { ui.WindowHost,routing.Native } {
+        let s = editor_pair_on(.Bottom)?
+        s.width = 1100.0
+        s.height = 600.0
+        let id = "npc:mara"
+        let npc = model.Prep { name:"Mara Venn",publicLabel:"Mara",publicAlias:"The Miller",
+            portrait:"pinned",publicPortrait:"pinned" }
+        s.c.cache.rows.insert(id.clone(),contract.Row { id:id.clone(),version:"2",body:std.json.encode(npc) })
+        gmforms.select(mut s.forms,s.c,id)?
+        bind_editor(mut s)
+        s.table.current = frame_test()
+        let basis = s.table.current.clone()
+        resize(mut s)
+        let runner = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        sibling_frame(mut s,mut runner)
+        s.hosts.entries[0].handle = runner.window_handle(1)
+        let primary = ticket(s,1,s.active)
+        sibling_resize(mut s,mut runner,primary,1100,600)?
+        let index = runner.find_slot(1) ?? fail mismatch()
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        w.session.scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = w.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let tile = layout_parent(s.active)
+        let .Some(before) = w.session.scene.rect_of(tile) else { fail mismatch() }
+        assert before.h < 252.0
+        let board = gmlayout.editors(s.layout)[1]
+        let map = layout_parent(board).child("workspace").child("map").child("panel").child("canvas")
+        let .Some(canvas) = w.session.scene.rect_of(map) else { fail mismatch() }
+        let choice = selection(s,id)
+        choice.portrait = "image"
+        let ready = stopped()
+        ready.stage = "image"
+        s.table.inspect = .Some(Inspection { source:choice,status:ready,loading:false,picture:tested_picture(8) })
+        resize(mut s)
+        w.session.scene.invalidate()
+        let _ = w.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let card = preview_id()
+        let .Some(bounds) = w.session.scene.rect_of(card) else { fail mismatch() }
+        assert bounds.y >= before.y && bounds.bottom() <= before.bottom() && bounds.bottom() < canvas.y
+        let options = card.child("options")
+        w.session.scene.input_with(mut s,.Focus(card.child("close")),command_view,command_input)
+        let bar = ui.key("root").child("player")
+        for key in ["pause","blank","stop"] {
+            let .Some(rect) = w.session.scene.rect_of(bar.child(key)) else { fail mismatch() }
+            assert w.session.scene.control(bar.child(key)).is_some() && rect.bottom() < bounds.y
+        }
+        runner.restore_slot(index,move w)
+        feedback(mut s,mut runner,100)
+        assert s.focus == card.child("close")
+        for reverse in [false,true] {
+            let order = if reverse { [options.child("alias"),options.child("name"),options.child("image"),card.child("close")] }
+                else { [options.child("image"),options.child("name"),options.child("alias"),card.child("stage")] }
+            for node in order {
+                let current = runner.take_slot(index)
+                let .Some(input) = move current else { fail mismatch() }
+                input.session.scene.input_with(mut s,.Key { key:.Tab,mods:ui.Mods { shift:reverse } },command_view,command_input)
+                let _ = input.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+                let actual = input.session.scene.a11y.speak(input.session.scene.focused())
+                let expected = input.session.scene.a11y.speak(node)
+                assert !expected.is_empty() && actual == expected
+                assert input.session.scene.focused().bits == node.bits
+                runner.restore_slot(index,move input)
+                feedback(mut s,mut runner,101)
+                assert s.focus.bits == node.bits
+                let next = runner.take_slot(index)
+                let .Some(after) = move next else { fail mismatch() }
+                let _ = after.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+                let scene = after.session.scene
+                assert scene.focused() == node && scene.focus_visible() && !scene.a11y.speak(node).is_empty()
+                let .Some(rect) = scene.rect_of(node) else { fail mismatch() }
+                assert rect.y >= bounds.y && rect.bottom() <= bounds.bottom() && rect.h >= 20.0
+                if reverse && node == options.child("image") {
+                    let close = scene.rect_of(card.child("close")) ?? fail mismatch()
+                    assert close.bottom() > bounds.y + 12.0
+                    assert scene.control(card.child("close")).is_some()
+                }
+                assert scene.rect_of(map) == .Some(canvas) && s.table.current == basis && s.press.is_none()
+                runner.restore_slot(index,move after)
+            }
+        }
+        let bottom = runner.take_slot(index)
+        let .Some(manual) = move bottom else { fail mismatch() }
+        let offset = manual.session.scene.scroll_of(card)
+        manual.session.scene.input_with(mut s,.Wheel { x:bounds.x+18.0,y:bounds.y+46.0,dy:45.0 },command_view,command_input)
+        let _ = manual.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        let moved = manual.session.scene.scroll_of(card)
+        assert moved > offset
+        runner.restore_slot(index,move manual)
+        feedback(mut s,mut runner,102)
+        let settled = runner.take_slot(index)
+        let .Some(last) = move settled else { fail mismatch() }
+        let _ = last.session.scene.step_with(s,mut host,ui.OutlineText {},command_view)
+        assert last.session.scene.scroll_of(card) == moved && s.focus == card.child("close")
+        assert s.table.current == basis && s.press.is_none()
+        runner.restore_slot(index,move last)
+    }
+}

@@ -45,8 +45,7 @@ Confirmed the private name and image-only delivery, with 42 Live player
 observations. Compare `dec28/visual/sheets/intro-name-gm25d.jpg` to
 [UX-81](../docs/design/ux-live.md#ux81). The Records photo is too small
 and part of the heading sits behind the floating inspector. The [width and loading check](identity25.md#loading-the-image) now
-covers the editor at rest. Retest with the inspector open at compact
-widths before accepting its placement.
+covers the editor at rest. [Inspecting in place](slot25.md) covers the later compact and split checks.
 
 Repeat on an awake Mac with VoiceOver. Qualify [audience pixels](../docs/architecture/display.md#live-map-checks)
 on an independent physical display.

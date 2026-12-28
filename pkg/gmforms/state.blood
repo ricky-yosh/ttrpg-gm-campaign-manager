@@ -64,7 +64,7 @@ pub enum Msg {
 pub struct State {
     priv form: Form = Form {},
     priv importing: Option<PortraitEdit> = .None,
-    priv primary: bool = false,
+    priv portraitHost: PortraitHost = .Detached,
     priv thumb: Thumbnail = Thumbnail {},
     priv inspect: Inspector = Inspector {},
     priv catalog: Catalog = Catalog {},

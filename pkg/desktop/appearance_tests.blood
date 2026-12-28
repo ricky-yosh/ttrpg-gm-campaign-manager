@@ -63,7 +63,9 @@ priv fn assert_held(s: State, mut h: HeldDisplay) {
     assert presenter.take_output(mut h.owner).is_empty() && presenter.pending(h.player).ack.is_empty()
 }
 
-priv fn editor_pair() -> State fails { contract.Problem } {
+priv fn editor_pair() -> State fails { contract.Problem } { editor_pair_on(.Right)? }
+
+priv fn editor_pair_on(edge: gmlayout.Edge) -> State fails { contract.Problem } {
     let s = arranged()?
     s.width = 940.0
     s.height = 600.0
@@ -76,7 +78,7 @@ priv fn editor_pair() -> State fails { contract.Problem } {
     bind_editor(mut s)
     let area = layout_area(s)
     let map = gmlayout.Binding { kind: .Map, target: "map:m" }
-    assert gmlayout.split(mut s.layout, 2, .Right, map, area)
+    assert gmlayout.split(mut s.layout, 2, edge, map, area)
     assert gmlayout.activate(mut s.layout, s.active)
     materialize(mut s)
     s

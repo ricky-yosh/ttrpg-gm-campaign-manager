@@ -16,7 +16,11 @@ priv struct Imported {
 }
 
 /// Only the primary host owns the Presenter inspection and its return focus.
-pub fn primary(mut s: State, enabled: bool) { s.primary = enabled }
+/// Fold the directory while its record shares the tile with the preview.
+@derive(Copy, std.Eq)
+pub enum PortraitHost { Detached, Primary, Inspecting }
+
+pub fn portrait_host(mut s: State, host: PortraitHost) { s.portraitHost = host }
 
 pub fn picking(s: State) -> bool {
     if s.importing is .Some(target) { return target.id == s.form.base.id && target.version == s.form.base.version }
@@ -151,7 +155,7 @@ priv fn ready_picture(s: State) -> bool {
 /// The owning Records pane already offers a private inspection. Other
 /// windows, hidden forms and unloaded pictures keep their own routes.
 pub fn portrait_action(s: State, c: client.State, id: str) -> bool {
-    if !s.primary || s.access != .Ready || !client.ready(c) { return false }
+    if s.portraitHost == .Detached || s.access != .Ready || !client.ready(c) { return false }
     let f = s.form
     if id != f.base.id || !id.starts_with("npc:") || f.deleting || f.editPortrait { return false }
     if compact(s) && (s.directory || s.picker.is_some() || s.newMenu) { return false }
@@ -226,12 +230,13 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
             }
         }
     } else {
-        if loaded && s.primary && s.access == .Ready {
+        if loaded && s.portraitHost != .Detached && s.access == .Ready {
             if portrait_action(s,c,f.base.id) {
                 let focus = v.scope_id().child("show")
                 let eligible = f.publicPortrait == f.portrait
                 gmstyle.action(mut v, t, "show", if eligible { "Show portrait" } else { "Private preview" },
-                    gmstyle.Control { role: if eligible { .Confirm } else { .Command }, name: if eligible { "Show portrait" } else { "Show portrait privately" } },
+                    gmstyle.Control { role: if eligible && s.portraitHost == .Primary { .Confirm } else { .Command },
+                        name: if eligible { "Show portrait" } else { "Show portrait privately" } },
                     send(.Portrait { id: f.base.id.clone(), focus }))
             } else { gmstyle.text(mut v, t, "save", "Save to preview", .Status) }
         } else if loaded && f.publicPortrait.is_empty() { gmstyle.text(mut v, t, "private", "GM only", .Status) }
