@@ -49,3 +49,26 @@ in those two cases.
 These orders bracket complete requests. See the [owner boundary](paint-cut25.md)
 for asynchronous paint. Keep the remaining operation comparisons,
 Mac and [physical output](../docs/architecture/gates.md) open. Compare [pin edits and Undo](pin-revoke25.md).
+
+## Export one attachment
+
+The same [read-cut case](../tests/native/read_cut.blood) now
+checks export separately. Harbor and its twin share a digest and
+version. With `state.read` and only the Harbor image field granted
+for `record.read` and `media.export` at 5, export all 270,015 bytes
+to a private file. Deny raw `media.getPart`. Retry after revocation
+and require no file. Repeat with raw read too. Reject a changed
+digest, stale or missing address, wrong field, old grant, missing
+record permission and the twin even with both record reads.
+
+Continue a real export stream with the wrong operation and the wrong
+target. Revoke before the correct continuation's newline. Require
+a closed socket with no remaining bytes, identical head, Activity,
+pin, stacks, paused Live and reviewed Next, and no new player swap.
+
+At `528352b9` the same Linux service command above passed 3/3 in
+`run-9K7gdVlR`. Matched 185 source hashes, six binaries, driver and
+2,905 events. Of 11 CLI exports two succeeded and nine were denied.
+The driver passed 10/10. See `dec28/studio/export-cut25-{service5,check5,driver5}.log`.
+[Copy failures](../docs/architecture/storage-checks.md#cli-artwork-and-backup), mounted drafts
+and Mac checks are separate.

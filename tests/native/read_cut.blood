@@ -81,6 +81,82 @@ priv fn read_order(mut t: Trial, image: Asset, finish: bool) needs { OS, std.sys
     event("read-cut",obj().put("completed",flag(finish)).n("offset",PART).n("bytes",image.size))
 }
 
+// Harbor and the twin share an image and a version. Grant the read
+// field on both, but export only on Harbor. Check the reverse omission
+// too, so neither right can accidentally stand in for the other.
+priv fn export_cut(mut t: Trial, image: Asset) needs { OS, std.sys.Fs, std.sys.Env } {
+    let dest = "${t.root}/scoped.ppm"
+    let rejected = "${t.root}/refused.ppm"
+    let caps: Vec<str> = ["state.read","record.read","media.export","media.read"]
+    let read = access_rule("record.read",HARBOR).s("version","5").s("field","image")
+    let other = read.s("target","map:twin")
+    let export = read.s("operation","media.export")
+    let valid: Vec<str> = ["media","export",image.digest.clone(),HARBOR,"5",rejected.clone()]
+    let inspect = read.s("operation","media.read")
+    let partial: Vec<Vec<J>> = [
+        [read.clone(),other.clone(),inspect.clone(),export.s("field","name")],
+        [read.clone(),other.clone(),inspect.clone(),export.s("version","4")],
+        [other.clone(),inspect.clone(),export.clone()],
+    ]
+    for rules in partial {
+        let offer = t.control.call("access.grant",obj().put("capabilities",words(caps)).put("rules",array(rules)))
+        let _ = audit_cli(t,valid,offer.get("binding").raw(),caps,"access.denied")
+        assert !exists(rejected)
+        let _ = t.control.call("access.revoke",offer.only(["caller"]))
+    }
+    // The CLI must not need an independent raw-read operation just
+    // to export the specifically authorized attachment.
+    let minimum: Vec<str> = ["state.read","record.read","media.export"]
+    let rights = obj().put("capabilities",words(minimum)).put("rules",array([read.clone(),export.clone()]))
+    let limited = t.control.call("access.grant",rights)
+    let binding = limited.get("binding").raw()
+    let file = "${t.root}/export-only.ppm"
+    let direct = valid.clone()
+    direct[5] = file.clone()
+    let query = image.id().s("id",HARBOR).s("version","5").n("offset",0)
+    let _ = audit_cli(t,["rpc","media.getPart",query.raw()],binding,minimum,"access.denied")
+    assert audit_cli(t,direct,binding,minimum,"") == image.id().n("size",image.size)
+    assert permissions(file) == 384 && read_bytes(file) == unhex(image.data)
+    let _ = t.control.call("access.revoke",limited.only(["caller"]))
+    let _ = audit_cli(t,valid,binding,minimum,"access.denied")
+    assert !exists(rejected)
+    let rules = array([read,other,inspect,export])
+    let grant = t.control.call("access.grant",obj().put("capabilities",words(caps)).put("rules",rules))
+    let proof = grant.get("binding")
+    let unstated: Vec<str> = ["media","export",image.digest.clone(),rejected.clone()]
+    let copied = valid.clone()
+    copied[3] = "map:twin"
+    let stale = valid.clone()
+    stale[4] = "4"
+    let wrong = valid.clone()
+    wrong[2] = sha("not the attached bytes")
+    for args in [unstated,copied,stale,wrong] {
+        let _ = audit_cli(t,args,proof.raw(),caps,"access.denied")
+        assert !exists(rejected)
+    }
+    let allowed = valid.clone()
+    allowed[5] = dest.clone()
+    assert audit_cli(t,allowed,proof.raw(),caps,"") == image.id().n("size",image.size)
+    assert permissions(dest) == 384 && read_bytes(dest) == unhex(image.data)
+    let peer = t.ordinary()
+    let _ = peer.call("hello",proof)
+    let part = image.id().s("id",HARBOR).s("version","5").n("offset",0)
+    let tail = part.n("offset",PART)
+    assert peer.call("media.exportPart",part) == image.part(0)
+    peer.deny("media.getPart",tail,"invalid.params")
+    denied(mut peer,"media.exportPart",tail.s("id","map:twin"))
+    // Revoke before the delimiter of a valid continuation. No bytes
+    // from the remaining part can be queued on this socket.
+    let pending = frame("tail","media.exportPart",tail).raw()
+    assert !pending.contains("\n")
+    send(peer.fd(),pending)
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    reader_closed(mut peer)
+    let _ = audit_cli(t,valid,proof.raw(),caps,"access.denied")
+    assert !exists(rejected) && read_bytes(dest) == unhex(image.data)
+    event("export-cut",image.id().n("size",image.size).n("offset",PART))
+}
+
 priv fn read_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let fixture = mill(mut t,true,1)
     assert fixture.last == "4"
@@ -110,6 +186,12 @@ priv fn read_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
         t.preview(review,plane(B,2))
         t.quiet()
     }
+    export_cut(mut t,image)
+    assert t.editor.get("state.head") == head && t.editor.get("activity.list") == activity
+    assert t.editor.get("history.status") == stack && t.editor.call("record.get",by_id(PIN)) == pinRow
+    assert t.status() == held
+    t.preview(review,plane(B,2))
+    t.quiet()
     image.check(mut t.editor,0)
     image.check(mut t.editor,PART)
     t.end_view()
