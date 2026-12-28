@@ -77,6 +77,33 @@ priv fn gesture_commit(mut t: Trial, before: J, after: J) needs { OS, std.sys.Fs
     event("gesture-write",saved.only(["origin","method","revision"]))
 }
 
+priv fn gesture_lost(mut t: Trial, before: J, gesture: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let proof = t.control.get("window.terminal")
+    let req = obj().n("frame",1).n("gesture",gesture).n("number",3)
+    let plane = moving(req,MOVED,4,true,true)
+    let delivery = capture_through(mut t,plane.motion,true)
+    let start = bridge_renewals(delivery,t.generation,0,mut t.deadline)
+    assert check_delivery(delivery,t.generation,start,plane) == delivery.len()
+    let after = t.state()
+    gesture_commit(mut t,before,after)
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 3 && proof == word(sha(groups.at(2).text("key")))
+    assert t.control.get("window.disconnect") == obj()
+    assert t.stop() == [blank_event()]
+    // A fresh control grant and a new watched GM may reconcile the
+    // receipt. Neither can re-arm the previous player route.
+    t.launch()
+    t.attach_receiver()
+    let cold = after.put("stacks",empty_history())
+    assert t.state() == cold && t.control.get("window.recovered") == proof
+    assert t.state() == cold && t.stop() == [blank_event()]
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == cold && t.stop().is_empty()
+    event("gesture-receipt",word("recovered"))
+}
+
 priv fn gesture_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let cancel = name == "live-escape"
@@ -93,6 +120,10 @@ priv fn gesture_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env 
     t.deadline = 0
     let gesture: u64 = 0
     for phase in ["reviewed","published","first","second","terminal"] {
+        if phase == "terminal" && name == "live-lost" {
+            gesture_lost(mut t,before,gesture)
+            return
+        }
         let checkpoint = if phase == "reviewed" { t.control.get("window.$name") }
             else if phase == "published" { t.control.get("window.publish") }
             else { t.control.get("window.$phase") }

@@ -55,6 +55,14 @@ priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
 }
 
 pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    capture_through(mut t,barrier,false)
+}
+
+// When a control reply is withheld no later renewal can be requested.
+// End that interval at the matching terminal packet's done boundary.
+// The caller checks the complete wire bytes, swap and ACK independently.
+priv fn capture_through(mut t: Trial, barrier: J, terminal: bool) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    if terminal { assert !t.render && !barrier.value.is_null() && barrier.yes("terminal") }
     let seen = std.mem.take(mut t.started)
     let matched = false
     let batch = std.mem.take(mut t.ahead)
@@ -77,7 +85,8 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             let packet = decode(observation.text("raw"),MAX_FRAME)
             assert !observation.has("value")
             observation = observation.put("value",packet)
-            matched = packet == barrier
+            matched = if terminal { packet.has("motion") && packet.get("motion") == barrier }
+                else { packet == barrier }
             if packet.has("pixels") && packet.text("generation") == t.generation {
                 t.parts.push(packet.text("pixels"))
             }

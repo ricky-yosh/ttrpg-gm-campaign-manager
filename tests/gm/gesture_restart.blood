@@ -1,0 +1,81 @@
+namespace desktop;
+
+// Read the real matching terminal reply before the next poll. The GM never
+// receives it. Let the observer check the commit and ACK before cutting control.
+priv fn drop_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, id: str, key: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let until = ipc.now_ms()+8000
+    while ipc.now_ms() < until {
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("lost.window") }
+        service(mut s,mut r,mut link,mut channel)
+        if !s.ctrl.trusted || s.table.route.is_none() || s.table.stop { fail issue("lost.offline") }
+        if s.ctrl.method == "presenter.live.release" { break }
+    }
+    let scope = s.release.scope.clone()
+    if s.ctrl.method != "presenter.live.release" || !s.release.awaiting || s.release.key != key ||
+        (release_exchange(scope,.Load) ?? "") != key { fail issue("lost.reserve") }
+    let value = wire.parse_response(ipc.read(mut channel,3000)?, "gm${s.ctrl.serial}")?
+    let status = std.json.decode<presenter.Status>(value) catch { std.json.Bad { .. } => fail issue("lost.status") }
+    // The terminal owner has already closed the gesture. Its sequence
+    // identifies the still-active gesture on the unnotified desktop.
+    if !status.pending || status.action != "release" || status.pendingFrame != 4 ||
+        status.pendingDigest != bridge_rgb("OOOTOFFFFFFFFFFF") || status.gesture != 0 ||
+        status.generation != s.table.current.generation || status.sequence != s.table.current.gesture ||
+        s.table.current.gesture == 0 { fail issue("lost.terminal") }
+    // Even a current data cursor cannot settle this operation on its own.
+    while ipc.now_ms() < until && (!s.ready || s.c.cache.cursor != 3) {
+        if !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("lost.window") }
+        data(mut s,mut link,ipc.now_ms())
+        if !s.ctrl.trusted || s.c.cache.stale || s.c.cache.cursor > 3 { fail issue("lost.data") }
+        r.wake_now()
+    }
+    if s.c.cache.cursor != 3 || !s.ready || !s.release.awaiting || s.release.key != key ||
+        (release_exchange(scope,.Load) ?? "") != key { fail issue("lost.early") }
+    let proof = std.enc.hex_32(std.crypto.sha256(key))
+    ipc.write(mut driver,wire.result(id,std.json.encode(proof))?,1000)?
+    let disconnect = checkpoint(mut driver,"window.disconnect")?
+    ipc.abort(mut channel)
+    service(mut s,mut r,mut link,mut channel)
+    if s.ctrl.trusted || s.table.current != stopped() || s.table.route.is_some() || s.press.is_some() ||
+        s.release.key != key || (release_exchange(scope,.Load) ?? "") != key ||
+        !s.c.shielded { fail issue("lost.unsafe") }
+    ipc.write(mut driver,wire.result(disconnect,"{}")?,1000)?
+}
+
+// Different GM process and owner, same synthetic package, account and
+// installation. Observe both sides of the automatic authenticated lookup.
+priv fn recovered_release(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, id: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let until = ipc.now_ms()+8000
+    let key = ""
+    let scope = ""
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < until {
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("cold.window") }
+        service(mut s,mut r,mut link,mut channel)
+        if !s.ctrl.trusted || s.table.current != stopped() || s.table.route.is_some() ||
+            s.press.is_some() || s.release.blocked || s.release.awaiting || s.writing ||
+            s.ordinary.is_some() || s.ctrl.method.starts_with("presenter.") { fail issue("cold.authority") }
+        if key.is_empty() && !s.release.key.is_empty() {
+            key = s.release.key.clone()
+            scope = s.release.scope.clone()
+            if key.starts_with("${s.session}-") || !client.ready(s.c) ||
+                (release_exchange(scope,.Load) ?? "") != key { fail issue("cold.marker") }
+        }
+        if key.is_empty() || release_busy(s) || !s.ready { continue }
+        if s.release.scope != scope || s.c.cache.cursor != 3 || !s.notice.contains("Live edit saved · Revision 3") ||
+            !(release_exchange(scope,.Load) ?? "unavailable").is_empty() { fail issue("cold.outcome") }
+        gmdata.gesture_receipt(mut link,s.c,key,true)?
+        let proof = std.enc.hex_32(std.crypto.sha256(key))
+        ipc.write(mut driver,wire.result(id,std.json.encode(proof))?,1000)?
+        return
+    }
+    fail issue("cold.timeout")
+}

@@ -120,6 +120,7 @@ EOF
             "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_records.blood
         else
             cp "$root/tests/gm/gesture.blood" pkg/desktop/smoke_gesture.blood
+            cp "$root/tests/gm/gesture_restart.blood" pkg/desktop/smoke_gesture_restart.blood
             cp "$root/tests/gm/gesture_receipt.blood" pkg/gmdata/smoke_receipt.blood
             cp "$root/tests/gm/window.blood" pkg/desktop/smoke.blood
             cp "$root/tests/gm/mill.blood" pkg/desktop/smoke_mill.blood
@@ -154,10 +155,10 @@ Package {
 EOF
                 "$blood" check cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
-                    pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
+                    pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
                 "$blood" lint cmd/gm pkg/desktop/smoke.blood pkg/desktop/smoke_mill.blood pkg/desktop/smoke_held.blood pkg/desktop/smoke_style.blood \
                     pkg/desktop/smoke_reconnect.blood pkg/gmdata/smoke_disconnect.blood pkg/client/smoke_clock.blood \
-                    pkg/desktop/smoke_gesture.blood pkg/gmdata/smoke_receipt.blood
+                    pkg/desktop/smoke_gesture.blood pkg/desktop/smoke_gesture_restart.blood pkg/gmdata/smoke_receipt.blood
             else
                 cp "$root/tests/gm/route.m" pkg/routing/route.m
             fi

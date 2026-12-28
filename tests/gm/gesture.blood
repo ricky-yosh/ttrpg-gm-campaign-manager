@@ -42,6 +42,17 @@ priv fn bridge_frame(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase:
             !w.session.scene.a11y.speak(bar.child("state")).contains("$distance px") ||
             w.session.scene.control(bar.child("cancel")).is_none() { fail issue("gesture.ruler") }
     } else if w.session.scene.a11y.speak(bar.child("state")).contains(" px") { fail issue("gesture.leftover") }
+    if phase == "terminal" {
+        // Rune speak() replaces non-ASCII bytes. Compare the actual UTF-8
+        // label with the receipt or cancellation in the mounted GM.
+        let status = ui.key("root").child("status").child("message")
+        let .Some(node) = w.session.scene.a11y.node(status) else { fail issue("gesture.missing-status") }
+        let start = node.label_at.to_u64()
+        let bytes = w.session.scene.a11y.curr.name_bytes()
+        let message = std.text.from_utf8_slice(bytes[start..start+node.label_len.to_u64()]) ?? ""
+        let outcome = if name == "live-escape" { "Live gesture cancelled." } else { "Live edit saved · Revision 3" }
+        if release_busy(s) || s.notice != outcome || message != outcome { fail issue("gesture.confirmation") }
+    }
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("gesture.directory")
     let size = w.sh.pixel_size()
     if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||
@@ -212,7 +223,13 @@ priv fn gesture_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, m
     bridge_input(mut r,mut s,if cancel { "escape" } else { "up" },3,0)?
     // A second Up before the first reply must not schedule another release.
     if !cancel { bridge_input(mut r,mut s,"up",3,0)? }
+    if name == "live-lost" {
+        drop_release(mut driver,mut r,mut s,mut channel,mut link,done,packet.key)?
+        return
+    }
     bridge_phase(mut driver,mut r,mut s,mut channel,mut link,done,name,"terminal",end,0)?
+    if release_busy(s) || s.release.scope.is_empty() || !(release_exchange(s.release.scope,.Load) ?? "unavailable").is_empty() ||
+        (!cancel && !s.notice.contains("Live edit saved · Revision 3")) { fail issue("gesture.feedback") }
     let finish = checkpoint(mut driver,"window.stop")?
     gmdata.gesture_receipt(mut link,s.c,packet.key,!cancel)?
     let board = ticket(s,1,s.active)

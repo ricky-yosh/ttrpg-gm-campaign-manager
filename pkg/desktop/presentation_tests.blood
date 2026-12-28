@@ -297,11 +297,13 @@ test "each ordered motion retains its original packet identity until one release
     let s = connected()?
     s.table.current = frame_test()
     s.table.motion = test_motion(s.table.current)
+    s.notice = LIVE_INSTRUCTION
     let methods = ["begin", "sample", "sample", "release"]
     let xs: Vec<f64> = [1.0, 3.0, 3.0, 5.0]
     let ys: Vec<f64> = [1.0, 1.0, 3.0, 3.0]
     for n in 0..methods.len() {
         let .Some(req) = next_motion(mut s) else { fail mismatch() }
+        assert s.notice == (if methods[n] == "release" { "" } else { LIVE_INSTRUCTION })
         assert req.method == "presenter.live.${methods[n]}" && req.port == .Table
         let packet = std.json.decode<presenter.Gesture>(req.params)?
         assert packet.gesture == 5 && packet.frame == 1 && packet.host == "1.2.3.4"

@@ -181,6 +181,11 @@ Move scope and holds twice before release or Escape. Verify each
 its absence, Stop and release reopen. Compare the [private and receiver
 evidence](../../PROGRESS/motion25.md) separately.
 
+For [`live-lost`](../../PROGRESS/release25.md), hold back the real
+terminal reply. Check the final swap and receipt key digest, sever
+control, then reattach a fresh GM and receiver. Require saved revision
+3 without any new public frame. Reopen with the release owner.
+
 Keep the [clue cases](reveal.blood), [lease](lease.blood), [card and map
 pixels](render.blood) and [hidden puzzle sequence](mac.blood) as controls.
 Use `reveal --case J3-V.1` through `--case J3-V.5` to select [motion](motion.blood)
