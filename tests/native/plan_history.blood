@@ -1,0 +1,105 @@
+namespace trial;
+
+// Compare the whole logical snapshot, every affected row, journal and
+// owner-private key independently of what the window thinks it saved.
+priv fn plan_group(mut t: Trial, before: J, after: J, method: str, rev: str, scene: J) -> str
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = before.get("rows")
+    let expected = obj().put("scene:m",row("scene:m",scene).s("version",rev))
+    // Only creating or removing the scene changes the set of map
+    // references. Adding a junction inside it must not touch linksmap.
+    let absent = !rows.has("scene:m") || rows.get("scene:m").get("body").value.is_null()
+    if absent != scene.value.is_null() {
+        expected = expected.put("linksmap:m",row("linksmap:m",obj()).s("version",rev))
+    }
+    assert after.get("rows") == rows.merge(expected)
+    assert after.get("head") == before.get("head").s("revision",rev)
+    let old = before.get("activity").get("groups")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == old.len()+1
+    for i in 0..old.len() { assert groups.at(i) == old.at(i) }
+    let group = groups.at(old.len())
+    assert group.text("method") == method && group.text("origin") == "gm" && group.text("actor") == "human"
+    let key = group.text("key")
+    assert !key.is_empty() && group.text("revision") == rev
+    let seen = Set.new<str>()
+    for change in group.get("changes").list() {
+        let id = change.get("after").text("id")
+        assert seen.insert(id.clone()) && expected.has(id) && change.get("after") == expected.get(id)
+        assert change.get("before") == rows.or(id,row(id,J {}).s("version","0"))
+    }
+    assert seen.len() == expected.len()
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    key
+}
+
+priv fn plan_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let board = gate_scene().get("map:gate").s("image","")
+    let records = obj().put("map:m",board).put("item:key",named("Iron key")).put("session:twelve",named("Night watch"))
+    let (seed,_,_) = t.seed(records,[])
+    let op = json(r#"{"road":{"kind":"node","id":"ford","node":{"site":{"x":2,"y":3}}}}"#)
+    let request = obj().s("map","map:m").s("version","1").s("sceneVersion","0").put("operations",array([op]))
+    let offer = t.cli("map.propose",request)
+    assert offer.get("affected") == words(["scene:m"]) && offer.text("version") == "1"
+    visible_steps(mut t,"plan-open",["plan-draft","plan-offers","plan-list","plan-comparison"])
+    assert t.state() == seed
+    visible_steps(mut t,"plan-save",["plan-saved","plan-undo-cancel","plan-cancelled"])
+    let applied = t.state()
+    let scene = applied.get("rows").get("scene:m").get("body")
+    let nodes = scene.get("roads").get("nodes")
+    assert scene.text("map") == "map:m" && nodes.keys() == ["ford"]
+    assert nodes.get("ford").get("site") == point(2,3) && !nodes.get("ford").yes("visible")
+    let first = plan_group(mut t,seed,applied,"map.apply","2",scene)
+    assert applied.get("stacks") == stacks(["seed",first.clone()],[])
+    visible_steps(mut t,"plan-review",["plan-undo-2"])
+    let brass = turn_record(mut t,applied,"item:key","brass","Brass key")
+    visible_steps(mut t,"plan-stale",["plan-conflict-3","plan-undo-3"])
+    assert t.state() == brass
+    visible_steps(mut t,"plan-invert",["plan-inverted","plan-redo-cancel","plan-redo-off"])
+    let undone = t.state()
+    let second = plan_group(mut t,brass,undone,"history.undo","4",J {})
+    assert undone.get("stacks") == stacks(["seed","brass"],[second.clone()])
+    visible_steps(mut t,"plan-redo",["plan-redo-4"])
+    let iron = turn_record(mut t,undone,"item:key","iron","Iron key")
+    visible_steps(mut t,"plan-redo-stale",["plan-conflict-5","plan-redo-5"])
+    assert t.state() == iron
+    visible_steps(mut t,"plan-reapply",["plan-restored","plan-undo-6"])
+    let restored = t.state()
+    let third = plan_group(mut t,iron,restored,"history.redo","6",scene)
+    assert restored.get("stacks") == stacks(["seed","brass","iron",third.clone()],[])
+    let change = obj().put("map:m",board.s("name","Ford"))
+    let (rename,_) = t.commit(restored,"campaign.edit",edit(t.binding,"rename",guards(["map:m"],"1"),change),change)
+    visible_steps(mut t,"plan-dependency",["plan-conflict-7","plan-expired"])
+    assert t.state() == rename
+    // A stale button disappearing proves little. Create an eligible
+    // Redo and leave earlier undos on the other stack before Settings.
+    let next = json(r#"{"road":{"kind":"node","id":"mill","node":{"site":{"x":3,"y":1}}}}"#)
+    let fresh = request.s("version","7").s("sceneVersion","6").put("operations",array([next]))
+    let other = t.cli("map.propose",fresh)
+    assert other.text("id") != offer.text("id") && other.get("affected") == words(["scene:m"])
+    visible_steps(mut t,"plan-fresh",["plan-fresh-list","plan-fresh-comparison","plan-fresh-saved","plan-undo-8"])
+    let added = t.state()
+    let nextScene = added.get("rows").get("scene:m").get("body")
+    let places = nextScene.get("roads").get("nodes")
+    assert places.len() == 2 && places.get("ford") == nodes.get("ford")
+    assert places.get("mill").get("site") == point(3,1) && !places.get("mill").yes("visible")
+    let fourth = plan_group(mut t,rename,added,"map.apply","8",nextScene)
+    assert added.get("stacks") == stacks(["seed","brass","iron",third.clone(),"rename",fourth.clone()],[])
+    visible_steps(mut t,"plan-both",["plan-both-stacks","plan-redo-9","plan-both-ready"])
+    let both = t.state()
+    let fifth = plan_group(mut t,added,both,"history.undo","9",scene)
+    assert both.get("stacks") == stacks(["seed","brass","iron",third.clone(),"rename"],[fifth.clone()])
+    visible_steps(mut t,"plan-clear",["plan-clear-prompt","plan-cleared","plan-return","plan-draft-return"])
+    let cleared = both.put("stacks",empty_history())
+    assert t.state() == cleared && t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == cleared
+    event("plan-window",obj().put("visible",flag(visible)).put("keys",words([first,second,third,fourth,fifth]))
+        .put("conflicts",words(["3","5","7"])).put("beforeClear",both.get("stacks")).s("reopened","9"))
+    assert t.stop().is_empty()
+}
