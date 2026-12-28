@@ -69,6 +69,9 @@ priv fn record_ready(s: State, name: str) -> bool {
         let text = gmforms.card_text(s.forms, s.c)
         return !text.is_empty() && text != "Loading"
     }
+    let target = group_target(name)
+    if !target.is_empty() { return gmforms.selected(s.forms) == target }
+    if name.starts_with("group-back") { return gmforms.selected(s.forms) == "session:twelve" }
     if name == "record-arrival" { return !s.proposals.offers.is_empty() }
     if name == "record-overlap" {
         return s.proposals.panel.is_none() && s.notice == "Finish the overlapping draft, then review again."

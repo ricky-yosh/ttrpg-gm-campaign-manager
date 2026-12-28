@@ -233,6 +233,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
     if !name.is_empty() {
         if !walk_surface(w.sh) || result.semanticNodes == 0 || !routing.guard() ||
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
+        if name.starts_with("group-") { group_scene(scene,name)? }
         if name == "record-overlap" || name == "record-accepted" {
             let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
                 else { "Change accepted · Saved" }
@@ -291,9 +292,10 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
 }
 
 priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.Link, mut channel: ipc.Client,
-    revision: u64, duration: u64, capture: str)
+    revision: u64, duration: u64, capture: str, group: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
+    let key = ""
     let target = ipc.now_ms() + duration
     let ready = false
     r.invalidate(1)
@@ -302,6 +304,11 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
         guard(mut s, mut link, mut channel)
         if !s.safe || !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.window") }
         guard(mut s, mut link, mut channel)
+        if group && s.ordinary is .Some(item) && item.effect is .Save(save) {
+            if item.editor != s.active || item.port != .Records || save.rows.len() != 3 ||
+                (!key.is_empty() && key != save.key) { fail issue("probe.group-request") }
+            key = save.key.clone()
+        }
         service(mut s, mut r, mut link, mut channel)
         if !s.safe || !s.ctrl.trusted || s.table.current != stopped() || s.press.is_some() ||
             s.table.route.is_some() { fail issue("probe.control") }
@@ -309,7 +316,10 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
         // native turn at the same cursor before observing the new scene.
         if !s.ready || s.c.cache.cursor != revision || !client.ready(s.c) || s.writing ||
             s.ordinary.is_some() || !record_ready(s, capture) || ipc.now_ms() < target { ready = false; continue }
-        if ready { return }
+        if ready {
+            if group { gmdata.group_receipt(mut link,s.c,key)? }
+            return
+        }
         ready = true
         r.invalidate(1)
         r.wake_now()
@@ -320,6 +330,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
 
 priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
+    if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
     if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -404,7 +415,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 let order: Vec<u64> = []
                 loop {
                     let input = send_input(mut r, action)?
-                    advance(mut r, mut s, mut link, mut channel, revision, 0, "")?
+                    advance(mut r, mut s, mut link, mut channel, revision, 0, "", false)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
@@ -424,9 +435,18 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             if action is .Confirm(_,target) { revision = target }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
             let name = if action is .Capture(shot) { shot.clone() } else { "" }
-            advance(mut r, mut s, mut link, mut channel, revision, duration, name)?
+            advance(mut r, mut s, mut link, mut channel, revision, duration, name,
+                phase.name == "group-save" && action is .Save(_, _))?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
+            if name == "group-note" {
+                drafts = s.c.drafts.clone()
+                saved = .Some(client.input(s.c,s.active))
+            }
+            if name == "group-incomplete" && saved != .Some(client.input(s.c,s.active)) { fail issue("probe.group-input") }
+            if (name == "group-incomplete" || name == "group-item" || name == "group-resume") && drafts != s.c.drafts {
+                fail issue("probe.draft-$name")
+            }
             if name == "notes" || name == "record-writing" {
                 saved = .Some(client.input(s.c, s.active))
                 original = s.focus

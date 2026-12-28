@@ -1,0 +1,150 @@
+namespace desktop;
+
+// J1-G.2. The driver chooses only this closed walk. The private note
+// needs its new item. Try Save without it, then include the item and a
+// membership in the same explicit Save. Keep Dawn separate.
+priv fn linked_save_walk() -> Vec<WalkPhase> {
+    let root = records_root()
+    let nav = root.child("browser")
+    let filter = nav.child("filter")
+    let list = nav.child("index")
+    let note = root.child("note:gm1")
+    let item = root.child("item:gm1")
+    let picker = nav.child("picker")
+    let tie = root.child("affiliation:river")
+    let session = root.child("session:twelve")
+    let dawn = root.child("session:dawn")
+    let links = session.child("body")
+    let draft = note.child("body").child("link/item:gm1").child("record").child("action")
+    [
+        WalkPhase { name:"group-note", actions:[
+            .Until(1), .Click(filter), .Type("session:dawn"), .Click(list.child("session:dawn").child("action")),
+            .Click(dawn.child("body").child("text").child("line/0")), .Type("Follow the tracks."),
+            .Capture("group-excluded"),
+            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("item")),
+            .Click(item.child("body").child("name").child("line/0")), .Type("Brass compass"),
+            .Click(nav.child("heading").child("new")), .Click(nav.child("kinds").child("note")),
+            .Click(note.child("body").child("session")), .Click(nav.child("picker").child("session:twelve").child("action")),
+            .Click(note.child("body").child("text").child("line/0")), .Type("Guard the ford."),
+            .Click(note.child("body").child("link")), .Click(filter), .Type("item:gm1"),
+            .Click(picker.child("item:gm1").child("action")),
+            .Click(note.child("status").child("actions").child("group")), .Capture("group-note"),
+            .Click(nav.child("save-group")), .Capture("group-incomplete"),
+        ] },
+        WalkPhase { name:"group-tie", actions:[
+            .Click(draft), .Capture("group-item"),
+            .Click(filter), .Type("note:gm1"), .Click(list.child("note:gm1").child("action")), .Capture("group-resume"),
+            .Click(filter), .Type("item:gm1"), .Click(list.child("item:gm1").child("action")),
+            .Click(item.child("status").child("actions").child("group")),
+            .Click(filter), .Type("affiliation:river"), .Click(list.child("affiliation:river").child("action")),
+            .Click(tie.child("body").child("membership")), .Click(tie.child("status").child("actions").child("group")),
+            .Capture("group-tie"),
+        ] },
+        WalkPhase { name:"group-save", actions:[
+            .Save(nav.child("save-group"),2), .Capture("group-saved"),
+            .Click(filter), .Type("faction:watch"), .Click(list.child("faction:watch").child("action")),
+            .Capture("group-roster"),
+        ] },
+        WalkPhase { name:"group-rename", actions:[
+            .Until(3), .Click(filter), .Type("session:twelve"), .Click(list.child("session:twelve").child("action")),
+            .Capture("group-links"),
+            .Click(links.child("link/npc:river").child("record").child("action")), .Capture("group-person"),
+            .Click(root.child("npc:river").child("return-link")), .Capture("group-back"),
+            .Click(links.child("link/faction:watch").child("record").child("action")), .Capture("group-guild"),
+            .Click(root.child("faction:watch").child("return-link")), .Capture("group-back-guild"),
+            .Click(links.child("link/location:mill").child("record").child("action")), .Capture("group-place"),
+            .Click(root.child("location:mill").child("return-link")), .Capture("group-back-place"),
+            .Click(links.child("link/item:key").child("record").child("action")), .Capture("group-key"),
+            .Click(root.child("item:key").child("return-link")), .Capture("group-back-key"),
+            .Click(links.child("link/thread:debt").child("record").child("action")), .Capture("group-thread"),
+            .Click(root.child("thread:debt").child("return-link")), .Capture("group-back-thread"),
+            .Click(filter), .Type("session:dawn"), .Click(list.child("session:dawn").child("action")),
+            .Capture("group-return"),
+        ] },
+    ]
+}
+
+priv fn group_target(name: str) -> str {
+    if name == "group-person" { return "npc:river" }
+    if name == "group-guild" { return "faction:watch" }
+    if name == "group-place" { return "location:mill" }
+    if name == "group-key" { return "item:key" }
+    if name == "group-thread" { return "thread:debt" }
+    ""
+}
+
+priv fn group_draft(name: str) -> bool {
+    name == "group-note" || name == "group-incomplete" || name == "group-item" || name == "group-resume" ||
+        name == "group-tie"
+}
+
+priv fn group_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = records_root()
+    let save = root.child("browser").child("save-group")
+    if name == "group-incomplete" {
+        let issue_id = root.child("note:gm1").child("status").child("issue")
+        let reason = scene.a11y.speak(issue_id)
+        if !reason.contains("Save together") || !reason.contains("item:gm1") ||
+            !reason.contains("note:gm1") { fail issue("probe.group-reason") }
+    }
+    if group_draft(name) {
+        let count = if name == "group-tie" { "3" } else { "1" }
+        if !scene.a11y.speak(save).contains("Save group ($count)") { fail issue("probe.group-count") }
+    } else if scene.control(save).is_some() { fail issue("probe.group-stale") }
+    if name == "group-roster" {
+        let body = root.child("faction:watch").child("body")
+        if !scene.a11y.speak(body.child("member/npc:river").child("action")).contains("Mara Venn") ||
+            scene.control(body.child("member/npc:ash").child("action")).is_some() { fail issue("probe.group-roster") }
+    }
+    if name == "group-links" || name.starts_with("group-back") {
+        let body = root.child("session:twelve").child("body")
+        for target in ["npc:river","faction:watch","location:mill","item:key","thread:debt"] {
+            let button = body.child("link/$target").child("record").child("action")
+            if scene.control(button).is_none() { fail issue("probe.group-link") }
+            if target == "npc:river" && !scene.a11y.speak(button).contains("Mara River") { fail issue("probe.group-name") }
+        }
+    }
+    let id = group_target(name)
+    if !id.is_empty() {
+        let record = root.child(id)
+        let field = record.child("body").child("name").child("line/0")
+        let label = if name == "group-person" { "Mara River" } else if name == "group-guild" { "Bridge Watch" }
+            else if name == "group-place" { "Old Watermill" } else if name == "group-key" { "Iron key" }
+            else { "River debt" }
+        if scene.control(record.child("return-link")).is_none() || !scene.a11y.speak(field).contains(label) {
+            fail issue("probe.title-$name")
+        }
+    }
+}
+
+priv fn linked_frame(s: State, sample: WalkObservation) -> bool {
+    if s.tab != .Records || !sample.windowFocused || sample.player != "stopped" || client.pending_for(s.c,s.active) ||
+        s.press.is_some() || s.table.route.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    let selected = gmforms.selected(s.forms)
+    let .Some(dawn) = client.draft(s.c,s.active,"session:dawn") else { return false }
+    if !dawn.local.contains("Follow the tracks.") || dawn.base.version != "1" || dawn.incoming.is_some() { return false }
+    let name = sample.frame
+    if name == "group-excluded" {
+        return sample.revision == 1 && sample.draftCount == 1 && selected == "session:dawn" &&
+            sample.editor == "session:dawn/text/0" && sample.caret == 18 && sample.anchor == 18
+    }
+    if group_draft(name) {
+        let .Some(item) = client.draft(s.c,s.active,"item:gm1") else { return false }
+        if !item.local.contains("Brass compass") || item.base.version != "0" || item.incoming.is_some() { return false }
+        let .Some(note) = client.draft(s.c,s.active,"note:gm1") else { return false }
+        if !note.local.contains("item:gm1") || !note.local.contains("Guard the ford.") || !note.local.contains("session:twelve") ||
+            note.base.version != "0" || note.incoming.is_some() || sample.revision != 1 { return false }
+        if name == "group-item" { return selected == "item:gm1" && sample.draftCount == 3 }
+        if name != "group-tie" { return selected == "note:gm1" && sample.draftCount == 3 }
+        let .Some(tie) = client.draft(s.c,s.active,"affiliation:river") else { return false }
+        return selected == "affiliation:river" && sample.draftCount == 4 && tie.local.contains("membership")
+    }
+    if sample.draftCount != 1 || !client.pending_key(s.c).is_empty() { return false }
+    if name == "group-saved" { return sample.revision == 2 && selected == "affiliation:river" }
+    if name == "group-roster" { return sample.revision == 2 && selected == "faction:watch" }
+    if sample.revision != 3 { return false }
+    if name == "group-links" || name.starts_with("group-back") { return selected == "session:twelve" }
+    let target = group_target(name)
+    if !target.is_empty() { return selected == target }
+    name == "group-return" && selected == "session:dawn"
+}
