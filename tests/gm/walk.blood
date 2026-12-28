@@ -7,6 +7,7 @@ priv enum Interaction {
     Click(ui.Id)
     Save(ui.Id,u64)
     Reverse(ui.Id,Direction,u64)
+    PlanButton(str)
     Press(ui.Id)
     Confirm(ui.Id,u64)
     Hover(ui.Id)
@@ -75,6 +76,11 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, action: Interaction) -> str
     defer r.restore_slot(index, move w)
     match action {
         .Click(id) => pointer(w, id, true)?
+        .PlanButton(label) => {
+            let button = plan_button(w.session.scene,label)?
+            if button.is_none() { fail issue("probe.plan-missing-$label") }
+            pointer(w,button,true)?
+        }
         .Save(id,_) | .Reverse(id,_,_) => pointer(w, id, true)?
         .Press(id) | .Confirm(id,_) => {
             let label = accessible(w.session.scene, id)
@@ -236,6 +242,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             !w.sh.screenshot("$directory/$name.png") { fail issue("probe.capture-$name") }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("history-") { history_scene(scene,name)? }
+        if name.starts_with("plan-") { plan_scene(scene,name)? }
         if name == "record-overlap" || name == "record-accepted" {
             let outcome = if name == "record-overlap" { "Finish the overlapping draft, then review again." }
                 else { "Change accepted · Saved" }
@@ -354,6 +361,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
     if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("history-") { return history_frame(s,observation) }
+    if name.starts_with("plan-") { return plan_frame(s,observation) }
     if name.starts_with("record-") { return check_record(s, observation) }
     if name == "records" { return s.tab == .Records && gmforms.selected(s.forms) == "npc:n7" }
     if name == "map" || name == "map-tools" || name == "map-narrow" {
@@ -461,21 +469,24 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             }
             if action is .Reverse(_,direction,target) { revision = target; witness = .Reverse(direction) }
             if action is .Confirm(_,target) { revision = target }
+            if action is .PlanButton("Apply to campaign") { revision += 1 }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
             let name = if action is .Capture(shot) { shot.clone() } else { "" }
             advance(mut r, mut s, mut link, mut channel, revision, duration, name, witness)?
             let sample = observe(mut r, s, input, name, directory)?
             if !name.is_empty() && !check_frame(s, sample) { fail issue("probe.state-$name") }
-            if name == "history-draft" {
+            if name == "history-draft" || name == "plan-draft" || name == "group-note" {
                 drafts = s.c.drafts.clone()
                 saved = .Some(client.input(s.c,s.active))
             }
-            if name.starts_with("history-") && (drafts != s.c.drafts || saved != .Some(client.input(s.c,s.active))) {
-                fail issue("probe.draft-$name")
-            }
-            if name == "group-note" {
-                drafts = s.c.drafts.clone()
-                saved = .Some(client.input(s.c,s.active))
+            if name.starts_with("history-") || name.starts_with("plan-") {
+                let .Some(expected) = saved.clone() else { fail issue("probe.missing-input") }
+                // Explicit command search changes only the route. Compare
+                // the full parked editor including its exact destination.
+                if name.starts_with("plan-") { expected.route = plan_route(name) }
+                if drafts != s.c.drafts || expected != client.input(s.c,s.active) {
+                    fail issue("probe.draft-$name")
+                }
             }
             if name == "group-incomplete" && saved != .Some(client.input(s.c,s.active)) { fail issue("probe.group-input") }
             if (name == "group-incomplete" || name == "group-item" || name == "group-resume") && drafts != s.c.drafts {

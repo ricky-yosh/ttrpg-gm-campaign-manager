@@ -69,6 +69,7 @@ priv fn record_ready(s: State, name: str) -> bool {
         let text = gmforms.card_text(s.forms, s.c)
         return !text.is_empty() && text != "Loading"
     }
+    if name.starts_with("plan-") { return plan_ready(s,name) }
     if review_frame(name) { return s.reverse is .Some(action) && !action.target.is_empty() }
     let target = group_target(name)
     if !target.is_empty() { return gmforms.selected(s.forms) == target }

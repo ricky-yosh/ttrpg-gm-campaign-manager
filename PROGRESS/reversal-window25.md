@@ -28,5 +28,5 @@ build to 285 source hashes, six binaries, driver, release manifest,
 same field with caret and anchor at 15. `driver2` passed 10/10.
 
 The visible route refused Linux. On an awake Mac repeat with
-`--trial gm-visible --case history-window`. Check [Plans](../docs/architecture/history.md#which-reversal-does-the-gm-confirm)
-and cleared stacks separately. These runs started with the player stopped.
+`--trial gm-visible --case history-window`. Repeat [Plans and clearing both stacks](plan-reversal25.md)
+separately. These runs started with the player stopped.

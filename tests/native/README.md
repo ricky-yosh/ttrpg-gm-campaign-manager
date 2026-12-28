@@ -98,7 +98,8 @@ an open window across a restart, the Mac helper, VoiceOver or projection.
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
-Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md).
+Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
+and `--case plan-history` for [Plans and clearing both stacks](../../PROGRESS/plan-reversal25.md).
 
 For [Watermill](mill_window.blood), compare the four `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
@@ -212,6 +213,10 @@ Use `--case history-window` to [review a reversal](../gm/reversals.blood)
 before the [regular CLI](reversals.blood) changes the head. Confirm
 while the window still shows the old revision. Inspect cancellation,
 the conflict, fresh review, the draft and the reopened owner separately.
+
+Use `--case plan-history` for the [Plans route](../gm/plan_history.blood).
+The [driver](plan_history.blood) races both confirmations and checks the
+two populated stacks before cleaning up in Settings.
 
 Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
 [Open the unsaved item](../gm/linked_save.blood) and return to the note.
