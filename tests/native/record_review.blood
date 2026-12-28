@@ -106,3 +106,22 @@ priv fn record_review_trial(root: str, host: ReviewHost) needs { OS, std.sys.Fs,
     assert t.state() == after.put("stacks",empty_history())
     assert t.stop().is_empty()
 }
+
+priv fn visit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(visible)).put("offscreen",flag(!visible)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    visible_steps(mut t,"visit-note",["visit-target","visit-writing","visit-card","visit-open-key","visit-open-back","visit-back-key"])
+    assert t.state() == before
+    visible_steps(mut t,"visit-pointer",["visit-select","visit-open-click","visit-back-click"])
+    assert t.state() == before
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == before.put("stacks",empty_history()) && t.stop().is_empty()
+}
