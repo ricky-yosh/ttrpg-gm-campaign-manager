@@ -25,8 +25,33 @@ corresponding instruction takes priority. The picker remains in More.
   the reference belongs to [proposed work](../docs/architecture/matrix.md#q41).
   The GM compares on one canvas with decisions in the inspector.
 
-Luna checked the layout and flagged keyboard access below the fold.
-The compact keyboard walk, native Mac comparison, VoiceOver and physical
-player checks are separate. No new publication path or acceptance status.
+## Can Tab reach the actions?
+
+At 940 × 680 with 2× text, Tab used to leave Review when the summary
+filled its viewport (`plans-sheet25f`). The [GM window](../pkg/desktop/plan_focus.blood)
+now scrolls to the requested control and rechecks the same focused host,
+editor, input and authority before moving focus. A disabled Apply has a
+readable reason and no Tab stop.
+
+- [Rune test](../pkg/desktop/plan_focus_tests.blood) on `c2f25837` passed
+  both directions through Review, New junction, New building, Set plot
+  and New brush. Check exact focus, visibility, draft and no request.
+  Six stale conditions blocked a delayed focus change. Use the
+  [graphics inputs](rune-linux.md#reproduce) with
+  `scripts/test.sh pkg/gmauthor pkg/gmstyle pkg/desktop`. See
+  `dec28/studio/plan-keys25-{long7,long8,wrap9}.log`. The first direct
+  run reported missing Linux WindowHost headers and failed the
+  `EV_FOCUS` assertion at line 88. The configured retest passed and
+  the wrapper passed 201/201.
+- In `dec28/visual/` compare `sheets/plans-ink25k.jpg` with
+  `plans-sheet25k/recording.mp4`. Luna checked the focused action
+  and the disabled reason (`plans-ink25k-review.md`). The 25-frame
+  sequence on `8c0272ce` uses
+  the same application code, before the longer form tests. The
+  offscreen fixture exercises the inner focus step. It does not test
+  the outer physical route guard.
+
+Native Mac comparison, VoiceOver, live IME and physical player checks
+remain open. No new publication path or acceptance status.
 
 Next → [Map review](../docs/architecture/map-apply.md) · [UI evidence](../docs/architecture/verification.md#ui-completion)
