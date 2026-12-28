@@ -54,10 +54,15 @@ distinguish Stop from a safety stop. No published frame was involved.
   `studio/stop25-{process1,confirm}.log` records both cases, 215 events
   and four matching captures. `studio/stop25-driver.log` passed ten
   tests and checked the Mac-only guards on Linux.
+- After [tab search](choices25.md#find-an-existing-tab), `run-Jn3fkbyR`
+  used `266152d5` in `gm-qual25`. `studio/tabs25-{process,confirm}.log`
+  checks the two cases, 233 source files, six binaries, driver,
+  manifest, 214 events and matching Watermill pixels. Stop beat
+  the first renewal. There were no content packets.
 
-All three runs used `scripts/test.sh --trial gm-offscreen --dev ../gm-join25/build/dev --release ../gm-join25/build/release`
-from `gm-upgrade` with the [matched processes](joined25.md) at `26fee729`.
-Find the manifests under `gm-upgrade/build/evidence/native/`. The wrapper
+The runs used `scripts/test.sh --trial gm-offscreen --dev ../gm-join25/build/dev --release ../gm-join25/build/release`
+from `gm-upgrade` or `gm-qual25` as indicated with the [matched processes](joined25.md) at `26fee729`.
+Find each manifest under the running workspace’s `build/evidence/native/`. The wrapper
 records the Git parent plus `dirty` before commit. The source checks and
 equal jj trees bind these results to the revisions above.
 

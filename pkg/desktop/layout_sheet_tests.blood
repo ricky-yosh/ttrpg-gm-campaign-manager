@@ -94,8 +94,17 @@ test "overflow opens a saved tab with its draft intact and Escape returns to the
     assert name.contains("Inn") && name.contains("Unsaved") && name.contains("Records") && !name.contains("not sent")
     assert scene.focused() == list.child(tab)
     scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    assert s.arrange.submit.is_some() && s.active != original
+    let hostInfo = s.hosts.entries[0]
+    provide { routing.Native } { assert capture_fields(mut s, hostInfo, scene, 100) }
+    scene.invalidate()
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
     assert s.active == original && s.c.drafts == drafts && gmlayout.editors(s.layout) == editors && !layout_pending(s)
+    // Model restore_input after the first layout of the selected tab.
+    let .Some(request) = s.hosts.focus.remove(original) else { fail mismatch() }
+    assert request.field == field && request.editor == original && request.text.is_empty()
+    scene.input_with(mut s, .Focus(request.field), command_view, command_input)
+    assert scene.focused() == field && s.c.drafts == drafts
     let trigger = tabs.child("tools").child("action")
     scene.input_with(mut s, .Focus(trigger), command_view, command_input)
     provide { routing.Native } { remember_origin(mut s, scene, trigger) }
@@ -563,4 +572,100 @@ test "an Escape sampled before a primary picker opens expires after the first vi
     on(mut s, move escape, mut cmds)
     assert s.arrange.panel is .Navigation && s.serial == serial && s.layout.tree == tree
     assert_held(s, mut held)
+}
+
+test "tab search filters saved captions, protects preedit and cannot activate a hidden or stale row" {
+    let s = editor_pair()?
+    let h = hold_display(mut s)?
+    let pane = gmlayout.current_pane(s.layout)
+    let first = s.active
+    let row = s.layout.tree.panes[0].tabs[0].clone()
+    let cmds = ui.Cmds.new<Msg>()
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let sheet = root.child("choices")
+    let search = sheet.child("filter")
+    let list = sheet.child("list")
+    let hit = list.child("tab-${row.id}")
+    let field = layout_parent(first).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(field), command_view, command_input)
+    scene.input_with(mut s, .Commit { text: "Secret", composed: false }, command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, field) }
+    let drafts = s.c.drafts.clone()
+    assert drafts.len() == 1
+    for kind in [gmlayout.Kind.Puzzle, .Records, .Settings, .Map] {
+        on(mut s, .Layout(.Add { pane, kind }), mut cmds)
+    }
+    let previous = s.active
+    assert gmlayout.binding(s.layout, previous).target == "map:m"
+    let original = s.layout.tree.clone()
+    let editors = gmlayout.editors(s.layout)
+    let other = list.child("tab-${s.layout.tree.panes[0].tabs[1].id}")
+    let open = root.child("heading").index(pane).child("tabs").child("more").child("action")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Activate(open), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == hit && scene.a11y.speak(search).contains("Search tabs")
+    let old = delayed_control(s, hit)?
+    assert old is .Native(_, event) && event is .Placement(visit, .PickTab { tab, editor }) &&
+        visit == layout_visit(s) && editor == first && tab == row.id
+    let opened = layout_visit(s)
+    assert s.active == previous && s.layout.tree == original
+    assert s.c.drafts == drafts
+    scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == search
+    scene.input_with(mut s, .Commit { text: "SECRET", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(hit).is_none() && scene.control(other).is_none() && scene.rect_of(list.child("empty")).is_some()
+    assert s.arrange.filter.value == "SECRET" && opened != layout_visit(s)
+    assert s.layout.tree == original && s.active == previous && s.c.drafts == drafts
+    on(mut s, move old, mut cmds)
+    assert s.arrange.submit.is_none() && s.layout.tree == original
+    assert s.active == previous && s.c.drafts == drafts
+    scene.input_with(mut s, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+    scene.input_with(mut s, .Commit { text: " iN", composed: false }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(hit).is_some() && scene.control(other).is_none()
+    let late = delayed_control(s, hit)?
+    let sameTurn = delayed_control(s, hit)?
+    scene.input_with(mut s, .Preedit { text: "ん", cursor_start: 0, cursor_end: 3 }, command_view, command_input)
+    // The runner can route a queued activation before its next input sample.
+    on(mut s, move sameTurn, mut cmds)
+    assert s.arrange.submit.is_some()
+    assert s.layout.tree == original && s.active == previous && s.c.drafts == drafts
+    provide { routing.Native } { remember_origin(mut s, scene, search) }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(hit).is_none() && !client.composing(s.c, first) && s.arrange.composing
+    on(mut s, move late, mut cmds)
+    assert s.arrange.submit.is_none() && s.active == previous && s.layout.tree == original && scene.eph.preedit is .Some(m) && m.field == search
+    scene.input_with(mut s, .Commit { text: "n ", composed: true }, command_view, command_input)
+    provide { routing.Native } { remember_origin(mut s, scene, search) }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(hit).is_some() && scene.control(other).is_none()
+    scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+    assert scene.focused() == hit
+    scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+    assert s.active == previous && s.arrange.submit.is_some()
+    let hostInfo = s.hosts.entries[0]
+    provide { routing.Native } { assert capture_fields(mut s, hostInfo, scene, 100) }
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !layout_pending(s) && s.active == first && gmlayout.editors(s.layout) == editors
+    assert s.c.drafts == drafts && scene.rect_of(field).is_some()
+    assert_held(s, mut h)
+    scene.input_with(mut s, .Activate(open), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(hit).is_some() && scene.control(other).is_some()
+    scene.input_with(mut s, .Key { key: .Escape }, command_view, command_input)
+    assert !layout_pending(s) && s.active == first && s.c.drafts == drafts
+    assert_held(s, mut h)
 }

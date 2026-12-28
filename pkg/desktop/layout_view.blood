@@ -192,6 +192,7 @@ priv struct TabStrip {
     first: u64,
     count: u64,
     width: f32,
+    overflow: f32,
 }
 
 priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
@@ -201,7 +202,16 @@ priv fn layout_strip(p: gmlayout.Pane, t: gmstyle.Theme, w: f32) -> TabStrip {
     for i in 0..p.tabs.len() {
         if p.tabs[i].editor == p.active { first = (i + 1).saturating_sub(count) }
     }
-    TabStrip { first, count, width: std.num.min(148.0 * t.scale, room / std.num.max(1.0, count.to_f32())) }
+    // Keep the same visible tabs. Show the count when it fits without
+    // evicting a close control or desynchronizing drag hit testing.
+    let slots = std.num.max(1.0, count.to_f32())
+    let extra = std.num.max(0.0, 78.0 * t.scale - t.control)
+    let full = count < p.tabs.len() && room - extra >= slots * 128.0 * t.scale
+    let allowed = if full { room - extra } else { room }
+    TabStrip {
+        first, count, width: std.num.min(148.0 * t.scale, allowed / slots),
+        overflow: if full { t.control + extra } else { t.control },
+    }
 }
 
 // A previously wide monitor may have held more panes. Keep every tab
@@ -300,8 +310,18 @@ priv fn layout_tabs(s: State, t: gmstyle.Theme, p: gmlayout.Pane, r: gmlayout.Re
     gmstyle.icon(mut v, t, "new", "plus", "New tab", false, t.control, .Layout(.Menu(.NewTab(p.id))))
     v.space()
     if strip.count < p.tabs.len() {
-        gmstyle.icon(mut v, t, "more", "chevron.down", "All ${p.tabs.len()} tabs", false, t.control,
-            .Layout(.Menu(.Tabs(p.id))))
+        let label = "${p.tabs.len() - strip.count} more"
+        let name = "$label · All ${p.tabs.len()} tabs"
+        let menu = Msg.Layout(.Menu(.Tabs(p.id)))
+        if strip.overflow > t.control {
+            let chip = v.open_stack("more", ui.Box.fixed(strip.overflow, t.control))
+            gmstyle.action(mut v, t, "action", label, gmstyle.Control {
+                role: .Tool, w: .Fill, h: .Fill, name,
+            }, move menu)
+            v.end(move chip)
+        } else {
+            gmstyle.icon(mut v, t, "more", "chevron.down", name, false, t.control, move menu)
+        }
         pane_tools(mut v, t, "tools", active, current)
     } else if current {
         pane_tools(mut v, t, "tools", active, current)

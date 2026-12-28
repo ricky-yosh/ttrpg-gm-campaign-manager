@@ -52,8 +52,8 @@ tab group, ratio readout and dirty marker at 1180 × 760 and 940 × 600.
 Close uses the smaller window with 1× and 2× text. Use `sheets/tabs-*-b`. The earlier draft sheets confused
 still numbers with motion IDs. The corrected prompt names the committed
 record. Its footer placement still differs from [UX-59](../docs/design/ux-workspaces.md#ux59).
-The overflow still shows the trigger. Exercise [UX-61](../docs/design/ux-workspaces.md#ux61)
-through opening, choosing an existing tab and returning to its draft.
+The first overflow capture stopped at the trigger. See the [UX-61 retake](choices25.md#find-an-existing-tab)
+for opening, filtering and returning to the draft.
 
 ## Combined walkthrough
 
