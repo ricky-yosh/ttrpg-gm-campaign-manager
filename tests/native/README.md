@@ -18,7 +18,7 @@ scripts/test.sh --trial render --case offer-label
 scripts/test.sh --trial proposals --case recovery
 scripts/test.sh --trial service --case fog-pages
 scripts/test.sh --trial service --case read-cut --case access-cut --case access
-scripts/test.sh --trial service --case map-art
+scripts/test.sh --trial service --case placement-cut --case access-cut --case map-art --case read-cut
 scripts/test.sh --trial service --case stroke-pixels
 scripts/test.sh --trial service --case stroke-fork
 scripts/test.sh --trial service --case preview
@@ -53,7 +53,7 @@ smoke and distribution checks to this checkout’s own builds.
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
 | [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
 | [proposals](proposals.blood) | Ordinary record offers, trusted field decisions, [control loss](../../PROGRESS/proposal-loss25.md), owner restart, rollback and lost replies |
-| [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [independent readers](read_cut.blood), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
+| [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [independent readers](read_cut.blood), [placement retries](../../PROGRESS/placement-cut25.md), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
 | [diagnostics](diagnostics.blood), [collection](collection.blood) | Offline records and partial artwork cleanup |
 | [reveal](reveal.blood), [render](render.blood) | Ordered [receiver](capture.blood) events and public pixels |

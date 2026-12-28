@@ -213,6 +213,13 @@ test "Sea Glass group switch fits beside draft actions at large text and retains
     assert a.s.group.contains("session:s") && !a.sent && a.c.cache.cursor == 1
 }
 
+// Access.speak substitutes question marks for non-ASCII bytes.
+priv fn card_label(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = scene.a11y.node(id) else { return "" }
+    let start = node.label_at.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+}
+
 test "Sea Glass compares a short NPC conflict without scrolling past the decision" {
     let a = fixture()?
     let id = "npc:ash"
@@ -241,10 +248,20 @@ test "Sea Glass compares a short NPC conflict without scrolling past the decisio
     let original = comparison.child("original")
     let draft = comparison.child("draft")
     let incoming = comparison.child("incoming")
+    let .Some(held) = client.draft(a.c,a.s.editor,id) else { fail invalid() }
+    assert held.base.version == "2" && held.incoming is .Some(next) && next.version == "3"
+    assert card_label(scene,original.child("title")) == "Saved base · v2"
+    assert card_label(scene,incoming.child("title")) == "Incoming · v3"
     assert scene.a11y.speak(original.child("field/text")).contains("Old Watermill")
+    assert !scene.a11y.speak(original.child("field/text")).contains("Changed")
     assert scene.a11y.speak(draft.child("field/text")).contains("East Ferry")
     assert scene.a11y.speak(incoming.child("field/text")).contains("West Ferry")
     for group in [draft, incoming] {
+        assert card_label(scene,group.child("field/text")).starts_with("Changed · Private notes · ")
+        assert scene.a11y.speak(group.child("field/name")).contains("Mara Venn")
+        assert !scene.a11y.speak(group.child("field/name")).contains("Changed")
+    }
+    for group in [original, draft, incoming] {
         let .Some(index) = scene.slab.shown.find(group) else { fail invalid() }
         assert scene.slab.shown.style[index].bg == gmstyle.appearance(a.s.theme, .Inset).bg
     }
@@ -380,11 +397,16 @@ priv fn reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id, target: ui
 }
 
 test "Sea Glass narrow conflict retains the reason and reaches each choice at twice the text size" {
+    narrow_conflict("West Ferry")?
+    narrow_conflict(std.text.repeat("The river rises after dark at the West Ferry. ", 8))?
+}
+
+priv fn narrow_conflict(west: str) fails { contract.Problem, std.NotFound } {
     let a = fixture()?
     let id = "npc:ash"
     local(mut a, .Open(id.clone()))?
     local(mut a, type_text("text", "East Ferry"))?
-    feed(mut a, id, std.json.encode(model.Prep { name: "Ash", text: "West Ferry" }))?
+    feed(mut a, id, std.json.encode(model.Prep { name: "Ash", text: west.clone() }))?
     let drafts = a.c.drafts.clone()
     let scene = ui.Scene.open<Msg>(768, 320.0, 540.0)
     defer scene.close()
@@ -419,6 +441,11 @@ test "Sea Glass narrow conflict retains the reason and reaches each choice at tw
     let .Some(local) = scene.rect_of(cards.child("draft")) else { fail invalid() }
     let .Some(incoming) = scene.rect_of(cards.child("incoming")) else { fail invalid() }
     assert local.y >= original.bottom() && incoming.y >= local.bottom()
+    let notes = cards.child("incoming").child("field/text")
+    let .Some(wrapped) = scene.rect_of(notes) else { fail invalid() }
+    assert wrapped.x >= incoming.x && wrapped.right() <= incoming.right() && wrapped.bottom() <= incoming.bottom()
+    if west.len() > 100 { assert wrapped.h > 540.0 }
+    assert card_label(scene, notes) == "Changed · Private notes · $west"
     let choices = body.child("decisions")
     let rebase = choices.child("rebase")
     reveal(mut scene, mut a, body, choices.child("duplicate"))?
@@ -820,4 +847,79 @@ test "J1-G.2 a long linked failure can scroll to every action while the field st
     let .Some(infoEnd) = scene.rect_of(status.child("issue")) else { fail invalid() }
     assert infoEnd.bottom() <= bounds.bottom() && scene.focused() == field
     assert !a.sent && a.c.drafts == draft
+}
+
+test "Sea Glass compares an empty field separately from a missing link" {
+    let a = fixture()?
+    let id = "npc:ash"
+    feed(mut a,id,std.json.encode(model.Prep { name:"Mara", text:"Old Watermill", links:["npc:fern"] }))?
+    local(mut a,.Open(id.clone()))?
+    local(mut a,type_text("text","East, "))?
+    feed(mut a,id,std.json.encode(model.Prep { name:"Mara", publicAlias:"Ferry guide" }))?
+    let keep = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(1024,1280.0,820.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut a.s,gmstyle.sea_glass(gmstyle.Preferences { reduced:true }),1280.0,820.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let record = records_root().child(id)
+    let actions = record.child("status").child("actions")
+    scene.input_with(mut a,.Activate(actions.child("compare")),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let cards = record.child("body").child("comparison")
+    let base = cards.child("original")
+    let next = cards.child("incoming")
+    assert card_label(scene,base.child("field/publicAlias")) == "Public alias · (empty)"
+    assert card_label(scene,next.child("field/text")) == "Changed · Private notes · (empty)"
+    assert card_label(scene,next.child("field/publicAlias")) == "Changed · Public alias · Ferry guide"
+    assert card_label(scene,next.child("link/npc:fern")) == "Removed · Linked · npc:fern"
+    assert scene.rect_of(base.child("field/publicLabel")).is_none()
+    assert scene.a11y.node(actions.child("save")) is .Some(item) && (item.flags & ui.DISABLED) != 0
+    assert a.s.comparing && a.c.drafts == keep && !a.sent && a.c.cache.cursor == 3
+}
+
+test "Sea Glass compares a removed empty field with its name and value" {
+    let base = VersionRows {}
+    base.values.insert("field/publicAlias","")
+    let next = VersionRows {}
+    next.values.insert("link/npc:fern","Linked · npc:fern")
+    let scene = ui.Scene.open<Msg>(256,760.0,450.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true })
+    let _ = scene.step_with(base,mut host,ui.OutlineText {},{ saved, mut v =>
+        let heading = VersionHeading { key:"incoming",title:"Incoming · v3" }
+        let root = v.open_col("root",ui.Box.fill())
+        defer v.end(move root)
+        snapshot(t,heading,saved,next,[],mut v)
+    })
+    let card = ui.key("root").child("incoming")
+    assert card_label(scene,card.child("field/publicAlias")) == "Removed · Public alias · (empty)"
+    assert card_label(scene,card.child("link/npc:fern")) == "Added · Linked · npc:fern"
+}
+
+test "Sea Glass distinguishes absent and unreadable versions without fabricating a difference" {
+    let base = version_rows("npc:ash",std.json.encode(model.Prep { name:"Ash", text:"Prior value" }))
+    let absent = version_rows("npc:ash","null")
+    let unreadable = version_rows("npc:ash","{invalid")
+    let scene = ui.Scene.open<Msg>(256,760.0,450.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true })
+    let _ = scene.step_with(base,mut host,ui.OutlineText {},{ saved, mut v =>
+        let root = v.open_col("root",ui.Box.fill())
+        defer v.end(move root)
+        snapshot(t,VersionHeading { key:"draft",title:"My draft" },saved,absent,[],mut v)
+        snapshot(t,VersionHeading { key:"incoming",title:"Incoming · v3" },saved,unreadable,[],mut v)
+    })
+    let mine = ui.key("root").child("draft")
+    let next = ui.key("root").child("incoming")
+    assert card_label(scene,mine.child("absent")) == "Absent"
+    assert card_label(scene,next.child("missing")) == "Unavailable"
+    for group in [mine,next] {
+        for key in base.values.keys_view() {
+            assert scene.a11y.node(group.child(key)).is_none()
+        }
+    }
 }

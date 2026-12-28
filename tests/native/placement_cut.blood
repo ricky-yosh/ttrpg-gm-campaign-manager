@@ -1,0 +1,194 @@
+namespace trial;
+
+// The caller may move just this one placement. Each input is separately
+// authorized, including the source version. No inverse or publication grant.
+priv fn move_scope(params: J) -> J {
+    let rights = art_requirements("placement.move")
+    rights.append_cloned(["catalog","receipt.get"])
+    let id = params.text("id")
+    let rules: Vec<J> = [access_rule("receipt.get",id)]
+    for field in ["x","y"] { rules.push(access_rule("placement.move",id).s("field",field)) }
+    for input in params.get("expected").keys() {
+        rules.push(access_rule("record.read",input))
+        if input.starts_with("source:") {
+            rules.push(access_rule("media.use",input).s("version",params.get("expected").text(input)))
+        }
+    }
+    obj().put("capabilities",words(rights)).put("rules",array(rules))
+}
+
+priv fn refuse_move(t: Trial, proof: J, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let caps = strings(proof.get("capabilities"))
+    for request in [params.clone(),params.n("x",32)] {
+        let _ = audit_cli(t,art_alias("placement.move",request,t.root),proof.raw(),caps,"access.denied")
+    }
+    let _ = audit_cli(t,["receipt",params.text("key")],proof.raw(),caps,"access.denied")
+}
+
+priv fn move_missing(mut t: Trial, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let requested = move_scope(params)
+    let required = requested.get("rules").list()
+    let denials: Vec<J> = []
+    for rule in required {
+        if rule.text("operation") == "receipt.get" { continue }
+        let rules = required.clone()
+        rules.retain { entry => entry != rule }
+        assert rules.len()+1 == required.len()
+        let reduced = requested.put("rules",array(rules))
+        if rule.text("operation") == "media.use" {
+            // A sole media.use capability without a target is malformed.
+            // Also remove the capability and try a valid but stale version.
+            t.control.deny("access.grant",reduced,"invalid.params")
+            let caps = strings(requested.get("capabilities"))
+            caps.retain { name => name != "media.use" }
+            denials.push(reduced.put("capabilities",words(caps)))
+            let version = decimal(rule.text("version"))
+            assert version > 1
+            rules.push(rule.s("version","${version-1}"))
+            denials.push(requested.put("rules",array(rules)))
+        } else { denials.push(reduced) }
+    }
+    assert denials.len() == 9
+    for scope in denials {
+        let grant = t.control.call("access.grant",scope)
+        let proof = grant.get("binding")
+        let p = t.ordinary()
+        let _ = p.call("hello",proof)
+        denied(mut p,"placement.move",params)
+        let _ = audit_cli(t,art_alias("placement.move",params,t.root),proof.raw(),strings(proof.get("capabilities")),"access.denied")
+        let _ = t.control.call("access.revoke",grant.only(["caller"]))
+        expect_closed(p,"\n")
+        p.close()
+    }
+    event("placement-inputs",obj().n("denials",denials.len()))
+}
+
+// Control for the committed-but-unread order. The proof stays live
+// while an ordinary CLI recovers the exact result of the lost reply.
+priv fn retry_placement(mut t: Trial, proof: J, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let head = t.editor.get("state.head")
+    let before = art_rows(mut t)
+    let history = t.editor.get("history.status")
+    let activity = t.editor.get("activity.list")
+    let request = params.s("key","recover").n("x",34).n("y",28)
+        .put("expected",params.get("expected").s("placement:red",head.text("revision")))
+    let capabilities = strings(proof.get("capabilities"))
+    let peer = t.ordinary()
+    let _ = peer.call("hello",proof)
+    let _ = peer.send_request("placement.move",request,"unread")
+    let until = now()+10000
+    while t.editor.get("state.head") == head {
+        assert now() < until
+        OS.sleep(1)
+    }
+    peer.close()
+
+    let revision = "${decimal(head.text("revision"))+1}"
+    let receipt = receipt_expected("recover",revision,["placement:red"])
+    let args = art_alias("placement.move",request,t.root)
+    assert audit_cli(t,args,proof.raw(),capabilities,"") == receipt
+    let check = t.ordinary()
+    let _ = check.call("hello",proof)
+    assert check.call("receipt.get",by_key("recover")).get("receipt") == receipt
+    assert check.call("placement.move",request) == receipt
+    let changed = request.n("x",35)
+    let _ = refused(mut check,"placement.move",changed,"conflict.key")
+    let _ = audit_cli(t,art_alias("placement.move",changed,t.root),proof.raw(),capabilities,"conflict.key")
+    assert check.call("receipt.get",by_key("recover")).get("receipt") == receipt
+    check.close()
+
+    assert t.editor.get("state.head") == head.s("revision",revision)
+    let moved = before.get("placement:red").n("x",34).n("y",28)
+    assert art_rows(mut t) == before.put("placement:red",moved)
+    let undo = strings(history.get("undo"))
+    undo.push("recover")
+    assert t.editor.get("history.status") == stacks(undo,[])
+    let keys = strings(activity.get("groups").column("key"))
+    keys.push("recover")
+    let latest = t.editor.get("activity.list")
+    assert !latest.yes("more") && latest.get("groups").column("key") == words(keys)
+    event("placement-retry",obj().s("revision",revision).n("effects",1))
+}
+
+// Exercise a private artwork move on an unrelated map while two
+// synthetic clues supply a paused frame and a separately reviewed Next.
+priv fn placement_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let white = asset(128,128,"ffffff")
+    white.upload(mut t.data)
+    let map = obj().s("name","Ford").n("width",128).n("height",128).s("image",white.digest)
+    let rows = clue_rows(mut t).put("map:mill",map)
+    t.disconnect()
+    t.ensure_editor()
+    let versions = t.control.call("record.eligibility",seed_edit(t.binding,"seed",rows)).get("versions")
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let red = unhex(asset(16,16,"ff0000").data)
+    admit_source(mut t,mut versions,"source:red","",red,red,16,16)
+    art_step(mut t,mut versions,"layer.create","mill",mill_layer("layer:mill","artwork","Watermill"),[])
+    let placed = on_mill("placement:red").s("parent","layer:mill").s("source","source:red").n("x",8).n("y",8)
+    art_step(mut t,mut versions,"placement.place","red",placed,[])
+
+    let before = art_rows(mut t)
+    let head = t.editor.get("state.head")
+    let activity = t.editor.get("activity.list")
+    let previous = t.editor.get("history.status")
+    let body = on_mill("placement:red").n("x",30).n("y",24)
+    let change = art_request(t,versions,"shift",body,["layer:mill","source:red"])
+    let staged = publish_and_pause(mut t)
+    let proof = staged.only(["generation","stage","digest"])
+    let held = t.control.call("presenter.review",proof)
+    assert held.yes("reviewed") && !held.yes("stale") && held.text("mode") == "paused"
+    move_missing(mut t,change)
+    assert t.status() == held
+    t.quiet()
+    let revoked: Vec<J> = []
+    let scoped = move_scope(change)
+    for lost in [false,true] {
+        let grant = t.control.call("access.grant",scoped)
+        let binding = grant.get("binding")
+        let key = change.text("key")
+        let next = decimal(head.text("revision")) + 1
+        let prior = revoke_frame(mut t,grant,"placement.move",change,lost)
+        assert prior+1 == next
+        revoked.push(binding.clone())
+        refuse_move(t,binding,change)
+        assert t.status() == held
+        t.quiet()
+        if lost {
+            assert t.editor.get("state.head") == head.s("revision","$next")
+            let moved = before.get("placement:red").n("x",30).n("y",24)
+            assert art_rows(mut t) == before.put("placement:red",moved)
+            let keys = strings(activity.get("groups").column("key"))
+            keys.push(key.clone())
+            let latest = t.editor.get("activity.list")
+            assert !latest.yes("more") && latest.get("groups").column("key") == words(keys)
+            let undo = strings(previous.get("undo"))
+            undo.push(key.clone())
+            assert t.editor.get("history.status") == stacks(undo,[])
+            t.editor.deny("receipt.get",by_key(key),"access.denied")
+        } else {
+            assert t.editor.get("state.head") == head && t.editor.get("activity.list") == activity
+            assert t.editor.get("history.status") == previous && art_rows(mut t) == before
+            assert t.editor.call("receipt.get",by_key(key)) == obj().put("receipt",J {})
+        }
+        event("placement-cut",obj().put("committed",flag(lost)).s("revision",t.editor.get("state.head").text("revision")))
+    }
+    let fresh = t.control.call("access.grant",scoped).get("binding")
+    refuse_move(t,fresh,change)
+    retry_placement(mut t,fresh,change)
+    assert t.status() == held
+    t.preview(proof,plane(B,2))
+    t.quiet()
+    t.end_view()
+    let saved = art_rows(mut t)
+    let effects = t.editor.get("activity.list")
+    let current = t.editor.get("state.head")
+    assert t.stop().is_empty()
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted") && t.status().text("mode") == "stopped"
+    for old in revoked { refuse_move(t,old,change) }
+    refuse_move(t,fresh,change)
+    assert t.editor.get("state.head") == current && t.editor.get("activity.list") == effects
+    assert art_rows(mut t) == saved && t.editor.get("history.status") == empty_history()
+    event("placement-reopened",obj().s("revision",current.text("revision")))
+}
