@@ -192,8 +192,10 @@ Check the [label](../../PROGRESS/link25.md#keyboard-contrast) and
 Verify that Escape removes the description and card without moving keyboard
 focus. [Prove the linked draft blocks review](../../PROGRESS/review25.md).
 Save that note explicitly, type in an unrelated session and review again.
-Accept once, then return to the second draft and check its caret. Reopen
-with a fresh owner and retry. The same inputs run on Linux with
+Accept once, then return to the second draft and check its caret.
+Read [The Last Ferry](../../PROGRESS/ferry25.md), cross onto the mill card,
+leave, preview the thread and dismiss. Return to the draft again.
+Reopen with a fresh owner and retry. The same inputs run on Linux with
 `scripts/test.sh --trial gm-offscreen --case record-review`. Use
 `scripts/test.sh --trial proposals --case record-review` on either host
 for the owner-only missing guard, receipt and duplicate decision.

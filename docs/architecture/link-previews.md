@@ -1,6 +1,6 @@
 # How can the GM preview a linked record?
 
-[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted.** [Mounted Linux evidence](../../PROGRESS/review25.md) covers the saved NPC. Mac verification remains open.
+[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted.** [Mounted Linux evidence](../../PROGRESS/review25.md) covers the saved NPC. [The Last Ferry](../../PROGRESS/ferry25.md) adds the location and thread. Mac verification remains open.
 
 While running a session, the GM can check a [linked record](matrix.md#q05)
 without leaving the sentence. In [design 29](../design/README.md#d29),

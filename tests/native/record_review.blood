@@ -5,8 +5,10 @@ namespace trial;
 priv fn review_fixture() -> J {
     obj().put("session:twelve",linked("The Midnight Crossing","npc:mara"))
         .put("session:dawn",named("Morning passage"))
-        .put("session:ferry",linked("The Last Ferry","npc:mara"))
-        .put("location:mill",named("Old Watermill"))
+        .put("session:ferry",named("The Last Ferry").s("text","Old Watermill · thread:missing")
+            .put("links",words(["location:mill","thread:missing"])))
+        .put("thread:missing",named("The missing apprentice").s("text","At the jetty"))
+        .put("location:mill",named("Old Watermill").s("text","River district"))
         .put("npc:mara",linked("Mara Venn","location:mill").s("text","Miller"))
         .put("npc:twin",named("Mara Venn").s("text","Sailor"))
 }
@@ -86,6 +88,12 @@ priv fn record_review_trial(root: str, host: ReviewHost) needs { OS, std.sys.Fs,
     let lookup = offer.only(["offer"])
     let decided = t.cli("proposal.get",lookup)
     assert decided.text("outcome") == "accepted" && decided.text("target") == "npc:mara"
+    if window {
+        visible_steps(mut t,"record-ferry",["record-ferry","record-mill","record-mill-parked",
+            "record-left","record-thread","record-exit","record-back"])
+        // No edit, history operation or submission accompanied the visit.
+        assert t.state() == after && t.cli("proposal.get",lookup) == decided
+    }
     assert t.stop().is_empty()
     t.window_probe = false
     t.mode = .Release
