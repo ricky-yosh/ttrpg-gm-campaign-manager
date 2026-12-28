@@ -4,6 +4,7 @@ Package {
     deps: [
         Dep { name: "client" },
         Dep { name: "contract" },
+        Dep { name: "gmstyle" },
         Dep { name: "gmview" },
         Dep { name: "maps" },
         Dep { name: "roads" },

@@ -22,6 +22,7 @@ Start with [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md),
 | Can a retrace change a saved tile? | [Stroke oracle](stroke25.md) |
 | Can overpainting clear private input? | [Terrain at a tile boundary](seam25.md) |
 | Which change did the GM approve? | [Undo and Redo before sync](reversal-window25.md) |
+| How does a short Map show a private review? | [Plans inspector](plan-inspector25.md) |
 | Does Undo restore a stale review? | [Watermill publication and private layers](layers25.md) |
 | Can overlapping PNGs survive a restored copy? | [Source and player bytes](overlap25.md) |
 | What passed on both x86-64 Linux targets? | [Blood 0.0.25](joined25.md) · [Earlier baseline](linux-native.md) |
