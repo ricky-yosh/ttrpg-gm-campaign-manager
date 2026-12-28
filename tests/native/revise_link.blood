@@ -1,0 +1,43 @@
+namespace trial;
+
+// Keep each incoming edit independent. All three edits cross the normal
+// CLI and one live owner while the GM window is waiting at a checkpoint.
+priv fn revise_trial(root: str, name: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let source = named("The Midnight Crossing")
+    let target = named("Mara Venn").s("text","Miller")
+    let fixture = obj().put("session:twelve",source.put("links",words(["npc:mara"]))).put("npc:mara",target)
+    let (before,_,_) = t.seed(fixture,["linksnpc:mara"])
+    visible_steps(mut t,name,["$name-note","$name-card"])
+    assert t.state() == before
+    let change = obj()
+    let expected = guards(["npc:mara"],"1")
+    let refs: Vec<str> = []
+    if name == "link-rename" {
+        change = change.put("npc:mara",target.s("name","Mara River"))
+    } else {
+        assert name == "link-unlink" || name == "link-delete"
+        change = change.put("session:twelve",source)
+        expected = expected.s("session:twelve","1")
+        refs.push("linksnpc:mara")
+        if name == "link-delete" {
+            change = change.put("npc:mara",J {})
+            expected = expected.s("linksnpc:mara","1")
+        }
+    }
+    let command = edit(t.binding,name,expected,change).s("actor","agent")
+    let (after,_) = t.commit(before,"campaign.edit",command,with_references(change,refs))
+    visible_steps(mut t,"link-changed",["$name-update","$name-typed"])
+    assert t.state() == after && t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    let reopened = t.state()
+    assert reopened == after.put("stacks",empty_history())
+    assert !reopened.raw().contains("Wait here")
+    event("incoming-link",obj().s("case",name).s("fixture",sha(ordered(fixture).raw()))
+        .put("visible",flag(visible)).s("revision",reopened.get("head").text("revision")))
+    assert t.stop().is_empty()
+}

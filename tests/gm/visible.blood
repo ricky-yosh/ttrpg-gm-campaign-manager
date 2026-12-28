@@ -28,6 +28,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
     let first = wire.parse_request(ipc.read(mut driver, 20000)?)?
     let phases = if first.method == "window.record-preview" { record_walk() }
         else if first.method == "window.visit-note" { visit_walk() }
+        else if revising(first.method) { revise_walk(first.method) }
         else if first.method == "window.group-note" { linked_save_walk() }
         else if first.method == "window.history-draft" { reversal_walk() }
         else if first.method == "window.turn-start" { initiative_walk() }

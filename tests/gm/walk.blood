@@ -368,6 +368,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
             let canvas = layout_parent(s.active).child("workspace").child("map").child("panel").child("canvas")
             replay_ink(w.sh,scene,canvas)?
         }
+        if name.starts_with("link-") { revise_scene(scene,name)? }
         if name.starts_with("visit-") { visit_scene(scene,name)? }
         if name.starts_with("group-") { group_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
@@ -510,6 +511,7 @@ priv fn advance(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut link: gmdata.L
 
 priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     let name = observation.frame
+    if name.starts_with("link-") { return revise_frame(s,observation) }
     if name.starts_with("visit-") { return visit_frame(s,observation) }
     if name.starts_with("group-") { return linked_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
@@ -690,6 +692,18 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 if saved != .Some(client.input(s.c,4)) || drafts != s.c.drafts { fail issue("probe.workspace-input-$name") }
                 if name == "space-map" { camera = .Some(gmmap.bookmark(s.board)) }
                 if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
+            }
+            if name.starts_with("link-") {
+                if name.ends_with("-note") {
+                    saved = .Some(client.input(s.c,4))
+                    drafts = s.c.drafts.clone()
+                }
+                let .Some(now) = client.draft(s.c,4,"session:twelve") else { fail issue("probe.local-$name") }
+                if drafts.len() != 1 || drafts.values_view()[0].base != now.base { fail issue("probe.base-$name") }
+                let local = drafts.values_view()[0].local
+                if name.ends_with("-typed") {
+                    if local.replace("Wait here","Wait here.") != now.local { fail issue("probe.typed-$name") }
+                } else if local != now.local || saved != .Some(client.input(s.c,4)) { fail issue("probe.parked-$name") }
             }
             if name == "visit-writing" {
                 saved = .Some(client.input(s.c,s.active))
