@@ -156,3 +156,80 @@ priv fn check_dock(s: State, name: str, original: Option<gmlayout.Tree>) fails {
     }
     if s.layout.tree != t { fail issue("probe.dock-tree-$name") }
 }
+
+// A fresh GM process opens the original synthetic package. Do not
+// recreate tabs or select a record before observing the restored tree.
+priv fn restart_walk() -> Vec<WalkPhase> {
+    let nav = ui.key("root").child("arrangement").child("nav-frame").child("navigation")
+    [ WalkPhase { name:"restore-layout", actions:[
+        .Until(1), .Capture("restore-prep"),
+        .Click(nav.child("space-1").child("action")), .Capture("restore-notes"),
+        .Click(nav.child("space-5").child("action")), .Capture("restore-back"),
+    ] } ]
+}
+
+// Compare mounted bodies in stable editor order at the adapter's 1/16 pt resolution.
+priv fn restore_geometry(scene: ui.Scene<Msg>) -> Vec<u64> fails { contract.Problem } {
+    let bounds: Vec<u64> = []
+    for editor in [8u64,11,15,34] {
+        let .Some(b) = scene.rect_of(layout_parent(editor)) else { fail issue("probe.restore-rect") }
+        if b.x < 0.0 || b.y < 0.0 || b.w <= 0.0 || b.h <= 0.0 { fail issue("probe.restore-area") }
+        for value in [b.x,b.y,b.w,b.h] { bounds.push((value*16.0).to_u64()) }
+    }
+    bounds
+}
+
+priv fn restart_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let note = name == "restore-notes"
+    if scene.rect_of(layout_parent(4)).is_some() != note ||
+        scene.rect_of(layout_parent(34)).is_some() == note { fail issue("probe.restore-space") }
+    if note {
+        let tab = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("tab-3")
+        if !scene.a11y.speak(tab).contains("The Midnight Crossing") { fail issue("probe.restore-title") }
+        let typed = workspace_note()
+        for field in scene.slab.v.fields {
+            if field.id != typed { continue }
+            if field.value_len != 0 { fail issue("probe.restore-draft") }
+            return
+        }
+        fail issue("probe.restore-note")
+    }
+    let .Some(left) = scene.rect_of(layout_parent(8)) else { fail issue("probe.restore-map") }
+    let .Some(editor) = scene.rect_of(layout_parent(34)) else { fail issue("probe.restore-records") }
+    let .Some(top) = scene.rect_of(layout_parent(15)) else { fail issue("probe.restore-top") }
+    let .Some(bottom) = scene.rect_of(layout_parent(11)) else { fail issue("probe.restore-bottom") }
+    if left.w <= 0.0 || left.h <= 0.0 || editor.w != left.w || editor.x != left.x ||
+        editor.y <= left.bottom() || editor.h <= 0.0 || left.right() >= top.x ||
+        top.x != bottom.x || top.w != bottom.w || top.bottom() >= bottom.y ||
+        scene.control(workspace_search(34)).is_none() { fail issue("probe.restore-bounds") }
+}
+
+priv fn restart_frame(s: State, sample: WalkObservation) -> bool {
+    let tree = s.layout.tree
+    let note = sample.frame == "restore-notes"
+    if !s.safe || !s.ctrl.trusted || !client.ready(s.c) || s.layoutScope.is_empty() ||
+        !sample.windowFocused || sample.player != "stopped" || sample.revision != 1 ||
+        sample.draftCount != 0 || s.table.current != stopped() || s.table.route.is_some() ||
+        s.table.inspect.is_some() || s.press.is_some() || s.ordinary.is_some() || s.privateCall.is_some() ||
+        s.layout.focus || s.layout.maximized != 0 || layout_pending(s) || s.hosts.entries.len() != 1 ||
+        tree.spaces.len() != 2 || tree.spaces[0].name != "World" || tree.spaces[1].name != "Prep" ||
+        tree.spaces[1].icon != .Book || tree.next != 37 || tree.panes.len() != 5 || tree.splits.len() != 3 ||
+        tree.panes[0].tabs.len() != 8 || tree.panes[0].active != 4 || tree.panes[4].active != 34 ||
+        tree.spaces[1].active != 35 || tree.splits[2].first != 6 || tree.splits[2].second != 35 ||
+        s.tab != .Records || s.unavailable || !client.input(s.c,34).search.is_empty() ||
+        gmlayout.binding(s.layout,4).target != "session:twelve" { return false }
+    if note { return tree.current == 1 && s.active == 4 && gmforms.selected(s.forms) == "session:twelve" }
+    tree.current == 5 && s.active == 34 && gmforms.selected(s.forms).is_empty()
+}
+
+// A fresh offscreen or visible shell must actually install what the
+// first process wrote. Rechecking the file on its own would miss a reset.
+priv fn check_saved_tree(s: State) needs { std.sys.Env, std.os.Libc, vault.Native } fails { contract.Problem } {
+    if s.layoutScope != layout_scope(s.layoutIdentity,s.ctx.campaign,s.ctx.epoch) {
+        fail issue("probe.restore-scope")
+    }
+    let restored = layout_read(diagnostics.state_root(),s.layoutScope) catch {
+        std.os.Errno { .. } => fail issue("probe.restore-read")
+    }
+    if restored.tree != s.layout.tree { fail issue("probe.restore-tree") }
+}

@@ -45,6 +45,11 @@ priv fn gm_frame(item: J) -> J needs { std.sys.Fs, std.sys.Env } {
 // Bind every required frame to the input and state trace. The GM returns
 // observations on the inherited adapter socket, never its control proof.
 priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = measured_steps(mut t,step,expected)
+}
+
+priv fn measured_steps(mut t: Trial, step: str, expected: Vec<str>) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let measured: Vec<J> = []
     let trace = t.control.get("window.$step")
     let frames: Vec<str> = []
     for item in trace.list() {
@@ -54,10 +59,15 @@ priv fn visible_steps(mut t: Trial, step: str, expected: Vec<str>) needs { OS, s
             assert frames.len() < expected.len() && expected[frames.len()] == name
             frames.push(name.clone())
             record = gm_frame(item)
+            if item.has("paneBounds") {
+                assert item.get("paneBounds").len() == 16
+                measured.push(item.only(["width","height","scaleMilli","uiScaleMilli","paneBounds"]))
+            }
         }
         event("gm-interaction",record)
     }
     assert frames == expected
+    measured
 }
 
 priv fn private_edit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {

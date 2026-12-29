@@ -271,6 +271,7 @@ priv struct WalkObservation {
     caret: u64,
     anchor: u64,
     draftCount: u64,
+    @std.Json(omit_empty: true) paneBounds: Vec<u64> = [],
     quiet: bool,
     pinned: bool,
     filter: str,
@@ -393,6 +394,10 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name.starts_with("notebook-") { map_note_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("space-") { workspace_scene(s,scene,name)? }
+        if name.starts_with("restore-") { restart_scene(scene,name)? }
+        if name == "space-dock-done" || name == "restore-prep" || name == "restore-back" {
+            result.paneBounds = restore_geometry(scene)?
+        }
         if name.starts_with("max-") {
             if scene.slab.v.vw != s.width || scene.slab.v.vh != s.height ||
                 info.w != s.width || info.h != s.height { fail issue("probe.viewport-$name") }
@@ -539,6 +544,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
     if name.starts_with("space-") { return workspace_frame(s,observation) }
+    if name.starts_with("restore-") { return restart_frame(s,observation) }
     if name.starts_with("art-") {
         return s.tab == .Settings && s.active == 4 && observation.windowFocused &&
             observation.draftCount == 0 && observation.player == "stopped"
@@ -718,6 +724,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 }
             }
             if name.starts_with("max-") { compare_split(mut split,s,sample)? }
+            if name == "space-dock-done" || name.starts_with("restore-") { check_saved_tree(s)? }
             if name == "space-note" {
                 saved = .Some(client.input(s.c,4))
                 drafts = s.c.drafts.clone()

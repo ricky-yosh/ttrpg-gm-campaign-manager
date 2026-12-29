@@ -1,5 +1,20 @@
 namespace trial;
 
+// Fingerprint only the private layout of this disposable fixture. Never
+// include layout contents, file names, session text or proof tokens in events.
+priv fn workspace_digest(t: Trial) -> str needs { std.sys.Fs } {
+    let folder = "${t.root}/state"
+    let files = names(folder).filter { f => f.starts_with("layout-") && f.ends_with(".json") }
+    assert files.len() == 1
+    let path = "$folder/${files[0]}"
+    assert stat(path).kind == .File && permissions(path) == 384
+    let text = read(path)
+    assert text.contains("Prep") && text.contains("session:twelve")
+    assert !text.contains("Return to the mill.") && !text.contains("The Midnight Crossing") &&
+        !text.contains("Mara Venn") && !text.contains("Briar Glen")
+    sha(std.bytes.of_str(text))
+}
+
 // Only the ordinary seed may change campaign history.
 priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,if visible { .Lab } else { .Release },false)
@@ -28,9 +43,26 @@ priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     assert t.state() == before
     visible_steps(mut t,"space-overflow",["space-over-hidden","space-over-list","space-over-found","space-over-return"])
     assert t.state() == before
-    visible_steps(mut t,"space-docking",["space-dock-ready","space-dock-preview","space-dock-done"])
+    let geometry = measured_steps(mut t,"space-docking",["space-dock-ready","space-dock-preview","space-dock-done"])
     assert t.state() == before
     assert t.stop().is_empty()
+    let saved = workspace_digest(t)
+    let prior = t.binding.clone()
+    let cold = before.put("stacks",empty_history())
+    // Another mounted process uses the same private state directory and
+    // fresh trusted grant. Keep the separate cold release reopen below.
+    t.mode = .Lab
+    t.launch()
+    let keys: Vec<str> = ["campaign","epoch","packageId"]
+    assert t.binding.only(keys) == prior.only(keys) && t.binding.text("nonce") != prior.text("nonce")
+    assert t.state() == cold && workspace_digest(t) == saved
+    let mounted = measured_steps(mut t,"restore-layout",["restore-prep","restore-notes","restore-back"])
+    assert geometry.len() == 1 && mounted.len() == 2
+    assert mounted[0] == geometry[0] && mounted[1] == geometry[0]
+    event("workspace-bounds",geometry[0])
+    assert t.state() == cold && t.stop().is_empty()
+    assert workspace_digest(t) == saved
+    event("workspace-restore",obj().s("layout",saved).s("reopened","1").n("drafts",0))
     t.mode = .Release
     t.window_probe = false
     t.launch()
