@@ -2,10 +2,10 @@
 
 [Progress](README.md) · [Queue](queue.md) · [Matrix](../docs/architecture/matrix.md) · [Gates](../docs/architecture/gates.md)
 
-**Six of the 22 tracked requirements remain pending.** At `b6d4667b`
-eight more have workflow code or an executable acceptance case.
-The count describes implementation coverage. No requirement gained
-full native or physical qualification from Linux.
+**Six of the 22 tracked requirements remain pending.** At `a3545220`,
+16 have workflow code or an executable acceptance case. The
+[matched Debian run](finish26.md) leaves two [CLI failures](finish26.md#what-failed)
+unexplained. Full qualification remains open.
 
 | Count once within each line | Implemented | Pending | Manual |
 | --- | ---: | ---: | ---: |
@@ -32,7 +32,17 @@ full native or physical qualification from Linux.
 
 The other six manual rows are Q27–29, Q37–38 and Q50. These include
 exploration and cross-target checks as well as physical qualification.
-[The two held watch trials](mounted26.md) have no passing credit.
+[The two held watch trials](gallery26.md#recheck-the-evidence) have no passing credit.
+
+## On an awake Apple Silicon Mac
+
+Use [matching builds](../docs/builds.md#build-and-run) and fresh synthetic data.
+Run [`scripts/test.sh --trial gm-visible`](../tests/native/README.md#visible-private-editing)
+on the private built-in display alone. Then compare [native input,
+VoiceOver and motion](../docs/architecture/verification.md#ui-completion).
+Keep [extended display checks](../docs/architecture/display.md#physical-checks),
+[physical puzzles](../docs/architecture/puzzles.md#puzzle-checks) and
+[unplugged measurements](queue.md#q38) separate.
 
 ## Recount
 

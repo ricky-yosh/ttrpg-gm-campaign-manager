@@ -15,6 +15,13 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Blood 0.0.26 combined run
+
+On 2026-12-29 UTC, Debian 13 build 56723926 at `a3545220` joined the
+[private views](frames26.md) with the application below. Follow the
+[headless results and earlier CLI failure](finish26.md), [offscreen GM
+and receiver comparisons](gallery26.md) and [open checks](scope26.md).
+
 ## Private editors and Map
 
 On 2026-12-29 UTC `b6d4667b` joined the [launcher and private host changes](arrival26.md),
