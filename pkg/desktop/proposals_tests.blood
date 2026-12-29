@@ -376,6 +376,94 @@ priv fn proposal_event(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> 
     cmds
 }
 
+test "proposal comparison keeps controls together in both Tab directions and leaves the form reachable" {
+    let s = offer_reviewed()?
+    s.width = 1180.0
+    s.c.reduced = true
+    let width = s.width
+    let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    gmforms.configure(mut s.forms, theme, width, 720.0)
+    let root = ui.key("private")
+    let bar = root.child("proposal-bar")
+    let sheet = root.child("forms").child("review").child("sheet")
+    let panel = sheet.child("proposal-panel")
+    let order = [
+        bar.child("close"), bar.child("list"),
+        panel.child("name").child("choice"), panel.child("text").child("choice"),
+        sheet.child("decide").child("reject"), sheet.child("decide").child("accept"),
+    ]
+    let scene = ui.Scene.open<Msg>(545, s.width, 760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+    scene.input_with(mut s, .Focus(order[0]), proposal_draw, proposal_event)
+    for id in order {
+        assert scene.focused() == id
+        scene.input_with(mut s, .Key { key: .Tab }, proposal_draw, proposal_event)
+    }
+    assert scene.focused() == root.child("forms").child("records").child("browser").child("heading").child("new")
+    for i in 0..order.len() {
+        scene.input_with(mut s, .Key { key: .Tab, mods:ui.Mods { shift:true } }, proposal_draw, proposal_event)
+        assert scene.focused() == order[order.len()-1-i]
+    }
+    assert s.proposals.pending.is_none() && s.proposals.panel.is_some() && s.c.drafts.is_empty()
+}
+
+test "Keep over a mounted form selects only the proposal field under the pointer" {
+    for width in [360.0f32,1180.0f32] {
+        let s = offer_reviewed()?
+        s.width = width
+        s.c.reduced = true
+        let theme = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+        gmforms.configure(mut s.forms, theme, width, 720.0)
+        let scene = ui.Scene.open<Msg>(545, width, 760.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        let sheet = ui.key("private").child("forms").child("review").child("sheet")
+        let button = sheet.child("proposal-panel").child("name").child("choice")
+        let .Some(r) = scene.rect_of(button) else { fail mismatch() }
+        let x = r.x + r.w / 2.0
+        let y = r.y + r.h / 2.0
+        assert x > 0.0 && x < width && y > 0.0 && y < 760.0
+        scene.input_with(mut s, .Down { x,y }, proposal_draw, proposal_event)
+        scene.input_with(mut s, .Up { x,y }, proposal_draw, proposal_event)
+        let requested = std.json.decode<Comparison>(offer_next(mut s,"proposal.review"))?
+        assert requested.excluded == ["name"] && s.proposals.pending.is_none()
+        assert gmforms.selected(s.forms) == "npc:mara" && s.c.drafts.is_empty() && s.c.cache.cursor == 1
+    }
+}
+
+test "stale deleted and submitting comparisons expose no active Keep or Accept" {
+    for reason in ["stale","deleted","submitting"] {
+        let s = offer_window()?
+        let _ = offer_start(mut s)?
+        let detail = offer_detail()
+        detail.stale = reason == "stale"
+        detail.deleted = reason == "deleted"
+        if detail.stale { detail.fields[0].current = "Changed" }
+        offer_reply(mut s, "proposal.review", std.json.encode(detail), "")?
+        let busy = reason == "submitting"
+        if busy { offer_decide(mut s,true)? }
+        s.width = 1180.0
+        let scene = ui.Scene.open<Msg>(545, s.width, 810.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, proposal_draw)
+        let sheet = ui.key("private").child("forms").child("review").child("sheet")
+        let accept = sheet.child("decide").child("accept")
+        assert scene.control(accept).is_none()
+        assert scene.a11y.node(accept) is .Some(a) && (a.flags & ui.DISABLED) != 0
+        for name in ["name","text"] {
+            let choice = sheet.child("proposal-panel").child(name).child("choice")
+            assert scene.control(choice).is_none()
+            if busy { assert scene.a11y.node(choice) is .Some(c) && (c.flags & ui.DISABLED) != 0 }
+            else { assert scene.a11y.node(choice).is_none() }
+        }
+        assert s.proposals.pending.is_some() == busy && s.c.cache.cursor == 1
+    }
+}
+
 test "Records controls are reachable by keyboard and assistive activation without a hint moving the input" {
     let s = offer_window()?
     s.width = 1060.0

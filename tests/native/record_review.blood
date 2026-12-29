@@ -137,7 +137,7 @@ priv fn fields_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.E
     assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
     let before = t.state()
     let request = ordinary_offer(t.binding,"both","1")
-        .put("changes",obj().s("name","Excluded value").s("text","Head miller"))
+        .put("changes",obj().s("name","Mariel Venn").s("text","Head miller"))
         .put("expected",guards(["npc:mara","location:mill"],"1"))
     let offer = t.cli("proposal.submit",request)
     let lookup = offer.only(["offer"])
@@ -158,7 +158,7 @@ priv fn fields_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.E
     assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
     let group = groups.at(1)
     assert group.text("method") == "proposal.accept" && group.text("origin") == "gm" && group.text("actor") == "human"
-    assert !group.raw().contains("Excluded value")
+    assert !group.raw().contains("Mariel Venn")
     let key = group.text("key")
     assert !key.is_empty() && key != "seed" && after.get("stacks") == stacks(["seed",key.clone()],[])
     let decided = t.cli("proposal.get",lookup)

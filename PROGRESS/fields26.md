@@ -29,13 +29,27 @@ redraw. Run `run-YRl2MTDJ` passed this case, `record-review` and
 `workspace-path` with 230 interactions and 66 PNGs. For this case alone
 the trace recorded 69 interactions, nine frames, two owner sessions,
 ten CLI calls, one Return to commit and a stopped player throughout.
-See `dev-evidence/dec29/blood26/joined/fields13*` and
-`dec29/visual/review26b/observed.mp4` beside the checkout.
+See `dec29/blood26/joined/fields13*` and `dec29/visual/review26b/observed.mp4`
+under `dev-evidence/` beside the checkout.
 
-At 1180 × 760, 1×, comparison with Design 16 showed the two results, the
-exclusion and the focused decision together. “Excluded value” is the
-synthetic proposed name. The initial trace needed 30 Tabs from the selected
-row to Review, then 18 from Close to the first field. Check focus order
-separately from save correctness. Keep J2-R.2 pending for the complete
-conflict, acknowledgement, window and Mac accessibility path. No projection
-credit. The [held permission check](inspect29.md#what-remains) stays separate.
+## Keyboard and visual retake
+
+**Close to the first choice fell from 18 Tabs to two** at 1180 × 760, 1×.
+The [sheet](../pkg/desktop/proposals_view.blood) declares the controls
+together. Tab and Shift+Tab still reach the form. From the selected Mara
+row, forward Tab still takes 30 steps to Review in this fixture. Reverse
+takes four. The new heading says “Keeping current” beside each exclusion.
+The tint follows the chosen value. The fixture now proposes “Mariel Venn”.
+
+The bidirectional test failed on `19ff77ea` and passed on `c082c1f7`.
+On `278ea0cc`, 25/25 native tests passed including pointer activation,
+stale, deleted and submitting states. Run `run-HVQwkccQ` passed
+`record-fields` and `record-review` against the same products. Of 123
+interactions and 31 frames, 61 and nine cover the two-field case.
+Compare `dec28/visual/sheets/review26c-confirm.jpg` with Design 16 and
+`dec29/visual/review26c/observed.mp4` with `dec29/blood26/joined/fields19-order.log` under
+the evidence root. The recording holds captured frames between observations.
+
+Keep J2-R.2 pending for the complete conflict, acknowledgement, window
+and Mac accessibility path. No projection credit. The
+[held permission check](inspect29.md#what-remains) stays separate.

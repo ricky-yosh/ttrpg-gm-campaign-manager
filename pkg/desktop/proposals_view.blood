@@ -12,7 +12,7 @@ priv fn proposal_title(name: str) -> str {
 }
 
 priv fn proposal_value(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, label: str, value: str,
-    expanded: bool, side: bool) {
+    expanded: bool, side: bool, emphasized: bool) {
     let empty = value.is_empty() || (name == "links" && value == "[]")
     let text = if value.is_empty() { "\"\"" }
         else if !expanded && value.len() > 320 { "${value[0..value.floor_char_boundary(320)]}…" }
@@ -23,11 +23,11 @@ priv fn proposal_value(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, label: 
     } else { label.clone() }
     let box = ui.Box {
         gap: t.gap / 2.0, pad: ui.Insets.xy(t.gap, t.gap / 2.0),
-        style: gmstyle.style(mut v, t, if proposed { .Inset } else { .Panel }),
+        style: gmstyle.style(mut v, t, if emphasized { .Inset } else { .Panel }),
     }
     let row = if side { v.open_row(label, box) } else { v.open_col(label, box) }
     defer v.end(move row)
-    let style = gmstyle.style(mut v, t, if proposed { .Pending } else { .Status })
+    let style = gmstyle.style(mut v, t, if emphasized { .Pending } else { .Status })
     v.text_box("label", caption, if side { .Fixed { pt: t.scale * 136.0 } } else { .Fill }, .Hug, style)
     gmstyle.text(mut v, t, "value", text, .Reading)
 }
@@ -43,13 +43,15 @@ priv fn proposal_fields(mut v: ui.View<Msg>, t: gmstyle.Theme, p: ProposalPanel,
         let title = proposal_title(name)
         let scope = v.open_col(name, ui.Box { gap: t.gap / 2.0 })
         let expanded = p.expanded.contains(name)
-        gmstyle.text(mut v, t, "title", title, .Section)
+        let kept = !detail.stale && !detail.deleted && detail.excluded.contains(name)
+        let heading = if kept { "$title · Keeping current" } else { title.clone() }
+        gmstyle.text(mut v, t, "title", heading, .Section)
         if field.shared { gmstyle.text(mut v, t, "shared", "Shared in history", .Conflict) }
-        if detail.stale || detail.deleted { proposal_value(mut v, t, name, "Base", field.base, expanded, side) }
-        if !detail.deleted { proposal_value(mut v, t, name, "Current", field.current, expanded, side) }
-        proposal_value(mut v, t, name, "Proposed", field.proposed, expanded, side)
+        if detail.stale || detail.deleted { proposal_value(mut v, t, name, "Base", field.base, expanded, side, false) }
+        if !detail.deleted { proposal_value(mut v, t, name, "Current", field.current, expanded, side, kept) }
+        proposal_value(mut v, t, name, "Proposed", field.proposed, expanded, side, !kept)
         if !detail.stale && !detail.deleted {
-            proposal_value(mut v, t, name, "Result", field.result, expanded, side)
+            proposal_value(mut v, t, name, "Result", field.result, expanded, side, false)
         }
         if !expanded && proposal_long(field) {
             gmstyle.action(mut v, t, "expand", "Show full values", gmstyle.Control {
@@ -57,9 +59,9 @@ priv fn proposal_fields(mut v: ui.View<Msg>, t: gmstyle.Theme, p: ProposalPanel,
             }, .Proposal(.Expand(stamp, name.clone())))
         }
         if !detail.stale && !detail.deleted {
-            let label = if detail.excluded.contains(name) { "Restore proposal" } else { "Keep current" }
+            let label = if kept { "Restore proposal" } else { "Keep current" }
             gmstyle.action(mut v, t, "choice", label, gmstyle.Control {
-                name: "$label · $title", disabled: busy,
+                name: "$label · $heading", disabled: busy,
             }, .Proposal(.Keep(stamp, name.clone())))
         }
         v.end(move scope)
@@ -192,9 +194,15 @@ priv fn proposal_records(s: State, editor: u64, forms: gmforms.State, ctx: gmvie
     let visible = proposal_bar(s, t, editor, gmforms.selected(forms), w, mut v)
     let surface = v.open_stack("forms", ui.Box.fill())
     defer v.end(move surface)
+    // The sheet's native overlay supplies hit testing and paint order.
+    // Declare its controls next to Close so Tab need not cross the form.
+    if visible && s.proposals.panel is .Some(p) {
+        proposal_sheet(s, t, p, w, bar, mut v)
+    }
     gmforms.draw(forms, s.c, ctx, mut v) { move m => .Form(move m) }
-    if !visible { return }
-    let .Some(p) = s.proposals.panel else { return }
+}
+
+priv fn proposal_sheet(s: State, t: gmstyle.Theme, p: ProposalPanel, w: f32, bar: ui.Id, mut v: ui.View<Msg>) {
     let wide = w >= t.scale * 680.0
     let width = if wide { std.num.min(660.0 * t.scale, w * 0.50) } else { w }
     let margin = if wide { t.gap * 2.0 } else { 0.0 }

@@ -207,7 +207,8 @@ reopen. Compare [UX-29](../../docs/design/ux-editors.md#ux29),
 [25](../../docs/design/README.md#d25) against each applicable state.
 
 Use `--case record-fields` for the [two-unit comparison](../../PROGRESS/fields26.md).
-Check Escape and return, each Keep and Restore label, both exclusions,
+Check Tab and Shift+Tab across the form and sheet, Escape and return,
+each Keep and Restore label, both exclusions,
 disabled Accept, the selected result and saved feedback with VoiceOver.
 Watch focus during each comparison and when moving away. Check the
 [one-unit decision](../../docs/design/README.md#d16) separately.

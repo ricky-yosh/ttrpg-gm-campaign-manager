@@ -16,6 +16,7 @@ priv enum Interaction {
     VisitCard(ui.Id,bool)
     TabTo(ui.Id)
     ReviewTo(ui.Id)
+    ReviewBack(ui.Id)
     Type(str)
     Preedit(str)
     Key(i32,u32)
@@ -185,6 +186,10 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             if body.contains(x,y) != inside || anchor.contains(x,y) { fail issue("probe.visit-point") }
             post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
             if inside { "Enter linked preview" } else { "Cross preview gap" }
+        }
+        .ReviewBack(_) => {
+            post(w.sh, ui.engine.EV_KEY, 2, 9, 0)?
+            "Shift+Tab"
         }
         .TabTo(_) | .ReviewTo(_) => {
             post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
@@ -649,7 +654,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
         let steps: Vec<WalkObservation> = []
         for action in phase.actions {
             let tab: Option<ui.Id> = match action {
-                .TabTo(id) | .ReviewTo(id) => .Some(id)
+                .TabTo(id) | .ReviewTo(id) | .ReviewBack(id) => .Some(id)
                 _ => .None
             }
             if tab is .Some(target) {
@@ -663,7 +668,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
-                    if action is .ReviewTo(_) {
+                    if action is .ReviewTo(_) | .ReviewBack(_) {
                         if !review_tab(s, previous, sample) { fail issue("probe.review-tab") }
                         review_visible(mut r)?
                     } else if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {

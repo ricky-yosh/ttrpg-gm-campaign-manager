@@ -364,7 +364,9 @@ priv fn fields_walk() -> Vec<WalkPhase> {
             .Key(27,0), .Capture("fields-dismissed"),
         ] },
         WalkPhase { name:"fields-compare", actions:[
-            .Key(13,0), .Capture("fields-reopened"),
+            // From Review go back to the selected row, then reach
+            // Review again by the shorter reverse path without a click.
+            .ReviewTo(mara), .ReviewBack(review), .Key(13,0), .Capture("fields-reopened"),
             .ReviewTo(name), .Key(13,0), .Capture("fields-keep-name"),
             .ReviewTo(text), .Key(13,0), .Capture("fields-none"),
             .Key(13,0), .Capture("fields-restore-text"),
@@ -426,13 +428,13 @@ priv fn fields_frame(s: State, sample: WalkObservation) -> bool {
     let .Some(row) = s.c.cache.rows.get_view("npc:mara") else { return false }
     if frame == "fields-saved" {
         return sample.revision == 2 && row.version == "2" && row.body.contains("Head miller") &&
-            row.body.contains("Mara Venn") && !row.body.contains("Excluded value") &&
+            row.body.contains("Mara Venn") && !row.body.contains("Mariel Venn") &&
             s.proposals.offers.is_empty() && s.proposals.panel.is_none() &&
             s.notice == "Change accepted · Saved" && sample.focusVisible &&
             sample.focus == layout_parent(4).child("workspace").child("proposal-bar").child("inbox").bits
     }
     if sample.revision != 1 || row.version != "1" || row.body.contains("Head miller") ||
-        row.body.contains("Excluded value") || s.notice == "Change accepted · Saved" ||
+        row.body.contains("Mariel Venn") || s.notice == "Change accepted · Saved" ||
         s.proposals.offers.len() != 1 { return false }
     if frame == "fields-incoming" || frame == "fields-dismissed" { return s.proposals.panel.is_none() }
     let .Some(p) = s.proposals.panel else { return false }
@@ -445,7 +447,7 @@ priv fn fields_frame(s: State, sample: WalkObservation) -> bool {
         proposal_ready(s,p,true) == keepText || !proposal_ready(s,p,false) { return false }
     for f in detail.fields {
         if f.name == "name" {
-            if f.base != "Mara Venn" || f.current != f.base || f.proposed != "Excluded value" ||
+            if f.base != "Mara Venn" || f.current != f.base || f.proposed != "Mariel Venn" ||
                 f.result != (if keepName { f.current } else { f.proposed }) { return false }
         } else if f.name == "text" {
             if f.base != "Miller" || f.current != f.base || f.proposed != "Head miller" ||
@@ -469,6 +471,17 @@ priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem 
             fail issue("probe.fields-return")
         }
         return
+    }
+    for (key,title) in [("name","Name"),("text","Private notes")] {
+        let held = if key == "name" { frame != "fields-both" && frame != "fields-reopened" }
+            else { frame == "fields-none" }
+        let field = sheet.child("proposal-panel").child(key)
+        let heading = if held { "$title · Keeping current" } else { title.clone() }
+        let verb = if held { "Restore proposal" } else { "Keep current" }
+        let choice = field.child("choice")
+        if accessible(scene,field.child("title")) != heading || accessible(scene,choice) != verb ||
+            !scene.a11y.speak(choice).contains(title) ||
+            scene.a11y.speak(choice).contains("Keeping current") != held { fail issue("probe.fields-status-$key") }
     }
     let .Some(node) = scene.a11y.node(accept) else { fail issue("probe.fields-accept") }
     let disabled = frame == "fields-none"
