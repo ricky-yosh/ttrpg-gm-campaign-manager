@@ -3,14 +3,15 @@ namespace desktop;
 // A mounted private Records preview over a published scene, then a fresh
 // review of the same scene from another pane. Every publication control is
 // activated through its mounted Rune node. The driver supplies no content.
-priv fn introduction_frame(mut r: ui.app.Runner<u64, Msg>, name: str)
+priv fn introduction_frame(mut r: ui.app.Runner<u64, Msg>, choice: str, name: str)
     needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
     let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("intro.directory")
+    let prefix = if choice == "alias" { "intro-cap" } else { "intro" }
     let captured = false
     let mounted = r.with_window(1) { mut w =>
         let size = w.pixel_size()
         captured = size.w == 1180 && size.h == 760 && w.mode is .Headless &&
-            w.screenshot("$dir/intro-$name.png")
+            w.screenshot("$dir/$prefix-$name.png")
     }
     if !mounted || !captured { fail issue("intro.capture") }
 }
@@ -43,7 +44,7 @@ priv fn intro_pixels(mut r: ui.app.Runner<u64, Msg>, at: ui.Id, choice: str, foc
 }
 
 priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, show: ui.Id)
+    mut link: gmdata.Link, show: ui.Id, choice: str)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let card = preview_id()
@@ -54,7 +55,7 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
     if i.source.portrait != "image" || i.loading || i.status.reviewed || i.status.stage.is_empty() ||
         s.table.current != scene || s.table.returnFocus != show { fail issue("intro.choice") }
     intro_pixels(mut r,card,"image",card.child("close"))?
-    introduction_frame(mut r,"first")?
+    introduction_frame(mut r,choice,"first")?
     // Tab visits the choices without opting in. Shift-Tab returns to the
     // public name. Enter changes only the private candidate.
     let options = card.child("options")
@@ -75,12 +76,12 @@ priv fn intro_again(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
         named.status.stage.is_empty() || named.status.stage == initial.stage || named.status.digest == initial.digest ||
         s.table.current != scene || s.table.returnFocus != show { fail issue("intro.opt-in") }
     intro_pixels(mut r,card,"name",options.child("name"))?
-    introduction_frame(mut r,"named")?
+    introduction_frame(mut r,choice,"named")?
     watch_input(mut r,mut s,.Key { key:.Escape, mods:ui.Mods {} })?
     mounted_step(mut r,mut s,mut channel,mut link,2,show,false)?
     if s.table.current != scene || s.table.inspect.is_some() { fail issue("intro.dismissed") }
     intro_pixels(mut r,card,"",show)?
-    introduction_frame(mut r,"dismissed")?
+    introduction_frame(mut r,choice,"dismissed")?
     // Use the same preference and theme path as the Activity switch.
     client.configure(mut s.c,client.Feedback { follow:s.c.follow, reduced:true })
     watch_input(mut r,mut s,.Key { key:.Enter, mods:ui.Mods {} })?
@@ -94,8 +95,57 @@ priv fn intro_image(p: Picture) -> bool {
     p.width == 960 && p.height == 600 && !p.id.is_none() && p.pixels.is_empty()
 }
 
+// Revisit both choices by keyboard. Identical pixels must return with
+// a fresh inspection each time, without disturbing the published map.
+priv fn intro_caption(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, show: ui.Id, map: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let card = preview_id()
+    let options = card.child("options")
+    let scene = s.table.current.clone()
+    let .Some(start) = s.table.inspect else { fail issue("intro.missing") }
+    let image = start.status.clone()
+    let alias = stopped()
+    for step in ["alias","reset","private"] {
+        let reset = step == "reset"
+        let choice = if reset { "image" } else { "alias" }
+        let tabs: Vec<str> = if reset { ["name","image"] }
+            else if step == "alias" { ["image","name","alias"] } else { ["name","alias"] }
+        let .Some(old) = s.table.inspect else { fail issue("intro.before") }
+        let prior = old.status.clone()
+        let previous = old.source.portrait.clone()
+        for option in tabs {
+            watch_input(mut r,mut s,.Key { key:.Tab, mods:ui.Mods { shift:reset } })?
+            mounted_step(mut r,mut s,mut channel,mut link,2,options.child(option),false)?
+            let .Some(held) = s.table.inspect else { fail issue("intro.tab") }
+            if held.status != prior || held.source.portrait != previous || s.table.current != scene {
+                fail issue("intro.early-caption")
+            }
+            intro_pixels(mut r,card,previous,options.child(option))?
+        }
+        watch_input(mut r,mut s,.Key { key:.Enter, mods:ui.Mods {} })?
+        mounted_step(mut r,mut s,mut channel,mut link,2,card.child("stage"),false)?
+        let .Some(i) = s.table.inspect else { fail issue("intro.caption") }
+        if i.loading || i.source.source != "npc:mara" || i.source.version != "2" || i.source.portrait != choice ||
+            !intro_image(i.picture) || i.status.reviewed || i.status.stale || i.status.stage.is_empty() ||
+            i.status.stage == prior.stage || i.status.digest.is_empty() || i.status.digest == prior.digest ||
+            s.table.returnFocus != show || s.table.current != scene || !held_pixels(s.table.live,scene.live,map) {
+            fail issue("intro.choice-$step")
+        }
+        if step == "alias" { alias = i.status.clone() }
+        else if reset {
+            if i.status.digest != image.digest || i.status.stage == image.stage { fail issue("intro.fresh-$step") }
+        } else if i.status.digest != alias.digest || i.status.stage == alias.stage {
+            fail issue("intro.fresh-$step")
+        }
+        intro_pixels(mut r,card,choice,options.child(choice))?
+        if step != "private" { introduction_frame(mut r,"alias",step)? }
+    }
+}
+
 priv fn introduction_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, map: str, portrait: str, back: bool, prior: str) -> u64
+    mut link: gmdata.Link, map: str, portrait: str, choice: str, back: bool, prior: str) -> u64
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let next = layout_parent(s.active).child("workspace").child("display").child("previews").child("next")
@@ -118,8 +168,8 @@ priv fn introduction_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut ch
     let portraitArea = if back { live } else { next }
     let mapArea = if back { next } else { live }
     intro_pixels(mut r,mapArea,"map",ui.Id.none())?
-    intro_pixels(mut r,portraitArea,"image",ui.Id.none())?
-    introduction_frame(mut r,"$kind-next")?
+    intro_pixels(mut r,portraitArea,choice,ui.Id.none())?
+    introduction_frame(mut r,choice,"$kind-next")?
     mounted_step(mut r,mut s,mut channel,mut link,2,next.child("review"),true)?
     if !(s.press is .Some(p) && p.action is .Review) { fail issue("intro.review") }
     mounted_step(mut r,mut s,mut channel,mut link,2,next.child(action),false)?
@@ -127,9 +177,9 @@ priv fn introduction_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut ch
     if !ready.reviewed || ready.stale || ready.digest != before.digest || ready.stage != before.stage ||
         ready.live != before.live || ready.frame != before.frame || ready.mode != before.mode ||
         ready.generation != before.generation { fail issue("intro.approval") }
-    intro_pixels(mut r,portraitArea,"image",ui.Id.none())?
+    intro_pixels(mut r,portraitArea,choice,ui.Id.none())?
     intro_pixels(mut r,mapArea,"map",ui.Id.none())?
-    introduction_frame(mut r,"$kind-reviewed")?
+    introduction_frame(mut r,choice,"$kind-reviewed")?
     mounted_step(mut r,mut s,mut channel,mut link,2,next.child(action),true)?
     let .Some(p) = s.press else { fail issue("intro.press") }
     if (back && !(p.action is .Resume)) || (!back && !(p.action is .Publish)) { fail issue("intro.action") }
@@ -143,13 +193,13 @@ priv fn introduction_review(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut ch
         (back && !held_pixels(s.table.live,after.live,map)) || (!back && (!intro_image(s.table.live) || !after.canReturn)) {
         fail issue("intro.outcome")
     }
-    intro_pixels(mut r,live,if back { "map" } else { "image" },ui.Id.none())?
-    introduction_frame(mut r,"$kind-live")?
+    intro_pixels(mut r,live,if back { "map" } else { choice },ui.Id.none())?
+    introduction_frame(mut r,choice,"$kind-live")?
     lease
 }
 
 priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
-    mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, caption: bool)
     needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let map = "0000ff0000ff0000ff0000ff"
@@ -173,17 +223,22 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     }
     let show = layout_parent(s.active).child("workspace").child("forms").child("records")
         .child("npc:mara").child("portrait").child("actions").child("show")
-    intro_again(mut r,mut s,mut channel,mut link,show)?
+    let choice = if caption { "alias" } else { "image" }
+    intro_again(mut r,mut s,mut channel,mut link,show,choice)?
     let stage = preview_id().child("stage")
     let .Some(i) = s.table.inspect else { fail issue("intro.private") }
     if s.table.current != scene || i.loading || i.status.reviewed || i.status.stale || i.status.stage.is_empty() ||
         i.source.source != "npc:mara" || i.source.version != "2" || i.source.portrait != "image" ||
         !intro_image(i.picture) || !held_pixels(s.table.live,scene.live,map) { fail issue("intro.anonymous") }
-    let digest = i.status.digest.clone()
-    introduction_frame(mut r,"private")?
+    if caption { intro_caption(mut r,mut s,mut channel,mut link,show,map)? }
+    let .Some(selected) = s.table.inspect else { fail issue("intro.selected") }
+    let digest = selected.status.digest.clone()
+    let inspected = selected.status.stage.clone()
+    introduction_frame(mut r,choice,"private")?
     mounted_step(mut r,mut s,mut channel,mut link,2,stage,true)?
     if !(s.press is .Some(p) && p.action is .Stage(id) && id == "npc:mara") { fail issue("intro.select") }
-    let second = introduction_review(mut r,mut s,mut channel,mut link,map,digest,false,firstStage)?
+    if caption && !(s.press is .Some(p) && p.inspected == inspected) { fail issue("intro.proof") }
+    let second = introduction_review(mut r,mut s,mut channel,mut link,map,digest,choice,false,firstStage)?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("pause"),true)?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),false)?
     if !r.send(mut s,1,.Open(.Records),on) { fail issue("intro.navigate") }
@@ -191,10 +246,10 @@ priv fn introduce_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>,
     let hold = s.table.current.clone()
     if s.tab != .Records || hold.mode != "paused" || !hold.canReturn || hold.live != digest ||
         hold.frame != 2 || hold.generation != generation || !hold.stage.is_empty() { fail issue("intro.hold") }
-    introduction_frame(mut r,"paused")?
+    introduction_frame(mut r,choice,"paused")?
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("return"),true)?
     if !(s.press is .Some(p) && p.action is .Return) { fail issue("intro.return") }
-    let third = introduction_review(mut r,mut s,mut channel,mut link,map,digest,true,firstStage)?
+    let third = introduction_review(mut r,mut s,mut channel,mut link,map,digest,choice,true,firstStage)?
     if s.table.current.generation != generation { fail issue("intro.generation") }
     mounted_step(mut r,mut s,mut channel,mut link,2,bar.child("stop"),true)?
     let start = layout_parent(s.active).child("workspace").child("display").child("start")

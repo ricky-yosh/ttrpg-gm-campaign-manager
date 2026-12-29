@@ -22,19 +22,24 @@ priv fn introduction_output(events: Vec<J>, generation: str, leases: J, portrait
     assert pos+1 == events.len() && events[pos] == blank_event()
 }
 
-priv fn introduction_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn introduction_trial(root: str, caption: bool) needs { OS, std.sys.Fs, std.sys.Env } {
     assert std.os.linux()
     let t = start_trial(root,.Lab,false)
     let _ = seed_portrait(mut t)
     let rows = t.snapshot()
     assert t.stop().is_empty()
-    let image = anonymous_portrait()
+    let image = if caption {
+        let alias = caption_plane(false)
+        assert alias != caption_plane(true) && alias != anonymous_portrait()
+        alias
+    } else { anonymous_portrait() }
     t.window_probe = true
     t.launch()
     let before = t.state()
     assert before.get("rows") == rows && before.get("stacks") == empty_history()
     t.attach_receiver()
-    t.generation = t.control.get("window.portrait-live").string()
+    let method = if caption { "window.portrait-caption" } else { "window.portrait-live" }
+    t.generation = t.control.get(method).string()
     // Drain the observer while the GM is posting a full-sized frame.
     // The GM continues through Stop without waiting for a second request.
     let id = t.control.send_request("window.introduce",obj(),"")
@@ -42,9 +47,13 @@ priv fn introduction_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let leases = t.control.response(id,"")
     introduction_output(events,t.generation,leases,image)
     event("window-introduction-leases",leases)
-    for step in ["first","named","dismissed","private","portrait-next","portrait-reviewed","portrait-live",
-            "paused","map-next","map-reviewed","map-live"] {
-        let item = obj().s("frame","intro-$step").s("revision","2").n("pixelWidth",1180).n("pixelHeight",760)
+    let prefix = if caption { "intro-cap-" } else { "intro-" }
+    let steps: Vec<str> = ["first","named","dismissed"]
+    if caption { steps.append_cloned(["alias","reset"]) }
+    steps.append_cloned(["private","portrait-next","portrait-reviewed","portrait-live",
+        "paused","map-next","map-reviewed","map-live"])
+    for step in steps {
+        let item = obj().s("frame","$prefix$step").s("revision","2").n("pixelWidth",1180).n("pixelHeight",760)
         event("gm-interaction",gm_frame(item))
     }
     assert t.state() == before && t.stop().is_empty()
