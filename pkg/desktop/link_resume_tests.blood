@@ -1,0 +1,102 @@
+namespace desktop;
+
+priv fn resume_renamed_link(mut s: State, expired: bool) fails { contract.Problem } {
+    let binding = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:2 }
+    let cursor = client.attach(mut s.c, binding, 500)?
+    let rows = s.c.cache.rows.clone()
+    let .Some(before) = rows.remove("npc:ash") else { fail mismatch() }
+    let after = contract.Row { id:"npc:ash", version:"2", body:r#"{"name":"Willow"}"# }
+    rows.insert("npc:ash", after.clone())
+    let journal: Vec<contract.Group> = []
+    if !expired {
+        journal.push(contract.Group {
+            campaign:"c", epoch:"e", revision:"2", key:"k2", origin:"cli", actor:"agent",
+            method:"campaign.edit", changes:[contract.Change { before, after }],
+        })
+    }
+    let stream = sync.stream()
+    let request = sync.Request { binding:binding.clone(), allowed:true, nowMs:501 }
+    let part = sync.start(mut stream, request, true, cursor, 2, 0, rows, journal, sync.Limits {})?
+    let applied = client.accept(mut s.c, binding, part, 501, sync.Limits {})?
+    assert applied.done && applied.snapshot == expired && s.c.cache.cursor == 2
+    s.ctx.generation = binding.connection
+    s.links.binding = std.json.encode(binding)
+    refresh(mut s)
+    editor_refresh(mut s)
+}
+
+test "J2-C.3 Notes focus and hover share a frame, then replay or snapshot preserves marked input" {
+    for expired in [false, true] {
+        let s = split_link_fixture()?
+        s.focused = true
+        bind_editor(mut s)
+        materialize(mut s)
+        let .Some(host) = host_at(s.hosts, 1) else { fail mismatch() }
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let window = ui.Window.headless(ui.tokens.Theme.Dark)
+        let field = gmforms.link_body(s.forms).child("text").child("line/0")
+        let target = gmforms.preview_links(s.forms)[0].node
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        scene.input_with(mut s, .Focus(field), command_view, command_input)
+        scene.input_with(mut s, .Commit { text:"Dawn", composed:false }, command_view, command_input)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        let .Some(rect) = scene.rect_of(target) else { fail mismatch() }
+        scene.input_with(mut s, .Move { x:rect.x+6.0, y:rect.y+6.0 }, command_view, command_input)
+        assert scene.focused() == field && scene.hovered() == target
+        provide { routing.Native } {
+            let _ = capture_fields(mut s, host, scene, 100)
+            let _ = capture_fields(mut s, host, scene, 399)
+            assert gmforms.has_preview(s.forms) && gmforms.pending_preview(s.forms, s.c).is_none()
+            let _ = capture_fields(mut s, host, scene, 400)
+            let .Some(old) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+            gmforms.preview_sent(mut s.forms)
+            let stamp = s.links.stamp.clone()
+            scene.input_with(mut s, .Preedit { text:"はる", cursor_start:3, cursor_end:6 }, command_view, command_input)
+            let _ = capture_fields(mut s, host, scene, 401)
+            let input = client.input(s.c, s.active)
+            assert input.composition == "はる" && input.caret == 4 && input.anchor == 4
+            assert !gmforms.has_preview(s.forms) && !link_access(s, ticket(s, 1, s.active))
+            let drafts = s.c.drafts.clone()
+            assert drafts.len() == 1
+            let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+            client.disconnect(mut s.c, b, false)?
+            let _ = capture_fields(mut s, host, scene, 450)
+            resume_renamed_link(mut s, expired)?
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+            let _ = capture_fields(mut s, host, scene, 510)
+            assert scene.focused() == field && client.input(s.c, s.active) == input && s.c.drafts == drafts
+            assert scene.eph.preedit is .Some(mark) && mark.field == field && mark.cursor_start == 3 && mark.cursor_end == 6
+            assert scene.a11y.speak(target).contains("Willow") && !gmforms.has_preview(s.forms)
+            scene.input_with(mut s, .Preedit { text:"" }, command_view, command_input)
+            let _ = capture_fields(mut s, host, scene, 520)
+            let _ = capture_fields(mut s, host, scene, 900)
+            assert !gmforms.has_preview(s.forms) && !client.composing(s.c, s.active)
+            scene.input_with(mut s, .Move { x:1.0, y:1.0 }, command_view, command_input)
+            let _ = capture_fields(mut s, host, scene, 910)
+            let .Some(next) = scene.rect_of(target) else { fail mismatch() }
+            scene.input_with(mut s, .Move { x:next.x+6.0, y:next.y+6.0 }, command_view, command_input)
+            let _ = capture_fields(mut s, host, scene, 920)
+            let _ = capture_fields(mut s, host, scene, 1220)
+            let .Some(read) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+            assert old.ticket != read.ticket && old.request == read.request && stamp != s.links.stamp
+            gmforms.preview_sent(mut s.forms)
+            let reply = contract.Preview { summary:"Stale Ash", validity:.Some(contract.PreviewValidity {
+                revision:"1", token:std.text.repeat("a",64),
+            }) }
+            assert !gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, stamp, old.ticket, old.request, reply)?
+            assert gmforms.card_text(s.forms, s.c) == "Loading"
+            let fresh = contract.Preview { summary:"GM only · NPC\nWillow\nMiller", validity:.Some(contract.PreviewValidity {
+                revision:"2", token:std.text.repeat("b",64),
+            }) }
+            assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp, read.ticket, read.request, fresh)?
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+            let description = scene.a11y.speak(target)
+            assert description.contains("Miller") && !description.contains("Stale Ash")
+            assert scene.focused() == field && s.c.drafts == drafts && gmforms.selected(s.forms) == "session:s"
+            assert s.ordinary.is_none() && s.privateCall.is_none()
+        }
+    }
+}

@@ -209,15 +209,23 @@ pub fn inspect_links(mut s: State, c: client.State, input: PreviewInput) -> bool
         return changed
     }
     let explicit = !input.explicit.is_none()
-    let trigger = if explicit { input.explicit } else if freshFocus { input.focus }
+    // Rune may report a new Notes caret and a pointer entry together.
+    // Only focus on a link takes priority over that entry or skips dwell.
+    let focusedLink = false
+    if freshFocus {
+        for link in input.visible {
+            if link.node == input.focus { focusedLink = true; break }
+        }
+    }
+    let trigger = if explicit { input.explicit } else if focusedLink { input.focus }
         else if freshHover && !input.overCard { input.hover } else { ui.Id.none() }
     let opening = s.inspect.card is .Some(active) && active.opening
     for link in input.visible {
         if !opening && trigger == link.node && link_request(s, c, link).is_some() {
             if !explicit && s.inspect.card is .Some(previous) && previous.link == link &&
-                (previous.loading || !freshFocus) { break }
+                (previous.loading || !focusedLink) { break }
             if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { break }
-            let due = if explicit || freshFocus { input.now } else { input.now.saturating_add(300) }
+            let due = if explicit || focusedLink { input.now } else { input.now.saturating_add(300) }
             start_link(mut s, c, link, due, explicit, false, .None)
             changed = true
             break

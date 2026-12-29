@@ -114,7 +114,11 @@ priv fn inspect_pane(mut s: State, scene: ui.Scene<Msg>, mut pane: LinkPane, lay
     let previous = s.active
     if !exchange(mut s, pane.origin.editor) { return }
     defer { let _ = exchange(mut s, previous) }
-    if previous == s.active && s.typing && scene.focused() != query_id() { pane.input.field = scene.focused() }
+    // capture_fields updates typing after this pass. Use the current
+    // scene's field for Back, even on the first frame after a focus change.
+    if previous == s.active && gmforms.owns_focus(s.forms, s.c, scene.focused()) {
+        pane.input.field = scene.focused()
+    }
     if gmforms.inspect_links(mut s.forms, s.c, pane.input) { s.changed = true }
     if !gmforms.has_preview(s.forms) {
         if s.links.owner == pane.origin { s.links.node = ui.Id.none() }
