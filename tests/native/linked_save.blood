@@ -72,3 +72,47 @@ priv fn linked_save_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.
         .s("group",key).n("changed",seen.len()).s("reopened",saved.get("head").text("revision")))
     assert t.stop().is_empty()
 }
+
+// Exercise the same note with two views, then compare every row against
+// the closed input and reopen through an ordinary release owner.
+priv fn map_note_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let image = ford_image()
+    assert t.data.call("media.put",image) == image.only(["digest"])
+    let note = hidden().s("session","session:twelve").s("text","At dusk.").put("links",words(["npc:n7"]))
+    let records = visible_records(image.text("digest")).put("note:ferry",note)
+    event("gm-fixture",records)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    let original = row("note:ferry",note).s("version","1")
+    assert before.get("rows").get("note:ferry") == original
+    visible_steps(mut t,"notebook-start",["notebook-records","notebook-map","notebook-side"])
+    assert t.state() == before
+    visible_steps(mut t,"notebook-write",["notebook-typing","notebook-small","notebook-wide",
+        "notebook-end","notebook-hidden","notebook-return"])
+    assert t.state() == before && t.cli("record.get",by_id("note:ferry")) == original
+    visible_steps(mut t,"notebook-save",["notebook-saved","notebook-reopened"])
+    let after = t.state()
+    let updated = original.s("version","2").put("body",note.s("text","Cross the ford. Wait!"))
+    assert after.get("rows") == before.get("rows").put("note:ferry",updated)
+    assert after.get("head") == before.get("head").s("revision","2")
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && group.text("revision") == "2" && group.text("actor") == "human"
+    assert group.text("origin") == "gm" && group.text("method") == "campaign.edit"
+    let changes = group.get("changes")
+    assert changes.len() == 1 && changes.at(0).get("before") == original && changes.at(0).get("after") == updated
+    assert after.get("stacks") == stacks(["seed",key.clone()],[])
+    assert t.stop().is_empty()
+    t.mode = .Release
+    t.window_probe = false
+    t.launch()
+    assert t.state() == after.put("stacks",empty_history())
+    assert t.cli("record.get",by_id("note:ferry")) == updated
+    event("map-note",obj().put("visible",flag(visible)).s("key",key).s("reopened","2"))
+    assert t.stop().is_empty()
+}

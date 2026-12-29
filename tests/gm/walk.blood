@@ -371,6 +371,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name.starts_with("link-") { revise_scene(scene,name)? }
         if name.starts_with("visit-") { visit_scene(scene,name)? }
         if name.starts_with("group-") { group_scene(scene,name)? }
+        if name.starts_with("notebook-") { map_note_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("space-") { workspace_scene(s,scene,name)? }
         if name.starts_with("max-") {
@@ -514,6 +515,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("link-") { return revise_frame(s,observation) }
     if name.starts_with("visit-") { return visit_frame(s,observation) }
     if name.starts_with("group-") { return linked_frame(s,observation) }
+    if name.starts_with("notebook-") { return map_note_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
     if name.starts_with("space-") { return workspace_frame(s,observation) }

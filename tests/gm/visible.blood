@@ -30,6 +30,7 @@ priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link:
         else if first.method == "window.visit-note" { visit_walk() }
         else if revising(first.method) { revise_walk(first.method) }
         else if first.method == "window.group-note" { linked_save_walk() }
+        else if first.method == "window.notebook-start" { map_note_walk() }
         else if first.method == "window.history-draft" { reversal_walk() }
         else if first.method == "window.turn-start" { initiative_walk() }
         else if first.method == "window.plan-open" { plan_walk() }

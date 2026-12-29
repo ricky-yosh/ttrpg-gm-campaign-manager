@@ -148,3 +148,73 @@ priv fn linked_frame(s: State, sample: WalkObservation) -> bool {
     if !target.is_empty() { return selected == target }
     name == "group-return" && selected == "session:dawn"
 }
+
+// J1-G.3 uses one editor. Switching from the directory to the Map sidebar
+// must never fork the draft or submit it through the data worker.
+priv fn map_note_walk() -> Vec<WalkPhase> {
+    let root = records_root()
+    let note = root.child("note:ferry")
+    let text = note.child("body").child("text").child("line/0")
+    let toggle = ui.key("root").child("status").child("notes")
+    [
+        WalkPhase { name:"notebook-start", actions:[
+            .Until(1), .Click(root.child("browser").child("index").child("note:ferry").child("action")),
+            .Click(text), .Key('a',1), .Type("Cross the ford."), .Key(63234,2), .Capture("notebook-records"),
+            .Key('k',1), .Type("Map"), .Key(13,0), .Capture("notebook-map"),
+            .Click(toggle), .Capture("notebook-side"),
+        ] },
+        WalkPhase { name:"notebook-write", actions:[
+            .Click(text), .Key('a',1), .Key(63235,0), .Type(" Wait"), .Capture("notebook-typing"),
+            .Resize(960,660), .Capture("notebook-small"), .Resize(1380,840), .Capture("notebook-wide"),
+            .Type("!"), .Capture("notebook-end"), .Click(toggle), .Capture("notebook-hidden"),
+            .Key('k',1), .Type("Records"), .Key(13,0), .Capture("notebook-return"),
+        ] },
+        WalkPhase { name:"notebook-save", actions:[
+            .Save(note.child("status").child("actions").child("save"),2), .Capture("notebook-saved"),
+            .Key('k',1), .Type("Map"), .Key(13,0), .Click(toggle), .Capture("notebook-reopened"),
+        ] },
+    ]
+}
+
+priv fn map_note_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let note = records_root().child("note:ferry")
+    let text = note.child("body").child("text").child("line/0")
+    let hidden = name == "notebook-map" || name == "notebook-hidden"
+    if scene.control(text).is_some() == hidden || scene.a11y.node(text).is_some() == hidden {
+        fail issue("probe.note-mount-$name")
+    }
+    if name == "notebook-records" || name == "notebook-typing" || name == "notebook-small" ||
+        name == "notebook-wide" || name == "notebook-end" {
+        if scene.focused() != text { fail issue("probe.note-focus-$name") }
+    }
+}
+
+priv fn map_note_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let saved = name == "notebook-saved" || name == "notebook-reopened"
+    let records = name == "notebook-records" || name == "notebook-return" || name == "notebook-saved"
+    let hidden = name == "notebook-map" || name == "notebook-hidden"
+    if !sample.windowFocused || sample.player != "stopped" || s.active != 4 ||
+        gmforms.selected(s.forms) != "note:ferry" || s.writing || s.ordinary.is_some() ||
+        s.privateCall.is_some() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+    if records {
+        if s.tab != .Records { return false }
+    } else if s.tab != .Map || gmmap.selected(s.board) != "map:ford" || notes(s) == hidden { return false }
+    let .Some(row) = s.c.cache.rows.get_view("note:ferry") else { return false }
+    let final = "Cross the ford. Wait!"
+    let stored = std.json.decode<model.Note>(row.body) catch { std.json.Bad { .. } => return false }
+    if saved {
+        return sample.draftCount == 0 && sample.revision == 2 && row.version == "2" && stored.text == final
+    }
+    let .Some(draft) = client.draft(s.c,4,"note:ferry") else { return false }
+    let value = std.json.decode<model.Note>(draft.local) catch { std.json.Bad { .. } => return false }
+    if sample.draftCount != 1 || sample.revision != 1 || row.version != "1" || stored.text != "At dusk." ||
+        draft.base != row || draft.incoming.is_some() || value.session != stored.session ||
+        value.links != stored.links || value.visibility != "private" || !value.shared.is_empty() { return false }
+    if name == "notebook-records" || name == "notebook-map" || name == "notebook-side" {
+        return value.text == "Cross the ford." && sample.anchor == 15 && sample.caret == 14
+    }
+    let typed = name == "notebook-typing" || name == "notebook-small" || name == "notebook-wide"
+    let expected = if typed { "Cross the ford. Wait" } else { final }
+    value.text == expected && sample.caret == expected.len() && sample.anchor == sample.caret
+}

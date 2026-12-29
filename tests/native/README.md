@@ -105,6 +105,7 @@ through the release owner on Linux. The test-only window runs headless.
 Use `--case workspace-path` for [Prep and the four navigation edges](../../PROGRESS/workspace-path25.md).
 Use `--case link-return` for [two unsaved drafts and Back](../../PROGRESS/read-card25.md#open-the-parked-draft).
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
+Use `--case map-note` for [one draft beside Map and in Records](../../PROGRESS/map-note26.md).
 Use `--case linked-save` for the [grouped Save](../../PROGRESS/linked-save25.md).
 Use `--case history-window` for [Undo and Redo races](../../PROGRESS/reversal-window25.md)
 and `--case plan-history` for [Plans and clearing both stacks](../../PROGRESS/plan-reversal25.md).
@@ -256,6 +257,7 @@ clicks, checking for no keyboard focus on Open. The description uses
 only saved text, both drafts survive, focus returns to the initiating
 control and no Save occurred. Inspect VoiceOver separately.
 
+Use `--case map-note` to [switch views, resize and explicitly save one note](../../PROGRESS/map-note26.md).
 Use `--case linked-save` to [reject an incomplete group](linked_save.blood).
 [Open the unsaved item](../gm/linked_save.blood) and return to the note.
 Include a membership, Save once, rename via the regular CLI, follow all
