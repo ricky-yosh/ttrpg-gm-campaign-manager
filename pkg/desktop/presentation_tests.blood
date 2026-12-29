@@ -660,3 +660,32 @@ test "a keyboard caption choice holds focus through the private portrait reload"
     assert scene.focused() == name && scene.focus_visible() && scene.a11y.speak(name).contains("Mara")
     assert s.table.current == basis && s.press.is_none() && s.c.drafts.is_empty()
 }
+
+test "J2.5 data replay leaves Presenter offline and rejects a delayed Start" {
+    let s = split_link_fixture()?
+    navigate(mut s, .Table)
+    s.hosts.dispatch = ticket(s, 1, s.active)
+    let start = observed(s.table, .Start)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let button = layout_parent(s.active).child("workspace").child("display").child("start")
+    assert scene.control(button).is_some()
+
+    // Begin at the private UI boundary after transport has revoked control.
+    s.ctrl.trusted = false
+    blank(mut s.table)
+    let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+    client.disconnect(mut s.c, b, false)?
+    resume_renamed_link(mut s, false)?
+    assert client.ready(s.c) && s.safe && !s.ctrl.trusted && s.table.current == start.seen
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(button).is_none()
+    let text = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+    assert text.contains("GM control disconnected")
+    let cmds = ui.Cmds.new<Msg>()
+    assert (try present(mut s, start, mut cmds)).is_err()
+    assert cmds.is_empty() && s.press.is_none() && s.table.current == stopped()
+}

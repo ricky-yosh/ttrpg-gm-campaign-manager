@@ -356,3 +356,37 @@ test "Q09 the private launcher rebuilds Create as the visible name enters and le
         assert s.name.value == "River雪" && s.pending.is_none()
     }
 }
+
+test "J1-G.1 a fresh chooser and Finder path select the original campaign after duplicate Create" {
+    provide { std.sys.Host, vault.Native } {
+        let temp = std.r#test.TempDir.with_prefix("cgm-reopen-")?
+        defer temp.close()?
+        let path = temp.join("Night Ω.campaign")?
+        let folder = std.path.parent(path)?
+        let first = State { browser: launchpad.open(folder, false), visible: true }
+        launchpad.load(mut first.browser)
+        first.name.set(" Night Ω ")
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut first, .Create, mut cmds)
+        let .Some(new) = std.mem.take(mut first.pending) else { assert false; return }
+        assert new.create && new.path == path
+        assert create(mut first, new.path)
+        let original = vault.inspect(path)?.campaign
+
+        let fresh = State { browser: launchpad.open(folder, false), visible: true }
+        launchpad.load(mut fresh.browser)
+        fresh.name.set("Night Ω.campaign")
+        update(mut fresh, .Create, mut cmds)
+        let .Some(duplicate) = std.mem.take(mut fresh.pending) else { assert false; return }
+        assert duplicate.create && duplicate.path == path
+        assert !create(mut fresh, duplicate.path)
+        assert fresh.name.value == "Night Ω.campaign" && fresh.message.contains("unused name")
+
+        launchpad.load(mut fresh.browser)
+        update(mut fresh, .Browse(.Choose { folder, name: "Night Ω.campaign" }), mut cmds)
+        let .Some(selected) = std.mem.take(mut fresh.pending) else { assert false; return }
+        let document = existing(path)?
+        assert !document.create && !selected.create && selected.path == document.path
+        assert fresh.message.is_empty() && vault.inspect(selected.path)?.campaign == original
+    }
+}
