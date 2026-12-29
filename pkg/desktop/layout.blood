@@ -213,6 +213,8 @@ priv fn layout_accept(mut s: State, mut cmds: ui.Cmds<Msg>) {
     if !accepted {
         if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
         s.notice = "That destination is unavailable. Choose another pane or enlarge the window."
+    } else if !preview.split && m.editor == s.active {
+        refocus_layout_field(s, mut cmds)
     }
     s.arrange = Arrangement {}
 }

@@ -360,7 +360,24 @@ priv fn finish_close(mut s: State, editor: u64, discard: bool) {
     if s.editors.remove(editor) is .Some(e) { retire_editor(mut s, 1, move e.board, move e.forms) }
 }
 
-priv fn layout_close(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
+// Relocating the same editor or closing it synchronously can leave
+// layout_changed seeing an already-active tab. Restore only its own
+// mounted field, never a picker, a detached host or an inactive close.
+priv fn refocus_layout_field(s: State, mut cmds: ui.Cmds<Msg>) {
+    let id = s.active
+    if id == 0 || s.hosts.dispatch.host != 1 || id != gmlayout.active(s.layout) ||
+        !layout_access(s, id) || s.unavailable || s.hosts.focus.contains(id) ||
+        !accepts(s, ticket(s, 1, id)) || layout_composing(s) { return }
+    let target = editor_focus(s, id)
+    if target.is_none() { return }
+    if (s.tab == .Records || notes(s)) && gmforms.owns_focus(s.forms, s.c, target) {
+        cmds.focus(target)
+    } else if puzzle_editor(s, id) && gmpuzzle.owns_focus(s.puzzle, id, puzzle_scope(id), target) {
+        cmds.focus(target)
+    }
+}
+
+priv fn layout_close(mut s: State, editor: u64, mut cmds: ui.Cmds<Msg>) {
     if editor == 0 || gmlayout.host(s.layout, editor) != 1 { return }
     if close_busy(s, editor) {
         s.notice = "Finish this edit or wait for the pending change before closing."
@@ -371,7 +388,9 @@ priv fn layout_close(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
         s.askEditor = editor
         return
     }
+    let active = editor == s.active
     finish_close(mut s, editor, false)
+    if active && s.active != editor { refocus_layout_field(s, mut cmds) }
 }
 
 priv fn save_close(mut s: State, id: u64, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {

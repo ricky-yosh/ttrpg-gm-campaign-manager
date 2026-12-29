@@ -17,6 +17,15 @@ priv fn workspace_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sy
     visible_steps(mut t,"space-edges",["space-picker","space-right","space-right-wide","space-top",
         "space-bottom","space-reset","space-input"])
     assert t.state() == before
+    visible_steps(mut t,"space-splits",["space-nest-right","space-nest-pair","space-nest-below","space-nest-trio",
+        "space-nest-size","space-nest-taller","space-nest-above","space-nest-back"])
+    assert t.state() == before
+    visible_steps(mut t,"space-tabs",["space-nest-choose","space-nest-tab","space-nest-across","space-nest-cancel",
+        "space-nest-notes"])
+    assert t.state() == before
+    visible_steps(mut t,"space-transfer",["space-move-ready","space-move-preview","space-move-swapped",
+        "space-move-aim","space-move-world","space-move-close"])
+    assert t.state() == before
     assert t.stop().is_empty()
     t.mode = .Release
     t.window_probe = false

@@ -627,6 +627,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let reading: Option<WalkObservation> = .None
     let camera: Option<gmmap.Bookmark> = .None
     let split: Option<SplitWitness> = .None
+    let nested: Option<gmlayout.Tree> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
         let method = "window.${phase.name}"
@@ -694,6 +695,10 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 if saved != .Some(client.input(s.c,4)) || drafts != s.c.drafts { fail issue("probe.workspace-input-$name") }
                 if name == "space-map" { camera = .Some(gmmap.bookmark(s.board)) }
                 if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
+                if name == "space-nest-tab" { nested = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-move-") { expect_transfer(s,sample,nested)? }
+                if (name == "space-nest-across" || name == "space-nest-cancel") &&
+                    nested != .Some(s.layout.tree.clone()) { fail issue("probe.workspace-moved-$name") }
             }
             if name.starts_with("link-") {
                 if name.ends_with("-note") {
