@@ -51,7 +51,7 @@ smoke and distribution checks to this checkout’s own builds.
 | --- | --- |
 | [cli](cli.blood), [runtime](runtime.blood), [ipc](ipc.blood) | Real CLI, stdio, election, private channels and restart |
 | [storage](storage.blood), [vault](vault.blood), [recovery](recovery.blood) | Kill barriers, file races, WAL and package refusal |
-| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md) |
+| [campaign](campaign.blood), [history](history.blood), [media](media.blood) | Reopen, guarded edits, reversal limits, [image transfers and backup locks](../media/README.md), [PNG identity and receipt retries](png_identity.blood), [independent uses](asset_uses.blood) |
 | [proposals](proposals.blood) | [Scoped offers and direct edits](../../PROGRESS/offer-rights25.md), trusted field decisions, [control loss](../../PROGRESS/proposal-loss25.md), owner restart, rollback and lost replies |
 | [service](service.blood) | Schemas, reconnects, [access](access.blood), [pin revocation](../../PROGRESS/pin-revoke25.md), [independent readers](read_cut.blood), [placement retries](../../PROGRESS/placement-cut25.md), [upload revocation](source_cut.blood), [worker revocation](raster_cut.blood), [guarded map art and terrain](map_art.blood), [saved stroke bytes](stroke_pixels.blood), [independent copies and Undo](stroke_fork.blood), [GM link previews](preview.blood) and a separate [GM cache process](subscriber.blood) |
 | [audit](authority.blood), [debug](debug.blood) | Access scope, grants, disposable setup, failed writes and release denial |
@@ -116,11 +116,18 @@ and `--case plan-history` for [Plans and clearing both stacks](../../PROGRESS/pl
 Use `--case initiative` for [the encounter picker and Save](../../PROGRESS/initiative25.md).
 Use `--case artwork-clean --case artwork-loss` for [Settings cleanup](../../PROGRESS/cleanup25.md).
 
-For [Watermill](mill_window.blood), compare the four `mill-*.png` files
+Use `--case map-setup` on Linux for [J1-G.3](../../docs/architecture/journeys.md#j1-mac-editing).
+[Import, calibrate and place markers](../gm/map_setup.blood). Check the
+[owner snapshot](map_setup.blood) including three reverse links. Switch the
+unsent note to Records, save it and compare source bytes after reopen.
+Check visible alignment separately on Mac.
+
+For [Watermill](mill_window.blood), compare the 13 `mill-*.png` files
 with `gm-interaction` hashes under the run directory. The CLI must refuse
 a locked move. Reorder, Undo and Redo must change exactly the expected
 overlap on the [private canvas](../gm/mill.blood), preserving the unsaved
-note, focus, caret and camera. Check the complete snapshot through
+note, focus, caret and camera. Also check canceled drag, both drop directions,
+hide and show, lock refusal, unlock and movement. Check the complete snapshot through
 release reopen. This covers part of [J1-M.10 and J2-M.7](../../docs/architecture/map-art-checks.md).
 [Scoped grants](map_art.blood), native layer gestures and player output
 need separate trials.

@@ -1,46 +1,50 @@
-# How much implementation and testing remains?
+# What remains after the private editor and Map changes?
 
-[Progress](README.md) · [Live queue](queue.md) · [Matrix](../docs/architecture/matrix.md) · [0.0.26 Linux results](joined26.md)
+[Progress](README.md) · [Queue](queue.md) · [Matrix](../docs/architecture/matrix.md) · [Gates](../docs/architecture/gates.md)
 
-**Eleven accepted requirements still have implementation or test gaps beyond manual checks.**
-Includes the [J2-U.2 walk](docking26.md) tested at `0414d620`. A direct check can be shared.
-An implemented check has code or a runnable trial. Qualification requires
-evidence on each applicable target. No gate has a full pass.
+**Six of the 22 tracked requirements remain pending.** At `b6d4667b`
+eight more have workflow code or an executable acceptance case.
+The count describes implementation coverage. No requirement gained
+full native or physical qualification from Linux.
 
 | Count once within each line | Implemented | Pending | Manual |
 | --- | ---: | ---: | ---: |
-| 49 accepted requirements | 29 | 14 | 6 |
-| [22 followed since the checkpoint](inspect29.md#what-remains) | 8 | 14 | 0 |
-| Their 65 distinct direct prerequisites | 43 | 19 | 3 |
-| 111 accepted numbered cases | 77 | 18 | 16 |
+| 49 accepted requirements | 37 | 6 | 6 |
+| [22 tracked since the checkpoint](inspect29.md#what-remains) | 16 | 6 | 0 |
+| Their 65 distinct direct prerequisites | 59 | 3 | 3 |
+| 111 accepted numbered cases | 93 | 2 | 16 |
 
-Of the 14 pending requirements, Q26, Q60 and Q61 have only manual
-checks directly open. The other eleven are Q03, Q05, Q09, Q14, Q16
-and Q54–59. The separate six manual rows include generated exploration
-as well as physical tests. Mac execution by itself cannot close them.
+## Six pending requirements
 
-The [J2-S.10 trial](prepared26.md) moved one case outside the 22
-to implemented. [Mounted Debian checks](mounted26.md) and [visual
-comparisons](sea-glass26.md) supply partial evidence for individual cases.
+- **Q03 and Q16** need [gate R](../docs/architecture/gates.md) and
+  [J2.5](../docs/architecture/journeys.md#j2-observe-an-agent).
+  On an awake Mac run both launch orders, replace private control and
+  check native host teardown, stale callbacks, draft recovery and routing.
+- **Q57** has [one held check](inspect29.md#what-remains) in J2-R.1.
+  Revocation before delivery of an offer reply remains unverified.
+  J3-R.1 has a runnable isolation case. Its J2-R.1 prerequisite still
+  blocks qualification. Do not repeat the unidentified operation.
+- **Q26, Q60 and Q61** have only manual checks directly outstanding.
+  Repeat [Pause with a CLI edit](../docs/architecture/presenter-checks.md),
+  [Live gestures](../docs/architecture/live-checks.md) and
+  [portrait return](../docs/architecture/npc-projection.md) with
+  a separate audience observer. The receiver alone cannot prove those pixels.
 
-## Where the 18 pending cases are
-
-- Eight for [layers and terrain](../docs/architecture/map-art-checks.md),
-  [transparent sources](../docs/architecture/source-art.md) and
-  [scoped operations](../docs/architecture/map-access.md#scoped-map-checks)
-  — [J1-M.10](asset-uses26.md), .11, .13, .14, J2-M.7–9 and J2-S.11.
-- Five for [windows and editors](../docs/architecture/workspace-checks.md)
-  — J2-U.4–7 and [J2.5](../docs/architecture/journeys.md#j2-observe-an-agent).
-- Three for [previews and proposals](../docs/architecture/record-checks.md)
-  — J2-C.3, J2-R.1 and [J2-R.2](fields26.md). Keep the [held check](inspect29.md#what-remains) separate.
-- Two for [launcher and Map with notes](../docs/architecture/journeys.md#j1-mac-editing)
-  — J1-G.1 and [J1-G.3](map-note26.md).
+The other six manual rows are Q27–29, Q37–38 and Q50. These include
+exploration and cross-target checks as well as physical qualification.
+[The two held watch trials](mounted26.md) have no passing credit.
 
 ## Recount
 
-Filter the queue to accepted scope. Group requirements and numbered cases
-by state separately. The [125 cases](../scripts/check-coverage.py) include
-12 proposed and two deferred. Count J3 and its seven steps separately.
-For the 22 use the union of direct `Needs`. This includes gate R and
-excludes J2-S.10. Both R and the hosts prerequisite remain pending.
-See `dev-evidence/dec29/blood26/joined/score-dock26.log` beside the checkout.
+The [private host and editor cases](arrival26.md) and
+[Map cases](inspectors26.md) account for the 16 newly linked executable
+cases. Q05, Q09, Q14, Q54–56, Q58 and Q59 now have implementation
+coverage across their direct checks. Follow indirect and manual
+dependencies before making any verification claim.
+
+Filter `PROGRESS/queue.md` to accepted scope. Count Q rows separately
+from numbered J cases. Take the union of the direct `Needs` for the
+22, including R. Count J3 and its seven steps separately. Of the 61
+requirements ten are proposed and two deferred. Of the 125 numbered
+cases twelve are proposed and two deferred. Check
+`python3 scripts/check-coverage.py --focus Q54` and repeat by ID.

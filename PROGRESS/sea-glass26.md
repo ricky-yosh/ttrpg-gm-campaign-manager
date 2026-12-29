@@ -3,7 +3,8 @@
 [Progress](README.md) · [Mounted trials](mounted26.md) · [Design authority](../docs/design/revisions.md) · [Native comparison](../tests/native/mac-comparison.md)
 
 **The illustrated map and session retain a readable two-pane composition.**
-The Linux comparisons still leave differences in map fit, compact tool
+For the later [Layers and Terrain retake](inspectors26.md), use the new panel measurements.
+The earlier Linux comparisons below leave differences in map fit, compact tool
 density and the size of the side panel. They cannot qualify the native UI.
 
 ## What to compare

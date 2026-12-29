@@ -15,6 +15,13 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Private editors and Map
+
+On 2026-12-29 UTC `b6d4667b` joined the [launcher and private host changes](arrival26.md),
+[Map setup and inspectors](inspectors26.md) and [scoped checks](scope26.md).
+These focused results distinguish owner, CLI, Linux Rune and manual checks.
+`d830f6f2` remains the [earlier matched build](joined26.md).
+
 ## Mounted input and recovery
 
 On Debian 13 the [combined retake](reconnect25.md#combined-run)
