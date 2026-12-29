@@ -41,7 +41,8 @@ priv fn page<M>(s: Page, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     defer v.end(move panel)
     let title = if s.setup.editing { if s.setup.base.id.is_empty() { "New puzzle setup" } else { "Edit puzzle setup" } }
         else if idle { "Puzzles" } else { s.definition.title.clone() }
-    gmstyle.text(mut v, t, "title", title, .Title)
+    let starting = s.game.starting || s.pending == "puzzle.start"
+    if key != "puzzle" || starting { gmstyle.text(mut v, t, "title", title, .Title) }
     if !s.notice.is_empty() {
         gmstyle.text(mut v, t, "notice", s.notice, if s.notice.starts_with("Saved") { .Status } else { .Error })
     }
@@ -54,9 +55,10 @@ priv fn page<M>(s: Page, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
     if s.result { result(s, c, t, pane, enabled, mut v, send); return }
     if idle { library(s, c, t, pane, enabled, mut v, send); return }
     let name = if s.setup.base.id.is_empty() { "" } else { " · ${s.setup.name.value}" }
-    gmstyle.text(mut v, t, "preset", "v${s.definition.version} · ${s.definition.settings[s.setting].name}$name", .Status)
-    gmstyle.text(mut v, t, "rules", s.definition.instructions, .Text)
-    if s.game.starting || s.pending == "puzzle.start" {
+    let preset = "v${s.definition.version} · ${s.definition.settings[s.setting].name}$name"
+    if starting {
+        gmstyle.text(mut v, t, "preset", preset, .Status)
+        gmstyle.text(mut v, t, "rules", s.definition.instructions, .Text)
         let title = s.definition.title
         let status = if s.pending == "puzzle.finish" { "Closing $title…" } else { "Starting $title…" }
         gmstyle.text(mut v, t, "starting", status, .Pending)
@@ -67,7 +69,7 @@ priv fn page<M>(s: Page, c: client.State, ctx: gmview.Context, t: gmstyle.Theme,
         }
         return
     }
-    board(s, t, pane, enabled, mut v, send)
+    board(s, t, pane, preset, enabled, mut v, send)
 }
 
 // Rune's window shortcuts use the displayed frame. A focused field can

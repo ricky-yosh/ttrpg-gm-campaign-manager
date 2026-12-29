@@ -316,8 +316,8 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
     }
     if id.is_empty() || dirty(s) { fail issue("probe.saved") }
     let button = panel.child("library").child(id).child("play")
-    let board = panel.child("puzzle")
-    let center = board.index(1).child("cell-4").child("press")
+    let board = panel.child("puzzle").child("play")
+    let center = board.child("board").index(1).child("cell-4").child("press")
     let changed = ""
     for revision in [4u64, 5u64] {
         mounted_step(mut r, mut s, mut channel, mut link, revision, button, true)?
@@ -332,11 +332,11 @@ priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
             if !selected(s).is_empty() || dirty(s) { fail issue("probe.revoke") }
         } else {
             mounted_step(mut r, mut s, mut channel, mut link, revision, center, true)?
-            mounted_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
+            mounted_step(mut r, mut s, mut channel, mut link, revision, board.child("inspector").child("finish"), false)?
             if !selected(s).ends_with("_1") || !allowed_source(s, selected(s)) { fail issue("probe.move") }
         }
     }
-    mounted_step(mut r, mut s, mut channel, mut link, 5, board.child("finish"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, board.child("inspector").child("finish"), true)?
     let note = panel.child("note").child("session:one").child("save")
     mounted_step(mut r, mut s, mut channel, mut link, 5, note, false)?
     if !selected(s).is_empty() || !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.result") }

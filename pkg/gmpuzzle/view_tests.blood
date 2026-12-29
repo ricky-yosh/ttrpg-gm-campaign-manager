@@ -83,7 +83,7 @@ test "Rune library and glyphs route saved version and tile clicks without leakin
     reply(mut f.s, response("puzzle.start", puzzle.Status { session: "pairs" }))?
     scene.invalidate()
     let _ = scene.step_with(f, mut window, ui.OutlineText {}, render)
-    let first = ui.key("puzzle").index(0).child("cell-0").child("press")
+    let first = ui.key("puzzle").child("play").child("board").index(0).child("cell-0").child("press")
     click(mut scene, mut f, first)
     assert f.calls.len() == 2
     reply(mut f.s, response("puzzle.press", puzzle.Status { session: "pairs", turn: 1, lights: 1 }))?
@@ -98,6 +98,35 @@ test "Rune library and glyphs route saved version and tile clicks without leakin
     assert action == std.json.encode(puzzle.Move { session: "pairs", turn: 1, cell: 0 })
 }
 
+test "private play centers a large board beside the inspector and stacks the same controls in a split" {
+    let f = Fixture { c: connected()?, s: playing() }
+    let play = ui.key("puzzle").child("play")
+    let board = play.child("board")
+    let center = board.index(1).child("cell-4").child("press")
+    let inspector = play.child("inspector")
+    for width in [1600.0f32, 360.0f32] {
+        let scene = ui.Scene.open<Msg>(256, width, 1000.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(grid) = scene.rect_of(board) else { assert false; return }
+        let .Some(side) = scene.rect_of(inspector) else { assert false; return }
+        let .Some(tile) = scene.rect_of(center) else { assert false; return }
+        let .Some(anchor) = scene.slab.shown.find(center) else { assert false; return }
+        assert scene.slab.shown.style[anchor].text_trim is .Cap
+        assert scene.a11y.speak(center).contains("Lantern 5, Dark")
+        assert scene.a11y.speak(inspector.child("finish")).contains("Finish game")
+        if width > 1000.0 {
+            assert tile.w > 250.0 && tile.h > 180.0 && grid.x + grid.w < side.x
+            let right = width - side.x - side.w
+            assert grid.x > 50.0 && grid.x - right < 2.0 && right - grid.x < 2.0
+        } else {
+            assert grid.y + grid.h < side.y && side.x >= 0.0 && side.x + side.w <= width
+        }
+    }
+    assert f.calls.is_empty()
+}
+
 test "narrow high contrast boards expose one labeled keyboard action per cell and no glyph action" {
     let f = Fixture { c: connected()?, prefs: gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true } }
     install(mut f.c, gate()?, "1")
@@ -107,7 +136,7 @@ test "narrow high contrast boards expose one labeled keyboard action per cell an
     defer scene.close()
     let host = ui.FakeShell {}
     let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
-    let board = ui.key("puzzle")
+    let board = ui.key("puzzle").child("play").child("board")
     let first = board.index(0).child("cell-0").child("press")
     for cell in 0..8 {
         let id = board.index(cell / 4).child("cell-$cell").child("press")
@@ -133,6 +162,78 @@ test "narrow high contrast boards expose one labeled keyboard action per cell an
     assert scene.a11y.node(board.index(0).child("cell-0").child("glyph")).is_none()
     assert scene.a11y.speak(board.child("legend")).contains("1 Gem")
     assert selected(f.s) == "puzzle:pairs_1" && f.c.drafts.is_empty()
+}
+
+test "pending and solved cards retain palette contrast and glyphs without an activation route" {
+    let f = Fixture { c: connected()?, s: playing() }
+    f.s.pages[0].definition = pairs()?
+    let scene = ui.Scene.open<Msg>(256, 640.0, 680.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let board = ui.key("puzzle").child("play").child("board")
+    let cell = board.index(0).child("cell-0")
+    let label = cell.child("press")
+    for solved in [false, true] {
+        f.s.pages[0].game.solved = solved
+        f.s.pages[0].game.lights = if solved { f.s.pages[0].definition.settings[0].goal } else { 1 }
+        f.s.pages[0].pending = if solved { "" } else { "puzzle.press" }
+        scene.invalidate()
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let tile = puzzle.tile(f.s.pages[0].definition, f.s.pages[0].game.lights, 0)
+        let .Some(surface) = scene.slab.shown.find(cell) else { assert false; return }
+        let .Some(caption) = scene.slab.shown.find(label) else { assert false; return }
+        let .Some(node) = scene.a11y.node(label) else { assert false; return }
+        assert scene.slab.shown.style[surface].bg == .Some(color(tile.color))
+        assert scene.slab.shown.style[caption].color == .Some(color(tile.ink))
+        assert !scene.slab.v.decl.paints.is_empty() && (node.flags & ui.DISABLED) != 0
+        assert scene.a11y.speak(label).contains("Card 1, ${tile.label}")
+        scene.input_with(mut f, .Activate(label), render, dispatch)
+        assert f.calls.is_empty()
+    }
+}
+
+test "enlarged Rune Pairs pages through the legend to keyboard Finish without changing the board" {
+    let f = Fixture { c: connected()?, s: playing(), prefs: gmstyle.Preferences { scale: 2.0, reduced: true } }
+    f.s.pages[0].definition = pairs()?
+    f.s.pages[0].game.lights = 1
+    let scene = ui.Scene.open<Msg>(256, 360.0, 340.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let panel = ui.key("puzzle")
+    let play = panel.child("play")
+    let board = play.child("board")
+    let first = board.index(0).child("cell-0").child("press")
+    let finish = play.child("inspector").child("finish")
+    assert scene.control(finish).is_none()
+    let .Some(tile) = scene.rect_of(first) else { assert false; return }
+    let .Some(anchor) = scene.slab.shown.find(first) else { assert false; return }
+    // Center-pinned paint offsets are relative to the center of each mark.
+    // Keep the entire gem above the enlarged label's line, inside its card.
+    let caption = (tile.h + scene.slab.shown.style[anchor].pad.top) * 0.5
+    assert scene.slab.v.decl.paints.len() == 12
+    for paint in scene.slab.v.decl.paints {
+        let at = paint.mark.at
+        let y = (tile.h - at.h) * 0.5 + at.y
+        assert y >= 0.0 && y + at.h <= caption - 20.0
+    }
+    scene.input_with(mut f, .Focus(first), render, dispatch)
+    assert gmstyle.page(mut scene, true)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert scene.a11y.speak(board.child("legend")).contains("1 Gem")
+    for _ in 0..scene.node_count() {
+        if scene.control(finish).is_some() { break }
+        assert gmstyle.page(mut scene, true)
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    }
+    assert scene.scroll_of(panel) > 0.0 && scene.focused() == first && scene.control(finish).is_some()
+    scene.input_with(mut f, .Key { key: .Tab }, render, dispatch)
+    assert scene.focused() == finish && f.calls.is_empty() && selected(f.s) == "puzzle:private_1"
+    assert f.s.pages[0].game.lights == 1 && f.c.drafts.is_empty()
+    scene.input_with(mut f, .Key { key: .Space }, render, dispatch)
+    assert f.calls.len() == 1
+    let .Call { method, params, .. } = f.calls[0] else { assert false; return }
+    assert method == "puzzle.finish" && params == std.json.encode(puzzle.Finish { session: "private" })
 }
 
 test "a sibling can still edit a setup while play and staging are bound to their original page" {

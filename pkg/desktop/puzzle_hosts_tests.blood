@@ -975,8 +975,8 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     let shell = ui.FakeShell {}
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
     let scope = puzzle_scope(editor)
-    let board = scope.child("puzzle")
-    let center = board.index(1).child("cell-4").child("press")
+    let board = scope.child("puzzle").child("play")
+    let center = board.child("board").index(1).child("cell-4").child("press")
     assert scene.rect_of(center).is_some()
     scene.input_with(mut s, .Activate(center), puzzle_side, command_input)
     let .Some(turn) = s.privateCall.take() else { assert false; return }
@@ -990,7 +990,10 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, puzzle_side)
     assert scene.rect_of(ui.key("root").child("player").child("stage")).is_none()
-    scene.input_with(mut s, .Activate(board.child("finish")), puzzle_side, command_input)
+    let target = board.child("inspector").child("finish")
+    let .Some(at) = scene.rect_of(target) else { assert false; return }
+    assert scene.control(target).is_some() && at.y >= 0.0 && at.bottom() <= 680.0
+    scene.input_with(mut s, .Activate(target), puzzle_side, command_input)
     let .Some(finish) = s.privateCall.take() else { assert false; return }
     assert finish.method == "puzzle.finish" && finish.editor == editor && editor_activate(mut s, 4)
     let quit = ui.Cmds.new<Msg>()
