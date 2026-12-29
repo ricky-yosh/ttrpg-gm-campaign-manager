@@ -100,3 +100,107 @@ test "J2-C.3 Notes focus and hover share a frame, then replay or snapshot preser
         }
     }
 }
+
+test "J2-C.3 a queued Open cannot retry a denied link before a new revision and fresh entry" {
+    let s = split_link_fixture()?
+    s.focused = true
+    bind_editor(mut s)
+    materialize(mut s)
+    let origin = ticket(s, 1, s.active)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    let window = ui.Window.headless(ui.tokens.Theme.Dark)
+    let link = gmforms.preview_links(s.forms)[0].clone()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+    let .Some(rect) = scene.rect_of(link.node) else { fail mismatch() }
+    scene.input_with(mut s, .Move { x:rect.x+6.0, y:rect.y+6.0 }, command_view, command_input)
+    provide { routing.Native } {
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 10)
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 310)
+        let .Some(read) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+        gmforms.preview_sent(mut s.forms)
+        assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp, read.ticket, read.request, contract.Preview {})?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        let label = scene.a11y.speak(link.node)
+        assert label.contains("Record unavailable") && !label.contains("Ash") && scene.control(link.node).is_none()
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Native(origin, .Form(.Follow(link.clone()))), mut cmds)
+        assert !gmforms.opening_link(s.forms) && gmforms.pending_preview(s.forms, s.c).is_none()
+        assert gmforms.selected(s.forms) == "session:s" && cmds.is_empty()
+        let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+        client.disconnect(mut s.c, b, false)?
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 400)
+        resume_renamed_link(mut s, false)?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 600)
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 1000)
+        assert !gmforms.has_preview(s.forms) && scene.control(link.node).is_some()
+        assert scene.a11y.speak(link.node).contains("Willow")
+        scene.input_with(mut s, .Focus(link.node), command_view, command_input)
+        preview_feedback(mut s, scene, 100, 1, origin.generation, 1001)
+        assert gmforms.pending_preview(s.forms, s.c) is .Some(next) && next.ticket != read.ticket
+    }
+}
+
+test "J2-C.3 shield and mismatched campaign or epoch reject a pending reverse link and Back" {
+    for boundary in ["shield", "campaign", "epoch"] {
+        let s = split_link_fixture()?
+        s.focused = true
+        bind_editor(mut s)
+        materialize(mut s)
+        let origin = ticket(s, 1, s.active)
+        let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+        defer scene.close()
+        let window = ui.Window.headless(ui.tokens.Theme.Dark)
+        let cmds = ui.Cmds.new<Msg>()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+        let link = gmforms.preview_links(s.forms)[0].clone()
+        on(mut s, .Native(origin, .Form(.Follow(link))), mut cmds)
+        provide { routing.Native } {
+            preview_feedback(mut s, scene, 100, 1, origin.generation, 10)
+            let .Some(first) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+            gmforms.preview_sent(mut s.forms)
+            let valid = contract.PreviewValidity { revision:"1", token:std.text.repeat("a",64) }
+            let result = contract.Preview { summary:"Ash", validity:.Some(valid.clone()) }
+            assert gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, s.links.stamp, first.ticket, first.request, result)?
+            assert gmforms.selected(s.forms) == "npc:ash"
+            refresh(mut s)
+            bind_editor(mut s)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+            let back = layout_parent(s.active).child("workspace").child("forms").child("records").child("npc:ash").child("return-link")
+            assert scene.control(back).is_some()
+            let reverse = gmforms.preview_links(s.forms)[0].clone()
+            assert reverse.target == "session:s" && scene.control(reverse.node).is_some()
+            let active = ticket(s, 1, s.active)
+            on(mut s, .Native(active, .Form(.Follow(reverse.clone()))), mut cmds)
+            preview_feedback(mut s, scene, 100, 1, active.generation, 20)
+            let .Some(held) = gmforms.pending_preview(s.forms, s.c) else { fail mismatch() }
+            gmforms.preview_sent(mut s.forms)
+            let stamp = s.links.stamp.clone()
+            let b = sync.Binding { identity:"fixture", nonce:"owner", campaign:"c", epoch:"e", connection:1 }
+            client.disconnect(mut s.c, b, false)?
+            if boundary == "shield" {
+                s.c.shielded = true
+            } else {
+                let next = sync.Binding { connection:2, ..b }
+                if boundary == "epoch" { next.epoch = "restored" } else { next.campaign = "other" }
+                assert (try client.attach(mut s.c, next, 30)).is_err() && s.c.isolated
+            }
+            refresh(mut s)
+            preview_feedback(mut s, scene, 100, 1, active.generation, 40)
+            let stale = contract.Preview { summary:"Private old session", validity:.Some(valid) }
+            assert !gmforms.preview_reply(mut s.forms, mut s.c, s.ctx, stamp, held.ticket, held.request, stale)?
+            on(mut s, .Native(active, .Form(.ReturnLink)), mut cmds)
+            on(mut s, .Native(active, .Form(.Follow(reverse.clone()))), mut cmds)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, command_view)
+            assert scene.control(back).is_none() && scene.a11y.node(reverse.node).is_none()
+            assert gmforms.selected(s.forms) == "npc:ash" && !gmforms.has_preview(s.forms)
+            assert gmforms.card_text(s.forms, s.c).is_empty() && s.links.node.is_none()
+            assert s.ordinary.is_none() && s.privateCall.is_none() && s.c.cache.cursor == 1
+        }
+    }
+}

@@ -164,6 +164,9 @@ pub fn bind_link_host(mut s: State, host: str) {
 }
 
 priv fn activate_link(mut s: State, c: client.State, ctx: gmview.Context, link: Link, destination: Option<u64>) {
+    // A callback queued before the unavailable result can still arrive
+    // after Rune has disabled the trigger. Match the current render guard.
+    if s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(link.node) { return }
     let initiating: Option<ReturnPoint> = if destination.is_some() { s.inspect.initiating.take() } else { .Some(origin(s, c, ctx)) }
     let _ = dismiss_preview(mut s)
     if initiating.is_none() || s.inspect.host.is_empty() || !client.ready(c) || c.shielded || client.composing(c, s.editor) ||
