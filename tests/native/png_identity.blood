@@ -48,6 +48,8 @@ priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let versions = obj()
     let files = obj()
     let records = obj()
+    let retry: Vec<str> = []
+    let accepted = obj()
     for i in 0..names.len() {
         let name = names[i]
         let id = "source:$name"
@@ -66,6 +68,10 @@ priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
         let receipt = cli.call(args)
         assert receipt.text("revision") == "${i+1}" && receipt.get("versions").text(id) == "${i+1}"
         assert cli.call(args) == receipt && cli.call(["receipt",name.clone()]).get("receipt") == receipt
+        if name == "alpha" {
+            retry = args.clone()
+            accepted = receipt.clone()
+        }
         let saved = cli.call(["get",id.clone()])
         let body = obj().s("digest",digest).n("width",width).n("height",height).s("previous",previous).put("eligible",flag(false))
         assert saved.get("body") == body
@@ -78,7 +84,12 @@ priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     }
     assert files.len() == 4
     let before = t.state()
-    let _ = t.reopen(before,false)
+    let reopened = t.reopen(before,false)
+    // Each CLI call connects afresh. Keep the exact original guards and
+    // source file, even though two later versions have since committed.
+    assert inventory(t.path) == files
+    assert cli.call(retry) == accepted && cli.call(["receipt","alpha"]).get("receipt") == accepted
+    assert t.state() == reopened && inventory(t.path) == files
     for name in names {
         assert cli.call(["get","source:$name"]) == records.get("source:$name")
         assert cli.call(["receipt",name.clone()]).get("receipt").text("key") == name
@@ -91,6 +102,9 @@ priv fn png_identity(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let owner = live(root,restored)
     assert owner.head.text("campaign") == t.binding.text("campaign") && owner.head.text("epoch") != t.binding.text("epoch")
     let copy = Cli { root: root.clone(), path: restored.clone() }
+    assert inventory(restored) == files
+    copy.deny(retry,"binding.mismatch")
+    assert owner.rpc.get("state.head") == owner.head
     for name in names {
         assert copy.call(["get","source:$name"]) == records.get("source:$name")
         let (_,canonical,_,_) = png_version(name)
