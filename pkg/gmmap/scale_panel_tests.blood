@@ -1,0 +1,59 @@
+namespace gmmap;
+
+test "J2-U.7 enlarged floating Terrain and Layers retain a brush draft in a short docked pane" {
+    let f = meadow()?
+    let scene = ui.Scene.open<Msg>(2048, 1000.0, 600.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let options = ui.key("panel").child("inspector").child("options")
+    let panel = options.child("layers")
+    let diameter = panel.child("range-Diameter")
+    let slider = diameter.child("adjust").child("track").child("action")
+    let field = diameter.child("Diameter")
+    configure_shell(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 1000.0, 600.0, .Some(true))
+    art_pane(mut f.s, .Brush)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    reveal(mut scene, mut f, options, slider)?
+    event(mut scene, mut f, .Focus(slider))
+    event(mut scene, mut f, .Key { key: .End })
+    assert input_text(f.s.layers, "Diameter") == "512"
+
+    // At double text size this pane needs the docked layout to stay over the canvas.
+    let large = gmstyle.sea_glass(gmstyle.Preferences { scale: 2.0, contrast: true, reduced: true })
+    configure_shell(mut f.s, large, 1000.0, 600.0, .Some(true))
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    reveal(mut scene, mut f, options, slider)?
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    let .Some(track) = scene.rect_of(slider) else { fail invalid() }
+    let .Some(entry) = scene.rect_of(field) else { fail invalid() }
+    assert sheet == sheet_rect(f.s) && sheet.bottom() <= tool_rect(f.s).y
+    assert sheet.x <= track.x && track.right() <= entry.x && entry.right() <= sheet.right()
+    assert sheet.y <= entry.y && entry.bottom() <= sheet.bottom()
+    event(mut scene, mut f, .Key { key: .Left })
+    assert scene.a11y.speak(field).contains("511")
+
+    let menu = panel.child("header").child("actions").child("action")
+    reveal(mut scene, mut f, options, menu)?
+    event(mut scene, mut f, .Focus(menu))
+    event(mut scene, mut f, .Key { key: .Space })
+    let layers = panel.child("pages").child("Layers")
+    reveal(mut scene, mut f, options, layers)?
+    event(mut scene, mut f, .Activate(layers))
+    assert f.s.layers.pane == .Stack
+    for id in ["layer:mill", "layer:paint"] {
+        let row = panel.child("rows").child(id).child("row")
+        reveal(mut scene, mut f, options, row)?
+        let .Some(stack) = scene.rect_of(options) else { fail invalid() }
+        let .Some(label) = scene.rect_of(row) else { fail invalid() }
+        assert stack == sheet_rect(f.s) && stack.bottom() <= tool_rect(f.s).y
+        assert label.x >= stack.x && label.right() <= stack.right() && label.bottom() <= stack.bottom()
+        event(mut scene, mut f, .Focus(row))
+        event(mut scene, mut f, .Key { key: .Space })
+        assert f.s.layers.layer == id
+    }
+    assert input_text(f.s.layers, "Diameter") == "511" && input_text(f.s.layers, "Softness") == "50"
+    assert f.s.layers.source == "source:rgb" && f.s.pending.method.is_empty()
+    assert f.calls.is_empty() && f.errors.is_empty()
+}

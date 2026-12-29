@@ -51,6 +51,48 @@ test "J2-M.8 a private wash crosses the tile edge once, keeps every nonduplicate
     assert release(mut f.s, f.c, f.ctx, end)? is .None
 }
 
+test "J2-M.8 a pin refresh during a narrowed drag preserves map-aligned Meadow pixels at both zooms" {
+    for zoomed in [false, true] {
+        let f = meadow()?
+        f.s.camera = Camera { w: 256.0, h: 128.0 }
+        if zoomed { zoom(mut f.s, true) }
+        let camera = f.s.camera
+        // Map (125.5, 64.5) to (131.5, 64.5), zoomed around (128, 64).
+        let at = ui.InputEvent {
+            kind: .Down { button: .Left, clicks: 1 },
+            x: if zoomed { 123.0 } else { 125.5 }, y: if zoomed { 65.0 } else { 64.5 },
+            rect: ui.Rect.new(0.0, 0.0, 256.0, 128.0), mods: ui.Mods {}, time_ns: 20,
+        }
+        input_value(mut f.s.layers, "Softness", "60")
+        assert art_action(mut f, .Size(144))? is .None
+        assert update(mut f.s, mut f.c, f.ctx, .Input(at.clone()))? is .None
+        assert preview_sample(f.s.sheet, 173, 64, 2)? == 36326
+        assert art_action(mut f, .Size(72))? is .None
+        assert !f.s.gesture.active && f.s.sheet.preview.temporary.is_empty()
+        assert update(mut f.s, mut f.c, f.ctx, .Input(at.clone()))? is .None
+        let pin = f.c.cache.rows.get("pin:p")?
+        pin.body = std.json.encode(maps.Pin { map: "map:m", x: 18, y: 36 })
+        pin.version = "2"
+        f.c.cache.rows.insert(pin.id.clone(), move pin)
+        f.c.cache.cursor += 1
+        refresh(mut f.s, f.c, f.ctx)
+        assert f.s.camera == camera && f.s.board.markers[0].point.x == 18 && f.s.gesture.active
+        assert preview_sample(f.s.sheet, 149, 64, 2)? == 36247
+        at.kind = .Move
+        at.x = if zoomed { 135.0 } else { 131.5 }
+        assert update(mut f.s, mut f.c, f.ctx, .Input(at.clone()))? is .None
+        for x in 126..132 { assert preview_sample(f.s.sheet, x, 64, x % 3)? == 65535 }
+        assert preview_sample(f.s.sheet, 155, 64, 2)? == 36247
+        assert preview_sample(f.s.sheet, 173, 64, 3)? == 0
+        at.kind = .Up { button: .Left }
+        let .Call { method, params, .. } = update(mut f.s, mut f.c, f.ctx, .Input(at))? else { fail invalid() }
+        let stroke = decode<maps.PaintStroke>(params)?
+        assert method == "terrain.paint" && stroke.diameter == 72 && stroke.softness == 60
+        assert stroke.points == [maps.PaintPoint { x: 32128, y: 16512 }, maps.PaintPoint { x: 33664, y: 16512 }]
+        assert stroke.expected == maps.brush_guards(f.c.cache.rows, stroke)?
+    }
+}
+
 test "J2-M.8 numeric points, one-pixel arrows and erasing a clear leaf avoid extra writes" {
     let f = meadow()?
     let _ = art_action(mut f, .Points)?
