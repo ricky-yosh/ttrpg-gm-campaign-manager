@@ -72,7 +72,7 @@ priv fn caption_walk(move trial: Trial, path: Vec<verification.LiveStep>, label:
     trial.render = true
     let s = Screen { trial: move trial, label: label.clone(), width: 2, height: 2 }
     event("render-start",extent(2,2).s("fixture",label))
-    let _ = seed_portrait(mut s)
+    let _ = seed_portrait(mut s.trial)
     let before = s.trial.state()
     let steps: Vec<J> = []
     s.start()
