@@ -107,6 +107,12 @@ test "J2-U.2 pointer swaps a whole pane without splitting its tabs or disturbing
     let .Some(p) = s.arrange.preview else { fail mismatch() }
     let preview = root.child("drop").child("preview")
     let .Some(bounds) = scene.rect_of(preview) else { fail mismatch() }
+    let cue = root.child("drop").child("action").child("badge").child("value")
+    let .Some(label) = scene.rect_of(cue) else { fail mismatch() }
+    assert scene.a11y.speak(cue).contains("Swap panes") && scene.control(cue).is_none()
+    assert label.x >= bounds.x && label.right() <= bounds.right()
+    assert label.y >= bounds.y && label.bottom() <= bounds.bottom()
+    assert scene.rect_of(root.child("drop").child("source")).is_none()
     assert scene.is_dragging() && p.pointer && p.moved && p.request.whole && p.request.edge.is_none()
     assert p.request.editor == editor && p.request.target == to && bounds.contains(x,y)
     assert s.layout.tree == original && s.c.drafts == drafts && client.input(s.c,editor) == input
@@ -114,9 +120,57 @@ test "J2-U.2 pointer swaps a whole pane without splitting its tabs or disturbing
     scene.input_with(mut s,.Up { x,y },command_view,command_input)
     let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
     assert !scene.is_dragging() && !layout_pending(s) && scene.rect_of(preview).is_none()
+    assert scene.rect_of(cue).is_none()
     assert s.layout.tree == expected && s.active == editor && gmlayout.valid(s.layout.tree)
     assert scene.rect_of(layout_parent(editor)) == .Some(map) && scene.rect_of(layout_parent(board)) == .Some(record)
     assert scene.focused() == field && scene.field_route(field).is_some()
     assert s.c.drafts == drafts && client.input(s.c,editor) == input && s.c.cache.cursor == 1
     assert_held(s,mut held)
+}
+
+test "J2-U.2 pointer directions follow whole-pane placement including current and vacant destinations" {
+    for edge in [gmlayout.Edge.Left,.Right,.Top,.Bottom] {
+        let s = editor_pair()?
+        let area = layout_area(s)
+        let source = gmlayout.pane(s.layout,s.active)
+        let target = s.layout.tree.panes[1].id
+        assert source != target && gmlayout.current_pane(s.layout) == source
+        let request = gmlayout.Move {
+            generation:s.layout.generation,editor:s.active,whole:true,target,edge:.Some(edge),
+        }
+        let (side,name) = drop_direction(s,request)
+        let expected = match edge {
+            .Left => "Split left"
+            .Right => "Split right"
+            .Top => "Split above"
+            .Bottom => "Split below"
+        }
+        assert side == .Some(edge) && name == expected
+        let original = s.layout.tree.clone()
+        let same = gmlayout.Move { target:source,..request }
+        assert drop_direction(s,same) == (.None,"Current pane")
+        assert !gmlayout.relocate(mut s.layout,same,area) && s.layout.tree == original
+        assert gmlayout.relocate(mut s.layout,request,area)
+        assert s.layout.tree.splits.len() == 1
+        let branch = s.layout.tree.splits[0]
+        assert branch.across == (edge == .Left || edge == .Right)
+        assert (branch.first == source) == (edge == .Left || edge == .Top)
+        assert s.c.cache.cursor == 1 && s.table.current == stopped() && s.press.is_none()
+    }
+    let s = editor_pair()?
+    let from = s.layout.tree.current
+    let pane = gmlayout.current_pane(s.layout)
+    let editor = s.active
+    let area = layout_area(s)
+    assert gmlayout.create(mut s.layout,"Empty",.Book)
+    let target = gmlayout.current_pane(s.layout)
+    let empty = gmlayout.active(s.layout)
+    assert gmlayout.close(mut s.layout,empty) && gmlayout.switch_to(mut s.layout,from)
+    let request = gmlayout.Move {
+        generation:s.layout.generation,editor,whole:true,target,edge:.Some(.Right),
+    }
+    assert drop_direction(s,request) == (.None,"Move pane")
+    assert gmlayout.relocate(mut s.layout,request,area)
+    assert gmlayout.current_pane(s.layout) == pane && gmlayout.home(s.layout,target) == 0
+    assert s.layout.tree.splits.is_empty()
 }

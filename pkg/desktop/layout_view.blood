@@ -403,13 +403,19 @@ priv fn resize_label(t: gmstyle.Theme, area: gmlayout.Rect, handle: gmlayout.Rec
     let h = std.num.min(area.h, t.control)
     let left = std.num.clamp(handle.x + (handle.w - w) * 0.5, area.x, area.x + area.w - w)
     let top = std.num.clamp(handle.y + (handle.h - h) * 0.5, area.y, area.y + area.h - h)
-    let frame = v.open_col("proportion", layout_place(gmlayout.Rect { x: left, y: top, w, h }))
-    let box = v.open_col("ratio", ui.Box { h: .Fill, justify: .Center, style: v.style(style) })
+    layout_tag(mut v, "proportion", "ratio", style, gmlayout.Rect { x: left, y: top, w, h }, label)
+    v.decorative()
+}
+
+// A passive readout above the private canvas. It cannot receive keyboard
+// focus or own a pointer while Rune is tracking the original drag.
+priv fn layout_tag(mut v: ui.View<Msg>, key: str, name: str, style: ui.Style, rect: gmlayout.Rect, label: str) {
+    let frame = v.open_col(key, layout_place(rect))
+    let box = v.open_col(name, ui.Box { h: .Fill, justify: .Center, style: v.style(style) })
     let text = ui.Style { font: style.font, color: style.color, text_align: .Some(.Center) }
     v.text_box("value", label, .Fill, .Hug, v.style(text))
     v.end(move box)
     v.end(move frame)
-    v.decorative()
 }
 
 priv fn layout_keys(s: State, mut v: ui.View<Msg>) {

@@ -29,14 +29,31 @@ move the tab. A new drag to that same edge creates one split below Map.
   They check paused Live and reviewed Next with zero deliveries in process.
   See `dev-evidence/dec29/blood26/joined/nest11*.log` beside the checkout.
 
+## Visible drop direction
+
+At `82485221` the [private preview](../pkg/desktop/layout_menu.blood) names
+the tab and the proposed action. The labels take no input. A whole pane
+can swap, split or replace a vacancy. Its own slot cannot split against
+itself. Five focused checks and 11 driver checks passed. After joining
+[window recovery](restore26.md), `c6b4bb40` passed the ten focused checks
+together.
+
+In `run-AOE1X2om` the same 140 interactions changed only
+`space-dock-preview` and `space-drag-preview`. The other 43 PNGs,
+including Escape, release and completed docking, matched `run-Ylz0Yycv`.
+See `readout2*.log` and `readout3-both.log` in the joined evidence.
+Independent review saw both labels within the highlighted region.
+Current and vacant slots have logic checks only.
+
 ## Visual limits
 
 Compare [UX-10](../docs/design/ux-workspaces.md#ux10), [17](../docs/design/ux-workspaces.md#ux17)
 and [61](../docs/design/ux-workspaces.md#ux61) with `dec28/visual/sheets/dock26a-*.jpg`
-and `dec29/visual/dock26a/observed.mp4` under that evidence root.
+and the updated `dock26b-preview.jpg` in the same folder. Play
+`dec29/visual/dock26b/observed.mp4` under that evidence root.
 The clip holds actual observations to the next sample. Independent review
-found crowded tools on short maps and weak direction cues on the drop
-target at 1180 × 760. At 940 × 660 the synthetic unbound tabs repeat
+flagged the original unlabeled target at 1180 × 760. Short Map panes
+still have crowded tools. At 940 × 660 the synthetic unbound tabs repeat
 Records. Check distinct named peers and assistive navigation separately.
 Repeat the [visible walk](../tests/native/README.md) on Mac with paused Live,
 different sizes, text scale and reduced motion. Native fidelity remains open.

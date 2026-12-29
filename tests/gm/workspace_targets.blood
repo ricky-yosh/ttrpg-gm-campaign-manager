@@ -25,12 +25,22 @@ priv fn drag_workspace_tab(w: ui.app.WindowSlot<u64,Msg>, release: bool, docking
 priv fn drag_tab_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     let root = ui.key("root").child("arrangement")
     let hint = root.child("drop").child("preview")
+    let source = root.child("drop").child("source").child("badge").child("value")
+    let action = root.child("drop").child("action").child("badge").child("value")
     let moving = if name.starts_with("space-dock-") { 34u64 } else { 18u64 }
     if name == "space-drag-preview" || name == "space-dock-preview" {
         let .Some(p) = s.arrange.preview else { fail issue("probe.drag-preview") }
         let .Some(map) = scene.rect_of(layout_parent(8)) else { fail issue("probe.drag-map") }
         let .Some(header) = scene.rect_of(root.child("heading").index(6)) else { fail issue("probe.drag-title") }
         let .Some(r) = scene.rect_of(hint) else { fail issue("probe.drag-hint") }
+        let .Some(label) = scene.rect_of(action) else { fail issue("probe.drop-label") }
+        let .Some(tab) = scene.rect_of(source) else { fail issue("probe.drop-source") }
+        if scene.control(source).is_some() || scene.control(action).is_some() ||
+            !scene.a11y.speak(source).contains("Records") || !scene.a11y.speak(action).contains("Split below") ||
+            tab.y < r.y || tab.bottom() >= label.y || label.bottom() > r.bottom() ||
+            tab.x < r.x || tab.right() > r.right() || label.x < r.x || label.right() > r.right() {
+            fail issue("probe.drop-labels")
+        }
         let difference = (r.y - header.y) - r.h
         if !scene.is_dragging() || !p.pointer || !p.moved || p.split || p.request.whole ||
             p.request.editor != moving || p.request.target != 6 || p.request.edge != .Some(gmlayout.Edge.Bottom) ||
@@ -39,7 +49,8 @@ priv fn drag_tab_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contra
             fail issue("probe.drag-bounds")
         }
     } else {
-        if layout_pending(s) || scene.rect_of(hint).is_some() { fail issue("probe.drag-hint-$name") }
+        if layout_pending(s) || scene.rect_of(hint).is_some() || scene.rect_of(source).is_some() ||
+            scene.rect_of(action).is_some() { fail issue("probe.drag-hint-$name") }
         // Escape cancels the application's drop. Rune still owns the
         // depressed pointer until the matching Up, which must not dock.
         let held = name == "space-drag-cancel"

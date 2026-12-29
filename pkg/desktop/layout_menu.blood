@@ -168,11 +168,45 @@ priv fn layout_region(rect: gmlayout.Rect, edge: Option<gmlayout.Edge>) -> gmlay
     r
 }
 
+// Moving a whole pane into a vacant slot replaces that slot. Its own
+// slot cannot be split against itself. Keep the tint and wording in sync.
+priv fn drop_direction(s: State, m: gmlayout.Move) -> (Option<gmlayout.Edge>, str) {
+    let same = gmlayout.pane(s.layout, m.editor) == m.target
+    if m.whole {
+        if same { return (.None, "Current pane") }
+        for pane in s.layout.tree.panes {
+            if pane.id == m.target && pane.tabs.is_empty() { return (.None, "Move pane") }
+        }
+    }
+    if m.edge is .Some(edge) {
+        return (m.edge, match edge {
+            .Left => "Split left"
+            .Right => "Split right"
+            .Top => "Split above"
+            .Bottom => "Split below"
+        })
+    }
+    if m.whole { return (.None, "Swap panes") }
+    if same { return (.None, "Reorder tab") }
+    (.None, if m.before == 0 { "Add tab" } else { "Insert tab" })
+}
+
+priv fn drop_label(t: gmstyle.Theme, r: gmlayout.Rect, key: str, name: str, role: gmstyle.Role,
+                   top: f32, mut v: ui.View<Msg>) {
+    let style = gmstyle.appearance(t, role)
+    let w = std.num.min(r.w - 2.0 * t.gap, v.measure_text(name, style.font) + 4.0 * t.gap)
+    if w < 4.0 * t.gap { return }
+    let text = gmstyle.fit_caption(mut v, name, style.font, w - 2.0 * t.gap)
+    let rect = gmlayout.Rect { x:(r.w - w) * 0.5, y:top, w, h:t.control }
+    layout_tag(mut v, key, "badge", style, rect, text)
+}
+
 priv fn layout_hint(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Msg>) {
     for tile in gmlayout.visible(s.layout, p.area, gmlayout.Resize {}) {
         if tile.id != p.request.target { continue }
-        let r = layout_region(tile.bounds, p.request.edge)
-        let hint = v.open_col("drop", layout_place(r))
+        let (edge, caption) = drop_direction(s, p.request)
+        let r = layout_region(tile.bounds, edge)
+        let hint = v.open_stack("drop", layout_place(r))
         defer v.end(move hint)
         let ink = gmstyle.appearance(t, .Active).bg ?? ui.Color.clear()
         let fill = ui.Style {
@@ -182,6 +216,15 @@ priv fn layout_hint(s: State, t: gmstyle.Theme, p: Preview, mut v: ui.View<Msg>)
         }
         v.rect("preview", ui.Box.fill().with_style(v.style(fill)))
         v.decorative()
+        if r.h < t.control + 2.0 * t.gap || !layout_permitted(s, p.request) { return }
+        let y = (r.h - t.control) * 0.5
+        let pair = !p.request.whole && r.h >= 2.0 * t.control + 4.0 * t.gap
+        let offset = if pair { t.control * 0.5 + t.gap } else { 0.0 }
+        if pair {
+            let name = tab_item(s, p.request.editor, r.w, false, false).name
+            drop_label(t, r, "source", name, .Button, y - offset, mut v)
+        }
+        drop_label(t, r, "action", caption, .Active, y + offset, mut v)
         return
     }
 }
