@@ -4,7 +4,7 @@
 
 **Use the pinned compiler, standard library and SDK together.** This upgrade keeps the
 native package format. See the [synthetic reopen and restore](transition26.md)
-before using these results. Other hosts still need their own checks.
+and [mounted GM comparisons](windows26.md). Other hosts still need their own checks.
 
 ## Pins and rewrite
 
