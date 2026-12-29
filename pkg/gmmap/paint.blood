@@ -100,8 +100,7 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
 }
 
 priv fn marker_caption(a: Marker) -> str {
-    let label = short(a.name, 14)
-    if a.hidden { "GM only · $label" } else { label }
+    if a.hidden { "GM only · ${a.name}" } else { a.name.clone() }
 }
 
 // Keep a GM label attached to its own marker. On a tight board, use
@@ -128,10 +127,81 @@ priv fn caption_box(c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> u
     normal
 }
 
-priv fn label_rect<M>(mut v: ui.View<M>, s: State, at: ui.Rect, text: str, stamp: ui.Rect) -> ui.Rect {
+priv fn marker_position(b: Board, t: Transform, i: u64) -> ui.Rect {
+    let a = b.markers[i]
+    let p = center(b.map, a.id.starts_with("token:"), a.point)
+    box(t, p.x, p.y, 0.0, 0.0)
+}
+
+// Rasterize badge and caption bounds conservatively in screen space.
+// Four-point cells normally suffice. Cap each axis at 2048 cells even
+// on an oversized canvas. Neither query cost nor storage grows with
+// the number of overlapping badges in a cell.
+priv struct CaptionGrid {
+    pitch: f32,
+    cols: u64,
+    rows: u64,
+    cells: Vec<u8>,
+}
+
+priv fn occupy(mut g: CaptionGrid, r: ui.Rect, write: bool) -> bool {
+    let x0 = std.f32.max(0.0,r.x/g.pitch).to_u64()
+    let y0 = std.f32.max(0.0,r.y/g.pitch).to_u64()
+    let x1 = std.f32.clamp(r.right()/g.pitch,0.0,g.cols.to_f32()).ceil().to_u64()
+    let y1 = std.f32.clamp(r.bottom()/g.pitch,0.0,g.rows.to_f32()).ceil().to_u64()
+    if x0 >= x1 || y0 >= y1 { return false }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y*g.cols+x
+            if write { g.cells[i] = 1 }
+            else if g.cells[i] != 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn marker_box(mut g: CaptionGrid, c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> ui.Rect {
+    let normal = caption_box(c,at,w,h,stamp)
+    if normal.w == 0.0 { return normal }
+    let gap = 12.0 + g.pitch
+    let width = std.f32.min(normal.w,std.f32.max(at.x,c.w-at.x)-gap)
+    if width < 18.0 { return ui.Rect.zero() }
+    let centered = std.f32.clamp(at.x-width/2.0,0.0,c.w-width)
+    for y in [normal.y,at.y-gap-h,at.y+gap,at.y-gap-2.0*h-g.pitch,at.y+gap+h+g.pitch] {
+        if y < 0.0 || y+h > c.h { continue }
+        for x in [at.x+gap,at.x-gap-width,centered] {
+            if x < 0.0 || x+width > c.w { continue }
+            let candidate = ui.Rect.new(x,y,width,h)
+            if !covers(candidate,stamp) && occupy(mut g,candidate,false) {
+                let _ = occupy(mut g,candidate,true)
+                return candidate
+            }
+        }
+    }
+    ui.Rect.zero()
+}
+
+priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Rect) -> Vec<ui.Rect> {
+    let n = s.board.markers.len()
+    if n == 0 { return [] }
+    let pitch = std.f32.max(4.0,std.f32.max(s.camera.w,s.camera.h)/2048.0)
+    let cols = (s.camera.w/pitch).ceil().to_u64()
+    let rows = (s.camera.h/pitch).ceil().to_u64()
+    let g = CaptionGrid { pitch,cols,rows,cells:Vec.filled<u8>(cols*rows,0) }
+    let labels = Vec.filled<ui.Rect>(n,ui.Rect.zero())
+    for i in 0..n {
+        let _ = occupy(mut g,badge_box(marker_position(s.board,t,i),12.0),true)
+    }
+    // Give selection first choice while retaining board indices for history.
+    let selected = find(s.board,s.marker) ?? 0
     let font = gmstyle.appearance(s.theme, .Caption).font
-    let width = std.f32.min(v.measure_text(text, font) + 2.0 * s.theme.gap, 200.0 * s.theme.scale)
-    caption_box(s.camera, at, width, 22.0 * s.theme.scale, stamp)
+    for k in 0..n {
+        let i = if k == 0 { selected } else if k <= selected { k-1 } else { k }
+        let text = marker_caption(s.board.markers[i])
+        let width = std.f32.min(v.measure_text(text,font)+2.0*s.theme.gap,200.0*s.theme.scale)
+        labels[i] = marker_box(mut g,s.camera,marker_position(s.board,t,i),width,22.0*s.theme.scale,stamp)
+    }
+    labels
 }
 
 priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId, paper: bool) {
@@ -146,7 +216,7 @@ priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, t
         let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32(),
             border_w: if paper { 1.0 } else { 0.0 }, border_color: dark })
         v.text_box("label", shown, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
-        if text != shown { v.describe(0, text) }
+        if text != shown { v.describe_label(text) }
     }
 }
 
@@ -189,7 +259,7 @@ priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoi
     ui.Rect.zero()
 }
 
-priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
+priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
     if path.map != s.board.id || path.geometry != s.board.version { return }
     let .Some(index) = find(s.board, id) else { return }
     let token = id.starts_with("token:")
@@ -203,7 +273,7 @@ priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, p
     let controls = overlay_rects(s, c)
     let avoid = [
         badge_box(start, BEFORE_RADIUS.to_f32()), badge_box(end, AFTER_RADIUS.to_f32()),
-        badge_box(current, 12.0), label_rect(mut v, s, current, marker_caption(marker), ui.Rect.zero()), ui.Rect.zero(),
+        badge_box(current, 12.0), labels[index], ui.Rect.zero(),
         controls[0], controls[1], controls[2],
     ]
     let font = gmstyle.appearance(s.theme,.Caption).font
@@ -263,27 +333,39 @@ priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Conte
     let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
     fog_label(mut v, s, c, t, stamp)
-    if measurement(s) is .Some(span) && span.pixels != 0 {
-        stamp = ruler(mut v, s, c, t, span)
-    }
+    let labels = if measurement(s) is .Some(span) && span.pixels != 0 {
+        ruler(mut v, s, c, t, span)
+    } else { marker_labels(mut v,s,t,stamp) }
     let style = v.style(ui.Style {
         color: gmstyle.appearance(s.theme, .Active).color,
         font: gmstyle.appearance(s.theme, .Caption).font,
         pad: ui.Insets.xy(s.theme.gap, 3.0 * s.theme.scale),
     })
-    for a in s.board.markers {
-        let p = center(m, a.id.starts_with("token:"), a.point)
+    for i in 0..s.board.markers.len() {
+        let a = s.board.markers[i]
         let name = marker_caption(a)
-        let label = label_rect(mut v, s, box(t, p.x, p.y, 0.0, 0.0), name, stamp)
-        caption(mut v, s.theme, label, a.id, name, style, false)
+        if labels[i].w > 0.0 {
+            caption(mut v,s.theme,labels[i],a.id,name,style,false)
+        } else {
+            // Preserve the private accessible name without drawing over a badge.
+            let at = marker_position(s.board,t,i)
+            if at.x < 0.0 || at.y < 0.0 || at.x >= camera.w || at.y >= camera.h { continue }
+            // Rune retains a named spacer as a noninteractive Group.
+            // Give it the badge footprint without text padding or ink.
+            let badge = badge_box(at,9.0)
+            v.stack(a.id, anchored(badge)) { mut v =>
+                v.spacer("label",.Fixed { pt:badge.w },.Fixed { pt:badge.h })
+                v.describe_label(name)
+            }
+        }
     }
     v.end(move figures)
     draw_brush(mut v, s, t, at)
     if ctx.detail is .Some(detail) {
-        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, c, t, path, detail.id, 1.0, style) }
+        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, c, t, labels, path, detail.id, 1.0, style) }
     } else {
         for h in ctx.frame.highlights {
-            if h.movement is .Some(path) { history(mut v, s, c, t, path, h.id, h.opacity, style) }
+            if h.movement is .Some(path) { history(mut v, s, c, t, labels, path, h.id, h.opacity, style) }
         }
     }
 }
