@@ -189,3 +189,22 @@ test "an external primary is eligible only by role and cannot replace either tru
     t.two.flags = 19
     assert assigned(t).is_none() && match_target(t, expected).is_none()
 }
+
+test "J2-U.5 a reordered or replaced monitor never restores a private editor on the player" {
+    let start = extended()
+    let p = Placement { screen:identity(start.three), x:-1100, width:520, height:680 }
+    let t = Topology { revision:4, one:start.two, two:start.three, three:start.one }
+    assert valid(t) && confirmed(t,p) == start.three.id
+    t.two.id = 57
+    assert valid(t) && confirmed(t,p) == 57
+    // The same saved screen is now the audience. Current role wins.
+    t.two.role = 2
+    t.one.role = 0
+    assert valid(t) && confirmed(t,p) == start.one.id
+    t.three.role = 0
+    assert confirmed(t,p) == 0
+    let lost = Topology { revision:5, one:start.one, two:start.two, three:Screen {} }
+    assert valid(lost) && confirmed(lost,p) == start.one.id
+    lost.one.role = 0
+    assert confirmed(lost,p) == 0
+}

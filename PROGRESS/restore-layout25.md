@@ -24,6 +24,6 @@ nonprivate file and require refusal.
   After removing a loop clone flagged by lint, `4ece48c1` passed
   `scripts/test.sh pkg/desktop` with 189/189 native timings, including both
   new cases. See `dec28/studio/restore-check25-{fast2,wrap3,names3}.log`.
-- J2-U.5 remains open. Repeat through a process restart and a real denied
+- See [0.0.26 window recovery](restore26.md). Repeat through a process restart and a real denied
   read. Check detached placement, missing and reordered monitors and
   [physical routing](../docs/architecture/display.md#physical-checks) on Mac.
