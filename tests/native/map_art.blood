@@ -297,6 +297,46 @@ priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, byte
     assert read_bytes("${t.path}/assets/$digest") == canonical
 }
 
+// J1-M.11. Only the leaf carrying red is locked. Keep the ordinary
+// caller's scope identical to the successful Courtyard move below.
+priv fn locked_courtyard(mut t: Trial, mut versions: J, moved: J, order: J, carried: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let leaf = on_mill("layer:a")
+    let path: Vec<str> = ["layer:g","layer:yard"]
+    art_step(mut t,mut versions,"layer.lock","market-lock",leaf,path)
+    let locked = moved.put("layer:a",moved.get("layer:a").put("locked",flag(true)))
+    let current = brush_versions(mut t,locked)
+    let key = "yard-blocked"
+    let method = "layer.reorder"
+    let params = art_request(t,versions,key,order,carried)
+    let ids: Vec<str> = ["map:mill","stack:mill","layer:g","layer:yard","layer:mill","layer:a","layer:b"]
+    assert params.get("expected") == current.only(ids)
+    let scope = art_grant(method,params,locked,"")
+    let grant = t.control.call("access.grant",scope)
+    let binding = grant.get("binding")
+    let rights = strings(binding.get("capabilities"))
+    let args = art_alias(method,params,t.root)
+    let head = t.editor.get("state.head")
+    let history = t.editor.get("history.status")
+    let activity = t.editor.get("activity.list")
+    let missing = obj().put("receipt",J {})
+    assert t.editor.call("receipt.get",by_key(key)) == missing
+    for attempt in 1..3 {
+        let _ = audit_cli(t,args,binding.raw(),rights,"access.denied")
+        assert t.editor.get("state.head") == head && brush_versions(mut t,locked) == current
+        assert t.editor.get("history.status") == history && t.editor.get("activity.list") == activity
+        assert t.editor.call("receipt.get",by_key(key)) == missing
+        event("locked-courtyard",obj().n("attempt",attempt).put("head",head))
+    }
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    art_step(mut t,mut versions,"layer.unlock","market-unlock",leaf,path)
+    let fresh = art_request(t,versions,"yard-last",order,carried)
+    assert fresh.get("expected") == brush_versions(mut t,moved).only(ids)
+    assert fresh.get("expected").text("layer:a") != current.text("layer:a")
+    assert art_grant(method,fresh,moved,"") == scope
+    art_step(mut t,mut versions,method,"yard-last",order,carried)
+}
+
 // Compare every row, including the unrelated pin, token, fog and locked
 // Roads. A placement stores coordinates, its parent owns membership.
 priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
@@ -334,7 +374,7 @@ priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.
         .put("layer:a",before.get("layer:a").put("children",words(["placement:red"])))
     assert art_rows(mut t) == moved
     let carried: Vec<str> = ["layer:g","layer:mill","layer:a"]
-    art_step(mut t,mut versions,"layer.reorder","yard-last",inside.s("after","layer:b"),carried)
+    locked_courtyard(mut t,mut versions,moved,inside.s("after","layer:b"),carried)
     assert art_rows(mut t) == moved.put("layer:g",market.put("children",words(["layer:b","layer:yard"])))
     art_step(mut t,mut versions,"layer.reorder","yard-first",inside,carried)
     assert art_rows(mut t) == moved
@@ -344,7 +384,7 @@ priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.
     art_step(mut t,mut versions,"layer.ungroup","yard-remove",inside,carried)
     assert art_rows(mut t) == before
     let finish = decimal(t.editor.get("state.head").text("revision"))
-    assert finish == start + 8 * 3
+    assert finish == start + 10 * 3
     event("nested-market",obj().n("x",red.num("x")).n("y",red.num("y")).n("start",start).n("finish",finish))
 }
 
