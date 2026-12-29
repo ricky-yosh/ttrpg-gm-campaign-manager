@@ -56,8 +56,8 @@ test "opening failures identify quarantine, uncertain writes and launch errors w
     assert message.starts_with("Campaign created.") && !message.contains("PRIVATE-MARKER")
 }
 
-test "an occupied destination preserves the original bytes and the pending campaign name" {
-    provide { std.sys.Host, vault.Native } {
+test "J1-G.1 occupied Create and invalid Open keep the original, draft and recovery actions" {
+    provide { std.sys.Host, vault.Native, ipc.Native } {
         let temp = std.r#test.TempDir.with_prefix("cgm-launcher-")?
         defer temp.close()?
         let path = temp.join("Table.campaign")?
@@ -66,13 +66,45 @@ test "an occupied destination preserves the original bytes and the pending campa
         std.sys.write_text("$path/sentinel", "unchanged")?
         let s = State { browser: launchpad.open(folder, false), visible: true }
         s.name.set("Table")
-        assert !create(mut s, path)
-        assert s.message.contains("unused name") && s.name.value == "Table"
-        assert std.sys.Fs.read_text("$path/sentinel")? == "unchanged" && std.sys.Fs.list(path)?.len() == 1
-        assert s.browser.pending && s.pending.is_none()
         launchpad.load(mut s.browser)
+        let scene = ui.Scene.open<Msg>(512, 620.0, 540.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let body = ui.key("launcher").child("content")
+        let button = body.child("new").child("create")
+        let recovery = body.child("files-$folder-0-recovery")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Activate(button), chooser, handle)
+        let .Some(occupied) = std.mem.take(mut s.pending) else { assert false; return }
+        assert occupied.create && occupied.path == path
+        assert !submit(mut s, occupied)
+        assert s.browser.pending && s.name.value == "Table"
+        launchpad.load(mut s.browser)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.a11y.speak(recovery.child("status")).contains("unused name")
+
+        // The directory has no owner.lock. Discovery must refuse it before
+        // starting an owner or provisioning any missing package files.
+        scene.input_with(mut s, .Activate(recovery.child("file-0")), chooser, handle)
+        let .Some(opened) = std.mem.take(mut s.pending) else { assert false; return }
+        assert !opened.create && opened.path == path && s.message.is_empty()
+        assert !submit(mut s, opened)
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut s, .Browse(.Choose { folder: folder.clone(), name: "Gone.campaign" }), mut cmds)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        assert scene.a11y.speak(recovery.child("status")).contains("Ownership could not be verified")
+        assert s.pending.is_none() && !s.browser.pending && s.name.value == "Table"
+        assert std.sys.Fs.read_text("$path/sentinel")? == "unchanged" && std.sys.Fs.list(path)?.len() == 1
+        assert scene.control(button).is_some()
         s.name.set("Another")
-        let other = destination(folder, s.name.value)?
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Activate(button), chooser, handle)
+        let .Some(other) = std.mem.take(mut s.pending) else { assert false; return }
+        assert other.create && other.path == "$folder/Another.campaign"
         assert create(mut s, other.path)
         assert s.name.value.is_empty() && s.pending.is_none()
         launchpad.load(mut s.browser)

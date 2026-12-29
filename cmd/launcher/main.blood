@@ -167,11 +167,14 @@ priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
             s.pending = .Some(action)
         }
         .Browse(event) => {
-            if !s.visible || s.pending.is_some() { return }
-            s.message = ""
+            if !s.visible || s.pending.is_some() || s.browser.pending { return }
+            let choosing = event is .Choose { .. }
             if launchpad.update(mut s.browser, move event) is .Some(path) {
                 s.pending = .Some(Request { path })
             }
+            // A delayed row activation can refer to a page that was replaced
+            // after a refusal. Keep the guidance until the browser accepts it.
+            if !choosing || s.browser.pending || s.pending.is_some() { s.message = "" }
         }
     }
 }
