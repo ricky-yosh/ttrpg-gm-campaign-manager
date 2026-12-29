@@ -99,22 +99,57 @@ priv fn edge_label(edge: gmlayout.Edge) -> str {
     match edge { .Left => "Left", .Right => "Right", .Top => "Top", .Bottom => "Bottom" }
 }
 
+// One fully named Rune button owns the selection, focus ring and hit
+// area. Its non-interactive illustration sits above a single-line caption.
+priv fn workspace_choice(mut v: ui.View<Msg>, t: gmstyle.Theme, name: str, selected: bool,
+    h: f32, move choice: LayoutMsg) {
+    let style = gmstyle.appearance(t, if selected { .Selected } else { .Button })
+    style.border = gmstyle.appearance(t, if selected { .Active } else { .Rule }).bg
+    style.border_w = if t.prefs.contrast || selected { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE }
+    style.pad = ui.Insets { top: h - t.control }
+    style.text_trim = .Cap
+    style.text_align = .Some(.Center)
+    style.focus_for = v.scope_id().child("action")
+    style.pressed_color = style.color
+    style.pressed_bg = style.hover_bg
+    v.button_box("action", name, .Fill, .Fill, v.style(style), .Layout(move choice))
+    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+}
+
+priv fn workspace_icons(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
+    let icons = [gmlayout.Icon.World, .Book, .Map, .People, .Star, .House]
+    let span = (width - t.gap * 5.0) / 6.0
+    let h = t.control * 2.0 + t.gap
+    let compact = span < t.scale * 58.0
+    let row = v.open_row("icons",ui.Box { gap:t.gap, justify:.Center })
+    defer v.end(move row)
+    for icon in icons {
+        let name = layout_symbol_name(icon)
+        let active = s.arrange.icon == icon
+        if compact {
+            gmstyle.icon(mut v,t,name,layout_mark(icon),name,active,t.control,.Layout(.Icon(icon)))
+            continue
+        }
+        let cell = v.open_stack(name,ui.Box.fixed(span,h))
+        workspace_choice(mut v,t,name,active,h,.Icon(icon))
+        let ink = gmstyle.appearance(t, if active { .Selected } else { .Button }).color ?? ui.Color.clear()
+        let side = t.control * 0.70
+        v.col("glyph",ui.Box { h:.Fill, align:.Center, pad:ui.Insets { top:t.gap } }) { mut v =>
+            v.decorative()
+            gmstyle.symbol(mut v,"icon",layout_mark(icon),side,ink)
+        }
+        v.end(move cell)
+    }
+}
+
 priv fn edge_tile(mut v: ui.View<Msg>, t: gmstyle.Theme, edge: gmlayout.Edge, selected: bool, width: f32) {
     let label = edge_label(edge)
     let h = t.control * 2.0 + t.gap
     let layer = v.open_stack(label, ui.Box.fixed(width, h))
     defer v.end(move layer)
+    workspace_choice(mut v,t,label,selected,h,.Edge(edge))
     let accent = gmstyle.appearance(t, .Active).bg
     let line = gmstyle.appearance(t, .Rule).bg
-    let style = gmstyle.appearance(t, if selected { .Selected } else { .Button })
-    style.border = if selected { accent } else { line }
-    style.border_w = if t.prefs.contrast || selected { 2.0 } else { 1.0 }
-    style.pad = ui.Insets { top: h - t.control }
-    style.focus_for = v.scope_id().child("action")
-    style.pressed_color = style.color
-    style.pressed_bg = style.hover_bg
-    v.button_box("action", label, .Fill, .Fill, v.style(style), .Layout(.Edge(edge)))
-    v.describe(if selected { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
     // The edge diagram is an ornament on the one named position button.
     let glyph = v.open_col("edge", ui.Box.fill())
     defer v.end(move glyph)

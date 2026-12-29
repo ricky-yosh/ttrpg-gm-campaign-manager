@@ -342,3 +342,150 @@ test "a proposal sharing indicator follows the containing field and every endpoi
     label.object = "private"
     assert !shared_value(label,"links")
 }
+
+test "J2-R.1 losing a GM field or one linked read invalidates comparison and Save" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-grant-")?
+        defer tmp.close()?
+        let path = tmp.join("testing.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let (author,gm,data) = proposal_peers(mut owner)?
+        let seed = test_edit(author,"seed",[
+            contract.Put { id:"npc:mara",body:r#"{"name":"Mara","text":"Miller"}"# },
+            contract.Put { id:"npc:other",body:r#"{"name":"Other","text":"Restricted"}"# },
+        ])
+        let _ = submit(mut owner,author,seed)?
+        let request = offer_request(author,"link")?
+        request.expected = decode<Map<str,str>>(r#"{"npc:mara":"1","npc:other":"1","linksnpc:other":"0"}"#)?
+        request.changes = decode<Map<str,std.json.Value>>(r#"{"links":["npc:other"]}"#)?
+        let pending = decode<contract.ProposalStatus>(offer_call(mut owner,author,"submit",std.json.encode(request))?)?
+        let compare = std.json.encode(review_request(pending))
+        let rows = owner.state.rows.clone()
+        let journal = std.json.encode(owner.state.journal)
+        for missing in ["write","field","endpoint"] {
+            let review = decode<contract.ProposalReview>(offer_call(mut owner,gm,"review",compare)?)?
+            assert !review.digest.is_empty() && !review.review.is_empty() && review.dependencies.contains("npc:other")
+            let accept = std.json.encode(accept_request(gm,review))
+            // The GM retains the inherited control while the data peer changes.
+            disconnect(mut owner,data)
+            assert owner.proposals.reviews.is_empty() && owner.proposals.cursors.is_empty()
+            let next = data.clone()
+            next.id += 1
+            next.scope.restricted = true
+            next.scope.rules = [
+                wire.Rule { operation:"record.read",target:"npc:mara" },
+                wire.Rule { operation:"record.write",target:"npc:mara",field:if missing == "field" { "text" } else { "links" } },
+            ]
+            if missing != "endpoint" { next.scope.rules.push(wire.Rule { operation:"record.read",target:"npc:other" }) }
+            if missing == "write" { next.capabilities.retain { cap => cap != "record.write" } }
+            connected(mut owner,next)?
+            let .Err(hidden) = try offer_call(mut owner,gm,"review",compare) else { assert false; return }
+            if missing == "write" {
+                assert hidden.kind == "access.denied"
+                assert (try offer_call(mut owner,gm,"inbox","{}")).is_err()
+            } else {
+                assert hidden.kind == "record.missing"
+                let page = decode<contract.ProposalPage>(offer_call(mut owner,gm,"inbox","{}")?)?
+                assert page.offers.is_empty() && page.next.is_empty()
+            }
+            assert (try offer_call(mut owner,gm,"accept",accept)).is_err() && owner.proposals.reviews.is_empty()
+            disconnect(mut owner,next)
+            data.id += 2
+            connected(mut owner,data)?
+            assert (try offer_call(mut owner,gm,"accept",accept)).is_err()
+            let restored = decode<contract.ProposalReview>(offer_call(mut owner,gm,"review",compare)?)?
+            assert !restored.review.is_empty() && restored.review != review.review && restored.digest != review.digest
+            assert (try offer_call(mut owner,gm,"accept",accept)).is_err()
+            assert storage.lookup(mut owner.db,"accept")?.is_none() && storage.event(mut owner.db,"accept",true)?.is_none()
+            assert revision(owner) == 1 && owner.state.rows == rows && std.json.encode(owner.state.journal) == journal
+            assert owner.state.offers.len() == 1 && history.keys(owner.stack,false) == ["seed"]
+        }
+        let fresh = decode<contract.ProposalReview>(offer_call(mut owner,gm,"review",compare)?)?
+        let accept = std.json.encode(accept_request(gm,fresh))
+        let saved = offer_call(mut owner,gm,"accept",accept)?
+        assert decode<contract.Receipt>(saved)?.revision == "2" && owner.state.offers.is_empty()
+        assert offer_call(mut owner,gm,"accept",accept)? == saved && owner.state.journal.len() == 2
+    }
+}
+
+test "J2-R.1 a hidden replacement neither wakes the reader nor invalidates its visible continuation" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-inbox-")?
+        defer tmp.close()?
+        let path = tmp.join("testing.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let (author,gm,data) = proposal_peers(mut owner)?
+        let seed = test_edit(author,"seed",[
+            contract.Put { id:"npc:mara",body:r#"{"name":"Mara","text":"Miller"}"# },
+            contract.Put { id:"npc:other",body:r#"{"name":"Other","text":"Restricted"}"# },
+        ])
+        let _ = submit(mut owner,author,seed)?
+        disconnect(mut owner,data)
+        data.id += 1
+        data.scope.restricted = true
+        data.scope.rules = [
+            wire.Rule { operation:"record.read",target:"npc:mara" },
+            wire.Rule { operation:"record.write",target:"npc:mara" },
+        ]
+        connected(mut owner,data)?
+        let second = author.clone()
+        second.id = 7
+        second.caller = "scope-7"
+        second.capabilities = ["state.read","record.read","record.propose"]
+        connected(mut owner,second)?
+        for i in 0..16 {
+            let request = offer_request(author,"visible-$i")?
+            let _ = offer_call(mut owner,author,"submit",std.json.encode(request))?
+            assert take_proposal_hint(mut owner,.Some(gm.clone())) == data.id
+        }
+        // One author fills a page and reaches the per-author limit.
+        let more = offer_request(second,"visible-16")?
+        let _ = offer_call(mut owner,second,"submit",std.json.encode(more))?
+        assert take_proposal_hint(mut owner,.Some(gm.clone())) == data.id
+        let hidden = offer_request(second,"hidden")?
+        hidden.target = "npc:other"
+        hidden.expected = decode<Map<str,str>>(r#"{"npc:other":"1"}"#)?
+        let item = decode<contract.ProposalStatus>(offer_call(mut owner,second,"submit",std.json.encode(hidden))?)?
+        assert take_proposal_hint(mut owner,.Some(gm.clone())) == 0
+        let control = decode<contract.ProposalPage>(offer_call(mut owner,gm,"inbox","{}")?)?
+        assert control.offers.len() == 16 && !control.next.is_empty()
+        let end = offer_call(mut owner,gm,"inbox",std.json.encode(Inbox { cursor:control.next.clone() }))?
+        let last = decode<contract.ProposalPage>(end)?
+        assert last.offers.len() == 1 && last.next.is_empty()
+        let seen = Set.new<str>()
+        for summary in control.offers {
+            assert summary.target == "npc:mara" && !summary.blocked && seen.insert(summary.offer.clone())
+        }
+        assert last.offers[0].target == "npc:mara" && !last.offers[0].blocked && seen.insert(last.offers[0].offer.clone())
+        assert seen.len() == 17 && !seen.contains(item.offer)
+        let first = decode<contract.ProposalPage>(offer_call(mut owner,gm,"inbox","{}")?)?
+        assert std.json.encode(first.offers) == std.json.encode(control.offers) && !first.next.is_empty()
+        let token = std.json.encode(Inbox { cursor:first.next.clone() })
+        hidden.offer = item.offer.clone()
+        hidden.version = item.version.clone()
+        hidden.key = "replacement"
+        hidden.changes = decode<Map<str,std.json.Value>>(r#"{"text":"Hidden revision"}"#)?
+        let revised = decode<contract.ProposalStatus>(offer_call(mut owner,second,"replace",std.json.encode(hidden))?)?
+        assert revised.version == "2" && revised.offer == item.offer && take_proposal_hint(mut owner,.Some(gm.clone())) == 0
+        assert offer_call(mut owner,gm,"inbox",token)? == end
+        assert (try offer_call(mut owner,gm,"inbox",token)).is_err()
+        let after = decode<contract.ProposalPage>(offer_call(mut owner,gm,"inbox","{}")?)?
+        assert std.json.encode(after.offers) == std.json.encode(control.offers) && !after.next.is_empty()
+        let cursor = std.json.encode(Inbox { cursor:after.next.clone() })
+        disconnect(mut owner,data)
+        assert owner.proposals.cursors.is_empty()
+        assert (try offer_call(mut owner,gm,"inbox",cursor)).is_err()
+        data.id += 1
+        connected(mut owner,data)?
+        let .Err(expired) = try offer_call(mut owner,gm,"inbox",cursor) else { assert false; return }
+        assert expired.kind == "history.expired" && revision(owner) == 1 && owner.state.offers.len() == 18
+    }
+}

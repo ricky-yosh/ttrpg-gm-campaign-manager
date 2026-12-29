@@ -27,6 +27,24 @@ with gray loses context. Preserve the private canvas behind an inert
 scrim where safe. The [studies](../docs/design/revisions.md) do not
 authorize templates or color settings.
 
+## Keep the private canvas in view
+
+`4dbd32bf` keeps both panes visible but inert behind the private
+picker. When live or access is unavailable it keeps the safety cover.
+Selecting a different edge applies and dismisses immediately. Escape
+or Cancel dismisses without applying. New workspace waits for Create.
+[Scene checks](../pkg/desktop/layout_sheet_tests.blood) cover the input
+boundary, focus return, centered choices and action sizes at 1× and
+2× text. `scripts/test.sh pkg/desktop` passed 189/189 standard tests.
+
+On the same Linux target and products, repeat with `--case workspace-path
+--case maximize`. Run `GwxCDvg2` passed both. Verified 1,541 inputs,
+both programs and all 38 PNGs in `dec28/studio/sheet-place25-proof2b.log`.
+Only the picker, create and icon frames changed across the 16 workspace
+images. The 22 Maximize frames here precede the later preedit checks.
+Independent visual review of `rail-{picker,create,icon}-25b.jpg` found
+the canvas context restored and the controls legible at 1180 × 760.
+
 J2-U.2 remains pending for nested splits, movement, overflow, cancellation,
 paused Live, assistive input and visible Mac comparison. Repeat with
 `scripts/test.sh --trial gm-visible --case workspace-path` on an awake Mac.

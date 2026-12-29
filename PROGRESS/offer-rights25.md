@@ -30,5 +30,36 @@ restart. The record survives.
   `849ba037`, release 63790566. See
   `dec28/studio/offer-rights25-{driver5,check5,checkfull5}.log`.
 
-J2-R.1 remains pending for GM write and linked-read loss, separate
-revocation before delivery and the [continuity boundary](../docs/architecture/audit.md#filter-before-paging).
+## Can a revoked reader reuse a comparison?
+
+[Engine tests](../pkg/engine/proposals_tests.blood) keep GM control but
+replace the data session after review. Losing write access, one field
+or a linked read invalidates the old action even after rights return.
+Fresh review permits one Save. Retrying returns the same receipt.
+With 17 visible and one hidden offer, replacing the hidden offer changes
+neither the hint nor the visible continuation. The continuation works
+once and expires on data loss.
+
+Debian 13 x86-64, Blood 0.0.25, `1f3b88ab`. `scripts/test.sh pkg/engine`
+passed 62/62 standard native tests. Matched every name and timing in
+`dec28/studio/review-gates25-{wrap4,names4}.log`. Extended map tests
+are separate. J2-R.1 remains pending for revocation before delivery
+and the [continuity boundary](../docs/architecture/audit.md#filter-before-paging).
+
+## One quota across clients
+
+The [capacity trial](../tests/native/proposals.blood) keeps a local RPC
+client open. New CLI processes retrieve and retry the same receipt,
+but cannot get a seventeenth slot. Denial leaves no receipt. Three more
+authors fill the campaign. After withdrawal another author fills the
+freed slot. An authorized local retry survives owner restart.
+
+On `791d77a3` with the same matched products and Linux host, rerun
+`scripts/test.sh --trial proposals --case capacity --case lifecycle`,
+then all proposals. Runs `4ZmdulZe` and `3OkgTNN0` passed 2/2 and
+10/10. Each had 64 serial successful submissions on attached RPC
+connections (p95 7 and 6 ms), and 20 first-page reads at capacity
+(p95 3 ms each). Excludes CLI launch and retries. No concurrent
+last-slot or Mac timing claim. Rechecked 99 inputs, binaries, driver,
+manifest and trace under `dec28/studio/author-window25-check*.log`.
+All 11 driver tests passed.
