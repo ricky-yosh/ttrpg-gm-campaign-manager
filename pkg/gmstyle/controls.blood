@@ -236,11 +236,35 @@ priv fn icon_control<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: 
         v.decorative()
         symbol(mut v, "icon", mark, side, ink)
     }
-    if selected {
-        let line = v.style(ui.Style { bg: .Some(ink) })
-        v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
-            v.decorative()
-            v.rect("selection", ui.Box { style: line, w: .Fixed { pt: 2.0 }, h: .Fill })
-        }
+    if selected { selection_mark(mut v, ink) }
+}
+
+priv fn selection_mark<M>(mut v: ui.View<M>, ink: ui.Color) {
+    let line = v.style(ui.Style { bg: .Some(ink) })
+    v.col("mark", ui.Box { h: .Fill, pad: ui.Insets.all(3.0) }) { mut v =>
+        v.decorative()
+        v.rect("selection", ui.Box { style: line, w: .Fixed { pt: 2.0 }, h: .Fill })
     }
+}
+
+/// The menu itself owns focus, even when a selected tool replaces its caption.
+pub fn active_tool_menu<M>(mut v: ui.View<M>, t: Theme, key: str, mark: str, name: str,
+    detail: str, size: f32, expanded: bool, move msg: M) {
+    let st = appearance(t, .Active)
+    let ink = st.color ?? ui.Color.clear()
+    st.pad = ui.Insets.zero()
+    st.focus_for = v.scope_id().child(key)
+    st.pressed_bg = st.hover_bg
+    let stack = v.open_stack(key, ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, style: v.style(st) })
+    v.col("glyph", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.decorative()
+        symbol(mut v, "icon", mark, size * 0.52, ink)
+        symbol(mut v, "more", "ellipsis", size * 0.36, ink)
+    }
+    selection_mark(mut v, ink)
+    v.end(move stack)
+    v.on_click(move msg)
+    v.describe_label(name)
+    let flags = ui.SELECTABLE | ui.SELECTED
+    v.describe(if expanded { flags | ui.EXPANDED } else { flags }, detail)
 }

@@ -167,6 +167,15 @@ pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
     result
 }
 
+/// A fixed-height list on chrome uses the surrounding surface.
+/// Preserve the regular list alignment, selection and contrast palette.
+pub fn chrome_list(t: Theme, large: bool) -> Theme {
+    let result = t.clone()
+    result.colors.base.surface = t.colors.base.bg
+    if large { result.scale = t.scale * (17.0 / 13.0) }
+    result
+}
+
 pub fn page_gap(t: Theme) -> f32 { t.gap * (1.0 + 0.5 * t.page) }
 
 /// Resolve each role locally without mutating the next sibling's appearance.

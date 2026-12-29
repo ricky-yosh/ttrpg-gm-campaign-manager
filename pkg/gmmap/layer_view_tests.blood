@@ -93,8 +93,8 @@ test "J2-M.8 large high-contrast text retains numeric fields, source selection a
     let options = ui.key("panel").child("options")
     let panel = options.child("layers")
     for key in ["Diameter", "Softness"] {
-        reveal(mut scene, mut f, options, panel.child(key))?
-        let .Some(field) = scene.rect_of(panel.child(key)) else { fail invalid() }
+        reveal(mut scene, mut f, options, panel.child("range-$key").child(key))?
+        let .Some(field) = scene.rect_of(panel.child("range-$key").child(key)) else { fail invalid() }
         assert field.w > 0.0 && field.right() <= 320.0
     }
     for size in ["144", "72"] {

@@ -7,7 +7,11 @@ pub enum ArtPane { Closed, Stack, Drawing, Brush, Sources }
 @derive(Copy, std.Eq)
 pub enum Drop { Above, Below, Inside, Front }
 
+@derive(Copy, std.Eq)
+pub enum StackMenu { Closed, Add, Quick, Actions }
+
 pub enum ArtMsg {
+    StackMenu(StackMenu)
     Pane(ArtPane)
     Select(str)
     SelectCopy(str)
@@ -42,6 +46,7 @@ pub enum ArtMsg {
     Point
     Finish
     Size(u64)
+    Softness(u64)
     Retry
 }
 
@@ -73,6 +78,7 @@ priv struct Form {
 
 priv struct Selection {
     pane: ArtPane = .Closed,
+    menu: StackMenu = .Closed,
     layer: str = "",
     copy: str = "",
     source: str = "",
@@ -173,6 +179,7 @@ priv fn visible_rows(s: State) -> Vec<str> {
 
 priv fn pick_layer(mut s: State, id: str) {
     cancel(mut s)
+    s.layers.menu = .Closed
     s.layers.layer = id.clone()
     s.layers.copy = ""
     if s.board.art.tree.layers.get_view(id) is .Some(layer) {

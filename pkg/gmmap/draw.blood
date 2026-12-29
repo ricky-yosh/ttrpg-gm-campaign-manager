@@ -292,6 +292,9 @@ priv fn details<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         }
         v.end(move admit)
     }
+    if quiet_stack(s) { return }
+    if s.layers.pane == .Brush && !editing && !s.gesture.active && !s.gesture.keyboard &&
+        !s.more && s.imported.is_none() && s.author.is_none() && brush_block(s).is_empty() { return }
     if !pending && !error && !s.board.id.is_empty() && !folded && !(idle && popup(s) && over_map(s)) {
         gmstyle.text(mut v, s.theme, "hint", hint(s, c), role)
     }

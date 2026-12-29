@@ -2,7 +2,9 @@ namespace gmmap;
 
 priv fn brush_number(mut scene: ui.Scene<Msg>, mut f: Fixture, options: ui.Id, name: str, value: str)
     fails { contract.Problem } {
-    let field = options.child("layers").child(name)
+    let panel = options.child("layers")
+    let field = if name == "Diameter" || name == "Softness" { panel.child("range-$name").child(name) }
+        else { panel.child(name) }
     reveal(mut scene, mut f, options, field)?
     event(mut scene, mut f, .Focus(field))
     assert scene.focused() == field
@@ -29,15 +31,16 @@ test "J2-M.8 keyboard Meadow controls narrow the private footprint and send only
     let row = panel.child("rows").child("layer:paint").child("row")
     reveal(mut scene, mut f, options, row)?
     assert scene.a11y.speak(row).contains("Meadow")
+    let actions = panel.child("header").child("actions").child("action")
     for button in [row, panel.child("state").child("edit"), panel.child("textures"),
-        panel.child("source:red"), panel.child("brush").child("points"), panel.child("sizes").child("144")] {
+        panel.child("source:red"), panel.child("brush").child("points"), actions, panel.child("sizes").child("144"), actions] {
         reveal(mut scene, mut f, options, button)?
         event(mut scene, mut f, .Focus(button))
         assert scene.focused() == button
         event(mut scene, mut f, .Key { key: .Space })
     }
     assert f.s.layers.layer == "layer:paint" && f.s.layers.source == "source:red" && point_mode(f.s)
-    assert scene.a11y.speak(panel.child("Diameter")).contains("144")
+    assert scene.a11y.speak(panel.child("range-Diameter").child("Diameter")).contains("144")
     brush_number(mut scene, mut f, options, "Softness", "50")?
     brush_number(mut scene, mut f, options, "Softness", "60")?
     brush_number(mut scene, mut f, options, "X", "125.5")?

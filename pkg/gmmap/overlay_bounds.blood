@@ -8,12 +8,27 @@ priv const GAP: f32 = 2.0
 priv const PAD: f32 = 6.0
 priv const INSET: f32 = 14.0
 
+// Only enlarge a horizontal rail when all eight actions already fit.
+// Keep the zoom pad and compact overflow thresholds independent of it.
+priv struct RailMetrics {
+    side: f32 = TOOL_SIZE,
+    gap: f32 = GAP,
+}
+
+priv fn rail_metrics(s: State) -> RailMetrics {
+    let scale = s.theme.scale
+    if s.vertical || s.width < 1200.0 * scale || s.height < 680.0 * scale { return RailMetrics {} }
+    if s.width < 1400.0 * scale { return RailMetrics { side: 48.0, gap: 16.0 } }
+    RailMetrics { side: 56.0, gap: 24.0 }
+}
+
 priv fn tool_rect(s: State) -> ui.Rect {
     let scale = s.theme.scale
     let inset = INSET * scale
     let count = (on_bar(s) + 2).to_f32()
-    let span = (2.0 * PAD + count * (TOOL_SIZE + GAP) - GAP) * scale
-    let side = (2.0 * PAD + TOOL_SIZE) * scale
+    let rail = rail_metrics(s)
+    let span = (2.0 * PAD + count * (rail.side + rail.gap) - rail.gap) * scale
+    let side = (2.0 * PAD + rail.side) * scale
     if s.vertical { return ui.Rect.new(inset, s.height - inset - span, side, span) }
     ui.Rect.new((s.width - span) / 2.0, s.height - inset - side, span, side)
 }
@@ -27,6 +42,11 @@ priv fn zoom_rect(s: State) -> ui.Rect {
     ui.Rect.new(inset, top, (ZOOM_SIZE + 2.0 * PAD) * scale, height)
 }
 
+priv fn quiet_stack(s: State) -> bool {
+    s.layers.pane == .Stack && (s.layers.menu is .Closed | .Quick) && s.layers.form.method.is_empty() &&
+        !s.more && s.imported.is_none() && !s.gesture.active && !s.gesture.keyboard && s.author.is_none()
+}
+
 priv fn sheet_rect(s: State) -> ui.Rect {
     if !has_inspector(s) { return ui.Rect.zero() }
     let scale = s.theme.scale
@@ -36,10 +56,32 @@ priv fn sheet_rect(s: State) -> ui.Rect {
     let bottom = if s.vertical { s.height - pad } else { tools.y - pad }
     let right = s.width - pad
     let height = bottom - pad
+    if s.layers.pane == .Brush && !s.vertical && s.width >= 720.0 * scale {
+        let zoom = zoom_rect(s)
+        if zoom.w > 0.0 { height = std.f32.min(height, zoom.y - pad * 2.0) }
+        // Only explicit disclosure expands the footprint. Keep the card
+        // steady through brush strokes, numeric edits and pointer capture.
+        let expanded = s.layers.menu == .Actions || s.layers.choosingTexture ||
+            s.layers.points || !s.layers.form.method.is_empty()
+        let target: f32 = if expanded { 620.0 } else { 336.0 }
+        return ui.Rect.new(pad, pad, width, std.f32.min(height, target * scale))
+    }
+    if quiet_stack(s) {
+        // Include the scroll insets, section padding and header rule. Keep
+        // the top anchor fixed when a drag preview or warning appears.
+        let count = visible_rows(s).len()
+        let rows = std.num.max(count, 2).to_f32()
+        let extra: f32 = if s.layers.menu == .Quick { 112.0 } else { 0.0 }
+        if s.layers.drag.valid || !s.status.is_empty() || waiting_for_map(s) ||
+            !s.sheet.error.is_empty() || !s.art.error.is_empty() { extra += 88.0 }
+        let title: f32 = if inspector_width(s) < 180.0 * scale { 32.0 } else { 0.0 }
+        let content = 2.0 * pad + 17.0 + (1.0 + rows) * stack_step(s) + (extra + title) * scale
+        return ui.Rect.new(right - width, pad, width, std.f32.min(height, content))
+    }
     if popup(s) {
         // A short action list opens beside the trigger. Larger tool sets
         // and enlarged labels scroll in this same sheet.
-        let anchor = tools.right() - (PAD + TOOL_SIZE * 0.5) * scale + width * 0.5
+        let anchor = tools.right() - (PAD + rail_metrics(s).side * 0.5) * scale + width * 0.5
         right = if s.vertical { tools.right() + 16.0 * scale + width } else { std.f32.min(right, anchor) }
         let basic = on_bar(s) == 6 && zoom_pad(s) && s.tool == .Move && s.marker.is_empty() && s.ids.len() <= 1
         let short: f32 = if s.layers.layer.is_empty() { 204.0 } else { 234.0 }

@@ -4,6 +4,7 @@ priv fn art_pane(mut s: State, pane: ArtPane) {
     cancel(mut s)
     s.status = ""
     s.more = false
+    s.layers.menu = .Closed
     s.layers.pane = pane
     if pane == .Drawing { s.tool = .Artwork }
     if pane == .Brush && s.tool != .Erase { s.tool = .Paint }
@@ -42,7 +43,15 @@ priv fn copy_form(mut s: State, c: client.State, method: str) {
 
 priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg: ArtMsg)
     -> gmview.Effect fails { contract.Problem } {
+    if msg is .StackMenu(menu) {
+        let available = s.layers.pane == .Stack || (s.layers.pane == .Brush && menu == .Actions)
+        if available && s.layers.form.method.is_empty() && s.layers.drag.id.is_empty() {
+            s.layers.menu = if s.layers.menu == menu { .Closed } else { menu }
+        }
+        return .None
+    }
     if msg is .Cancel {
+        s.layers.menu = .Closed
         cancel(mut s)
         s.status = ""
         return .None
@@ -74,6 +83,9 @@ priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg:
         .Select(id) => {
             if !id.is_empty() && !s.board.art.tree.layers.contains(id) { fail invalid() }
             pick_layer(mut s, id)
+            if s.layers.pane == .Stack && !id.is_empty() {
+                s.layers.menu = if inspector_width(s) < 235.0 * s.theme.scale { .Actions } else { .Quick }
+            }
         }
         .SelectCopy(id) => {
             cancel(mut s)
@@ -174,6 +186,10 @@ priv fn art_update(mut s: State, c: client.State, ctx: gmview.Context, move msg:
         .Finish if point_mode(s) && s.gesture.active => {
             let p = s.gesture.cursor
             return release_art(mut s, c, ctx, p)?
+        }
+        .Softness(n) if n <= 100 => {
+            cancel(mut s)
+            input_value(mut s.layers, "Softness", "$n")
         }
         .Size(n) => {
             cancel(mut s)
