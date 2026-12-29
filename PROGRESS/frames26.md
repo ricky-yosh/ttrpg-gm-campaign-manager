@@ -1,0 +1,66 @@
+# What changed in the private views?
+
+[Progress](README.md) · [Scope](scope26.md) · [Reference decisions](../docs/design/revisions.md) · [Native checks](../tests/native/mac-comparison.md)
+
+**The three UI fixes are together at `34ffa85b`.** These focused
+comparisons used synthetic fixtures on Debian 13 x86-64 with Blood
+0.0.26 and Rune offscreen at 1× on llvmpipe. Keep visible macOS,
+VoiceOver and physical display checks open.
+
+## Launcher
+
+[01](../docs/design/README.md#d01) · Q09 · J1-G.1. At 500 × 360 Tab
+skipped the last folder. The first fix left a fractional overshoot at
+the scroll limit. With the inset, both directions reached the last row
+within the strict bounds. Space opened the folder and preserved the name.
+[Launcher checks](../cmd/launcher/main_tests.blood) include disabled
+Create, composition, stale focus and pending input. `select-b.log`
+passed 17/17 with `scripts/test.sh cmd/launcher pkg/launcher` for
+`34ffa85b`. In `launch-v5` compare unavailable folder, retry, invalid
+name and queued Create at 500 × 360 and 940 × 660. Check
+[actual creation](arrival26.md#start-and-recover) separately.
+
+## Directory and Activity
+
+- [02–07, 36 and 37](../docs/design/README.md#d02) · Q05 · J1-G.2.
+  Without a selection, Records fills the pane. Selecting a row brings the
+  editor alongside. `folio-v3` shows the table at 1600 × 1000 and the
+  filtered list beside the open record at 940 × 600. Both compact frames
+  matched the earlier captures byte for byte. Compare [row names, wrapping
+  and Space](../pkg/gmforms/layout_tests.blood). `index-b.log` passed
+  88/88 with `scripts/test.sh pkg/gmforms` for `161c4a87`. This fixture
+  has no NPC portrait. Illustrated filters and sorts remain exploratory.
+- [UX-40](../docs/design/ux-activity.md#ux40) · Q21. In `pin-v3`
+  (1760 × 1000) a synthetic change arrives at 2.86 s while typing.
+  Inspect Activity, choose Show on Map and return to the draft at 9.43 s.
+  Exercise the [real CLI](mounted26.md) separately.
+- [14](../docs/design/README.md#d14) · Q54. In `panel-v2` the linked
+  pin and group are separate starting states. Select the layer, inspect
+  the wheel and preview a placement privately. The last frame resizes
+  to 940 × 600. The lower actions continue below the scroll fold.
+  At `34ffa85b`, `choices-v1` started with Left focused. Page Down
+  and three Tabs reached Preview. Enter showed the private copy. Place
+  image and Cancel both took visible focus. Enter on Cancel removed the
+  preview and preserved the drawing and revision. See
+  [Layers and Terrain](inspectors26.md) for the other tools.
+
+## Puzzle boards
+
+[23](../docs/design/README.md#d23) · Q31 · J3-P.2. Keep the board central
+and the GM controls together. At 640 × 680 Finish fell out of reach on a
+detached host. After fixing the stacked layout in `34222690`, the
+[host](../pkg/desktop/puzzle_hosts_tests.blood) and [board](../pkg/gmpuzzle/view_tests.blood)
+checks passed 62/62 together. See `puz-c.log` for the native command.
+`puzzle-v4` shows a private move, wait and fixture reply, plus compact
+and Rune Pairs stills. The bundled games have no matching illustration.
+Check [publication, failure and hardware](../docs/architecture/puzzles.md#puzzle-checks) separately.
+
+## Local evidence
+
+See `t04-choices-v1.log` for the keyboard walk. The five
+`t03-<walk>.log` files in `dev-evidence/dec29/blood26/joined/`
+beside the checkout identify the earlier Blood tests. Each used
+`b6d4667b` plus only the named patch where applicable. Compare
+`clips/<walk>/frames.tsv` with the original PNG hashes. The recordings
+preserve observation intervals including readback time. They supply
+no latency measurement or evidence of player delivery.
