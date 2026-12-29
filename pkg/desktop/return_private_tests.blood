@@ -1,0 +1,91 @@
+namespace desktop;
+
+test "J2-U.4 canceled Prep Dock returns a conflicting draft to World after a CLI edit during Close" {
+    provide { ui.WindowHost } {
+        let s = activity_desk(1760.0)?
+        let world = s.space
+        let copy = mara_host(mut s)?
+        let origin = s.layout.tree.detached[0].origin
+        assert gmlayout.create(mut s.layout, "Prep", .Book)
+        let prep = s.layout.tree.current
+        let target = gmlayout.current_pane(s.layout)
+        let sibling = gmlayout.active(s.layout)
+        assert gmlayout.switch_to(mut s.layout, world)
+        materialize(mut s)
+        let held = hold_display(mut s)?
+        let primary = ticket(s, 1, 0)
+        let side = ticket(s, 2, copy)
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:1180.0, h:760.0 })), mut cmds)
+        on(mut s, .Host(.Changed(side, ui.WindowInfo { focused:true, w:820.0, h:800.0 })), mut cmds)
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        runner.set_idle_wait_ms(0)
+        runner.wake_now()
+        assert runner.next(mut s, shell, draw, on)
+        s.hosts.entries[0].handle = runner.window_handle(1)
+        s.hosts.entries[1].handle = runner.window_handle(2)
+        let .Some(index) = runner.find_slot(2) else { fail mismatch() }
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        let field = mara_body(copy).child("text").child("line/0")
+        w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
+        w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
+        w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)
+        let host = ui.FakeShell {}
+        let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+        runner.restore_slot(index, move w)
+        let input = client.input(s.c, copy)
+        let .Some(before) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
+        let original = before.to_owned()
+        assert input.anchor == 15 && input.caret == 14 && original.local.contains("雪X")
+        assert runner.send(mut s, 1, .Native(primary, .Layout(.Switch(prep))), on)
+        assert s.space == prep && s.active == sibling
+        let tree = s.layout.tree.clone()
+        assert runner.send(mut s, 2, .Native(side, .Layout(.Menu(.Dock(copy)))), on)
+        assert s.arrange.dockTarget == target && target != origin
+        assert runner.next(mut s, shell, draw, on)
+        let visible = runner.take_slot(index)
+        let .Some(picker) = move visible else { fail mismatch() }
+        let queued: Option<Msg> = .None
+        picker.session.scene.input_with(mut queued, .Activate(ui.key("root").child("dock")),
+            { _, mut v => replay_side(s, mut v) }, hold_prompt)
+        let .Some(late) = move queued else { fail mismatch() }
+        picker.session.scene.input_with(mut s, .Activate(ui.key("root").child("cancel")), replay_side, command_input)
+        runner.restore_slot(index, move picker)
+        assert !layout_pending(s) && accepts(s, side) && s.layout.tree == tree
+        // Reopening with the same target and tree must not revive the old confirmation.
+        on(mut s, .Native(side, .Layout(.Menu(.Dock(copy)))), mut cmds)
+        on(mut s, move late, mut cmds)
+        assert s.arrange.panel is .Dock(id) && id == copy && accepts(s, side)
+        assert runner.send(mut s, 2, .Native(side, .Layout(.Dismiss)), on)
+        assert !layout_pending(s) && s.hosts.entries[1].dock == 0 && client.input(s.c, copy) == input
+        assert runner.send(mut s, 2, .Host(.Close(side)), on)
+        assert s.hosts.entries[1].phase == .Returning && !accepts(s, side)
+        let incoming = std.json.encode(model.Prep { name:"Mara Venn", text:"CLI at the mill" })
+        activity_change(mut s, "agent", "campaign.edit", "npc:mara", incoming, "")?
+        assert attempt_return(mut s, mut runner, 1, false)
+        assert gmlayout.pane(s.layout, copy) == origin && gmlayout.home(s.layout, origin) == world
+        assert s.space == prep && s.active == sibling && gmlayout.current_pane(s.layout) == target
+        assert runner.next(mut s, shell, draw, on)
+        let main = s.hosts.entries[0]
+        restore_input(mut s, mut runner, main)
+        assert s.hosts.focus.contains(copy) && s.active == sibling
+        assert runner.send(mut s, 1, .Native(primary, .Layout(.Switch(world))), on)
+        assert runner.next(mut s, shell, draw, on)
+        restore_input(mut s, mut runner, main)
+        assert runner.next(mut s, shell, draw, on)
+        let .Some(at) = runner.find_slot(1) else { fail mismatch() }
+        let root = runner.take_slot(at)
+        let .Some(returned) = move root else { fail mismatch() }
+        assert s.space == world && s.active == copy && returned.session.scene.focused() == field
+        assert returned.session.scene.eph.selection is .Some(sel) && sel.field == field && sel.anchor == 15 && sel.head == 14
+        runner.restore_slot(at, move returned)
+        let .Some(conflict) = client.draft(s.c, copy, "npc:mara") else { fail mismatch() }
+        assert conflict.base == original.base && conflict.local == original.local
+        assert conflict.incoming == s.c.cache.rows.lookup("npc:mara") && s.c.cache.cursor == 2
+        assert client.input(s.c, copy) == input && s.c.drafts.len() == 1
+        assert_held(s, mut held)
+    }
+}

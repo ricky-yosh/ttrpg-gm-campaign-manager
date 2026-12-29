@@ -1,0 +1,95 @@
+namespace desktop;
+
+test "J2-U.6 a reused Rune window rejects old restores and callbacks through a lost Save reply and Cancel Quit" {
+    provide { ui.WindowHost } {
+        let s = activity_desk(1180.0)?
+        let runner = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer runner.close()
+        let (main, old) = shield_pair(mut s, mut runner)?
+        let held = hold_display(mut s)?
+        let prior = s.hosts.entries[1]
+        let editor = old.editor
+        let cmds = ui.Cmds.new<Msg>()
+        assert runner.send(mut s, 2, .Host(.Close(old)), on)
+        assert attempt_return(mut s, mut runner, 1, false)
+        // Omit only the platform route call. Let Rune tear down its slot
+        // before the allocator chooses the same ID for the same editor.
+        s.hosts.entries[1].phase = .Retired
+        assert runner.send(mut s, 2, .Host(.Retire(ui.key("root"))), on)
+        sibling_frame(mut s, mut runner)
+        assert !runner.is_open(2) && runner.is_open(1)
+        let _ = s.hosts.entries.pop()?
+        let home = s.hosts.entries[0]
+        restore_input(mut s, mut runner, home)
+        layout_detach(mut s, editor, mut cmds)
+        sibling_frame(mut s, mut runner)
+        assert runner.is_open(2) && s.hosts.entries[1].phase == .Opening
+        s.hosts.entries[1].handle = runner.window_handle(2)
+        assert move_editor(mut s, mut runner, 1) is .Moved
+        s.hosts.entries[1].phase = .Mounted
+        sibling_frame(mut s, mut runner)
+        let replacement = s.hosts.entries[1]
+        let fresh = ticket(s, 2, editor)
+        assert fresh.generation != old.generation && fresh.mount != old.mount && accepts(s, fresh)
+        restore_input(mut s, mut runner, prior)
+        assert s.hosts.focus.contains(editor)
+        restore_input(mut s, mut runner, replacement)
+        assert !s.hosts.focus.contains(editor)
+        let _ = write_sibling(mut s, mut runner, main, "MainX", "Map")?
+        let edit = mara_save(mut s, 1, main.editor)?
+        assert client.pending_for(s.c, main.editor)
+        let field = mara_body(editor).child("text").child("line/0")
+        let .Some(index) = runner.find_slot(2) else { fail mismatch() }
+        let slot = runner.take_slot(index)
+        let .Some(w) = move slot else { fail mismatch() }
+        w.session.scene.input_with(mut s, .Focus(field), replay_side, command_input)
+        w.session.scene.input_with(mut s, .Commit { text:"雪X", composed:false }, replay_side, command_input)
+        w.session.scene.input_with(mut s, .Key { key:.Left, mods:ui.Mods { shift:true } }, replay_side, command_input)
+        w.session.scene.input_with(mut s, .Preedit { text:"はる", cursor_start:3, cursor_end:6 }, replay_side, command_input)
+        let host = ui.FakeShell {}
+        let _ = w.session.scene.step_with(s, mut host, ui.OutlineText {}, replay_side)
+        assert !gmforms.capture_input(mut s.forms, mut s.c, w.session.scene)
+        runner.restore_slot(index, move w)
+        let input = client.input(s.c, editor)
+        assert input.composition == "はる" && input.anchor == 15 && input.caret == 14
+        let drafts = s.c.drafts.clone()
+        let serial = s.serial
+        let notice = s.notice.clone()
+        let tree = s.layout.tree.clone()
+        let change = ui.FieldChange { operation:.Paste, selection:ui.doc.Selection {}, text:"late" }
+        on(mut s, .Native(old, .Query(move change)), mut cmds)
+        on(mut s, .Native(old, .Form(.Save)), mut cmds)
+        on(mut s, .Native(old, .Layout(.Menu(.Dock(editor)))), mut cmds)
+        on(mut s, .Native(old, .Activity(.Copy("late"))), mut cmds)
+        on(mut s, .Native(old, .Host(.Focus(query_id()))), mut cmds)
+        on(mut s, .Native(old, .Stop), mut cmds)
+        on(mut s, .Host(.Changed(old, ui.WindowInfo { focused:true, w:400.0, h:420.0 })), mut cmds)
+        on(mut s, .Host(.Close(old)), mut cmds)
+        assert accepts(s, fresh) && s.hosts.entries[1].info.w == replacement.info.w
+        assert s.serial == serial && cmds.is_empty() && s.notice == notice && s.copy.is_empty()
+        assert s.c.drafts == drafts && client.pending_for(s.c, main.editor)
+        mara_commit(mut s, edit, true)?
+        assert !client.pending_for(s.c, main.editor) && s.c.cache.cursor == 2 && s.c.drafts.len() == 1
+        assert client.draft(s.c, editor, "npc:mara") is .Some(d) && d.local.contains("雪X") &&
+            d.incoming == s.c.cache.rows.lookup("npc:mara")
+        let conflict = s.c.drafts.clone()
+        assert runner.send(mut s, 1, .Close, on) && s.closeAsked
+        assert runner.send(mut s, 2, .Native(old, .KeepEditing(s.closeSerial)), on) && s.closeAsked
+        assert runner.send(mut s, 1, .Native(ticket(s, 1, 0), .KeepEditing(s.closeSerial)), on)
+        assert !s.closeAsked && s.ctrl.trusted && s.layout.tree == tree && !runner.should_exit()
+        sibling_frame(mut s, mut runner)
+        let again = runner.take_slot(index)
+        let .Some(live) = move again else { fail mismatch() }
+        assert live.session.scene.focused() == field && live.session.scene.eph.preedit is .Some(mark) &&
+            mark.field == field && mark.cursor_start == 3 && mark.cursor_end == 6
+        assert std.text.from_utf8_slice(live.session.scene.eph.preedit_text())? == "はる"
+        runner.restore_slot(index, move live)
+        assert client.input(s.c, editor) == input && s.c.drafts == conflict
+        assert_held(s, mut held)
+        assert presenter.image(held.player).pixels == "0000ff0000ff0000ff0000ff"
+        assert presenter.detach(mut held.owner, 7) && !presenter.armed(held.owner)
+        assert presenter.selected(held.owner, "presenter.live").pixels.is_empty()
+        assert presenter.selected(held.owner, "presenter.preview").pixels.is_empty()
+        assert presenter.expired(mut held.player, 100000) && presenter.image(held.player).pixels.is_empty()
+    }
+}
