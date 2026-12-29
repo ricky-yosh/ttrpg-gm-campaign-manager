@@ -169,7 +169,9 @@ pub fn directory<M>(s: Browser, t: gmstyle.Theme, status: Status, mut v: ui.View
     let panel = gmstyle.style(mut v, t, .Panel)
     let page = "files-${s.folder}-${s.offset}"
     let key = if status.error.is_empty() { page } else { "$page-recovery" }
-    let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, style: panel })
+    // Leave room for keyboard focus at the campaign list's scroll limit.
+    let pad = if s.images { ui.Insets.unset() } else { ui.Insets { bottom: 2.0 } }
+    let files = v.open_scroll(key, ui.Box { h: .Fill, gap: t.gap, pad, style: panel })
     defer v.end(move files)
     if status.opening {
         gmstyle.text(mut v, t, "opening", "Opening campaign…", .Pending)

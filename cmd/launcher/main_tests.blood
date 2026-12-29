@@ -113,13 +113,6 @@ test "J1-G.1 occupied Create and invalid Open keep the original, draft and recov
     }
 }
 
-priv fn chooser(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
-
-priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    update(mut s, move msg, mut cmds)
-    cmds
-}
-
 test "the private chooser names blocked controls and dispatches keyboard Create and pointer Open" {
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/GM/Game.campaign")?
@@ -286,10 +279,14 @@ test "Q09 refreshing the directory keeps the active name and cannot submit a par
         scene.input_with(mut s, .Preedit { text: "ゆき", cursor_start: 0, cursor_end: 6 }, chooser, handle)
         assert scene.eph.preedit is .Some(before) && before.field == field && before.cursor_end == 6
         let cmd = ui.Cmds.new<Msg>()
+        update(mut s, .Tab(false), mut cmd)
+        assert !traverse(mut s, mut scene) && scene.focused() == field
         // A stale activation can be queued before the runner samples preedit.
         update(mut s, .Create, mut cmd)
         assert s.pending is .Some(prefix) && prefix.path == "/GM/River.campaign"
         assert capture_name(mut s, scene) && s.pending.is_none()
+        update(mut s, .Tab(true), mut cmd)
+        assert !traverse(mut s, mut scene) && s.visit.is_none()
         update(mut s, .Browse(.Refresh), mut cmd)
         assert s.browser.pending
         scene.invalidate()
@@ -388,5 +385,84 @@ test "J1-G.1 a fresh chooser and Finder path select the original campaign after 
         let document = existing(path)?
         assert !document.create && !selected.create && selected.path == document.path
         assert fresh.message.is_empty() && vault.inspect(selected.path)?.campaign == original
+    }
+}
+
+test "Q09 compact chooser tabs through clipped rows in both directions before Space opens" {
+    provide { std.sys.MemFs } {
+        for i in 0..10 { std.sys.Fs.make_dir_all("/GM/Folder$i")? }
+        let body = ui.key("launcher").child("content")
+        let files = body.child("files-/GM-0")
+        let last = files.child("file-9")
+        for reverse in [false, true] {
+            let s = State { browser: launchpad.open("/GM", false), visible: true }
+            launchpad.load(mut s.browser)
+            s.name.set("River")
+            let scene = ui.Scene.open<Msg>(512, 500.0, 360.0)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let host = ui.FakeShell {}
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+            assert scene.control(last).is_none()
+            scene.input_with(mut s, .Focus(body.child("new").child("name")), chooser, handle)
+            for _ in 0..14 {
+                scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods { shift: reverse } }, chooser, handle)
+                for _ in 0..2 {
+                    let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+                    let _ = traverse(mut s, mut scene)
+                }
+                if scene.focused() == last { break }
+            }
+            assert scene.focused() == last && scene.control(last).is_some()
+            let view = scene.rect_of(files) ?? fail invalid()
+            let row = scene.rect_of(last) ?? fail invalid()
+            assert row.y >= view.y && row.bottom() <= view.bottom()
+            assert !s.browser.pending && s.pending.is_none()
+            scene.input_with(mut s, .Key { key: .Space }, chooser, handle)
+            assert s.browser.pending && s.browser.folder == "/GM/Folder9" && s.name.value == "River"
+        }
+    }
+}
+
+test "Q09 Tab skips disabled Create and drops stale reveals, pending visits and superseded pages" {
+    provide { std.sys.MemFs } {
+        for i in 0..10 { std.sys.Fs.make_dir_all("/GM/Folder$i")? }
+        let s = State { browser: launchpad.open("/GM", false), visible: true }
+        launchpad.load(mut s.browser)
+        let scene = ui.Scene.open<Msg>(512, 500.0, 360.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let cmd = ui.Cmds.new<Msg>()
+        let body = ui.key("launcher").child("content")
+        let field = body.child("new").child("name")
+        let files = body.child("files-/GM-0")
+        let home = files.child("folders").child("home")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        scene.input_with(mut s, .Focus(field), chooser, handle)
+        update(mut s, .Page(true), mut cmd)
+        update(mut s, .Tab(false), mut cmd)
+        assert s.page.is_none() && traverse(mut s, mut scene)
+        assert scene.focused() == home && s.pending.is_none()
+        update(mut s, .Tab(true), mut cmd)
+        update(mut s, .Page(false), mut cmd)
+        assert s.visit.is_none() && s.page is .Some(false)
+
+        scene.input_with(mut s, .Focus(field), chooser, handle)
+        update(mut s, .Tab(true), mut cmd)
+        assert traverse(mut s, mut scene)
+        assert s.visit is .Some(step) && step.source == field && step.target == files.child("file-9")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chooser)
+        let other = files.child("file-8")
+        scene.input_with(mut s, .Focus(other), chooser, handle)
+        assert scene.focused() == other && s.visit.is_some()
+        assert !traverse(mut s, mut scene) && s.visit.is_none()
+        update(mut s, .Tab(false), mut cmd)
+        s.pending = .Some(Request { path: "/GM/River.campaign" })
+        assert !traverse(mut s, mut scene) && s.visit.is_none()
+        s.pending = .None
+        update(mut s, .Browse(.Refresh), mut cmd)
+        update(mut s, .Tab(false), mut cmd)
+        assert s.browser.pending && !traverse(mut s, mut scene) && s.visit.is_none()
     }
 }

@@ -10,9 +10,17 @@ priv struct Request {
     create: bool = false,
 }
 
+@derive(Copy)
+priv struct Visit {
+    reverse: bool,
+    source: ui.Id = ui.Id.none(),
+    target: ui.Id = ui.Id.none(),
+}
+
 priv struct State {
     browser: launchpad.Browser,
     theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
+    visit: Option<Visit> = .None,
     page: Option<bool> = .None,
     name: ui.TextField = ui.TextField {},
     composing: bool = false,
@@ -26,6 +34,7 @@ priv enum Msg {
     Name(ui.FieldChange),
     Create,
     Page(bool),
+    Tab(bool),
     Quit,
 }
 
@@ -100,6 +109,49 @@ priv fn capture_name(mut s: State, scene: ui.Scene<Msg>) -> bool {
     changed
 }
 
+priv fn chooser(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg, mut cmds)
+    cmds
+}
+
+// Rune's Tab list clips offscreen rows. The chooser has one scroll pane,
+// one name field and primary actions. Disabled labels have no message.
+// Use declaration order only to reveal a candidate, never to activate it.
+priv fn traverse(mut s: State, mut scene: ui.Scene<Msg>) -> bool {
+    let .Some(step) = s.visit.take() else { return false }
+    if !s.visible || s.pending.is_some() || s.browser.pending || s.composing || scene.eph.preedit.is_some() ||
+        scene.eph.grip.is_some() || scene.eph.drag.is_some() || scene.eph.input_grip.is_some() { return false }
+    let source = scene.focused()
+    let field = ui.key("launcher").child("content").child("new").child("name")
+    let panel = ui.Id.none()
+    let stops: Vec<ui.Id> = []
+    for i in 0..scene.slab.v.decl.id.len() {
+        let id = scene.slab.v.decl.id[i]
+        if scene.slab.v.decl.kind[i] is .Scroll { panel = id }
+        else if id == field || scene.slab.v.decl.msg[i].is_some() { stops.push(id) }
+    }
+    let n = stops.len()
+    if n == 0 { return false }
+    let target = if step.reverse { stops[n-1] } else { stops[0] }
+    for i in 0..n {
+        if stops[i] == source {
+            target = stops[if step.reverse { (i+n-1)%n } else { (i+1)%n }]
+            break
+        }
+    }
+    if !step.target.is_none() {
+        if source != step.source || target != step.target { return false }
+    } else if gmstyle.reveal_row(mut scene, panel, target, source) {
+        s.visit = .Some(Visit { reverse: step.reverse, source, target })
+        return true
+    }
+    if scene.control(target).is_none() { return false }
+    scene.input_with(mut s, .Focus(target), chooser, handle)
+    true
+}
+
 priv fn capture_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>) {
     let .Some(ix) = runner.find_slot(1) else { return }
     let slot = runner.take_slot(ix)
@@ -107,7 +159,9 @@ priv fn capture_chooser(mut s: State, mut runner: ui.app.Runner<u64, Msg>) {
     defer runner.restore_slot(ix, move window)
     if capture_name(mut s, window.session.scene) { window.session.invalidate() }
     if std.mem.take(mut s.page) is .Some(down) {
-        let _ = gmstyle.page(mut window.session.scene, down)
+        if gmstyle.page(mut window.session.scene, down) { window.session.dirty = true }
+    } else if traverse(mut s, mut window.session.scene) {
+        window.session.dirty = true
     }
 }
 
@@ -120,6 +174,10 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
     defer v.end(move root)
     v.key(.PageDown, ui.Mods {}, .Page(true))
     v.key(.PageUp, ui.Mods {}, .Page(false))
+    if !s.browser.pending && s.pending.is_none() {
+        v.key(.Tab, ui.Mods {}, .Tab(false))
+        v.key(.Tab, ui.Mods { shift: true }, .Tab(true))
+    }
     let large = t.scale >= 1.5
     let margin = 18.0
     let block = ui.Box {
@@ -149,7 +207,11 @@ priv fn draw(_id: u64, s: State, mut v: ui.View<Msg>) {
 }
 
 priv fn update(mut s: State, move msg: Msg, mut cmd: ui.Cmds<Msg>) {
+    // A newer input supersedes any queued scroll or focus continuation.
+    s.visit = .None
+    s.page = .None
     match move msg {
+        .Tab(reverse) => if s.visible { s.visit = .Some(Visit { reverse }) }
         .Quit => cmd.quit()
         .Page(down) => if s.visible { s.page = .Some(down) }
         .Name(change) => {
@@ -261,6 +323,7 @@ priv fn run(args: Vec<str>, home: str) -> u8
         if !routing.guard() {
             s.visible = false
             s.pending = .None
+            s.visit = .None
             s.page = .None
             if !routing.recover(runner.window_handle(1)) { continue }
         }
