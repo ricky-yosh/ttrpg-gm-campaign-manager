@@ -1,7 +1,7 @@
 # Does released Blood cover the planned Tear pilot?
 
 [Verification plan](../architecture/verification.md) · **Blood replaced the proposed Tear host.**
-[Blood 0.0.25](../../PROGRESS/blood25.md#released-runner) passed the Linux probes. The Mac result below is historical. See [native process trials](../../tests/native/README.md)
+[Blood 0.0.26](../../PROGRESS/blood26.md#released-runner) passed the Linux probes. The Mac result below is historical. See [native process trials](../../tests/native/README.md)
 for the app and [Gate E](../architecture/presenter-checks.md#qualification-and-replay)
 for the separate generated replay requirement.
 

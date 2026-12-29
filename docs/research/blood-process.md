@@ -3,7 +3,7 @@
 [Release checks](blood-verification.md) · **Yes, in an ordinary native test
 that owns its tape.** This is a disposable toolchain probe. Campaign GM
 still needs [Gate E](../architecture/presenter-checks.md#qualification-and-replay).
-[Blood 0.0.25 on Linux](../../PROGRESS/blood25.md#released-runner) repeated the positive control. Apple Silicon remains open for this release.
+[Blood 0.0.26 on Linux](../../PROGRESS/blood26.md#released-runner) repeated the positive control. Apple Silicon remains open for this release.
 
 ## Why use a local tape?
 

@@ -4,7 +4,7 @@
 
 ## Where to resume
 
-Start with the [joined checkpoint](inspect29.md), [Blood 0.0.25](blood25.md), [Debian and Ubuntu results](joined25.md), [Sea Glass retakes](sea-glass25.md) and [workspace results](windows25.md). The [previous Linux integration](dev-linux.md#combined-run) and [editor and process results](dev-interactions.md) cover earlier builds.
+Start with [Blood 0.0.26](blood26.md). Earlier runs include the [0.0.25 checkpoint](inspect29.md), [Debian and Ubuntu results](joined25.md), [Sea Glass retakes](sea-glass25.md) and [workspace results](windows25.md). The [previous Linux integration](dev-linux.md#combined-run) and [editor and process results](dev-interactions.md) cover earlier builds.
 
 1. Find the feature in the [dependency queue](queue.md#requirements). Read its scope, state, prerequisites and evidence by target. A missing qualification limits what you can claim. Independent beta work can continue.
 2. Click the title to open its [matrix row](../docs/architecture/matrix.md), or run `python3 scripts/check-coverage.py --focus Q18` with that Q ID. Follow the owning contract, design references, implementation and tests to the acceptance cases. For UI work, use the [comparison procedure](../docs/architecture/verification.md#ui-completion).
