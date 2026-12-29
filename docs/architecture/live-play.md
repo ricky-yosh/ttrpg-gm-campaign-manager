@@ -1,6 +1,6 @@
 # When may an interaction change Live?
 
-[Architecture](README.md) · [Presenter](presenter.md) · [Q60](matrix.md#q60) · [Source gap](../audit/presentation.md#what-the-studies-add)
+[Architecture](README.md) · [Presenter](presenter.md) · [Q60](matrix.md#q60) · [Earlier audit](../audit/presentation.md#what-the-studies-add)
 
 **Accepted, partly verified.** The GM can deliberately act on a published scene. The [owner](../../pkg/engine/live.blood) checks the frozen public basis separately from [private gestures](../../pkg/gmmap/gesture.blood). See the [mounted Move and Escape results](../../PROGRESS/motion25.md) and [remaining checks](live-checks.md).
 

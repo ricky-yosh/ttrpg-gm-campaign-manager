@@ -2,13 +2,18 @@
 
 [Download](builds.md#download-a-build) · [Build from source](../README.md#build-from-source) · [CLI examples](../cmd/campaign/README.md) · [Coverage and limits](../PROGRESS/README.md)
 
-This guide describes the [current application](audit/README.md). [Workspaces](architecture/workspaces.md), detached editors and [public gesture feedback](architecture/live-play.md) are future changes.
+Use only made-up records and artwork in a new disposable campaign. Leave
+real campaigns and backups closed. Keep the projector disconnected for
+your first session. Visible Mac behavior, accessibility, physical routing
+and [release checks](../PROGRESS/README.md) still need separate verification.
 
 ## Open a new table
 
 Start with one private display and a disposable campaign on local storage.
 Open the installed **Campaign GM.app** or your local `build/Campaign GM.app`.
-Choose a writable folder, type a name such as
+Use **Tab** and **Shift-Tab** to move through the chooser, including rows
+outside the visible area. Press **Space** to open a focused folder.
+In a writable folder, enter a **New campaign name** such as
 **River Crossing** and click **Create and open**. To return, browse to that
 folder and select **Open** beside the package. Keep the entire app together.
 
@@ -19,8 +24,11 @@ private account and avoid shared or synchronized storage.
 
 ## Prep a scene
 
-1. In **Records → New record**, create a session. Name it and write the opening
-   scene. **Save** or **⌘S** commits a draft. Enter starts a new line.
+Open **Records** to see the directory. Select a row to open an existing
+record. For an empty campaign, start with **New record**.
+
+1. Name a new session and write its opening scene. **Save** or **⌘S**
+   commits a draft. Enter starts a new line.
 2. Add an NPC, a faction and an affiliation between them. Choose membership
    to put the NPC on the roster. Link the session to the NPC. Add a note to
    the session for information the players should never see.
@@ -31,6 +39,11 @@ private account and avoid shared or synchronized storage.
 4. Create an encounter and add participants. Select a [map](#run-a-map)
    to assign its tokens. Update conditions and use **Next turn**. Save the
    encounter to commit the new turn and conditions together.
+
+To arrange your [private workspace](architecture/workspaces.md), press
+**⌘K**, type **New workspace** and press Enter. Use the same search for
+**New tab**, **Split right** or **Detach tab**. Keep detached editors on a
+private GM display. **Workspace navigation** takes you back to other workspaces.
 
 **Undo** and **Redo** offer the newest edit whose [versions](architecture/history.md#which-reversal-does-the-gm-confirm)
 still match. Check the target before confirming. Closing the last client
@@ -51,10 +64,15 @@ remove imported files that were never attached.
 - Use **Details** for map settings. Create pins and tokens in **Records**.
   Choose their map, position and linked record. **Move** previews a drag.
   The drag preview stays private. Release commits the move. Escape cancels a pending gesture.
+- In **Layers**, select an artwork layer and choose **Edit artwork**.
+  Select a source and choose **Place image**. In a short window, focus
+  **Left · map pixel** and press **Page Down**. Tab to **Preview** and
+  press Enter to see the private copy. **Cancel** leaves the drawing
+  unchanged. **Place image** confirms the edit.
 - Choose **Reveal** or **Conceal** and add a concealed fog layer if needed.
   Release commits the changed cells as one stroke. Check the fog at the
   intended zoom. A revealed cell can expose anything painted into the image.
-- **Show notes** keeps a session or note editable beside the map. You can
+- **Notes** keeps a session or note editable beside the map. You can
   switch between drafts and return to them in Records.
 - **Author** opens tools for parts, roads and sites. Choose an operation,
   fill its fields and use **Add to draft**. Propose the steps and inspect
@@ -83,37 +101,54 @@ original operation key with `receipt` before attempting another edit.
 Press **⌘K**, type **Agent Activity** and press Enter. Filter by actor,
 pin the panel or inspect a change. **Show on Map** replays a retained
 movement privately when geometry allows it. **Back** returns to the previous
-map and view when still available. An inline inspector is available.
-Detached inspectors are unsupported. **Follow** starts off. Turn it on for
-in-place emphasis or a quiet command-bar cue during typing. **Reduce motion**
+map and view when still available. Inspect changes in the Activity
+panel. From a detached editor, the command focuses Activity in the home
+window if the panel is already open there. Otherwise it opens Activity in
+the detached editor.
+
+**Follow** starts off. Turn it on for in-place emphasis or a quiet command-bar cue during typing. **Reduce motion**
 keeps the cues static. Changes still arrive with Follow off.
 
 ## Share only a reviewed view
 
-**Physical output awaits manual QA.** Rehearse with synthetic content and no
-audience. Use the main display for the GM and exactly one independent external
-display in extended mode. Turn off mirroring and notifications. Leave a neutral
-desktop underneath the player window. The beta refuses ambiguous routing,
-including mirrored and extra displays, even during setup. It assumes the main
-screen is private. Verify that yourself before opening a package. The beta
-cannot confirm physical black or shield a private desktop under the player.
-[Three-display routing](architecture/audience-route.md) is pending.
+**Physical output awaits manual QA.** Rehearse without an audience. Use a
+private GM display and one independent external display in extended mode.
+Turn off mirroring and notifications. Leave a neutral desktop underneath
+the player window. Check the [actual route](architecture/audience-route.md)
+yourself. The app cannot confirm physical black or shield the desktop.
 
-1. In **Presenter**, check the display arrangement and choose **Start blank**.
-   Visually confirm black on the actual receiver. Stop if the route is wrong.
-2. Select a saved record or map with eligible public content. Choose **Stage
-   saved selection**. Inspect **Next** for private text and baked-in map
-   details. If anything is wrong, change the source and stage again.
-3. Choose **I reviewed these pixels**, then **Publish Next** to queue the
-   approved image. Wait for **Awaiting player** to clear and check the
-   receiver. A [GM thumbnail](audit/presentation.md#follow-a-reveal) can change before delivery.
-4. In this beta **Pause** holds the last acknowledged image. Prepare a new Next, review it and **Resume with Next**.
-   **Continue current** discards Next. If a source edit makes Next stale,
-   stage and review a fresh copy.
-5. **Stop** ends output. The planned [**Blank** control](architecture/presenter.md#serialized-transitions) will keep the session open and require fresh review and Publish. [Loss of a trusted route, control or player](architecture/presenter.md#idle-and-reconnect)
-   clears Live, Next and approvals, even during Pause. After a stop, reopening
-   or reconnecting leaves the player blank. Restore GM control if needed,
-   check the displays and repeat steps 1–3.
+1. In **Presenter**, check **Private GM display**. For the unassigned external
+   screen choose **Use for players**, then **Confirm blank fullscreen destination**.
+   Choose **I checked the displays · Start blank**. Confirm black at the
+   receiver. Stop if the route is wrong.
+2. Select an eligible saved record or map. Choose **Stage saved** (**Stage**
+   in compact layouts). In **Presenter**, inspect **Next** for private text
+   or details painted into the map. If needed, **Discard Next**, correct
+   the source and stage again.
+3. Choose **I reviewed these pixels**, then **Publish Next**. Wait for
+   publication to finish and check the receiver. A [GM thumbnail](audit/presentation.md#follow-a-reveal)
+   can change before delivery.
+4. **Pause** holds the last publication. Stage and review a fresh image,
+   then **Resume with Next**. **Continue current · Discard Next** keeps
+   the existing image instead.
+5. **Blank** clears the player view and keeps the session open. Stage,
+   review and publish again. **Stop** ends the session. [Loss of a trusted
+   route, control or player](architecture/presenter.md#idle-and-reconnect)
+   clears Live, Next and approvals even during Pause. Reconnecting leaves
+   the player blank. Restore GM control, check the displays and repeat steps 1–3.
+
+**Portraits** start private. To make one available, select **Allow review**
+and save the NPC. **Show portrait** opens a private preview with **Image only** selected.
+Check any optional caption before **Stage for review**, then review and publish.
+
+**[Live map gestures](architecture/live-play.md)** can show intermediate
+movement or revealed ground. On a map with fog, select a visible token for
+movement. In **Player preview** (**Preview** when compact),
+choose the token and distance option or **Allow public reveal**, then **Stage
+for review**. **Approve initial image**, inspect all ground and controls
+players could see, then choose **Approve exposure and controls** and **Publish Next**.
+On the approved map, deliberately choose **Live move** or **Live reveal**
+before each drag. Escape cancels the gesture. Players may already have seen it.
 
 ## Run a private puzzle
 

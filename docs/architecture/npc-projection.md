@@ -1,6 +1,6 @@
 # How can the GM introduce an NPC?
 
-[Architecture](README.md) · [Q61](matrix.md#q61) · [UX-81](../design/ux-live.md#ux81) · [Current source](../audit/presentation.md#what-the-studies-add)
+[Architecture](README.md) · [Q61](matrix.md#q61) · [UX-81](../design/ux-live.md#ux81) · [Earlier audit](../audit/presentation.md#what-the-studies-add)
 
 **Show only the approved image unless the GM also approves a public name or alias.** The [Records control](../../pkg/gmforms/portrait.blood) and [owner renderer](../../pkg/engine/portrait.blood) exist. [Linux inspection](../../PROGRESS/portrait25.md) covers a stopped display. [Mounted delivery](../../PROGRESS/introduction25.md) covers image-only and deliberate return. Native and physical acceptance remain open.
 

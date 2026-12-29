@@ -1,8 +1,8 @@
 # Who owns a detached GM window?
 
-[Architecture](README.md) · [Q03](matrix.md#q03) · [Native source](../audit/native.md) · [Window studies](../design/ux-windows.md)
+[Architecture](README.md) · [Q03](matrix.md#q03) · [Earlier native audit](../audit/native.md) · [Window studies](../design/ux-windows.md)
 
-**Detach creates a real private Mac window in the existing GM process.** The campaign still has one trusted client, one owner, one ordinary data stream and one Presenter. The player runs separately. This is a target. [Current routing](../audit/routing.md) cannot safely host it.
+**Detach creates a real private Mac window in the existing GM process.** The campaign still has one trusted client, one owner, one ordinary data stream and one Presenter. The player runs separately. [Window recovery checks](../../PROGRESS/restore26.md) cover Linux. Mac routing remains unverified.
 
 ## Move and return
 

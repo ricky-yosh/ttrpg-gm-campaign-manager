@@ -1,8 +1,8 @@
 # Which displays may show private pixels?
 
-[Architecture](README.md) · [Q29](matrix.md#q29) · [Current routing limits](../audit/routing.md) · [Gate D](display.md)
+[Architecture](README.md) · [Q29](matrix.md#q29) · [Earlier routing audit](../audit/routing.md) · [Gate D](display.md)
 
-**Target, unverified.** Support two trusted GM displays and a separate projector. The audience role owns one read-only native fullscreen window in the player process. It is never a workspace, docking target or fallback for GM content. The current two-screen guard cannot establish this.
+**Target, unverified.** Support two trusted GM displays and a separate projector. The audience role owns one read-only native fullscreen window in the player process. It is never a workspace, docking target or fallback for GM content. The [Mac routing code](../../pkg/routing/route.m) still needs physical verification.
 
 ## Before showing a window
 
