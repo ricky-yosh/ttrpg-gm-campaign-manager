@@ -17,6 +17,10 @@ priv fn duplicate(mut s: State, mut c: client.State, id: str) fails { contract.P
     forget(mut s, id)
     s.started.insert(next.clone(), start)
     s.form.base = contract.Row { id: next }
+    if kind(s.form.base.id) == "npc" {
+        s.form.page = .Fields
+        s.form.anchor = .None
+    }
     // A new record keeps its private source, never the original record's
     // eligibility for player previews. Clear both the form and its draft.
     if s.form.publicImage || !s.form.publicPortrait.is_empty() {
@@ -209,7 +213,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             s.form.anchor = .None
             let fight = kind(id) == "encounter"
             s.form.page = if s.form.page != .Read { .Read } else if fight { .Fields } else { .Edit }
-            if !fight {
+            if kind(id) == "npc" {
+                s.focus = .Some(body_id(s).child("mode"))
+            } else if !fight {
                 s.focus = .Some(s.scope.child("records").child(id).child("identity").child("tools").child("mode"))
             }
             return .None

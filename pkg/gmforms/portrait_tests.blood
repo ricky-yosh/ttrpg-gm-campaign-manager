@@ -343,3 +343,164 @@ test "Q61 a draft of the same NPC in another pane blocks inspection without chan
     let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
     assert scene.control(show).is_some() && a.c.drafts.is_empty() && !a.sent
 }
+
+test "Q05 Read record is local to a saved NPC and waits for marked text" {
+    let a = fixture()?
+    local(mut a,.New("npc"))?
+    assert (try local(mut a,.Document)).is_err()
+    local(mut a,.Discard)?
+    local(mut a,.Open("npc:ash"))?
+    client.set_input(mut a.c,0,client.Editor { composition:"ゆき",focus:"npc:ash/text/0" })
+    assert (try local(mut a,.Document)).is_err()
+    assert a.s.form.page != .Read && client.input(a.c,0).composition == "ゆき"
+    client.set_input(mut a.c,0,client.Editor {})
+    local(mut a,.Document)?
+    assert a.s.form.page == .Read
+    local(mut a,.Document)?
+    assert a.s.form.page != .Read && a.c.drafts.is_empty() && a.c.cache.cursor == 1
+}
+
+test "J2-U.7 Read and Edit record keep the NPC identity, links and unsaved note selection" {
+    for width in [578.0f32,1180.0] {
+        let a = fixture()?
+        let id = "npc:ash"
+        let hash = std.text.repeat("a",64)
+        let npc = model.Prep {
+            name:"Mara Venn",portrait:hash.clone(),publicPortrait:hash.clone(),
+            publicLabel:"Mara",publicAlias:"The Miller",publicDescription:"Wears a blue coat.",
+            links:["faction:oak"],
+        }
+        feed(mut a,id,std.json.encode(npc))?
+        local(mut a,.Open(id.clone()))?
+        portrait_host(mut a.s,.Primary)
+        let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+        a.s.thumb = Thumbnail { digest:hash.clone(),generation:1,texture:ui.ImageId.external(slot),width:187,height:256 }
+        configure(mut a.s,a.s.theme.clone(),width,840.0)
+        let scene = ui.Scene.open<Msg>(768,width,840.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let root = records_root().child(id)
+        let photo = root.child("portrait")
+        let title = photo.child("intro").child("identity").child("title").child("heading")
+        let body = root.child("body")
+        let mode = body.child("mode")
+        let field = field_id(a.s,id,"text",0)
+        let linkedRow = body.child("link/faction:oak")
+        assert scene.control(field).is_some() && scene.control(linkedRow.child("unlink")).is_some()
+        scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+        scene.input_with(mut a,.Commit { text:"Hides the key.",composed:false },scene_draw,scene_update)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        scene.input_with(mut a,.Key { key:.Left,mods:ui.Mods { shift:true } },scene_draw,scene_update)
+        let _ = capture_input(mut a.s,mut a.c,scene)
+        let selection = a.s.form.fields.get("text")?[0].selection
+        let draft = a.c.drafts.clone()
+        assert selection.anchor != selection.caret && !draft.is_empty()
+        let .Some(anchor) = scene.rect_of(title) else { fail invalid() }
+        for label in ["Read record","Edit record"] {
+            let reading = label == "Read record"
+            assert scene.a11y.speak(mode).contains(label)
+            let .Some(area) = scene.rect_of(body) else { fail invalid() }
+            let .Some(hit) = scene.rect_of(mode) else { fail invalid() }
+            assert hit.x >= area.x && hit.right() <= area.right() && hit.y >= area.y && hit.bottom() <= area.bottom()
+            let x = hit.x + hit.w * 0.5
+            let y = hit.y + hit.h * 0.5
+            scene.input_with(mut a,.Down { x,y },scene_draw,scene_update)
+            scene.input_with(mut a,.Up { x,y },scene_draw,scene_update)
+            scene.invalidate()
+            let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+            assert (a.s.form.page == .Read) == reading && scene.rect_of(title) == .Some(anchor)
+            let .Some(viewport) = scene.rect_of(body) else { fail invalid() }
+            for target in [
+                field_id(a.s,id,"name",0),field,linkedRow.child("unlink"),body.child("link"),
+                field_id(a.s,id,"publicLabel",0),field_id(a.s,id,"publicAlias",0),
+                field_id(a.s,id,"publicDescription",0),body.child("visibility"),body.child("delete"),
+            ] {
+                if reading {
+                    assert scene.rect_of(target).is_none() && scene.control(target).is_none()
+                } else {
+                    let .Some(before) = scene.rect_of(target) else { fail invalid() }
+                    if before.y < viewport.y || before.bottom() > viewport.bottom() {
+                        reveal(mut scene,mut a,body,target)?
+                    }
+                    let .Some(shown) = scene.rect_of(target) else { fail invalid() }
+                    assert shown.x >= viewport.x && shown.right() <= viewport.right()
+                    assert shown.y >= viewport.y && shown.bottom() <= viewport.bottom()
+                    assert scene.control(target).is_some()
+                }
+            }
+            assert scene.rect_of(title) == .Some(anchor) && scene.rect_of(body) == .Some(viewport)
+            if reading {
+                assert scene.a11y.speak(body.child("section")).contains("Private notes")
+                assert scene.a11y.speak(body.child("notes")).contains("Hides the key.")
+                assert scene.a11y.speak(body.child("label")).contains(npc.publicLabel)
+                assert scene.a11y.speak(body.child("alias")).contains(npc.publicAlias)
+                assert scene.a11y.speak(body.child("description")).contains(npc.publicDescription)
+                let link = linkedRow.child("record").child("action")
+                let source = body.child("from/session:s").child("action")
+                assert scene.control(link).is_some() && scene.a11y.speak(link).contains("faction:oak")
+                assert scene.control(source).is_some() && scene.a11y.speak(source).contains("session:s")
+            }
+            let kept = a.s.form.fields.get("text")?[0].selection
+            assert kept.anchor == selection.anchor && kept.caret == selection.caret
+            assert a.c.drafts == draft && value(a.s.form,"text") == "Hides the key."
+            assert !a.s.form.editPortrait && !picking(a.s) && scene.control(photo.child("actions").child("show")).is_none()
+            assert a.s.form.portrait == hash && a.s.form.publicPortrait == hash
+            assert !a.sent && a.c.cache.cursor == 2 && row(a.c,id).body == std.json.encode(npc)
+        }
+    }
+}
+
+test "J2-U.7 a short private NPC with no notes has a reachable return and no empty sections" {
+    let a = fixture()?
+    local(mut a,.Open("npc:fern"))?
+    configure(mut a.s,a.s.theme.clone(),328.0,400.0)
+    let scene = ui.Scene.open<Msg>(768,328.0,400.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let body = records_root().child("npc:fern").child("body")
+    let mode = body.child("mode")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    for label in ["Read record","Edit record"] {
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        let .Some(hit) = scene.rect_of(mode) else { fail invalid() }
+        assert scene.a11y.speak(mode).contains(label)
+        assert hit.x >= area.x && hit.right() <= area.right() && hit.right() <= 328.0
+        assert hit.y >= area.y && hit.bottom() <= area.bottom() && hit.bottom() <= 400.0
+        let x = hit.x + hit.w * 0.5
+        let y = hit.y + hit.h * 0.5
+        scene.input_with(mut a,.Down { x,y },scene_draw,scene_update)
+        scene.input_with(mut a,.Up { x,y },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        if label == "Read record" {
+            assert a.s.form.page == .Read && scene.a11y.speak(body.child("notes")).contains("No notes yet.")
+            for key in ["public","label","alias","description","linked-heading","incoming","link"] {
+                assert scene.rect_of(body.child(key)).is_none()
+            }
+            assert preview_links(a.s).is_empty()
+        }
+        assert !a.sent && a.c.drafts.is_empty() && a.c.cache.cursor == 1
+    }
+    assert a.s.form.page != .Read && scene.control(field_id(a.s,"npc:fern","text",0)).is_some()
+}
+
+test "Q05 reading an NPC draft cannot restore a removed link" {
+    let a = fixture()?
+    feed(mut a,"npc:fern",std.json.encode(model.Prep { name:"Fern",links:["npc:ash"] }))?
+    local(mut a,.Open("npc:fern"))?
+    local(mut a,type_text("text","Keep this draft"))?
+    let link = preview_links(a.s)[0].clone()
+    assert link.target == "npc:ash" && link_request(a.s,a.c,link).is_some()
+    feed(mut a,"npc:fern",std.json.encode(model.Prep { name:"Fern" }))?
+    local(mut a,.Document)?
+    let scene = ui.Scene.open<Msg>(768,420.0,760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s,a.s.theme.clone(),420.0,760.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
+    assert link_request(a.s,a.c,link).is_none() && value(a.s.form,"text") == "Keep this draft"
+}

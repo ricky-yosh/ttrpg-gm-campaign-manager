@@ -185,6 +185,10 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
         } else {
             if can_read(s.form) {
                 read_action(s, mut v, send)
+                if npc && s.form.page == .Read {
+                    read_prose(s, c, mut v, send)
+                    return
+                }
                 if k == "encounter" && s.form.page == .Read {
                     initiative(s, c, mut v, send)
                     incoming(s, c, mut v, send)
