@@ -257,6 +257,12 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
         panel.request = .Some(move request)
         panel.detail = .None
         panel.compare = true
+        if s.focus == proposal_choice(t.editor, name) && proposal_focusable(s, t) {
+            s.proposals.restore = .Some(ProposalReturn {
+                owner:t, generation:s.ctx.generation, record:gmforms.selected(s.forms),
+                origin:s.focus, review:false, choiceStamp:s.proposals.stamp+1,
+            })
+        }
     } else { return }
     s.proposals.stamp += 1
     s.proposals.panel = .Some(move panel)

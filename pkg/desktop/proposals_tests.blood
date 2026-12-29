@@ -676,6 +676,112 @@ test "an asynchronous review returns only in the same focused trusted Records mo
     assert !proposal_still_here(s, here, s.focus)
 }
 
+test "Keep restores only its own choice on one current comparison" {
+    for outcome in ["current", "stale", "deleted", "dismissed", "replacement", "remount", "typing"] {
+        let s = offer_reviewed()?
+        let t = s.hosts.dispatch
+        s.active = t.editor
+        s.tab = .Records
+        s.hosts.entries[0].info.focused = true
+        let choice = proposal_choice(t.editor, "name")
+        s.focus = if outcome == "typing" { ui.key("notes") } else { choice }
+        let stamp = s.proposals.stamp
+        offer_action(mut s, .Keep(stamp, "name"))?
+        if outcome == "typing" {
+            assert s.proposals.restore.is_none()
+            continue
+        }
+        let .Some(saved) = s.proposals.restore.take() else { assert false; return }
+        assert saved.choiceStamp == stamp+1 && saved.origin == choice && proposal_still_here(s,saved,choice)
+        let q = std.json.decode<Comparison>(offer_next(mut s,"proposal.review"))?
+        assert q.excluded == ["name"] && proposal_still_here(s,saved,ui.Id.none())
+        assert !proposal_still_here(s,saved,ui.key("typing"))
+        if outcome == "dismissed" { proposal_close(mut s.proposals) }
+        if outcome == "replacement" { proposal_begin(mut s,offer_item(),choice) }
+        if outcome == "remount" { remount(mut s.hosts,t.editor) }
+        let values = offer_detail()
+        values.excluded = ["name"]
+        values.selected = ["text"]
+        values.fields[0].result = "Mara"
+        values.stale = outcome == "stale"
+        values.deleted = outcome == "deleted"
+        offer_reply(mut s,"proposal.review",std.json.encode(values),"")?
+        assert proposal_still_here(s,saved,ui.Id.none()) == (outcome == "current")
+        assert !proposal_still_here(s,saved,ui.key("typing"))
+        assert s.proposals.pending.is_none() && s.press.is_none() && s.table.current == stopped()
+    }
+}
+
+// Exercise the runner after admission. The process walk separately
+// crosses the private host guard and owner boundary.
+test "Tab during the comparison redraw wins over a pending choice return" {
+    provide { ui.WindowHost } {
+        for path in ["return","tab","expired"] {
+            let s = offer_reviewed()?
+            let t = s.hosts.dispatch
+            s.active = t.editor
+            s.tab = .Records
+            let r = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+            defer r.close()
+            r.set_idle_wait_ms(0)
+            sibling_frame(mut s,mut r)
+            s.hosts.entries[0].handle = r.window_handle(1)
+            s.hosts.entries[0].info.focused = true
+            let choice = proposal_choice(t.editor,"name")
+            assert r.send(mut s,1,.Host(.Focus(choice)),on)
+            s.focus = choice
+            s.hosts.dispatch = t
+            let stamp = s.proposals.stamp
+            offer_action(mut s,.Keep(stamp,"name"))?
+            let _ = offer_next(mut s,"proposal.review")
+            r.invalidate(1)
+            sibling_frame(mut s,mut r)
+            let .Some(saved) = s.proposals.restore.take() else { fail mismatch() }
+            let values = offer_detail()
+            values.excluded = ["name"]
+            values.selected = ["text"]
+            values.fields[0].result = "Mara"
+            offer_reply(mut s,"proposal.review",std.json.encode(values),"")?
+            // The response is valid, but the loading frame is still mounted.
+            proposal_focus_window(mut s,mut r,move saved)
+            let .Some(held) = s.proposals.restore.take() else { fail mismatch() }
+            assert held.waited
+            if path == "expired" {
+                // Still missing. A second attempt must not enqueue a
+                // deferred Runner focus that fires once the button appears.
+                proposal_focus_window(mut s,mut r,held.clone())
+                assert s.proposals.restore.is_none()
+            }
+            r.invalidate(1)
+            sibling_frame(mut s,mut r)
+            let expected = choice
+            let index = r.find_slot(1) ?? fail mismatch()
+            let presented = r.take_slot(index)
+            if move presented is .Some(w) {
+                defer r.restore_slot(index,move w)
+                assert w.session.scene.control(choice).is_some() && w.session.scene.focused() != choice
+                if path == "expired" { expected = w.session.scene.focused() }
+                if path == "tab" {
+                    w.session.scene.input_with(mut s,.Key { key:.Tab },command_view,command_input)
+                    expected = w.session.scene.focused()
+                    assert !expected.is_none() && expected != choice
+                }
+            } else { fail mismatch() }
+            // Keep the sampled state behind the scene by one event.
+            s.focus = ui.Id.none()
+            if path != "expired" { proposal_focus_window(mut s,mut r,move held) }
+            r.invalidate(1)
+            sibling_frame(mut s,mut r)
+            let after = r.take_slot(index)
+            if move after is .Some(w) {
+                defer r.restore_slot(index,move w)
+                assert w.session.scene.focused() == expected
+            } else { fail mismatch() }
+            assert s.proposals.restore.is_none() && s.proposals.pending.is_none() && s.press.is_none()
+        }
+    }
+}
+
 test "editing underneath a proposal never queues a focus return on conflict" {
     let s = offer_reviewed()?
     s.active = s.hosts.dispatch.editor

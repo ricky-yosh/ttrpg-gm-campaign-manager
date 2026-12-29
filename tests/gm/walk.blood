@@ -10,10 +10,12 @@ priv enum Interaction {
     PlanButton(str)
     Press(ui.Id)
     Confirm(ui.Id,u64)
+    ConfirmKey(ui.Id,u64)
     Hover(ui.Id)
     ReconnectCard(ui.Id)
     VisitCard(ui.Id,bool)
     TabTo(ui.Id)
+    ReviewTo(ui.Id)
     Type(str)
     Preedit(str)
     Key(i32,u32)
@@ -148,6 +150,13 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             pointer(w,button,true)?
         }
         .Save(id,_) | .Reverse(id,_,_) => pointer(w, id, true)?
+        .ConfirmKey(id,_) => {
+            if w.session.scene.focused() != id || w.session.scene.control(id).is_none() {
+                fail issue("probe.confirm-key")
+            }
+            post(w.sh, ui.engine.EV_KEY, 0, 13, 0)?
+            "Confirm by Return"
+        }
         .Press(id) | .Confirm(id,_) => {
             let label = accessible(w.session.scene, id)
             if label.is_empty() { fail issue("probe.action") }
@@ -177,7 +186,7 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
             post(w.sh, ui.engine.EV_MOVE, 0, (x * 16.0).to_i32(), (y * 16.0).to_i32())?
             if inside { "Enter linked preview" } else { "Cross preview gap" }
         }
-        .TabTo(_) => {
+        .TabTo(_) | .ReviewTo(_) => {
             post(w.sh, ui.engine.EV_KEY, 0, 9, 0)?
             "Tab"
         }
@@ -371,6 +380,7 @@ priv fn observe(mut r: ui.app.Runner<u64, Msg>, s: State, input: str, name: str,
         if name.starts_with("link-") { revise_scene(scene,name)? }
         if name.starts_with("visit-") { visit_scene(scene,name)? }
         if name.starts_with("group-") { group_scene(scene,name)? }
+        if name.starts_with("fields-") { fields_scene(scene,name)? }
         if name.starts_with("notebook-") { map_note_scene(scene,name)? }
         if name.starts_with("turn-") { initiative_scene(scene,name)? }
         if name.starts_with("space-") { workspace_scene(s,scene,name)? }
@@ -515,6 +525,7 @@ priv fn check_frame(s: State, observation: WalkObservation) -> bool {
     if name.starts_with("link-") { return revise_frame(s,observation) }
     if name.starts_with("visit-") { return visit_frame(s,observation) }
     if name.starts_with("group-") { return linked_frame(s,observation) }
+    if name.starts_with("fields-") { return fields_frame(s,observation) }
     if name.starts_with("notebook-") { return map_note_frame(s,observation) }
     if name.starts_with("turn-") { return initiative_frame(s,observation) }
     if name.starts_with("max-") { return maximize_frame(s,observation) }
@@ -637,17 +648,25 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
         } else { handshake_step(mut driver, method)? }
         let steps: Vec<WalkObservation> = []
         for action in phase.actions {
-            if action is .TabTo(target) {
+            let tab: Option<ui.Id> = match action {
+                .TabTo(id) | .ReviewTo(id) => .Some(id)
+                _ => .None
+            }
+            if tab is .Some(target) {
                 // Drive normal keyboard traversal. The recorded node cannot
                 // be focused directly by the test or supplied by the driver.
                 let order: Vec<u64> = []
                 loop {
+                    let previous = client.input(s.c, s.active)
                     let input = send_input(mut r, mut s, action)?
                     advance(mut r, mut s, mut link, mut channel, revision, 0, "", .None)?
                     let sample = observe(mut r, s, input, "", directory)?
                     if !sample.windowFocused || !sample.focusVisible || sample.focus == ui.Id.none().bits ||
                         order.contains(sample.focus) || order.len() >= 64 { fail issue("probe.tab-cycle") }
-                    if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
+                    if action is .ReviewTo(_) {
+                        if !review_tab(s, previous, sample) { fail issue("probe.review-tab") }
+                        review_visible(mut r)?
+                    } else if saved != .Some(client.input(s.c, s.active)) || s.c.drafts != drafts {
                         fail issue("probe.tab-input")
                     }
                     let reached = sample.focus == target.bits
@@ -666,6 +685,7 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
             }
             if action is .Reverse(_,direction,target) { revision = target; witness = .Reverse(direction) }
             if action is .Confirm(_,target) { revision = target }
+            if action is .ConfirmKey(_,target) { revision = target }
             if action is .PlanButton("Apply to campaign") { revision += 1 }
             let duration: u64 = if action is .Delay(ms) { ms } else { 0 }
             let name = if action is .Capture(shot) { shot.clone() }

@@ -32,7 +32,7 @@ comparisons](sea-glass26.md) supply partial evidence for individual cases.
 - Six for [windows and editors](../docs/architecture/workspace-checks.md)
   — J2-U.2, .4–7 and [J2.5](../docs/architecture/journeys.md#j2-observe-an-agent).
 - Three for [previews and proposals](../docs/architecture/record-checks.md)
-  — J2-C.3 and J2-R.1–2. Keep the [held check](inspect29.md#what-remains) separate.
+  — J2-C.3, J2-R.1 and [J2-R.2](fields26.md). Keep the [held check](inspect29.md#what-remains) separate.
 - Two for [launcher and Map with notes](../docs/architecture/journeys.md#j1-mac-editing)
   — J1-G.1 and [J1-G.3](map-note26.md).
 

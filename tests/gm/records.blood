@@ -66,6 +66,7 @@ priv fn ferry_frame(name: str) -> bool {
 // still applies. Observe the scene on a subsequent native turn.
 priv fn record_ready(s: State, name: str) -> bool {
     if name.starts_with("visit-") { return visit_ready(s,name) }
+    if name.starts_with("fields-") { return fields_ready(s,name) }
     if name == "seed-cleared" { return s.c.cache.cutoff == 1 && s.privateCall.is_none() && s.ctrl.method.is_empty() }
     if name.starts_with("art-") { return s.privateCall.is_none() && s.ctrl.method.is_empty() }
     if (name.starts_with("link-") && revise_card(name)) ||
@@ -343,4 +344,161 @@ priv fn visit_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } 
             fail issue("probe.visit-summary")
         }
     }
+}
+
+// J2-R.2. The two-field comparison uses the native Tab loop and keyboard
+// activation. It starts with a saved target and no dirty editor.
+priv fn fields_walk() -> Vec<WalkPhase> {
+    let w = layout_parent(4).child("workspace")
+    let mara = records_root().child("browser").child("index").child("npc:mara").child("action")
+    let review = w.child("proposal-bar").child("review")
+    let sheet = w.child("forms").child("review").child("sheet")
+    let pick = sheet.child("proposal-panel")
+    let name = pick.child("name").child("choice")
+    let text = pick.child("text").child("choice")
+    let accept = sheet.child("decide").child("accept")
+    [
+        WalkPhase { name:"fields-start", actions:[
+            .Until(1), .Click(mara), .Capture("fields-incoming"),
+            .ReviewTo(review), .Key(13,0), .Capture("fields-both"),
+            .Key(27,0), .Capture("fields-dismissed"),
+        ] },
+        WalkPhase { name:"fields-compare", actions:[
+            .Key(13,0), .Capture("fields-reopened"),
+            .ReviewTo(name), .Key(13,0), .Capture("fields-keep-name"),
+            .ReviewTo(text), .Key(13,0), .Capture("fields-none"),
+            .Key(13,0), .Capture("fields-restore-text"),
+            .ReviewTo(accept), .Capture("fields-confirm"),
+        ] },
+        WalkPhase { name:"fields-accept", actions:[
+            .ConfirmKey(accept,2), .Capture("fields-saved"),
+        ] },
+    ]
+}
+
+// A normal Tab through an unedited record can select the next text field.
+// The focus and caret witnesses for parked dirty editors use TabTo instead.
+priv fn review_tab(s: State, previous: client.Editor, sample: WalkObservation) -> bool {
+    let now = client.input(s.c, s.active)
+    if s.active != 4 || s.tab != .Records || gmforms.selected(s.forms) != "npc:mara" ||
+        sample.revision != 1 || sample.player != "stopped" || sample.draftCount != 0 ||
+        !s.c.drafts.is_empty() || s.writing || s.proposals.pending.is_some() ||
+        now.route != previous.route || now.search != previous.search || !now.composition.is_empty() { return false }
+    if now.focus == previous.focus { return now.caret == previous.caret && now.anchor == previous.anchor }
+    (now.focus == "records/search" || now.focus.starts_with("npc:mara/")) &&
+        gmforms.focused(s.forms,s.c).bits == sample.focus
+}
+
+// The sheet is not modal. Reject any Tab stop wholly obscured by it.
+priv fn review_visible(mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    let scene = w.session.scene
+    let sheet = layout_parent(4).child("workspace").child("forms").child("review").child("sheet")
+    let .Some(card) = scene.rect_of(sheet) else { return }
+    let id = scene.focused()
+    let pick = sheet.child("proposal-panel")
+    let decision = sheet.child("decide")
+    if id == pick.child("name").child("choice") || id == pick.child("text").child("choice") ||
+        id == decision.child("reject") || id == decision.child("accept") || id == pick { return }
+    let .Some(box) = scene.rect_of(id) else { fail issue("probe.fields-focus-missing") }
+    if box.x >= card.x && box.right() <= card.right() && box.y >= card.y && box.bottom() <= card.bottom() {
+        fail issue("probe.fields-covered")
+    }
+}
+
+priv fn fields_ready(s: State, name: str) -> bool {
+    if name == "fields-saved" { return s.proposals.pending.is_none() && s.proposals.offers.is_empty() }
+    if name == "fields-incoming" || name == "fields-dismissed" {
+        return s.proposals.panel.is_none() && !s.proposals.offers.is_empty()
+    }
+    let .Some(p) = s.proposals.panel else { return false }
+    p.detail.is_some() || !p.message.is_empty()
+}
+
+priv fn fields_frame(s: State, sample: WalkObservation) -> bool {
+    let frame = sample.frame
+    if s.tab != .Records || gmforms.selected(s.forms) != "npc:mara" || s.active != 4 ||
+        !sample.windowFocused || sample.player != "stopped" || sample.draftCount != 0 ||
+        s.writing || s.proposals.pending.is_some() { return false }
+    let .Some(row) = s.c.cache.rows.get_view("npc:mara") else { return false }
+    if frame == "fields-saved" {
+        return sample.revision == 2 && row.version == "2" && row.body.contains("Head miller") &&
+            row.body.contains("Mara Venn") && !row.body.contains("Excluded value") &&
+            s.proposals.offers.is_empty() && s.proposals.panel.is_none() &&
+            s.notice == "Change accepted · Saved" && sample.focusVisible &&
+            sample.focus == layout_parent(4).child("workspace").child("proposal-bar").child("inbox").bits
+    }
+    if sample.revision != 1 || row.version != "1" || row.body.contains("Head miller") ||
+        row.body.contains("Excluded value") || s.notice == "Change accepted · Saved" ||
+        s.proposals.offers.len() != 1 { return false }
+    if frame == "fields-incoming" || frame == "fields-dismissed" { return s.proposals.panel.is_none() }
+    let .Some(p) = s.proposals.panel else { return false }
+    let .Some(detail) = p.detail else { return false }
+    let keepName = frame != "fields-both" && frame != "fields-reopened"
+    let keepText = frame == "fields-none"
+    if detail.summary.target != "npc:mara" || detail.stale || detail.deleted || detail.fields.len() != 2 ||
+        detail.excluded.contains("name") != keepName || detail.excluded.contains("text") != keepText ||
+        detail.selected.contains("name") == keepName || detail.selected.contains("text") == keepText ||
+        proposal_ready(s,p,true) == keepText || !proposal_ready(s,p,false) { return false }
+    for f in detail.fields {
+        if f.name == "name" {
+            if f.base != "Mara Venn" || f.current != f.base || f.proposed != "Excluded value" ||
+                f.result != (if keepName { f.current } else { f.proposed }) { return false }
+        } else if f.name == "text" {
+            if f.base != "Miller" || f.current != f.base || f.proposed != "Head miller" ||
+                f.result != (if keepText { f.current } else { f.proposed }) { return false }
+        } else { return false }
+    }
+    frame != "fields-confirm" || (sample.focusVisible && sample.focusName.contains("Accept edit"))
+}
+
+priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem } {
+    let w = layout_parent(4).child("workspace")
+    let sheet = w.child("forms").child("review").child("sheet")
+    let accept = sheet.child("decide").child("accept")
+    if frame == "fields-incoming" || frame == "fields-dismissed" || frame == "fields-saved" {
+        let body = sheet.child("proposal-panel")
+        for id in [accept,sheet.child("decide").child("reject"),body.child("name").child("choice"),
+            body.child("text").child("choice"),w.child("proposal-bar").child("close")] {
+            if scene.a11y.node(id).is_some() || scene.control(id).is_some() { fail issue("probe.fields-hidden") }
+        }
+        if frame == "fields-dismissed" && scene.focused() != w.child("proposal-bar").child("review") {
+            fail issue("probe.fields-return")
+        }
+        return
+    }
+    let .Some(node) = scene.a11y.node(accept) else { fail issue("probe.fields-accept") }
+    let disabled = frame == "fields-none"
+    if ((node.flags & ui.DISABLED) != 0) != disabled || scene.control(accept).is_some() == disabled {
+        fail issue("probe.fields-disabled")
+    }
+    if accessible(scene,accept) != "Accept edit" { fail issue("probe.fields-button") }
+    let start = node.value_at.to_u64()
+    let spoken = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.value_len.to_u64()]) ?? ""
+    let expected = if disabled { "Accept edit · Save 0 · Will reject 2" }
+        else if frame == "fields-both" || frame == "fields-reopened" { "Accept edit" }
+        else { "Accept edit · Save 1 · Will reject 1" }
+    // Access.speak substitutes every non-ASCII byte. Require the exact
+    // UTF-8 value from the semantic tree and both counts from the helper.
+    let voice = scene.a11y.speak(accept)
+    if spoken != expected || !voice.contains("Accept edit") { fail issue("probe.fields-label") }
+    if disabled {
+        if !voice.contains("Save 0") || !voice.contains("Will reject 2") { fail issue("probe.fields-counts") }
+    } else if expected != "Accept edit" {
+        if !voice.contains("Save 1") || !voice.contains("Will reject 1") { fail issue("probe.fields-counts") }
+    }
+    if (frame == "fields-both" || frame == "fields-reopened") && scene.focused() != w.child("proposal-bar").child("close") {
+        fail issue("probe.fields-open")
+    }
+    if frame == "fields-keep-name" || frame == "fields-none" || frame == "fields-restore-text" {
+        let field = if frame == "fields-keep-name" { "name" } else { "text" }
+        let target = sheet.child("proposal-panel").child(field).child("choice")
+        if scene.focused() != target || !scene.focus_visible() || scene.control(target).is_none() {
+            fail issue("probe.fields-choice-$frame")
+        }
+    }
+    if frame == "fields-confirm" && scene.focused() != accept { fail issue("probe.fields-focus") }
 }

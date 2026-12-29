@@ -100,6 +100,7 @@ Use `--case private-editing` for the [shared editing walk](../../PROGRESS/privat
 Check both searches, pinned filters, repeat replay, Back, all three
 conflict values, explicit Save and release reopen with player output off.
 
+Use `--case record-fields` for [two keyboard choices and a restart](../../PROGRESS/fields26.md).
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
 Use `--case workspace-path` for [Prep and the four navigation edges](../../PROGRESS/workspace-path25.md),
@@ -204,6 +205,12 @@ reopen. Compare [UX-29](../../docs/design/ux-editors.md#ux29),
 [UX-40/41](../../docs/design/ux-activity.md#ux40),
 [UX-45](../../docs/design/ux-activity.md#ux45) and
 [25](../../docs/design/README.md#d25) against each applicable state.
+
+Use `--case record-fields` for the [two-unit comparison](../../PROGRESS/fields26.md).
+Check Escape and return, each Keep and Restore label, both exclusions,
+disabled Accept, the selected result and saved feedback with VoiceOver.
+Watch focus during each comparison and when moving away. Check the
+[one-unit decision](../../docs/design/README.md#d16) separately.
 
 Use `--case record-review` for the [second campaign](record_review.blood).
 Compare [the linked card](../../docs/design/ux-editors.md#ux33) with

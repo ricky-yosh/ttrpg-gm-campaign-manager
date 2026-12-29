@@ -125,3 +125,52 @@ priv fn visit_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.En
     t.launch()
     assert t.state() == before.put("stacks",empty_history()) && t.stop().is_empty()
 }
+
+// Compare two fields in the private mounted editor. The ordinary client
+// may observe the submission status but never acquires the GM decision.
+priv fn fields_trial(root: str, visible: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible { .Lab } else { .Release },false)
+    t.window_probe = true
+    t.launch()
+    let records = review_fixture()
+    event("linked-fixture",obj().s("sha256",sha(ordered(records).raw())).put("visible",flag(visible)))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",records)).text("revision") == "1"
+    let before = t.state()
+    let request = ordinary_offer(t.binding,"both","1")
+        .put("changes",obj().s("name","Excluded value").s("text","Head miller"))
+        .put("expected",guards(["npc:mara","location:mill"],"1"))
+    let offer = t.cli("proposal.submit",request)
+    let lookup = offer.only(["offer"])
+    assert offer.text("outcome") == "pending" && offer.text("target") == "npc:mara"
+    let pending = t.cli("proposal.get",lookup)
+    assert pending.text("outcome") == "pending" && t.state() == before
+    visible_steps(mut t,"fields-start",["fields-incoming","fields-both","fields-dismissed"])
+    assert t.cli("proposal.get",lookup) == pending && t.state() == before
+    visible_steps(mut t,"fields-compare",["fields-reopened","fields-keep-name","fields-none",
+        "fields-restore-text","fields-confirm"])
+    assert t.cli("proposal.get",lookup) == pending && t.state() == before
+    visible_steps(mut t,"fields-accept",["fields-saved"])
+    let after = t.state()
+    let updated = row("npc:mara",records.get("npc:mara").s("text","Head miller")).s("version","2")
+    assert after.get("head") == before.get("head").s("revision","2")
+    assert after.get("rows") == before.get("rows").put("npc:mara",updated)
+    let groups = after.get("activity").get("groups")
+    assert groups.len() == 2 && groups.at(0) == before.get("activity").get("groups").at(0)
+    let group = groups.at(1)
+    assert group.text("method") == "proposal.accept" && group.text("origin") == "gm" && group.text("actor") == "human"
+    assert !group.raw().contains("Excluded value")
+    let key = group.text("key")
+    assert !key.is_empty() && key != "seed" && after.get("stacks") == stacks(["seed",key.clone()],[])
+    let decided = t.cli("proposal.get",lookup)
+    assert decided.text("outcome") == "accepted" && decided.text("target") == "npc:mara"
+    assert t.cli("record.get",by_id("npc:mara")) == updated
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.cli("proposal.receipt",by_key("both")) == offer
+    assert t.cli("proposal.submit",request) == offer && t.cli("proposal.get",lookup) == decided
+    assert t.state() == after.put("stacks",empty_history())
+    event("proposal-selection",obj().n("selected",1).n("excluded",1).n("revision",2))
+    assert t.stop().is_empty()
+}
