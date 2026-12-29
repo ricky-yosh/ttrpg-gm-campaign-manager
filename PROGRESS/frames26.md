@@ -2,7 +2,7 @@
 
 [Progress](README.md) · [Scope](scope26.md) · [Reference decisions](../docs/design/revisions.md) · [Native checks](../tests/native/mac-comparison.md)
 
-**The three UI fixes are together at `34ffa85b`.** These focused
+**The NPC reader at `a3545220` follows the three UI fixes at `34ffa85b`.** These focused
 comparisons used synthetic fixtures on Debian 13 x86-64 with Blood
 0.0.26 and Rune offscreen at 1× on llvmpipe. Keep visible macOS,
 VoiceOver and physical display checks open.
@@ -43,6 +43,26 @@ name and queued Create at 500 × 360 and 940 × 660. Check
   image and Cancel both took visible focus. Enter on Cancel removed the
   preview and preserved the drawing and revision. See
   [Layers and Terrain](inspectors26.md) for the other tools.
+
+## Reading an NPC
+
+[37](../docs/design/README.md#d37) · [UX-26](../docs/design/ux-editors.md#ux26) · Q05 · [J2-U.7](../docs/architecture/workspace-checks.md#editors).
+Review of `mara-v1` found the editing fields dominated the page.
+**Read record** now sets them aside. Keep direct typing as the default.
+[Portrait size and editing](identity25.md) remain separate.
+
+- `reader-v1` passed 1/1 on `b9d798a4` with the same production code as
+  `a3545220`. Compare `sheets/reader-{read,expand,compact,wide}-v1.jpg`
+  and `clips/reader-v1/observed.mp4`. Ten sampled frames span a Map
+  split, Maximize and return to Edit at 1600 × 1000 and 1180 × 760.
+  The paused fixture kept reviewed Next and sent nothing.
+- `scripts/test.sh pkg/gmforms` passed 92/92 at `684aef6d`, the tree
+  committed as `a3545220`. The first probes expected routes below the
+  viewport. The [test](../pkg/gmforms/portrait_tests.blood) now scrolls
+  by wheel and checks nine controls. It also covers 328 × 400, a removed
+  link, composition and the unsaved selection. See `reader-f.log`
+  and `reader-frame-v1.log` under `dev-evidence/dec29/blood26/joined/`.
+  Independent review covered the code and offscreen retake.
 
 ## Puzzle boards
 

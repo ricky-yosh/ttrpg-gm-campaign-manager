@@ -40,6 +40,11 @@ record. For an empty campaign, start with **New record**.
    to assign its tokens. Update conditions and use **Next turn**. Save the
    encounter to commit the new turn and conditions together.
 
+On a saved NPC, choose **Read record** to see your notes, linked
+records and public fields together. Choose **Edit record** to go back
+to the same draft. **Expand** and **Compact** change only your view of
+the portrait. **Edit portrait** is a separate action.
+
 To arrange your [private workspace](architecture/workspaces.md), press
 **⌘K**, type **New workspace** and press Enter. Use the same search for
 **New tab**, **Split right** or **Detach tab**. Keep detached editors on a
