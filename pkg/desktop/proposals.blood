@@ -46,6 +46,7 @@ priv struct ProposalLookup {
 
 priv struct ProposalPanel {
     ticket: Ticket,
+    record: str,
     focus: ui.Id,
     summary: Option<contract.ProposalSummary> = .None,
     request: Option<Comparison> = .None,
@@ -166,7 +167,7 @@ priv fn proposal_begin(mut s: State, move summary: contract.ProposalSummary, foc
     proposal_close(mut s.proposals)
     let t = s.hosts.dispatch
     if s.notice == "Change accepted · Saved" || s.notice == "Proposal rejected" { s.notice = "" }
-    let panel = ProposalPanel { ticket: t, focus, summary: .Some(summary.clone()) }
+    let panel = ProposalPanel { ticket: t, record: gmforms.selected(s.forms), focus, summary: .Some(summary.clone()) }
     if summary.blocked {
         panel.message = "Author unavailable. Only rejection is allowed."
     } else if client.has_draft(s.c, summary.target) {
@@ -182,33 +183,60 @@ priv fn proposal_begin(mut s: State, move summary: contract.ProposalSummary, foc
     s.proposals.panel = .Some(move panel)
 }
 
+// Check the stamped control before native dispatch can activate a sibling.
+// Inbox and Review also exist on Records panes that do not own the sheet.
+priv fn proposal_origin(s: State, t: Ticket, m: ProposalMsg) -> bool {
+    if !proposal_host(s, t) || s.proposals.connection != s.ctx.generation || client.composing(s.c, t.editor) { return false }
+    let stamp = s.proposals.stamp
+    let owner = s.proposals.panel is .Some(p) && p.ticket == t
+    if m is .Dismiss(id) { return id == stamp && owner }
+    if m is .Refresh(id) { return id == stamp && (owner || s.proposals.pending.is_some()) }
+    if s.proposals.pending.is_some() || !client.ready(s.c) { return false }
+    match m {
+        .Inbox(id, _) => id == stamp
+        .Inspect(id, offer, _) => id == stamp && s.proposals.offers.contains(offer) &&
+            (owner || gmlayout.binding(s.layout, t.editor).target == offer.target)
+        .Decide(id, accept) => id == stamp && s.proposals.panel is .Some(panel) &&
+            panel.ticket == t && proposal_ready(s, panel, accept)
+        .Keep(id, _) => id == stamp && owner
+        .Expand(id, _) => id == stamp && owner
+        _ => false
+    }
+}
+
+// Catch a tab or workspace round trip even between two transport ticks.
+// A sent decision still owns its receipt after its sheet disappears.
+priv fn proposal_prune(mut s: State) {
+    let .Some(p) = s.proposals.panel else { return }
+    if !proposal_host(s, p.ticket) || (p.ticket.editor == s.active &&
+        (s.tab != .Records || p.record != gmforms.selected(s.forms))) {
+        proposal_close(mut s.proposals)
+    }
+}
+
 priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg>) {
     let t = s.hosts.dispatch
-    if !proposal_host(s, t) || s.proposals.connection != s.ctx.generation || client.composing(s.c, t.editor) { return }
-    if m is .Dismiss(stamp) {
-        if stamp == s.proposals.stamp { let _ = proposal_cancel(mut s, mut cmds) }
+    if !proposal_origin(s, t, m) { return }
+    if m is .Dismiss(_) {
+        let _ = proposal_cancel(mut s, mut cmds)
         return
     }
-    if m is .Refresh(stamp) {
-        if stamp != s.proposals.stamp { return }
+    if m is .Refresh(_) {
         s.proposals.reload = true
         if s.proposals.pending is .Some(d) && d.phase == .Unconfirmed {
             s.proposals.pending = .Some(ProposalDecision { lookup: true, ..d.clone() })
         }
         return
     }
-    if s.proposals.pending.is_some() || !client.ready(s.c) { return }
-    if m is .Inbox(stamp, bar) {
-        if stamp != s.proposals.stamp { return }
+    if m is .Inbox(_, bar) {
         let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("inbox") }
         cmds.focus(bar.child("close"))
         proposal_close(mut s.proposals)
-        s.proposals.panel = .Some(ProposalPanel { ticket: t, focus })
+        s.proposals.panel = .Some(ProposalPanel { ticket: t, record: gmforms.selected(s.forms), focus })
         s.proposals.reload = true
         return
     }
-    if m is .Inspect(stamp, offer, bar) {
-        if stamp != s.proposals.stamp || !s.proposals.offers.contains(offer) { return }
+    if m is .Inspect(_, offer, bar) {
         let focus = if s.proposals.panel is .Some(old) && old.ticket == t { old.focus } else { bar.child("review") }
         proposal_begin(mut s, offer.clone(), focus)
         cmds.focus(bar.child("close"))
@@ -216,10 +244,8 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
     }
     let .Some(panel) = s.proposals.panel.clone() else { return }
     let .Some(summary) = panel.summary.clone() else { return }
-    if panel.ticket != t { return }
-    if m is .Decide(stamp, accept) {
-        if stamp != s.proposals.stamp || s.ctx.key.is_empty() || !s.proposals.stored.is_empty() ||
-            !proposal_ready(s, panel, accept) { return }
+    if m is .Decide(_, accept) {
+        if s.ctx.key.is_empty() || !s.proposals.stored.is_empty() { return }
         let command = ProposalCommand { campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(),
             key: s.ctx.key.clone(), offer: summary.offer.clone(), version: summary.version.clone() }
         let dependencies: Vec<str> = []
@@ -241,13 +267,13 @@ priv fn proposal_action(mut s: State, move m: ProposalMsg, mut cmds: ui.Cmds<Msg
         return
     }
     let .Some(detail) = panel.detail else { return }
-    if m is .Expand(stamp, name) && stamp == s.proposals.stamp {
+    if m is .Expand(_, name) {
         for field in detail.fields {
             if field.name == name && proposal_long(field) && !panel.expanded.contains(name) {
                 panel.expanded.push(name.clone())
             }
         }
-    } else if m is .Keep(stamp, name) && stamp == s.proposals.stamp && !detail.stale && !detail.deleted {
+    } else if m is .Keep(_, name) && !detail.stale && !detail.deleted {
         let .Some(request) = panel.request.clone() else { return }
         if detail.excluded.contains(name) {
             request.excluded = detail.excluded.filter { field => field != name }

@@ -336,6 +336,7 @@ priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     if control && s.privateCall.is_some() { s.hosts.control = s.hosts.dispatch }
     if copy && !s.copy.is_empty() { s.hosts.copy = s.hosts.dispatch }
     bind_editor(mut s)
+    proposal_prune(mut s)
     resize(mut s)
     s.changed = true
 }
@@ -397,6 +398,7 @@ priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
             // editor's keyboard focus, even if the home pane is unchanged.
             if action is .Layout(.CloseTab(shown)) &&
                 (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
+            if action is .Proposal(m) && !proposal_origin(s, t, m) { return }
             if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
                 // The primary prompt must work during composition in a detached field.
                 !(action is .Show(_) || action is .Stop || action is .Host(_) ||

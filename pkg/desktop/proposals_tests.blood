@@ -951,3 +951,147 @@ test "expanded values scroll separately from both proposal decisions inside comp
         assert s.c.cache.cursor == 1 && s.table.current == stopped() && s.proposals.pending.is_none()
     }
 }
+
+test "J2-R.2 stale proposal buttons cannot activate a sibling but a fresh review can" {
+    let s = offer_reviewed()?
+    let owner = s.hosts.dispatch
+    let stamp = s.proposals.stamp
+    let area = gmlayout.Rect { w:1180.0, h:760.0 }
+    let session = gmlayout.Binding { kind:.Records, target:"session:s" }
+    assert gmlayout.split(mut s.layout, 2, .Right, session, area)
+    materialize(mut s)
+    let other = s.active
+    assert other != owner.editor && accepts(s, owner)
+    client.edit_for(mut s.c, other, "session:s", r#"{"name":"Unsent"}"#)?
+    gmforms.refresh(mut s.forms, s.c, s.ctx)
+    let input = client.Editor { route:"Records", anchor:2, caret:5, scroll:47 }
+    client.set_input(mut s.c, other, input.clone())
+    let drafts = s.c.drafts.clone()
+    let field = ui.key("session-name")
+    s.focus = field
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.serial
+    on(mut s, .Native(owner, .Proposal(.Decide(stamp-1, true))), mut cmds)
+    assert s.serial == serial && s.active == other && s.focus == field && cmds.pop().is_none()
+    assert gmforms.editor(s.forms) == other && gmforms.selected(s.forms) == "session:s"
+    let sibling = ticket(s, 1, other)
+    on(mut s, .Native(sibling, .Proposal(.Decide(stamp, true))), mut cmds)
+    assert s.serial == serial && s.proposals.pending.is_none() && s.c.cache.cursor == 1
+    assert s.c.drafts == drafts && client.input(s.c, other) == input
+    let bar = proposal_controls(owner.editor)
+    on(mut s, .Native(owner, .Proposal(.Inbox(stamp, bar))), mut cmds)
+    assert s.active == owner.editor && gmforms.selected(s.forms) == "npc:mara"
+    assert cmds.pop() is .Some(.Focus { key }) && key == bar.child("close")
+    assert s.proposals.panel is .Some(p) && p.ticket == owner && p.summary.is_none()
+    assert s.c.drafts == drafts && client.input(s.c, other) == input
+}
+
+test "J2-R.2 tab and workspace return cannot revive a comparison or an unsent decision" {
+    for workspace in [false, true] {
+        let s = offer_window()?
+        let owner = s.hosts.dispatch
+        let home = s.layout.tree.current
+        let main = ticket(s, 1, 0)
+        if workspace { assert gmlayout.create(mut s.layout, "Prep", .Book) }
+        else { assert gmlayout.add(mut s.layout, 2, gmlayout.Binding { kind:.Records, target:"session:s" }) }
+        let away = s.layout.tree.current
+        let other = gmlayout.active(s.layout)
+        assert gmlayout.activate(mut s.layout, owner.editor)
+        materialize(mut s)
+        let body = std.json.encode(maps.MapRecord { name:"Mill", width:64, height:64 })
+        s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1", body })
+        s.ctrl.port = .Table
+        let held = hold_display(mut s)?
+        let request = offer_start(mut s)?
+        if workspace {
+            offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+            offer_decide(mut s, true)?
+            assert s.proposals.pending is .Some(d) && d.phase == .Queued
+        }
+        let stamp = s.proposals.stamp
+        let cmds = ui.Cmds.new<Msg>()
+        // No transport tick between hiding the tab and returning to it.
+        let leave = if workspace { LayoutMsg.Switch(away) } else { LayoutMsg.Select(other) }
+        let outgoing = from_view(s, main, .Layout(move leave))
+        on(mut s, move outgoing, mut cmds)
+        assert s.active == other && !accepts(s, owner)
+        on(mut s, .Native(owner, .Proposal(.Decide(stamp, true))), mut cmds)
+        assert s.active == other
+        let back = if workspace { LayoutMsg.Switch(home) } else { LayoutMsg.Select(owner.editor) }
+        let incoming = from_view(s, main, .Layout(move back))
+        on(mut s, move incoming, mut cmds)
+        assert s.active == owner.editor && accepts(s, owner)
+        if !workspace { offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")? }
+        on(mut s, .Native(owner, .Proposal(.Decide(stamp, true))), mut cmds)
+        assert s.proposals.panel.is_none() && s.proposals.pending.is_none()
+        assert gmforms.selected(s.forms) == "npc:mara" && !offer_text(s).contains("Head miller")
+        let close = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert close.close && close.host == request.host && close.editor == request.editor
+        assert proposal_request(mut s).is_none() && s.c.cache.cursor == 1
+        assert_held(s, mut held)
+    }
+}
+
+test "J2-R.2 navigating Records drops the comparison and preserves a sent receipt" {
+    for sent in [false, true] {
+        let s = offer_reviewed()?
+        let owner = s.hosts.dispatch
+        let stamp = s.proposals.stamp
+        let key = if sent {
+            offer_decide(mut s, true)?
+            std.json.decode<ProposalCommand>(offer_next(mut s, "proposal.accept"))?.key
+        } else { "" }
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Native(owner, .Form(.Open("session:s"))), mut cmds)
+        assert gmforms.selected(s.forms) == "session:s" && s.proposals.panel.is_none()
+        on(mut s, .Native(owner, .Proposal(.Decide(stamp, true))), mut cmds)
+        assert !offer_text(s).contains("Head miller") && s.c.cache.cursor == 1
+        if sent {
+            assert s.proposals.pending is .Some(d) && d.phase == .Sent && d.command.key == key
+            let versions: Map<str, str> = Map.new()
+            versions.insert("npc:mara", "2")
+            let receipt = contract.Receipt { key:key.clone(), revision:"2", versions, undoable:true }
+            offer_reply(mut s, "proposal.accept", std.json.encode(receipt), "")?
+            assert s.proposals.pending is .Some(d) && d.phase == .Applying && !s.notice.contains("Saved")
+            offer_commit(mut s, key, r#"{"name":"Mara Venn","text":"Head miller"}"#)?
+            assert s.notice == "Change accepted · Saved" && gmforms.selected(s.forms) == "session:s"
+        }
+        assert s.proposals.pending.is_none() && s.proposals.restore.is_none()
+    }
+}
+
+test "J2-R.2 returning a detached Records editor requires a fresh proposal review" {
+    let s = offer_reviewed()?
+    let owner = s.hosts.dispatch
+    let stamp = s.proposals.stamp
+    let id = owner.editor
+    assert gmlayout.detach(mut s.layout, id, 2)
+    declare(mut s.hosts, 2, id, .Mounted)
+    remount(mut s.hosts, id)
+    let detached = ticket(s, 2, id)
+    assert accepts(s, detached) && !accepts(s, owner)
+    assert gmlayout.restore(mut s.layout, id, 1180.0, 780.0)
+    s.hosts.entries[1].phase = .Retired
+    remount(mut s.hosts, id)
+    let returned = ticket(s, 1, id)
+    assert accepts(s, returned) && !accepts(s, owner) && !accepts(s, detached)
+    let cmds = ui.Cmds.new<Msg>()
+    let serial = s.serial
+    for t in [owner, detached, returned] {
+        on(mut s, .Native(t, .Proposal(.Decide(stamp, true))), mut cmds)
+    }
+    assert s.serial == serial && s.proposals.pending.is_none() && cmds.pop().is_none()
+    proposal_data(mut s, false)
+    assert s.proposals.panel.is_none() && s.c.cache.cursor == 1
+    let close = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+    assert close.close
+    s.hosts.dispatch = returned
+    let fresh = offer_start(mut s)?
+    assert fresh.editor != close.editor
+    offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
+    on(mut s, .Native(returned, .Proposal(.Decide(stamp, true))), mut cmds)
+    assert s.proposals.pending.is_none() && cmds.pop().is_none()
+    let current = s.proposals.stamp
+    on(mut s, .Native(returned, .Proposal(.Decide(current, true))), mut cmds)
+    assert s.proposals.pending is .Some(d) && d.phase == .Queued && d.command.editor == fresh.editor
+}
