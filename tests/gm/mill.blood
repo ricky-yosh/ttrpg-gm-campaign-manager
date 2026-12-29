@@ -20,6 +20,10 @@ priv fn mill_pixels(mut r: ui.app.Runner<u64, Msg>, editor: u64, step: str, blue
     defer r.restore_slot(index, move window)
     let canvas = layout_parent(editor).child("workspace").child("map").child("panel").child("canvas")
     let .Some(box) = window.session.scene.rect_of(canvas) else { return false }
+    let layers = layout_parent(editor).child("workspace").child("map").child("panel")
+        .child("inspector").child("options").child("layers")
+    if !retain && (window.session.scene.rect_of(layers.child("pending")).is_some() ||
+        window.session.scene.rect_of(layers.child("loading")).is_some()) { return false }
     let size = window.sh.pixel_size()
     let w = size.w.to_u64()
     let h = size.h.to_u64()
@@ -30,8 +34,12 @@ priv fn mill_pixels(mut r: ui.app.Runner<u64, Msg>, editor: u64, step: str, blue
     let top = mill_rgb(bytes,w,h,box,10.0,9.0)
     let road = mill_rgb(bytes,w,h,box,4.0,13.0)
     let base = mill_rgb(bytes,w,h,box,40.0,40.0)
+    let hidden = step == "hidden"
+    let moved = step == "moved"
+    let right = mill_rgb(bytes,w,h,box,28.0,9.0)
     let ready = overlap == (if blue { 255 } else { 16711680 }) &&
-        top == 16711680 && road == 255 && base == 16777215
+        top == (if hidden || moved { 16777215 } else { 16711680 }) &&
+        right == (if moved { 16711680 } else { 16777215 }) && road == 255 && base == 16777215
     if ready || retain {
         let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("mill.directory")
         if !window.sh.screenshot("$dir/mill-$step.png") { fail issue("mill.capture") }
@@ -84,6 +92,159 @@ priv fn mill_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut 
             fail issue("mill.changed-$step")
         }
         ipc.write(mut driver,wire.result(response,"{}")?,1000)?
-        revision += 1
+        if step != "redo" { revision += 1 }
+    }
+    // Give the layer inspector the full workspace while keeping the draft.
+    if !r.send(mut s,1,.Notes,on) || !r.send(mut s,1,.Board(.Art(.Pane(.Stack))),on) {
+        fail issue("mill.layers")
+    }
+    settle(mut r,mut s,mut channel,mut link,mut reads,13)?
+    let panel = layout_parent(editor).child("workspace").child("map").child("panel")
+    let layers = panel.child("inspector").child("options").child("layers")
+    let row = layers.child("rows").child("layer:mill")
+    for step in ["cancel","above","below","hidden","shown","locked","refused","unlocked","moved"] {
+        response = checkpoint(mut driver,"window.$step")?
+        let actions: Vec<str> = if step == "cancel" {
+            ["scroll-row","select","scroll-rename","rename","scroll-name","type","escape",
+                "scroll-row","drag","cancel-drag","release"]
+        } else { [step.clone()] }
+        for action in actions {
+            mill_action(mut r,mut s,panel,layers,row,action) catch {
+                e => {
+                    let code = if e.kind.starts_with("mill.") { e.kind.clone() } else { "mill.action" }
+                    ipc.write(mut driver,wire.error(response,issue(code)),1000)?
+                    fail e
+                }
+            }
+            // Geometry and accessibility belong to the last presented frame.
+            if step == "cancel" { settle(mut r,mut s,mut channel,mut link,mut reads,revision)? }
+        }
+        if step != "cancel" && step != "refused" { revision += 1 }
+        mill_check(mut r,mut s,mut channel,mut link,mut reads,revision,step,step != "above")?
+        let .Some(after) = client.draft(s.c,editor,"session:one") else { fail issue("mill.draft-lost") }
+        if s.active != editor || s.ctx.map != "map:mill" || after.local != draft.local ||
+            after.incoming.is_some() || !gmmap.focus_idle(s.board) || s.c.cache.cursor != revision {
+            fail issue("mill.edit-$step")
+        }
+        mill_selection(mut r,panel,row,step) catch {
+            e => {
+                ipc.write(mut driver,wire.error(response,issue(e.kind)),1000)?
+                fail e
+            }
+        }
+        ipc.write(mut driver,wire.result(response,"{}")?,1000)?
+    }
+}
+
+priv fn mill_selection(mut r: ui.app.Runner<u64, Msg>, panel: ui.Id, row: ui.Id, step: str) fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("mill.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("mill.slot") }
+    defer r.restore_slot(index,move w)
+    if step == "refused" && !w.session.scene.a11y.speak(panel.child("canvas")).contains(
+        "Locked by 2. Watermill. Unlock that row to edit.") {
+        fail issue("mill.lock-feedback")
+    }
+    let id = row.child("row")
+    let .Some(node) = w.session.scene.a11y.node(id) else { fail issue("mill.row-$step") }
+    // The title carries the checkmark. Rune puts the path and effective
+    // state supplied by describe() in the value, alongside that title.
+    let at = node.value_at.to_u64()
+    let detail = std.text.from_utf8_slice(w.session.scene.a11y.curr.name_bytes()[at..at+node.value_len.to_u64()]) ?? ""
+    let position = if step == "above" { "1. Watermill" } else { "2. Watermill" }
+    let visibility = if step == "hidden" { "Hidden by 2. Watermill" } else { "Shown" }
+    let lock = if step == "locked" || step == "refused" { "locked by 2. Watermill" } else { "unlocked" }
+    if (node.flags & ui.SELECTED) == 0 || accessible(w.session.scene,id) != "✓ Watermill" {
+        fail issue("mill.selection-$step")
+    }
+    if detail != "$position · artwork · $visibility · $lock" { fail issue("mill.description-$step") }
+}
+
+priv fn mill_reveal(mut scene: ui.Scene<Msg>, mut s: State, options: ui.Id, target: ui.Id, label: str)
+    fails { contract.Problem } {
+    let .Some(view) = scene.rect_of(options) else { fail issue("mill.options") }
+    let .Some(item) = scene.rect_of(target) else { fail issue("mill.control-$label") }
+    scene.input_with(mut s,.Wheel {
+        x:view.x+8.0, y:view.y+8.0, dy:item.y-view.y-2.0*item.h,
+    },render,handle)
+}
+
+priv fn mill_visible(scene: ui.Scene<Msg>, options: ui.Id, target: ui.Id) -> ui.Rect fails { contract.Problem } {
+    let .Some(view) = scene.rect_of(options) else { fail issue("mill.options") }
+    let .Some(shown) = scene.rect_of(target) else { fail issue("mill.scroll") }
+    if shown.y < view.y || shown.bottom() > view.bottom() { fail issue("mill.clipped") }
+    shown
+}
+
+priv fn mill_action(mut r: ui.app.Runner<u64, Msg>, mut s: State, panel: ui.Id,
+    layers: ui.Id, row: ui.Id, step: str) fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("mill.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("mill.slot") }
+    defer r.restore_slot(index,move w)
+    let grip = row.child("drag")
+    let options = panel.child("inspector").child("options")
+    let rename = layers.child("organize").child("rename")
+    let name = layers.child("Name")
+    let drop = layers.child("drop")
+    if step == "scroll-row" {
+        if w.session.scene.rect_of(name).is_some() { fail issue("mill.rename-cancel") }
+        mill_reveal(mut w.session.scene,mut s,options,grip,"grip")?
+    } else if step == "select" {
+        let _ = mill_visible(w.session.scene,options,grip)?
+        w.session.scene.input_with(mut s,.Activate(row.child("row")),render,handle)
+    } else if step == "scroll-rename" {
+        mill_reveal(mut w.session.scene,mut s,options,rename,"rename")?
+    } else if step == "rename" {
+        let _ = mill_visible(w.session.scene,options,rename)?
+        w.session.scene.input_with(mut s,.Activate(rename),render,handle)
+    } else if step == "scroll-name" {
+        mill_reveal(mut w.session.scene,mut s,options,name,"name")?
+    } else if step == "type" {
+        let _ = mill_visible(w.session.scene,options,name)?
+        w.session.scene.input_with(mut s,.Focus(name),render,handle)
+        w.session.scene.input_with(mut s,.Commit { text:"Scratch", composed:false },render,handle)
+    } else if step == "escape" {
+        let .Some(node) = w.session.scene.a11y.node(name) else { fail issue("mill.rename") }
+        let at = node.value_at.to_u64()
+        let value = std.text.from_utf8_slice(w.session.scene.a11y.curr.name_bytes()[at..at+node.value_len.to_u64()]) ?? ""
+        if !value.contains("Scratch") { fail issue("mill.rename-input") }
+        w.session.scene.input_with(mut s,.Key { key:.Escape },render,handle)
+    } else if step == "drag" || step == "release" {
+        let start = mill_visible(w.session.scene,options,grip)?
+        let x = start.x + start.w*0.5
+        let y = start.y - start.h*0.75
+        if step == "drag" {
+            w.session.scene.input_with(mut s,.Down { x,y:start.y+start.h*0.5 },render,handle)
+            w.session.scene.input_with(mut s,.Move { x,y },render,handle)
+        } else {
+            if w.session.scene.rect_of(drop).is_some() { fail issue("mill.drag-cancel") }
+            w.session.scene.input_with(mut s,.Up { x,y },render,handle)
+        }
+    } else if step == "cancel-drag" {
+        if w.session.scene.rect_of(drop).is_none() { fail issue("mill.drag-preview") }
+        w.session.scene.input_with(mut s,.Key { key:.Escape },render,handle)
+    } else if step == "above" || step == "below" {
+        w.session.scene.input_with(mut s,.Focus(grip),render,handle)
+        w.session.scene.input_with(mut s,.Key { key:if step == "above" { .Up } else { .Down } },render,handle)
+    } else if step == "refused" || step == "moved" {
+        let canvas = panel.child("canvas")
+        if !w.session.scene.a11y.speak(canvas).contains("Artwork") {
+            fail issue("mill.tool-$step")
+        }
+        let .Some(area) = w.session.scene.rect_of(canvas) else { fail issue("mill.canvas") }
+        let scale = std.num.min(area.w/256.0,area.h/128.0)
+        let x = area.x + area.w*0.5 + (10.5-128.0)*scale
+        let y = area.y + area.h*0.5 + (13.5-64.0)*scale
+        // Fractional deltas keep the destination away from integer truncation boundaries.
+        let end = x+8.5*scale
+        let bottom = y+0.5*scale
+        w.session.scene.input_with(mut s,.Down { x,y },render,handle)
+        if gmmap.focus_idle(s.board) != (step == "refused") { fail issue("mill.press-$step") }
+        w.session.scene.input_with(mut s,.Move { x:end,y:bottom },render,handle)
+        w.session.scene.input_with(mut s,.Up { x:end,y:bottom },render,handle)
+    } else {
+        let key = if step == "hidden" || step == "shown" { "visible" } else { "locked" }
+        w.session.scene.input_with(mut s,.Activate(row.child(key).child("action")),render,handle)
     }
 }

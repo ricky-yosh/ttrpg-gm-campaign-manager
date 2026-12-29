@@ -114,11 +114,37 @@ priv fn mill_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let final = t.snapshot()
     assert final == mill_snapshot(before,"13",changed)
     mill_frame(mut t,"redo","13")
+    mill_frame(mut t,"cancel","13")
+    assert t.snapshot() == final
+    mill_frame(mut t,"above","14")
+    assert t.snapshot() == mill_snapshot(before,"14",expected)
+    mill_frame(mut t,"below","15")
+    let below = mill_snapshot(before,"15",changed)
+    assert t.snapshot() == below
+    let layer = below.get("layer:mill")
+    let body = layer.get("body")
+    let saved = below.clone()
+    for step in ["hidden","shown","locked","refused","unlocked"] {
+        let revision = match step {
+            "hidden" => "16"
+            "shown" => "17"
+            "locked" | "refused" => "18"
+            _ => "19"
+        }
+        mill_frame(mut t,step,revision)
+        let state = body.put("shown",flag(step != "hidden")).put("locked",flag(step == "locked" || step == "refused"))
+        saved = below.put("layer:mill",layer.s("version",revision).put("body",state))
+        assert t.snapshot() == saved
+    }
+    mill_frame(mut t,"moved","20")
+    let red = saved.get("placement:red")
+    let moved = saved.put("placement:red",red.s("version","20").put("body",red.get("body").n("x",16)))
+    assert t.snapshot() == moved
     assert t.stop().is_empty()
     t.window_probe = false
     t.mode = .Release
     t.launch()
-    assert t.snapshot() == final
+    assert t.snapshot() == moved
     assert t.data.get("history.status") == empty_history()
     assert t.stop().is_empty()
 }
