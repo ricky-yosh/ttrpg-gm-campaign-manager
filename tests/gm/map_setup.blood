@@ -1,0 +1,74 @@
+namespace desktop;
+
+// All numeric fields in this fixture begin as one digit (grid 1, offsets
+// and coordinates 0). Replace it through the same form change as Paste.
+priv fn setup_number(key: str, text: str) -> gmforms.Msg {
+    let field = ui.TextField {}
+    field.selection.caret = 1
+    .Edit { key:key.clone(), change:ui.FieldChange {
+        operation:.Paste, selection:field.selection, text:text.clone(),
+    } }
+}
+
+priv fn setup_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("setup.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("setup.slot") }
+    defer r.restore_slot(index,move w)
+    let root = layout_parent(s.active).child("workspace")
+    let field = root.child("forms").child("records").child("note:ferry").child("body").child("text").child("line/0")
+    let canvas = root.child("map").child("panel").child("canvas")
+    if !notes(s) || w.session.scene.rect_of(canvas).is_none() || w.session.scene.control(field).is_none() {
+        fail issue("setup.beside")
+    }
+    w.session.scene.input_with(mut s,.Focus(field),render,handle)
+    w.session.scene.input_with(mut s,.Commit { text:" Wait!", composed:false },render,handle)
+}
+
+priv fn setup_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let reads: u64 = 0
+    settle(mut r,mut s,mut channel,mut link,mut reads,1)?
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("setup.directory")
+    if !dir.contains("/build/evidence/native/run-") { fail issue("setup.directory") }
+    s.files = launchpad.open(dir,true)
+    if !r.send(mut s,1,.Open(.Map),on) || !r.send(mut s,1,.Board(.Pick),on) ||
+        s.tab != .Import { fail issue("setup.pick") }
+    launchpad.load(mut s.files)
+    if !r.send(mut s,1,.File(.Choose { folder:dir.clone(), name:"crossing.ppm" }),on) ||
+        s.tab != .Map || s.ordinary.is_none() { fail issue("setup.choose") }
+    settle(mut r,mut s,mut channel,mut link,mut reads,1)?
+    if dirty(s) || !r.send(mut s,1,.Board(.Create),on) { fail issue("setup.create") }
+    settle(mut r,mut s,mut channel,mut link,mut reads,2)?
+    let map = gmmap.selected(s.board)
+    if map != "map:sheet-1" || !r.send(mut s,1,.Board(.EditMap),on) ||
+        s.tab != .Records || gmforms.selected(s.forms) != map { fail issue("setup.details") }
+    let actions: Vec<gmforms.Msg> = [
+        setup_number("gridSize","8"), setup_number("originX","2"), setup_number("originY","1"), .Snap(true), .Include,
+        .New("pin"), .Pick(.MarkerMap), .Choose(map.clone()), .Pick(.MarkerTarget), .Choose("location:ferry"),
+        setup_number("x","38"), setup_number("y","17"), .Include,
+        .New("token"), .Pick(.MarkerMap), .Choose(map.clone()), .Pick(.MarkerTarget), .Choose("npc:n7"),
+        setup_number("x","14"), setup_number("y","13"), .Include, .SaveGroup,
+    ]
+    for action in actions {
+        if !r.send(mut s,1,.Form(action.clone()),on) { fail issue("setup.records") }
+    }
+    settle(mut r,mut s,mut channel,mut link,mut reads,3)?
+    if !r.send(mut s,1,.Open(.Map),on) || !r.send(mut s,1,.Notes,on) ||
+        !r.send(mut s,1,.Form(.Open("note:ferry")),on) { fail issue("setup.notes") }
+    settle(mut r,mut s,mut channel,mut link,mut reads,3)?
+    setup_note(mut r,mut s)?
+    if !r.send(mut s,1,.Open(.Records),on) { fail issue("setup.switch") }
+    settle(mut r,mut s,mut channel,mut link,mut reads,3)?
+    let .Some(draft) = client.draft(s.c,s.active,"note:ferry") else { fail issue("setup.draft") }
+    if !draft.local.contains("At dusk. Wait!") || draft.base.version != "1" ||
+        s.writing || s.ordinary.is_some() || gmforms.selected(s.forms) != "note:ferry" { fail issue("setup.unsaved") }
+    ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    let save = checkpoint(mut driver,"window.setup-save")?
+    if !r.send(mut s,1,.Form(.Save),on) { fail issue("setup.save") }
+    settle(mut r,mut s,mut channel,mut link,mut reads,4)?
+    if dirty(s) || s.table.inspect.is_some() { fail issue("setup.saved") }
+    ipc.write(mut driver,wire.result(save,"{}")?,1000)?
+}

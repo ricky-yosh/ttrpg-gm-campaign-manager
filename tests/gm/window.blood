@@ -429,6 +429,10 @@ priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.
         portrait_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
         return
     }
+    if std.os.linux() && command.method == "window.setup-map" {
+        setup_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+        return
+    }
     if std.os.linux() && command.method == "window.mill" {
         mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
         return
