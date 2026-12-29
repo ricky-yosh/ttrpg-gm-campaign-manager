@@ -253,6 +253,8 @@ priv fn proposal_decision(mut s: State, result: gmview.Reply) {
         } else {
             proposal_finish(mut s, if result.error == "conflict.version" {
                 "Proposal stale. Ask for a replacement and review again."
+            } else if result.error == "storage.write_failed" {
+                "Save failed. Review the proposal again."
             } else { "Decision refused. Review the current proposal." })
         }
         return

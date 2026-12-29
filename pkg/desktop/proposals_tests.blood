@@ -84,12 +84,17 @@ priv fn offer_decide(mut s: State, accept: bool) fails { contract.Problem } {
 }
 
 priv fn offer_commit(mut s: State, key: str, body: str) fails { contract.Problem } {
+    offer_feed(mut s, key, body, false)?
+}
+
+priv fn offer_feed(mut s: State, key: str, body: str, direct: bool) fails { contract.Problem } {
     let .Some(before) = s.c.cache.rows.lookup("npc:mara") else { assert false; return }
     let after = contract.Row { id: "npc:mara", version: "2", body: body.clone() }
     let access = audit.classify(before, Map.new(), s.c.cache.rows)?
     let change = contract.Change { before, after, oldAccess: access.clone(), newAccess: access }
     let group = contract.Group { campaign: "c", epoch: "e", revision: "2", key: key.clone(),
-        actor: "human", origin: "gm", method: "proposal.accept", changes: [change] }
+        actor: if direct { "agent" } else { "human" }, origin: if direct { "cli" } else { "gm" },
+        method: if direct { "campaign.edit" } else { "proposal.accept" }, changes: [change] }
     let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
     let stream = sync.stream()
     let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 90 },
@@ -986,6 +991,13 @@ test "J2-R.2 stale proposal buttons cannot activate a sibling but a fresh review
     assert s.c.drafts == drafts && client.input(s.c, other) == input
 }
 
+priv fn offer_display(mut s: State) -> HeldDisplay fails { contract.Problem } {
+    let body = std.json.encode(maps.MapRecord { name:"Mill", width:64, height:64 })
+    s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1", body })
+    s.ctrl.port = .Table
+    hold_display(mut s)?
+}
+
 test "J2-R.2 tab and workspace return cannot revive a comparison or an unsent decision" {
     for workspace in [false, true] {
         let s = offer_window()?
@@ -998,10 +1010,7 @@ test "J2-R.2 tab and workspace return cannot revive a comparison or an unsent de
         let other = gmlayout.active(s.layout)
         assert gmlayout.activate(mut s.layout, owner.editor)
         materialize(mut s)
-        let body = std.json.encode(maps.MapRecord { name:"Mill", width:64, height:64 })
-        s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1", body })
-        s.ctrl.port = .Table
-        let held = hold_display(mut s)?
+        let held = offer_display(mut s)?
         let request = offer_start(mut s)?
         if workspace {
             offer_reply(mut s, "proposal.review", std.json.encode(offer_detail()), "")?
@@ -1094,4 +1103,123 @@ test "J2-R.2 returning a detached Records editor requires a fresh proposal revie
     let current = s.proposals.stamp
     on(mut s, .Native(returned, .Proposal(.Decide(current, true))), mut cmds)
     assert s.proposals.pending is .Some(d) && d.phase == .Queued && d.command.editor == fresh.editor
+}
+
+test "J2-R.2 mounted Accept waits for a late receipt and distinguishes a failed Save" {
+    for failed in [false, true] {
+        let s = offer_reviewed()?
+        let held = offer_display(mut s)?
+        s.width = 1180.0
+        s.height = 760.0
+        resize(mut s)
+        let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let bar = proposal_controls(s.active)
+        let sheet = layout_parent(s.active).child("workspace").child("forms").child("review").child("sheet")
+        let accept = sheet.child("decide").child("accept")
+        let message = ui.key("root").child("status").child("message")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(accept).is_some()
+        scene.input_with(mut s, .Focus(accept), command_view, command_input)
+        scene.input_with(mut s, .Key { key:.Enter }, command_view, command_input)
+        let .Some(d) = s.proposals.pending else { assert false; return }
+        assert d.phase == .Queued && d.accepted
+        s.proposals.stored = d.command.key.clone()
+        let command = std.json.decode<ProposalCommand>(offer_next(mut s, "proposal.accept"))?
+        assert command.review == "first" && command.digest == "whole"
+        let body = r#"{"name":"Mara Venn","text":"Head miller"}"#
+        if !failed {
+            // The data channel wins the race. Even the exact new row is not a receipt.
+            offer_commit(mut s, command.key, body)?
+            gmforms.refresh(mut s.forms, s.c, s.ctx)
+            assert s.c.cache.cursor == 2 && s.c.cache.rows.get("npc:mara")?.body == body
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == bar.child("close") && scene.control(accept).is_none()
+        assert scene.a11y.speak(bar.child("waiting")).contains("Confirming")
+        assert !s.notice.contains("Saved") && s.proposals.pending is .Some(p) && p.phase == .Sent
+        scene.input_with(mut s, .Activate(accept), command_view, command_input)
+        assert proposal_request(mut s).is_none()
+        assert_held(s, mut held)
+        if failed {
+            offer_reply(mut s, "proposal.accept", "", "storage.write_failed")?
+            assert s.c.cache.cursor == 1 && s.c.cache.rows.get("npc:mara")?.body == r#"{"name":"Mara","text":"Miller"}"#
+            assert s.notice == "Save failed. Review the proposal again." && !offer_text(s).contains("Head miller")
+        } else {
+            let versions: Map<str, str> = Map.new()
+            versions.insert("npc:mara", "2")
+            let receipt = contract.Receipt { key:command.key.clone(), revision:"2", versions, undoable:true }
+            offer_reply(mut s, "proposal.accept", std.json.encode(receipt), "")?
+            proposal_data(mut s, false)
+            assert s.notice == "Change accepted · Saved" && offer_text(s).contains("Head miller")
+        }
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        // Compare the full UTF-8 status, including the middle dot in the saved notice.
+        assert replay_label(scene, message) == s.notice
+        assert scene.rect_of(sheet).is_none()
+        assert s.proposals.pending.is_none() && s.proposals.panel.is_none()
+        let close = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert close.close && close.editor == command.editor
+        assert_held(s, mut held)
+    }
+}
+
+test "J2-R.2 hidden and detached drafts block a mounted Accept across a direct CLI edit" {
+    for detached in [false, true] {
+        let s = offer_reviewed()?
+        let held = offer_display(mut s)?
+        let owner = s.hosts.dispatch
+        let stamp = s.proposals.stamp
+        assert gmlayout.add(mut s.layout, 2, gmlayout.Binding { kind:.Records, target:"npc:mara" })
+        let other = gmlayout.active(s.layout)
+        if detached {
+            assert gmlayout.detach(mut s.layout, other, 2)
+            declare(mut s.hosts, 2, other, .Mounted)
+            remount(mut s.hosts, other)
+        }
+        assert gmlayout.activate(mut s.layout, owner.editor)
+        materialize(mut s)
+        assert s.active == owner.editor && !accepts(s, ticket(s, 1, other))
+        assert accepts(s, ticket(s, 2, other)) == detached
+        s.width = 1180.0
+        s.height = 760.0
+        resize(mut s)
+        let scene = ui.Scene.open<Msg>(2048, s.width, s.height)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let sheet = layout_parent(s.active).child("workspace").child("forms").child("review").child("sheet")
+        let accept = sheet.child("decide").child("accept")
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.control(accept).is_some()
+        // A parked editor changes after the button was drawn but before activation.
+        let local = r#"{"name":"Mara","text":"Private local"}"#
+        let incoming = r#"{"name":"Mara","text":"CLI correction"}"#
+        client.edit_for(mut s.c, other, "npc:mara", local)?
+        client.edit_for(mut s.c, owner.editor, "session:s", r#"{"name":"Private session"}"#)?
+        let input = client.Editor { route:"Records", anchor:2, caret:6, scroll:31 }
+        client.set_input(mut s.c, other, input.clone())
+        scene.input_with(mut s, .Activate(accept), command_view, command_input)
+        assert s.proposals.pending.is_none() && proposal_request(mut s).is_none()
+        offer_feed(mut s, "cli-correction", incoming, true)?
+        gmforms.refresh(mut s.forms, s.c, s.ctx)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(sheet).is_none() && s.notice.contains("overlapping draft")
+        assert offer_text(s).contains("CLI correction") && !offer_text(s).contains("Head miller")
+        let .Some(d) = client.draft(s.c, other, "npc:mara") else { assert false; return }
+        assert d.base.version == "1" && d.base.body == r#"{"name":"Mara","text":"Miller"}"#
+        assert d.local == local && d.incoming is .Some(row) && row.version == "2" && row.body == incoming
+        assert client.draft(s.c, owner.editor, "session:s") is .Some(session) &&
+            session.local == r#"{"name":"Private session"}"# && session.incoming.is_none()
+        assert client.input(s.c, other) == input
+        let cmds = ui.Cmds.new<Msg>()
+        on(mut s, .Native(owner, .Proposal(.Decide(stamp, true))), mut cmds)
+        assert s.active == owner.editor && s.c.cache.cursor == 2 && s.proposals.pending.is_none()
+        let close = std.json.decode<Comparison>(offer_next(mut s, "proposal.review"))?
+        assert close.close
+        assert_held(s, mut held)
+    }
 }
