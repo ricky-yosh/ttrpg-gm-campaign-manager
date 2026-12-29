@@ -147,8 +147,9 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
     let id = selected(s)
     let single = compact(s)
     if !single || id.is_empty() || s.directory || s.picker.is_some() || s.newMenu {
-        browser(s, c, mut v, send)
-        if single { return }
+        let table = !single && id.is_empty() && !s.newMenu && s.picker.is_none()
+        browser(s, c, table, mut v, send)
+        if single || table { return }
     }
     if id.is_empty() {
         gmstyle.text(mut v, t, "empty", "Select a record or create one.", .Status)

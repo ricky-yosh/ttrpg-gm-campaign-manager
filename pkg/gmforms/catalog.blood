@@ -140,9 +140,9 @@ priv fn record_type(id: str) -> str {
     capitalized(k)
 }
 
-priv fn directory_heading<M>(s: State, width: f32, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let t = s.theme
-    let command = gmstyle.appearance(t, .Command)
+priv fn directory_heading<M>(t: gmstyle.Theme, width: f32, table: bool, disabled: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
+    let role = if table { gmstyle.Role.Confirm } else { gmstyle.Role.Command }
+    let command = gmstyle.appearance(t, role)
     let button = v.measure_text("New record", command.font) + command.pad.left + command.pad.right + t.gap
     let full = v.measure_text("Records", gmstyle.appearance(t, .Document).font)
     let small = v.measure_text("Records", gmstyle.appearance(t, .Section).font)
@@ -151,7 +151,7 @@ priv fn directory_heading<M>(s: State, width: f32, disabled: bool, mut v: ui.Vie
     let header = if stack { v.open_col("heading", box) } else { v.open_row("heading", box) }
     defer v.end(move header)
     gmstyle.text(mut v, t, "title", "Records", if stack || width >= full + button { .Document } else { .Section })
-    gmstyle.action(mut v, t, "new", "New record", gmstyle.Control { role: .Command, disabled }, send(.Menu))
+    gmstyle.action(mut v, t, "new", "New record", gmstyle.Control { role, disabled }, send(.Menu))
 }
 
 priv struct DirectoryRow {
@@ -160,19 +160,25 @@ priv struct DirectoryRow {
     folded: str,
 }
 
-/// One accessible button owns the complete name and raw ID. Two paint-only
-/// lines let Rune measure wrapping with its actual fonts at any text size.
-priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, identify: bool, mut v: ui.View<M>, move msg: M) {
+// Both the heading and each row measure against the same scroll viewport.
+priv fn directory_columns<M>(mut v: ui.View<M>, t: gmstyle.Theme, key: str) -> ui.Group {
+    let box = ui.Box { gap: t.gap * 2.0, pad: ui.Insets.all(t.gap) }
+    v.open_grid(key, box, [ui.GridTrack.fr(3.0), ui.GridTrack.fr(1.0)])
+}
+
+/// One accessible button owns the complete name and raw ID. The decorative
+/// text determines the row height even when a long affiliation wraps.
+priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gmstyle.Theme, table: bool, identify: bool, mut v: ui.View<M>, move msg: M) {
     let t = s.theme
     let active = s.picker.is_none() && item.id == s.form.base.id
     let typeName = record_type(item.id)
     let title = if item.name == item.id { typeName.clone() } else { item.name.clone() }
     let info = entry_mark(s, c, item.id)
     let spoken = "$title\n$info${item.id}"
-    if item.name == item.id { info.push(item.id) }
+    if !table && item.name == item.id { info.push(item.id) }
     else {
         info.push(typeName)
-        if identify || active { info.push("  ·  ${item.id}") }
+        if (identify && item.name != item.id) || active { info.push("  ·  ${item.id}") }
     }
     let row = v.open_stack(item.id, ui.Box { min_h: t.control })
     defer v.end(move row)
@@ -183,6 +189,14 @@ priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, identify
     st.pressed_bg = st.hover_bg
     v.button_box("action", spoken, .Fill, .Fill, v.style(st), move msg)
     v.describe(if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+    if table {
+        let cells = directory_columns(mut v, t, "label")
+        v.decorative()
+        gmstyle.text(mut v, page, "name", item.name, .Reading)
+        gmstyle.text(mut v, page, "info", info, .Reading)
+        v.end(move cells)
+        return
+    }
     let copy = v.open_col("label", ui.Box { gap: 2.0, pad })
     defer v.end(move copy)
     v.decorative()
@@ -190,9 +204,10 @@ priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, identify
     gmstyle.text(mut v, t, "info", info, .Caption)
 }
 
-priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn browser<M>(s: State, c: client.State, table: bool, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
-    let one = compact(s)
+    let page = if table { gmstyle.page_theme(t, s.width, s.height) } else { t.clone() }
+    let one = compact(s) || table
     let width: ui.Sizing = if one { .Fill } else { .Fixed { pt: directory_width(s) } }
     let pad = if one { record_padding(s) } else { t.gap * 1.5 }
     let inner = (if one { s.width } else { directory_width(s) }) - pad * 2.0
@@ -216,7 +231,7 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         gmstyle.text(mut v, t, "choose", picker_label(target), .Section)
         if target is .Map || target is .Token(_) || target is .MarkerTarget { row_button(s, mut v, "clear", "Clear selection", send(.Choose(""))) }
     } else {
-        directory_heading(s, inner, c.isolated, mut v, send)
+        directory_heading(page, inner, table, c.isolated, mut v, send)
         if one && !selected(s).is_empty() {
             gmstyle.action(mut v, t, "return", "‹ Return to record", gmstyle.Control { role: .Link }, send(.Directory))
         }
@@ -244,12 +259,19 @@ priv fn browser<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
         rows.push(DirectoryRow { id: id.clone(), name, folded })
     }
     let found = rows.len()
+    if table && found > 0 {
+        let columns = directory_columns(mut v, t, "columns")
+        gmstyle.text(mut v, t, "name", "Name", .Section)
+        gmstyle.text(mut v, t, "type", "Type", .Section)
+        v.end(move columns)
+        rule(mut v, t, "divider")
+    }
     for i in 0..found {
         let item = rows[i]
         let action = if s.picker.is_some() { Msg.Choose(item.id.clone()) } else { Msg.Open(item.id.clone()) }
         if i > 0 { rule(mut v, t, "separator/${item.id}") }
         let identify = repeated.contains(item.folded) || (!search.is_empty() && std.text.lower(item.id).contains(search))
-        directory_row(s, c, item, identify, mut v, send(action))
+        directory_row(s, c, item, page, table, identify, mut v, send(action))
     }
     if found == 0 {
         gmstyle.text(mut v, t, "empty", if search.is_empty() { "No records here yet." } else { "No matches. Try a different name or ID." }, .Status)

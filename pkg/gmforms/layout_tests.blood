@@ -923,3 +923,42 @@ test "Sea Glass distinguishes absent and unreadable versions without fabricating
         }
     }
 }
+
+test "Sea Glass wide Records aligns wrapped names and types until keyboard selection opens details" {
+    let a = fixture()?
+    let label = std.text.repeat("Maëlle of the Eastern Crossing ", 4)
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: label.clone() }))?
+    let scene = ui.Scene.open<Msg>(768, 1200.0, 900.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.25, reduced: true })
+    configure(mut a.s, t, 1200.0, 900.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let browser = records_root().child("browser")
+    let index = browser.child("index")
+    let columns = index.child("columns")
+    let row = index.child("npc:ash")
+    let action = row.child("action")
+    let copy = row.child("label")
+    let .Some(filter) = scene.rect_of(browser.child("filter")) else { fail invalid() }
+    let .Some(create) = scene.rect_of(browser.child("heading").child("new")) else { fail invalid() }
+    let .Some(left) = scene.rect_of(columns.child("name")) else { fail invalid() }
+    let .Some(right) = scene.rect_of(columns.child("type")) else { fail invalid() }
+    let .Some(name) = scene.rect_of(copy.child("name")) else { fail invalid() }
+    let .Some(info) = scene.rect_of(copy.child("info")) else { fail invalid() }
+    let .Some(box) = scene.rect_of(action) else { fail invalid() }
+    assert filter.w > 1100.0 && box.w > 1100.0 && create.x > 900.0
+    assert left.x == name.x && right.x == info.x && name.right() < info.x
+    assert name.h > t.control && name.bottom() <= box.bottom() && info.right() <= box.right()
+    assert scene.a11y.node(copy.child("name")).is_none() && scene.a11y.speak(action).contains("npc:ash")
+    scene.input_with(mut a, .Focus(action), scene_draw, scene_update)
+    assert scene.focused() == action
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let .Some(side) = scene.rect_of(browser) else { fail invalid() }
+    let .Some(node) = scene.a11y.node(action) else { fail invalid() }
+    assert side.w == directory_width(a.s) && scene.rect_of(columns).is_none()
+    assert selected(a.s) == "npc:ash" && (node.flags & ui.SELECTED) != 0
+    assert !a.sent && a.c.drafts.is_empty()
+}
