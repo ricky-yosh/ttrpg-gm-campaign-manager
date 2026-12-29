@@ -1,0 +1,88 @@
+namespace gmmap;
+
+priv fn brush_number(mut scene: ui.Scene<Msg>, mut f: Fixture, options: ui.Id, name: str, value: str)
+    fails { contract.Problem } {
+    let field = options.child("layers").child(name)
+    reveal(mut scene, mut f, options, field)?
+    event(mut scene, mut f, .Focus(field))
+    assert scene.focused() == field
+    event(mut scene, mut f, .Key { key: .Char { ch: 'a' }, mods: ui.Mods { cmd: true } })
+    event(mut scene, mut f, .Commit { text: value.clone() })
+    assert scene.focused() == field && input_text(f.s.layers, name) == value
+    assert scene.a11y.speak(field).contains(value)
+    assert f.calls.is_empty() && f.errors.is_empty()
+}
+
+test "J2-M.8 keyboard Meadow controls narrow the private footprint and send only the finished points" {
+    let f = watermill()?
+    let scene = ui.Scene.open<Msg>(2048, 900.0, 720.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 900.0, 720.0)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let root = ui.key("panel")
+    let options = root.child("inspector").child("options")
+    let panel = options.child("layers")
+    press_control(mut scene, mut f, root.child("dock").child("tools").child("more"))?
+    event(mut scene, mut f, .Activate(options.child("picker").child("layers")))
+    let row = panel.child("rows").child("layer:paint").child("row")
+    reveal(mut scene, mut f, options, row)?
+    assert scene.a11y.speak(row).contains("Meadow")
+    for button in [row, panel.child("state").child("edit"), panel.child("textures"),
+        panel.child("source:red"), panel.child("brush").child("points"), panel.child("sizes").child("144")] {
+        reveal(mut scene, mut f, options, button)?
+        event(mut scene, mut f, .Focus(button))
+        assert scene.focused() == button
+        event(mut scene, mut f, .Key { key: .Space })
+    }
+    assert f.s.layers.layer == "layer:paint" && f.s.layers.source == "source:red" && point_mode(f.s)
+    assert scene.a11y.speak(panel.child("Diameter")).contains("144")
+    brush_number(mut scene, mut f, options, "Softness", "50")?
+    brush_number(mut scene, mut f, options, "Softness", "60")?
+    brush_number(mut scene, mut f, options, "X", "125.5")?
+    brush_number(mut scene, mut f, options, "Y", "64.5")?
+    let add = panel.child("path").child("add")
+    reveal(mut scene, mut f, options, add)?
+    event(mut scene, mut f, .Activate(add))
+    assert f.s.gesture.active && f.calls.is_empty()
+    // At 48 map pixels from the center, coverage is (72.5 - 48) / 44.2.
+    assert preview_sample(f.s.sheet, 173, 64, 3)? == 36326
+    let canvas = root.child("canvas")
+    event(mut scene, mut f, .Focus(canvas))
+    event(mut scene, mut f, .Key { key: .Escape })
+    assert !f.s.gesture.active && f.s.sheet.preview.temporary.is_empty() && f.calls.is_empty()
+
+    brush_number(mut scene, mut f, options, "Diameter", "72")?
+    reveal(mut scene, mut f, options, add)?
+    event(mut scene, mut f, .Activate(add))
+    assert f.s.gesture.active && f.s.gesture.keyboard
+    // The narrow core crosses the seam. At distance 24 coverage is 12.5 / 22.6.
+    assert preview_sample(f.s.sheet, 128, 64, 0)? == 65535
+    assert preview_sample(f.s.sheet, 149, 64, 3)? == 36247
+    assert preview_sample(f.s.sheet, 173, 64, 3)? == 0
+    let pixels = region_pixels(f.s, 1, true)?
+    let i = 4 * 64 * 128
+    assert pixels[i] == 255 && pixels[i + 1] == 0 && pixels[i + 2] == 0
+    assert region_pixels(f.s, 1, false)?[i + 1] == 255
+    event(mut scene, mut f, .Focus(canvas))
+    event(mut scene, mut f, .Key { key: .Right })
+    assert f.s.gesture.cursor.x == 126.5
+    brush_number(mut scene, mut f, options, "X", "131.5")?
+    reveal(mut scene, mut f, options, add)?
+    event(mut scene, mut f, .Activate(add))
+    let finish = panel.child("path").child("finish")
+    reveal(mut scene, mut f, options, finish)?
+    assert f.s.pending.method.is_empty() && f.calls.is_empty() && f.s.board.art.tiles.is_empty()
+    event(mut scene, mut f, .Activate(finish))
+    assert f.errors.is_empty() && f.calls.len() == 1 && !f.s.gesture.active
+    let .Call { method, params, .. } = f.calls[0] else { fail invalid() }
+    let stroke = decode<maps.PaintStroke>(params)?
+    assert method == "terrain.paint" && stroke.leaf == "layer:paint" && stroke.source == "source:red"
+    assert stroke.diameter == 72 && stroke.softness == 60
+    assert stroke.points == [
+        maps.PaintPoint { x: 32128, y: 16512 }, maps.PaintPoint { x: 32384, y: 16512 },
+        maps.PaintPoint { x: 33664, y: 16512 },
+    ]
+    assert f.c.cache.cursor == 1 && f.c.drafts.is_empty() && f.s.sheet.preview.temporary.is_empty()
+}
