@@ -79,6 +79,43 @@ test "rollback discards a staged edit and refuses to commit a partial write" {
     }
 }
 
+test "a fused JSON tail leaves no partial edit and corrupt saved bodies fail read-only admission" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        let good = r#"{"body":[{},[],true,"name",0,{"v":1},null]}"#
+        let bad = r#"{"body":[{"v":1}null]}"#
+        create(path, "test", "epoch")?
+        {
+            let db = open(path, "test", "epoch")?
+            defer close(move db)?
+            let group = sample(contract.Row { id: "npc:one" }, good, 1, "epoch")
+            let other = sample(contract.Row { id: "npc:two" }, bad, 1, "epoch")
+            group.changes.push(other.changes[0].clone())
+            begin(mut db)?
+            let refused = try write(mut db, group, DIGEST, receipt(group), 0)
+            finish(mut db, false)?
+            let .Err(reason) = refused else { assert false; return }
+            assert reason.kind == "storage.write_failed"
+            let state = load(mut db)?
+            assert state.head == 0 && state.rows.is_empty() && state.journal.is_empty()
+            assert lookup(mut db, group.key)?.is_none()
+
+            group.changes[1].after.body = good.clone()
+            save(mut db, group, 0)?
+            let saved = load(mut db)?
+            assert saved.head == 1 && saved.journal == [group.clone()] && saved.rows.len() == 2
+            for change in group.changes { assert saved.rows.get(change.after.id)? == change.after }
+            // Damage just the test copy after a complete transaction.
+            execute(mut db, "UPDATE records SET body=? WHERE id=?", [bad.clone(), "npc:two"])?
+        }
+        let files = inventory(path)?
+        let .Err(problem) = try inspect(path, "test", "epoch") else { assert false; return }
+        assert problem.kind == "storage.corrupt" && inventory(path)? == files
+    }
+}
+
 test "retention crosses decimal boundaries and preserves receipts tombstones and cutoff" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
