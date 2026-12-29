@@ -1,0 +1,142 @@
+namespace gmmap;
+
+// The dimensions are the mounted editor body, excluding the tab bar.
+// A private split carries its title in the tab even without a Live strip.
+test "J2-U.7 short Map panes keep the tools without stacking rows over the artwork" {
+    for scale in [1.0f32, 1.25, 2.0] {
+        let f = fixture()?
+        let t = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast:true, reduced:true })
+        for strip in [false,true] {
+            configure_shell(mut f.s,t,489.0*scale,240.0*scale,.Some(strip))
+            assert !over_map(f.s)
+            configure_shell(mut f.s,t,490.0*scale,239.0*scale,.Some(strip))
+            assert !over_map(f.s)
+            configure_shell(mut f.s,t,490.0*scale,240.0*scale,.Some(strip))
+            assert over_map(f.s) && f.s.camera.w == f.s.width && f.s.camera.h == f.s.height
+            configure_shell(mut f.s,t,490.0*scale,240.0*scale,.None)
+            assert !over_map(f.s) && f.s.camera.h < f.s.height
+        }
+        for height in [240.0f32,282.0,306.0,326.0,342.0] {
+            let w = (if height == 240.0 { 490.0f32 } else { 566.0f32 }) * scale
+            let h = height * scale
+            let g = fixture()?
+            configure_shell(mut g.s,t,w,h,.Some(height == 240.0))
+            let scene = ui.Scene.open<Msg>(4096,w,h)
+            defer scene.close()
+            scene.prefer(.Instant)
+            let sh = ui.FakeShell {}
+            let _ = scene.step_with(g,mut sh,ui.OutlineText {},render)
+            let root = ui.key("panel")
+            let canvas = root.child("canvas")
+            let bar = root.child("dock").child("tools")
+            let axis = bar.child("orientation").child("action")
+            let more = bar.child("more")
+            let options = root.child("inspector").child("options")
+            let zoom = root.child("zoom").child("actions")
+            let initial = bookmark(g.s)
+            let .Some(bounds) = scene.rect_of(canvas) else { fail invalid() }
+            assert bounds.x == 0.0 && bounds.y == 0.0 && (bounds.w-w).abs() <= 1.0 && (bounds.h-h).abs() <= 1.0
+            assert g.s.camera.h == h && g.s.camera.w == w
+            for vertical in [false,true] {
+                if vertical { press_control(mut scene,mut g,axis)? }
+                assert g.s.vertical == vertical && scene.rect_of(canvas) == .Some(bounds)
+                let .Some(rail) = scene.rect_of(bar) else { fail invalid() }
+                assert rail.x > 0.0 && rail.y > 0.0 && rail.right() < w && rail.bottom() < h
+                for button in [axis,more,bar.child("Move").child("action"),bar.child("Pan").child("action")] {
+                    let .Some(box) = scene.rect_of(button) else { fail invalid() }
+                    assert box.x >= rail.x && box.right() <= rail.right() && box.y >= rail.y && box.bottom() <= rail.bottom()
+                    assert box.w >= 30.0*scale && box.h >= 30.0*scale && !scene.a11y.speak(button).is_empty()
+                }
+                if vertical { assert scene.rect_of(zoom).is_none() }
+                else {
+                    let .Some(pad) = scene.rect_of(zoom) else { fail invalid() }
+                    assert pad.y > 0.0 && pad.bottom() < h && pad.right() < rail.x
+                }
+                event(mut scene,mut g,.Focus(more))
+                event(mut scene,mut g,.Key { key:.Space })
+                let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+                assert g.s.more && sheet.x > 0.0 && sheet.y > 0.0 && sheet.right() < w && sheet.bottom() < h
+                if vertical { assert sheet.x > rail.right() }
+                else { assert sheet.bottom() < rail.y }
+                assert scene.a11y.speak(options.child("picker").child("import")).contains("Import image")
+                for name in ["Move","Pan","Reveal","Conceal","Author","grid"] {
+                    let direct = bar.child(name).child("action")
+                    let viaMore = options.child(name)
+                    assert scene.control(direct).is_some() != scene.control(viaMore).is_some()
+                    if scene.control(viaMore).is_some() { reveal(mut scene,mut g,options,viaMore)? }
+                }
+                if vertical {
+                    for name in ["in","fit","out"] {
+                        let target = options.child(name)
+                        assert scene.control(target).is_some()
+                        reveal(mut scene,mut g,options,target)?
+                    }
+                }
+                press_control(mut scene,mut g,more)?
+                assert !g.s.more && g.calls.is_empty() && g.errors.is_empty() && bookmark(g.s) == initial
+                assert scene.rect_of(canvas) == .Some(bounds)
+            }
+        }
+    }
+}
+
+test "J2-U.7 short docked Map palettes block pointer and Live contacts on the same rectangles" {
+    for scale in [1.0f32,1.25,2.0] { short_contacts(scale)? }
+}
+
+priv fn short_contacts(scale: f32) fails { contract.Problem } {
+    for vertical in [false,true] {
+        let f = fixture()?
+        let w = 490.0f32 * scale
+        let h = 240.0f32 * scale
+        configure_shell(mut f.s,gmstyle.sea_glass(gmstyle.Preferences { scale }),w,h,.Some(true))
+        let scene = ui.Scene.open<Msg>(4096,w,h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = scene.step_with(f,mut sh,ui.OutlineText {},render)
+        let root = ui.key("panel")
+        let bar = root.child("dock").child("tools")
+        if vertical { press_control(mut scene,mut f,bar.child("orientation").child("action"))? }
+        press_control(mut scene,mut f,bar.child("more"))?
+        authorize(mut f.s,"reveal")
+        let camera = bookmark(f.s)
+        let controls = [bar,root.child("zoom").child("actions"),root.child("inspector").child("options")]
+        let rects = overlay_rects(f.s,f.c)
+        let shown = view(f.s,f.c)
+        assert shown.covers.len() == (if vertical { 2u64 } else { 3u64 })
+        for i in 0..controls.len() {
+            if vertical && i == 1 { assert rects[i].w == 0.0 && scene.rect_of(controls[i]).is_none(); continue }
+            let .Some(rect) = scene.rect_of(controls[i]) else { fail invalid() }
+            assert rect == rects[i]
+            let x = rect.x + 3.0 * scale
+            let y = rect.y + 3.0 * scale
+            let block = live_event(.Down { button:.Left, clicks:1 },x,y)
+            block.rect = ui.Rect.new(0.0,0.0,w,h)
+            assert contact(mut f.s,f.c,f.ctx,"",[],block)? is .Cancel && !capturing(f.s)
+            // Inside the square board, clear of both the rail and the inspector.
+            let start = live_event(.Down { button:.Left, clicks:1 },(if vertical { 340.0f32 } else { 150.0f32 }) * scale,108.0 * scale)
+            start.rect = block.rect
+            assert contact(mut f.s,f.c,f.ctx,"",[],start)? is .Begin { .. }
+            let crossing = live_event(.Move,x,y)
+            crossing.rect = block.rect
+            assert contact(mut f.s,f.c,f.ctx,"",[],crossing)? is .Cancel
+            cancel(mut f.s)
+            event(mut scene,mut f,.Down { x,y })
+            assert !f.s.gesture.active && f.calls.is_empty()
+            event(mut scene,mut f,.Up { x,y })
+            let after = view(f.s,f.c)
+            assert after.map == shown.map && after.geometry == shown.geometry
+            assert after.left == shown.left && after.right == shown.right
+            assert after.top == shown.top && after.bottom == shown.bottom
+            assert after.covers.len() == shown.covers.len()
+            for j in 0..shown.covers.len() {
+                let a = after.covers[j]
+                let b = shown.covers[j]
+                assert a.left == b.left && a.right == b.right && a.top == b.top && a.bottom == b.bottom
+            }
+            assert !f.s.gesture.active && f.calls.is_empty() && f.errors.is_empty()
+        }
+        assert bookmark(f.s) == camera && f.c.cache.cursor == 1
+    }
+}

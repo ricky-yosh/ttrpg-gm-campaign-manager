@@ -1,19 +1,28 @@
 namespace gmmap;
 
 test "a shell reflow keeps the displayed center where it fits and clamps only the constrained axis" {
+    reflow_trial(260.0,760.0,200.0,true,true)?
+    reflow_trial(380.0,760.0,320.0,false,false)?
+    reflow_trial(380.0,1240.0,320.0,false,true)?
+}
+
+priv fn reflow_trial(initial: f32, width: f32, height: f32, quiet: bool, clamped: bool) fails { contract.Problem, std.NotFound } {
     let f = fixture()?
     let theme = gmstyle.sea_glass(gmstyle.Preferences {})
-    configure_shell(mut f.s, theme, 560.0, 380.0, .Some(false))
+    configure_shell(mut f.s, theme, 560.0, initial, .Some(false), quiet)
+    assert f.s.camera.w == 560.0 && f.s.camera.h == initial
     zoom(mut f.s, true)
     zoom(mut f.s, true)
     pan(mut f.s.camera, f.s.board.map, 75.0, -50.0)
     let mark = bookmark(f.s)
     let m = f.s.board.map.clone()
     let old = sample(transform(f.s.camera, m), f.s.camera.w * 0.5, f.s.camera.h * 0.5)
-    configure_shell(mut f.s, theme, 760.0, 320.0, .Some(true))
+    configure_shell(mut f.s, theme, width, height, .Some(true), quiet)
     let now = sample(transform(f.s.camera, m), f.s.camera.w * 0.5, f.s.camera.h * 0.5)
-    assert f.s.camera.zoom == 4.0 && f.s.camera.w == 760.0 && f.s.camera.h == 200.0
-    assert f.s.camera.dx == 20.0 && now.x > old.x && (old.y - now.y).abs() < 0.000001
+    assert f.s.camera.zoom == 4.0 && f.s.camera.w == width && f.s.camera.h == height
+    assert (old.y - now.y).abs() < 0.000001
+    if clamped { assert f.s.camera.dx == 20.0 && now.x > old.x }
+    else { assert (old.x - now.x).abs() < 0.000001 }
 
     put(mut f.c.cache.rows, "map:b", maps.MapRecord { name: "Other", width: 64, height: 64 })
     select(mut f.s, f.c, "map:b")?

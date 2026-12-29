@@ -1,10 +1,13 @@
 namespace gmmap;
 
-// Allow room for the tool rail at either orientation and for reading the
-// canvas beside an inspector. A shorter split keeps the inline scroller.
+// A docked pane already has a tab title. Keep the canvas even in a short
+// row if the inspector, zoom pad and tool rail all have room. The shortest
+// detached windows still need the inline map picker.
 priv fn over_map(s: State) -> bool {
     let step = s.theme.control
     if s.quietCanvas { return true }
+    if s.primaryStrip.is_some() && s.width >= 490.0 * s.theme.scale &&
+        s.height >= 240.0 * s.theme.scale { return true }
     return s.width >= 240.0 * s.theme.scale &&
         (s.height >= 480.0 * s.theme.scale || (s.width >= 22.0 * step && s.height >= 390.0 * s.theme.scale))
 }
@@ -28,9 +31,12 @@ priv fn stacked(s: State) -> bool {
 }
 
 priv fn on_bar(s: State) -> u64 {
-    if s.vertical { return 6 }
-    // Keep a stable place for orientation and More at every width.
-    std.f32.clamp((s.width / s.theme.scale - 40.0) / 38.0 - 2.0, 0.0, 6.0).to_u64()
+    // Reserve orientation and More on either axis. Overflow tools and
+    // zoom commands stay in the scrollable sheet above or beside the rail.
+    let span = if s.vertical { s.height } else { s.width }
+    let space = span / s.theme.scale - 2.0 * (INSET + PAD)
+    let available = if s.vertical { space + GAP } else { space }
+    std.f32.clamp(available / (TOOL_SIZE + GAP) - 2.0, 0.0, 6.0).to_u64()
 }
 
 priv fn zoom_pad(s: State) -> bool {
