@@ -1,5 +1,7 @@
 # Integration log
 
+[Blood 0.0.26](blood26.md) · [Debian integration](joined26.md) · [Acceptance gaps](scope26.md) · [Offscreen comparisons](windows26.md)
+
 [Blood 0.0.25](blood25.md) · [Debian and Ubuntu](joined25.md) · [Earlier replay](qualification25.md) · [Private UI comparisons](sea-glass25.md) · [Live CLI and GM](observation25.md) · [Mounted reconnect](reconnect25.md)
 
 [Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run) · [Private editors and generated walks](dev-interactions.md)

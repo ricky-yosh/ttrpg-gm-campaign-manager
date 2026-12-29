@@ -3,8 +3,8 @@
 [Progress](README.md) · [0.0.25 checkpoint](inspect29.md) · [Reproduce](../docs/builds.md#development-checkout)
 
 **Use the pinned compiler, standard library and SDK together.** This upgrade keeps the
-native package format. See the [synthetic reopen and restore](transition26.md)
-and [mounted GM comparisons](windows26.md). Other hosts still need their own checks.
+native package format. See the [synthetic reopen and restore](transition26.md),
+[mounted GM comparisons](windows26.md) and [joined run](joined26.md). Other hosts still need their own checks.
 
 ## Pins and rewrite
 
@@ -52,6 +52,16 @@ map walk. After correcting just the disposable manifest it passed
 check, lint and build. See `t02-app.log`, `app-account2.log`,
 `t01-models.log`, `t02-rune.log` and `stage-ui2.log` in the log root below.
 These checks do not qualify visible Mac behavior.
+
+## Follow-up request parsing
+
+At `0ff83031` (same tree as `d6caeb71`), the fused JSON regression also
+exercised [parse_request](../pkg/wire/canonical_tests.blood) with a valid
+envelope and a passing control. Check and lint passed. Native tests on
+Debian passed 29/29 for `pkg/wire/{canonical,rpc}_tests.blood` and
+`pkg/storage/write_tests.blood` excluding the separate extended cases.
+See `joined/request-focus.log` under the log root below. This test-only
+change followed the [joined product run](joined26.md).
 
 ## Released runner
 
