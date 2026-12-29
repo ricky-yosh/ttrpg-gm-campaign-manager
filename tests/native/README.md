@@ -138,11 +138,14 @@ alias and name, Escape and keyboard reopening. The [GM](../gm/portrait.blood)
 samples the rendered card at 1×. See [the evidence](../../PROGRESS/portrait25.md)
 and run [portrait publication](portrait.blood) separately.
 
-Use `--case portrait-live` to [open Records over Live](../gm/introduce.blood).
-[Traverse the captions](../../PROGRESS/caption25.md), opt in privately and
-reopen image-only. The [driver](introduce.blood) checks Pause and a
-reviewed Return via Resume. Require three [matching swaps](../../PROGRESS/introduction25.md)
-and a final blank. This uses a synthetic route and offscreen GM.
+Run `scripts/test.sh --trial gm-offscreen --case portrait-live --case portrait-caption`
+to [open Records over Live](../gm/introduce.blood). Traverse the options,
+choose the public name privately, dismiss and reopen image-only.
+The second case selects Alias, Image and Alias again by keyboard.
+Require a fresh choice, explicit review and publication. The
+[driver](introduce.blood) checks every swap, Pause, reviewed Return via
+Resume and a final blank. See [the paired run](../../PROGRESS/frames26.md#portrait-opt-in-and-return)
+for the Linux receiver and offscreen GM scope.
 
 For [held-edit](held_window.blood), use the [mounted GM](../gm/held.blood)
 to publish A, pause, review B and keep typing while the CLI moves a pin

@@ -55,6 +55,32 @@ checks passed 62/62 together. See `puz-c.log` for the native command.
 and Rune Pairs stills. The bundled games have no matching illustration.
 Check [publication, failure and hardware](../docs/architecture/puzzles.md#puzzle-checks) separately.
 
+## Portrait opt-in and return
+
+[UX-81](../docs/design/ux-live.md#ux81) · Q61 · [J3-V.6](../docs/architecture/live-checks.md#introduce-an-npc).
+Run [both mounted cases](../tests/native/README.md#private-editing-on-linux).
+On Debian 13 x86-64, Blood 0.0.26, `run-xlGJ1mMC` passed both.
+The offscreen test tree `6cfe4635` matches commit `0a692c14`.
+The matched CLI and owner binaries used `34ffa85b`, build 68344238.
+The test changes touch no application code.
+
+- Each run began image-only. Keyboard traversal kept the published map.
+  After a private name choice, Escape and reopen restored image-only.
+  The new case chose Alias, Image, then Alias again. Equal pixels
+  required a new inspection ID. Stage used the last one.
+- Check all 24 GM frames at 1180 × 760 and the receiver separately.
+  Each case delivered only map, portrait, map. Pause held the portrait.
+  Returning required review and Resume. Stop cleared output.
+  The [independent fixture](../tests/native/portrait_oracle.blood)
+  matched every RGB byte of both 960 × 600 portraits.
+- See `t04-caption-pair.log`, `t04-bind-caption-pair.log` and
+  `t04-cap-digests.log` in `dev-evidence/dec29/blood26/joined/`.
+  The first comparison
+  script included two replacement literals as glyph rows. The corrected
+  check used 14 rows and matched the separate pixel calculation.
+  Solid test colors isolate pixel changes. Check portrait appearance,
+  named delivery and the physical return on Mac.
+
 ## Local evidence
 
 See `t04-choices-v1.log` for the keyboard walk. The five
