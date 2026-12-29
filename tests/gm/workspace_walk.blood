@@ -49,6 +49,8 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
             .Key('t',1), .Capture("space-nest-choose"), .Click(list.child("Records")),
             .Click(search_18()), .Type("Mill"), .Key('a',1), .Capture("space-nest-tab"),
             .Key('m',5), .Capture("space-nest-across"), .Key(27,0), .Capture("space-nest-cancel"),
+            .DragTab(false), .Capture("space-drag-preview"),
+            .Key(27,0), .Capture("space-drag-cancel"), .DragTab(true), .Capture("space-drag-release"),
             .Click(world), .Capture("space-nest-notes"),
         ] },
         WalkPhase { name:"space-transfer", actions:[
@@ -57,6 +59,12 @@ priv fn workspace_walk() -> Vec<WalkPhase> {
             .Capture("space-move-preview"), .Click(accept), .Capture("space-move-swapped"),
             .Key('m',5), .Capture("space-move-aim"), .Click(accept), .Capture("space-move-world"),
             .Click(clean), .Capture("space-move-close"),
+        ] },
+        overflow_walk(),
+        WalkPhase { name:"space-docking", actions:[
+            .Resize(1180,760), .Click(prep), .Key('t',1), .Click(list.child("Records")),
+            .Click(workspace_search(34)), .Type("Mill"), .Key('a',1), .Capture("space-dock-ready"),
+            .DockTab(false), .Capture("space-dock-preview"), .DockTab(true), .Capture("space-dock-done"),
         ] },
     ]
 }
@@ -74,7 +82,13 @@ priv fn workspace_frame(s: State, sample: WalkObservation) -> bool {
     if draft.base.version != "1" || draft.incoming.is_some() || !draft.local.contains("Return to the mill.") {
         return false
     }
-    if name.starts_with("space-move-") { return s.tab == .Records }
+    if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
+        let moving = if name.starts_with("space-dock-") { 34u64 } else { 18u64 }
+        let search = client.input(s.c,moving)
+        return s.active == moving && s.tab == .Records && search.focus == "records/search" &&
+            search.search == "Mill" && search.anchor == 0 && search.caret == 4 && search.composition.is_empty()
+    }
+    if name.starts_with("space-move-") || name.starts_with("space-over-") { return s.tab == .Records }
     if name.starts_with("space-nest-") { return nested_workspace(s,name) }
     if !t.splits.is_empty() { return false }
     let original = name == "space-note" || name == "space-create" || name == "space-icon"
@@ -102,6 +116,11 @@ priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contr
     let root = ui.key("root").child("arrangement")
     let nav = root.child("nav-frame").child("navigation")
     let list = root.child("choices").child("list")
+    if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
+        drag_tab_scene(s,scene,name)?
+        return
+    }
+    if name.starts_with("space-over-") { overflow_scene(s,scene,name)?; return }
     if name.starts_with("space-nest-") || name.starts_with("space-move-") {
         if name.starts_with("space-nest-") { nested_scene(scene,name)? }
         else { transfer_scene(scene,name)? }
@@ -293,13 +312,27 @@ priv fn expect_transfer(s: State, sample: WalkObservation, original: Option<gmla
     } else if layout_pending(s) { fail issue("probe.move-open-$name") }
 }
 
+// Compare the mounted selection in the same Rune field and text revision.
+// A parked client selection is insufficient.
+priv fn workspace_field(scene: ui.Scene<Msg>, target: ui.Id, end: u64, name: str) fails { contract.Problem } {
+    let .Some(route) = scene.field_route(target) else { fail issue("probe.move-focus-$name") }
+    let .Some(selection) = scene.eph.declared_selection else { fail issue("probe.move-selection-$name") }
+    if scene.focused() != target || route.target.owner != selection.owner ||
+        route.text_rev != selection.text_rev || selection.anchor != 0 ||
+        selection.caret != end {
+        fail issue("probe.move-field-$name")
+    }
+}
+
 priv fn workspace_note() -> ui.Id {
     records_root().child("session:twelve").child("body").child("text").child("line/0")
 }
 
-priv fn search_18() -> ui.Id {
-    layout_parent(18).child("workspace").child("forms").child("records").child("browser").child("filter")
+priv fn workspace_search(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("records").child("browser").child("filter")
 }
+
+priv fn search_18() -> ui.Id { workspace_search(18) }
 
 priv fn transfer_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
     if name == "space-move-preview" || name == "space-move-aim" {
@@ -310,16 +343,8 @@ priv fn transfer_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem
             scene.control(search_18()).is_some() { fail issue("probe.move-choice-$name") }
         return
     }
-    // A parked client selection is not a keyboard target. Check the
-    // mounted Rune field after each acceptance and the fallback on close.
-    let target = if name == "space-move-close" { workspace_note() } else { search_18() }
-    let .Some(route) = scene.field_route(target) else { fail issue("probe.move-focus-$name") }
-    let .Some(selection) = scene.eph.declared_selection else { fail issue("probe.move-selection-$name") }
-    if scene.focused() != target || route.target.owner != selection.owner ||
-        route.text_rev != selection.text_rev || selection.anchor != 0 ||
-        selection.caret != (if name == "space-move-close" { 19u64 } else { 4u64 }) {
-        fail issue("probe.move-field-$name")
-    }
+    if name == "space-move-close" { workspace_field(scene,workspace_note(),19,name)? }
+    else { workspace_field(scene,search_18(),4,name)? }
     if name == "space-move-close" {
         if scene.rect_of(layout_parent(18)).is_some() || scene.rect_of(layout_parent(4)).is_none() {
             fail issue("probe.move-remnant")

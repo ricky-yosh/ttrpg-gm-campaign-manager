@@ -1,0 +1,147 @@
+namespace desktop;
+
+// Posted pointer events on the trial window only. The driver cannot
+// supply coordinates, a tab, a destination or a campaign.
+priv fn drag_workspace_tab(w: ui.app.WindowSlot<u64,Msg>, release: bool, docking: bool) -> str
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let tabs = ui.key("root").child("arrangement").child("heading").index(13).child("tabs")
+    let grip = tabs.child(if docking { "tab-33" } else { "tab-17" })
+    let .Some(tabRect) = w.session.scene.rect_of(grip) else { fail issue("probe.drag-tab") }
+    let .Some(to) = w.session.scene.rect_of(layout_parent(8)) else { fail issue("probe.drag-map") }
+    let x = ((to.x + to.w * 0.5) * 16.0).to_i32()
+    let y = ((to.y + to.h * 0.9) * 16.0).to_i32()
+    if release {
+        post(w.sh,ui.engine.EV_UP,0,x,y)?
+        return if docking { "Dock below the map" } else { "Release over the map after Escape" }
+    }
+    let a = ((tabRect.x + tabRect.w * 0.5) * 16.0).to_i32()
+    let b = ((tabRect.y + tabRect.h * 0.5) * 16.0).to_i32()
+    post(w.sh,ui.engine.EV_MOVE,0,a,b)?
+    post(w.sh,ui.engine.EV_DOWN,0,a,b)?
+    post(w.sh,ui.engine.EV_MOVE,0,x,y)?
+    "Drag Records from ($a,$b) to ($x,$y in 1/16 pt)"
+}
+
+priv fn drag_tab_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = ui.key("root").child("arrangement")
+    let hint = root.child("drop").child("preview")
+    let moving = if name.starts_with("space-dock-") { 34u64 } else { 18u64 }
+    if name == "space-drag-preview" || name == "space-dock-preview" {
+        let .Some(p) = s.arrange.preview else { fail issue("probe.drag-preview") }
+        let .Some(map) = scene.rect_of(layout_parent(8)) else { fail issue("probe.drag-map") }
+        let .Some(header) = scene.rect_of(root.child("heading").index(6)) else { fail issue("probe.drag-title") }
+        let .Some(r) = scene.rect_of(hint) else { fail issue("probe.drag-hint") }
+        let difference = (r.y - header.y) - r.h
+        if !scene.is_dragging() || !p.pointer || !p.moved || p.split || p.request.whole ||
+            p.request.editor != moving || p.request.target != 6 || p.request.edge != .Some(gmlayout.Edge.Bottom) ||
+            difference < -1.0 || difference > 1.0 || r.x != map.x || r.w != map.w ||
+            r.bottom() != map.bottom() || r.y <= map.y || r.h <= 0.0 {
+            fail issue("probe.drag-bounds")
+        }
+    } else {
+        if layout_pending(s) || scene.rect_of(hint).is_some() { fail issue("probe.drag-hint-$name") }
+        // Escape cancels the application's drop. Rune still owns the
+        // depressed pointer until the matching Up, which must not dock.
+        let held = name == "space-drag-cancel"
+        if scene.is_dragging() != held { fail issue("probe.drag-capture-$name") }
+        workspace_field(scene,workspace_search(moving),4,name)?
+        if name == "space-dock-done" {
+            let .Some(map) = scene.rect_of(layout_parent(8)) else { fail issue("probe.dock-map") }
+            let .Some(tab) = scene.rect_of(layout_parent(moving)) else { fail issue("probe.dock-pane") }
+            let .Some(right) = scene.rect_of(layout_parent(15)) else { fail issue("probe.dock-other") }
+            if map.x != tab.x || map.w != tab.w || map.bottom() >= tab.y || tab.h <= 0.0 ||
+                map.h <= 0.0 || tab.right() > right.x { fail issue("probe.dock-box") }
+        }
+    }
+}
+
+// Only create ordinary peers. Search by the committed title and return
+// to the existing, off-strip tab without touching its private note.
+priv fn overflow_walk() -> WalkPhase {
+    let root = ui.key("root").child("arrangement")
+    let strip = root.child("heading").index(2).child("tabs")
+    let menu = root.child("choices")
+    let list = menu.child("list")
+    let steps: Vec<Interaction> = [.Resize(940,660)]
+    for _ in 0..7 {
+        steps.push(.Key('t',1))
+        steps.push(.Click(list.child("Records")))
+    }
+    steps.push(.Capture("space-over-hidden"))
+    steps.push(.Click(strip.child("more").child("action")))
+    steps.push(.Capture("space-over-list"))
+    steps.push(.Click(menu.child("filter")))
+    steps.push(.Type("midnight"))
+    steps.push(.Capture("space-over-found"))
+    steps.push(.Click(list.child("tab-3")))
+    steps.push(.Capture("space-over-return"))
+    WalkPhase { name:"space-overflow", actions:move steps }
+}
+
+priv fn overflow_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = ui.key("root").child("arrangement")
+    let strip = root.child("heading").index(2).child("tabs")
+    let picker = root.child("choices")
+    let items = picker.child("list")
+    let original = items.child("tab-3")
+    let target = strip.child("tab-3")
+    if name == "space-over-hidden" {
+        let more = strip.child("more").child("action")
+        if scene.control(more).is_none() || !scene.a11y.speak(more).contains("All 8 tabs") ||
+            scene.control(target).is_some() || scene.rect_of(target).is_some() { fail issue("probe.over-hidden") }
+    } else if name == "space-over-return" {
+        if layout_pending(s) || s.active != 4 || scene.rect_of(picker).is_some() ||
+            !scene.a11y.speak(target).contains("The Midnight Crossing") || scene.control(target).is_none() ||
+            gmforms.selected(s.forms) != "session:twelve" {
+            fail issue("probe.over-return")
+        }
+        workspace_field(scene,workspace_note(),19,name)?
+    } else {
+        let found = name == "space-over-found"
+        if !(s.arrange.panel is .Tabs(id) && id == 2) || scene.control(original).is_none() ||
+            !scene.a11y.speak(original).contains("The Midnight Crossing") ||
+            !scene.a11y.speak(original).contains("Unsaved changes") ||
+            scene.control(picker.child("filter")).is_none() || scene.control(target).is_some() {
+            fail issue("probe.over-list")
+        }
+        let first = s.layout.tree.panes[0]
+        for tab in first.tabs {
+            if tab.id != 3 && scene.control(items.child("tab-${tab.id}")).is_some() == found {
+                fail issue("probe.over-results")
+            }
+        }
+        if found && (s.arrange.filter.value != "midnight" || scene.focused() != picker.child("filter")) {
+            fail issue("probe.over-filter")
+        }
+    }
+}
+
+priv fn check_overflow(s: State, name: str, original: Option<gmlayout.Tree>) fails { contract.Problem } {
+    let .Some(t) = original.clone() else { fail issue("probe.over-capture") }
+    if t.current != 1 || t.panes[0].id != 2 || t.panes[0].tabs.len() != 8 ||
+        t.panes[0].tabs[0].editor != 4 || t.panes[0].tabs[0].id != 3 ||
+        t.panes[0].active != t.panes[0].tabs[7].editor { fail issue("probe.over-tabs") }
+    if name == "space-over-return" { t.panes[0].active = 4 }
+    if t != s.layout.tree || t.panes[0].active != s.active { fail issue("probe.over-tree-$name") }
+}
+
+// Compare the whole stored tree with the one allowed structural change.
+// Only the new pane and divider get IDs. The existing tab and editor move.
+priv fn check_dock(s: State, name: str, original: Option<gmlayout.Tree>) fails { contract.Problem } {
+    let .Some(t) = original.clone() else { fail issue("probe.dock-capture") }
+    if t.next != 35 || t.current != 5 || t.spaces.len() != 2 || t.panes.len() != 4 ||
+        t.panes[3].id != 13 || t.panes[3].tabs.len() != 2 || t.panes[3].tabs[1].id != 33 ||
+        t.panes[3].active != 34 || t.panes[3].tabs[1].editor != 34 ||
+        t.splits.len() != 2 || t.splits[0].first != 6 { fail issue("probe.dock-before") }
+    if name == "space-dock-done" {
+        let moving = t.panes[3].tabs[1].clone()
+        t.panes[3].tabs = [t.panes[3].tabs[0].clone()]
+        t.panes[3].active = 15
+        t.panes.push(gmlayout.Pane { id:35, active:34, tabs:[move moving] })
+        t.splits[0].first = 36
+        t.splits.push(gmlayout.Split { id:36, first:6, second:35, across:false })
+        t.spaces[1].active = 35
+        t.next = 37
+    }
+    if s.layout.tree != t { fail issue("probe.dock-tree-$name") }
+}

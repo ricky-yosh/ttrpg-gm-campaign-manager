@@ -98,15 +98,24 @@ test "mounted tabs retain the saved title and editor kind while private document
 }
 
 test "pane dividers have a full drag target and an aligned ratio in either direction" {
-    for across in [true, false] {
+    for edge in [gmlayout.Edge.Right, .Bottom, .Left, .Top] {
         let s = chrome_fixture(940.0, 600.0, 1.5)?
-        let edge = if across { gmlayout.Edge.Right } else { gmlayout.Edge.Bottom }
+        let across = edge is .Left | .Right
+        let earlier = edge is .Top | .Left
+        let originalPane = s.layout.tree.panes[0].clone()
         let cmds = ui.Cmds.new<Msg>()
         layout_update(mut s, .Split(edge), mut cmds)
         layout_update(mut s, .Accept, mut cmds)
         let before = s.layout.tree.clone()
-        assert before.splits.len() == 1
-        let id = before.splits[0].id
+        assert before.splits.len() == 1 && before.panes.len() == 2 && gmlayout.valid(before)
+        let split = before.splits[0]
+        let created = gmlayout.active(s.layout)
+        let destination = gmlayout.pane(s.layout, created)
+        assert created != originalPane.active && destination != originalPane.id
+        assert before.panes[0] == originalPane && split.across == across
+        assert split.first == (if earlier { destination } else { originalPane.id })
+        assert split.second == (if earlier { originalPane.id } else { destination })
+        let id = split.id
         let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
         defer scene.close()
         scene.prefer(.Instant)
@@ -117,6 +126,15 @@ test "pane dividers have a full drag target and an aligned ratio in either direc
         let _ = scene.step_with(s, mut sh, ui.OutlineText {}, command_view)
         let .Some(original) = scene.rect_of(handle) else { fail mismatch() }
         let .Some(parent) = scene.rect_of(root) else { fail mismatch() }
+        let .Some(prior) = scene.rect_of(layout_parent(originalPane.active)) else { fail mismatch() }
+        let .Some(added) = scene.rect_of(layout_parent(created)) else { fail mismatch() }
+        let first = if earlier { added } else { prior }
+        let second = if earlier { prior } else { added }
+        if across {
+            assert first.right() <= original.x && second.x >= original.right() && first.y == second.y
+        } else {
+            assert first.bottom() <= original.y && second.y >= original.bottom() && first.x == second.x
+        }
         assert (if across { original.w } else { original.h }) == 10.0
         assert scene.rect_of(readout).is_none() && scene.a11y.speak(handle).contains("50%")
         let x = original.x + (if across { 1.0 } else { original.w / 2.0 })

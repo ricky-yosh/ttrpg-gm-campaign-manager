@@ -45,6 +45,6 @@ images. The 22 Maximize frames here precede the later preedit checks.
 Independent visual review of `rail-{picker,create,icon}-25b.jpg` found
 the canvas context restored and the controls legible at 1180 × 760.
 
-J2-U.2 remains pending for nested splits, movement, overflow, cancellation,
-paused Live, assistive input and visible Mac comparison. Repeat with
+See [nested moves](nested26.md) and [docking and overflow](docking26.md) for later checks.
+Repeat with paused Live and assistive input using
 `scripts/test.sh --trial gm-visible --case workspace-path` on an awake Mac.

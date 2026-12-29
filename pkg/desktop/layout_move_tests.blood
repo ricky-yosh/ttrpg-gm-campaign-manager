@@ -1,0 +1,122 @@
+namespace desktop;
+
+priv fn type_before_move(mut s: State, mut scene: ui.Scene<Msg>, mut sh: ui.FakeShell) -> ui.Id {
+    let editor = s.active
+    let field = layout_parent(editor).child("workspace").child("forms").child("records")
+        .child("session:s").child("body").child("name").child("line/0")
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    scene.input_with(mut s,.Focus(field),command_view,command_input)
+    scene.input_with(mut s,.Commit { text:"AB", composed:false },command_view,command_input)
+    scene.input_with(mut s,.Key { key:.Left, mods:ui.Mods { shift:true } },command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    assert client.draft(s.c,editor,"session:s") is .Some(d) && d.local.contains("InnAB")
+    field
+}
+
+test "J2-U.2 removing a keyboard destination retires a queued Return without moving the dirty editor" {
+    let s = editor_pair()?
+    let held = hold_display(mut s)?
+    let editor = s.active
+    let other = gmlayout.editors(s.layout)[1]
+    let pane = gmlayout.pane(s.layout,other)
+    let root = ui.key("root").child("arrangement")
+    let moveMenu = root.child("move")
+    let next = moveMenu.child("target").child("next")
+    let accept = moveMenu.child("actions").child("accept")
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let field = type_before_move(mut s,mut scene,mut sh)
+    provide { routing.Native } { remember_origin(mut s,scene,field) }
+    let source = s.layout.tree.panes[0].clone()
+    let input = client.input(s.c,editor)
+    let drafts = s.c.drafts.clone()
+    assert drafts.len() == 1 && input.anchor == 5 && input.caret == 4 && source.active == editor
+    scene.input_with(mut s,.Key { key:.Char { ch:'m' }, mods:ui.Mods { cmd:true, opt:true } },command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    for destination in [source.id,pane] {
+        assert scene.focused() == next
+        scene.input_with(mut s,.Key { key:.Enter },command_view,command_input)
+        let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+        assert s.arrange.preview is .Some(p) && p.request.target == destination
+    }
+    for _ in 0..20 {
+        if scene.focused() == accept { break }
+        scene.input_with(mut s,.Key { key:.Tab },command_view,command_input)
+    }
+    assert scene.focused() == accept && scene.focus_visible()
+    let delayed: Option<Msg> = .None
+    scene.input_with(mut delayed,.Key { key:.Enter },{ _,mut v => command_view(s,mut v) },hold_prompt)
+    let .Some(reply) = delayed.take() else { fail mismatch() }
+    assert gmlayout.close(mut s.layout,other)
+    let after = s.layout.tree.clone()
+    let generation = s.layout.generation
+    assert after.panes.len() == 1 && after.panes[0] == source && after.splits.is_empty()
+    let cmds = ui.Cmds.new<Msg>()
+    on(mut s,move reply,mut cmds)
+    assert cmds.is_empty() && s.layout.tree == after && s.layout.generation == generation
+    // A fresh activation must also reject the expired target and
+    // return to the field. No other pane may be selected on its behalf.
+    scene.invalidate()
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    assert scene.focused() == accept
+    scene.input_with(mut s,.Key { key:.Enter },command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    assert !layout_pending(s) && scene.focused() == field && scene.field_route(field).is_some()
+    assert s.active == editor && s.layout.tree == after && s.layout.generation == generation
+    assert s.c.drafts == drafts && client.input(s.c,editor) == input && s.c.cache.cursor == 1
+    assert_held(s,mut held)
+}
+
+test "J2-U.2 pointer swaps a whole pane without splitting its tabs or disturbing the held display" {
+    let s = editor_pair()?
+    let editor = s.active
+    let board = gmlayout.editors(s.layout)[1]
+    let pane = gmlayout.pane(s.layout,editor)
+    let to = gmlayout.pane(s.layout,board)
+    assert gmlayout.add(mut s.layout,pane,gmlayout.Binding {})
+    assert gmlayout.activate(mut s.layout,editor)
+    materialize(mut s)
+    let held = hold_display(mut s)?
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let sh = ui.FakeShell {}
+    let field = type_before_move(mut s,mut scene,mut sh)
+    provide { routing.Native } { remember_origin(mut s,scene,field) }
+    let input = client.input(s.c,editor)
+    let drafts = s.c.drafts.clone()
+    let original = s.layout.tree.clone()
+    let expected = original.clone()
+    assert original.panes[0].tabs.len() == 2 && original.splits.len() == 1
+    assert original.splits[0].first == pane && original.splits[0].second == to
+    expected.splits[0].first = to
+    expected.splits[0].second = pane
+    let root = ui.key("root").child("arrangement")
+    let handle = root.child("heading").index(pane).child("tabs").child("tools").child("action")
+    let .Some(grip) = scene.rect_of(handle) else { fail mismatch() }
+    let .Some(record) = scene.rect_of(layout_parent(editor)) else { fail mismatch() }
+    let .Some(map) = scene.rect_of(layout_parent(board)) else { fail mismatch() }
+    assert scene.a11y.speak(handle).contains("Active pane actions and move")
+    let x = map.x + map.w / 2.0
+    let y = map.y + map.h / 2.0
+    scene.input_with(mut s,.Down { x:grip.x + grip.w / 2.0, y:grip.y + grip.h / 2.0 },command_view,command_input)
+    scene.input_with(mut s,.Move { x,y },command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    let .Some(p) = s.arrange.preview else { fail mismatch() }
+    let preview = root.child("drop").child("preview")
+    let .Some(bounds) = scene.rect_of(preview) else { fail mismatch() }
+    assert scene.is_dragging() && p.pointer && p.moved && p.request.whole && p.request.edge.is_none()
+    assert p.request.editor == editor && p.request.target == to && bounds.contains(x,y)
+    assert s.layout.tree == original && s.c.drafts == drafts && client.input(s.c,editor) == input
+    assert_held(s,mut held)
+    scene.input_with(mut s,.Up { x,y },command_view,command_input)
+    let _ = scene.step_with(s,mut sh,ui.OutlineText {},command_view)
+    assert !scene.is_dragging() && !layout_pending(s) && scene.rect_of(preview).is_none()
+    assert s.layout.tree == expected && s.active == editor && gmlayout.valid(s.layout.tree)
+    assert scene.rect_of(layout_parent(editor)) == .Some(map) && scene.rect_of(layout_parent(board)) == .Some(record)
+    assert scene.focused() == field && scene.field_route(field).is_some()
+    assert s.c.drafts == drafts && client.input(s.c,editor) == input && s.c.cache.cursor == 1
+    assert_held(s,mut held)
+}

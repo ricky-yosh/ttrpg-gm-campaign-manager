@@ -104,7 +104,8 @@ Use `--case record-fields` for [two keyboard choices and a restart](../../PROGRE
 Use `--case record-review` to [walk Records](#visible-private-editing)
 through the release owner on Linux. The test-only window runs headless.
 Use `--case workspace-path` for [Prep and the four navigation edges](../../PROGRESS/workspace-path25.md),
-then [nested splits, moves, cancellation and focus after close](../../PROGRESS/nested26.md).
+then [nested moves and focus after close](../../PROGRESS/nested26.md),
+[drag, release and overflow](../../PROGRESS/docking26.md).
 Use `--case link-return` for [two unsaved drafts and Back](../../PROGRESS/read-card25.md#open-the-parked-draft).
 Use `--case maximize` for [the split and CLI move](../../PROGRESS/maximize25.md).
 Use `--case map-note` for [one draft beside Map and in Records](../../PROGRESS/map-note26.md).
@@ -237,7 +238,8 @@ Keep [native keyboard, VoiceOver and other conflict paths](../../docs/architectu
 separate.
 
 Use `--case workspace-path` for the [same World and Prep walk](../gm/workspace_walk.blood).
-Check [selection on move and close](../../PROGRESS/nested26.md) in the visible window.
+Check [selection on move and close](../../PROGRESS/nested26.md) and the
+[drop target before and after Escape](../../PROGRESS/docking26.md) in the visible window.
 Use `--case maximize` for [Maximize and Restore Layout](../gm/maximize_walk.blood).
 Compare the Map, notes, zoom focus and quiet cue with [UX-13](../../docs/design/ux-workspaces.md#ux13).
 Repeat [independently with native fullscreen](../../docs/architecture/workspace-checks.md#workspace-changes).

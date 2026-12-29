@@ -50,5 +50,4 @@ The clip holds observed frames until the next capture. It cannot show
 every animation frame. The keyboard picker differs from the direct
 drag previews in [UX-10–12](../docs/design/ux-workspaces.md#ux10).
 The synthetic thumbnail differs from the illustrated reference.
-Check pointer cancellation, target loss and [tab overflow](../docs/design/ux-workspaces.md#ux61)
-separately. Native Mac fidelity and accessibility remain open.
+See the later [pointer, target loss and tab overflow checks](docking26.md). Native Mac fidelity and accessibility remain open.

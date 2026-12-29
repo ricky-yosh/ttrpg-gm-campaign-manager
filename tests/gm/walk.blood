@@ -12,6 +12,8 @@ priv enum Interaction {
     Confirm(ui.Id,u64)
     ConfirmKey(ui.Id,u64)
     Hover(ui.Id)
+    DragTab(bool)
+    DockTab(bool)
     ReconnectCard(ui.Id)
     VisitCard(ui.Id,bool)
     TabTo(ui.Id)
@@ -145,6 +147,8 @@ priv fn send_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, action: Interac
     defer r.restore_slot(index, move w)
     match action {
         .Click(id) => pointer(w, id, true)?
+        .DragTab(release) => drag_workspace_tab(w,release,false)?
+        .DockTab(release) => drag_workspace_tab(w,release,true)?
         .PlanButton(label) => {
             let button = plan_button(w.session.scene,label)?
             if button.is_none() { fail issue("probe.plan-missing-$label") }
@@ -644,6 +648,8 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
     let camera: Option<gmmap.Bookmark> = .None
     let split: Option<SplitWitness> = .None
     let nested: Option<gmlayout.Tree> = .None
+    let overflow: Option<gmlayout.Tree> = .None
+    let dock: Option<gmlayout.Tree> = .None
     for i in 0..phases.len() {
         let phase = phases[i]
         let method = "window.${phase.name}"
@@ -722,7 +728,11 @@ priv fn run_walk(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmda
                 if name == "space-again" && camera != .Some(gmmap.bookmark(s.board)) { fail issue("probe.workspace-camera") }
                 if name == "space-nest-tab" { nested = .Some(s.layout.tree.clone()) }
                 if name.starts_with("space-move-") { expect_transfer(s,sample,nested)? }
-                if (name == "space-nest-across" || name == "space-nest-cancel") &&
+                if name == "space-over-hidden" { overflow = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-over-") { check_overflow(s,name,overflow)? }
+                if name == "space-dock-ready" { dock = .Some(s.layout.tree.clone()) }
+                if name.starts_with("space-dock-") { check_dock(s,name,dock)? }
+                if (name == "space-nest-across" || name == "space-nest-cancel" || name.starts_with("space-drag-")) &&
                     nested != .Some(s.layout.tree.clone()) { fail issue("probe.workspace-moved-$name") }
             }
             if name.starts_with("link-") {
