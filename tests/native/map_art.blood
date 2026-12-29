@@ -297,6 +297,57 @@ priv fn admit_source(mut t: Trial, mut versions: J, id: str, previous: str, byte
     assert read_bytes("${t.path}/assets/$digest") == canonical
 }
 
+// Compare every row, including the unrelated pin, token, fog and locked
+// Roads. A placement stores coordinates, its parent owns membership.
+priv fn nested_market(mut t: Trial, mut versions: J, before: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let start = decimal(t.editor.get("state.head").text("revision"))
+    let inside = on_mill("layer:yard")
+    let children = words(["layer:mill","layer:a"])
+    let name = "Courtyard"
+    let create = inside.s("name",name).put("children",children)
+    art_step(mut t,mut versions,"layer.group","yard",create,["layer:g"])
+    let yard = create.without(["id"]).s("kind","group").put("shown",flag(true))
+        .put("locked",flag(false)).put("eligible",flag(false))
+    let market = before.get("layer:g")
+    let target = market.put("children",words(["layer:yard","layer:b"]))
+    let grouped = before.put("layer:g",target).put("layer:yard",yard)
+    assert art_rows(mut t) == grouped
+    let red = before.get("placement:red")
+    assert red.text("source") == "source:red" && red.num("x") == 8 && red.num("y") == 8
+    let shift = on_mill("placement:red").s("parent","layer:a")
+    let guards: Vec<str> = ["layer:g","layer:yard","layer:mill","source:red"]
+    let stale = art_request(t,versions,"shift-held",shift,guards)
+    art_step(mut t,mut versions,"layer.lock","yard-lock",inside,["layer:g"])
+    let locked = art_request(t,versions,"shift-locked",shift,guards)
+    let scope = art_grant("placement.transfer",locked,grouped,"")
+    let granted = t.control.call("access.grant",scope)
+    let proof = granted.get("binding")
+    let _ = audit_cli(t,art_alias("placement.transfer",locked,t.root),proof.raw(),
+        strings(proof.get("capabilities")),"access.denied")
+    let _ = t.control.call("access.revoke",granted.only(["caller"]))
+    assert art_rows(mut t) == grouped.put("layer:yard",yard.put("locked",flag(true)))
+    art_step(mut t,mut versions,"layer.unlock","yard-unlock",inside,["layer:g"])
+    t.editor.deny("placement.transfer",stale,"conflict.version")
+    assert art_rows(mut t) == grouped
+    art_step(mut t,mut versions,"placement.transfer","shift",shift,guards)
+    let moved = grouped.put("layer:mill",before.get("layer:mill").put("children",words([])))
+        .put("layer:a",before.get("layer:a").put("children",words(["placement:red"])))
+    assert art_rows(mut t) == moved
+    let carried: Vec<str> = ["layer:g","layer:mill","layer:a"]
+    art_step(mut t,mut versions,"layer.reorder","yard-last",inside.s("after","layer:b"),carried)
+    assert art_rows(mut t) == moved.put("layer:g",market.put("children",words(["layer:b","layer:yard"])))
+    art_step(mut t,mut versions,"layer.reorder","yard-first",inside,carried)
+    assert art_rows(mut t) == moved
+    let back = shift.s("parent","layer:mill")
+    art_step(mut t,mut versions,"placement.transfer","shift-back",back,["layer:g","layer:yard","layer:a","source:red"])
+    assert art_rows(mut t) == grouped
+    art_step(mut t,mut versions,"layer.ungroup","yard-remove",inside,carried)
+    assert art_rows(mut t) == before
+    let finish = decimal(t.editor.get("state.head").text("revision"))
+    assert finish == start + 8 * 3
+    event("nested-market",obj().n("x",red.num("x")).n("y",red.num("y")).n("start",start).n("finish",finish))
+}
+
 priv fn mill_layers(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.sys.Env } {
     let roads = on_mill("layer:roads")
     let mill = on_mill("layer:mill")
@@ -327,6 +378,7 @@ priv fn mill_layers(mut t: Trial, mut versions: J) needs { OS, std.sys.Fs, std.s
     let shown = art_rows(mut t)
     assert shown.get("layer:g").yes("shown") && !shown.get("layer:b").yes("shown")
     assert shown.get("layer:roads").yes("locked") && shown.get("layer:g").get("children") == children
+    nested_market(mut t,mut versions,shown)
     let change = on_mill("placement:red").n("x",9).n("y",8)
     let path: Vec<str> = ["layer:g","layer:mill","source:red"]
     let pending = art_request(t,versions,"prior",change,path)
