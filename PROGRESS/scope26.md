@@ -19,7 +19,11 @@ checks directly open. The other eleven are Q03, Q05, Q09, Q14, Q16
 and Q54–59. The separate six manual rows include generated exploration
 as well as physical tests. Mac execution by itself cannot close them.
 
-## Where the 20 pending cases are
+Since this snapshot the [J2-S.10 trial](prepared26.md) was added.
+The numbered cases now split into 76 implemented, 19 pending and
+16 manual. The requirement totals and the 22 are unchanged.
+
+## Where the 20 pending cases were
 
 - Eight for [layers and terrain](../docs/architecture/map-art-checks.md),
   [transparent sources](../docs/architecture/source-art.md) and

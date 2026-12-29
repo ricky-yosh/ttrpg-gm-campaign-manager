@@ -24,6 +24,7 @@ Start with [Blood 0.0.26](blood26.md), the [joined results](joined26.md) and [re
 | Can a new brush alter a saved copy? | [Texture replacement](brush-copy25.md) |
 | Can a retrace change a saved tile? | [Stroke oracle](stroke25.md) |
 | Can overpainting clear private input? | [Terrain at a tile boundary](seam25.md) |
+| Can a prepared CLI edit overwrite a concurrent rename? | [Reconcile and retry](prepared26.md) |
 | Which change did the GM approve? | [Header](reversal-window25.md) · [Plans](plan-reversal25.md) |
 | How does a short Map show a private review? | [Plans inspector](plan-inspector25.md) |
 | Does Undo restore a stale review? | [Watermill publication and private layers](layers25.md) |
