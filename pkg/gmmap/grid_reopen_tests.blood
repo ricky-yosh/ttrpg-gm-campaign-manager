@@ -1,0 +1,17 @@
+namespace gmmap;
+
+test "J1-G.3 a truncated image cannot create or replace a map after a previous pick" {
+    let f = fixture()?
+    assert update(mut f.s, mut f.c, f.ctx, .Pick)? is .PickImage
+    let pending = Imported { digest: std.text.repeat("a", 64), width: 8, height: 8 }
+    reply(mut f.s, gmview.Reply { method: "image.import", value: std.json.encode(pending) })?
+    assert f.s.imported.is_some()
+    assert update(mut f.s, mut f.c, f.ctx, .Pick)? is .PickImage
+    let truncated = std.bytes.of_str("P6\n2 2\n255\nabcdefghijk")
+    let .Err(problem) = try artwork.decode(truncated) else { fail invalid() }
+    reply(mut f.s, gmview.Reply { method: "image.import", error: problem.kind })?
+    assert f.s.imported.is_none() && f.s.status.contains("readable")
+    assert (try update(mut f.s, mut f.c, f.ctx, .Create)).is_err()
+    assert (try update(mut f.s, mut f.c, f.ctx, .Replace)).is_err()
+    assert f.c.drafts.is_empty() && f.c.cache.cursor == 1 && selected(f.s) == "map:m"
+}
