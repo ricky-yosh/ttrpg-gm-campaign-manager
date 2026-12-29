@@ -1,0 +1,157 @@
+namespace trial;
+
+// J1-M.10. Reuse the same pixels and deliberately repeat IDs in the
+// second campaign. Only the local ordinary CLI edits the drawings.
+priv fn uses_request(mut t: Trial, key: str, change: J, depends: Vec<str>) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = t.snapshot()
+    let guards = obj()
+    for id in depends {
+        guards = guards.s(id,if rows.has(id) { rows.get(id).text("version") } else { "0" })
+    }
+    mutation(t.binding,key,guards).merge(change)
+}
+
+// Expected changed identities are independent of request dependencies.
+priv fn uses_receipt(key: str, revision: u64) -> J {
+    let changed: Vec<str> = match key {
+        "bank" => ["layer:bank","linkslayer:bank","linksmap:shore","stack:shore"]
+        "on-bank" => ["layer:bank","linksplacement:bank","linkssource:red","placement:bank"]
+        "twin" => ["layer:mill","linksplacement:copy","linkssource:red","placement:copy"]
+        "slide" => ["placement:copy"]
+        "switch" => ["layer:a","layer:mill","linksplacement:copy","placement:copy"]
+        "hide" | "undo-order" | "redo-order" | "show" => ["layer:a"]
+        "remove-copy" | "restore-copy" => ["layer:a","linksplacement:copy","linkssource:red","placement:copy"]
+        _ => { assert false; [] }
+    }
+    obj().s("key",key).s("revision","$revision").put("undoable",flag(true)).put("versions",guards(changed,"$revision"))
+}
+
+priv fn uses_edit(mut t: Trial, method: str, key: str, change: J, depends: Vec<str>, revision: u64)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = uses_request(mut t,key,change,depends)
+    let receipt = t.cli(method,request)
+    assert receipt == uses_receipt(key,revision)
+    assert t.cli(method,request) == receipt && t.data.call("receipt.get",by_key(key)).get("receipt") == receipt
+    assert t.data.get("state.head").text("revision") == "$revision"
+    event("art-use",receipt.s("method",method))
+}
+
+priv fn uses_red(x: u64, y: u64) -> J {
+    point(x,y).s("source","source:red").put("eligible",flag(false))
+}
+
+priv fn seed_uses(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let _ = mill_records(mut t)
+    let white = asset(256,128,"ffffff")
+    let shore = extent(256,128).s("name","Shore").s("image",white.digest).n("fogWidth",2).n("fogHeight",2)
+    let edit = seed_edit(t.binding,"shore",obj().put("map:shore",shore))
+    assert t.cli("campaign.edit",edit).text("revision") == "11"
+    let layer = by_id("layer:bank").s("map","map:shore").s("name","Bank").s("kind","artwork")
+    uses_edit(mut t,"layer.create","bank",layer,["map:shore","stack:shore","layer:bank"],12)
+    let across = by_id("placement:bank").s("map","map:shore").s("parent","layer:bank").s("source","source:red")
+    uses_edit(mut t,"placement.place","on-bank",across.merge(point(32,48)),
+        ["map:shore","stack:shore","layer:bank","placement:bank","source:red"],13)
+    let copy = on_mill("placement:copy").s("parent","layer:mill").s("source","placement:red")
+    uses_edit(mut t,"placement.duplicate","twin",copy.merge(point(80,40)),
+        ["map:mill","stack:mill","layer:mill","placement:copy","placement:red","source:red"],14)
+    let start = t.state()
+    let rows = start.get("rows")
+    assert rows.get("placement:red").get("body") == uses_red(8,8)
+    assert rows.get("placement:bank").get("body") == uses_red(32,48)
+    assert rows.get("placement:copy").get("body") == uses_red(80,40)
+    assert rows.get("layer:mill").get("body").get("children") == words(["placement:copy","placement:red"])
+    assert rows.get("layer:bank").get("body").get("children") == words(["placement:bank"])
+    assert rows.get("stack:shore").get("body").get("children") == words(["layer:bank"])
+    assert rows.get("stack:mill").get("body").get("children") == words(["layer:mill","layer:roads","layer:a","layer:b"])
+    assert rows.get("layer:roads").get("body").yes("locked")
+    assert rows.get("source:red").get("body").text("digest") == asset(16,16,"ff0000").digest
+    start
+}
+
+// The only changing link guards are the copy (transfer and removal)
+// and the source (removal). Require exact versions for every peer row.
+priv fn uses_check(mut t: Trial, start: J, version: u64, shown: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = start.get("rows")
+    let mill = rows.get("layer:mill").get("body").put("children",words(["placement:red"]))
+    let leaf = rows.get("layer:a").get("body").put("shown",flag(shown))
+    if version != 21 { leaf = leaf.put("children",words(["placement:copy"])) }
+    let copy = if version == 21 { json("null") } else { uses_red(85,44) }
+    let placed = if version < 21 { "16" } else { "$version" }
+    let linked = if version < 21 { "14" } else { "$version" }
+    let expected = rows.put("layer:mill",row("layer:mill",mill).s("version","16"))
+        .put("layer:a",row("layer:a",leaf).s("version","$version"))
+        .put("placement:copy",row("placement:copy",copy).s("version",placed))
+        .put("linksplacement:copy",row("linksplacement:copy",obj()).s("version",placed))
+        .put("linkssource:red",row("linkssource:red",obj()).s("version",linked))
+    assert t.snapshot() == expected
+}
+
+priv fn uses_files(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let files = obj()
+    for image in [asset(16,16,"ff0000"),asset(32,4,"0000ff"),asset(256,128,"ffffff")] {
+        files = files.n(image.digest,image.size)
+        image.check(mut t.data,0)
+    }
+    assert inventory(t.path) == files
+    files
+}
+
+priv fn placement_uses_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,false)
+    let start = seed_uses(mut t)
+    let files = uses_files(mut t)
+    let other = start_trial(nested(root,"independent"),.Lab,false)
+    let second = seed_uses(mut other)
+    assert second.get("rows") == start.get("rows") && uses_files(mut other) == files
+    for id in ["campaign","epoch"] { assert second.get("head").text(id) != start.get("head").text(id) }
+    assert other.stop().is_empty()
+    let fixed = snapshot_files(other.path)
+
+    let copy = on_mill("placement:copy")
+    let guard: Vec<str> = ["map:mill","stack:mill","placement:copy","source:red","layer:mill"]
+    uses_edit(mut t,"placement.move","slide",copy.merge(point(85,44)),guard,15)
+    let moved = row("placement:copy",uses_red(85,44)).s("version","15")
+    assert t.snapshot() == start.get("rows").put("placement:copy",moved)
+    guard.push("layer:a")
+    uses_edit(mut t,"placement.transfer","switch",copy.s("parent","layer:a"),guard,16)
+    uses_check(mut t,start,16,true)
+    uses_edit(mut t,"layer.hide","hide",on_mill("layer:a"),["map:mill","stack:mill","layer:a"],17)
+    uses_check(mut t,start,17,false)
+    mill_turn(mut t,"undo","hide","18")
+    assert t.data.call("receipt.get",by_key("undo-order")).get("receipt") == uses_receipt("undo-order",18)
+    uses_check(mut t,start,18,true)
+    mill_turn(mut t,"redo","undo-order","19")
+    assert t.data.call("receipt.get",by_key("redo-order")).get("receipt") == uses_receipt("redo-order",19)
+    uses_check(mut t,start,19,false)
+    let saved = t.state()
+    let _ = t.reopen(saved,false)
+    uses_check(mut t,start,19,false)
+    let removal: Vec<str> = ["map:mill","stack:mill","placement:copy","source:red","layer:a"]
+    let blocked = uses_request(mut t,"while-hidden",copy,removal)
+    let before = t.state()
+    let _ = t.refuse("placement.detach",blocked,"access.denied")
+    assert t.state() == before && t.data.call("receipt.get",by_key("while-hidden")).get("receipt").value.is_null()
+    uses_edit(mut t,"layer.show","show",on_mill("layer:a"),["map:mill","stack:mill","layer:a"],20)
+    uses_check(mut t,start,20,true)
+    uses_edit(mut t,"placement.detach","remove-copy",copy,removal,21)
+    uses_check(mut t,start,21,true)
+    collect(mut t,0,files)
+    let reverse = reversal(t,"restore-copy","remove-copy")
+    let undo = t.cli("history.undo",reverse)
+    assert undo == uses_receipt("restore-copy",22)
+    history_replay(mut t,"history.undo",reverse,undo)
+    uses_check(mut t,start,22,true)
+    let restored = t.state()
+    assert t.stop().is_empty() && snapshot_files(other.path) == fixed
+    t.mode = .Release
+    t.launch()
+    assert t.state() == restored.put("stacks",empty_history()) && uses_files(mut t) == files
+    uses_check(mut t,start,22,true)
+    assert t.stop().is_empty()
+    other.mode = .Release
+    other.launch()
+    assert other.state() == second.put("stacks",empty_history()) && uses_files(mut other) == files
+    assert other.stop().is_empty()
+    event("copies-reopen",obj().n("original",22).n("independent",14).n("files",files.len()))
+}

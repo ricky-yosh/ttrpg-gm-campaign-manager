@@ -351,6 +351,7 @@ priv fn media_roundtrip(root: str, name: str) needs { OS, std.sys.Fs, std.sys.En
 
 priv fn media_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
     if name == "alpha-overlap" { overlap_trial(root); return }
+    if name == "asset-uses" { placement_uses_trial(root); return }
     if name == "png" || name == "jpeg" || name == "ppm" {
         media_roundtrip(root,name)
         return

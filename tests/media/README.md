@@ -17,6 +17,8 @@ See the [runner](../native/README.md) for alternate binary directories.
 Each case creates its own disposable package.
 The remaining [Python helpers](trial.py) support the [Mac incident comparison](../native/mac-comparison.md).
 
+- Use `--case asset-uses` to [reopen independent placements](../../PROGRESS/asset-uses26.md)
+  after transfer, hide, reversals, detachment and collection in two disposable campaigns.
 - Transfer a 4096 × 2048 P6 image in 97 chunks. Reject malformed, oversized,
   reordered and cross-connection requests. Compare every byte and verify
   that no campaign revision changed.

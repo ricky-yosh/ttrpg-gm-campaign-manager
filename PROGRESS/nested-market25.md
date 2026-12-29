@@ -30,6 +30,6 @@ records the measured head before and after the sequence.
 The [joined run](inspect29.md#what-passed-together) repeated both cases in
 `gm-join25/build/evidence/native/run-r831Pr5f`.
 
-J1-M.10–11 and J2-S.11 remain open. Compare independent uses on two
-maps and a second synthetic campaign, gesture hit tests, recovery,
-reversal rights and the [mounted checks](layers25.md) separately.
+J1-M.10–11 and J2-S.11 remain open. A later [independent copy trial](asset-uses26.md)
+uses two maps and a second synthetic campaign. Compare gesture hit tests,
+recovery, reversal rights and the [mounted checks](layers25.md) separately.
