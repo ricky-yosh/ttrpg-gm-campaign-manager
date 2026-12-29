@@ -4,7 +4,7 @@ priv fn hidden_shell(_s: State, mut sh: ui.app.Shell<u64, Msg>) {
     for i in 1..=2 {
         sh.window_with(i, "Campaign GM", ui.app.WindowSpec {
             kind: .Standard {
-                initial_size: ui.app.Size.new(620.0, 540.0),
+                initial_size: ui.Size.new(620.0, 540.0),
                 visible: false, close: .Ask,
             },
             capacity: 128, screen_share_private: true,

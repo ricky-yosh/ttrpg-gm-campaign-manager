@@ -50,7 +50,7 @@ priv fn local(mut a: Fixture, move msg: Msg) fails { contract.Problem } {
 }
 
 priv fn type_text(key: str, text: str) -> Msg {
-    .Edit { key: key.clone(), change: ui.FieldChange { operation: .Paste, selection: ui.FieldSelection {}, text: text.clone() } }
+    .Edit { key: key.clone(), change: ui.FieldChange { operation: .Paste, selection: ui.doc.Selection {}, text: text.clone() } }
 }
 
 priv fn command(mut a: Fixture, move msg: Msg) -> contract.Edit fails { contract.Problem } {

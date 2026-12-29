@@ -121,12 +121,12 @@ test "puzzle close explains a missing name and preserves the draft through Cance
     let cmds = ui.Cmds.new<Msg>()
     open_puzzle_setup(mut s)
     on(mut s, .Native(origin, .Puzzle(.Change { field: .Clue, change: ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection {}, text: "Private clue",
+        operation: .Type, selection: ui.doc.Selection {}, text: "Private clue",
     } })), mut cmds)
     puzzle_close_prompt(mut s, editor, "Enter a setup name")
     assert accepts(s, origin) && s.c.drafts.is_empty() && !gmpuzzle.dirty_for(s.puzzle, 4)
     on(mut s, .Native(origin, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection {}, text: "Gate",
+        operation: .Type, selection: ui.doc.Selection {}, text: "Gate",
     } })), mut cmds)
     puzzle_close_prompt(mut s, editor, "")
     let .Some(save) = s.ordinary.take() else { assert false; return }
@@ -326,7 +326,7 @@ test "Close during an unsent Finish keeps the last confirmed turn and a separate
     let cmds = ui.Cmds.new<Msg>()
     open_puzzle_setup(mut s)
     on(mut s, .Native(main, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection {}, text: "Sibling",
+        operation: .Type, selection: ui.doc.Selection {}, text: "Sibling",
     } })), mut cmds)
     let save = gmpuzzle.draft_choice(s.c, main.editor)
     on(mut s, .Native(main, .Puzzle(.SaveSetup(save))), mut cmds)
@@ -619,7 +619,7 @@ priv fn open_named_setup(mut s: State) {
     let cmds = ui.Cmds.new<Msg>()
     open_puzzle_setup(mut s)
     on(mut s, .Native(origin, .Puzzle(.Change { field: .Name, change: ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection {}, text: "Gate",
+        operation: .Type, selection: ui.doc.Selection {}, text: "Gate",
     } })), mut cmds)
     assert gmpuzzle.can_save_close(s.puzzle, origin.editor)
 }
@@ -871,14 +871,14 @@ test "a quit decision cannot discard a plan edited before it was parked" {
     on(mut s, .Native(map, .Authoring), mut cmds)
     on(mut s, .Native(map, .Plan(.Tool("New building"))), mut cmds)
     on(mut s, .Native(map, .Plan(.Edit {
-        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "Mill" },
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "Mill" },
     })), mut cmds)
     assert s.active == map.editor && plan_dirty(s, map.editor) && s.c.drafts.is_empty()
     on(mut s, .Close, mut cmds)
     let old = delayed_prompt(s, "close")?
     let serial = client.draft_serial(s.c)
     on(mut s, .Native(map, .Plan(.Edit {
-        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "West Mill" },
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "West Mill" },
     })), mut cmds)
     assert client.draft_serial(s.c) > serial
     assert gmlayout.activate(mut s.layout, record) && editor_activate(mut s, record)
@@ -1047,7 +1047,7 @@ test "a detached puzzle owns its replies and result while a sibling keeps its un
     let prior = ui.View.empty<Msg>(s.width, s.height)
     draw(1, s, mut prior)
     on(mut s, .Native(returned, .Puzzle(.Edit(ui.FieldChange {
-        operation: .Type, selection: ui.FieldSelection {}, text: "Updated ",
+        operation: .Type, selection: ui.doc.Selection {}, text: "Updated ",
     }))), mut cmds)
     old_close_ignored(mut s, editor, prior)
     on(mut s, .Cancel, mut cmds)

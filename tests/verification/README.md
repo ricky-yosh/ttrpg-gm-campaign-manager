@@ -1,6 +1,6 @@
 # Presenter model checks
 
-Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.25 source](https://github.com/anomalyco/blood/tree/427981f4d5a53da52eaa1f70b75170bd23c2de46).
+Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.26 source](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d).
 
 ```sh
 scripts/verify-models.sh --focused
@@ -15,7 +15,8 @@ The script uses `build/blood-src` unless `BLOOD_SRC` selects another copy of
 the same release. It checks the [pinned compiler](../../scripts/blood) and the SHA-256
 of every copied upstream file, disables verdict caches and runs a temporary
 workspace. The [pin list](verify.sha256) includes the SDK test sources
-required by the native `pkg/verify` batch. Only `pkg/verification` supplies
+required by the native `pkg/verify` batch. Keep `internal/lib.blood` under
+`internal/` when copying the package. Only `pkg/verification` supplies
 Campaign GM model cases. Production manifests have no dependency on the tests or
 `pkg/verify`. Retain its output with the commit under test.
 

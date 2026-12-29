@@ -423,8 +423,8 @@ priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     for h in s.hosts.entries {
         if h.phase == .Retired || h.phase == .Unavailable { continue }
         let main = h.id == 1
-        let initial = if main { ui.app.Size.new(1180.0, 760.0) } else { ui.app.Size.new(640.0, 680.0) }
-        let minimum = if main { ui.app.Size.new(940.0, 600.0) } else { ui.app.Size.new(400.0, 420.0) }
+        let initial = if main { ui.Size.new(1180.0, 760.0) } else { ui.Size.new(640.0, 680.0) }
+        let minimum = if main { ui.Size.new(940.0, 600.0) } else { ui.Size.new(400.0, 420.0) }
         let t = ticket(s, h.id, h.editor)
         sh.window_with(h.id, if main { "Campaign GM" } else { "Campaign GM · Private editor" }, ui.app.WindowSpec {
             kind: .Standard {

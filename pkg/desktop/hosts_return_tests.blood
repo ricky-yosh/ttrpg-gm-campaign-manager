@@ -3,7 +3,7 @@ namespace desktop;
 priv fn pin_at_home(mut s: State, owner: Ticket) {
     let cmds = ui.Cmds.new<Msg>()
     on(mut s, .Native(owner, .Find), mut cmds)
-    let change = ui.FieldChange { operation:.Paste, selection:ui.FieldSelection {}, text:"Agent Activity" }
+    let change = ui.FieldChange { operation:.Paste, selection:ui.doc.Selection {}, text:"Agent Activity" }
     on(mut s, .Native(owner, .Query(move change)), mut cmds)
     on(mut s, .Native(owner, .Run), mut cmds)
     on(mut s, .Native(owner, .Panel(s.space, .Pin(true))), mut cmds)

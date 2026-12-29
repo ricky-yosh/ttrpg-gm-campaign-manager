@@ -184,7 +184,7 @@ test "an agent offer never changes a field or enters a review without selection"
     let s = open()
     let _ = update(mut s, mut c, context(), .Tool("New building"))?
     let _ = update(mut s, mut c, context(), .Edit {
-        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "宿屋" },
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "宿屋" },
     })?
     let offer = structure.Offer {
         id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", version: "1", digest: "digest", map: "map:m", expiresMs: 150, affected: ["scene:m"],
@@ -206,7 +206,7 @@ test "a late scoped search cannot offer assets from the previous plot" {
     let query = request(mut s, mut c, .Search, "assets.find")?
     assert decode<structure.Search>(query)?.site == "mill"
     let _ = update(mut s, mut c, context(), .Edit {
-        id: "Site", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "new" },
+        id: "Site", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "new" },
     })?
     reply(mut s, gmview.Reply { method: "assets.find", value: r#"{"candidates":[]}"# })?
     assert s.hits.is_none() && s.pending.is_none()

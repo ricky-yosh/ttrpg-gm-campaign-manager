@@ -110,6 +110,15 @@ EOF
     gm|gm-visible|gm-offscreen)
         cp "$root/workspace.blood" .
         cp -R "$root/pkg/." pkg/
+        # The walks decode typed pins and gestures in ordinary modules of
+        # this disposable target. Keep maps test-only in the shipped desktop.
+        file=pkg/desktop/package.blood
+        test "$(grep -c '^    test_deps: .*Dep { name: "maps" }, ' "$file")" -eq 1
+        sed '/^    test_deps:/s/Dep { name: "maps" }, //
+/^    deps: /a\
+        Dep { name: "maps" },
+' "$file" >staged.blood
+        mv staged.blood "$file"
         mkdir cmd/gm
         cp "$root/cmd/gm/package.blood" "$root/tests/gm/main.blood" cmd/gm/
         cp "$root/tests/gm/records.blood" pkg/desktop/smoke_records.blood

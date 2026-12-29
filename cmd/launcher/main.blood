@@ -67,8 +67,8 @@ priv fn finder() -> Option<Request> needs { Finder } fails { contract.Problem } 
 priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
     sh.window_with(1, "Campaign GM", ui.app.WindowSpec {
         kind: .Standard {
-            initial_size: ui.app.Size.new(620.0, 540.0),
-            min: .Some(ui.app.Size.new(500.0, 360.0)),
+            initial_size: ui.Size.new(620.0, 540.0),
+            min: .Some(ui.Size.new(500.0, 360.0)),
             visible: s.visible, close: .Ask,
         },
         screen_share_private: true, theme: gmstyle.window_theme(),

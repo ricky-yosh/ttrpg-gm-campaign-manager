@@ -24,7 +24,7 @@ priv fn install(mut c: client.State, setup: model.PuzzleSetup, version: str) {
 priv fn saved() -> puzzle.Saved { puzzle.Saved { setup: "puzzlesetup:g", version: "1" } }
 
 priv fn type_text(field: Field, text: str) -> Msg {
-    .Change { field, change: ui.FieldChange { operation: .Type, selection: ui.FieldSelection {}, text: text.clone() } }
+    .Change { field, change: ui.FieldChange { operation: .Type, selection: ui.doc.Selection {}, text: text.clone() } }
 }
 
 test "editing a private setup saves just that setup and only a matching receipt clears it" {

@@ -28,10 +28,10 @@ fi
 
 work=$(mktemp -d /tmp/cgm-verify.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/pkg/verify" "$work/pkg/verification"
+mkdir -p "$work/pkg/verify/internal" "$work/pkg/verification"
 checksums="$root/tests/verification/verify.sha256"
 while read -r _digest file; do
-    cp "$source/pkg/verify/$file" "$work/pkg/verify/"
+    cp "$source/pkg/verify/$file" "$work/pkg/verify/$file"
 done < "$checksums"
 (cd "$work/pkg/verify" && checksum -c "$checksums" >/dev/null)
 for dep in contract presenter; do

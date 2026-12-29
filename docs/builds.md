@@ -66,7 +66,7 @@ Keep `campaign-owner` beside `campaign` so the CLI can start it. Follow the
 [guarded editing examples](../cmd/campaign/README.md#edit-with-version-checks)
 on disposable data. Linux ARM64 remains a local headless development target.
 
-The pinned [Rune package](https://github.com/anomalyco/blood/blob/427981f4d5a53da52eaa1f70b75170bd23c2de46/pkg/ui/package.blood)
+The pinned [Rune package](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/package.blood)
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
@@ -76,7 +76,7 @@ exercise GM logic and the chooser. They give no desktop qualification.
 ## Development checkout
 
 Run commands from the repository root. Check `uname -sm`, `python3 --version`
-and `scripts/blood --version`. Use Python 3 and **Blood v0.0.25**.
+and `scripts/blood --version`. Use Python 3 and **Blood v0.0.26**.
 
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
   with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
@@ -92,10 +92,12 @@ Install missing dependencies only with authorization.
 outside the workspace together. Preserve any local edits. Bootstrap and
 preparation refuse to overwrite differing files. Rebuild both modes before
 running process trials. The shared Blood default can stay unchanged.
+The [0.0.26 release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+cover stricter dependency checks and the new Rune selection type.
 
 1. [`scripts/blood`](../scripts/blood) checks the compiler, complete bundled standard
    library and reported release for the host before each command. It selects an explicit `BLOOD_BIN`, then the project compiler
-   `build/blood/blood`, then `~/.blood/toolchains/v0.0.25/blood` if the project
+   `build/blood/blood`, then `~/.blood/toolchains/v0.0.26/blood` if the project
    compiler is absent. Any mismatch stops the command. Unset stale overrides.
    The wrapper sets `BLOOD_TOOLCHAIN=local` to keep Blood on that executable.
    Run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once if

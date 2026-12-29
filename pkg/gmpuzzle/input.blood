@@ -37,7 +37,7 @@ pub fn focused(s: State, editor: u64, scope: ui.Id) -> ui.Id {
     scope.child(panel_key(p)).child(p.input.field)
 }
 
-priv fn sample_selection<M>(scene: ui.Scene<M>, id: ui.Id, mut field: ui.TextField) -> ui.FieldSelection {
+priv fn sample_selection<M>(scene: ui.Scene<M>, id: ui.Id, mut field: ui.TextField) -> ui.doc.Selection {
     if gmstyle.field_selection(scene, id, field) is .Some(sel) { field.select(sel.anchor, sel.caret) }
     field.selection
 }

@@ -3,7 +3,7 @@ namespace gmforms;
 priv fn replace_text(mut a: Fixture, key: str, text: str) fails { contract.Problem } {
     let end = value(a.s.form, key).len()
     local(mut a, .Edit { key: key.clone(), change: ui.FieldChange {
-        operation: .Paste, selection: ui.FieldSelection { caret: end }, text: text.clone(),
+        operation: .Paste, selection: ui.doc.Selection { caret: end }, text: text.clone(),
     } })?
 }
 

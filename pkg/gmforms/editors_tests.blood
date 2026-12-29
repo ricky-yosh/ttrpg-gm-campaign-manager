@@ -243,7 +243,7 @@ test "a clean editor retains directional selections across sibling edits and ign
     let a = fixture()?
     a.s = open_for(9)
     local(mut a, .Open("npc:ash"))?
-    let selection = ui.FieldSelection { anchor: 3, caret: 1 }
+    let selection = ui.doc.Selection { anchor: 3, caret: 1 }
     local(mut a, .Edit { key: "name", change: ui.FieldChange { operation: .Select, selection } })?
     let frozen = client.input(a.c, 9)
     assert frozen.caret == 1 && frozen.anchor == 3 && a.c.drafts.is_empty()

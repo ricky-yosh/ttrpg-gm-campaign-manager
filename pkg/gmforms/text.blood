@@ -4,7 +4,7 @@ namespace gmforms;
 /// intact, including empty lines, CRLF, tabs and a final newline.
 priv fn field(value: str) -> ui.TextField {
     let end = value.len()
-    ui.TextField { value: value.clone(), selection: ui.FieldSelection { anchor: end, caret: end } }
+    ui.TextField { value: value.clone(), selection: ui.doc.Selection { anchor: end, caret: end } }
 }
 
 priv fn lines(value: str) -> Vec<ui.TextField> {
