@@ -1,25 +1,31 @@
 # What has been checked for Sea Glass and statblocks?
 
-[Progress](README.md) · [Q05](queue.md#q05) · [Q58](queue.md#q58) · [Field sets](../docs/architecture/statblocks.md) · [Controls](../docs/design/components.md)
+[Progress](README.md) · [Q05](queue.md#q05) · [Q58](queue.md#q58) · [Field sets](../docs/architecture/statblocks.md) · [Before and after](controls26.md)
 
-**Linux checks use only disposable synthetic fixtures. Native Mac acceptance stays open.** This work starts at `732db88` on Debian 13 x86-64-v3 with Blood 0.0.26 (`9278c48e`, store `33f2e756`) and [locked packages](../package.lock) from `5e39bf1d`. Earlier gallery passes do not carry forward automatically.
-
-## Controls and layout
-
-The Records pilot preceded wider use of the same tokens. Rune caught a 6 pt shift in control bounds and another failure when text wrapped. At `03b2cf4`, [strict layout, contrast and invariance checks](../pkg/gmstyle/inspect_tests.blood) covered normal and enlarged controls with 0 pt tolerance across matching bounds. In the short shell a notes control and Close exceeded their available widths by 10.6 and 21.9 pt. The [compact shell](../pkg/desktop/layout_view.blood) and short-pane cases were rechecked on Linux.
-
-The first joined walkthrough covered launcher, Records, Map, Activity, panel actions, puzzles and private Live controls. The initial statblock capture showed Speed and HP wrapping unnecessarily. The [reader](../pkg/gmforms/stat_read.blood) now measures each value and caption, and the [turn list](../pkg/gmforms/initiative.blood) separates current selection from Next turn. These are private window changes.
+**Private editing and reopen ran on Linux with disposable fixtures. Mac visual and physical acceptance remain open.** Base `732db88`, Debian 13 x86-64-v3, Blood 0.0.26 (`9278c48e`, store `33f2e756`) and [locked packages](../package.lock) from `5e39bf1d`. The [private packet](controls26.md#retained-private-evidence) contains the rendered comparisons.
 
 ## Creature and encounter checks
 
 | Revision and command | Evidence and limits |
 | --- | --- |
-| `5023be1` · `scripts/test.sh pkg/gmforms` | 106/106. Inline authoring, sparse and long fields, parked drafts, Save replies, conflict and Cancel, repeated NPCs and separate current values. |
-| `b7b6b59` · `scripts/test.sh` | 478/478 app, 11/11 driver, 2/2 planner. Linux omits UI packages by design. [Owner tests](../pkg/engine/statblock_tests.blood) cover Undo, Redo, reopen, older free-form values, scoped history and exact receiver card pixels. |
-| `b7b6b59` · `scripts/verify-models.sh` | 8/8 Presenter models. This does not test an actual display. |
-| `fab9278` · `scripts/test.sh pkg/desktop/token_inspect_tests.blood` | 2/2. A mounted token action opens its NPC without disturbing either draft, map camera, held frame or reviewed Next. A delayed action cannot interrupt an armed or streaming reveal. |
-| `7a9a209` · `scripts/test.sh pkg/gmforms/initiative_style_tests.blood pkg/gmforms/encounter_tests.blood` | 8/8, including keyboard activation, one accessible turn target and disambiguation. |
+| `5023be1` · `scripts/test.sh pkg/gmforms` | 106/106. Sparse and long fields, parked drafts, conflict, Cancel, repeated NPCs and separate current values. |
+| `b7b6b59` · `scripts/test.sh` | 478/478 app, 11/11 driver, 2/2 planner. Linux excludes UI packages. [Owner tests](../pkg/engine/statblock_tests.blood) cover Undo, Redo, reopen, older free-form values, scoped history and exact receiver card pixels. |
+| `b7b6b59` · `scripts/verify-models.sh` | 8/8 Presenter models. |
+| `fab9278` · `scripts/test.sh pkg/desktop/token_inspect_tests.blood` | 2/2. Inspect NPC preserves both drafts, camera, held frame and reviewed Next. A delayed action cannot interrupt an armed or streaming reveal. |
+| `1b93c47` · [mounted GM](../tests/native/README.md#private-editing-on-linux) | 12/12 in `run-6XXPkp5T`. The player stayed stopped during the two new trials. |
+
+Use `scripts/test.sh --trial gm-offscreen` with one `--case` per name. This run selected `statblock`, `stat-instances`, `initiative`, `record-fields`, `record-review`, `link-return`, `portrait-private`, `private-editing`, `map-note`, `maximize`, `held-style` and `history-window`.
+
+- At `19ffc84`, Save wrote revision 2 yet left the editor open. Canonical JSON changed field order. The [round-trip regression](../pkg/gmforms/stat_commit_tests.blood) failed first. `d19799e` writes in wire order and retains later typing. In the mounted rerun, Save closed the editor, Cancel restored 16 HP after typing 42, and switching NPCs, a fresh GM grant and a release CLI read all preserved 16.
+- The second [walk](../tests/native/statblock_walk.blood) starts with two copies of Watchman at 16 HP. Edit one to 5, advance and save, then change the template to 99 through the CLI. After restart both copies still start at 16. Their current HP, initiative and conditions remain distinct.
+- [Budget checks](../pkg/gmforms/stat_budget_tests.blood) accept eight large starting copies, reject nine and retain both drafts of an oversized group. Removing one record from the group restores a valid command. The limit applies to bytes across the request.
+
+## Integrated checks
+
+Development `0a418ae` and release `fd0c3e4` used `BLOOD_JOBS=1 scripts/build.sh` with `dev` and `release` respectively. Release build 99591972 passed Linux archive checks and extracted CLI/owner save, restore, diagnostics and denials. Later changes affected GM code, test drivers and docs. Linux CLI and owner sources stayed unchanged. All seven build file hashes matched before integration.
+
+The first `scripts/test.sh --integration` attempt at `19ffc84` stopped at `render fog-large` during a concurrent UI run. In `run-sgsNgDOU` the receiver was still decoding 109 messages (20,666,532 bytes) at the last sample, 4 ms past the deadline. No ACK. Three quiet `scripts/test.sh --trial render --large` runs on the same build passed all three cases each. The six ACKs had 1,473–1,710 ms to spare. At `1b93c47` both large transfers in `run-zUinWshx` passed with 1,494 and 1,632 ms remaining. The deadline stayed fixed. The cause of the first failure remains open.
 
 ## Native follow-up
 
-On an awake Apple Silicon Mac run the [visible trial](../tests/native/README.md#visible-private-editing) including `--case statblock --case initiative`. Compare compact, wide and detached panes at ordinary and enlarged text. Check pointer, keyboard, VoiceOver, reduced motion, contrast, and the [full J1-G.4 workflow](../docs/architecture/journeys.md#j1-mac-editing). Inspect public pixels separately with a physical audience observer. Keep [the held checks](scope26.md#six-pending-requirements) apart.
+On an awake Apple Silicon Mac run the [visible trial](../tests/native/README.md#visible-private-editing) including `--case statblock --case stat-instances --case initiative`. Compare compact, wide and detached panes at ordinary and enlarged text. Check pointer, keyboard, VoiceOver, reduced motion, contrast, and the [full J1-G.4 workflow](../docs/architecture/journeys.md#j1-mac-editing). Inspect public pixels separately with a physical audience observer. Keep the [held checks](scope26.md#six-pending-requirements) separate.
