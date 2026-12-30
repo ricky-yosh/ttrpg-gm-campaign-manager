@@ -194,9 +194,10 @@ pub fn draw<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>
             } else if k == "affiliation" {
                 affiliation(s, c, mut v, send)
             } else {
+                if npc && s.form.stats.source.is_none() { stat_section(s, c, detail_width(s), mut v, send) }
                 edit_notes(s, c, mut v, send)
                 linked(s, c, mut v, send)
-                if npc { stat_section(s, c, detail_width(s), mut v, send) }
+                if npc && s.form.stats.source.is_some() { stat_section(s, c, detail_width(s), mut v, send) }
             }
         }
         if s.form.fields.contains("publicLabel") {
