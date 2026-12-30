@@ -2,7 +2,7 @@ Package {
     name: "launchpad"
     caps: [.Fs]
     deps: [
-        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "gmstyle", allow_ffi: true }
     ]
 }

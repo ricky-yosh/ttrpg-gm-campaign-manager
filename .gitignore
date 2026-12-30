@@ -49,7 +49,7 @@ __pycache__/
 .blood/
 /build/
 
-# Pinned Blood packages installed by scripts/prepare.sh
+# Keep legacy SDK copies in older checkouts out of version control.
 /pkg/abi/
 /pkg/bsqlite/
 /pkg/color/

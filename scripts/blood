@@ -17,6 +17,13 @@ case "$host" in
 esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Old ignored SDK trees would be discovered by workspace.blood's pkg/* glob.
+for package in abi bsqlite color gpu image motion ui verify; do
+    if [ -e "$root/pkg/$package" ] || [ -L "$root/pkg/$package" ]; then
+        echo "Legacy pkg/$package conflicts with locked dependencies. Use a fresh checkout (docs/builds.md)." >&2
+        exit 1
+    fi
+done
 compiler=${BLOOD_BIN:-"$root/build/blood/blood"}
 if [ -z "${BLOOD_BIN:-}" ] && [ ! -e "$compiler" ]; then
     compiler="$HOME/.blood/toolchains/v0.0.26/blood"
