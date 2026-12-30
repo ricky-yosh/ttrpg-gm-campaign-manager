@@ -504,3 +504,86 @@ test "Q05 reading an NPC draft cannot restore a removed link" {
     assert scene.a11y.speak(link.node).contains("Record unavailable") && !scene.a11y.speak(link.node).contains("Ash")
     assert link_request(a.s,a.c,link).is_none() && value(a.s.form,"text") == "Keep this draft"
 }
+
+// Reject even a preview request that the forms reducer would deny.
+priv fn portrait_key_update(mut a: Fixture, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    assert msg is .ExpandPortrait | .EditPortrait
+    scene_update(mut a,move msg,move cmds)
+}
+
+test "Q05 Q58 Q61 Tab and keyboard activation keep portrait changes local and anchored" {
+    for has in [true,false] {
+        let a = fixture()?
+        let id = "npc:ash"
+        let hash = if has { std.text.repeat("a",64) } else { "" }
+        let npc = model.Prep { name:"Ash",text:"Private notes",portrait:hash.clone(),publicPortrait:hash.clone() }
+        feed(mut a,id,std.json.encode(npc))?
+        local(mut a,.Open(id.clone()))?
+        portrait_host(mut a.s,.Primary)
+        if has {
+            let .Some(slot) = ui.ExternalSlot.new(1) else { fail invalid() }
+            a.s.thumb = Thumbnail { digest:hash.clone(),generation:1,texture:ui.ImageId.external(slot),width:3,height:4 }
+        }
+        configure(mut a.s,a.s.theme.clone(),578.0,840.0)
+        let scene = ui.Scene.open<Msg>(768,578.0,840.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let root = records_root().child(id)
+        let photo = root.child("portrait")
+        let actions = photo.child("actions")
+        let show = actions.child("show")
+        let size = actions.child("size")
+        let edit = actions.child("edit")
+        let editor = a.c.editor.clone()
+        let page = a.s.form.page
+        if has {
+            let title = photo.child("intro").child("identity").child("title").child("heading")
+            let notes = field_id(a.s,id,"text",0)
+            let .Some(name) = scene.rect_of(title) else { fail invalid() }
+            let .Some(body) = scene.rect_of(root.child("body")) else { fail invalid() }
+            let .Some(anchor) = scene.rect_of(notes) else { fail invalid() }
+            scene.input_with(mut a,.Focus(show),scene_draw,portrait_key_update)
+            assert scene.focused() == show
+            for label in ["Expand portrait","Compact portrait","Edit portrait"] {
+                let editing = label == "Edit portrait"
+                if label != "Compact portrait" {
+                    scene.input_with(mut a,.Key { key:.Tab },scene_draw,portrait_key_update)
+                }
+                let target = if editing { edit } else { size }
+                assert scene.focused() == target && scene.a11y.speak(target).contains(label)
+                scene.input_with(mut a,.Key { key:if label == "Compact portrait" { .Enter } else { .Space } },
+                    scene_draw,portrait_key_update)
+                scene.invalidate()
+                let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+                assert a.s.form.expanded == (label == "Expand portrait") && a.s.form.editPortrait == editing
+                if editing { assert scene.focused().is_none() && scene.control(show).is_none() }
+                else { assert scene.focused() == size }
+                assert scene.rect_of(title) == .Some(name) && scene.rect_of(root.child("body")) == .Some(body)
+                assert scene.rect_of(notes) == .Some(anchor) && a.s.form.page == page && a.c.editor == editor
+            }
+        }
+        // Revoke access while Add or Replace owns focus. Space must not
+        // activate a stale binding or fall through to another control.
+        let pick = if has { edit.child("select") } else { edit }
+        let pickBounds = scene.rect_of(pick)
+        if !has { assert pickBounds.is_some() && scene.a11y.speak(pick).contains("Add portrait") }
+        scene.input_with(mut a,.Focus(pick),scene_draw,portrait_key_update)
+        assert scene.focused() == pick
+        accessible(mut a.s,.Unavailable)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert scene.control(pick).is_none() && scene.control(show).is_none() && scene.control(size).is_none()
+        assert scene.control(actions.child("eligible")).is_none() && scene.focused().is_none()
+        if !has {
+            assert scene.a11y.node(edit) is .Some(node) && (node.flags & ui.DISABLED) != 0
+            assert scene.rect_of(pick) == pickBounds
+        }
+        scene.input_with(mut a,.Key { key:.Space },scene_draw,portrait_key_update)
+        assert a.s.form.editPortrait == has && !a.s.form.expanded && !picking(a.s)
+        assert a.s.form.page == page && a.c.editor == editor && value(a.s.form,"text") == npc.text
+        assert a.s.form.portrait == hash && a.s.form.publicPortrait == hash && a.c.drafts.is_empty()
+        assert !a.sent && a.shownMap.is_empty() && a.c.cache.cursor == 2 && row(a.c,id).body == std.json.encode(npc)
+    }
+}
