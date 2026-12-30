@@ -9,6 +9,14 @@ export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-1}"
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$root/$BLOOD_BIN" ;; esac ;;
 esac
+if [ "$1" = --check-locks ]; then
+    for suite in storage player gate-r; do
+        "$root/scripts/trial-probe.sh" "$suite" --check-lock
+    done
+    exit 0
+fi
+check_only=no
+if [ "${2:-}" = --check-lock ]; then check_only=yes; fi
 target=${TRIAL_BIN:-"$root/build/trials"}
 mkdir -p "$target"
 work=$(mktemp -d "$root/build/trial-probe-XXXXXXXX")
@@ -16,7 +24,22 @@ trap 'rm -rf "$work"' EXIT
 cd "$work"
 blood="$root/scripts/blood"
 mkdir pkg cmd
-printf '%s\n' 'Workspace { members: ["pkg/*", "cmd/*"] }' >workspace.blood
+cp "$root/workspace.blood" .
+case "$1" in
+    generated|gm|gm-visible|gm-offscreen|raster-owner|pressure-owner|collection)
+        cp "$root/package.lock" .
+        cp -R "$root/pkg/." pkg/
+        ;;
+    storage|player|gate-r) ;; # Each stages its own subset lock below.
+    *) cp "$root/tests/package.lock" . ;;
+esac
+
+# Resolve the staged subset only from its reviewed lock and the root prefetch.
+probe_lock() {
+    cp "$root/tests/$1/package.lock" .
+    "$blood" --frozen pkg fetch --offline
+    if [ "$check_only" = yes ]; then exit 0; fi
+}
 
 packages() {
     for package do cp -R "$root/pkg/$package" pkg/; done
@@ -35,7 +58,6 @@ case "$1" in
         cp -R "$root/tests/native" pkg/
         cp -R "$root/tests/verification/core" pkg/verification
         cp "$root/tests/verification/process/"*.blood pkg/native/
-        cp "$root/tests/package.lock" .
         file=pkg/native/package.blood
         test "$(grep -c 'name: "trial"' "$file")" -eq 1
         sed '/name: "trial"/a\
@@ -51,8 +73,6 @@ case "$1" in
     generated)
         # One controlled change per build. The inherited GM and transport
         # are unchanged. Never patch the checkout.
-        cp "$root/workspace.blood" "$root/package.lock" .
-        cp -R "$root/pkg/." pkg/
         cp -R "$root/cmd/." cmd/
         python3 -I "$root/tests/verification/probe.py" --build "$target"
         exit
@@ -69,7 +89,7 @@ Package {
 EOF
         ;;
     storage)
-        packages contract storage bsqlite verify
+        packages contract storage
         mkdir cmd/probe
         cp "$root/tests/storage/probe.blood" cmd/probe/
         cat >cmd/probe/package.blood <<'EOF'
@@ -78,6 +98,7 @@ Package {
     deps: [Dep { name: "contract" }, Dep { name: "storage", caps: [.Clock, .Fs, .Random, .Stdio] }],
 }
 EOF
+        probe_lock storage
         ;;
     vault)
         packages contract vault
@@ -108,8 +129,6 @@ EOF
         exit
         ;;
     gm|gm-visible|gm-offscreen)
-        cp "$root/workspace.blood" .
-        cp -R "$root/pkg/." pkg/
         # The walks decode typed pins and gestures in ordinary modules of
         # this disposable target. Keep maps test-only in the shipped desktop.
         file=pkg/desktop/package.blood
@@ -205,19 +224,20 @@ EOF
         exit
         ;;
     player)
-        cp "$root/workspace.blood" .
-        packages abi color gpu motion ui verify contract ipc vault presenter routing
+        packages contract ipc vault presenter routing
         mkdir cmd/player
         cp "$root/cmd/player/package.blood" "$root/cmd/player/receiver.blood" cmd/player/
         cp "$root/tests/player/hidden.blood" cmd/player/main.blood
+        probe_lock player
         "$blood" build player.main -o "$target/player"
         exit
         ;;
     gate-r)
-        packages abi color gpu motion ui verify contract ipc vault presenter sync wire
+        packages contract ipc vault presenter sync wire
         mkdir tests
         cp -R "$root/tests/rprobe" tests/
         sed 's|"cmd/\*"|"tests/rprobe"|' "$root/workspace.blood" >workspace.blood
+        probe_lock rprobe
         "$blood" --format=compact check tests/rprobe
         "$blood" --format=compact lint tests/rprobe
         for mode in dev release; do
@@ -232,8 +252,6 @@ EOF
     raster-owner)
         # Witness worker pickup and foreground consumption. Keep the
         # queue, access checks, rasterizer and server dispatch intact.
-        cp "$root/workspace.blood" "$root/package.lock" .
-        cp -R "$root/pkg/." pkg/
         cp -R "$root/cmd/labowner" cmd/
         cp "$root/tests/gm/raster_witness.blood" pkg/ipc/smoke_raster.blood
         awk '
@@ -261,8 +279,6 @@ EOF
     pressure-owner)
         # Same lab owner with one observation at the real send queue.
         # Keep the unmodified development owner for the control case.
-        cp "$root/workspace.blood" "$root/package.lock" .
-        cp -R "$root/pkg/." pkg/
         cp -R "$root/cmd/labowner" cmd/
         cp "$root/tests/gm/queue_witness.blood" pkg/ipc/smoke_queue.blood
         awk '
@@ -275,8 +291,6 @@ EOF
         exit
         ;;
     collection)
-        cp "$root/workspace.blood" .
-        cp -R "$root/pkg/." pkg/
         cp -R "$root/cmd/labowner" cmd/
         faults
         "$blood" build labowner.main --dev -o "$target/collection"

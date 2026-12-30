@@ -1,9 +1,8 @@
-"""Run with python3 tests/player/run.py after scripts/prepare.sh on macOS."""
+"""Run with python3 tests/player/run.py after scripts/blood pkg fetch on macOS."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -56,19 +55,9 @@ def check(exe, loss):
 def main():
     with tempfile.TemporaryDirectory(prefix="player-test-") as directory:
         work = Path(directory)
-        shutil.copy(ROOT / "workspace.blood", work)
-        for name in ("abi", "ui", "verify", "contract", "ipc", "vault", "presenter", "routing"):
-            shutil.copytree(ROOT / "pkg" / name, work / "pkg" / name)
-        package = work / "cmd/player"
-        package.mkdir(parents=True)
-        for name in ("receiver.blood", "package.blood"):
-            shutil.copy(ROOT / "cmd/player" / name, package)
-        shutil.copy(ROOT / "tests/player/hidden.blood", package / "main.blood")
-        exe = work / "hidden-player"
-        env = dict(os.environ, BLOOD_NO_VERDICT_CACHE="1", BLOOD_JOBS="1")
-        env.pop("BLOOD_DB", None)
-        subprocess.run([ROOT / "scripts/blood", "build", "player.main", "-o", exe],
-                       cwd=work, env=env, check=True)
+        subprocess.run([ROOT / "scripts/trial-probe.sh", "player"],
+                       check=True, env=dict(os.environ, TRIAL_BIN=str(work), BLOOD_JOBS="1"))
+        exe = work / "player"
         for loss in ("owner", "lease", "route"):
             check(exe, loss)
 
