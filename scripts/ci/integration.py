@@ -73,8 +73,6 @@ def reference(*args, timeout=600):
 
 
 def mac_references(device):
-    # tests/native/mac-comparison.md pairs the bundle assertion separately in CI.
-    # gate-h has already built the helper and preview used by check-puzzle.
     reference("tests/diagnostics/test_offline.py")
     reference("tests/diagnostics/trial.py")
     reference("tests/render/run.py")

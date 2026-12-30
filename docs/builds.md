@@ -21,8 +21,9 @@ when fetching dependencies.
 
 Use focused checks while editing. A focused package path allows eligible
 Blood verdict reuse. `BLOOD_NO_VERDICT_CACHE=1` forces a fresh run; the
-no-argument full test path and CI qualification use uncached native tests.
-Puzzle-affecting targets also validate pinned puzzle sources and catalogs.
+no-argument full test path, model checks and native process trials use
+uncached native tests. Puzzle-affecting targets validate pinned puzzle
+sources and catalogs.
 
 ```sh
 scripts/test.sh pkg/presenter
@@ -59,16 +60,42 @@ BLOOD_JOBS=1 scripts/build.sh release
 scripts/test.sh --integration
 ```
 
-On macOS, run the native puzzle and gate trials when applicable:
+## Process trials
+
+Build both modes first. Run one trial at a time with disposable synthetic
+fixtures. Choose a [suite and cases](../tests/native/main.blood). Omit
+`--case` for the entire suite. For [supported suites](../scripts/trial.sh),
+put trusted `--dev DIR --release DIR` overrides before case selectors.
+Smoke uses local binaries and is included in integration.
 
 ```sh
-scripts/test.sh --trial puzzle
-scripts/test.sh --trial gate-h
+scripts/test.sh --trial reveal --case J3.1 --case J3.5-paused
+scripts/test.sh --trial history
+scripts/test.sh --trial media
+scripts/test.sh --trial generated --case watermill
+scripts/test.sh --smoke
 ```
 
-`--integration` includes the process smoke cases. Automated checks do not
-qualify physical display routing, focus or hardware behavior. See
-[`tests/native/README.md`](../tests/native/README.md) for trial scope.
+Require exit zero, `complete: true` and every selected case passed in
+`build/evidence/native/run-*/manifest.json`. Check inputs, event and capture
+hashes. Keep traces private and out of Copy Diagnostics. Exit 125 means
+shutdown is uncertain. Investigate any retained fixture before reusing it.
+
+Keep `build/trials` with generated evidence. Replay on the original checkout
+with identical inputs, builds and case selection, for example
+`scripts/test.sh --trial generated --replay run-XXXXXXXX --case watermill`.
+For model failures retain compiler and source hashes, paths, schedules,
+actions and observed differences. Decode `bt1_` walk tokens with the
+[model decoder](../tests/verification/core/walk.blood). Blood runner replay
+applies to runner-generated properties. Bounded walks and paired schedules
+give evidence only for the exercised states and orders.
+
+On Linux use `--trial gm-offscreen`. On macOS use `--trial puzzle` and
+`--trial gate-h` for puzzle qualification. Run `--trial incident` unprivileged.
+Hidden GUI trials need Metal. Run [visible editing and accessibility
+checks](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/63)
+separately. Automated pixels and acknowledgements cannot establish physical
+routing, hardware input, display latency or power use.
 
 ### Separate qualification
 
@@ -76,17 +103,17 @@ Record the exact revision, compiler, build hashes, target and results on the rel
 GitHub issue. Keep raw traces private. Use matching synthetic fixtures.
 
 - On an awake Mac, check both CLI and GUI launch orders, private control loss,
-  reconnect, stale callbacks, editor teardown and draft recovery. Run the
-  [paired comparisons](../tests/native/mac-comparison.md) before retiring old drivers.
-- With a separate observer on physical displays, check Pause during CLI edits,
+  reconnect, stale callbacks, editor teardown and draft recovery. Before retiring
+  reference drivers, complete the
+  [paired Mac comparisons](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/62).
+- With a separate observer on [physical displays](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/61), check Pause during CLI edits,
   Live gestures, portrait return, emergency blanking and blank reconnect. Confirm
   that no private pixels appear during route changes. Ricky reviews UI designs manually.
 - Track permission revocation before an offer reply separately. The earlier
   unidentified trial remains on hold. Do not rerun it.
 - Verify the pinned runner on Mac arm64 and Linux x86-64. Keep extended storage,
   process replay, concurrent schedules, privacy and performance results distinct
-  from smoke passes. See [process trials](../tests/native/README.md) and
-  [model checks](../tests/verification/README.md).
+  from smoke passes.
 
 ## CI packages and releases
 

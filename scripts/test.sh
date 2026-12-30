@@ -52,7 +52,7 @@ case ${1:-} in
     --trial)
         shift
         if [ "$#" -eq 0 ]; then
-            echo "Use --trial SUITE [--case NAME]. See tests/native/README.md." >&2
+            echo "Use --trial SUITE [--case NAME]. See docs/builds.md#process-trials." >&2
             exit 2
         fi
         exec scripts/trial.sh "$@" ;;
