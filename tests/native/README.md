@@ -303,6 +303,24 @@ content inside the app, excluding other apps and the desktop. The event
 trace and key frames do not establish animation timing, hardware input,
 VoiceOver speech, player delivery or physical routing. Verify these separately on the target Mac. Keep these captures out of distribution and diagnostics.
 
+### macOS recording (#54)
+
+An authorized recorder can see private GM content. Share only the player
+display with players. Use a disposable campaign and an isolated desktop
+for this check. Keep recordings local.
+
+1. With both macOS Screenshot and Hex Annotate, record the launcher, GM
+   workspace and a detached editor in windowed and fullscreen modes.
+2. Play back each clip. Confirm the foreground controls and edits appear
+   instead of the window behind them or a black frame with a cursor.
+3. With a separate player display, Pause an approved frame and edit a
+   synthetic private note while recording. The player frame must hold,
+   Blank must still clear it, and starting or stopping the recorder must
+   leave publication unchanged.
+
+Record the build, macOS version, recorder and result per mode. The Rune
+PNGs above cannot verify OS capture.
+
 ## Live trials
 
 For the private snap and brush comparison,
