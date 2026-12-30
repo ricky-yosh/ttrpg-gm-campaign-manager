@@ -40,7 +40,7 @@ record. For an empty campaign, start with **New record**.
    to assign its tokens. Update conditions and use **Next turn**. Save the
    encounter to commit the new turn and conditions together.
 
-Use **Add statblock** on any NPC, including a character or enemy. Fill
+Use **Add statblock** above the notes on any NPC, including a character or enemy. Fill
 only the [D&D 2024 fields](architecture/statblocks.md) you need. **Save**
 commits the whole record. **Cancel** in the statblock keeps other edits.
 Saved statblocks open in Read. **Edit statblock** changes the reusable
