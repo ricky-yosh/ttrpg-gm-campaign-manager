@@ -21,7 +21,7 @@ priv struct Replacement {
 
 priv fn replaceable(s: State, pending: Imported) -> bool {
     let m = s.board.map
-    s.board.fog.is_empty() && s.board.markers.is_empty() && s.board.parts.is_empty() &&
+    s.board.fog.is_empty() && s.board.markers.is_empty() && s.board.parts.is_empty() && s.board.art.tree.order.is_empty() &&
         !m.image.is_empty() && m.image != pending.digest && !m.publicImage && m.visibility == "private" &&
         m.publicLabel.is_empty() && m.publicDescription.is_empty() &&
         m.width == pending.width && m.height == pending.height &&
@@ -40,16 +40,16 @@ priv fn unique(c: client.State, kind: str) -> str {
     let i: u64 = 1
     loop {
         let id = "$kind:sheet-$i"
-        if !c.cache.rows.contains(id) && !c.drafts.contains(id) { return id }
+        if !c.cache.rows.contains(id) && !client.has_draft(c, id) { return id }
         i += 1
     }
 }
 
-priv fn save_new(mut c: client.State, ctx: gmview.Context, move id: str, move body: str,
+priv fn save_new(mut c: client.State, editor: u64, ctx: gmview.Context, move id: str, move body: str,
     move expected: Map<str, str>) -> gmview.Effect fails { contract.Problem } {
     if !client.ready(c) || ctx.key.is_empty() { fail invalid() }
     expected.insert(id.clone(), "0")
-    client.edit(mut c, id, body)?
+    client.edit_for(mut c, editor, id, body)?
     .Save(contract.Edit {
         campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), actor: "human", key: ctx.key.clone(),
         expected, rows: [contract.Put { id, body }],
@@ -74,7 +74,7 @@ priv fn apply_import(mut s: State, mut c: client.State, ctx: gmview.Context, rep
         name: "Imported ${id[4..id.len()]}", width: pending.width, height: pending.height, image: pending.digest.clone(),
     }
     s.created = id.clone()
-    save_new(mut c, ctx, move id, std.json.encode(record), Map.new())?
+    save_new(mut c, s.editor, ctx, move id, std.json.encode(record), Map.new())?
 }
 
 priv fn add_fog(s: State, c: client.State, ctx: gmview.Context) -> gmview.Effect fails { contract.Problem } {

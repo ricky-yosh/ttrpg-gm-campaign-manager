@@ -37,5 +37,5 @@ jq -e 'all(.Results[].Vulnerabilities[]?;
 
 # Recognized project package-manager manifests only. Blood has no advisory feed.
 "$work/trivy" fs --scanners vuln --pkg-types library --no-progress --skip-db-update \
-    --skip-dirs build --skip-dirs .blood --skip-dirs 'pkg/{abi,bsqlite,image,ui,verify}' \
+    --skip-dirs build --skip-dirs .blood --skip-dirs 'pkg/{abi,bsqlite,color,gpu,image,motion,ui,verify}' \
     --severity HIGH,CRITICAL --exit-code 1 .

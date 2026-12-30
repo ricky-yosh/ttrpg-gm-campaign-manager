@@ -1,0 +1,104 @@
+namespace gmmap;
+
+test "J2-M.3 a broad aperture stays geometric while fragmented fog is bounded by tile" {
+    let m = maps.MapRecord { name:"Mill", width:320, height:200, fogWidth:1024, fogHeight:512 }
+    let line = "${std.text.repeat("f",128)}${std.text.repeat("0",128)}"
+    let board = Board { map:m.clone(), cells:maps.Fog { map:"map:m",cells:std.text.repeat(line,512) } }
+    let spans = shade_runs(board)
+    assert spans.len() == 512 && spans[511] == [511u64,512,1024]
+    let aperture = remaining_fog(m,false,spans,[[14,512,1024],[15,640,645]])
+    assert aperture.len() == 512 && aperture[14] == maps.Stamp { left:512,top:15,right:640,bottom:16 }
+    assert aperture[15] == maps.Stamp { left:645,top:15,right:1024,bottom:16 }
+    m.fogWidth = 4096
+    m.fogHeight = 4096
+    let largest = tile_grid(m,gmstyle.fog_color(gmstyle.sea_glass(gmstyle.Preferences {}),false))
+    assert largest.len() == 16
+    for tile in largest {
+        assert tile.cells.right-tile.cells.left == 1024 && tile.cells.bottom-tile.cells.top == 1024
+    }
+}
+
+test "J2-M.3 fragmented fog opens across tile boundaries and restores exact source bytes" {
+    let b = Board { map:maps.MapRecord { name:"Mill",width:320,height:200,fogWidth:260,fogHeight:132 },
+        cells:maps.Fog { map:"map:m",cells:std.text.repeat("a",8580) } }
+    assert shade_runs(b).len() == maps.MAX_RUNS + 1
+    let tiles = tile_grid(b.map,gmstyle.fog_color(gmstyle.sea_glass(gmstyle.Preferences {}),false))
+    assert tiles.len() == 6
+    let cuts: Vec<Vec<u64>> = [[127,127,128],[127,129,130],[128,127,128],[128,129,130]]
+    let count: u64 = 0
+    let changed: u64 = 0
+    for tile in tiles {
+        let cells = tile.cells
+        let first = tile_pixels(b,cells,tile.ink)
+        let sliced = tile_openings(cells,cuts)
+        if !sliced.is_empty() { changed += 1 }
+        let drawn = FogTile { cells,ink:tile.ink }
+        assert prepare_tile(mut drawn,b,[])
+        assert drawn.working == first
+        drawn.texture = ui.ImageId { raw:1 }
+        assert !prepare_tile(mut drawn,b,[])
+        let touched = !sliced.is_empty()
+        assert prepare_tile(mut drawn,b,move sliced) == touched
+        let during = drawn.working.clone()
+        assert !prepare_tile(mut drawn,b,tile_openings(cells,cuts))
+        assert during.len() == first.len() && first.len() == 4*(cells.right-cells.left)*(cells.bottom-cells.top)
+        let index: u64 = 0
+        for y in cells.top..cells.bottom {
+            for x in cells.left..cells.right {
+                let alpha: u8 = if x % 2 == 0 { 0 } else { 255 }
+                let open = (y == 127 || y == 128) && (x == 127 || x == 129)
+                assert first[index+3] == alpha && during[index+3] == (if open { 0 } else { alpha })
+                if first[index+3] != during[index+3] { count += 1 }
+                index += 4
+            }
+        }
+        assert prepare_tile(mut drawn,b,[]) == touched && drawn.working == first
+    }
+    assert changed == 4 && count == 4
+}
+
+test "J2-M.3 failed fog upload refuses new brush input without a private edit" {
+    let f = fixture()?
+    f.s.fog = Shade { failed:true }
+    assert !can_reveal(f.s)
+    for tool in [Tool.Reveal,.Conceal] {
+        assert update(mut f.s,mut f.c,f.ctx,.Choose(tool))? is .None
+        let down = live_event(.Down { button:.Left, clicks:1 },377.5,162.5)
+        assert update(mut f.s,mut f.c,f.ctx,.Input(down))? is .None
+        assert !f.s.gesture.active && f.s.status.contains("Reopen") && f.calls.is_empty()
+    }
+}
+
+test "J2-M.3 no new upload on held stillness, retired pixels on rehost or failed replacement" {
+    let f = fixture()?
+    let saved = f.c.cache.rows.clone()
+    let down = live_event(.Down { button:.Left,clicks:1 },377.5,162.5)
+    assert update(mut f.s,mut f.c,f.ctx,.Choose(.Reveal))? is .None
+    assert update(mut f.s,mut f.c,f.ctx,.Input(down))? is .None
+    assert f.s.gesture.preview == [[2u64,3,4]]
+    f.s.fog = Shade {}
+    for left in [0u64,2] {
+        let cells = maps.Stamp { left,top:0,right:left+2,bottom:4 }
+        let tile = FogTile { cells,ink:gmstyle.fog_color(f.s.theme,false) }
+        assert prepare_tile(mut tile,f.s.board,tile_openings(cells,f.s.gesture.preview))
+        tile.texture = ui.ImageId { raw:1 + left.to_u32() }
+        f.s.fog.tiles.push(move tile)
+    }
+    let window = ui.Window.headless(.Dark)
+    provide { ui.WindowHost } {
+        // No device is attached. Any upload, even a redundant one, fails.
+        for _ in 0..2 { sync_fog(mut f.s,mut window) }
+        assert !f.s.fog.failed && f.s.fog.tiles.len() == 2
+        assert f.s.fog.tiles[0].working.is_empty() && f.s.fog.tiles[1].working.len() == 32
+        assert f.s.gesture.active && f.s.fog.tiles[1].working[23] == 0
+        preview(mut f.s.gesture,maps.Sample { x:1.0,y:7.0 },.Reveal)?
+        assert !under_cursor(f.s,f.s.fog.tiles[1].cells) && under_cursor(f.s,f.s.fog.tiles[0].cells)
+        sync_fog(mut f.s,mut window)
+        assert f.s.fog.failed && f.s.fog.tiles.is_empty() && !can_reveal(f.s) && !f.s.gesture.active
+        rehost(mut f.s,mut window)
+        assert f.s.fog.dirty && !f.s.fog.failed && f.s.fog.tiles.is_empty()
+        sync_fog(mut f.s,mut window)
+        assert can_reveal(f.s) && !f.s.fog.runs.is_empty() && f.s.fog.tiles.is_empty()
+    }
+    assert f.c.cache.rows == saved && f.calls.is_empty()
+}

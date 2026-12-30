@@ -1,0 +1,180 @@
+namespace gmlayout;
+
+priv fn wide() -> Rect { Rect { w: 1140.0, h: 620.0 } }
+
+priv fn nested() -> State {
+    let s = open()
+    assert split(mut s, 2, .Right, Binding { kind: .Map, target: "map:mill" }, wide())
+    let id = current_pane(s)
+    assert split(mut s, id, .Bottom, Binding { target: "session:12" }, wide())
+    s
+}
+
+test "workspace tabs have distinct identities, a stable focus and no shared pins" {
+    let s = open()
+    let epoch = s.generation
+    bind(mut s, 4, .Records, "npc:mara")
+    let same = binding(s, 4)
+    assert add(mut s, 2, same.clone())
+    let second = active(s)
+    assert second != 4 && binding(s, second) == same
+    assert activate(mut s, 4)
+    let world = s.tree.current
+    assert create(mut s, "Prep", .Book)
+    let prep = s.tree.current
+    let other = active(s)
+    for edge in [Edge.Top, Edge.Bottom, Edge.Right, Edge.Left] {
+        navigation(mut s, edge, true)
+        assert s.tree.edge == edge && s.tree.expanded
+        navigation(mut s, edge, false)
+        assert switch_to(mut s, world) && active(s) == 4 && valid(s.tree)
+        assert switch_to(mut s, prep) && active(s) == other
+    }
+    assert switch_to(mut s, world)
+    let destination = pane(s, other)
+    let prior = s.tree.clone()
+    assert !relocate(mut s, Move { generation: epoch, editor: second, target: destination }, wide())
+    assert prior == s.tree
+    let generation = s.generation
+    assert relocate(mut s, Move { generation, editor: second, target: destination }, wide())
+    assert active(s) == second && pane(s, second) == destination && editors(s).len() == 3
+    assert switch_to(mut s, world) && active(s) == 4
+    assert !create(mut s, "  ", .Map)
+}
+
+test "maximizing and focus preserve exact split geometry and the saved tree during resize" {
+    let s = nested()
+    let old = s.tree.clone()
+    let before = measure(s, 1, wide(), Resize {})
+    assert before.len() == 5
+    let selected = active(s)
+    assert neighbor(s, wide(), .Left) == 4 && neighbor(s, wide(), .Top) != 0
+    s.changed = false
+    maximize(mut s, true)
+    focus_mode(mut s, true)
+    assert visible(s, wide(), Resize {}).len() == 1 && active(s) == selected
+    assert measure(s, 1, wide(), Resize {}) == before && !s.changed && s.tree == old
+    maximize(mut s, false)
+    assert s.focus && visible(s, wide(), Resize {}) == before
+    for size in 1..110 {
+        let area = Rect { w: size.to_f32() * 16.0, h: size.to_f32() * 9.0 }
+        for tile in visible(s, area, Resize {}) {
+            let r = tile.bounds
+            assert r.w >= 0.0 && r.h >= 0.0 && r.x + r.w <= area.w + 0.001 && r.y + r.h <= area.h + 0.001
+        }
+    }
+    focus_mode(mut s, false)
+    let delta = adjusted(s, before[3], 68.0)
+    let preview = visible(s, wide(), delta)
+    assert s.tree == old && preview[0] == before[0] && preview[1] == before[1] && preview[3] != before[3]
+    assert resize(mut s, delta)
+    let final = visible(s, wide(), Resize {})
+    assert final[3].bounds == preview[3].bounds && final[0] == before[0]
+}
+
+test "tab and pane moves accept only a complete fitting tree and retain the same editors" {
+    let s = nested()
+    let id = current_pane(s)
+    let editor = active(s)
+    assert add(mut s, id, Binding { target: "npc:mara" })
+    let other = active(s)
+    let m = Move { generation: s.generation, editor: other, whole: true, target: 2, edge: .Some(.Bottom) }
+    let before = s.tree.clone()
+    assert !relocate(mut s, m, Rect { w: 400.0, h: 200.0 }) && s.tree == before
+    assert relocate(mut s, m, wide()) && valid(s.tree)
+    assert active(s) == other && pane(s, editor) == id && pane(s, other) == id
+    let reorder = Move { generation: s.generation, editor: other, target: id, before: editor }
+    assert relocate(mut s, reorder, wide())
+    for p in s.tree.panes { if p.id == id { assert p.tabs[0].editor == other && p.tabs[1].editor == editor } }
+    let stale = Move { generation: s.generation, editor, target: 2 }
+    assert close(mut s, 4)
+    let after = s.tree.clone()
+    assert !relocate(mut s, stale, wide()) && s.tree == after && !close(mut s, 4)
+    assert valid(s.tree) && editors(s).len() == 3
+}
+
+test "native close restores the same split and ordinal without switching away from Prep" {
+    let s = nested()
+    let id = active(s)
+    let world = s.tree.current
+    let before = measure(s, world, wide(), Resize {})
+    assert !detach(mut s, id, 1) && !detach(mut s, 4, 2)
+    assert detach(mut s, id, 2) && host(s, id) == 2 && !activate(mut s, id)
+    assert visible(s, wide(), Resize {}).len() == 3 && editors(s).len() == 3
+    assert create(mut s, "Prep", .People)
+    let prep = active(s)
+    assert !restore(mut s, id, 310.0, 120.0) && host(s, id) == 2
+    assert restore(mut s, id, 1140.0, 620.0) && host(s, id) == 1 && active(s) == prep
+    assert switch_to(mut s, world) && active(s) == id && visible(s, wide(), Resize {}) == before
+    assert add(mut s, 2, Binding { target: "npc:mara" })
+    let tab = active(s)
+    assert add(mut s, 2, Binding { target: "session:12" })
+    assert activate(mut s, tab)
+    let saved = s.tree.clone()
+    assert detach(mut s, tab, 3) && restore(mut s, tab, 1140.0, 620.0) && s.tree == saved
+}
+
+test "missing origins require an explicit safe dock without losing the detached instance" {
+    let s = nested()
+    let id = active(s)
+    let sibling = neighbor(s, wide(), .Top)
+    assert detach(mut s, id, 3) && close(mut s, sibling)
+    let before = s.tree.clone()
+    assert !restore(mut s, id, 1140.0, 620.0) && !dock(mut s, id, 9999)
+    assert before == s.tree && host(s, id) == 3
+    assert dock(mut s, id, 2) && active(s) == id && valid(s.tree)
+    assert close(mut s, id) && close(mut s, 4) && valid(s.tree)
+    assert active(s) == 0 && editors(s).is_empty() && add(mut s, 2, Binding {})
+}
+
+test "damaged references, duplicate editors, cycles and unsafe bindings never qualify" {
+    let s = nested()
+    assert valid(s.tree)
+    let bad = s.tree.clone()
+    bad.splits[0].first = bad.splits[0].id
+    assert !valid(bad)
+    bad = s.tree.clone()
+    bad.panes[1].tabs[0].editor = 4
+    assert !valid(bad)
+    bad = s.tree.clone()
+    bad.panes[0].tabs[0].binding.target = "npc:private draft"
+    assert !valid(bad)
+    bind(mut s, 4, .Settings, "npc:mara")
+    assert binding(s, 4).target.is_empty()
+    assert create(mut s, "Second", .Book)
+    for i in 0..2 {
+        bad = s.tree.clone()
+        bad.spaces[i].active = s.tree.spaces[1 - i].active
+        assert !valid(bad)
+    }
+    let encoded = std.json.encode(s.tree)
+    assert std.json.decode<Tree>(encoded)? == s.tree
+}
+
+test "a nested split cannot displace its parent's divider to fit" {
+    let s = open()
+    assert split(mut s, 2, .Right, Binding {}, wide())
+    let id = s.tree.splits[0].id
+    assert resize(mut s, Resize { id, ratio: 2550 })
+    let before = visible(s, wide(), Resize {})
+    let snapshot = s.tree.clone()
+    assert !split(mut s, 2, .Right, Binding {}, wide()) && s.tree == snapshot
+    assert split(mut s, 2, .Bottom, Binding {}, wide())
+    let after = visible(s, wide(), Resize {})
+    assert after[3].id == id && after[3].bounds == before[1].bounds
+    assert after[4] == before[2] && s.tree.splits[0].ratio == 2550
+}
+
+test "moving an intact tab group into an empty workspace replaces only its placeholder" {
+    let s = open()
+    assert create(mut s, "Prep", .Book)
+    let empty = current_pane(s)
+    let first = active(s)
+    assert close(mut s, first) && switch_to(mut s, 1)
+    assert split(mut s, 2, .Right, Binding {}, wide())
+    let group = current_pane(s)
+    assert add(mut s, group, Binding { kind: .Map })
+    let m = Move { editor: active(s), target: empty, generation: s.generation, whole: true }
+    assert relocate(mut s, m, wide()) && current_pane(s) == group && active(s) == m.editor
+    assert editors(s).len() == 3 && s.tree.panes.len() == 2 && valid(s.tree)
+}

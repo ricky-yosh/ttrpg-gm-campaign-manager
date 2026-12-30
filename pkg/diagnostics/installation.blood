@@ -1,0 +1,41 @@
+namespace diagnostics;
+
+/// Private account state shares the same no-follow walk and bounded directory
+/// lock as consent. This identifier is never written to the incident log.
+/// Socket admission verifies the matching effective UID independently.
+priv fn installation_id(root: str, fresh: str) -> str
+    needs { std.os.Libc, std.sys.Clock } fails { std.os.Errno } {
+    let dir = state_directory(root, true)?
+    defer std.os.DirFd.close_quiet(move dir)
+    lock(dir, true)?
+    let name = "installation"
+    let uid = std.sys.stat_uid(dir.borrow().fstat()?)
+    let info = dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch {
+        std.os.Errno { code } => {
+            if code != std.os.ENOENT { fail std.os.Errno { code } }
+            let fd = dir.open_at_bytes(name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), 384)?
+            defer std.os.close(move fd)?
+            std.os.write_all(fd, fresh)?
+            std.os.sync(fd)?
+            dir.sync()?
+            return "$uid-$fresh"
+        }
+    }
+    let denied = std.os.Errno { code: std.os.EACCES }
+    if !account_only(info) || !(std.sys.stat_meta(info).kind is .File) ||
+        std.sys.stat_nlink(info) != 1 || std.sys.stat_size(info) != 32 { fail denied }
+    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0)?
+    defer std.os.close_quiet(move fd)
+    let held = fd.fstat()?
+    let bytes: [u8; 33] = [0; 33]
+    if !account_only(held) || !(std.sys.stat_meta(held).kind is .File) || std.sys.stat_nlink(held) != 1 ||
+        std.os.read(fd, mut bytes)? != 32 { fail denied }
+    let id = std.text.from_utf8_slice(bytes[0..32]) catch { std.Malformed { .. } => fail denied }
+    if !std.enc.is_lower_hex(id) { fail denied }
+    "$uid-$id"
+}
+
+pub fn installation(fresh: str) -> str needs { Log } fails { contract.Problem } {
+    if fresh.len() != 32 || !std.enc.is_lower_hex(fresh) { fail contract.Problem { kind: "access.denied" } }
+    Log.installation(fresh)?
+}

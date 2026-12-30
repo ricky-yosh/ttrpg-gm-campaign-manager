@@ -1,0 +1,43 @@
+namespace trial;
+
+priv fn artwork_trial(root: str, visible: bool, fault: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = prepare(root,if visible || fault { .Lab } else { .Release },false)
+    if fault {
+        t.lab = probe("collection")
+        t.collect_fault = true
+    }
+    t.window_probe = true
+    t.launch()
+    let image = gate_image()
+    let ref = image.only(["digest"])
+    assert t.cli("media.put",image) == ref
+    let records = obj().put("map:gate",gate_scene().get("map:gate")).put("item:key",named("Iron key"))
+    let (seed,_,_) = t.seed(records,[])
+    let keep = inventory(t.path)
+    assert keep.len() == 1 && keep.has(image.text("digest"))
+    let data = "P6\n2 2\n255\nabcdefghijkl"
+    let unused = obj().s("digest",sha(data))
+    assert t.data.call("media.put",image_data(data)) == unused
+    assert t.data.call("media.release",unused) == obj()
+    let all = keep.n(sha(data),data.len())
+    assert inventory(t.path) == all
+    let key = if fault { "art-loss" } else { "art-clean" }
+    visible_steps(mut t,"$key-open",["$key-ask","$key-cancel"])
+    assert t.state() == seed && inventory(t.path) == all
+    visible_steps(mut t,"$key-review",["$key-review"])
+    let saved = turn_record(mut t,seed,"item:key","brass","Brass key")
+    visible_steps(mut t,"$key-changed",["$key-stale"])
+    assert t.state() == saved && inventory(t.path) == all
+    visible_steps(mut t,"$key-remove",["$key-ready","$key-result"])
+    assert t.state() == saved && inventory(t.path) == keep
+    assert t.cli("media.get",ref) == image && t.stop().is_empty()
+
+    t.collect_fault = false
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == saved.put("stacks",empty_history()) && inventory(t.path) == keep
+    assert t.cli("media.get",ref) == image && t.stop().is_empty()
+    event("artwork-window",obj().put("visible",flag(visible)).put("fault",flag(fault))
+        .n("before",all.len()).n("retained",keep.len()).s("reopened","2"))
+}

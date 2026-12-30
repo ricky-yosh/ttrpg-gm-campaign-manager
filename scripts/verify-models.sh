@@ -3,9 +3,9 @@ set -eu
 
 # Keep both the model and Blood's matching pkg/verify outside production.
 unset CDPATH BLOOD_DB
-export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS=${BLOOD_JOBS:-2}
+export BLOOD_NO_VERDICT_CACHE=1 BLOOD_JOBS="${BLOOD_JOBS:-2}"
 if [ "$#" -eq 0 ]; then
-    count=7
+    count=8
 elif [ "$#" -eq 1 ] && [ "$1" = --focused ]; then
     # Two-order races, bounded seeded walks, and a planted privacy violation
     # with strict shrink/replay. Reserve graph exhaustion for the full run.
@@ -28,10 +28,10 @@ fi
 
 work=$(mktemp -d /tmp/cgm-verify.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/pkg/verify" "$work/pkg/verification"
+mkdir -p "$work/pkg/verify/internal" "$work/pkg/verification"
 checksums="$root/tests/verification/verify.sha256"
 while read -r _digest file; do
-    cp "$source/pkg/verify/$file" "$work/pkg/verify/"
+    cp "$source/pkg/verify/$file" "$work/pkg/verify/$file"
 done < "$checksums"
 (cd "$work/pkg/verify" && checksum -c "$checksums" >/dev/null)
 for dep in contract presenter; do
@@ -41,7 +41,10 @@ for dep in contract presenter; do
         cp "$file" "$work/pkg/$dep/"
     done
 done
+# The process driver uses these same transitions, rasters and tape decoder
+# without linking the verifier or any application package.
 cp "$root"/tests/verification/*.blood "$work/pkg/verification/"
+cp "$root"/tests/verification/core/still.blood "$root"/tests/verification/core/walk.blood "$work/pkg/verification/"
 cd "$work"
 echo 'Workspace { members: ["pkg/*"] }' > workspace.blood
 uname -sm

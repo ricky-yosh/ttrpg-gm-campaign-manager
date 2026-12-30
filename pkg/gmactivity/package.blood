@@ -4,8 +4,10 @@ Package {
     deps: [
         Dep { name: "client" },
         Dep { name: "contract" },
+        Dep { name: "wire" },
         Dep { name: "diagnostics", caps: [.Clock, .Env, .Random], allow_ffi: true },
         Dep { name: "gmview" },
+        Dep { name: "gmstyle", allow_ffi: true },
         Dep { name: "ui", allow_ffi: true },
     ]
     test_deps: [Dep { name: "sync" }, Dep { name: "audit" }, Dep { name: "maps" }]

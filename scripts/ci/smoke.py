@@ -91,16 +91,16 @@ def campaign(binaries, options):
         return result.stdout
 
     check(json.loads(run("create", package, "--json")) == {"ok": True}, "Create failed")
-    info = package.stat()
     runtime = Path("/tmp").resolve() / f"cgm-{os.geteuid()}"
-    identity = f"{info.st_dev}-{info.st_ino}"
-    gate = runtime / (identity + ".lock")
-    socket = runtime / (identity + ".sock")
 
-    def session(*args, data=b""):
+    def session(*args, path=package, data=b""):
+        info = path.stat()
+        identity = f"{info.st_dev}-{info.st_ino}"
+        gate = runtime / (identity + ".lock")
+        socket = runtime / (identity + ".sock")
         # Own the process explicitly for each synthetic reopen. The normal CLI
         # auto-starts a detached owner, which a timeout could leave behind.
-        with child([binaries / "campaign-owner", package], options) as owner:
+        with child([binaries / "campaign-owner", path], options) as owner:
             deadline = time.monotonic() + TIMEOUT
             while True:
                 check(owner.poll() is None, f"Owner exited before advertising ({owner.returncode})")
@@ -110,17 +110,17 @@ def campaign(binaries, options):
                         break
                 check(time.monotonic() < deadline, "Owner did not advertise")
                 time.sleep(0.02)
-            output = run("--package", package, *args, data=data)
+            output = run("--package", path, *args, data=data)
             check(owner.wait(timeout=TIMEOUT) == 0 and not socket.exists(), "Owner failed to close")
             return output
 
-    def exchange(*calls, restricted=False):
+    def exchange(*calls, restricted=False, path=package):
         # stdio reaches owner authorization even for methods hidden by CLI discovery.
         frames = [dict(jsonrpc="2.0", id=str(i), method=name, params=params)
                   for i, (name, params, _) in enumerate(calls)]
         data = "".join(json.dumps(frame) + "\n" for frame in frames).encode()
         scope = ["--capability", "catalog"] if restricted else []
-        output = session(*scope, "stdio", data=data)
+        output = session(*scope, "stdio", path=path, data=data)
         if restricted:
             check(PRIVATE.encode() not in output, "Private field leaked to catalog client")
         replies = output.splitlines()
@@ -131,6 +131,8 @@ def campaign(binaries, options):
             if isinstance(expected, str):
                 check("result" not in reply and reply["error"]["data"]["kind"] == expected,
                       f"{name} should fail with {expected}")
+                if name == "debug.arm":
+                    check(reply["error"]["code"] == -32601, "Distribution owner recognized Debug")
             else:
                 check("error" not in reply and reply["result"] == expected, f"Unexpected {name} result")
 
@@ -148,7 +150,7 @@ def campaign(binaries, options):
              ("puzzle.status", {}, "access.denied"),
              ("presenter.publish", {}, "access.denied"),
              ("presenter.resume", {}, "access.denied"),
-             ("debug.arm", {}, "method.not_found"))
+             ("debug.arm", {"fault": "save.before_commit", "key": "k9"}, "method.not_found"))
     exchange(("catalog.methods", {}, ["catalog.methods", "catalog.describe"]),
              ("record.get", {"id": row["id"]}, "access.denied"),
              ("campaign.edit", edit, "access.denied"), restricted=True)
@@ -156,8 +158,44 @@ def campaign(binaries, options):
              ("record.get", {"id": row["id"]}, dict(row, version="1", body=saved)),
              ("receipt.get", {"key": "save"}, {"receipt": receipt}),
              ("receipt.get", {"key": "stale"}, {"receipt": None}))
-    print("Owner and CLI passed create, save, stale edit, close, reopen, private read and publish/Debug denials.",
-          file=sys.stderr)
+    # These copies use only the shipped offline CLI with every client closed.
+    backup = options["cwd"] / "Backup.campaign"
+    restored = options["cwd"] / "Restored.campaign"
+    check(json.loads(run("backup", package, backup, "--json")) == {"ok": True}, "Backup failed")
+    check(json.loads(run("restore", backup, restored, "--json")) == {"ok": True}, "Restore failed")
+    fresh = json.loads(session("head", "--json", path=restored))
+    check(fresh["campaign"] == head["campaign"] and fresh["revision"] == "1"
+          and fresh["epoch"] and fresh["epoch"] != head["epoch"], "Restore did not start a fresh epoch")
+    exchange(("record.get", {"id": row["id"]}, dict(row, version="1", body=saved)),
+             ("receipt.get", {"key": "save"}, {"receipt": None}),
+             ("campaign.edit", edit, "access.denied"), path=restored)
+    offline_report(binaries, backup, options, run)
+    print("Owner and CLI passed create, save, stale edit, close, reopen, private read, backup, restore, "
+          "offline diagnostics and publish/Debug denials.", file=sys.stderr)
+
+
+def offline_report(binaries, backup, options, run):
+    """Refuse a future-format synthetic copy and inspect its opt-in report with the owner down."""
+    manifest = backup / "manifest.json"
+    future = json.loads(manifest.read_bytes())
+    future["format"] += 1
+    manifest.write_text(json.dumps(future))
+    capture = dict(options, env=dict(options["env"], CGM_DIAGNOSTICS="1"))
+    failure = subprocess.run([binaries / "campaign-owner", backup], stdin=subprocess.DEVNULL,
+                             capture_output=True, timeout=TIMEOUT, **capture)
+    check(failure.returncode == 65 and failure.stderr == b"package.invalid\n", "Expected package refusal")
+    listing = json.loads(run("diagnostics", "list", "--json"))
+    check(not listing["gap"] and len(listing["incidents"]) == 1, "Missing offline incident")
+    record = listing["incidents"][0]
+    resources = binaries.parent / "Resources" if sys.platform == "darwin" else binaries
+    build = json.loads((resources / "manifest.json").read_bytes())["build"]
+    check(record["kind"] == "package.invalid" and record["outcome"] == "refused"
+          and record["build"] == build, "Unexpected emitting build or diagnosis")
+    args = ("diagnostics", "export", record["reference"])
+    report = run(*args).decode().rstrip("\n")
+    check(report.startswith(f"Campaign GM build {build} on ") and "package.invalid" in report
+          and record["reference"] not in report and PRIVATE not in report and backup.name not in report
+          and json.loads(run(*args, "--json")) == {"text": report}, "Unexpected offline report")
 
 
 def main(binaries):

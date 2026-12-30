@@ -1,0 +1,234 @@
+namespace engine;
+
+/// Only immutable inputs cross the worker boundary. No database, session,
+/// media provider, mutable owner state or caller-supplied raster crosses it.
+pub struct PaintJob {
+    priv binding: str,
+    priv brush: maps.PaintStroke,
+    priv work: maps.Footprint,
+    priv originals: Map<str, Vec<u8>>,
+    priv texture: Vec<u8>,
+}
+
+pub struct Painted {
+    priv binding: str,
+    priv brush: maps.PaintStroke,
+    priv changed: Result<Map<str, Vec<u8>>, contract.Problem>,
+}
+
+pub fn render_paint(move job: PaintJob) -> Painted {
+    let changed = try artwork.paint_tiles(job.brush, job.work, job.originals, job.texture)
+    Painted { binding: job.binding, brush: job.brush, changed }
+}
+
+/// Install a worker reply for one dispatch only. The command, principal,
+/// receipt and original guard set are all checked again before use.
+pub fn paint_result(mut owner: Owner, move value: Option<Painted>) {
+    owner.painted = move value
+}
+
+priv fn painting(method: str) -> bool {
+    method == "terrain.paint" || method == "terrain.erase"
+}
+
+priv fn terrain_rights(rows: Map<str, contract.Row>, session: wire.Session, operation: str, leaf: str, guards: Map<str, str>)
+    fails { contract.Problem } {
+    if !session.editor || !session.capabilities.contains("state.read") ||
+        !session.capabilities.contains("state.write") || !session.capabilities.contains("media.write") ||
+        !session.capabilities.contains("media.read") || !session.capabilities.contains("media.use") {
+        fail denied()
+    }
+    require_guards(session, rows, guards)?
+    let .Some(version) = guards.get_view(leaf) else { fail denied() }
+    wire.require_access(session, operation, leaf, "", version)?
+    for id in guards.keys_view() {
+        let .Some(v) = guards.get_view(id) else { fail denied() }
+        if id.starts_with("tile:") { wire.require_access(session, operation, id, "", v)? }
+        if id.starts_with("source:") {
+            wire.require_access(session, "media.use", id, "", v)?
+            wire.require_access(session, "media.read", id, "", v)?
+        }
+    }
+}
+
+priv fn terrain_access(owner: Owner, session: wire.Session, method: str, mutation: Mutation)
+    fails { contract.Problem } {
+    let operation = if mutation.target.is_empty() { method.clone() } else {
+        history.operation(owner.stack, mutation.target)
+    }
+    if !painting(operation) { return }
+    for put in mutation.edit.rows {
+        if !put.id.starts_with("layer:") { continue }
+        terrain_rights(owner.state.rows, session, operation, put.id, mutation.edit.expected)?
+        return
+    }
+    fail denied()
+}
+
+priv fn checked_brush(owner: Owner, session: wire.Session, method: str, raw: str)
+    -> maps.PaintStroke fails { contract.Problem } {
+    let brush = decode<maps.PaintStroke>(raw)?
+    if brush.source.is_empty() != (method == "terrain.erase") || !brush.map.starts_with("map:") ||
+        !brush.leaf.starts_with("layer:") { fail contract.Problem { kind: "invalid.params" } }
+    terrain_rights(owner.state.rows, session, method, brush.leaf, brush.expected)?
+    let guards = maps.brush_guards(owner.state.rows, brush) catch {
+        e => {
+            if !wire.full(session) { fail denied() }
+            fail e
+        }
+    }
+    if guards != brush.expected {
+        if !wire.full(session) { fail denied() }
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    brush
+}
+
+priv fn paint_binding(owner: Owner, session: wire.Session) -> str needs { vault.Native } {
+    let id = session.id
+    let fields: Vec<str> = [
+        owner.nonce.clone(), "$id", session.generation.clone(), receipt_authority(session),
+    ]
+    vault.digest(std.json.encode(fields))
+}
+
+priv fn capture_paint(owner: Owner, session: wire.Session, move brush: maps.PaintStroke) -> PaintJob
+    needs { vault.Native } fails { contract.Problem } {
+    let .Some(row) = owner.state.rows.get_view(brush.map) else { fail denied() }
+    let m = decode<maps.MapRecord>(row.body)?
+    let work = maps.footprint(m.width, m.height, brush)?
+    let texture: Vec<u8> = []
+    if !brush.source.is_empty() {
+        let .Some(asset) = owner.state.rows.get_view(brush.source) else { fail denied() }
+        let source = decode<maps.Source>(asset.body)?
+        texture = vault.read(owner.path, source.digest)?
+        artwork.validate(texture, source.width, source.height) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    }
+    let originals: Map<str, Vec<u8>> = Map.new()
+    for tile in work.tiles {
+        let id = maps.tile_id(tile.leaf, tile.x, tile.y)
+        let old: Vec<u8> = []
+        if owner.state.rows.get_view(id) is .Some(current) && current.body != "null" {
+            let stored = decode<maps.Tile>(current.body)?
+            old = vault.read(owner.path, stored.digest)?
+            maps.validate_tile(stored, old)?
+        }
+        originals.insert(id, move old)
+    }
+    PaintJob { binding: paint_binding(owner, session), brush: move brush, work, originals, texture }
+}
+
+/// A known key goes through the normal reauthorized receipt path without
+/// consulting today's geometry or trying to paint the same stroke twice.
+pub fn begin_paint(mut owner: Owner, session: wire.Session, method: str, raw: str, busy: bool)
+    -> Option<PaintJob> needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
+    if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
+    current_access(owner, session)?
+    if !painting(method) || session.role == "gm" { fail denied() }
+    let request = intent(owner, raw)?
+    if storage.lookup(mut owner.db, request.key)?.is_some() { return .None }
+    if busy { fail contract.Problem { kind: "owner.busy" } }
+    let brush = checked_brush(owner, session, method, raw)?
+    .Some(capture_paint(owner, session, move brush)?)
+}
+
+priv fn terrain_mutation(owner: Owner, session: wire.Session, method: str, raw: str)
+    -> Mutation needs { vault.Native } fails { contract.Problem } {
+    let brush = checked_brush(owner, session, method, raw)?
+    let changed = if owner.painted is .Some(ready) {
+        if ready.binding != paint_binding(owner, session) || ready.brush != brush { fail denied() }
+        match ready.changed {
+            .Ok(tiles) => tiles.clone()
+            .Err(error) => fail error.clone()
+        }
+    } else {
+        // Direct engine callers have no event loop. The IPC owner always
+        // supplies a completed result for a new request.
+        let job = capture_paint(owner, session, brush.clone())?
+        artwork.paint_tiles(job.brush, job.work, job.originals, job.texture)?
+    }
+    if changed.is_empty() { fail contract.Problem { kind: "invalid.params" } }
+    let rows = owner.state.rows
+    let .Some(row) = rows.get_view(brush.map) else { fail denied() }
+    let m = decode<maps.MapRecord>(row.body)?
+    let .Some(target) = rows.get_view(brush.leaf) else { fail denied() }
+    let leaf = decode<maps.Layer>(target.body)?
+    leaf.eligible = false
+    let puts: Vec<contract.Put> = [contract.Put { id: brush.leaf.clone(), body: std.json.encode(leaf) }]
+    let files: Map<str, Vec<u8>> = Map.new()
+    for tile in maps.footprint(m.width, m.height, brush)?.tiles {
+        let id = maps.tile_id(tile.leaf, tile.x, tile.y)
+        let .Some(data) = changed.remove(id) else { continue }
+        if data.is_empty() {
+            puts.push(contract.Put { id, body: "null" })
+            continue
+        }
+        let next = tile.clone()
+        if rows.get_view(id) is .Some(old) && old.body != "null" {
+            next.sources = decode<maps.Tile>(old.body)?.sources
+        }
+        if !brush.source.is_empty() && !next.sources.contains(brush.source) {
+            next.sources.push(brush.source.clone())
+            next.sources.sort()
+        }
+        next.digest = vault.digest(data)
+        files.insert(next.digest.clone(), move data)
+        puts.push(contract.Put { id, body: std.json.encode(next) })
+    }
+    let edit = contract.Edit {
+        campaign: brush.campaign, epoch: brush.epoch, key: brush.key, actor: brush.actor,
+        expected: brush.expected, rows: puts,
+    }
+    Mutation { edit, tiles: files }
+}
+
+/// Admission accounts for the verified bytes in memory before installing
+/// anything. Existing tiles on Undo/Redo are read through lifecycle.media.
+priv fn pending_media(path: str, row: contract.Row, tiles: Map<str, Vec<u8>>, mut media: Map<str, u64>)
+    needs { vault.Native } fails { contract.Problem } {
+    if !tiles.is_empty() && row.id.starts_with("tile:") && row.body != "null" {
+        let tile = decode<maps.Tile>(row.body)?
+        let .Some(data) = tiles.get_view(tile.digest) else { fail contract.Problem { kind: "internal.error" } }
+        maps.validate_tile(tile, data.view_of())?
+        media.insert(tile.digest, data.len())
+        return
+    }
+    lifecycle.media(path, row, mut media)?
+}
+
+priv fn install_tiles(path: str, tiles: Map<str, Vec<u8>>) needs { vault.Native } fails { contract.Problem } {
+    for digest in tiles.keys_view() {
+        let .Some(data) = tiles.get_view(digest) else { fail contract.Problem { kind: "internal.error" } }
+        if vault.put(path, data.view_of())? != digest { fail contract.Problem { kind: "media.write_failed" } }
+    }
+}
+
+priv fn read_tile(owner: Owner, session: wire.Session, raw: str) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    current_access(owner, session)?
+    if session.role != "gm-data" { fail denied() }
+    let request = decode<maps.TileRequest>(raw)?
+    if !session.capabilities.contains("state.read") || !request.map.starts_with("map:") ||
+        !request.leaf.starts_with("layer:") || request.x >= 32 || request.y >= 32 { fail denied() }
+    let id = maps.tile_id(request.leaf, request.x, request.y)
+    wire.require_access(session, "terrain.tile", id, "", request.version)?
+    wire.require_access(session, "record.read", id, "", request.version)?
+    let .Some(row) = owner.state.rows.get_view(id) else { fail denied() }
+    if row.body == "null" || row.version != request.version { fail denied() }
+    let tile = decode<maps.Tile>(row.body)?
+    if tile.map != request.map || tile.leaf != request.leaf || tile.x != request.x || tile.y != request.y {
+        fail denied()
+    }
+    for target in [tile.map.clone(), tile.leaf.clone()] {
+        let .Some(item) = owner.state.rows.get_view(target) else { fail denied() }
+        wire.require_access(session, "record.read", target, "", item.version)?
+    }
+    for source in tile.sources {
+        let .Some(asset) = owner.state.rows.get_view(source) else { fail denied() }
+        wire.require_access(session, "record.read", source, "", asset.version)?
+        wire.require_access(session, "media.read", source, "", asset.version)?
+    }
+    let bytes = vault.read(owner.path, tile.digest)?
+    maps.validate_tile(tile, bytes)?
+    std.json.encode(maps.TileReply { hex: std.enc.hex_str(bytes) })
+}

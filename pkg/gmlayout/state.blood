@@ -1,0 +1,232 @@
+namespace gmlayout;
+
+/// The private arrangement contains only identifiers and presentation choices.
+/// Input, authority and editor state live with the desktop's editor instances.
+@derive(Copy, std.Eq, std.Json)
+pub enum Kind { Records, Map, Puzzle, Table, Settings }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Edge { Left, Right, Top, Bottom }
+
+@derive(Copy, std.Eq, std.Json)
+pub enum Icon { World, Book, Map, People, Star, House }
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Binding {
+    pub kind: Kind = .Records,
+    pub target: str = "",
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Tab {
+    pub id: u64,
+    pub editor: u64,
+    pub binding: Binding = Binding {},
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Pane {
+    pub id: u64,
+    pub active: u64 = 0,
+    pub tabs: Vec<Tab> = [],
+}
+
+@derive(Copy, std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Split {
+    pub id: u64,
+    pub first: u64,
+    pub second: u64,
+    pub across: bool,
+    pub ratio: u64 = 5000,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Space {
+    pub id: u64,
+    pub name: str,
+    pub icon: Icon,
+    pub root: u64,
+    pub active: u64,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Placement {
+    pub screen: str = "",
+    pub x: i32 = 0,
+    pub y: i32 = 0,
+    pub width: i32 = 0,
+    pub height: i32 = 0,
+}
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Detached {
+    pub host: u64,
+    pub placement: Placement = Placement {},
+    pub tab: Tab,
+    pub space: u64,
+    pub origin: u64,
+    pub ancestors: Vec<Split> = [],
+    pub index: u64,
+    pub before: u64,
+    pub after: u64,
+    pub selected: u64,
+}
+
+/// Flat references keep a damaged on-disk tree from causing recursive decoding.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Tree {
+    pub current: u64,
+    pub next: u64,
+    pub spaces: Vec<Space>,
+    pub panes: Vec<Pane>,
+    pub splits: Vec<Split> = [],
+    pub detached: Vec<Detached> = [],
+    pub main: Placement = Placement {},
+    pub edge: Edge = .Left,
+    pub expanded: bool = false,
+}
+
+pub struct State {
+    pub tree: Tree,
+    pub maximized: u64 = 0,
+    pub focus: bool = false,
+    pub generation: u64 = 1,
+    pub changed: bool = false,
+}
+
+pub fn open() -> State {
+    State { tree: Tree {
+        current: 1, next: 5,
+        spaces: [Space { id: 1, name: "World", icon: .World, root: 2, active: 2 }],
+        panes: [Pane { id: 2, active: 4, tabs: [Tab { id: 3, editor: 4 }] }],
+    } }
+}
+
+pub fn current_pane(s: State) -> u64 {
+    for ws in s.tree.spaces { if ws.id == s.tree.current { return ws.active } }
+    0
+}
+
+pub fn active(s: State) -> u64 {
+    let id = current_pane(s)
+    for p in s.tree.panes { if p.id == id { return p.active } }
+    0
+}
+
+pub fn pane(s: State, editor: u64) -> u64 {
+    for p in s.tree.panes {
+        for t in p.tabs { if t.editor == editor { return p.id } }
+    }
+    0
+}
+
+pub fn host(s: State, editor: u64) -> u64 {
+    for d in s.tree.detached { if d.tab.editor == editor { return d.host } }
+    if pane(s, editor) != 0 { 1 } else { 0 }
+}
+
+pub fn detached(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for d in s.tree.detached { out.push(d.tab.editor) }
+    out
+}
+
+pub fn editors(s: State) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for p in s.tree.panes { for t in p.tabs { out.push(t.editor) } }
+    for d in s.tree.detached { out.push(d.tab.editor) }
+    out
+}
+
+pub fn binding(s: State, editor: u64) -> Binding {
+    for p in s.tree.panes {
+        for t in p.tabs { if t.editor == editor { return t.binding.clone() } }
+    }
+    for d in s.tree.detached { if d.tab.editor == editor { return d.tab.binding.clone() } }
+    Binding {}
+}
+
+pub fn bind(mut s: State, editor: u64, kind: Kind, target: str) {
+    let b = Binding { kind, target: target.clone() }
+    if !valid_target(b) { b.target = "" }
+    for p in mut s.tree.panes {
+        for t in mut p.tabs {
+            if t.editor != editor { continue }
+            if t.binding != b { t.binding = move b; s.changed = true }
+            return
+        }
+    }
+    for d in mut s.tree.detached {
+        if d.tab.editor != editor { continue }
+        if d.tab.binding != b { d.tab.binding = move b; s.changed = true }
+        return
+    }
+}
+
+priv fn parent(t: Tree, child: u64) -> Option<Split> {
+    for b in t.splits { if b.first == child || b.second == child { return .Some(b) } }
+    .None
+}
+
+pub fn home(s: State, id: u64) -> u64 {
+    let node = id
+    while parent(s.tree, node) is .Some(b) { node = b.id }
+    for ws in s.tree.spaces { if ws.root == node { return ws.id } }
+    0
+}
+
+priv fn touch(mut s: State) {
+    s.changed = true
+    s.generation += 1
+}
+
+pub fn switch_to(mut s: State, space: u64) -> bool {
+    for ws in s.tree.spaces {
+        if ws.id == space {
+            if s.tree.current != space {
+                s.tree.current = space
+                s.maximized = 0
+                touch(mut s)
+            }
+            return true
+        }
+    }
+    false
+}
+
+pub fn activate(mut s: State, editor: u64) -> bool {
+    let id = pane(s, editor)
+    if id == 0 { return false }
+    let space = home(s, id)
+    if !switch_to(mut s, space) { return false }
+    if active(s) == editor { return true }
+    for ws in mut s.tree.spaces { if ws.id == space { ws.active = id } }
+    for p in mut s.tree.panes { if p.id == id { p.active = editor } }
+    if s.maximized != id { s.maximized = 0 }
+    touch(mut s)
+    true
+}
+
+pub fn navigation(mut s: State, edge: Edge, expanded: bool) {
+    s.tree.edge = edge
+    s.tree.expanded = expanded
+    touch(mut s)
+}
+
+pub fn maximize(mut s: State, yes: bool) {
+    s.maximized = if yes { current_pane(s) } else { 0 }
+    s.generation += 1
+}
+
+pub fn focus_mode(mut s: State, yes: bool) {
+    s.focus = yes
+    s.generation += 1
+}

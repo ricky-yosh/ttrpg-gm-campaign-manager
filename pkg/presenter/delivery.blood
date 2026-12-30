@@ -1,0 +1,223 @@
+namespace presenter;
+
+priv struct Flight {
+    priv action: str = "",
+    priv plane: Publication = Publication {},
+    priv deadline: u64 = 0,
+    priv motion: Option<Motion> = .None,
+    priv acknowledged: bool = false,
+}
+
+priv fn capacity(p: Owner, now: u64) fails { contract.Problem } {
+    if p.number == std.u64.MAX || now > std.u64.MAX - ACK_MS {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+}
+
+/// No later database read can substitute pixels. A waiting sample receives
+/// its frame number only when it is actually sent, after the previous ACK.
+priv fn send(mut p: Owner, move f: Flight) {
+    p.number += 1
+    f.plane.frame = p.number
+    p.pendingUntil = f.deadline
+    p.queued = true
+    let image = f.plane.image
+    let offset: u64 = 0
+    while offset < image.pixels.len() {
+        let end = std.num.min(offset + CHUNK, image.pixels.len())
+        p.output.push(line(Chunk {
+            generation: p.generation.clone(), frame: p.number, deadline: f.deadline, digest: f.plane.digest.clone(),
+            width: image.width, height: image.height, offset, motion: f.motion,
+            pixels: image.pixels[offset..end].clone(),
+        }))
+        offset = end
+    }
+    p.flight = move f
+}
+
+priv fn promote(mut p: Owner, action: str, now: u64) fails { contract.Problem } {
+    capacity(p, now)?
+    let next = std.mem.replace(mut p.next, Next {})
+    let plane = Publication { image: next.image, digest: next.digest }
+    p.paused = false
+    send(mut p, Flight { action: action.clone(), plane: move plane, deadline: now + ACK_MS })
+}
+
+priv fn publish(mut p: Owner) {
+    let publication = std.mem.replace(mut p.flight.plane, Publication {})
+    if publication.image.kind == "portrait" {
+        if p.live.image.kind == "map" { p.prior = std.mem.replace(mut p.live, Publication {}) }
+    } else {
+        p.prior = Publication {}
+    }
+    p.live = move publication
+    p.interrupted = false
+}
+
+/// A fence never extends the ACK budget of the work it supersedes. Drop
+/// unsent chunks here and tell the runtime to purge its unsent tail too.
+priv fn fence(mut p: Owner, effect: str, now: u64) fails { contract.Problem } {
+    if p.barrier == std.u64.MAX || now > std.u64.MAX - ACK_MS {
+        player_lost(mut p)
+        fail delivery()
+    }
+    let until = now + ACK_MS
+    if p.pendingUntil != 0 { until = std.num.min(until, p.pendingUntil) }
+    if p.flight.action == "release" || p.waiting.action == "release" { p.interrupted = true }
+    p.waiting = Flight {}
+    p.gesture = 0
+    p.paused = false
+    p.barrier += 1
+    p.fence = effect.clone()
+    p.pendingUntil = until
+    p.purge = true
+    p.queued = true
+    p.output.retain { frame => !frame.contains("\"frame\":") && !frame.contains("\"fence\":") }
+    p.output.push(line(Fence {
+        generation: p.generation.clone(), fence: effect.clone(), sequence: p.barrier,
+        through: p.number, deadline: until,
+    }))
+    if effect == "blank" {
+        p.live = Publication {}
+        p.prior = Publication {}
+        p.next = Next {}
+        p.inspection = Next {}
+        p.flight = Flight {}
+        p.interrupted = false
+        p.retired = p.number
+    }
+}
+
+priv fn confirm_fence(mut p: Owner, a: Receipt) fails { contract.Problem } {
+    if a.sequence < p.barrier || (p.fence.is_empty() && p.lastReceipt == line(a)) { return }
+    if a.sequence != p.barrier || a.fence != p.fence || p.fence.is_empty() || p.queued { fail delivery() }
+    if p.fence == "ready" || p.fence == "blank" {
+        if a.frame != 0 || !a.digest.is_empty() { fail delivery() }
+    } else {
+        if a.frame != p.live.frame || a.digest != p.live.digest {
+            if p.fence != "pause" || p.flight.action == "sample" || p.flight.action.is_empty() ||
+                a.frame != p.flight.plane.frame || a.digest != p.flight.plane.digest {
+                fail delivery()
+            }
+            publish(mut p)
+        } else if p.flight.acknowledged && p.flight.action != "sample" {
+            fail delivery()
+        }
+        p.paused = p.fence == "pause" && p.live.frame != 0
+    }
+    p.retired = p.number
+    p.flight = Flight {}
+    p.fence = ""
+    p.lastReceipt = line(a)
+    p.pendingUntil = 0
+}
+
+priv fn confirm_frame(mut p: Owner, a: Ack, now: u64) fails { contract.Problem } {
+    if a.frame != 0 && a.frame <= p.retired { return }
+    if p.flight.action.is_empty() || a.frame != p.flight.plane.frame || a.digest != p.flight.plane.digest ||
+        a.motion != p.flight.motion || p.flight.acknowledged { fail delivery() }
+    if !p.fence.is_empty() {
+        p.flight.acknowledged = true
+        return
+    }
+    if p.queued { fail delivery() }
+    if a.motion.is_some() { p.retired = a.frame }
+    if p.flight.action != "sample" { publish(mut p) }
+    p.flight = Flight {}
+    p.pendingUntil = 0
+    if !p.waiting.action.is_empty() {
+        if now >= p.waiting.deadline || p.number == std.u64.MAX { fail delivery() }
+        let waiting = std.mem.replace(mut p.waiting, Flight {})
+        send(mut p, move waiting)
+    }
+}
+
+/// A formerly bound channel cannot cancel a later generation. All ambiguity
+/// on this channel, including a conflicting applied identity, stops output.
+pub fn ack(mut p: Owner, frame: str, nowMs: u64) fails { contract.Problem } {
+    if tick(mut p, nowMs) || !armed(p) { fail delivery() }
+    let result = try {
+        if (try packet<Receipt>(frame)) is .Ok(receipt) {
+            if receipt.generation != p.generation && hex(receipt.generation, 32) {
+                fail contract.Problem { kind: "conflict.version" }
+            }
+            if receipt.generation != p.generation { fail delivery() }
+            confirm_fence(mut p, receipt)?
+        } else {
+            let a = packet<Ack>(frame)?
+            if a.generation != p.generation && hex(a.generation, 32) {
+                fail contract.Problem { kind: "conflict.version" }
+            }
+            if a.generation != p.generation { fail delivery() }
+            confirm_frame(mut p, a, nowMs)?
+        }
+    }
+    if result is .Err(e) {
+        if e.kind == "conflict.version" { fail e }
+        player_lost(mut p)
+        fail delivery()
+    }
+}
+
+pub fn begin(mut p: Owner, generation: str, sequence: u64, frame: u64, digest: str,
+    rows: Map<str, contract.Row>, now: u64) fails { contract.Problem } {
+    if tick(mut p, now) { fail delivery() }
+    same(p, generation)?
+    if mode(p) != "running" || p.gesture != 0 || p.live.image.scope.is_empty() {
+        fail contract.Problem { kind: "presenter.state" }
+    }
+    if sequence <= p.sequence || frame != p.live.frame || digest != p.live.digest || stale(p.live.image, rows) {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    p.gesture = sequence
+    p.sequence = sequence
+    p.decision = ""
+    p.step = 0
+}
+
+pub fn check_motion(mut p: Owner, gesture: u64, number: u64, now: u64) fails { contract.Problem } {
+    if tick(mut p, now) { fail delivery() }
+    if gesture == 0 || gesture != p.gesture || number <= p.step { fail contract.Problem { kind: "conflict.version" } }
+    capacity(p, now)?
+}
+
+priv fn motion(mut p: Owner, number: u64, move image: Candidate, now: u64, digest: str -> str, terminal: bool)
+    fails { contract.Problem } {
+    if image.width != p.live.image.width || image.height != p.live.image.height ||
+        !hex(image.pixels, length(image.width, image.height)?) {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    let hash = fingerprint(image.width, image.height, image.pixels, digest)
+    if !hex(hash, 64) { fail contract.Problem { kind: "invalid.params" } }
+    let f = Flight {
+        action: if terminal { "release" } else { "sample" }, deadline: now + ACK_MS,
+        motion: .Some(Motion { basis: p.live.frame, gesture: p.gesture, number, terminal }),
+        plane: Publication { image: move image, digest: hash },
+    }
+    p.step = number
+    if terminal { p.gesture = 0 }
+    if p.flight.action.is_empty() { send(mut p, move f) } else { p.waiting = move f }
+}
+
+pub fn sample(mut p: Owner, gesture: u64, number: u64, pixels: str, now: u64, digest: str -> str)
+    fails { contract.Problem } {
+    check_motion(mut p, gesture, number, now)?
+    if pixels.len() != p.live.image.pixels.len() { fail contract.Problem { kind: "invalid.params" } }
+    let plane = Candidate { width: p.live.image.width, height: p.live.image.height, pixels: pixels.clone() }
+    motion(mut p, number, move plane, now, digest, false)?
+}
+
+pub fn settle(mut p: Owner, gesture: u64, number: u64, move image: Candidate, now: u64, digest: str -> str)
+    fails { contract.Problem } {
+    check_motion(mut p, gesture, number, now)?
+    if image.kind != "map" || image.scope != p.live.image.scope || image.basis.is_empty() {
+        fail contract.Problem { kind: "invalid.params" }
+    }
+    motion(mut p, number, move image, now, digest, true)?
+}
+
+pub fn cancel(mut p: Owner, gesture: u64, now: u64) fails { contract.Problem } {
+    if tick(mut p, now) { fail delivery() }
+    if gesture == 0 || gesture != p.gesture { fail contract.Problem { kind: "conflict.version" } }
+    fence(mut p, "cancel", now)?
+}

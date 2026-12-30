@@ -1,10 +1,10 @@
 namespace verification;
 
 test "Presenter replays every shortest model edge against reset owner and receiver" {
-    let spec = verify.spec<Model, Observation, Action>(Model {})
-    let graph = spec.explore(.{ name: "presenter-v1", deadlock: true })
+    let spec = verify.spec<Model, Observation, Action>(Model { fences: true })
+    let graph = spec.explore(.{ name: "presenter-still-fences-v2", deadlock: true })
     let r = fresh()
-    let result = spec.try_conform(graph, mut r, .{ name: "presenter-v1" })
+    let result = spec.try_conform(graph, mut r, .{ name: "presenter-still-fences-v2" })
     if result is .Violated { witness: .Edge { steps, .. }, .. } {
         std.test.fail_msg("steps=$steps observed=${r.observation}")
     }

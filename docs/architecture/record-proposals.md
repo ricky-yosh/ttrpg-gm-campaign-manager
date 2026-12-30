@@ -1,6 +1,6 @@
 # How does the GM review a proposed record edit?
 
-[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted scope. Implementation and verification pending.**
+[Q57](matrix.md#q57) · [Design 16](../design/README.md#d16) · [Acceptance](record-checks.md#submit-and-decide) · **Accepted.** [Linux checks](../../PROGRESS/review25.md) cover part of the workflow. Mac verification remains open.
 
 An agent can offer a private edit for the GM to decide later. In Records on Mac,
 open Mara Venn and choose **Review agent proposal**. Compare **Current** “Miller”
@@ -22,6 +22,10 @@ values on its guarded base. Show an explicit empty string or empty list as a cle
 | NPC, faction, location, item, thread or session | Name, text and the complete ordered links list, each independently. |
 | Session note | Text, session reference and complete links list. Require a session. |
 | Affiliation | The complete NPC, faction, kind and role together. Show the resulting roster change. |
+
+A links replacement covers the [ordinary record types](../../pkg/catalog/proposals.blood).
+If either list includes a map, use the [guarded map operations](map-access.md)
+instead. Other proposal fields still preserve the entire saved list.
 
 Apply [model](model.md) and [link checks](../../pkg/model/links.blood) to the entire result.
 Reject blank names, repeated or foreign links, missing or mistyped endpoints and duplicate
@@ -158,6 +162,17 @@ visible change. A hidden offer cannot trigger hints, skip positions or
 invalidate another caller's page. Ignore late replies.
 On loss suspend decisions and clear reviews. Preserve drafts and input state. Reconcile
 receipts and catch up privately before fresh review. Data reconnect grants no control.
+
+The [Mac window](../../pkg/desktop/proposals_store.blood) records a private receipt
+query before sending a decision. The file holds only an opaque scope, the key and
+whether this was an acceptance. It sits outside the package and diagnostics. The
+scope binds the package, campaign, epoch, installation, OS account and GM role.
+A fresh trusted window [asks the owner](../../pkg/desktop/proposals_control.blood)
+for that receipt under current grants. It never resends the decision. A stale
+query can confirm an earlier result. A confirmed absence requires fresh review.
+A denied lookup stays **Unconfirmed**. Without the file the window starts with
+the authorized inbox. An unreadable or mismatched file disables decisions and
+leaves the file and drafts intact.
 
 Rollback preserves offer and content. On a lost reply show **Unconfirmed** and suspend dependent edits.
 On unknown storage outcomes stop and [recover exclusively](save.md#failure-semantics)

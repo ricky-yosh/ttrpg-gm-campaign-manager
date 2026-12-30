@@ -44,6 +44,34 @@ class Evidence(unittest.TestCase):
             with self.subTest(changes=changes), self.assertRaises(SystemExit):
                 integration.verify()
 
+    def test_portrait_capture_required_only_when_selected(self):
+        self.check_selected_capture("portraits")
+
+    def test_offer_label_capture_required_only_when_selected(self):
+        self.check_selected_capture("offer-label")
+
+    def check_selected_capture(self, label):
+        path = self.folder / f"{label}.jsonl.gz"
+        path.write_bytes(label.encode())
+        event = dict(kind="render-complete",
+                     value=dict(fixture=label, captureSha256=integration.digest(path)))
+        self.events.append(event)
+        self.write_report()
+        with self.assertRaisesRegex(SystemExit, "Unexpected"):
+            integration.verify()
+
+        self.inputs["cases"].append(label)
+        (self.folder / "inputs.json").write_text(json.dumps(self.inputs))
+        self.write_report()
+        integration.verify()
+        path.write_bytes(b"altered")
+        with self.assertRaisesRegex(SystemExit, "inconsistent render"):
+            integration.verify()
+        self.events.pop()
+        self.write_report()
+        with self.assertRaisesRegex(SystemExit, "Missing render"):
+            integration.verify()
+
     def test_missing_or_altered_capture(self):
         self.write_report()
         (self.folder / "cards.jsonl.gz").write_bytes(b"corrupt")

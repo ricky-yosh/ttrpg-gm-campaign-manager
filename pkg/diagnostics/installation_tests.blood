@@ -1,0 +1,18 @@
+namespace diagnostics;
+
+test "an installation id persists within an account and malformed local state never binds" {
+    provide { std.sys.Host, Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let root = std.r#test.TempDir.new_in(base, "cgm-identity-")?
+        defer root.close()?
+        let a = root.join("account")?
+        let b = root.join("other")?
+        let first = "0123456789abcdef0123456789abcdef"
+        let second = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        let value = installation_id(a, first)?
+        assert value.ends_with(first) && installation_id(a, second)? == value
+        assert installation_id(b, second)? != value
+        std.sys.write_text("$a/installation", "malformed")?
+        assert (try installation_id(a, first)).is_err()
+    }
+}

@@ -1,0 +1,27 @@
+namespace ipc;
+
+// Compiled only into the disposable window probe. Use one write for the
+// whole burst so the client cannot abort in the middle of an RPC. The
+// owner and its real bounded output queue have no test interface.
+pub fn stalled_reader(client: Client, calls: Vec<str>, width: u64, stall: bool) -> u64
+    needs { Native } fails { contract.Problem } {
+    let batch = std.bytes.Bytes.new()
+    if calls.is_empty() || calls.len() > 512 || width == 0 || width > FRAME_LIMIT ||
+        (calls.len()*width > CAPACITY) != stall { fail issue("pressure.bound") }
+    for call in calls {
+        if !framed(call) || batch.len()+call.len() > 65536 { fail issue("pressure.request") }
+        batch.push_bytes(call)
+    }
+    if !connected(client) || queue_pending(client.input) != 0 ||
+        Native.write(client.fd,batch.view_of()) != batch.len().to_i32() { fail issue("pressure.send") }
+    if !stall { return 0 }
+    // No read interest. Only a peer hangup can finish this wait.
+    let fds = [client.fd]
+    let flags: Vec<u8> = [0]
+    let before = now_ms()
+    let count = Native.poll(fds,mut flags.items.slice_mut(0,1),750)
+    let elapsed = now_ms().saturating_sub(before)
+    if count == 0 || elapsed > 750 { fail issue("pressure.deadline") }
+    if count != 1 || flags[0] != 4 || connected(client) { fail issue("pressure.hangup") }
+    elapsed
+}

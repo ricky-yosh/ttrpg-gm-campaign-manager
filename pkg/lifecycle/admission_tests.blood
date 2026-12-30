@@ -1,0 +1,341 @@
+namespace lifecycle
+
+priv fn underlay(bytes: [u8]) -> contract.Row needs { vault.Native } {
+    let map = maps.MapRecord { name: "Mill", width: 3, height: 1, image: vault.digest(bytes) }
+    contract.Row { id: "map:mill", version: "1", body: std.json.encode(map) }
+}
+
+priv fn seed(state: storage.State, row: contract.Row) -> contract.Group {
+    contract.Group {
+        campaign: state.campaign.clone(), epoch: state.epoch.clone(), key: "seed", origin: "cli", actor: "human",
+        revision: "1", method: "campaign.edit",
+        changes: [contract.Change { before: contract.Row { id: row.id.clone() }, after: row.clone() }],
+    }
+}
+
+priv fn result(row: contract.Row) -> contract.Receipt {
+    let versions: Map<str, str> = Map.new()
+    versions.insert(row.id.clone(), "1")
+    contract.Receipt { key: "seed", revision: "1", versions, undoable: true }
+}
+
+// Exact native predecessor, built independently of the current schema writer.
+// The only file opened directly here is an uninstalled synthetic fixture.
+priv fn predecessor(path: str, bytes: [u8]) needs { vault.Native, std.sys.Fs, std.sys.Random }
+    fails { contract.Problem, std.sys.IoError, bsqlite.Error } {
+    let stage = vault.create(path, "native")?
+    errdefer { let _ = try vault.discard(stage) }
+    std.sys.write_text("$stage/manifest.json", r#"{"format":1,"campaign":"native","database":"campaign.db"}"#)?
+    let _ = vault.put(stage, bytes)?
+    let row = underlay(bytes)
+    let context = storage.State { format: 1, campaign: "native", epoch: "old", baseline: 0, head: 1, cutoff: 0 }
+    {
+        let key = std.crypto.SipKey.random() catch { _ => fail corrupt() }
+        let db = bsqlite.Database.open_writer_with_key("$stage/campaign.db", "", key)?
+        defer bsqlite.Database.close(move db)
+        let _ = db.exec("PRAGMA journal_mode=WAL")?
+        let _ = db.exec("PRAGMA user_version=1")?
+        let _ = db.exec("CREATE TABLE campaign (campaign TEXT NOT NULL, epoch TEXT NOT NULL, baseline TEXT NOT NULL, head TEXT NOT NULL, cutoff TEXT NOT NULL, pruned TEXT NOT NULL)")?
+        let _ = db.exec("CREATE TABLE journal (revision TEXT PRIMARY KEY NOT NULL, entry TEXT NOT NULL)")?
+        let _ = db.exec("CREATE TABLE receipts (op TEXT PRIMARY KEY NOT NULL, revision TEXT UNIQUE NOT NULL, digest BLOB NOT NULL, result TEXT NOT NULL)")?
+        let _ = db.exec("CREATE TABLE records (id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, body TEXT NOT NULL)")?
+        let _ = db.exec("INSERT INTO campaign VALUES ('native','old','0','1','0','0')")?
+        let _ = db.exec_params("INSERT INTO records VALUES ('map:mill','1',?)", [.Text(std.bytes.of_str(row.body))])?
+        let _ = db.exec_params("INSERT INTO journal VALUES ('1',?)", [.Text(std.bytes.of_str(std.json.encode(seed(context, row))))])?
+        let _ = db.exec_params("INSERT INTO receipts VALUES ('seed','1',?,?)", [
+            .Blob(std.bytes.of_str(vault.digest("seed"))), .Text(std.bytes.of_str(std.json.encode(result(row)))),
+        ])?
+    }
+    vault.install(stage, path)?
+}
+
+priv fn inventory(path: str) -> Map<str, str> needs { std.sys.Fs, vault.Native } fails { std.sys.IoError } {
+    let found: Map<str, str> = Map.new()
+    for name in ["", "/assets"] {
+        for entry in std.sys.Fs.list("$path$name")? {
+            if entry.name == "assets" { continue }
+            let key = "$name/${entry.name}"
+            found.insert(key.clone(), vault.digest(std.sys.Fs.read("$path$key")?))
+        }
+    }
+    found
+}
+
+test "explicit restore copies the exact v1 P6 into a new v2 epoch without opening a live v1 writer" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-v1-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        let saved = tmp.join("backup.campaign")?
+        let fresh = tmp.join("new.campaign")?
+        let pixels = "P6\n3 1\n255\nWHITE RGB"
+        predecessor(path, pixels)?
+        let before = inventory(path)?
+        assert (try inspect(path)).is_err()
+        assert inventory(path)? == before
+        backup(path, saved)?
+        assert vault.inspect(saved)?.format == 1 && inventory(saved)? == before
+        restore(saved, fresh)?
+        assert vault.inspect(fresh)?.format == 2
+        let state = inspect(fresh)?
+        assert state.epoch != "old" && state.campaign == "native" && state.format == 2
+        assert state.head == 1 && state.cutoff == 1 && state.baseline == 1
+        assert state.rows.get("map:mill")? == underlay(pixels)
+        assert state.journal.is_empty() && state.offers.is_empty()
+        assert vault.read(fresh, vault.digest(pixels))? == std.bytes.of_str(pixels)
+        assert (try restore(saved, path)).is_err()
+        assert inventory(path)? == before && inventory(saved)? == before
+    }
+}
+
+priv fn transparent() -> Vec<u8> {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("CGMRGBA1")
+    bytes.push_u32_be(3)
+    bytes.push_u32_be(1)
+    bytes.push_bytes([0, 0, 0, 0, 255, 0, 0, 128, 8, 6, 4, 255])
+    std.bytes.Bytes.into_vec(move bytes)
+}
+
+test "v1 rejects transparent underlays and manifest schema mismatches without recovering in place" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-version-")?
+        defer tmp.close()?
+        let path = tmp.join("source.campaign")?
+        let fresh = tmp.join("new.campaign")?
+        predecessor(path, transparent())?
+        let before = inventory(path)?
+        assert (try backup(path, fresh)).is_err()
+        assert (try restore(path, fresh)).is_err()
+        assert inventory(path)? == before && !std.sys.Fs.exists(fresh)?
+        std.sys.write_text("$path/manifest.json", r#"{"format":2,"campaign":"native","database":"campaign.db"}"#)?
+        let changed = inventory(path)?
+        assert (try inspect(path)).is_err()
+        assert (try restore(path, fresh)).is_err()
+        assert inventory(path)? == changed && !std.sys.Fs.exists(fresh)?
+    }
+}
+
+test "transparent bytes, current safeguards and exact geometry survive independent recovery and restore" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-rgba-")?
+        defer tmp.close()?
+        let source = tmp.join("source.campaign")?
+        let saved = tmp.join("backup.campaign")?
+        let fresh = tmp.join("restored.campaign")?
+        create(source)?
+        let pixels = transparent()
+        let row = underlay(pixels)
+        {
+            let lock = ipc.acquire(source)?
+            defer ipc.release(move lock)
+            let state = preflight(lock)?
+            let db = storage.open("${lock.path}/campaign.db", state.campaign, state.epoch)?
+            defer storage.close(move db)?
+            assert vault.put(lock.path, pixels)? == vault.digest(pixels)
+            assert storage.set_restricted(mut db, true)? == "2"
+            storage.begin(mut db)?
+            storage.write_authorized(mut db, seed(state, row), vault.digest("seed"), result(row), 0, vault.digest("user"))?
+            storage.finish(mut db, true)?
+        }
+        let before = inventory(source)?
+        let original = inspect(source)?
+        backup(source, saved)?
+        assert inspect(saved)? == original && inventory(saved)? == before
+        restore(saved, fresh)?
+        let copy = inspect(fresh)?
+        assert copy.epoch != original.epoch && copy.restricted && copy.policy == "2"
+        assert copy.rows.get("map:mill")? == row && copy.journal.is_empty()
+        for path in [source.clone(), saved.clone(), fresh.clone()] {
+            assert vault.read(path, vault.digest(pixels))? == pixels
+        }
+        assert before == inventory(source)? && before == inventory(saved)?
+        let broken = pixels.clone()
+        broken[16] = 1
+        let _ = vault.put(fresh, broken)?
+        let sizes: Map<str, u64> = Map.new()
+        assert (try media(fresh, underlay(broken), mut sizes)).is_err()
+        assert sizes.is_empty()
+    }
+}
+
+test "backup keeps pending proposals private and restore leaves every old operation behind" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-offer-")?
+        defer tmp.close()?
+        let source = tmp.join("source.campaign")?
+        let saved = tmp.join("backup.campaign")?
+        let fresh = tmp.join("restored.campaign")?
+        create(source)?
+        let base = contract.Row {
+            id: "npc:mara", version: "1",
+            body: std.json.encode(model.Prep { name: "Mara", text: "Miller" }),
+        }
+        let expected: Map<str, str> = Map.new()
+        expected.insert(base.id.clone(), base.version.clone())
+        let scope = model.ProposalAccess {
+            policy: "1", grants: ["record.propose", "record.read", "state.read"], expected, units: ["text"],
+        }
+        let changes: Map<str, std.json.Value> = Map.new()
+        changes.insert("text", .Str("Head miller"))
+        {
+            let lock = ipc.acquire(source)?
+            defer ipc.release(move lock)
+            let state = preflight(lock)?
+            let db = storage.open("${lock.path}/campaign.db", state.campaign, state.epoch)?
+            defer storage.close(move db)?
+            let proposal = model.Proposal {
+                campaign: state.campaign.clone(), epoch: state.epoch.clone(), author: "local",
+                base: base.clone(), changes, access: scope.clone(), effects: [],
+            }
+            let raw = std.json.encode(proposal)
+            let event = storage.Event {
+                key: "submit", digest: vault.digest("submit"), authority: vault.digest("account"),
+                offer: "choice", version: "1", author: "local", actor: "agent", target: base.id.clone(),
+                outcome: "pending", change: vault.digest(raw), access: std.json.encode(scope),
+            }
+            storage.begin(mut db)?
+            storage.write_authorized(mut db, seed(state, base), vault.digest("seed"), result(base), 0, vault.digest("account"))?
+            storage.finish(mut db, true)?
+            storage.begin(mut db)?
+            storage.transition(mut db, event, raw)?
+            storage.finish(mut db, true)?
+        }
+        let before = inventory(source)?
+        let original = inspect(source)?
+        assert original.head == 1 && original.journal.len() == 1 && original.offers.len() == 1
+        assert original.rows.get(base.id)? == base && original.offers.get("choice")?.payload.contains("Head miller")
+        let invalid = original.clone()
+        invalid.offers.insert("choice", storage.Offer {
+            event: original.offers.get("choice")?.event, payload: "{}",
+        })
+        assert (try validate(source, invalid)).is_err()
+        backup(source, saved)?
+        assert inventory(saved)? == before && inspect(saved)? == original
+        restore(saved, fresh)?
+        let restored = inspect(fresh)?
+        assert restored.epoch != original.epoch && restored.head == 1 && restored.rows == original.rows
+        assert restored.journal.is_empty() && restored.offers.is_empty()
+        let lock = ipc.acquire(fresh)?
+        defer ipc.release(move lock)
+        let db = storage.open("${lock.path}/campaign.db", restored.campaign, restored.epoch)?
+        defer storage.close(move db)?
+        assert storage.lookup(mut db, "seed")?.is_none()
+        assert storage.event(mut db, "submit", false)?.is_none()
+        assert storage.latest_event(mut db, "choice")?.is_none()
+        assert inventory(source)? == before && inventory(saved)? == before
+    }
+}
+
+test "source, portrait and tile checks validate canonical bytes independently of content hashes" {
+    provide { std.sys.Host, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-media-")?
+        defer tmp.close()?
+        let path = tmp.join("media.campaign")?
+        create(path)?
+        let pixels = transparent()
+        let digest = vault.put(path, pixels)?
+        let source = maps.Source { digest: digest.clone(), width: 3, height: 1 }
+        let sizes: Map<str, u64> = Map.new()
+        let row = contract.Row { id: "source:leaf", version: "1", body: std.json.encode(source) }
+        media(path, row, mut sizes)?
+        assert sizes.get(digest)? == pixels.len()
+        assert (try native_v1(row)).is_err()
+        source.width = 1
+        row.body = std.json.encode(source)
+        assert (try media(path, row, mut sizes)).is_err()
+        let npc = model.Prep { name: "Mara", portrait: digest.clone() }
+        row = contract.Row { id: "npc:mara", version: "1", body: std.json.encode(npc) }
+        media(path, row, mut sizes)?
+        assert (try native_v1(row)).is_err()
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("CGMTILE1")
+        bytes.push_bytes([1, 1, 0, 1, 0, 2, 0, 3, 0, 4])
+        let hash = vault.put(path, bytes)?
+        let tile = maps.Tile {
+            map: "map:mill", leaf: "layer:paint", x: 0, y: 0, width: 1, height: 1,
+            digest: hash.clone(), sources: ["source:leaf"],
+        }
+        row = contract.Row { id: "tile:paint_0_0", version: "2", body: std.json.encode(tile) }
+        media(path, row, mut sizes)?
+        assert sizes.get(hash)? == bytes.len()
+        assert (try native_v1(row)).is_err()
+        tile.digest = digest
+        row.body = std.json.encode(tile)
+        assert (try media(path, row, mut sizes)).is_err()
+        tile.digest = hash.clone()
+        row.body = std.json.encode(tile)
+        std.sys.Fs.remove("$path/assets/$hash")?
+        assert (try media(path, row, mut sizes)).is_err()
+    }
+}
+
+priv fn art_row<T: std.Json>(mut state: storage.State, id: str, value: T) {
+    state.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: std.json.encode(value) })
+}
+
+test "copy restore preserves artwork order and locks and rejects missing journal-only tiles" {
+    provide { std.sys.Host, ipc.Native, vault.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-tree-")?
+        defer tmp.close()?
+        let source = tmp.join("source.campaign")?
+        let restored = tmp.join("copy.campaign")?
+        let stage = vault.create(source, "native")?
+        let texture = vault.put(stage, transparent())?
+        let data = std.bytes.Bytes.new()
+        data.push_str("CGMTILE1")
+        data.push_bytes([1, 1, 0, 0, 0, 0, 0, 1, 0, 2])
+        let digest = vault.put(stage, data)?
+        let state = storage.State { campaign: "native", epoch: "seed", baseline: 1, head: 1, cutoff: 1 }
+        let root = maps.Stack { map: "map:mill", children: ["layer:paint", "layer:drawing"] }
+        let tile = maps.Tile {
+            map: "map:mill", leaf: "layer:paint", x: 0, y: 0, width: 1, height: 1,
+            digest: digest.clone(), sources: ["source:leaf"],
+        }
+        art_row(mut state, "map:mill", maps.MapRecord { name: "Mill", width: 1, height: 1 })
+        art_row(mut state, "stack:mill", root)
+        art_row(mut state, "layer:paint", maps.Layer { map: "map:mill", name: "Land", kind: "terrain" })
+        art_row(mut state, "layer:drawing", maps.Layer { map: "map:mill", name: "Roof", kind: "artwork", shown: false, locked: true })
+        art_row(mut state, "source:leaf", maps.Source { digest: texture.clone(), width: 3, height: 1 })
+        art_row(mut state, "tile:paint_0_0", tile)
+        storage.restore("$stage/campaign.db", state, "original")?
+        vault.install(stage, source)?
+        let before = inventory(source)?
+        restore(source, restored)?
+        let copy = inspect(restored)?
+        assert copy.rows == state.rows && copy.epoch != "original"
+        assert vault.read(restored, texture)? == transparent()
+        assert vault.read(restored, digest)? == std.bytes.Bytes.into_vec(move data)
+        root.children.push("layer:paint")
+        art_row(mut state, "stack:mill", root)
+        assert (try validate(restored, state)).is_err()
+
+        // Simulate a historical clear in the storage adapter. No live row or
+        // session history now needs the old tile. Its journal reference does.
+        {
+            let lock = ipc.acquire(restored)?
+            defer ipc.release(move lock)
+            let db = storage.open("${lock.path}/campaign.db", copy.campaign, copy.epoch)?
+            defer storage.close(move db)?
+            let prior = copy.rows.get("tile:paint_0_0")?
+            let after = contract.Row { id: prior.id.clone(), version: "2" }
+            let group = contract.Group {
+                campaign: copy.campaign.clone(), epoch: copy.epoch.clone(), revision: "2", key: "clear",
+                method: "terrain.erase", actor: "human", origin: "gm",
+                changes: [contract.Change { before: prior, after }],
+            }
+            let versions: Map<str, str> = Map.new()
+            versions.insert("tile:paint_0_0", "2")
+            let receipt = contract.Receipt { key: "clear", revision: "2", versions, undoable: false }
+            storage.begin(mut db)?
+            storage.write_authorized(mut db, group, vault.digest("clear"), receipt, 1, vault.digest("gm"))?
+            storage.finish(mut db, true)?
+        }
+        assert inspect(restored)?.rows.get("tile:paint_0_0")?.body == "null"
+        std.sys.Fs.remove("$restored/assets/$digest")?
+        let damaged = inventory(restored)?
+        assert (try inspect(restored)).is_err()
+        assert (try backup(restored, tmp.join("bad.campaign")?)).is_err()
+        assert inventory(restored)? == damaged && inventory(source)? == before
+    }
+}

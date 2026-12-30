@@ -210,3 +210,19 @@ pub fn bridge(mut client: Client) needs { Native } fails { contract.Problem } {
         }
     }
 }
+
+/// The stdio bridge may receive a delegated hello on its own first line.
+/// Do not consume any following RPC frame while reading that line.
+pub fn proof_line() -> str needs { Native } fails { contract.Problem } {
+    let bytes = std.bytes.Bytes.new()
+    let one: [u8; 1] = [0]
+    while bytes.len() <= 32768 {
+        if Native.read(0, mut one) != 1 { fail issue("invalid.params") }
+        if one[0] == 10 {
+            if bytes.is_empty() { fail issue("invalid.params") }
+            return bytes.to_str() catch { std.Malformed { .. } => fail issue("invalid.params") }
+        }
+        bytes.push_byte(one[0])
+    }
+    fail issue("invalid.params")
+}

@@ -2,7 +2,7 @@
 
 [Architecture](README.md) · [Q58](matrix.md#q58) · [Studio decisions](../design/revisions.md#what-to-compare) · [Current controls](../audit/native.md#which-controls-need-consolidation)
 
-**Make the map and documents primary.** The GM must be able to read, act and recover without giving up the active draft. Separate the accepted hierarchy and behavior from proposed styling.
+**Make the map and documents primary.** The GM must be able to read, act and recover without giving up the active draft. Sea Glass is the approved visual direction. Treat a loss of its hierarchy, proportions or canvas space as unfinished implementation. See the [surface comparisons](../../PROGRESS/sea-glass.md).
 
 ## Read the window from the outside in
 
@@ -16,9 +16,9 @@
 
 ## Reuse roles across screens
 
-The Sea Glass studies suggest pale green chrome, light reading surfaces, dark pine text, teal actions, quiet separators, serif document titles and compact sans controls. Treat these, the subtle active header, specific fonts, spacing, sizes, icons and transitions as **proposed**. A sample field or decorative affordance adds no data requirement. Compare [adaptive records](../design/ux-editors.md#ux25) and [narrow layout](../design/ux-editors.md#ux32) rather than tracing a fixed raster.
+Use slim pale green chrome, light reading surfaces, dark pine text, teal primary actions, quiet separators, serif document headings and compact sans controls. Keep selection distinct from confirmation. Show context by the work it describes. Group secondary commands into reachable menus and inspectors. Preserve space for the canvas or document across resizes. Exact fonts, metrics and transition timing can vary for platform support and legibility. Record differences against the [current references](../design/revisions.md). A sample field or decorative affordance adds no data requirement. Compare [adaptive records](../design/ux-editors.md#ux25) and [narrow layout](../design/ux-editors.md#ux32) rather than tracing a fixed raster.
 
-Define semantic roles for color, typography, spacing, radii and motion. Reuse field, command, button, list, tab, splitter, status and confirmation behavior. Allow role, content and local state overrides without changing other instances. Cover default, hover, focus, pressed, selected, disabled, pending, error and conflict as applicable. Respect text scaling, keyboard traversal, VoiceOver names and actions, contrast, non-color cues and reduced motion. Hide decorative elements from assistive traversal. No theme change may alter authority, focus, geometry needed for safe input or reviewed player pixels.
+Define semantic roles for color, typography, spacing, radii and motion. Reuse field, command, button, list, tab, splitter, status and confirmation behavior. Allow role, content and [local overrides](../../PROGRESS/style25.md#one-action) without changing other instances. Cover default, hover, focus, pressed, selected, disabled, pending, error and conflict as applicable. Respect text scaling, keyboard traversal, VoiceOver names and actions, contrast, non-color cues and reduced motion. Hide decorative elements from assistive traversal. No theme change may alter authority, focus, geometry needed for safe input or reviewed player pixels.
 
 Use [theme contexts](https://www.designtokens.org/tr/2025.10/resolver/) and [Mac accessibility preferences](https://developer.apple.com/documentation/appkit/nsworkspace/accessibilitydisplayshoulddifferentiatewithoutcolor) as references. No theme editor or new dependency is implied.
 

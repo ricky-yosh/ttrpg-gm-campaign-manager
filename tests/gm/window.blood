@@ -8,17 +8,47 @@ priv fn checkpoint(mut driver: ipc.Client, method: str) -> str needs { ipc.Nativ
     request.id
 }
 
+// A clean fixture has no proposal pages or decisions. The only traffic
+// allowed on the control channel is a single scheduled inbox read at a
+// time. An in-flight read can outlive the refresh that requested it.
+priv fn private_control(c: Control, refresh: bool, mut reads: u64) -> bool {
+    if !c.trusted || c.stopQueued || c.cancelStart { return false }
+    if c.method.is_empty() { return c.serial == reads }
+    if c.method != "proposal.inbox" || c.port != .Proposals || c.editor != 0 || c.space != 0 {
+        return false
+    }
+    if c.serial == reads { return reads > 0 }
+    if !refresh || c.serial != reads + 1 { return false }
+    reads += 1
+    true
+}
+
 priv fn settle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
-    mut link: gmdata.Link, target: u64)
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    mut link: gmdata.Link, mut inboxReads: u64, target: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
-    let deadline = ipc.now_ms() + 8000
+    settle_until(mut r, mut s, mut channel, mut link, mut inboxReads, target, ipc.now_ms() + 8000)?
+}
+
+priv fn settle_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, mut inboxReads: u64, target: u64, deadline: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
     r.invalidate(1)
     r.wake_now()
     while ipc.now_ms() < deadline {
-        if !r.next(mut s, shell, draw, on) || !r.is_open(1) || s.safe { fail issue("probe.window") }
+        if !r.next(mut s, shell, draw, on) || !r.is_open(1) || !s.safe { fail issue("probe.window") }
+        // service polls and dispatches controls before data can schedule
+        // another refresh. Check both sides, even across settle calls.
+        if !private_control(s.ctrl, false, mut inboxReads) { fail issue("probe.control-gap") }
+        let refresh = s.proposals.reload
         service(mut s, mut r, mut link, mut channel)
-        if !s.ctrl.trusted || s.ctrl.serial != 0 || s.press.is_some() || s.table.current != stopped() {
+        if !s.ctrl.trusted { fail issue("probe.lost-trust") }
+        if s.press.is_some() || s.table.current != stopped() || s.table.route.is_some() {
+            fail issue("probe.player-output")
+        }
+        if !private_control(s.ctrl, refresh, mut inboxReads) || !s.proposals.page.next.is_empty() ||
+            !s.proposals.offers.is_empty() || s.proposals.pending.is_some() || s.proposals.panel.is_some() {
             fail issue("probe.control")
         }
         if s.ready && s.c.cache.cursor == target { return }
@@ -36,23 +66,79 @@ priv fn handle(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<
 /// Send input via the mounted native scene. Runner.send dispatches a message
 /// without the draw that lets Enter focus the newly created line.
 priv fn type_note(mut r: ui.app.Runner<u64, Msg>, mut s: State) fails { contract.Problem } {
-    let slot = r.take_slot(0)
+    let index = r.find_slot(1) ?? fail issue("probe.slot")
+    let slot = r.take_slot(index)
     let .Some(window) = move slot else { fail issue("probe.slot") }
-    defer r.restore_slot(0, move window)
-    let field = ui.key("root").child("workspace").child("forms").child("records")
+    defer r.restore_slot(index, move window)
+    let field = layout_parent(s.active).child("workspace").child("forms").child("records")
         .child("session:one").child("body").child("text").child("line/0")
     window.session.scene.input_with(mut s, .Focus { id: field }, render, handle)
     window.session.scene.input_with(mut s, .Commit { text: "Unsent", composed: false }, render, handle)
     window.session.scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, render, handle)
 }
 
-priv fn puzzle_panel() -> ui.Id { ui.key("root").child("workspace").child("puzzles") }
+/// Exercise the production shell, guard, camera/resource handoff and a
+/// native close while a mounted multiline note still has an unsent draft.
+priv fn round_trip(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, mut inboxReads: u64, focus: ui.Id, caret: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let editor = gmlayout.active(s.layout)
+    let old = ticket(s, 1, editor)
+    if editor == 0 || !accepts(s, old) { fail issue("probe.origin") }
+    let commands = ui.Cmds.new<Msg>()
+    layout_detach(mut s, editor, mut commands)
+    let deadline = ipc.now_ms() + 8000
+    let side = Ticket {}
+    while ipc.now_ms() < deadline {
+        r.wake_now()
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
+        let id = gmlayout.host(s.layout, editor)
+        if id <= 1 || !r.is_open(id) || s.hosts.focus.contains(editor) { continue }
+        side = ticket(s, id, editor)
+        if !accepts(s, side) || accepts(s, old) || !r.is_open(1) { fail issue("probe.origin") }
+        let ix = r.find_slot(id) ?? fail issue("probe.slot")
+        let slot = r.take_slot(ix)
+        let .Some(window) = move slot else { fail issue("probe.slot") }
+        defer r.restore_slot(ix, move window)
+        if window.session.scene.focused() != focus || client.input(s.c, editor).caret != caret {
+            fail issue("probe.detached-focus")
+        }
+        if ui.WindowHost.post_event(window.sh.host_handle(), ui.engine.EV_QUIT.to_u64(), 0, 0, 0) == 0 {
+            fail issue("probe.close")
+        }
+        break
+    }
+    if side.host == 0 { fail issue("probe.detach") }
+    while ipc.now_ms() < deadline {
+        r.wake_now()
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
+        if r.is_open(side.host) || gmlayout.host(s.layout, editor) != 1 || s.hosts.focus.contains(editor) { continue }
+        if !s.ctrl.trusted || s.writing || s.closeAsked || accepts(s, old) || accepts(s, side) ||
+            gmlayout.active(s.layout) != editor || !accepts(s, ticket(s, 1, editor)) {
+            fail issue("probe.return")
+        }
+        let serial = s.serial
+        if !r.send(mut s, 1, .Native(old, .Open(.Settings)), on) ||
+            !r.send(mut s, 1, .Native(side, .Close), on) || s.serial != serial || s.closeAsked {
+            fail issue("probe.stale")
+        }
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
+        if s.focus != focus || client.input(s.c, editor).caret != caret || !s.typing {
+            fail issue("probe.return-focus")
+        }
+        return
+    }
+    fail issue("probe.return-timeout")
+}
+
+priv fn puzzle_panel(s: State) -> ui.Id { layout_parent(s.active).child("workspace").child("puzzles") }
 
 /// Wait for earlier requests and the mounted control. A click queues a new
 /// intent. The next step services it, so callers can check the state seen at click time.
-priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+priv fn mounted_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, revision: u64, id: ui.Id, click: bool)
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let deadline = ipc.now_ms() + 8000
     let reviewedAt: u64 = 0
@@ -72,15 +158,19 @@ priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
             if reviewedAt == 0 { reviewedAt = s.table.renewAt }
             if s.table.renewAt <= reviewedAt { continue }
         }
-        let slot = r.take_slot(0)
+        let index = r.find_slot(1) ?? fail issue("probe.slot")
+        let slot = r.take_slot(index)
         let .Some(window) = move slot else { fail issue("probe.slot") }
-        defer r.restore_slot(0, move window)
+        defer r.restore_slot(index, move window)
         let .Some(rect) = window.session.scene.rect_of(id) else { continue }
         if s.tab == .Puzzle && s.table.route.is_some() && selected(s).is_empty() &&
             window.session.scene.rect_of(ui.key("root").child("player").child("stage")).is_some() {
             fail issue("probe.early-stage")
         }
-        if click {
+        if click && s.table.current.mode == "paused" && s.table.current.reviewed {
+            window.session.scene.input_with(mut s, .Focus { id }, render, handle)
+            window.session.scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, render, handle)
+        } else if click {
             let x = rect.x + rect.w / 2.0
             let y = rect.y + rect.h / 2.0
             window.session.scene.input_with(mut s, .Down { x, y }, render, handle)
@@ -88,7 +178,45 @@ priv fn puzzle_step(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: i
         }
         return
     }
-    fail issue("probe.puzzle.timeout-$revision")
+    // Only fixed control names and bounded state cross the diagnostic
+    // boundary. Never report the record, notice or active generation.
+    let root = layout_parent(s.active).child("workspace").child("display")
+    let next = root.child("previews").child("next")
+    let bar = ui.key("root").child("player")
+    let label = if id == root.child("start") { "start" } else { "other" }
+    for key in ["stage","stop","pause","blank"] { if id == bar.child(key) { label = key.clone() } }
+    for key in ["review","publish","resume"] { if id == next.child(key) { label = key.clone() } }
+    let x = s.table.current
+    let ready = if s.ready && s.c.cache.cursor == revision { "synced" } else { "catching-up" }
+    let step = if x.pending { "pending" } else if x.reviewed { "approved" }
+        else if x.stage.is_empty() { "empty" } else if x.stale { "stale" } else { "staged" }
+    fail issue("probe.mounted.timeout-$revision-$label-$ready-${x.mode}-$step")
+}
+
+// Route only a blank player session. Stop stays usable above the
+// primary menu even while its canvas is protected from other clicks.
+priv fn stop_under_menu(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client, mut link: gmdata.Link)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
+    let start = layout_parent(s.active).child("workspace").child("display").child("start")
+    let stop = ui.key("root").child("player").child("stop")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, start, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, stop, false)?
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 || s.table.route.is_none() {
+        fail issue("probe.ready")
+    }
+    let pane = gmlayout.current_pane(s.layout)
+    let trigger = ui.key("root").child("arrangement").child("heading").index(pane)
+        .child("tabs").child("tools").child("action")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, trigger, true)?
+    let menu = ui.key("root").child("arrangement").child("choices").child("cancel")
+    mounted_step(mut r, mut s, mut channel, mut link, 3, menu, false)?
+    if !(s.arrange.panel is .Tools(i) && i == s.active) || stopping(s) { fail issue("probe.menu") }
+    mounted_step(mut r, mut s, mut channel, mut link, 3, stop, true)?
+    if !stopping(s) { fail issue("probe.menu-stop") }
+    mounted_step(mut r, mut s, mut channel, mut link, 3, start, false)?
+    if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
 }
 
 priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.WindowHost } fails { contract.Problem } {
@@ -96,7 +224,7 @@ priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.Windo
     let v = ui.View.empty<Msg>(900.0, 640.0)
     render(s, mut v)
     for msg in v.msgs {
-        if msg is .Puzzle(.NewSetup(_)) {
+        if msg is .Native(_, .Puzzle(.NewSetup(_))) {
             if !r.send(mut s, 1, msg.clone(), on) { fail issue("probe.new") }
             return
         }
@@ -108,45 +236,52 @@ priv fn new_setup(mut r: ui.app.Runner<u64, Msg>, mut s: State) needs { ui.Windo
 /// the real window. Only the display facts and audience surface are synthetic.
 priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
     mut link: gmdata.Link, center: ui.Id) -> Vec<u64>
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let bar = ui.key("root").child("player")
-    let display = ui.key("root").child("workspace").child("display")
+    if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
+    let display = layout_parent(s.active).child("workspace").child("display")
     let panels = display.child("previews")
     let next = panels.child("next")
-    if !r.send(mut s, 1, .Open(.Table), on) { fail issue("probe.presenter") }
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 { fail issue("probe.ready") }
+    let generation = s.table.current.generation.clone()
     let live = ""
     let barriers: Vec<u64> = []
     for frame in 1..=2 {
         if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, center, true)?
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, center, true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stage"), true)?
         let .Some(press) = s.press else { fail issue("probe.stage") }
         let .Stage(source) = press.action else { fail issue("probe.action") }
         if source != gmpuzzle.selected(s.puzzle) || !source.ends_with("_$frame") { fail issue("probe.source") }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child("review"), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, next.child("review"), true)?
         let preview = s.table.current.clone()
-        let expected = if frame == 1 { "running" } else { "paused" }
+        let expected = if frame == 1 { "blank" } else { "paused" }
         if s.press.is_none() || preview.reviewed || preview.mode != expected || preview.frame != frame - 1 ||
             preview.live != live || preview.digest == live || s.table.next.id.is_none() { fail issue("probe.preview") }
         let action = if frame == 1 { "publish" } else { "resume" }
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, next.child(action), true)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, next.child(action), true)?
         if s.press.is_none() || !s.table.current.reviewed || s.table.current.digest != preview.digest {
             fail issue("probe.review")
         }
         barriers.push(s.table.renewAt - presenter.RENEW_MS + presenter.LEASE_MS)
-        puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("pause"), frame == 1)?
+        mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("pause"), frame == 1)?
         live = s.table.current.live.clone()
         if s.table.current.frame != frame || live != preview.digest || s.table.live.id.is_none() ||
             !s.table.next.id.is_none() { fail issue("probe.delivery") }
         if frame == 1 {
-            puzzle_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
+            mounted_step(mut r, mut s, mut channel, mut link, 4, panels.child("live").child("keep"), false)?
         }
     }
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("blank"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), false)?
+    if s.table.current.mode != "blank" || s.table.current.frame != 0 || !s.table.current.stage.is_empty() ||
+        s.table.current.generation != generation || s.table.current.reviewed || s.table.current.canContinue ||
+        !s.table.live.id.is_none() || !s.table.next.id.is_none() { fail issue("probe.blank") }
+    mounted_step(mut r, mut s, mut channel, mut link, 4, bar.child("stop"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, display.child("start"), false)?
     if s.table.current != stopped() || s.table.route.is_some() { fail issue("probe.stop") }
     if !r.send(mut s, 1, .Open(.Puzzle), on) { fail issue("probe.pane") }
     barriers
@@ -154,109 +289,216 @@ priv fn publish_puzzle(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel
 
 priv fn play_puzzle(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
     mut channel: ipc.Client, mut link: gmdata.Link)
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let play = checkpoint(mut driver, "window.puzzle")?
     new_setup(mut r, mut s)?
-    let panel = puzzle_panel()
+    let panel = puzzle_panel(s)
     let editor = panel.child("setup")
     let save = editor.child("actions").child("save")
-    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, save, false)?
     {
-        let slot = r.take_slot(0)
+        let index = r.find_slot(1) ?? fail issue("probe.slot")
+        let slot = r.take_slot(index)
         let .Some(window) = move slot else { fail issue("probe.slot") }
-        defer r.restore_slot(0, move window)
+        defer r.restore_slot(index, move window)
         for field in ["name", "clue", "answer"] {
             window.session.scene.input_with(mut s, .Focus(editor.child(field)), render, handle)
             window.session.scene.input_with(mut s, .Commit { text: "Hidden $field", composed: false }, render, handle)
         }
     }
     if !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.setup") }
-    puzzle_step(mut r, mut s, mut channel, mut link, 3, save, true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 4, panel.child("library"), false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 3, save, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 4, panel.child("library"), false)?
     let id = ""
     for row in s.c.cache.rows.values_view() {
         if row.id.starts_with("puzzlesetup:") { id = row.id.clone() }
     }
     if id.is_empty() || dirty(s) { fail issue("probe.saved") }
     let button = panel.child("library").child(id).child("play")
-    let board = panel.child("puzzle")
-    let center = board.index(1).child("cell-4").child("press")
+    let board = panel.child("puzzle").child("play")
+    let center = board.child("board").index(1).child("cell-4").child("press")
     let changed = ""
     for revision in [4u64, 5u64] {
-        puzzle_step(mut r, mut s, mut channel, mut link, revision, button, true)?
-        puzzle_step(mut r, mut s, mut channel, mut link, revision, center, false)?
+        mounted_step(mut r, mut s, mut channel, mut link, revision, button, true)?
+        mounted_step(mut r, mut s, mut channel, mut link, revision, center, false)?
         if !selected(s).is_empty() { fail issue("probe.stale") }
         if revision == 4 {
             let barriers = publish_puzzle(mut r, mut s, mut channel, mut link, center)?
             ipc.write(mut driver, wire.result(play, std.json.encode(barriers))?, 1000)?
             // A concurrent CLI edit must revoke this board before replay.
             changed = checkpoint(mut driver, "window.changed")?
-            puzzle_step(mut r, mut s, mut channel, mut link, 5, button, false)?
+            mounted_step(mut r, mut s, mut channel, mut link, 5, button, false)?
             if !selected(s).is_empty() || dirty(s) { fail issue("probe.revoke") }
         } else {
-            puzzle_step(mut r, mut s, mut channel, mut link, revision, center, true)?
-            puzzle_step(mut r, mut s, mut channel, mut link, revision, board.child("finish"), false)?
+            mounted_step(mut r, mut s, mut channel, mut link, revision, center, true)?
+            mounted_step(mut r, mut s, mut channel, mut link, revision, board.child("inspector").child("finish"), false)?
             if !selected(s).ends_with("_1") || !allowed_source(s, selected(s)) { fail issue("probe.move") }
         }
     }
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, board.child("finish"), true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, board.child("inspector").child("finish"), true)?
     let note = panel.child("note").child("session:one").child("save")
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, note, false)?
     if !selected(s).is_empty() || !gmpuzzle.dirty(s.puzzle) || !client.can_close(s.c) { fail issue("probe.result") }
     ipc.write(mut driver, wire.result(changed, "{}")?, 1000)?
     let result = checkpoint(mut driver, "window.result")?
-    puzzle_step(mut r, mut s, mut channel, mut link, 5, note, true)?
-    puzzle_step(mut r, mut s, mut channel, mut link, 6, button, false)?
+    mounted_step(mut r, mut s, mut channel, mut link, 5, note, true)?
+    mounted_step(mut r, mut s, mut channel, mut link, 6, button, false)?
     if dirty(s) || s.table.current != stopped() { fail issue("probe.result-save") }
     ipc.write(mut driver, wire.result(result, "{}")?, 1000)?
 }
 
+priv fn walk_surface(w: ui.Window) -> bool {
+    std.os.linux() && (w.mode is .Headless)
+}
+
 priv fn drive(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link)
-    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs }
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
     fails { contract.Problem } {
     let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
     defer r.close()
     defer { ipc.abort(mut channel) }
     let s = initial("/", vault.nonce())
-    let edit = checkpoint(mut driver, "window.edit")?
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    r.wake_now()
+    if !r.next(mut s, shell, draw, on) || !bind_primary(mut s, mut r) { fail issue("probe.bind") }
+    defer { close_hosts(mut s, mut r); routing.close() }
+    let inboxReads: u64 = 0
+    let command = wire.parse_request(ipc.read(mut driver, 12000)?)?
+    if command.id.is_empty() { fail issue("probe.sequence") }
+    if std.os.linux() && (command.method == "window.recovered" || command.method == "window.recovered-reveal") {
+        let target = if command.method == "window.recovered-reveal" { "fog:f" } else { "token:t" }
+        recovered_release(mut driver,mut r,mut s,mut channel,mut link,command.id,target)?
+        return
+    }
+    let gestures: Vec<str> = ["window.live-move","window.live-escape","window.live-lost",
+        "window.live-reveal","window.live-reveal-escape","window.live-reveal-lost","window.live-reveal-edge",
+        "window.live-reveal-pause","window.live-reveal-blank",
+        "window.live-move-snap-fit","window.live-move-snap-zoom","window.live-reveal-snap-fit","window.live-reveal-snap-zoom",
+        "window.live-move-snap-fit-burst","window.live-move-snap-zoom-burst",
+        "window.live-reveal-snap-fit-burst","window.live-reveal-snap-zoom-burst"]
+    if std.os.linux() && gestures.contains(command.method) {
+        gesture_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
+        return
+    }
+    if std.os.linux() && (command.method == "window.record-preview" || command.method == "window.fields-start" || command.method == "window.seed-activity" ||
+        command.method == "window.group-note" || command.method == "window.visit-note" || revising(command.method) ||
+        command.method == "window.history-draft" || command.method == "window.notebook-start" ||
+        command.method == "window.turn-start" ||
+        command.method == "window.plan-open" ||
+        command.method == "window.max-start" || command.method == "window.space-start" ||
+        command.method == "window.restore-layout" ||
+        command.method == "window.art-clean-open" || command.method == "window.art-loss-open") {
+        let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("walk.directory")
+        if !directory.contains("/build/evidence/native/run-") { fail issue("walk.directory") }
+        // A headless host has no OS activation. Deliver focus through
+        // the same Rune inbox as the subsequent keyboard and pointer events.
+        let queued = false
+        let mounted = r.with_window(1) { mut w =>
+            queued = walk_surface(w) && w.post_event(ui.engine.EV_FOCUS,0,0,0)
+        }
+        if !mounted || !queued { fail issue("walk.focus") }
+        let phases = if command.method == "window.seed-activity" { private_walk() }
+            else if command.method == "window.visit-note" { visit_walk() }
+            else if revising(command.method) { revise_walk(command.method) }
+            else if command.method == "window.group-note" { linked_save_walk() }
+            else if command.method == "window.fields-start" { fields_walk() }
+            else if command.method == "window.notebook-start" { map_note_walk() }
+            else if command.method == "window.history-draft" { reversal_walk() }
+            else if command.method == "window.turn-start" { initiative_walk() }
+            else if command.method == "window.plan-open" { plan_walk() }
+            else if command.method == "window.max-start" { maximize_walk() }
+            else if command.method == "window.space-start" { workspace_walk() }
+            else if command.method == "window.restore-layout" { restart_walk() }
+            else if command.method == "window.art-clean-open" || command.method == "window.art-loss-open" {
+                artwork_walk(command.method == "window.art-loss-open")
+            } else { record_walk() }
+        run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move command,phases)?
+        return
+    }
+    let edge: Vec<str> = ["window.edge-fit","window.edge-fit-burst","window.edge-zoom","window.edge-zoom-burst"]
+    if std.os.linux() && edge.contains(command.method) {
+        edge_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
+        return
+    }
+    let caption = command.method == "window.portrait-caption"
+    if std.os.linux() && (command.method == "window.portrait-live" || caption) {
+        introduce_window(mut driver,mut r,mut s,mut channel,mut link,command.id,caption)?
+        return
+    }
+    if std.os.linux() && command.method == "window.portrait" {
+        portrait_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+        return
+    }
+    if std.os.linux() && command.method == "window.setup-map" {
+        setup_window(mut driver,mut r,mut s,mut channel,mut link,command.id)?
+        return
+    }
+    if std.os.linux() && command.method == "window.mill" {
+        mill_window(mut driver, mut r, mut s, mut channel, mut link, command.id)?
+        return
+    }
+    let held: Vec<str> = ["window.hold","window.style","window.watch-control","window.watch-before","window.watch-race",
+        "window.watch-focus","window.watch-timer","window.watch-duplicate","window.watch-off","window.watch-gap","window.watch-save","window.watch-sibling",
+        "window.watch-idle","window.watch-idle-loss","window.watch-pressure","window.watch-overflow"]
+    if std.os.linux() && held.contains(command.method) {
+        held_window(mut driver,mut r,mut s,mut channel,mut link,command.id,command.method)?
+        return
+    }
+    if command.method != "window.edit" { fail issue("probe.sequence") }
+    let edit = command.id
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     if !r.send(mut s, 1, .Activity(.Follow(true)), on) ||
         !r.send(mut s, 1, .Open(.Map), on) || !r.send(mut s, 1, .Notes, on) ||
         !r.send(mut s, 1, .Form(.Open("session:one")), on) { fail issue("probe.map") }
-    settle(mut r, mut s, mut channel, mut link, 1)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
     type_note(mut r, mut s)?
-    settle(mut r, mut s, mut channel, mut link, 1)?
-    let slot = r.take_slot(0)
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
+    let index = r.find_slot(1) ?? fail issue("probe.slot")
+    let slot = r.take_slot(index)
     if move slot is .Some(window) {
-        defer r.restore_slot(0, move window)
+        defer r.restore_slot(index, move window)
         window.session.scene.input_with(mut s, .Commit { text: "note", composed: false }, render, handle)
     }
-    settle(mut r, mut s, mut channel, mut link, 1)?
-    let .Some(draft) = s.c.drafts.lookup("session:one") else { fail issue("probe.draft") }
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 1)?
+    let .Some(before) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.draft") }
+    let draft = before.to_owned()
     let focus = s.focus
-    let caret = s.c.editor.caret
+    let caret = client.input(s.c, s.active).caret
     if focus.is_none() || !s.typing { fail issue("probe.focus") }
     if caret != 4 { fail issue("probe.caret") }
     if !notes(s) || s.ctx.map != "map:ford" { fail issue("probe.layout") }
     ipc.write(mut driver, wire.result(edit, "{}")?, 1000)?
 
     let save = checkpoint(mut driver, "window.save")?
-    settle(mut r, mut s, mut channel, mut link, 2)?
-    let .Some(current) = s.c.drafts.lookup("session:one") else { fail issue("probe.overwrite") }
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 2)?
+    let .Some(current) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.overwrite") }
     let .Some(other) = s.c.cache.rows.lookup("pin:mill") else { fail issue("probe.catchup") }
-    if other.version != "2" || current.local != draft.local || s.focus != focus || s.c.editor.caret != caret ||
+    if other.version != "2" || current.local != draft.local || s.focus != focus || client.input(s.c, s.active).caret != caret ||
         !notes(s) || gmforms.selected(s.forms) != "session:one" { fail issue("probe.catchup") }
     if !s.ctx.frame.quiet || !s.ctx.frame.highlights.is_empty() { fail issue("probe.feedback") }
+    round_trip(mut r, mut s, mut channel, mut link, mut inboxReads, focus, caret)?
+    let .Some(returned) = client.draft(s.c, s.active, "session:one") else { fail issue("probe.lost") }
+    if returned.local != draft.local || !notes(s) || gmforms.selected(s.forms) != "session:one" {
+        fail issue("probe.lost")
+    }
     if !r.send(mut s, 1, .Form(.Save), on) { fail issue("probe.save") }
-    settle(mut r, mut s, mut channel, mut link, 3)?
+    settle(mut r, mut s, mut channel, mut link, mut inboxReads, 3)?
+    if inboxReads == 0 { fail issue("probe.inbox") }
     if !s.c.drafts.is_empty() || !client.can_close(s.c) { fail issue("probe.receipt") }
     ipc.write(mut driver, wire.result(save, "{}")?, 1000)?
+    if std.os.linux() {
+        let finish = checkpoint(mut driver, "window.finish")?
+        settle(mut r, mut s, mut channel, mut link, mut inboxReads, 3)?
+        stop_under_menu(mut r, mut s, mut channel, mut link)?
+        ipc.write(mut driver, wire.result(finish, "{}")?, 1000)?
+        return
+    }
     play_puzzle(mut driver, mut r, mut s, mut channel, mut link)?
 }
 
 pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,
-    diagnostics.Log, std.sys.Fs, std.tasks.Tasks } fails { contract.Problem } {
+    diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks } fails { contract.Problem } {
     let channel = ipc.channel(3)?
     defer ipc.close(move channel)
     let hello = handshake(mut channel)?

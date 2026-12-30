@@ -85,7 +85,7 @@ priv fn emitting_build(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let build = manifest.num("build")
     assert build != 1
     let path = "${t.path}/manifest.json"
-    overwrite(path,json(read(path)).n("format",2).raw())
+    overwrite(path,json(read(path)).n("format",3).raw())
     let folders: Vec<str> = [dev(),release()]
     for folder in folders {
         let failure = overridden(root,["$folder/campaign-owner",t.path.clone()])

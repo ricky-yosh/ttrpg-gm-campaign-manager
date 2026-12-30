@@ -1,6 +1,11 @@
 namespace storage
 
+@derive(std.Eq)
 pub struct State {
+    pub format: u64 = 2,
+    pub offers: Map<str, Offer> = Map.new(),
+    pub restricted: bool = false,
+    pub policy: str = "1",
     pub campaign: str,
     pub epoch: str,
     pub baseline: u64,
@@ -12,46 +17,82 @@ pub struct State {
 
 pub struct Stored {
     pub digest: str,
+    pub authority: str,
+    priv accepted: bool,
     pub receipt: contract.Receipt,
 }
 
 // Decimal TEXT preserves canonical unsigned revisions above the signed SQL range.
 // The only implicit indexes are the unique constraints from these statements.
-priv fn schema() -> Vec<str> {
+priv fn schema(format: u64) -> Vec<str> {
+    if format == 1 {
+        return [
+            "CREATE TABLE campaign (campaign TEXT NOT NULL, epoch TEXT NOT NULL, baseline TEXT NOT NULL, head TEXT NOT NULL, cutoff TEXT NOT NULL, pruned TEXT NOT NULL)",
+            "CREATE TABLE journal (revision TEXT PRIMARY KEY NOT NULL, entry TEXT NOT NULL)",
+            "CREATE TABLE receipts (op TEXT PRIMARY KEY NOT NULL, revision TEXT UNIQUE NOT NULL, digest BLOB NOT NULL, result TEXT NOT NULL)",
+            "CREATE TABLE records (id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, body TEXT NOT NULL)",
+        ]
+    }
     [
-        "CREATE TABLE campaign (campaign TEXT NOT NULL, epoch TEXT NOT NULL, baseline TEXT NOT NULL, head TEXT NOT NULL, cutoff TEXT NOT NULL, pruned TEXT NOT NULL)",
+        "CREATE TABLE campaign (campaign TEXT NOT NULL, epoch TEXT NOT NULL, baseline TEXT NOT NULL, head TEXT NOT NULL, cutoff TEXT NOT NULL, pruned TEXT NOT NULL, restricted TEXT NOT NULL, policy TEXT NOT NULL, policy_check TEXT NOT NULL, events TEXT NOT NULL)",
+        "CREATE TABLE events (op TEXT PRIMARY KEY NOT NULL, offer TEXT NOT NULL, entry TEXT NOT NULL, checksum TEXT NOT NULL)",
         "CREATE TABLE journal (revision TEXT PRIMARY KEY NOT NULL, entry TEXT NOT NULL)",
-        "CREATE TABLE receipts (op TEXT PRIMARY KEY NOT NULL, revision TEXT UNIQUE NOT NULL, digest BLOB NOT NULL, result TEXT NOT NULL)",
+        "CREATE TABLE offers (offer TEXT PRIMARY KEY NOT NULL, op TEXT UNIQUE NOT NULL, payload TEXT NOT NULL)",
+        "CREATE TABLE receipts (op TEXT PRIMARY KEY NOT NULL, revision TEXT UNIQUE NOT NULL, digest BLOB NOT NULL, result TEXT NOT NULL, authority TEXT NOT NULL, accepted TEXT NOT NULL)",
         "CREATE TABLE records (id TEXT PRIMARY KEY NOT NULL, version TEXT NOT NULL, body TEXT NOT NULL)",
     ]
 }
 
-priv fn check_schema(mut db: Db) needs { std.sys.Fs } fails { contract.Problem } {
-    valid(integer(mut db, "PRAGMA user_version")? == 1)?
+priv fn check_schema(mut db: Db) -> u64 needs { std.sys.Fs } fails { contract.Problem } {
+    let format = integer(mut db, "PRAGMA user_version")?
+    valid(format == 1 || format == 2)?
     valid(scalar(mut db, "PRAGMA journal_mode")? == "wal")?
     valid(scalar(mut db, "PRAGMA integrity_check")? == "ok")?
     let stmt = prepare(mut db, "SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name", [])?
     defer release(move stmt, mut db)?
-    for ddl in schema() {
+    for ddl in schema(format.to_u64()) {
         valid(next(mut stmt, mut db)? && text(stmt, 0)? == ddl)?
     }
     valid(!next(mut stmt, mut db)?)?
+    format.to_u64()
 }
 
-priv fn metadata(mut db: Db) -> State needs { std.sys.Fs } fails { contract.Problem } {
-    let stmt = prepare(mut db, "SELECT campaign, epoch, baseline, head, cutoff FROM campaign", [])?
+// Detect a damaged or transplanted mode before enabling ordinary connections.
+// This is an integrity check, not authentication against a same-account writer.
+priv fn policy_check(campaign: str, epoch: str, restricted: bool, policy: str) -> str {
+    let mode = if restricted { "1" } else { "0" }
+    let fields: Vec<str> = [campaign.clone(), epoch.clone(), mode, policy.clone()]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
+}
+
+priv fn metadata_for(mut db: Db, format: u64) -> State needs { std.sys.Fs } fails { contract.Problem } {
+    let query = if format == 1 { "SELECT campaign, epoch, baseline, head, cutoff FROM campaign" }
+        else { "SELECT campaign, epoch, baseline, head, cutoff, restricted, policy, policy_check FROM campaign" }
+    let stmt = prepare(mut db, query, [])?
     defer release(move stmt, mut db)?
     valid(next(mut stmt, mut db)?)?
     let state = State {
-        campaign: text(stmt, 0)?,
+        format, campaign: text(stmt, 0)?,
         epoch: text(stmt, 1)?,
         baseline: contract.version(text(stmt, 2)?)?,
         head: contract.version(text(stmt, 3)?)?,
         cutoff: contract.version(text(stmt, 4)?)?,
     }
+    if format == 2 {
+        let mode = text(stmt, 5)?
+        let policy = text(stmt, 6)?
+        valid((mode == "0" || mode == "1") && contract.version(policy)? > 0)?
+        valid(text(stmt, 7)? == policy_check(state.campaign, state.epoch, mode == "1", policy))?
+        state.restricted = mode == "1"
+        state.policy = policy
+    }
     valid(!next(mut stmt, mut db)? && !state.campaign.is_empty() && !state.epoch.is_empty())?
     valid(state.baseline <= state.cutoff && state.cutoff <= state.head)?
     state
+}
+
+priv fn metadata(mut db: Db) -> State needs { std.sys.Fs } fails { contract.Problem } {
+    metadata_for(mut db, 2)?
 }
 
 // Domain schemas, cross-record links and media are checked by the owner.
@@ -84,7 +125,7 @@ priv fn valid_digest(digest: str) -> bool {
     true
 }
 
-priv fn stored(stmt: bsqlite.Statement) -> Stored fails { contract.Problem } {
+priv fn stored(stmt: bsqlite.Statement, format: u64) -> Stored fails { contract.Problem } {
     let result = text(stmt, 3)?
     let receipt = std.json.decode<contract.Receipt>(result) catch {
         _ => fail contract.Problem { kind: "storage.corrupt" }
@@ -94,7 +135,11 @@ priv fn stored(stmt: bsqlite.Statement) -> Stored fails { contract.Problem } {
     valid(valid_digest(digest) && !receipt.key.is_empty() && !receipt.versions.is_empty())?
     valid(receipt.key == text(stmt, 0)? && receipt.revision == text(stmt, 1)?)?
     valid(std.json.encode(receipt) == result)?
-    Stored { digest, receipt }
+    let authority = text(stmt, 4)?
+    let marker = text(stmt, 5)?
+    valid(format == 1 || valid_digest(authority))?
+    valid(marker == "0" || marker == "1")?
+    Stored { digest, receipt, authority, accepted: marker == "1" }
 }
 
 /// The authorized owner calls this before checking any guards or history.
@@ -102,10 +147,14 @@ priv fn stored(stmt: bsqlite.Statement) -> Stored fails { contract.Problem } {
 /// Only a confirmed absence permits a new write. Pending receipts stay private.
 pub fn lookup(mut db: Db, key: str) -> Option<Stored> needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle && db.phase != .Started { fail contract.Problem { kind: "storage.unknown" } }
-    let stmt = prepare(mut db, "SELECT op, revision, digest, result FROM receipts WHERE op=?", [key.clone()])?
+    receipt_for(mut db, key)?
+}
+
+priv fn receipt_for(mut db: Db, key: str) -> Option<Stored> needs { std.sys.Fs } fails { contract.Problem } {
+    let stmt = prepare(mut db, "SELECT op, revision, digest, result, authority, accepted FROM receipts WHERE op=?", [key.clone()])?
     defer release(move stmt, mut db)?
     if !next(mut stmt, mut db)? { return .None }
-    let found = stored(stmt)?
+    let found = stored(stmt, 2)?
     valid(!next(mut stmt, mut db)?)?
     .Some(move found)
 }
@@ -130,7 +179,10 @@ priv fn read_history(mut db: Db, mut state: State) needs { std.sys.Fs } fails { 
     let pruned = contract.version(scalar(mut db, "SELECT pruned FROM campaign")?)?
     valid(state.baseline <= pruned && pruned <= state.head)?
     valid(integer(mut db, "SELECT count(*) FROM journal")?.to_u64() == state.head - pruned)?
-    let stmt = prepare(mut db, "SELECT r.op, r.revision, r.digest, r.result, j.entry FROM receipts r LEFT JOIN journal j ON j.revision=r.revision ORDER BY r.rowid", [])?
+    let columns = if state.format == 1 { "'', '0'" } else { "r.authority, r.accepted" }
+    let decision = if state.format == 1 { "NULL" } else { "e.entry" }
+    let events = if state.format == 1 { "" } else { " LEFT JOIN events e ON e.op='save/' || r.op" }
+    let stmt = prepare(mut db, "SELECT r.op, r.revision, r.digest, r.result, $columns, j.entry, $decision FROM receipts r LEFT JOIN journal j ON j.revision=r.revision$events ORDER BY r.rowid", [])?
     defer release(move stmt, mut db)?
     let revision = state.baseline
     let versions: Map<str, str> = Map.new()
@@ -138,13 +190,19 @@ priv fn read_history(mut db: Db, mut state: State) needs { std.sys.Fs } fails { 
     while next(mut stmt, mut db)? {
         valid(revision < state.head)?
         revision += 1
-        let item = stored(stmt)?
+        let item = stored(stmt, state.format)?
         valid(item.receipt.revision == "$revision")?
+        if item.accepted {
+            let entry = std.json.decode<Event>(text(stmt, 7)?) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+            check_acceptance(item, entry)?
+        } else { valid(cell(stmt, 7)? is .Null)? }
         if revision > pruned {
-            let raw = text(stmt, 4)?
+            let raw = text(stmt, 6)?
             let group = std.json.decode<contract.Group>(raw) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
             valid(std.json.encode(group) == raw)?
             validate_group(group, item.receipt, state)?
+            valid(item.accepted == (group.method == "proposal.accept"))?
+            if item.accepted { valid(group.origin == "gm")? }
             for change in group.changes {
                 let id = change.after.id
                 if latest.get_view(id) is .Some(row) { valid(row == change.before)? }
@@ -154,7 +212,7 @@ priv fn read_history(mut db: Db, mut state: State) needs { std.sys.Fs } fails { 
             }
             state.journal.push(move group)
         } else {
-            valid(cell(stmt, 4)? is .Null)?
+            valid(cell(stmt, 6)? is .Null)?
         }
         for id in item.receipt.versions.keys_view() {
             valid(item.receipt.versions.lookup(id) == .Some(item.receipt.revision.clone()) && state.rows.contains(id))?
@@ -170,15 +228,16 @@ priv fn read_history(mut db: Db, mut state: State) needs { std.sys.Fs } fails { 
     }
 }
 
-priv fn read_state(mut db: Db) -> State needs { std.sys.Fs } fails { contract.Problem } {
-    check_schema(mut db)?
-    let state = metadata(mut db)?
+priv fn read_state(mut db: Db, verify: Event -> bool) -> State needs { std.sys.Fs } fails { contract.Problem } {
+    let format = check_schema(mut db)?
+    let state = metadata_for(mut db, format)?
     read_records(mut db, mut state)?
     read_history(mut db, mut state)?
+    if format == 2 { read_events(mut db, mut state, verify)? }
     state
 }
 
 pub fn load(mut db: Db) -> State needs { std.sys.Fs } fails { contract.Problem } {
     if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
-    read_state(mut db) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
+    read_state(mut db, { _item => true }) catch { _ => fail contract.Problem { kind: "storage.corrupt" } }
 }

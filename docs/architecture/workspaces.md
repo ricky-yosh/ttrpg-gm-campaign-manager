@@ -1,8 +1,8 @@
 # How does the GM arrange private work?
 
-[Architecture](README.md) · [Q59](matrix.md#q59) · [Studies](../design/ux-workspaces.md) · [Current shell](../audit/shell.md)
+[Architecture](README.md) · [Q59](matrix.md#q59) · [Studies](../design/ux-workspaces.md) · [Earlier shell audit](../audit/shell.md)
 
-**One campaign can have several private workspaces.** Arranging them is local to the GM. It never changes campaign records, revisions, Activity, campaign Undo or player output. The [current page switcher](../audit/native.md) is partial evidence only.
+**One campaign can have several private workspaces.** Arranging them is local to the GM. It never changes campaign records, revisions, Activity, campaign Undo or player output. See the [Linux docking checks](../../PROGRESS/docking26.md).
 
 ## Keep identities through a layout change
 

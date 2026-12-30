@@ -3,8 +3,8 @@
 set -eu
 unset CDPATH
 root=$(cd "$(dirname "$0")/.." && pwd)
-revision=f3fc22cb0beab5bef698feaf274a7d472deb61af
-digest=c60354962c04f70e8a442c07977edf244d5383e2d626469df023f9e4fc55b4f9
+revision=5e39bf1df33b6f948a10ad29dc8060682bf0233d
+digest=36fb208d58bd6f8c749ca3d540fd16a3fa39a9d50f78456350c7fe72bf13f6ac
 
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/blood-src.XXXXXXXX")
@@ -14,7 +14,7 @@ sh "$root/scripts/verified-archive.sh" "$work/source.tar.gz" "$digest" \
     "https://codeload.github.com/anomalyco/blood/tar.gz/$revision" "$@"
 cd "$work"
 tar -xzf source.tar.gz
-for package in abi bsqlite image ui verify; do
+for package in abi bsqlite color gpu image motion ui verify; do
     test -s "blood-$revision/pkg/$package/package.blood"
 done
 

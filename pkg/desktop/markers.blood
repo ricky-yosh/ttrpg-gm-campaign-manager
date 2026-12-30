@@ -1,0 +1,50 @@
+namespace desktop;
+
+// One private operation marker at a time in each namespace and scope.
+// The caller checks its own exact schema and expected key under this lock.
+priv fn marker_dir() -> std.os.DirFd needs { std.sys.Env, std.os.Libc } fails { std.os.Errno } {
+    let dir = layout_dir(diagnostics.state_root(), true)?
+    errdefer std.os.DirFd.close_quiet(move dir)
+    let _ = std.os.Libc.flock(dir.raw_fd(), std.os.LOCK_EX | std.os.LOCK_NB)?
+    move dir
+}
+
+priv fn marker_read(dir: std.os.DirFd, name: str) -> Option<str>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let fd = dir.open_at_bytes(name, std.os.O_RDONLY | std.os.O_NONBLOCK | std.os.o_nofollow(), 0) catch {
+        std.os.Errno { code } => {
+            if code == std.os.ENOENT { return .None }
+            fail std.os.Errno { code }
+        }
+    }
+    defer std.os.close_quiet(move fd)
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let info = fd.fstat()?
+    let size = std.sys.stat_meta(info).len
+    if !layout_private(info) || size == 0 || size > 512 { fail bad }
+    let bytes: [u8; 513] = [0; 513]
+    if std.os.read(fd, mut bytes)? != size { fail bad }
+    let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
+    .Some(move raw)
+}
+
+priv fn marker_write(dir: std.os.DirFd, name: str, raw: str)
+    needs { std.os.Libc, vault.Native } fails { std.os.Errno } {
+    if raw.is_empty() || raw.len() > 512 { fail std.os.Errno { code: std.os.EINVAL } }
+    let temp = ".private-${vault.nonce()}"
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd = dir.open_at_bytes(temp, flags, 384)?
+    errdefer { let _ = try dir.unlink_at(temp, 0) }
+    {
+        defer std.os.close(move fd)?
+        std.os.write_all(fd, raw)?
+        std.os.sync(fd)?
+    }
+    dir.rename_at_bytes(temp, dir, name)?
+    dir.sync()?
+}
+
+priv fn marker_delete(dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { std.os.Errno } {
+    dir.unlink_at(name, 0)?
+    dir.sync()?
+}

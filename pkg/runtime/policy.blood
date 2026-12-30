@@ -23,9 +23,15 @@ priv fn describe(params: str, grants: Vec<str>) -> str fails { contract.Problem 
 }
 
 priv fn authorize(method: str, control: bool, grants: Vec<str>) fails { contract.Problem } {
-    if method.starts_with("presenter.") || method.starts_with("puzzle.") || method == "history.clearUndo" ||
+    if method == "proposal.inbox" || method == "proposal.review" || method == "proposal.reject" || method == "proposal.accept" {
+        if !control { fail problem("access.denied") }
+        return
+    }
+    if control && method == "proposal.receipt" { return }
+    if method.starts_with("access.") || method == "record.eligibility" ||
+        method.starts_with("presenter.") || method.starts_with("puzzle.") || method == "history.clearUndo" ||
         method == "history.clearActivity" || method == "map.apply" ||
-        method == "map.offers" || method == "map.review" || method == "media.collect" {
+        method == "map.offers" || method == "map.review" || method == "media.collect" || method == "art.eligibility" {
         if !control { fail problem("access.denied") }
         return
     }

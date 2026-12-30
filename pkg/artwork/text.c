@@ -30,12 +30,13 @@ static int complete(CTFrameRef frame, CFIndex length) {
 #endif
 
 int32_t cgm_artwork_mask(const uint8_t *text, size_t len, uint64_t width,
-                         uint64_t height, uint8_t *mask, size_t count) {
+                         uint64_t height, int32_t caption, uint8_t *mask, size_t count) {
 #ifdef __APPLE__
     if (len > 4096 || width < 96 || width > 4096 || height < 96 || height > 4096 ||
         count != width * height) return 0;
     CFStringRef string = CFStringCreateWithBytes(NULL, text, (CFIndex)len, kCFStringEncodingUTF8, false);
-    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 30, NULL);
+    CTFontRef font = caption ? CTFontCreateWithName(CFSTR("Georgia-Bold"), 34, NULL)
+                             : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, 30, NULL);
     const void *keys[] = {kCTFontAttributeName, kCTForegroundColorFromContextAttributeName};
     const void *values[] = {font, kCFBooleanTrue};
     CFDictionaryRef attrs = font ? CFDictionaryCreate(NULL, keys, values, 2,
@@ -48,6 +49,7 @@ int32_t cgm_artwork_mask(const uint8_t *text, size_t len, uint64_t width,
     CGColorSpaceRef gray = CGColorSpaceCreateDeviceGray();
     CGContextRef ctx = gray ? CGBitmapContextCreate(mask, width, height, 8, width, gray, kCGImageAlphaNone) : NULL;
     int32_t ok = ctx && frame && complete(frame, CFStringGetLength(string));
+    if (ok && caption && CFArrayGetCount(CTFrameGetLines(frame)) != 1) ok = 0;
     if (ok) {
         CGContextSetGrayFillColor(ctx, 1, 1);
         CTFrameDraw(frame, ctx);
@@ -64,7 +66,7 @@ int32_t cgm_artwork_mask(const uint8_t *text, size_t len, uint64_t width,
     if (string) CFRelease(string);
     return ok;
 #else
-    (void)text; (void)len; (void)width; (void)height; (void)mask; (void)count;
+    (void)text; (void)len; (void)width; (void)height; (void)caption; (void)mask; (void)count;
     return -1;
 #endif
 }

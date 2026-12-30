@@ -76,7 +76,13 @@ priv fn independent(root: str, path: str) -> J needs { OS, std.sys.Fs, std.sys.E
         if exists(file) { copy(file, "$detached/$name") }
     }
     sql_open("$detached/campaign.db")
-    assert scalar("PRAGMA integrity_check") == word("ok") && scalar("PRAGMA user_version") == number(1)
+    assert scalar("PRAGMA integrity_check") == word("ok")
+    // The native v1 writer required format 1, user_version 1 and exactly
+    // four tables before touching the source. Check its gates independently
+    // on the installed manifest and the effective database including WAL.
+    assert json(read("$path/manifest.json")).num("format") == 2
+    assert scalar("PRAGMA user_version") == number(2)
+    assert scalar("SELECT count(*) FROM sqlite_schema WHERE type='table'") == number(6)
     let state = one(sql("SELECT campaign,epoch,baseline,head,cutoff,pruned FROM campaign"))
     let result = obj()
     let i: u64 = 0

@@ -22,7 +22,7 @@ priv fn town() -> client.State fails { contract.Problem } {
 priv fn paint(s: State, c: client.State) {
     let v = ui.View.empty<Msg>(320.0, 480.0)
     v.begin()
-    draw(s, c, context(), mut v) { move event => move event }
+    draw(s, c, context(), gmstyle.sea_glass(gmstyle.Preferences {}), mut v) { move event => move event }
     v.finish_build()
 }
 
@@ -90,8 +90,22 @@ test "a captured rectangle stays private until exact review and explicit GM Appl
     let receipt = contract.Receipt { key: "admit", revision: "2", versions: Map.new(), undoable: true }
     reply(mut s, gmview.Reply { method: "map.apply", value: std.json.encode(receipt) })?
     assert !dirty(s) && preview(s).is_none()
-    let undo = request(mut s, mut c, .Undo, "history.undo")?
-    assert decode<history.Request>(undo)?.target == "admit"
+    assert can_reverse(s, context(), "admit", false)
+    assert !can_reverse(s, context(), "other", false) && !can_reverse(s, context(), "admit", true)
+    assert (try update(mut s, mut c, context(), .Undo("admit"))).is_err() && s.pending.is_none()
+    let away = context()
+    away.map = "map:other"
+    refresh(mut s, c, away)
+    assert !can_reverse(s, away, "admit", false)
+    let undo = contract.Receipt { key: "undo", revision: "3", versions: Map.new(), undoable: true }
+    reversed(mut s, "admit", undo)
+    refresh(mut s, c, context())
+    assert can_reverse(s, context(), "undo", true) && !can_reverse(s, context(), "admit", false)
+    assert (try update(mut s, mut c, context(), .Redo("undo"))).is_err() && s.pending.is_none()
+    refresh(mut s, c, away)
+    clear_reversals(mut s)
+    refresh(mut s, c, context())
+    assert !can_reverse(s, context(), "undo", true) && !dirty(s)
 }
 
 test "withdrawal, scene conflict and reconnect withhold the overlay and keep unsent work" {
@@ -170,7 +184,7 @@ test "an agent offer never changes a field or enters a review without selection"
     let s = open()
     let _ = update(mut s, mut c, context(), .Tool("New building"))?
     let _ = update(mut s, mut c, context(), .Edit {
-        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "宿屋" },
+        id: "Name", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "宿屋" },
     })?
     let offer = structure.Offer {
         id: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", version: "1", digest: "digest", map: "map:m", expiresMs: 150, affected: ["scene:m"],
@@ -192,8 +206,45 @@ test "a late scoped search cannot offer assets from the previous plot" {
     let query = request(mut s, mut c, .Search, "assets.find")?
     assert decode<structure.Search>(query)?.site == "mill"
     let _ = update(mut s, mut c, context(), .Edit {
-        id: "Site", change: ui.FieldChange { operation: .Commit, selection: ui.FieldSelection {}, text: "new" },
+        id: "Site", change: ui.FieldChange { operation: .Commit, selection: ui.doc.Selection {}, text: "new" },
     })?
     reply(mut s, gmview.Reply { method: "assets.find", value: r#"{"candidates":[]}"# })?
     assert s.hits.is_none() && s.pending.is_none()
+}
+
+test "Plans keeps later offers reachable and enables Apply only on the reviewed side" {
+    let c = town()?
+    let s = open()
+    let plans = structure.Plans {}
+    let first = plan(mut plans, mut s, mut c)?
+    let other = structure.Offer { id: "later", version: "2", digest: "second", ..first.clone() }
+    s.offers.push(other)
+    for scale in [1.0f32, 2.0f32] {
+        let t = gmstyle.sea_glass(gmstyle.Preferences { scale })
+        for before in [false, true] {
+            let v = ui.View.empty<Msg>(332.0, 620.0)
+            v.begin()
+            draw(s, c, context(), t, mut v) { move event => move event }
+            v.finish_build()
+            let reviews: Vec<str> = []
+            let rejects: Vec<str> = []
+            let apply: Vec<str> = []
+            for msg in v.msgs {
+                match msg {
+                    .Review { id, version } => reviews.push("$id-$version")
+                    .Cancel { id, version } => rejects.push("$id-$version")
+                    .Apply { id, version, digest } => {
+                        assert id == first.id && version == first.version
+                        apply.push(digest.clone())
+                    }
+                    _ => {}
+                }
+            }
+            let ids = ["${first.id}-${first.version}", "later-2"]
+            assert reviews == ids && rejects == ids
+            if before { assert apply.is_empty() } else { assert apply == [first.digest.clone()] }
+            let _ = update(mut s, mut c, context(), .Compare)?
+            assert preview(s).is_some() == before
+        }
+    }
 }

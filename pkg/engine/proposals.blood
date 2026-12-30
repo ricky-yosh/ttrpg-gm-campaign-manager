@@ -1,0 +1,199 @@
+namespace engine
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct SubmitOffer {
+    campaign: str,
+    epoch: str,
+    key: str,
+    actor: str = "unknown",
+    target: str,
+    changes: Map<str, std.json.Value>,
+    expected: Map<str, str>,
+    @std.Json(omit_empty: true) offer: str = "",
+    @std.Json(omit_empty: true) version: str = "",
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct CloseOffer {
+    campaign: str,
+    epoch: str,
+    key: str,
+    offer: str,
+    version: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct FindOffer { offer: str }
+
+priv fn pending_offer(owner: Owner, data: wire.Session, id: str, version: str) -> storage.Offer
+    fails { contract.Problem } {
+    let .Some(offer) = owner.state.offers.get_view(id) else { fail unavailable_offer() }
+    let _ = authorized_offer(owner, data, offer.event)?
+    if version != offer.event.version { fail stale_offer() }
+    offer.to_owned()
+}
+
+priv fn submit_offer(owner: Owner, data: wire.Session, method: str, raw: str, digest: str)
+    -> storage.Offer needs { vault.Native } fails { contract.Problem } {
+    let request = decode<SubmitOffer>(raw)?
+    let replace = method == "proposal.replace"
+    let input = std.json.Cursor.new(raw)
+    let names = try {
+        input.get_field("offer")?.is_some() == replace && input.get_field("version")?.is_some() == replace
+    } catch { std.json.Bad { .. } => false }
+    if !names { fail invalid_offer() }
+    let version: u64 = 1
+    if replace {
+        let previous = pending_offer(owner, data, request.offer, request.version)?
+        if previous.event.target != request.target { fail invalid_offer() }
+        let prior = contract.version(request.version)?
+        if prior == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+        version = prior + 1
+    }
+    let id = request.target
+    let units = model.proposal_units(id, request.changes)?
+    let .Some(expected) = request.expected.get_view(id) else { fail invalid_offer() }
+    wire.require_access(data, "record.read", id, "", expected)?
+    for field in model.proposal_fields(units) {
+        wire.require_access(data, "record.propose", id, field, expected)?
+    }
+    wire.require_access(data, "record.read", id, "", current_version(owner, id))?
+    let .Some(base) = owner.state.rows.get_view(id) else { fail unavailable_offer() }
+    if base.body == "null" { fail unavailable_offer() }
+    if base.version != expected { fail stale_offer() }
+    if base.body.len() > 262144 || std.json.encode(request.changes).len() > 262144 {
+        fail contract.Problem { kind: "limit.exceeded" }
+    }
+    let proposed = model.candidate(base, request.changes, [])?
+    let required = model.proposal_guards(base, proposed, owner.state.rows)?
+    let access = model.ProposalAccess {
+        policy: data.scope.policy.clone(), grants: data.capabilities.clone(), grantDigest: proposal_grant(data),
+        expected: required, units,
+    }
+    proposal_rights(owner, data, id, access)?
+    if access.expected.len() != request.expected.len() { fail invalid_offer() }
+    for guard in access.expected.keys_view() {
+        let .Some(given) = request.expected.get_view(guard) else { fail invalid_offer() }
+        let _ = contract.version(given)?
+        if (access.expected.get(guard) ?? "") != given { fail stale_offer() }
+    }
+    let next = owner.state.rows.clone()
+    next.insert(id.clone(), contract.Row { id: id.clone(), version: base.version.clone(), body: proposed.body.clone() })
+    // A duplicate pair or dangling reference cannot identify hidden neighbours.
+    model.validate(next) catch { _ => fail invalid_offer() }
+    let author = wire.principal(data)
+    let payload = std.json.encode(model.Proposal {
+        campaign: campaign(owner), epoch: epoch(owner), author: author.clone(), base: base.to_owned(),
+        changes: request.changes, access: access.clone(), effects: model.proposal_effects(base, proposed)?,
+    })
+    if payload.len() > 262144 { fail contract.Problem { kind: "limit.exceeded" } }
+    let event = storage.Event {
+        key: request.key, digest: digest.clone(), authority: decision_authority(data),
+        offer: if replace { request.offer } else { vault.nonce() }, version: "$version", author,
+        target: id.clone(), actor: request.actor, outcome: "pending", change: vault.digest(payload),
+        access: wire.canonical(std.json.encode(access))?,
+    }
+    storage.Offer { event, payload }
+}
+
+priv fn disposition(data: wire.Session, previous: storage.Event, key: str, digest: str, outcome: str)
+    -> storage.Event needs { vault.Native } fails { contract.Problem } {
+    let event = previous.clone()
+    let scope = decode<model.ProposalAccess>(event.access)?
+    scope.decider = wire.principal(data)
+    scope.decisionPolicy = data.scope.policy.clone()
+    event.access = wire.canonical(std.json.encode(scope))?
+    event.excluded = scope.units
+    event.key = key.clone()
+    event.digest = digest.clone()
+    event.authority = decision_authority(data)
+    event.outcome = outcome.clone()
+    event
+}
+
+priv fn finish_proposal(mut db: storage.Db, key: str, beforeCommit: str -> Option<contract.Problem>)
+    needs { std.sys.Fs } fails { contract.Problem, ConfirmedRollback } {
+    if beforeCommit(key) is .Some(problem) {
+        storage.finish(mut db, false)?
+        if problem.kind == "storage.write_failed" { fail ConfirmedRollback {} }
+        fail problem
+    }
+    storage.finish(mut db, true)?
+}
+
+priv fn transition_offer(mut owner: Owner, move offer: storage.Offer, beforeCommit: str -> Option<contract.Problem>)
+    -> str needs { std.sys.Fs } fails { contract.Problem, ConfirmedRollback } {
+    storage.begin(mut owner.db)?
+    storage.transition(mut owner.db, offer.event, offer.payload) catch {
+        problem => {
+            storage.finish(mut owner.db, false)?
+            if problem.kind == "storage.write_failed" { fail ConfirmedRollback {} }
+            fail problem
+        }
+    }
+    finish_proposal(mut owner.db, offer.event.key, beforeCommit)?
+    let result = status(offer.event, true)
+    let id = offer.event.offer.clone()
+    if owner.state.offers.shift_remove(id) is .Some(old) {
+        owner.proposals.hints.push(old.event)
+    }
+    if offer.event.outcome == "pending" {
+        owner.proposals.hints.push(offer.event.clone())
+        owner.state.offers.insert(id.clone(), move offer)
+    }
+    retire_reviews(mut owner.proposals, id)
+    result
+}
+
+/// A hidden transition never wakes a subscriber. A replacement can remove
+/// an older, visible summary even if its successor is outside the GM's scope.
+pub fn take_proposal_hint(mut owner: Owner, control: Option<wire.Session>) -> u64 {
+    if owner.proposals.hints.is_empty() { return 0 }
+    let events = std.mem.take(mut owner.proposals.hints)
+    let .Some(gm) = control else { return 0 }
+    let data = proposal_data(owner, gm, "proposal.inbox") catch { contract.Problem { .. } => return 0 }
+    for event in events {
+        if (try authorized_offer(owner, data, event)).is_ok() { return data.id }
+    }
+    0
+}
+
+priv fn proposals(mut owner: Owner, session: wire.Session, method: str, raw: str,
+    beforeCommit: str -> Option<contract.Problem>) -> str
+    needs { std.sys.Fs, vault.Native } fails { contract.Problem, ConfirmedRollback } {
+    let data = proposal_data(owner, session, method)?
+    if method == "proposal.inbox" { return proposal_page(mut owner, session, data, raw)? }
+    if method == "proposal.review" { return review_offer(mut owner, session, data, raw)? }
+    if method == "proposal.get" {
+        let find = decode<FindOffer>(raw)?
+        let .Some(event) = storage.latest_event(mut owner.db, find.offer)? else { fail unavailable_offer() }
+        let _ = authorized_offer(owner, data, event)?
+        return status(event, false)
+    }
+    if method == "proposal.receipt" {
+        let request = decode<ProposalReceipt>(raw)?
+        if data.role == "data" && (try std.json.Cursor.new(raw).field("accepted")).is_ok() { fail invalid_offer() }
+        return proposal_receipt(mut owner, data, request, "")? ?? "null"
+    }
+    let command = intent(owner, raw)?
+    let digest = vault.digest("$method/$raw")
+    let lookup = ProposalReceipt { key: command.key.clone(), accepted: method == "proposal.accept" }
+    if proposal_receipt(mut owner, data, lookup, digest)? is .Some(result) { return result }
+    if method == "proposal.accept" {
+        return accept_offer(mut owner, session, data, raw, digest, beforeCommit)?
+    }
+    let offer = if method == "proposal.submit" || method == "proposal.replace" {
+        submit_offer(owner, data, method, raw, digest)?
+    } else {
+        if method != "proposal.reject" && method != "proposal.withdraw" { fail invalid_offer() }
+        let close = decode<CloseOffer>(raw)?
+        let previous = pending_offer(owner, data, close.offer, close.version)?
+        let outcome = if method == "proposal.reject" { "rejected" } else { "withdrawn" }
+        let event = disposition(data, previous.event, close.key, digest, outcome)?
+        storage.Offer { event, payload: "" }
+    }
+    transition_offer(mut owner, move offer, beforeCommit)?
+}

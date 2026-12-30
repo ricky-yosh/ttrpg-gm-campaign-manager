@@ -1,5 +1,26 @@
 namespace trial;
 
+priv fn display_route() -> str {
+    "1|1|1,1.2.3.4,0,0,1920,1080,2,3,0,3840,2160|-|2,5.6.7.8,1920,0,1280,720,1,2,0,1280,720"
+}
+
+// The only legal audience traffic in the picker trial is Ready and
+// content-free renewals. Stop ends it with one final blank.
+priv fn window_blank(events: Vec<J>) {
+    assert events.len() >= 4
+    let generation = events[0].get("value").text("generation")
+    assert generation.len() == 32 && lowercase_hex(generation)
+    let deadline = events[0].get("value").num("deadline")
+    assert deadline > 0 && events[0] == wire(lease(generation,deadline).s("route",display_route()))
+    let begin = check_ready(events,generation,1)
+    for i in begin..events.len()-1 {
+        let next = events[i].get("value").num("deadline")
+        assert next > deadline && events[i] == wire(lease(generation,next))
+        deadline = next
+    }
+    assert events[events.len()-1] == blank_event()
+}
+
 // Capture the entire interval from the window's Start until its Stop.
 // Renewals can occur between deliveries. Every other frame must match.
 priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
@@ -10,11 +31,31 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
     let frame: u64 = 0
     let reviewed: u64 = 0
     let deadline: u64 = 0
+    let held = false
+    let hidden = false
     while i + 1 < events.len() {
         let packet = events[i].get("value")
-        if !packet.has("pixels") {
+        if packet.has("fence") {
+            if frame == 1 {
+                assert !held
+                let proof = fence_reply(generation,"pause",1,1,fingerprint(lantern_pixels(true),24,24))
+                i = check_fence(events,i,1,proof,false)
+                held = true
+            } else {
+                assert held && frame == 2 && !hidden
+                let proof = fence_reply(generation,"blank",2,0,"")
+                i = check_fence(events,i,2,proof,true)
+                hidden = true
+            }
+        } else if !packet.has("pixels") {
             assert packet.num("deadline") > deadline
             deadline = packet.num("deadline")
+            if i == 0 {
+                let route = display_route()
+                assert events[i] == wire(lease(generation,deadline).s("route",route))
+                i = check_ready(events,generation,i+1)
+                continue
+            }
             assert events[i] == wire(lease(generation,deadline))
             if reviewed < 2 && deadline == barriers.at(reviewed).int() {
                 assert frame == reviewed
@@ -28,12 +69,12 @@ priv fn window_boards(events: Vec<J>, barriers: J) needs { OS } {
             i = check_delivery(events,generation,i,view)
         }
     }
-    assert frame == 2 && i+1 == events.len() && events[i] == blank_event()
+    assert frame == 2 && held && hidden && i+1 == events.len() && events[i] == blank_event()
 }
 
-// These cases need a real Mac. The GM adapter receives only explicit
-// checkpoints on FD 4. FD 3 and the private data proof stay in the window.
-priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+// The hidden GM adapter receives only explicit checkpoints on FD 4.
+// FD 3 and the private data proof stay in the window.
+priv fn window_edit(root: str) -> (Trial,J) needs { OS, std.sys.Fs, std.sys.Env } {
     let t = prepare(root,.Lab,false)
     t.window_probe = true
     t.launch()
@@ -49,6 +90,28 @@ priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     let final = t.snapshot()
     assert final.get("session:one").get("body").text("text") == "Unsent\nnote"
     assert final.get("pin:mill").get("body").only(["x","y"]) == point(180,120)
+    (move t,move final)
+}
+
+// Linux has no sandboxed Mac puzzle helper. Prove the saved state
+// survives a normal release owner reopen after the Rune and lab exit.
+priv fn offscreen_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let (t,final) = window_edit(root)
+    t.attach_receiver()
+    assert t.control.get("window.finish") == obj()
+    window_blank(t.blank())
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+}
+
+priv fn window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert mac()
+    let (t,final) = window_edit(root)
     t.attach_receiver()
     let barriers = t.control.get("window.puzzle")
     window_boards(t.blank(),barriers)
@@ -91,6 +154,8 @@ priv fn player_trial(root: str, loss: str) needs { OS, std.sys.Env } {
     let generation = repeat("a",32)
     let active = obj().s("generation",generation)
     send(socket,"${active.n("deadline",now()+4500).raw()}\n")
+    let ready = fence_reply(generation,"ready",0,0,"")
+    assert peer.line_by(MAX_FRAME,now()+6000) == "${ready.raw()}\n"
     // An old generation must produce no ACK. The hidden receiver checks
     // every pixel and exactly KABK across a same-blue second delivery.
     for i in 0..4 {

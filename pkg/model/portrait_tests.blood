@@ -1,0 +1,49 @@
+namespace model
+
+test "Q61 legacy Prep bytes remain stable, portrait fields are private NPC metadata" {
+    let legacy = r#"{"name":"A","text":"","links":[],"publicLabel":"","publicDescription":"","visibility":"private","shared":[]}"#
+    assert std.json.encode(decode<Prep>(legacy)?) == legacy
+    let hash = std.text.repeat("a", 64)
+    let first = Prep { name: "A", portrait: hash.clone(), publicPortrait: hash.clone(), publicAlias: "Fox" }
+    let row = contract.Row { id: "npc:one", body: std.json.encode(first), version: "1" }
+    assert read(row)?.body == row.body
+    assert references(row)?.is_empty()
+    for other in ["item", "session", "location", "faction", "thread"] {
+        assert (try read(contract.Row { id: "$other:one", ..row.clone() })).is_err()
+    }
+    for bad in [
+        Prep { portrait: "name.png", publicPortrait: "", ..first.clone() },
+        Prep { portrait: std.text.repeat("A", 64), publicPortrait: "", ..first.clone() },
+        Prep { portrait: "", ..first.clone() },
+        Prep { publicPortrait: std.text.repeat("b", 64), ..first.clone() },
+        Prep { shared: ["portrait"], ..first.clone() },
+    ] {
+        assert (try read(contract.Row { body: std.json.encode(bad), ..row.clone() })).is_err()
+    }
+}
+
+test "Q61 eligibility guards grants, retargeting and deletion including grouped edits" {
+    let cache: Map<str, contract.Row> = Map.new()
+    let hash = std.text.repeat("a", 64)
+    let npc = Prep { name: "A", portrait: hash.clone() }
+    let request = batch([put("item:y", r#"{"name":"Item"}"#), put("npc:x", std.json.encode(npc))], ["npc:x","item:y"], "0")
+    assert !portrait_eligibility(cache, request)?
+    npc.publicPortrait = hash.clone()
+    request.rows[1].body = std.json.encode(npc)
+    assert portrait_eligibility(cache, request)?
+    cache = apply(cache, request, "1")?
+    npc.name = "Private"
+    request.rows[1].body = std.json.encode(npc)
+    assert !portrait_eligibility(cache, request)?
+    npc.portrait = std.text.repeat("b", 64)
+    request.rows[1].body = std.json.encode(npc)
+    assert portrait_eligibility(cache, request)?
+    npc.publicPortrait = npc.portrait.clone()
+    request.rows[1].body = std.json.encode(npc)
+    assert portrait_eligibility(cache, request)?
+    npc.publicPortrait = ""
+    request.rows[1].body = std.json.encode(npc)
+    assert portrait_eligibility(cache, request)?
+    request.rows[1].body = "null"
+    assert portrait_eligibility(cache, request)?
+}

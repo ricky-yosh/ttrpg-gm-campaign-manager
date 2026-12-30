@@ -1,6 +1,6 @@
 # What requires a real Mac and projector?
 
-[Architecture](README.md) · **Gate D is reserved for manual Mac and projector QA.** The [beta guard and overlay](../audit/routing.md) cover only a narrower setup. [Trusted roles](audience-route.md) and multi-window movement need new implementation. Headless checks cannot establish physical window routing, screen transitions or audience pixels.
+[Architecture](README.md) · **Gate D is reserved for manual Mac and projector QA.** Verify [trusted roles](audience-route.md) and multi-window movement on physical displays. Headless checks cannot establish physical window routing, screen transitions or audience pixels.
 
 Use a disposable campaign and an observer at a physical projector. Record Mac model, OS, build hash, topology and roles, resolution, scale and observer notes. Synchronize continuous video of both GM displays, the audience output, GM controls and approved preview. Include first and last pixels, timestamps and gaps. Keep all captures private.
 

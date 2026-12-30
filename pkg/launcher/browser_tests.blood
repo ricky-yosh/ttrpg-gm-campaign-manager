@@ -4,10 +4,13 @@ test "campaign browser never descends into packages and rejects stale or hidden 
     provide { std.sys.MemFs } {
         std.sys.Fs.make_dir_all("/GM/Places/Game.campaign")?
         std.sys.Fs.make_dir_all("/GM/.Private.campaign")?
+        std.sys.Fs.make_dir_all("/GM/Closed.CAMPAIGN/maps")?
         std.sys.write_text("/GM/Not.campaign", "flat file")?
         let b = open("/GM", false)
         load(mut b)
         assert b.entries.len() == 1
+        assert update(mut b, .Choose { folder: "/GM", name: "Closed.CAMPAIGN" }).is_none()
+        assert !b.pending && b.folder == "/GM"
         assert update(mut b, .Choose { folder: "/GM", name: "Places" }).is_none()
         assert b.pending && b.folder == "/GM/Places"
         load(mut b)
@@ -35,5 +38,76 @@ test "image browser offers only regular supported files and navigation" {
         let blocked = open("/GM/alias", true)
         load(mut blocked)
         assert blocked.failed
+    }
+}
+
+test "the chooser only acts on items on the displayed page" {
+    provide { std.sys.MemFs } {
+        for i in 0..=PAGE { std.sys.Fs.make_dir_all("/GM/Game$i.campaign")? }
+        let b = open("/GM", false)
+        load(mut b)
+        let first = b.entries[0].name.clone()
+        let last = b.entries[PAGE].name.clone()
+        assert update(mut b, .Choose { folder: "/GM", name: last.clone() }).is_none()
+        assert update(mut b, .Next).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: first.clone() }).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: last.clone() }) == .Some("/GM/$last")
+        assert update(mut b, .Previous).is_none()
+        assert update(mut b, .Choose { folder: "/GM", name: first.clone() }) == .Some("/GM/$first")
+    }
+}
+
+test "the shared chooser refuses package interiors even from a supplied starting folder" {
+    provide { std.sys.MemFs } {
+        for folder in ["/GM/Table.campaign/assets", "/GM/Table.CAMPAIGN/assets",
+                       "/GM/.campaign-stage-abcdef0123456789abcdef0123456789/assets"] {
+            std.sys.Fs.make_dir_all(folder)?
+            for images in [false, true] {
+                let b = open(folder, images)
+                load(mut b)
+                assert b.failed && b.entries.is_empty()
+            }
+        }
+    }
+}
+
+priv fn large_images(s: Browser, mut v: ui.View<Msg>) {
+    let t = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, scale: 2.0, reduced: true })
+    draw_themed(s, t, mut v, { move m => move m })
+}
+
+test "Q09 a narrow image picker leaves room for filename, folder and paging actions at maximum text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM")?
+        for i in 0..25 { std.sys.write_text("/GM/map$i.png", "synthetic")? }
+        let browser = open("/GM", true)
+        load(mut browser)
+        let scene = ui.Scene.open<Msg>(1024, 212.0, 780.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_images)
+        let root = ui.key("files-/GM-0")
+        for part in ["home", "up", "refresh"] {
+            let action = root.child("folders").child(part).child("action")
+            let .Some(box) = scene.rect_of(action) else { assert false; return }
+            assert box.w >= 44.0 && box.h >= 44.0 && box.x >= 0.0 && box.right() <= 212.0
+            assert scene.control(action).is_some()
+        }
+        let pages = root.child("pages")
+        assert scene.control(pages.child("prev").child("action")).is_none()
+        assert scene.a11y.speak(pages.child("next").child("action")).contains("Next page")
+        let one = root.child("file-0")
+        assert scene.a11y.speak(one).contains("Choose") && scene.a11y.speak(one).contains(".png")
+        let .Some(label) = scene.rect_of(one.child("label")) else { assert false; return }
+        let .Some(edge) = scene.rect_of(one.child("next")) else { assert false; return }
+        assert label.w >= 72.0 && label.right() <= edge.x && edge.right() <= 212.0
+        assert update(mut browser, .Next).is_none()
+        scene.invalidate()
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_images)
+        assert scene.control(one).is_none()
+        let last = ui.key("files-/GM-24")
+        assert scene.control(last.child("file-24")).is_some()
+        assert scene.control(last.child("pages").child("next").child("action")).is_none()
     }
 }

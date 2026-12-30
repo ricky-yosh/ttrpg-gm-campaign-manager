@@ -120,3 +120,29 @@ priv fn read(method: str) -> Spec fails { contract.Problem } {
         _ => fail contract.Problem { kind: "method.not_found" }
     }
 }
+
+priv fn scoped_read(method: str) -> Spec {
+    let pair = result([field("id", ID), field("version", VERSION)])
+    let fields = r#"{"type":"array","items":{"type":"string","minLength":1},"minItems":1,"maxItems":64,"uniqueItems":true}"#
+    if method == "record.inspect" {
+        return Spec {
+            params: params([field("id", ID), field("fields", fields)]), result: row(),
+            guards: "Read each requested field and its saved link endpoints on the same version.",
+            limits: "1 to 64 distinct fields, one bounded result. No implicit expansion.",
+            example: r#"{"id":"map:m","fields":["name","width"]}"#,
+        }
+    }
+    if method == "record.version" {
+        return Spec {
+            params: params([field("id", ID)]), result: pair,
+            guards: "Requires read and version permission on the target, including absence.",
+            example: r#"{"id":"map:m"}"#,
+        }
+    }
+    Spec {
+        params: params([field("kind", r#"{"enum":["map","pin","token","fog","stack","layer","placement","source","tile"]}"#)]), result: array(pair),
+        guards: "List only authorized current identities and versions of one kind.",
+        limits: "One bounded result of up to 1024 identities. Narrow the scope on overflow.",
+        example: r#"{"kind":"map"}"#,
+    }
+}

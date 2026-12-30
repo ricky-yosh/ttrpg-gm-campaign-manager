@@ -1,7 +1,7 @@
 namespace artwork;
 
 pub extern service Native {
-    priv fn mask(text: [u8], width: u64, height: u64, mut samples: [u8]) -> i32 = "cgm_artwork_mask"
+    priv fn mask(text: [u8], width: u64, height: u64, caption: i32, mut samples: [u8]) -> i32 = "cgm_artwork_mask"
 }
 
 priv const WIDTH: u64 = 960
@@ -78,7 +78,7 @@ priv fn card(label: str, description: str) -> Raster needs { Native } fails { co
         if (c < 32 && c != 10) || (c >= 127 && c <= 159) { fail denied() }
     }
     let mask: Vec<u8> = Vec.filled(WIDTH * HEIGHT, 0)
-    let result = Native.mask(text, WIDTH, HEIGHT, mut mask)
+    let result = Native.mask(text, WIDTH, HEIGHT, 0, mut mask)
     if result == -1 { ascii(text, mut mask)? } else if result != 1 { fail denied() }
     let rgb: Vec<u8> = Vec.with_capacity(mask.len() * 3)
     let drawn = false

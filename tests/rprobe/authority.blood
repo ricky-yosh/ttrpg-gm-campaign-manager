@@ -30,7 +30,7 @@ priv fn authority(mut player: ipc.Client, mut ctrl: ipc.Client, mut data: ipc.Cl
             generation, candidate, rows, { s => vault.digest(s) })?
         ipc.write(mut ctrl, wire.result(q.id, raw)?, 1000)?
         for line in presenter.take_output(mut p) { ipc.write(mut player, line, 1000)? }
-        if q.method == "presenter.publish" {
+        if q.method == "presenter.publish" || q.method == "presenter.start" || q.method == "presenter.pause" {
             let ack = ipc.read(mut player, presenter.ACK_MS)?
             presenter.ack(mut p, ack, ipc.now_ms())?
         }
@@ -40,6 +40,9 @@ priv fn authority(mut player: ipc.Client, mut ctrl: ipc.Client, mut data: ipc.Cl
             ipc.write(mut data, wire.request("", "state.changed", std.json.encode(hint))?, 1000)?
         }
         // Close the player channel while paused, without sending a blank.
-        if q.method == "presenter.pause" { return }
+        if q.method == "presenter.pause" {
+            if presenter.status(p, rows).mode != "paused" { fail issue("pause") }
+            return
+        }
     }
 }

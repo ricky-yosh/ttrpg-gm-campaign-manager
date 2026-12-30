@@ -13,49 +13,140 @@ priv enum Direction { Undo, Redo }
 @derive(std.Eq)
 priv struct Reversal {
     direction: Direction,
+    campaign: str,
+    epoch: str,
     revision: u64,
     generation: u64,
+    pane: Pane,
+    serial: u64,
+    plan: str = "",
     target: str = "",
+    submitted: str = "",
+    cancelled: bool = false,
 }
 
 priv fn valid(s: State, r: Reversal) -> bool {
-    s.ctrl.trusted && client.ready(s.c) && s.ctx.generation == r.generation &&
-        s.c.cache.cursor == r.revision
+    s.safe && s.ctrl.trusted && client.ready(s.c) && s.ctx.generation != 0 &&
+        s.ctx.campaign == r.campaign && s.ctx.epoch == r.epoch && s.ctx.generation == r.generation &&
+        s.c.cache.cursor == r.revision && s.tab == r.pane && s.tab != .Import &&
+        (r.plan.is_empty() || (plans(s) && gmauthor.can_reverse(s.author, s.ctx, r.plan, r.direction == .Redo)))
+}
+
+priv fn review_target(mut s: State, direction: Direction, move requested: Option<str>) fails { contract.Problem } {
+    if requested == .Some("") { fail issue("history.expired") }
+    if s.reverse.is_some() { fail issue("owner.busy") }
+    let action = Reversal {
+        direction, campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(), revision: s.c.cache.cursor,
+        generation: s.ctx.generation, pane: s.tab, serial: s.serial, plan: requested.unwrap_or(""),
+    }
+    if !valid(s, action) { fail issue("access.denied") }
+    s.reverse = .Some(move action)
+    enqueue(mut s, .History, "history.status", .Call { method: "history.status", params: r#"{"eligibleOnly":true}"# })
 }
 
 priv fn review(mut s: State, direction: Direction) fails { contract.Problem } {
-    if !client.ready(s.c) || !s.ctrl.trusted { fail issue("access.denied") }
-    if s.reverse.is_some() { fail issue("owner.busy") }
-    s.reverse = .Some(Reversal { direction, revision: s.c.cache.cursor, generation: s.ctx.generation })
-    enqueue(mut s, .History, "history.status", .Call { method: "history.status", params: r#"{"eligibleOnly":true}"# })
+    review_target(mut s, direction, .None)?
+}
+
+priv fn plan_action(mut s: State, move msg: gmauthor.Msg, mut cmds: ui.Cmds<Msg>) fails { contract.Problem } {
+    match move msg {
+        .Undo(target) => review_target(mut s, .Undo, .Some(move target))?
+        .Redo(target) => review_target(mut s, .Redo, .Some(move target))?
+        other => {
+            let effect = gmauthor.update(mut s.author, mut s.c, s.ctx, move other)?
+            display_plan(mut s)
+            act(mut s, .Author, move effect, mut cmds)?
+        }
+    }
+}
+
+priv fn cancel_reversal(mut s: State) -> bool {
+    let .Some(current) = s.reverse else { return false }
+    if current.cancelled { return false }
+    if !current.submitted.is_empty() {
+        // Never forget an in-flight write. An unsent one is safe to cancel.
+        let .Some(queued) = s.privateCall else { return false }
+        if queued.port != .History { return false }
+        s.privateCall = .None
+        s.reverse = .None
+        return true
+    }
+    if s.ordinary is .Some(queued) && queued.port == .History {
+        s.ordinary = .None
+        s.reverse = .None
+        return true
+    }
+    // A delayed eligibility reply belongs only to this review. Keep its
+    // slot until it drains, so a new action cannot consume the old keys.
+    if current.target.is_empty() {
+        let action = current.clone()
+        action.cancelled = true
+        s.reverse = .Some(move action)
+    } else { s.reverse = .None }
+    true
+}
+
+priv fn reversal_prompt(s: State, action: Reversal) -> str {
+    let verb = if action.direction == .Undo { "Undo" } else { "Redo" }
+    if !gmactivity.waiting(s.activity, s.c) && client.operation(s.c, action.target) is .Some(entry) {
+        let more = if entry.targets.len() > 1 { " and ${entry.targets.len() - 1} more" } else { "" }
+        return "$verb revision ${entry.revision} · ${entry.targets[0]}$more?"
+    }
+    if !action.plan.is_empty() { return "$verb this map change?" }
+    "$verb the latest eligible change in this campaign?"
+}
+
+priv fn reversal_method(direction: Direction) -> str {
+    if direction == .Undo { "history.undo" } else { "history.redo" }
 }
 
 priv fn history_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     let .Some(action) = s.reverse.take() else { return }
-    if !result.error.is_empty() { return }
-    if result.method != "history.status" {
+    if action.cancelled || !result.error.is_empty() { return }
+    if !action.submitted.is_empty() {
+        if result.method != reversal_method(action.direction) { fail mismatch() }
         let receipt = std.json.decode<contract.Receipt>(result.value) catch { std.json.Bad { .. } => fail mismatch() }
+        if receipt.key != action.submitted || action.revision == std.u64.MAX ||
+            receipt.revision != "${action.revision + 1}" { fail mismatch() }
+        gmauthor.reversed(mut s.author, action.target, receipt)
         s.notice = "Saved revision ${receipt.revision}"
         return
     }
+    if result.method != "history.status" || !action.target.is_empty() { fail mismatch() }
     if !valid(s, action) { fail issue("conflict.version") }
     let keys = std.json.decode<Keys>(result.value) catch { std.json.Bad { .. } => fail mismatch() }
     let list = if action.direction == .Undo { keys.undo } else { keys.redo }
     if list.is_empty() { fail issue("history.expired") }
-    action.target = list[list.len() - 1].clone()
+    if !action.plan.is_empty() {
+        if !list.contains(action.plan) { fail issue("history.expired") }
+        action.target = action.plan.clone()
+    } else { action.target = list[list.len() - 1].clone() }
     s.reverse = .Some(move action)
 }
 
-priv fn reverse(mut s: State, seen: Reversal) fails { contract.Problem } {
-    let .Some(action) = s.reverse.take() else { fail issue("history.expired") }
-    if action != seen || !valid(s, action) || action.target.is_empty() { fail issue("conflict.version") }
-    if s.privateCall.is_some() { fail issue("owner.busy") }
-    let params = std.json.encode(history.Request {
-        campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(),
-        target: action.target.clone(), key: s.ctx.key.clone(), actor: "human",
+priv fn reversal_params(action: Reversal) -> str {
+    std.json.encode(history.Request {
+        campaign: action.campaign.clone(), epoch: action.epoch.clone(), target: action.target.clone(),
+        key: action.submitted.clone(), actor: "human", reviewedHead: "${action.revision}",
     })
-    let method = if action.direction == .Undo { "history.undo" } else { "history.redo" }
-    s.privateCall = .Some(Request { method, params, port: .History })
-    action.target = ""
+}
+
+/// A lease renewal can delay a confirmed control request past a reconnect.
+priv fn history_ready(s: State, req: Request) -> bool {
+    let .Some(action) = s.reverse else { return false }
+    valid(s, action) && !action.submitted.is_empty() && req.method == reversal_method(action.direction) &&
+        req.params == reversal_params(action)
+}
+
+priv fn reverse(mut s: State, seen: Reversal) fails { contract.Problem } {
+    let .Some(current) = s.reverse else { fail issue("history.expired") }
+    if current != seen || !current.submitted.is_empty() || current.target.is_empty() { fail issue("conflict.version") }
+    let .Some(action) = s.reverse.take() else { fail issue("history.expired") }
+    if !valid(s, action) || s.ctx.key.is_empty() { fail issue("conflict.version") }
+    if s.privateCall.is_some() || (s.proposals.pending is .Some(d) && d.accepted) { fail issue("owner.busy") }
+    action.submitted = s.ctx.key.clone()
+    s.privateCall = .Some(Request {
+        editor: s.active, space: s.space, method: reversal_method(action.direction), params: reversal_params(action), port: .History,
+    })
     s.reverse = .Some(move action)
 }

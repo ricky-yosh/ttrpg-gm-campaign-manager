@@ -1,0 +1,503 @@
+namespace desktop;
+
+@derive(Copy, std.Eq)
+priv struct Ticket {
+    host: u64 = 0,
+    generation: u64 = 0,
+    editor: u64 = 0,
+    mount: u64 = 0,
+}
+
+@derive(Copy, std.Eq)
+priv enum Phase { Opening, Restoring, Mounted, Returning, Retired, Unavailable }
+
+@derive(Copy)
+priv struct Host {
+    id: u64,
+    generation: u64,
+    editor: u64 = 0,
+    handle: u64 = 0,
+    phase: Phase = .Opening,
+    info: ui.WindowInfo = ui.WindowInfo {},
+    dock: u64 = 0,
+}
+
+priv struct DisplayChoice {
+    origin: Ticket,
+    display: routing.Display,
+    role: routing.Role,
+    confirmed: bool = false,
+}
+
+priv struct Input {
+    field: ui.Id,
+    editor: u64,
+    text: str = "",
+    start: u32 = 0,
+    end: u32 = 0,
+}
+
+priv struct Hosts {
+    entries: Vec<Host> = [Host { id: 1, generation: 1 }],
+    retired: Vec<Retired> = [],
+    serial: u64 = 1,
+    dispatch: Ticket = Ticket {},
+    intent: Ticket = Ticket {},
+    control: Ticket = Ticket {},
+    copy: Ticket = Ticket {},
+    displays: Vec<routing.Display> = [],
+    choice: Option<DisplayChoice> = .None,
+    preferences: routing.Preferences = routing.Preferences {},
+    theme: gmstyle.Theme = gmstyle.sea_glass(gmstyle.Preferences {}),
+    mounts: Map<u64, u64> = Map.new(),
+    focus: Map<u64, Input> = Map.new(),
+    queries: Map<u64, ui.TextField> = Map.new(),
+    activityFocus: Option<PanelFocus> = .None,
+    quit: bool = false,
+    restored: bool = false,
+}
+
+priv enum HostMsg {
+    Changed(Ticket, ui.WindowInfo)
+    Close(Ticket)
+    Choose(routing.Display, routing.Role)
+    Confirm(routing.Display, routing.Role)
+    Cancel
+    Reconcile
+    Retry(Ticket, u64, u64)
+    Retire(ui.Id)
+    Focus(ui.Id)
+}
+
+priv fn host_at(h: Hosts, id: u64) -> Option<Host> {
+    for item in h.entries { if item.id == id { return .Some(item) } }
+    .None
+}
+
+priv fn ticket(s: State, host: u64, editor: u64) -> Ticket {
+    let .Some(item) = host_at(s.hosts, host) else { return Ticket {} }
+    Ticket { host, generation: item.generation, editor, mount:s.hosts.mounts.get(editor) ?? 0 }
+}
+
+// A return to the same primary host is a new mount. A pending callback
+// from before the editor moved may never become valid again.
+priv fn remount(mut h: Hosts, editor: u64) {
+    h.serial += 1
+    h.mounts.insert(editor, h.serial)
+    let _ = h.queries.remove(editor)
+    if h.activityFocus is .Some(p) && (p.origin.editor == editor || p.target.editor == editor) {
+        h.activityFocus = .None
+    }
+}
+
+priv fn mounted(s: State, t: Ticket) -> bool {
+    let .Some(h) = host_at(s.hosts, t.host) else { return false }
+    s.safe && h.phase == .Mounted && h.generation == t.generation && (h.id == 1 || h.editor == t.editor) &&
+        (t.editor == 0 || ((s.hosts.mounts.get(t.editor) ?? 0) == t.mount &&
+            gmlayout.host(s.layout, t.editor) == t.host))
+}
+
+priv fn accepts(s: State, t: Ticket) -> bool {
+    if !mounted(s, t) { return false }
+    if t.host != 1 || t.editor == 0 { return true }
+    let pane = gmlayout.pane(s.layout, t.editor)
+    if gmlayout.home(s.layout, pane) != s.layout.tree.current ||
+        (s.layout.maximized != 0 && s.layout.maximized != pane) { return false }
+    for p in s.layout.tree.panes { if p.id == pane { return p.active == t.editor } }
+    false
+}
+
+// Rune stores ordinary button/key messages and delivers dynamic field or
+// drag callbacks through a separate reply. Stamp both without changing IDs.
+priv fn wrap(t: Ticket, move msg: Msg) -> Msg {
+    if msg is .Native(_, _) { return move msg }
+    .Native(t, move msg)
+}
+
+priv fn from_view(s: State, t: Ticket, move msg: Msg) -> Msg {
+    match move msg {
+        .Layout(m) => .Native(t, .Placement(layout_visit(s), move m))
+        .Cancel => if (t.host == 1 && layout_picker(s).is_some()) ||
+            (t.host > 1 && s.arrange.panel is .Dock(id) && id == t.editor) {
+            .Native(t, .Placement(layout_visit(s), .Dismiss))
+        } else { .Native(t, .Cancel) }
+        other => wrap(t, move other)
+    }
+}
+
+// A detached window owns its Dock controls, never the primary picker.
+priv fn side_placement(s: State, editor: u64, m: LayoutMsg) -> bool {
+    if m is .Menu(.Dock(id)) { return id == editor && !layout_pending(s) }
+    if !(s.arrange.panel is .Dock(id) && id == editor) { return false }
+    m is .Target(_) || m is .Dismiss || (m is .Dock { editor: id, .. } && id == editor)
+}
+
+priv fn stamp(s: State, host: u64, editor: u64, first: u64, mut v: ui.View<Msg>) {
+    let t = ticket(s, host, editor)
+    for i in first..v.msgs.len() {
+        let msg = std.mem.replace(mut v.msgs[i], .Cancel)
+        let origin = if host == 1 && editor == 0 && (msg is .Cancel | .Escape(_)) {
+            ticket(s, 1, gmlayout.active(s.layout))
+        } else { t }
+        v.msgs[i] = from_view(s, origin, move msg)
+    }
+    if v.reply.take() is .Some(msg) { v.reply = .Some(from_view(s, t, move msg)) }
+}
+
+priv fn declare(mut h: Hosts, id: u64, editor: u64, phase: Phase) {
+    h.serial += 1
+    h.entries.push(Host { id, generation: h.serial, editor, phase })
+}
+
+priv fn layout_detach(mut s: State, editor: u64, mut _cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || editor == 0 || editor != gmlayout.active(s.layout) ||
+        !layout_access(s, editor) || gmlayout.binding(s.layout, editor).kind == .Table {
+        s.notice = "Choose a private editor to detach."
+        return
+    }
+    for h in s.hosts.entries { if h.editor == editor { return } }
+    let id: u64 = 2
+    while host_at(s.hosts, id).is_some() { id += 1 }
+    declare(mut s.hosts, id, editor, .Opening)
+    s.changed = true
+}
+
+priv fn layout_dock(mut s: State, editor: u64, pane: u64, mut _cmds: ui.Cmds<Msg>) {
+    if !s.safe || !s.ctrl.trusted || pane == 0 || gmlayout.home(s.layout, pane) == 0 { return }
+    let id = gmlayout.host(s.layout, editor)
+    for h in mut s.hosts.entries {
+        if h.id == id && h.editor == editor && h.phase == .Mounted {
+            h.dock = pane
+            h.phase = .Returning
+            s.changed = true
+            return
+        }
+    }
+}
+
+priv fn picker(s: State, display: routing.Display, mut v: ui.View<Msg>) {
+    let label: str = match display.role {
+        .Unassigned => "Unassigned"
+        .Private => "Private GM display"
+        .Audience => "Player display"
+    }
+    v.label("$label · ${display.name}")
+    if display.role == .Unassigned {
+        v.button("private", "Use for GM", .Host(.Choose(display.clone(), .Private)))
+        v.describe(0, display.name)
+        if !display.internal {
+            v.button("audience", "Use for players", .Host(.Choose(display.clone(), .Audience)))
+            v.describe(0, display.name)
+        }
+    } else if display.role == .Audience || private_count(s.hosts) > 1 {
+        v.button("forget", "Remove role", .Host(.Choose(display.clone(), .Unassigned)))
+        v.describe(0, display.name)
+    }
+}
+
+priv fn private_count(h: Hosts) -> u64 {
+    let count: u64 = 0
+    for d in h.displays { if d.role == .Private { count += 1 } }
+    count
+}
+
+// Recovery is reachable from every primary workspace, including while
+// a presenter is running. Never resolve a delayed dock in a different pane.
+priv fn recovery_host(s: State) -> Option<Host> {
+    if s.closeAsked || !s.ctrl.trusted { return .None }
+    for h in s.hosts.entries {
+        if h.phase == .Unavailable { return .Some(h) }
+    }
+    .None
+}
+
+priv fn host_recovery(s: State, mut v: ui.View<Msg>) -> bool {
+    let .Some(h) = recovery_host(s) else { return false }
+    let original = ticket(s, h.id, h.editor)
+    let target = gmlayout.current_pane(s.layout)
+    let seen = s.layout.generation
+    let t = layout_theme(s)
+    v.row("recover-${h.id}", status_box(s, t)) { mut row =>
+        gmstyle.text(mut row, t, "waiting", "Private editor needs a window", .Conflict)
+        gmstyle.button(mut row, t, "retry", "Retry window", .Host(.Retry(original, 0, seen)))
+        if target != 0 { gmstyle.button(mut row, t, "dock", "Dock in selected pane", .Host(.Retry(original, target, seen))) }
+    }
+    true
+}
+
+priv fn display_picker(s: State, mut v: ui.View<Msg>) {
+    if s.hosts.choice is .Some(pick) {
+        v.label(pick.display.name)
+        let label: str = match pick.role {
+            .Private => "Confirm private GM display"
+            .Audience => "Confirm blank fullscreen destination"
+            .Unassigned => "Confirm removal"
+        }
+        v.row("confirm-display", ui.Box.row(8.0)) { mut controls =>
+            controls.button("cancel", "Cancel", .Host(.Cancel))
+            controls.button("confirm", label, .Host(.Confirm(pick.display.clone(), pick.role)))
+        }
+        return
+    }
+    for i in 0..s.hosts.displays.len() {
+        v.row("screen-$i", ui.Box.row(8.0)) { mut row => picker(s, s.hosts.displays[i], mut row) }
+    }
+}
+
+priv fn host_event(mut s: State, move event: HostMsg, mut cmds: ui.Cmds<Msg>) {
+    match move event {
+        .Changed(t, info) => {
+            let .Some(host) = host_at(s.hosts, t.host) else { return }
+            if host.editor != t.editor || ticket(s, t.host, t.editor) != t ||
+                host.phase == .Retired || host.phase == .Unavailable { return }
+            if info.focused && !host.info.focused {
+                s.checking = true
+                let editor = if host.id == 1 { gmlayout.active(s.layout) } else { host.editor }
+                if editor != 0 && !s.c.shielded && !s.c.isolated && accepts(s, ticket(s, host.id, editor)) {
+                    let _ = editor_activate(mut s, editor)
+                }
+            }
+            if !info.focused && host.info.focused {
+                for editor in gmlayout.editors(s.layout) {
+                    if gmlayout.host(s.layout, editor) == t.host { cancel_editor(mut s, editor) }
+                }
+            }
+            for h in mut s.hosts.entries {
+                if h.id == t.host { h.info = info; break }
+            }
+            if t.host == 1 {
+                if !info.focused || !host.info.focused || info.w != s.width || info.h != s.height {
+                    layout_lost(mut s)
+                }
+                s.focused = info.focused
+                s.width = info.w
+                s.height = info.h
+            }
+        }
+        .Close(t) => {
+            if !mounted(s, t) { return }
+            if t.host == 1 {
+                // Rune fans macOS Quit out to every host. Collect returns
+                // through the end of the turn before deciding what to close.
+                s.hosts.quit = true
+                return
+            }
+            for h in mut s.hosts.entries {
+                if h.id == t.host { h.phase = .Returning }
+            }
+        }
+        .Choose(d, role) => {
+            if s.table.route.is_none() && s.ctrl.trusted && s.hosts.displays.contains(d) {
+                s.hosts.choice = .Some(DisplayChoice { origin:s.hosts.dispatch, display: move d, role })
+            }
+        }
+        .Confirm(display, role) => if s.hosts.choice.take() is .Some(pick) {
+            pick.confirmed = pick.display == display && pick.role == role && pick.origin == s.hosts.dispatch
+            s.hosts.choice = .Some(move pick)
+        }
+        .Cancel => s.hosts.choice = .None
+        .Reconcile => layout_changed(mut s, mut cmds)
+        .Retry(t, target, seen) => {
+            if !s.safe || !s.ctrl.trusted || seen != s.layout.generation ||
+                (target != 0 && target != gmlayout.current_pane(s.layout)) ||
+                gmlayout.host(s.layout, t.editor) != t.host { return }
+            for h in mut s.hosts.entries {
+                if h.phase != .Unavailable || h.generation != t.generation || h.id != t.host || h.editor != t.editor { continue }
+                if target != 0 && gmlayout.dock(mut s.layout, h.editor, target) {
+                    h.phase = .Retired
+                    let _ = s.hosts.queries.remove(h.editor)
+                    s.hosts.serial += 1
+                    s.hosts.mounts.insert(h.editor, s.hosts.serial)
+                    cmds.send(.Host(.Reconcile))
+                } else if target == 0 {
+                    let _ = s.hosts.queries.remove(h.editor)
+                    s.hosts.serial += 1
+                    h.generation = s.hosts.serial
+                    h.phase = .Restoring
+                }
+            }
+        }
+        .Retire(scope) => cmds.retire(scope)
+        .Focus(field) => cmds.focus(field)
+    }
+}
+
+priv fn dispatch(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    let press = s.press.is_none()
+    let control = s.privateCall.is_none()
+    let copy = s.copy.is_empty()
+    let asking = s.askEditor
+    let visible = close_visible(s)
+    update(mut s, move msg, mut cmds) catch { e => s.notice = explain(e.kind) }
+    // These buttons belong to the primary window. A tab change, Maximize
+    // or Quit can hide and reveal the same draft without remounting it.
+    if asking != 0 && s.askEditor == asking && visible != close_visible(s) { s.closeSerial += 1 }
+    if press && s.press.is_some() { s.hosts.intent = s.hosts.dispatch }
+    if control && s.privateCall.is_some() { s.hosts.control = s.hosts.dispatch }
+    if copy && !s.copy.is_empty() { s.hosts.copy = s.hosts.dispatch }
+    bind_editor(mut s)
+    proposal_prune(mut s)
+    resize(mut s)
+    s.changed = true
+}
+
+priv fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    if msg is .Host(.Changed(t, _)) {
+        let .Some(h) = host_at(s.hosts, t.host) else { return }
+        if h.editor != t.editor || ticket(s, t.host, t.editor) != t ||
+            h.phase == .Retired || h.phase == .Unavailable { return }
+    }
+    if msg is .Host(.Close(t)) && !mounted(s, t) { return }
+    match move msg {
+        .Native(t, event) => {
+            if !accepts(s, t) || (event is .Native(_, _)) { return }
+            // Validate the visible origin before an action can claim focus.
+            let action = match move event {
+                .Escape(shown) => {
+                    // A native Escape can follow the trigger before Rune
+                    // paints the new menu. Only allow that one transition.
+                    if t.host != 1 || s.closeAsked { return }
+                    let current = layout_visit(s)
+                    let opening = LayoutVisit { visit: shown.visit + 1, pending: shown.generation, ..shown }
+                    if current == shown && !layout_pending(s) { Msg.Cancel }
+                    else if layout_picker(s).is_some() && current == opening { Msg.Layout(.Dismiss) }
+                    else { return }
+                }
+                .Placement(shown, m) => {
+                    if shown != layout_visit(s) { return }
+                    Msg.Layout(move m)
+                }
+                other => move other
+            }
+            // Escape outside a picker cannot dismiss a later picker on
+            // another host. Its own Cancel and Escape carry the visit.
+            if action is .Cancel && layout_pending(s) &&
+                (t.host > 1 || s.arrange.panel is .Dock(_)) { return }
+            // The popup leaves the canvas mounted. An old editor action
+            // must not activate it or write while the picker is on top.
+            if t.host == 1 && layout_picker(s).is_some() &&
+                (action is .Panel(_, _) || (t.editor != 0 && !(action is .Layout(.Dismiss)))) { return }
+            if action is .Layout(m) && t.host > 1 && !side_placement(s, t.editor, m) { return }
+            // A detached safety control belongs to the host. Never switch
+            // editors or disturb another window's composition to use it.
+            let safety = t.host > 1 && (action is .Stop ||
+                (action is .Show(intent) && (intent.action is .Pause || intent.action is .Blank)))
+            if t.host > 1 && (s.c.shielded || s.c.isolated) && !safety { return }
+            if action is .Panel(space, m) && (space != s.space || !has_panel(s, t) || !activity_action(m)) { return }
+            if action is .Activity(m) && activity_action(m) && !(m is .Follow(_) || m is .Reduced(_)) { return }
+            if action is .Activity(_) && t.host > 1 && (s.active != t.editor || s.tab != .Settings) { return }
+            if t.host != 1 && (action is .Find || action is .Recent || action is .Query(_) || action is .Run) &&
+                !side_commands(s, t) { return }
+            if t.host > 1 && (action is .Find || action is .Recent || action is .Run) &&
+                (!layout_access(s, t.editor) || layout_composing(s)) { return }
+            if action is .Panel(_, .Replay { revision, id }) &&
+                (!replay_ready(s) || s.c.panel.selected != revision || s.c.panel.target != id) { return }
+            if action is .Panel(_, .Back) && (!replay_ready(s) || gmactivity.replay_editor(s.activity).is_none()) { return }
+            if action is .Back && (!replay_ready(s) || !map_return(s, t.host, t.editor)) { return }
+            // Reject a delayed tab close before it can reclaim a detached
+            // editor's keyboard focus, even if the home pane is unchanged.
+            if action is .Layout(.CloseTab(shown)) &&
+                (t.host != 1 || t.editor != 0 || !tab_close_ready(s, shown)) { return }
+            if action is .Proposal(m) && !proposal_origin(s, t, m) { return }
+            if t.editor == 0 && t.host == 1 && s.active != gmlayout.active(s.layout) &&
+                // The primary prompt must work during composition in a detached field.
+                !(action is .Show(_) || action is .Stop || action is .Host(_) ||
+                    action is .KeepEditing(_) || action is .Leave { .. } || action is .CancelClose(_)) {
+                if !editor_activate(mut s, gmlayout.active(s.layout)) { return }
+            }
+            if t.editor != 0 && !safety {
+                if !editor_activate(mut s, t.editor) { return }
+                if t.host == 1 { let _ = gmlayout.activate(mut s.layout, t.editor) }
+            }
+            s.hosts.dispatch = t
+            defer { s.hosts.dispatch = Ticket {} }
+            let sink = ui.Cmds.new<Msg>()
+            dispatch(mut s, move action, mut sink)
+            sink.drain { move effect =>
+                cmds.push(ui.Effect.map(move effect, { move child => wrap(t, move child) }))
+            }
+        }
+        other => dispatch(mut s, move other, mut cmds)
+    }
+}
+
+priv fn shell(s: State, mut sh: ui.app.Shell<u64, Msg>) {
+    for h in s.hosts.entries {
+        if h.phase == .Retired || h.phase == .Unavailable { continue }
+        let main = h.id == 1
+        let initial = if main { ui.Size.new(1180.0, 760.0) } else { ui.Size.new(640.0, 680.0) }
+        let minimum = if main { ui.Size.new(940.0, 600.0) } else { ui.Size.new(400.0, 420.0) }
+        let t = ticket(s, h.id, h.editor)
+        sh.window_with(h.id, if main { "Campaign GM" } else { "Campaign GM · Private editor" }, ui.app.WindowSpec {
+            kind: .Standard {
+                initial_size: initial, min: .Some(minimum),
+                visible: s.safe && (h.phase == .Mounted || h.phase == .Returning), close: .Ask,
+            },
+            capacity: 2048, screen_share_private: true, theme: gmstyle.window_theme(),
+            motion: if s.c.reduced || s.hosts.preferences.reduced { .Reduced } else { .Full },
+        })
+        sh.on_close(.Host(.Close(t)))
+        sh.on_change { info => .Host(.Changed(t, info)) }
+    }
+    sh.on_quit(.Close)
+}
+
+priv fn draw(id: u64, s: State, mut v: ui.View<Msg>) {
+    let .Some(h) = host_at(s.hosts, id) else { return }
+    if !s.safe || (h.phase != .Mounted && h.phase != .Returning) { return }
+    let first = v.msgs.len()
+    if id == 1 {
+        paint(id, s, mut v)
+        stamp(s, 1, 0, first, mut v)
+        return
+    }
+    let editor = h.editor
+    if gmlayout.host(s.layout, editor) != id { return }
+    // Detached windows have their own Rune surface. Paint its chrome even
+    // when shielding the editor, so notices and safety buttons keep contrast.
+    let t = layout_theme(s)
+    let root = ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0), style: gmstyle.style(mut v, t, .Chrome) }
+    // The Dock destination, notices and link card can carry private
+    // content outside the editor. Protect the entire detached window.
+    if s.c.shielded || s.c.isolated {
+        v.col("root", root) { mut body =>
+            gmstyle.text(mut body, layout_theme(s), "shield", "Private work is protected. Reopen the campaign to continue.", .Error)
+            safety_bar(s, mut body)
+        }
+        stamp(s, id, editor, first, mut v)
+        return
+    }
+    v.key(.Escape, ui.Mods {}, .Cancel)
+    v.key(.PageDown, ui.Mods {}, .Page(true))
+    v.key(.PageUp, ui.Mods {}, .Page(false))
+    v.col("root", root) { mut body =>
+        let owner = ticket(s, id, editor)
+        let commands = side_commands(s, owner)
+        let side = side_area(s, h)
+        if commands { side_toolbar(s, owner, h.info.w, mut body) }
+        if map_return(s, id, editor) {
+            body.row("navigation", ui.Box.row(8.0)) { mut row =>
+                gmstyle.button(mut row, layout_theme(s), "back", "Back", .Back)
+                row.label(layout_title(s, editor))
+            }
+        } else if !commands { body.label(layout_title(s, editor)) }
+        if !commands || (s.arrange.panel is .Dock(target) && target == editor) {
+            layout_dock_bar(s, editor, mut body)
+        }
+        // Match layout_parent(editor) on both hosts. A field keeps its
+        // editor-local identity across a detach, dock or native Close.
+        body.stack("arrangement", ui.Box.fill()) { mut layer =>
+            let box = ui.Box.fill().with_pad(ui.Insets { right:side.history + side.gap })
+            layer.col_at("place", editor, box) { mut place =>
+                place.col("editor", ui.Box.fill()) { mut content =>
+                    layout_editor(s, editor, side.editor.w, side.editor.h, mut content)
+                }
+            }
+            side_panel(s, side, mut layer)
+            host_link_card(s, id, mut layer)
+        }
+        if has_notice(s) { body.text_box("message", notice_label(s), .Fill, .Fixed { pt: 26.0 }, gmstyle.style(mut body, t, .Status)) }
+        safety_bar(s, mut body)
+    }
+    stamp(s, id, editor, first, mut v)
+}

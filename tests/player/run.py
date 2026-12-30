@@ -31,6 +31,7 @@ def check(exe, loss):
             try:
                 peer.sendall(wire(generation=GEN, deadline=now() + 4500))
                 with peer.makefile("rb") as stream:
+                    assert stream.readline() == wire(generation=GEN, fence="ready", sequence=0, frame=0, digest="")
                     # Reject an old generation, acknowledge an identical Publish
                     # without redrawing, then replace blue with green.
                     for gen, frame, pixel in (("c"*32, 1, "ff0000"), (GEN, 1, "0000ff"),

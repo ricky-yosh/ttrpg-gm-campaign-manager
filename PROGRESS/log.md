@@ -1,5 +1,11 @@
 # Integration log
 
+[Blood 0.0.26](blood26.md) · [Private views](frames26.md) · [Debian integration](joined26.md) · [Acceptance gaps](scope26.md) · [Offscreen comparisons](windows26.md)
+
+[Blood 0.0.25](blood25.md) · [Debian and Ubuntu](joined25.md) · [Earlier replay](qualification25.md) · [Private UI comparisons](sea-glass25.md) · [Live CLI and GM](observation25.md) · [Mounted reconnect](reconnect25.md)
+
+[Recovered dev workspaces and Linux runs](dev-linux.md) · [Combined checks](dev-linux.md#combined-run) · [Private editors and generated walks](dev-interactions.md)
+
 [Queue](queue.md) · [Requirements](../docs/architecture/matrix.md) · [Evidence rules](../docs/architecture/verification.md#what-counts)
 
 **Historical runs.** Each result applies to its recorded revision and target.
@@ -8,6 +14,145 @@ their current equivalents. For new runs, use the [native trial index](../tests/n
 and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
+
+## Blood 0.0.26 combined run
+
+On 2026-12-29 UTC, Debian 13 build 56723926 at `a3545220` joined the
+[private views](frames26.md) with the application below. Follow the
+[headless results and earlier CLI failure](finish26.md), [offscreen GM
+and receiver comparisons](gallery26.md) and [open checks](scope26.md).
+
+## Private editors and Map
+
+On 2026-12-29 UTC `b6d4667b` joined the [launcher and private host changes](arrival26.md),
+[Map setup and inspectors](inspectors26.md) and [scoped checks](scope26.md).
+These focused results distinguish owner, CLI, Linux Rune and manual checks.
+`d830f6f2` remains the [earlier matched build](joined26.md).
+
+## Mounted input and recovery
+
+On Debian 13 the [combined retake](reconnect25.md#combined-run)
+covers a lost snapshot and conflict actions beside Activity. Compare
+the [nearby ruler](motion25.md#held-ruler) with the earlier held Move.
+These offscreen results leave native and physical qualification open.
+
+## Apple Silicon integration
+
+**In progress, 2026-12-26 UTC.** Commit `0ba8d2d7` joins verified
+`main` (`ffb2755a`) and the previous local `dev` (`1bb39f3a`).
+The resulting tree matches `main`. [PR 29](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/pull/29)
+landed by squash, with the same tree as `133078ef`. Its source branch
+was left untouched. The old local development tree was already present
+at `82e2dc9`. No older pass transfers to a changed target.
+
+The [queue](queue.md#requirements) still distinguishes 49 accepted,
+10 proposed and two deferred requirements. Each of the 61 focused checks,
+the full coverage walk, 110-file documentation scan and 20 coverage
+tests passed on this baseline. The walk includes 125 cases, seven J3
+steps and six gates. It confers no runtime credit.
+
+### Resuming the dev checkpoint
+
+**Work in progress, 2026-12-26 UTC.** The merged code at `c9cd6b1e`
+(jj `uovwroqr`) includes the owner and CLI, native workspaces and tests.
+It follows the frame handoff change `ea6bbb66` integrated at `8bba8f00`.
+The [queue](queue.md#requirements) keeps its previous dispositions.
+None of the 49 accepted requirements has fresh end-to-end qualification.
+The 21 implemented, 22 pending and six manual rows describe the starting
+point. Some pending rows now have code. Use synthetic fixtures only.
+
+The [Mac baseline](#mac-baseline) toolchain applies. At the join,
+`scripts/blood check pkg/desktop`, `(cd tests && ../scripts/blood check native)`,
+coverage, Markdown links, the 20 coverage tests and whitespace checks
+passed. These are source checks. Luna reviewed individual changes,
+including the redo permission, proposal overlay, layout and frame handoff.
+The combined revision still needs independent code, acceptance and UX review.
+
+A subsequent unfiltered `scripts/blood check` caught two obsolete portrait
+test calls and a capability diagnostic in the SDK guide. The portrait
+fixture now passes its editor state and `scripts/blood check pkg/gmforms`
+passed. The [test wrapper](../scripts/test.sh) excludes the SDK's own
+guide. Its full integrated run is still pending.
+
+| Work | Last evidence and next check |
+| --- | --- |
+| Q09, Q14, Q54–55 | Joined v2 admission and copy-only restore, scoped editing, PNG alpha, layers, painting and reversal. An intermediate owner run passed 151/152. Reimport failed with a direct fixture write. The updated case uses the multipart owner upload and needs a rerun. Recheck media retention, cross-editor cache pressure, CLI grants, retries, and the [watermill fixture](../docs/architecture/map-art-checks.md#watermill-fixture). |
+| Q05, Q10, Q21, Q56–59 | Joined editor-specific state, Records and Map, Activity, linked previews, proposal review and receipts, reusable controls and private hosts. Recheck mounted control IDs, accessibility, focus, composition, detached return and draft recovery. Validate scoped previews and approval once across restart. Run the shared-token and local-override comparison with dirty input, paused Live and reviewed Next. |
+| Q26, Q35, Q38, Q60–61 | Joined ordered delivery, intentional movement, ruler and fog, private portraits and explicit return. Check the last private inspection and Stage changes, dependency loss, Blank and cancellation against actual player pixels. [Live trials](../tests/native/README.md#live-trials) still need paired builds. A dev-only motion attempt stopped at lab attachment before gestures. |
+| Q27–28, Q30–31, Q48 and other accepted rows | Generated process/replay qualification, shared puzzle input across hosts, launcher recovery, distribution exclusions and diagnostics need follow-through. Keep the existing [gates](../docs/architecture/gates.md) and all earlier pending rows open. |
+
+**Failure evidence.** Matching dev and release builds of `ffb2755a` passed
+on this Mac. The baseline `scripts/test.sh --integration` passed driver,
+CLI, creators and future-WAL cases, then stopped in `J1-S.6-restore` at
+`trial.Stream.line_by` in `native/process.blood:137`. Reproduce first with
+the same deadlines. The original logs are local under
+`/private/tmp/cgm26-runs/base`. They are disposable and excluded from Git.
+
+**Frame evidence.** On the isolated Q26/Q38 change, a split control reply
+delayed by 625 ms reproduced an observer timeout at 501 ms. With bounded
+read-ahead the ACK arrived 284 ms before the reply. Build `66674233`
+and driver `c4c0ad35c7b682aa` passed 28 fixed reveal cases and both render
+sets, 3/3 each. The large case matched both 128-chunk RGB planes with ACK
+capture at 342 and 372 ms. A separate 4,750 ms startup delay reproduced
+EOF after lease expiry. It does not identify the original startup or Linux
+failure. See local `/private/tmp/cgm26-runs/fog.md` and `fog/evidence`.
+Neither timing control changed shipping deadlines.
+
+**Next run.** Follow [development setup](../docs/builds.md#development-checkout)
+with Blood 0.0.23. Run `scripts/test.sh`, `scripts/verify-models.sh`,
+`BLOOD_JOBS=1 scripts/build.sh dev`, `BLOOD_JOBS=1 scripts/build.sh release`
+and `scripts/test.sh --integration` in order. Run the opt-in
+[visible trial](../tests/native/README.md#visible-private-editing)
+separately on an awake Mac. The hidden two-window probe ran in development
+only. The optimized probe refused the sleeping built-in panel. No running
+visual comparison, VoiceOver, independent projector, physical puzzle
+hardware, Linux or release qualification transfers to this checkpoint.
+
+### Mac baseline
+
+macOS 27.3.1 (26C91), arm64, Xcode SDK 27.3, Blood 0.0.23
+(`d1b78d0b`, store `ce5d0f30`), pinned SDK `f3fc22cb`, Python 3.14.4.
+Used the [project wrappers](../docs/builds.md#reproduce-the-checks)
+with verified cached inputs and disposable synthetic data only.
+Local logs live outside the product in `/private/tmp/cgm26-runs/base`.
+
+| Check | Expected | Observed |
+| --- | --- | --- |
+| Offline app and driver locks, CI helper tests | No lock changes, test suite passes | Unchanged, 28 tests passed in `ci.log` |
+| `scripts/test.sh` in the sandbox | All selected tests pass | 390/392 in `test.log`. The first desktop and launcher window mounts failed in `pkg/desktop/window_tests.blood` and `cmd/launcher/main_tests.blood`. The failing assertions do not isolate the cause. |
+| `scripts/test.sh` with graphics access | Same sources and suite, with the Mac graphics host | 392/392 app and 8/8 driver tests passed in `native-test.log`. No visible UX credit. |
+| `scripts/verify-models.sh` | All pinned model and paired schedule checks pass | 7/7 passed in `models.log`. No general schedule exploration. |
+
+Only the built-in display was connected during initial discovery. Physical
+extended-display checks need the [audience fixture](../docs/architecture/audience-route.md)
+and an independent observer. No x86-64 Debian or Ubuntu runner was available
+in this checkout. Repeat the [Linux runs](linux-native.md) and
+[offscreen checks](rune-linux.md) on the integrated revision.
+The original large-fog failure remains open. A later successful frame alone
+cannot explain the earlier refusal.
+
+### First local increments
+
+The [baseline](#mac-baseline) toolchain and synthetic data rules apply.
+All commands used `scripts/test.sh` with the native engine. Logs below
+are relative to `/private/tmp/cgm26-runs`. The `base` directory also
+holds `focus-index.log`, `coverage.log`, `links.log` and
+`coverage-tests.log`. The individual reports are in `focus/Q*.md`.
+
+| Revision and cases | Fixture and command arguments | Expected and observed |
+| --- | --- | --- |
+| `85c9d655` integrating `cf498532` and `60d7c1b4` · Q09, Q54, Q55, Q58 · J1-S.10, J1-M.14, J2-U.1 | Canonical P6 and PNG fixtures, one translucent red pixel over blue, malformed input and local Rune controls. `pkg/imageimport pkg/artwork pkg/engine/chunks_tests.blood pkg/gmmap/media_tests.blood pkg/gmstyle` | 39/39 passed. Unchanged P6, transparent pixels with zero hidden RGB, bounded chunks, linear compositing and scoped focus/selection. See `base/first-integration.log`. |
+| `7a18a246` integrating `c2f9898c` · Q21 · J2-L.9 | Command-K, Return and Space on a synthetic desktop scene at 1180, 1380 and 1700 pt. `pkg/desktop/window_tests.blood` | The first helper skipped the redraw required for a newly mounted focus target. With actual key events the Notes and Plans arrangement still missed focus at 1380 pt, 11/12. Targeting the mounted panel passed 12/12. See `shell/activity.log`, `shell/activity3-unfixed.log` and `base/activity-integrated.log`. |
+| `6b71f49d` integrating `580edc14` · Q59 · J2-U.2–6 | Synthetic nested layouts and placements. `pkg/gmlayout` | 8/8 passed, including invalid saved trees, return, stable placement and compact geometry. See `base/layout-integrated.log`. |
+
+Luna reviewed these source increments independently. After review, the
+unchecked sampler became private, controls gained selection and focus
+semantics, the Activity route was corrected, and validation rejected an
+active pane from another workspace. All merged paths matched their reviewed
+sources. These focused checks do not establish a running app comparison,
+a real scoped CLI round trip, VoiceOver, a projector result or a new
+Linux pass. Recheck the affected cases with the complete owner, desktop
+and driver. The [physical trials](../docs/architecture/display.md) remain open.
 
 ## Linux toolchain and race controls
 

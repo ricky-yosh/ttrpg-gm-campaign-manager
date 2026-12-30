@@ -1,0 +1,362 @@
+namespace desktop;
+
+// The same private, fixed script drives the Linux surface and the visible Mac.
+priv fn workspace_walk() -> Vec<WalkPhase> {
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame").child("navigation")
+    let world = nav.child("space-1").child("action")
+    let prep = nav.child("space-5").child("action")
+    let rail = nav.child("rail").child("action")
+    let options = nav.child("options").child("action")
+    let list = root.child("choices").child("list")
+    let edge = list.child("edge")
+    let accept = root.child("move").child("actions").child("accept")
+    let nextPane = root.child("move").child("target").child("next")
+    let clean = root.child("heading").index(2).child("tabs").child("close-17").child("action")
+    let note = workspace_note()
+    let zoom = layout_parent(8).child("workspace").child("map").child("panel")
+        .child("zoom").child("actions").child("in").child("action")
+    [
+        WalkPhase { name:"space-start", actions:[
+            .Until(1), .Click(records_root().child("browser").child("index").child("session:twelve").child("action")),
+            .Click(note), .Type("Return to the mill."), .Key('a',1), .Capture("space-note"),
+            .Key('k',1), .Type("New workspace"), .Key(13,0), .Capture("space-create"),
+            .Type("Prep"), .Click(list.child("icons").child("Book").child("action")), .Capture("space-icon"),
+            .Click(root.child("choices").child("actions").child("create")), .Capture("space-prep"),
+            .Key('k',1), .Type("Map"), .Key(13,0), .Click(zoom), .Click(zoom), .Capture("space-map"),
+            .Click(world), .Capture("space-return"), .Click(prep), .Capture("space-again"),
+            .Click(rail), .Capture("space-wide"), .Click(rail), .Capture("space-left"),
+        ] },
+        WalkPhase { name:"space-edges", actions:[
+            .Key('k',1), .Type("Workspace navigation"), .Key(13,0), .Capture("space-picker"),
+            .Click(edge.child("Right").child("action")), .Capture("space-right"),
+            .Click(rail), .Capture("space-right-wide"), .Click(rail),
+            .Click(options), .Click(edge.child("Top").child("action")), .Capture("space-top"),
+            .Click(options), .Click(edge.child("Bottom").child("action")), .Capture("space-bottom"),
+            .Click(options), .Click(edge.child("Left").child("action")), .Capture("space-reset"),
+            .Click(world), .Capture("space-input"),
+        ] },
+        WalkPhase { name:"space-splits", actions:[
+            .Click(prep), .Key('k',1), .Type("Split right"), .Key(13,0), .Capture("space-nest-right"),
+            .Click(accept), .Capture("space-nest-pair"),
+            .Key('k',1), .Type("Split below"), .Key(13,0), .Capture("space-nest-below"),
+            .Click(accept), .Capture("space-nest-trio"),
+            .Click(root.child("divider").index(16).child("resize")), .Capture("space-nest-size"),
+            .Click(list.child("more")), .Capture("space-nest-taller"),
+            .Key(63232,5), .Capture("space-nest-above"), .Key(63233,5), .Capture("space-nest-back"),
+        ] },
+        WalkPhase { name:"space-tabs", actions:[
+            .Key('t',1), .Capture("space-nest-choose"), .Click(list.child("Records")),
+            .Click(search_18()), .Type("Mill"), .Key('a',1), .Capture("space-nest-tab"),
+            .Key('m',5), .Capture("space-nest-across"), .Key(27,0), .Capture("space-nest-cancel"),
+            .DragTab(false), .Capture("space-drag-preview"),
+            .Key(27,0), .Capture("space-drag-cancel"), .DragTab(true), .Capture("space-drag-release"),
+            .Click(world), .Capture("space-nest-notes"),
+        ] },
+        WalkPhase { name:"space-transfer", actions:[
+            .Click(prep), .Capture("space-move-ready"),
+            .Key('k',1), .Type("Move pane"), .Key(13,0), .Click(nextPane), .Click(nextPane),
+            .Capture("space-move-preview"), .Click(accept), .Capture("space-move-swapped"),
+            .Key('m',5), .Capture("space-move-aim"), .Click(accept), .Capture("space-move-world"),
+            .Click(clean), .Capture("space-move-close"),
+        ] },
+        overflow_walk(),
+        WalkPhase { name:"space-docking", actions:[
+            .Resize(1180,760), .Click(prep), .Key('t',1), .Click(list.child("Records")),
+            .Click(workspace_search(34)), .Type("Mill"), .Key('a',1), .Capture("space-dock-ready"),
+            .DockTab(false), .Capture("space-dock-preview"), .DockTab(true), .Capture("space-dock-done"),
+        ] },
+    ]
+}
+
+priv fn workspace_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let t = s.layout.tree
+    let input = client.input(s.c,4)
+    if !sample.windowFocused || sample.player != "stopped" || sample.revision != 1 ||
+        sample.draftCount != 1 || !s.table.current.stage.is_empty() || s.table.inspect.is_some() ||
+        s.press.is_some() || s.writing || s.privateCall.is_some() || s.ordinary.is_some() ||
+        !gmlayout.valid(t) || !t.detached.is_empty() || s.layout.maximized != 0 ||
+        input.anchor != 0 || input.caret != 19 { return false }
+    let .Some(draft) = client.draft(s.c,4,"session:twelve") else { return false }
+    if draft.base.version != "1" || draft.incoming.is_some() || !draft.local.contains("Return to the mill.") {
+        return false
+    }
+    if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
+        let moving = if name.starts_with("space-dock-") { 34u64 } else { 18u64 }
+        let search = client.input(s.c,moving)
+        return s.active == moving && s.tab == .Records && search.focus == "records/search" &&
+            search.search == "Mill" && search.anchor == 0 && search.caret == 4 && search.composition.is_empty()
+    }
+    if name.starts_with("space-move-") || name.starts_with("space-over-") { return s.tab == .Records }
+    if name.starts_with("space-nest-") { return nested_workspace(s,name) }
+    if !t.splits.is_empty() { return false }
+    let original = name == "space-note" || name == "space-create" || name == "space-icon"
+    let world = original || name == "space-return" || name == "space-input"
+    if t.spaces.len() != (if original { 1u64 } else { 2u64 }) || t.panes.len() != t.spaces.len() ||
+        t.spaces[0].id != 1 || t.spaces[0].active != 2 || t.panes[0].tabs.len() != 1 ||
+        t.panes[0].tabs[0].id != 3 || t.panes[0].active != 4 { return false }
+    if !original && (t.spaces[1].name != "Prep" || t.spaces[1].icon != .Book || t.spaces[1].id != 5 ||
+        t.spaces[1].active != 6 || t.panes[1].tabs.len() != 1 || t.panes[1].tabs[0].id != 7 ||
+        t.panes[1].active != 8) { return false }
+    let edge: gmlayout.Edge = match name {
+        "space-right" | "space-right-wide" => gmlayout.Edge.Right
+        "space-top" => .Top
+        "space-bottom" => .Bottom
+        _ => .Left
+    }
+    if t.edge != edge || t.expanded != (name == "space-wide" || name == "space-right-wide") { return false }
+    if world { return t.current == 1 && s.active == 4 && s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" }
+    if t.current != 5 || s.active != 8 { return false }
+    if name == "space-prep" { return s.tab == .Records && client.input(s.c,8) != input }
+    s.tab == .Map && gmmap.selected(s.board) == "map:ford" && gmmap.view(s.board,s.c).left > 24.0
+}
+
+priv fn workspace_scene(s: State, scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = ui.key("root").child("arrangement")
+    let nav = root.child("nav-frame").child("navigation")
+    let list = root.child("choices").child("list")
+    if name.starts_with("space-drag-") || name.starts_with("space-dock-") {
+        drag_tab_scene(s,scene,name)?
+        return
+    }
+    if name.starts_with("space-over-") { overflow_scene(s,scene,name)?; return }
+    if name.starts_with("space-nest-") || name.starts_with("space-move-") {
+        if name.starts_with("space-nest-") { nested_scene(scene,name)? }
+        else { transfer_scene(scene,name)? }
+        if layout_pending(s) { return }
+    }
+    if name == "space-create" || name == "space-icon" {
+        if !(s.arrange.panel is .Create) || scene.control(nav.child("options").child("action")).is_some() ||
+            scene.control(list.child("name")).is_none() { fail issue("probe.create-$name") }
+        if name == "space-create" && scene.focused() != list.child("name") { fail issue("probe.naming") }
+        if name == "space-icon" && (s.arrange.name.value != "Prep" || s.arrange.icon != .Book ||
+            scene.control(root.child("choices").child("actions").child("create")).is_none()) { fail issue("probe.icon") }
+        return
+    }
+    if name == "space-picker" {
+        let left = list.child("edge").child("Left").child("action")
+        if !(s.arrange.panel is .Navigation) || scene.focused() != left ||
+            !scene.a11y.speak(left).contains("selected") { fail issue("probe.edge-focus") }
+        return
+    }
+    let .Some(bar) = scene.rect_of(nav) else { fail issue("probe.nav-$name") }
+    let t = s.layout.tree
+    let side = t.edge == .Left || t.edge == .Right
+    if scene.control(nav.child("rail").child("action")).is_some() != side { fail issue("probe.rail-$name") }
+    let .Some(body) = scene.rect_of(layout_parent(s.active)) else {
+        fail issue("probe.body-$name")
+    }
+    let separate = match t.edge {
+        .Left => bar.right() <= body.x
+        .Right => bar.x >= body.right()
+        .Top => bar.bottom() <= body.y
+        .Bottom => bar.y >= body.bottom()
+    }
+    if !separate { fail issue("probe.overlap-$name") }
+    for ws in t.spaces {
+        let item = nav.child("space-${ws.id}")
+        let id = if side && !t.expanded { item.child("action") } else { item.child("icon").child("action") }
+        let label = if ws.id == 1 { "World · Globe" } else { "Prep · Book" }
+        let .Some(node) = scene.a11y.node(id) else { fail issue("probe.nav-node-$name") }
+        if scene.control(id).is_none() || accessible(scene,id) != label ||
+            ((node.flags & ui.SELECTED) != 0) != (ws.id == t.current) { fail issue("probe.nav-choice-$name") }
+    }
+}
+
+// Only the lower right leaf gains a tab. The cross-workspace preview
+// must leave the original pane in World and its dirty editor alone.
+priv fn nested_workspace(s: State, name: str) -> bool {
+    let t = s.layout.tree
+    let done = name == "space-nest-notes"
+    let right = name == "space-nest-right"
+    let below = name == "space-nest-below"
+    let pair = below || name == "space-nest-pair"
+    let resize = name == "space-nest-size"
+    let grown = !right && !pair && !resize && name != "space-nest-trio"
+    let above = name == "space-nest-above"
+    let across = name == "space-nest-across"
+    let added = across || done || name == "space-nest-tab" || name == "space-nest-cancel"
+    if t.current != (if done { 1u64 } else { 5u64 }) || t.expanded || t.edge != .Left ||
+        t.spaces.len() != 2 || t.spaces[0].root != 2 || t.spaces[0].active != 2 ||
+        t.spaces[1].root != (if right { 6u64 } else { 12u64 }) ||
+        t.spaces[1].active != (if right { 6u64 } else if pair || above { 9u64 } else { 13u64 }) ||
+        t.splits.len() != (if right { 0u64 } else if pair { 1u64 } else { 2u64 }) ||
+        t.panes.len() != t.splits.len()+2 { return false }
+    for i in 0..t.panes.len() {
+        let pane = t.panes[i]
+        let leaf = [2u64,6u64,9u64,13u64][i]
+        let extra = i == 3 && added
+        if pane.id != leaf || pane.active != (if extra { 18u64 } else { leaf+2 }) ||
+            pane.tabs.len() != (if extra { 2u64 } else { 1u64 }) ||
+            pane.tabs[0].id != leaf+1 || pane.tabs[0].editor != leaf+2 { return false }
+        if extra && (pane.tabs[1].id != 17 || pane.tabs[1].editor != 18 || pane.tabs[1].binding.kind != .Records) {
+            return false
+        }
+    }
+    if !right {
+        let outer = gmlayout.Split { id:12, first:6, second:if pair { 9 } else { 16 }, across:true }
+        if t.splits[0] != outer { return false }
+    }
+    if !right && !pair {
+        let inner = t.splits[1]
+        if inner.id != 16 || inner.first != 9 || inner.second != 13 || inner.across ||
+            (if grown { inner.ratio <= 5000 } else { inner.ratio != 5000 }) { return false }
+    }
+    if s.arrange.preview is .Some(p) {
+        let m = p.request
+        if m.generation != s.layout.generation || p.pointer || m.whole || p.split == across { return false }
+        if right { return m.editor == 8 && m.target == 6 && m.edge == .Some(gmlayout.Edge.Right) }
+        if below { return m.editor == 11 && m.target == 9 && m.edge == .Some(gmlayout.Edge.Bottom) }
+        return across && m.editor == 18 && m.target == 2 && m.edge.is_none() && m.before == 0
+    }
+    if right || below || across { return false }
+    if done { return s.active == 4 && s.tab == .Records && gmforms.selected(s.forms) == "session:twelve" }
+    if added {
+        let search = client.input(s.c,18)
+        return s.active == 18 && s.tab == .Records && search.focus == "records/search" &&
+            search.search == "Mill" && search.anchor == 0 && search.caret == 4
+    }
+    s.active == (if pair || above { 11u64 } else { 15u64 }) && s.tab == .Map
+}
+
+priv fn nested_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let r = ui.key("root").child("arrangement")
+    let menu = r.child("choices").child("list")
+    let outer = r.child("divider").index(12).child("resize")
+    let inner = r.child("divider").index(16).child("resize")
+    if name == "space-nest-right" || name == "space-nest-below" || name == "space-nest-across" {
+        let accept = r.child("move").child("actions").child("accept")
+        let label = if name == "space-nest-across" { "Move tab" } else { "Split pane" }
+        if scene.control(accept).is_none() || accessible(scene,accept) != label ||
+            scene.control(outer).is_some() || scene.control(inner).is_some() { fail issue("probe.targets-$name") }
+        return
+    }
+    if name == "space-nest-size" || name == "space-nest-choose" {
+        let id = menu.child(if name == "space-nest-size" { "more" } else { "Records" })
+        if scene.control(id).is_none() || scene.control(inner).is_some() { fail issue("probe.menu-$name") }
+        return
+    }
+    if name == "space-nest-notes" {
+        if scene.rect_of(layout_parent(4)).is_none() || scene.control(outer).is_some() ||
+            scene.control(inner).is_some() { fail issue("probe.back-$name") }
+        return
+    }
+    let .Some(left) = scene.rect_of(layout_parent(8)) else { fail issue("probe.left-$name") }
+    let .Some(top) = scene.rect_of(layout_parent(11)) else { fail issue("probe.top-$name") }
+    if left.w <= 0.0 || top.w <= 0.0 || left.right() > top.x || left.y != top.y ||
+        scene.control(outer).is_none() { fail issue("probe.side-$name") }
+    if name == "space-nest-pair" {
+        if left.h != top.h || scene.control(inner).is_some() { fail issue("probe.pair-$name") }
+        return
+    }
+    let extra = name == "space-nest-tab" || name == "space-nest-cancel"
+    let editor = if extra { 18u64 } else { 15u64 }
+    let .Some(low) = scene.rect_of(layout_parent(editor)) else { fail issue("probe.low-$name") }
+    if top.bottom() > low.y || top.x != low.x || top.w != low.w || top.h <= 0.0 || low.h <= 0.0 ||
+        left.bottom() != low.bottom() || scene.control(inner).is_none() ||
+        accessible(scene,inner) != "Resize panes up or down" { fail issue("probe.nest-$name") }
+    let delta = top.h-low.h
+    if name == "space-nest-trio" {
+        if delta < -1.0 || delta > 1.0 { fail issue("probe.halves") }
+    } else if delta < 38.0 || delta > 42.0 { fail issue("probe.nudge-$name") }
+    if (name == "space-nest-taller" || name == "space-nest-back") && scene.focused() != inner {
+        fail issue("probe.resize-focus")
+    }
+    if extra && scene.focused() != search_18() { fail issue("probe.cancel-focus-$name") }
+}
+
+// The witness is captured before the first move preview. Build the
+// expected tree without calling any production move or close operation.
+priv fn expect_transfer(s: State, sample: WalkObservation, original: Option<gmlayout.Tree>) fails { contract.Problem } {
+    let name = sample.frame
+    let .Some(t) = original.clone() else { fail issue("probe.before-move") }
+    let preparing = name == "space-move-ready" || name == "space-move-preview"
+    let closing = name == "space-move-close"
+    let crossed = name == "space-move-world" || closing
+    if !preparing {
+        // The lower right pane with both tabs traded places with its
+        // upper neighbor. IDs, ordering and both divider sizes survive.
+        t.splits[1].first = 13
+        t.splits[1].second = 9
+    }
+    if crossed {
+        let moved = t.panes[3].tabs[1].clone()
+        t.panes[3].tabs = [t.panes[3].tabs[0].clone()]
+        t.panes[3].active = 15
+        t.current = 1
+        if !closing {
+            t.panes[0].tabs.push(move moved)
+            t.panes[0].active = 18
+        }
+    }
+    if t != s.layout.tree || s.active != (if closing { 4u64 } else { 18u64 }) ||
+        s.tab != .Records || s.askEditor != 0 || s.closeAsked { fail issue("probe.move-tree-$name") }
+    if closing {
+        if gmforms.selected(s.forms) != "session:twelve" || !client.input(s.c,18).focus.is_empty() {
+            fail issue("probe.move-close")
+        }
+        return
+    }
+    let input = client.input(s.c,18)
+    if input.search != "Mill" || input.focus != "records/search" || input.anchor != 0 || input.caret != 4 ||
+        !input.composition.is_empty() { fail issue("probe.move-input-$name") }
+    let preview = name == "space-move-preview"
+    if preview || name == "space-move-aim" {
+        let .Some(p) = s.arrange.preview else { fail issue("probe.move-preview-$name") }
+        let m = p.request
+        if p.split || p.pointer || m.whole != preview || m.generation != s.layout.generation ||
+            m.target != (if preview { 9u64 } else { 2u64 }) || m.editor != 18 || m.edge.is_some() || m.before != 0 {
+            fail issue("probe.move-target-$name")
+        }
+    } else if layout_pending(s) { fail issue("probe.move-open-$name") }
+}
+
+// Compare the mounted selection in the same Rune field and text revision.
+// A parked client selection is insufficient.
+priv fn workspace_field(scene: ui.Scene<Msg>, target: ui.Id, end: u64, name: str) fails { contract.Problem } {
+    let .Some(route) = scene.field_route(target) else { fail issue("probe.move-focus-$name") }
+    let .Some(selection) = scene.eph.declared_selection else { fail issue("probe.move-selection-$name") }
+    if scene.focused() != target || route.target.owner != selection.owner ||
+        route.text_rev != selection.text_rev || selection.anchor != 0 ||
+        selection.caret != end {
+        fail issue("probe.move-field-$name")
+    }
+}
+
+priv fn workspace_note() -> ui.Id {
+    records_root().child("session:twelve").child("body").child("text").child("line/0")
+}
+
+priv fn workspace_search(editor: u64) -> ui.Id {
+    layout_parent(editor).child("workspace").child("forms").child("records").child("browser").child("filter")
+}
+
+priv fn search_18() -> ui.Id { workspace_search(18) }
+
+priv fn transfer_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    if name == "space-move-preview" || name == "space-move-aim" {
+        let current = ui.key("root").child("arrangement").child("move")
+        let label = if name == "space-move-preview" { "Move pane with tabs" } else { "Move tab" }
+        let accept = current.child("actions").child("accept")
+        if scene.control(accept).is_none() || accessible(scene,accept) != label ||
+            scene.control(search_18()).is_some() { fail issue("probe.move-choice-$name") }
+        return
+    }
+    if name == "space-move-close" { workspace_field(scene,workspace_note(),19,name)? }
+    else { workspace_field(scene,search_18(),4,name)? }
+    if name == "space-move-close" {
+        if scene.rect_of(layout_parent(18)).is_some() || scene.rect_of(layout_parent(4)).is_none() {
+            fail issue("probe.move-remnant")
+        }
+        return
+    }
+    if scene.rect_of(search_18()).is_none() { fail issue("probe.move-search-$name") }
+    if name == "space-move-swapped" || name == "space-move-ready" {
+        let .Some(a) = scene.rect_of(layout_parent(11)) else { fail issue("probe.move-sibling") }
+        let .Some(b) = scene.rect_of(layout_parent(18)) else { fail issue("probe.move-editor") }
+        if a.x != b.x || a.w != b.w || (if name == "space-move-ready" { a.bottom() > b.y } else { b.bottom() > a.y }) {
+            fail issue("probe.move-bounds")
+        }
+    }
+}

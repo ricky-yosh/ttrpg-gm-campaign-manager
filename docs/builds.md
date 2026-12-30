@@ -66,7 +66,7 @@ Keep `campaign-owner` beside `campaign` so the CLI can start it. Follow the
 [guarded editing examples](../cmd/campaign/README.md#edit-with-version-checks)
 on disposable data. Linux ARM64 remains a local headless development target.
 
-The pinned [Rune package](https://github.com/anomalyco/blood/blob/f3fc22cb0beab5bef698feaf274a7d472deb61af/pkg/ui/package.blood)
+The pinned [Rune package](https://github.com/anomalyco/blood/blob/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/ui/package.blood)
 has Wayland/X11 and wgpu/Vulkan host code. Campaign GM's [Finder launcher](../cmd/launcher/package.blood),
 [display routing](../pkg/routing/package.blood) and [confined puzzle helper](../cmd/puzzle/package.blood)
 require AppKit, CoreGraphics and Mac-specific isolation. Linux desktop, player windows and
@@ -76,7 +76,7 @@ exercise GM logic and the chooser. They give no desktop qualification.
 ## Development checkout
 
 Run commands from the repository root. Check `uname -sm`, `python3 --version`
-and `scripts/blood --version`. Use Python 3 and **Blood v0.0.23**.
+and `scripts/blood --version`. Use Python 3 and **Blood v0.0.26**.
 
 - **Mac app** — Use [Apple Silicon on macOS 15+](research/blood-macos.md#set-up-the-toolchain)
   with Xcode Command Line Tools 16.3+ for Rune. Puzzle trials use `/usr/bin/sandbox-exec`.
@@ -88,14 +88,16 @@ and `scripts/blood --version`. Use Python 3 and **Blood v0.0.23**.
 Install missing dependencies only with authorization.
 
 **Upgrading a prepared checkout?** Use a fresh checkout or move older
-`build/blood`, `build/blood-src` and the five ignored SDK copies listed below
+`build/blood`, `build/blood-src` and the ignored SDK copies listed below
 outside the workspace together. Preserve any local edits. Bootstrap and
 preparation refuse to overwrite differing files. Rebuild both modes before
 running process trials. The shared Blood default can stay unchanged.
+The [0.0.26 release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.26)
+cover stricter dependency checks and the new Rune selection type.
 
-1. [`scripts/blood`](../scripts/blood) checks the host compiler build and store
-   vintage. It selects an explicit `BLOOD_BIN`, then the project compiler
-   `build/blood/blood`, then `~/.blood/toolchains/v0.0.23/blood` if the project
+1. [`scripts/blood`](../scripts/blood) checks the compiler, complete bundled standard
+   library and reported release for the host before each command. It selects an explicit `BLOOD_BIN`, then the project compiler
+   `build/blood/blood`, then `~/.blood/toolchains/v0.0.26/blood` if the project
    compiler is absent. Any mismatch stops the command. Unset stale overrides.
    The wrapper sets `BLOOD_TOOLCHAIN=local` to keep Blood on that executable.
    Run [`scripts/bootstrap-blood.sh`](../scripts/bootstrap-blood.sh) once if
@@ -104,7 +106,8 @@ running process trials. The shared Blood default can stay unchanged.
    alone with a disposable starter in dev and release modes.
 2. On a fresh checkout, run [`scripts/prepare.sh`](../scripts/prepare.sh).
    It verifies the [pinned SDK](../scripts/blood-sources.sh) in `build/blood-src`
-   and copies `abi`, `bsqlite`, `image`, `ui` (Rune) and `verify` into `pkg/`.
+   and copies `abi`, `bsqlite`, `color`, `gpu`, `image`, `motion`, `ui` (Rune) and
+   `verify` into `pkg/`.
    Leave these ignored copies untouched. The
    [workspace](../workspace.blood) needs `pkg/ui/app` even for focused checks.
 
@@ -195,7 +198,7 @@ run `gh workflow run campaign.yml --ref main -f profile=full -f platform=all`.
 | --- | --- | --- |
 | `focused` | Every pull request | Toolchain and dependency checks, app check, lint, native tests including properties, three focused Presenter model checks, dev and optimized builds, real process smoke |
 | `package` | Manual only | Focused work plus packaging and verification of the downloaded archives |
-| `full` | Every push to main and matching version tags | Seven Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
+| `full` | Every push to main and matching version tags | Eight Presenter model checks, full process suite including the smoke cases, storage simulation, cold fog reopen, supported native probes, packaging and download verification |
 
 Superseded PR runs cancel. Each platform can produce a verified download
 while the other is still running. Releases require both. If a runner was

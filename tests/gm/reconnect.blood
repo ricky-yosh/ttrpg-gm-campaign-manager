@@ -1,0 +1,504 @@
+namespace desktop;
+
+// No app state is supplied to the GM. It must install the actual owner's
+// watch and preserve the marked editor through every foreground turn.
+priv struct WatchView {
+    record: Ticket,
+    board: Ticket,
+    layout: gmlayout.Tree,
+    camera: gmmap.Bookmark,
+    drafts: Map<str, client.Draft>,
+    input: client.Editor,
+    held: presenter.Status,
+    live: str,
+    next: str,
+}
+
+priv fn watch_guard(s: State, view: WatchView) fails { contract.Problem } {
+    let editor = view.record.editor
+    let board = view.board.editor
+    if !s.safe || !s.ctrl.trusted || s.table.route.is_none() || s.table.current != view.held ||
+        !held_pixels(s.table.live,s.table.current.live,view.live) ||
+        !held_pixels(s.table.next,s.table.current.digest,view.next) { fail issue("watch.approval") }
+    if s.layout.tree != view.layout || s.active != editor || !accepts(s,view.record) || !accepts(s,view.board) ||
+        !s.typing || s.focus != pair_field(editor) || client.input(s.c,editor) != view.input ||
+        s.c.drafts != view.drafts || s.writing || s.ordinary.is_some() { fail issue("watch.input") }
+    let .Some(map) = s.editors.get_view(board) else { fail issue("watch.pane") }
+    if gmmap.bookmark(map.board) != view.camera || gmmap.selected(map.board) != "map:ford" ||
+        s.c.panel.open || s.ctx.detail.is_some() || !s.ctx.frame.highlights.is_empty() {
+        fail issue("watch.navigation")
+    }
+}
+
+priv fn watch_mark(mut r: ui.app.Runner<u64, Msg>, mut s: State, mark: str)
+    fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("watch.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("watch.slot") }
+    defer r.restore_slot(index,move w)
+    w.session.scene.input_with(mut s,.Preedit { text: mark.clone(), cursor_start: 0, cursor_end: if mark.is_empty() { 0 } else { 6 } },render,handle)
+}
+
+priv fn watch_scene(mut r: ui.app.Runner<u64, Msg>, mut s: State, view: WatchView, name: str, phase: str)
+    needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    watch_guard(s,view)?
+    let index = r.find_slot(1) ?? fail issue("watch.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("watch.slot") }
+    defer r.restore_slot(index,move w)
+    let field = pair_field(view.record.editor)
+    let save = pair_record(view.record.editor).child("status").child("actions").child("save")
+    if w.session.scene.focused() != field || w.session.scene.control(save).is_some() ||
+        !(w.session.scene.eph.preedit is .Some(p) && p.field == field && p.cursor_start == 0 && p.cursor_end == 6) ||
+        !(w.session.scene.eph.selection is .Some(span) && span.field == field && span.anchor == 6 && span.head == 5) {
+        fail issue("watch.composition")
+    }
+    let record = pair_record(view.record.editor)
+    let footer = ui.key("root").child("status")
+    let status = w.session.scene.a11y.speak(footer.child("status"))
+    if w.session.scene.a11y.node(footer.child("message")).is_some() { fail issue("watch.sticky") }
+    let panel = layout_parent(view.board.editor).child("workspace").child("map").child("panel")
+    let canvasId = panel.child("canvas")
+    let .Some(canvas) = w.session.scene.rect_of(canvasId) else { fail issue("watch.canvas") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("watch.directory")
+    let size = w.sh.pixel_size()
+    if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) ||
+        !w.sh.screenshot("$dir/$name-$phase.png") { fail issue("watch.capture") }
+    if phase == "offline" {
+        let reason = record.child("status").child("reason")
+        if !w.session.scene.a11y.speak(reason).contains("Reconnecting") ||
+            !w.session.scene.a11y.speak(save).contains("Reconnecting") ||
+            !w.session.scene.a11y.speak(canvasId).contains("gestures are paused") ||
+            !status.contains("Reconnecting") || !status.contains("Drafts retained") { fail issue("watch.disabled") }
+        w.session.scene.input_with(mut s,.Activate(save),render,handle)
+        w.session.scene.input_with(mut s,.Key { key:.Char { ch:'s' }, mods:ui.Mods { cmd:true } },render,handle)
+        watch_guard(s,view)?
+        let at: u64 = if name == "watch-idle-loss" { 20 } else { 21 }
+        if client.pending_for(s.c,s.active) || s.c.cache.cursor != at || w.session.scene.focused() != field {
+            fail issue("watch.offline-save")
+        }
+        return
+    }
+    let link = record.child("body").child("link/npc:n7").child("record").child("action")
+    let expected = if phase == "editing" || phase == "unchanged" { "Oak" } else { "Willow" }
+    if !w.session.scene.a11y.speak(link).contains(expected) { fail issue("watch.link") }
+    if !status.contains("Revision ${s.c.cache.cursor}") { fail issue("watch.footer") }
+    if w.session.scene.a11y.speak(cue_id()).contains("Recent changes") != s.ctx.frame.quiet {
+        fail issue("watch.command")
+    }
+    let bytes = Vec.filled<u8>(4*1180*760,0)
+    if w.sh.read_pixels(mut bytes) != bytes.len() || ford_pin(bytes,canvas,24.0,40.0) != (phase != "caught") ||
+        ford_pin(bytes,canvas,56.0,56.0) || ford_pin(bytes,canvas,72.0,72.0) != (phase == "caught") {
+        fail issue("watch.pixels")
+    }
+}
+
+// The first ready turn is the service call, not the following painted
+// frame. Keep driving normal lease renewals while waiting for either one.
+priv fn watch_until(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, view: WatchView, revision: u64, offline: bool, requireHead: bool)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms()+8000
+    let reached = false
+    let observedHead = false
+    r.invalidate(1)
+    r.wake_now()
+    while ipc.now_ms() < deadline {
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("watch.window") }
+        service(mut s,mut r,mut link,mut channel)
+        watch_guard(s,view)?
+        if gmdata.probe_waiting(link) == "state.head" { observedHead = true }
+        if s.c.cache.cursor > revision { fail issue("watch.future") }
+        let ready = if offline { !s.ready && s.c.cache.stale && !client.ready(s.c) }
+            else { s.ready && gmdata.subscription_idle(link,s.c) }
+        if !ready || s.c.cache.cursor != revision { reached = false; continue }
+        if reached {
+            if requireHead && !observedHead { fail issue("watch.missing-head") }
+            return
+        }
+        reached = true
+        r.invalidate(1)
+        r.wake_now()
+    }
+    fail issue("watch.timeout-$revision")
+}
+
+@derive(std.Json)
+priv struct Observation {
+    revision: u64,
+    generation: u64,
+    interval: u64,
+    hashes: Vec<str> = [],
+}
+
+priv fn watch_result(mut driver: ipc.Client, id: str, s: State, interval: u64)
+    needs { ipc.Native } fails { contract.Problem } {
+    let result = Observation { revision: s.c.cache.cursor, generation: s.ctx.generation, interval }
+    for key in s.c.cache.rows.keys_view() {
+        let .Some(row) = s.c.cache.rows.get_view(key) else { fail issue("watch.row") }
+        if row.id != key { fail issue("watch.identity") }
+        result.hashes.push(std.enc.hex_32(std.crypto.sha256(std.json.encode(row))))
+    }
+    result.hashes.sort()
+    ipc.write(mut driver,wire.result(id,std.json.encode(result))?,1000)?
+}
+
+priv fn watch_changes(c: client.State, head: u64) fails { contract.Problem } {
+    let entries = client.entries(c)
+    let keys: Vec<str> = ["willow","d4","e5","ridge"]
+    let targets: Vec<str> = ["npc:n7","pin:mill","pin:mill","location:last"]
+    let count: u64 = 0
+    for entry in entries {
+        if entry.revision < 21 { break }
+        if count >= head-20 || entry.revision != head-count { fail issue("watch.order") }
+        let i = entry.revision - 21
+        let .Some(op) = client.operation(c,keys[i]) else { fail issue("watch.key") }
+        if op.revision != entry.revision || op.origin != "cli" || op.targets != [targets[i].clone()] ||
+            (i < 3 && op.actor != "agent") { fail issue("watch.attribution") }
+        count += 1
+    }
+    if count != head-20 { fail issue("watch.count") }
+    let .Some(name) = client.detail_for(c,21,"npc:n7",client.View {}) else { fail issue("watch.rename") }
+    if name.fields.len() != 1 || name.fields[0].name != "name" ||
+        !(name.fields[0].before is .Some(old) && old.encode() == "\"Oak\"") ||
+        !(name.fields[0].after is .Some(new) && new.encode() == "\"Willow\"") { fail issue("watch.name") }
+    if head < 23 { return }
+    for revision in 22..24 {
+        let .Some(detail) = client.detail_for(c,revision,"pin:mill",client.View {}) else { fail issue("watch.pin") }
+        let .Some(path) = detail.movement else { fail issue("watch.footprints") }
+        if path.map != "map:ford" || path.geometry.is_empty() { fail issue("watch.map") }
+        if revision == 22 {
+            if path.before.x != 24 || path.before.y != 40 || path.after.x != 56 || path.after.y != 56 { fail issue("watch.d4") }
+        } else if path.before.x != 56 || path.before.y != 56 || path.after.x != 72 || path.after.y != 72 {
+            fail issue("watch.e5")
+        }
+    }
+}
+
+priv fn watch_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, event: ui.Input)
+    fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("watch.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("watch.slot") }
+    defer r.restore_slot(index,move w)
+    w.session.scene.input_with(mut s,event,render,handle)
+}
+
+priv fn watch_recovery(mut r: ui.app.Runner<u64, Msg>, s: State, name: str, phase: str)
+    needs { ui.WindowHost, std.sys.Env } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("watch.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("watch.slot") }
+    defer r.restore_slot(index,move w)
+    let list = activity_parent(s.space).child("activity")
+    let status = list.child("recovery")
+    let dismiss = list.child("dismiss-recovery")
+    if !s.c.panel.open || w.session.scene.rect_of(list).is_none() { fail issue("watch.activity") }
+    let expected = client.summary(s.c)
+    if phase == "activity" {
+        let .Some(node) = w.session.scene.a11y.node(status) else { fail issue("watch.summary") }
+        let start = node.label_at.to_u64()
+        let label = std.text.from_utf8_slice(w.session.scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+        if expected.is_empty() || expected != label || w.session.scene.control(dismiss).is_none() ||
+            w.session.scene.focused() != gmactivity.focus_id(activity_parent(s.space)) { fail issue("watch.label") }
+    } else if !expected.is_empty() || w.session.scene.a11y.node(status).is_some() ||
+        w.session.scene.control(dismiss).is_some() { fail issue("watch.dismiss") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("watch.directory")
+    if !(w.sh.mode is .Headless) || !w.sh.screenshot("$dir/$name-$phase.png") { fail issue("watch.panel-capture") }
+}
+
+priv fn watch_activity(mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, name: str, revision: u64)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let panel = activity_parent(s.space)
+    let dismiss = panel.child("activity").child("dismiss-recovery")
+    let close = panel.child("header").child("actions").child("close")
+    let before = client.summary(s.c)
+    if before.is_empty() || s.c.panel.open { fail issue("watch.early-panel") }
+    watch_input(mut r,mut s,.Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } })?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,query_id(),false)?
+    watch_input(mut r,mut s,.Commit { text:"Agent Activity", composed:false })?
+    watch_input(mut r,mut s,.Key { key:.Enter })?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,dismiss,false)?
+    if client.summary(s.c) != before { fail issue("watch.missing-summary") }
+    watch_recovery(mut r,s,name,"activity")?
+    watch_input(mut r,mut s,.Activate(dismiss))?
+    mounted_step(mut r,mut s,mut channel,mut link,revision,close,false)?
+    watch_recovery(mut r,s,name,"dismissed")?
+    watch_input(mut r,mut s,.Activate(close))?
+    if s.c.panel.open { fail issue("watch.close") }
+}
+
+priv fn watch_barrier(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, view: WatchView, after: bool) -> gmdata.WatchGate
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        watch_guard(s,view)?
+        if gmdata.probe_waiting(link) == "hello" {
+            return gmdata.watch_barrier(mut link,mut s.c,after,ipc.now_ms())?
+        }
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("watch.window") }
+        service(mut s,mut r,mut link,mut channel)
+    }
+    fail issue("watch.no-reattach")
+}
+
+priv fn watch_edit(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, method: str, pair: (str, str)) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let (live,next) = pair
+    let name = method[7..method.len()]
+    let loss = name != "watch-control"
+    let gap = name == "watch-gap"
+    let head: u64 = if gap { 1023 } else { 24 }
+    let follow = name != "watch-off"
+    let duplicate = name == "watch-duplicate" || !follow
+    let late = duplicate || name == "watch-focus" || name == "watch-timer"
+    let held = s.table.current.clone()
+    let generation = s.ctx.generation
+    held_map(mut r,mut s,"map:ford")?
+    let board = s.active
+    if !r.send(mut s,1,.Activity(.Follow(follow)),on) ||
+        !r.send(mut s,1,.Layout(.Split(.Right)),on) || !r.send(mut s,1,.Layout(.Accept),on) ||
+        s.active == board || !r.send(mut s,1,.Open(.Records),on) ||
+        !r.send(mut s,1,.Form(.Open("session:one")),on) { fail issue("watch.split") }
+    let editor = s.active
+    let stop = ui.key("root").child("player").child("stop")
+    mounted_step(mut r,mut s,mut channel,mut link,20,pair_field(editor),false)?
+    pair_input(mut r,mut s)?
+    mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
+    if name == "watch-save" {
+        return uncertain_window(mut r,mut s,mut channel,mut link,mut driver,begin,board,pair)?
+    }
+    watch_mark(mut r,mut s,"ゆき")?
+    mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
+    let .Some(map) = s.editors.get_view(board) else { fail issue("watch.board") }
+    let view = WatchView {
+        record: ticket(s,1,editor), board: ticket(s,1,board), layout: s.layout.tree.clone(),
+        camera: gmmap.bookmark(map.board), drafts: s.c.drafts.clone(), input: client.input(s.c,editor),
+        held, live: live.clone(), next: next.clone(),
+    }
+    if view.input.composition != "ゆき" || view.input.anchor != 6 || view.input.caret != 5 ||
+        !(client.draft(s.c,editor,"session:one") is .Some(d) && d.local.contains("Unsent") && d.base.version == "20") {
+        fail issue("watch.draft")
+    }
+    watch_until(mut r,mut s,mut channel,mut link,view,20,false,false)?
+    if !client.summary(s.c).is_empty() || s.ctx.frame.quiet { fail issue("watch.initial") }
+    watch_scene(mut r,mut s,view,name,"editing")?
+    let initial = watch_signature(s,view)?
+    ipc.write(mut driver,wire.result(begin,"{}")?,1000)?
+    if name == "watch-idle" || name == "watch-idle-loss" {
+        return idle_watch(mut driver,mut r,mut s,mut channel,mut link,view,name,stop,initial)?
+    }
+    let barrier = checkpoint(mut driver,"window.loss")?
+    watch_until(mut r,mut s,mut channel,mut link,view,21,false,false)?
+    watch_changes(s.c,21)?
+    watch_scene(mut r,mut s,view,name,"renamed")?
+    if s.ctx.frame.quiet != follow || s.c.follow != follow || s.ctx.generation != generation { fail issue("watch.cue") }
+    let pressure = name == "watch-pressure" || name == "watch-overflow"
+    let witness = "{}"
+    if loss {
+        if pressure {
+            witness = gmdata.stall_subscription(mut link,s.c) catch {
+                e => {
+                    // Retain the fixed failure category in the driver trace
+                    // before the disposable window closes its reply stream.
+                    let code = if e.kind.starts_with("pressure.") { e.kind.clone() } else { "pressure.transport" }
+                    ipc.write(mut driver,wire.error(barrier,issue(code)),1000)?
+                    fail e
+                }
+            }
+        }
+        else { gmdata.drop_subscription(mut link,s.c)? }
+        watch_until(mut r,mut s,mut channel,mut link,view,21,true,false)?
+        watch_scene(mut r,mut s,view,name,"offline")?
+    }
+    // Hold the replacement hello before the long expiry schedule. No
+    // replacement watch may move the cursor while the two pins commit.
+    ipc.write(mut driver,wire.result(barrier,witness)?,1000)?
+    let gate: Option<gmdata.WatchGate> = .None
+    let racing = name == "watch-race" || pressure
+    if racing || name == "watch-before" || gap {
+        let race = checkpoint(mut driver,"window.barrier")?
+        gate = .Some(watch_barrier(mut r,mut s,mut channel,mut link,view,racing)?)
+        let edge = if racing { "reply-23" } else { "before-request" }
+        ipc.write(mut driver,wire.result(race,std.json.encode(edge))?,1000)?
+    }
+    if gap {
+        for _ in 0..40 { watch_batch(mut driver,mut r,mut s,mut channel,mut link,view)? }
+    }
+    let installation = checkpoint(mut driver,"window.installed")?
+    let dropped: Option<gmdata.WatchGate> = .None
+    if gate.take() is .Some(saved) {
+        if gap { dropped = .Some(gmdata.interrupt_snapshot(mut link,mut s.c,move saved,ipc.now_ms())?) }
+        else { gmdata.release_watch(mut link,s.c,move saved)? }
+    }
+    let cut: u64 = if gap { 1022 } else if late { 23 } else { 24 }
+    watch_until(mut r,mut s,mut channel,mut link,view,cut,false,false)?
+    if gap {
+        if dropped.is_none() || s.ctx.generation != 3 || s.ctx.frame.quiet || !client.probe_cues(s.c,false,cut) {
+            fail issue("gap.install")
+        }
+        gap_history(s.c,cut)?
+    } else if loss {
+        gmdata.late_subscription(mut link,mut s.c,generation,ipc.now_ms())?
+        let through: u64 = if racing { 23 } else { cut }
+        if client.summary(s.c) != "Recovered 22–$through" || s.ctx.frame.quiet != racing {
+            fail issue("watch.recovery")
+        }
+    } else if s.ctx.generation != generation || !client.summary(s.c).is_empty() { fail issue("watch.control") }
+    if !gap { watch_changes(s.c,cut)? }
+    let checked = client.probe_checked(s.c)
+    watch_result(mut driver,installation,s,0)?
+    let caught = checkpoint(mut driver,"window.caught")?
+    if late {
+        gmdata.final_wakeup(mut link,s.c,duplicate)?
+        if s.c.cache.latest != 23 || client.probe_checked(s.c) != checked { fail issue("watch.race") }
+        if name == "watch-focus" {
+            let .Some(host) = host_at(s.hosts,1) else { fail issue("watch.host") }
+            let primary = ticket(s,1,0)
+            for focused in [false,true] {
+                if !r.send(mut s,1,.Host(.Changed(primary,ui.WindowInfo { focused, ..host.info })),on) {
+                    fail issue("watch.focus")
+                }
+            }
+            if !s.checking { fail issue("watch.signal") }
+        }
+    }
+    watch_until(mut r,mut s,mut channel,mut link,view,head,false,late && !duplicate)?
+    let interval = client.probe_checked(s.c).saturating_sub(checked)
+    if late && !duplicate && interval == 0 { fail issue("watch.missing-check") }
+    if duplicate && interval != 0 { fail issue("watch.extra-check") }
+    if late && (s.ctx.frame.quiet != follow || !s.ctx.frame.inlineRows.is_empty()) { fail issue("watch.last-cue") }
+    if late && client.summary(s.c) != "Recovered 22–23" { fail issue("watch.boundary") }
+    if loss && !client.probe_cues(s.c,(late || racing || gap) && follow,head) { fail issue("watch.cue-count") }
+    if gap {
+        let .Some(old) = dropped.take() else { fail issue("gap.no-reply") }
+        gmdata.obsolete_snapshot(mut link,mut s.c,move old,ipc.now_ms())?
+        if !s.ctx.frame.quiet || !s.ctx.frame.inlineRows.is_empty() || !client.probe_cues(s.c,true,head) {
+            fail issue("gap.fresh-cue")
+        }
+        gap_history(s.c,head)?
+    } else { watch_changes(s.c,head)? }
+    watch_scene(mut r,mut s,view,name,"caught")?
+    watch_result(mut driver,caught,s,interval)?
+    watch_compare(mut driver,s,view,initial)?
+    let finish = checkpoint(mut driver,"window.republish")?
+    // Only the explicit end of marked input may let the GM move focus.
+    watch_mark(mut r,mut s,"")?
+    mounted_step(mut r,mut s,mut channel,mut link,head,stop,false)?
+    if client.composing(s.c,editor) || s.c.drafts != view.drafts { fail issue("watch.unmark") }
+    if loss {
+        watch_activity(mut r,mut s,mut channel,mut link,name,head)?
+        if s.c.drafts != view.drafts || s.table.current != view.held || s.active != editor {
+            fail issue("watch.return")
+        }
+    }
+    finish
+}
+
+// Each driver batch gets the same bounded wait as a normal foreground
+// step. Only the worker's hello is held. Service the GM and the player
+// while the real CLI moves the journal past the disconnected cursor.
+priv fn watch_batch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, view: WatchView)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let deadline = ipc.now_ms()+8000
+    while ipc.now_ms() < deadline {
+        r.wake_now()
+        guard(mut s,mut link,mut channel)
+        if !s.safe || !r.next(mut s,shell,draw,on) || !r.is_open(1) { fail issue("gap.window") }
+        service(mut s,mut r,mut link,mut channel)
+        watch_guard(s,view)?
+        if !s.c.cache.stale || s.c.cache.cursor != 21 || s.ready || gmdata.probe_waiting(link) != "hello" {
+            fail issue("gap.moved")
+        }
+        let frame = ipc.read(mut driver,16) catch {
+            e => { if e.kind != "ipc.timeout" { fail e }; "" }
+        }
+        if frame.is_empty() { continue }
+        let p = wire.parse_request(frame)?
+        if p.id.is_empty() || p.method != "window.progress" { fail issue("gap.order") }
+        ipc.write(mut driver,wire.result(p.id,std.json.encode("${s.c.cache.cursor}"))?,1000)?
+        return
+    }
+    fail issue("gap.batch")
+}
+
+priv fn gap_history(c: client.State, head: u64) fails { contract.Problem } {
+    if client.summary(c) != "History gap. Resynced from snapshot at 1022" { fail issue("gap.summary") }
+    let entries = client.entries(c)
+    if entries.len() != 500 || client.operation(c,"e5").is_some() ||
+        client.operation(c,"note-${head-500}").is_some() { fail issue("gap.retention") }
+    for i in 0..entries.len() {
+        let entry = entries[i]
+        let target = if entry.revision == 1023 { "location:last" } else { "note:one" }
+        if entry.revision != head-i || entry.origin != "cli" || entry.targets != [target.clone()] {
+            fail issue("gap.entry")
+        }
+    }
+}
+
+// Same fields in each schedule. Only a digest of disposable input
+// leaves the GM. Check exact local values separately on every turn.
+priv fn watch_signature(s: State, view: WatchView) -> str fails { contract.Problem } {
+    watch_guard(s,view)?
+    let .Some(draft) = client.draft(s.c,view.record.editor,"session:one") else { fail issue("watch.draft") }
+    let .Some(map) = s.editors.get_view(view.board.editor) else { fail issue("watch.pane") }
+    let camera = gmmap.view(map.board,s.c)
+    if camera.map != "map:ford" || camera.right <= camera.left || camera.bottom <= camera.top {
+        fail issue("watch.viewport")
+    }
+    let input = client.input(s.c,view.record.editor)
+    let fields: Vec<str> = [
+        std.json.encode(draft.base), draft.local.clone(), input.route.clone(), input.focus.clone(),
+        input.composition.clone(), input.search.clone(), "${input.anchor}", "${input.caret}", "${input.scroll}",
+        camera.map.clone(), camera.geometry.clone(), std.json.encode(camera.left), std.json.encode(camera.top),
+        std.json.encode(camera.right), std.json.encode(camera.bottom), std.json.encode(camera.beforeRadius),
+    ]
+    std.enc.hex_32(std.crypto.sha256(std.json.encode(fields)))
+}
+
+priv fn watch_compare(mut driver: ipc.Client, s: State, view: WatchView, initial: str)
+    needs { ipc.Native } fails { contract.Problem } {
+    let id = checkpoint(mut driver,"window.inputs")?
+    let final = watch_signature(s,view)?
+    if initial != final { fail issue("watch.changed-input") }
+    ipc.write(mut driver,wire.result(id,std.json.encode(final))?,1000)?
+}
+
+priv fn idle_watch(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, view: WatchView, name: str, stop: ui.Id, initial: str) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let old = s.ctx.generation
+    let lost = name == "watch-idle-loss"
+    if lost {
+        gmdata.drop_subscription(mut link,s.c)?
+        watch_until(mut r,mut s,mut channel,mut link,view,20,true,false)?
+        watch_scene(mut r,mut s,view,name,"offline")?
+    }
+    watch_until(mut r,mut s,mut channel,mut link,view,20,false,false)?
+    if lost { gmdata.late_subscription(mut link,mut s.c,old,ipc.now_ms())? }
+    if s.ctx.generation != old + (if lost { 1 } else { 0 }) || !s.c.follow ||
+        !client.summary(s.c).is_empty() || s.ctx.frame.quiet || !client.probe_cues(s.c,false,20) {
+        fail issue("watch.idle")
+    }
+    watch_scene(mut r,mut s,view,name,"unchanged")?
+    let stable = checkpoint(mut driver,"window.unchanged")?
+    watch_result(mut driver,stable,s,0)?
+    watch_compare(mut driver,s,view,initial)?
+    let finish = checkpoint(mut driver,"window.republish")?
+    watch_mark(mut r,mut s,"")?
+    mounted_step(mut r,mut s,mut channel,mut link,20,stop,false)?
+    if client.composing(s.c,view.record.editor) || s.c.drafts != view.drafts { fail issue("watch.unmark") }
+    finish
+}

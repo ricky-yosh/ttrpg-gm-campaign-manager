@@ -9,7 +9,10 @@ priv fn blank_event() -> J { obj().s("kind","blank") }
 priv fn wire(packet: J) -> J { obj().s("kind","wire").s("raw","${packet.raw()}\n").put("value",packet) }
 priv fn lowercase_hex(s: str) -> bool {
     if s.is_empty() { return false }
-    for c in s.chars() { if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false } }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
     true
 }
 priv fn fingerprint(pixels: str, width: u64, height: u64) -> str {
@@ -26,7 +29,7 @@ pub fn Trial.status(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } { t
 @derive(std.Default)
 priv struct Arrival { raw: str, at: u64 }
 priv fn arrival(mut sink: Stream) -> Arrival needs { OS } {
-    let raw = sink.line()
+    let raw = sink.line_or_eof(MAX_FRAME,now()+30000)
     Arrival { raw, at: OS.ns() }
 }
 priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
@@ -52,15 +55,25 @@ priv fn render_arrivals(mut sink: Stream) -> Vec<Arrival> needs { OS } {
 }
 
 pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    capture_through(mut t,barrier,false)
+}
+
+// When a control reply is withheld no later renewal can be requested.
+// End that interval at the matching terminal packet's done boundary.
+// The caller checks the complete wire bytes, swap and ACK independently.
+priv fn capture_through(mut t: Trial, barrier: J, terminal: bool) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    if terminal { assert !t.render && !barrier.value.is_null() && barrier.yes("terminal") }
     let seen = std.mem.take(mut t.started)
     let matched = false
-    let batch: Vec<Arrival> = if t.render { render_arrivals(mut t.sink) } else { [] }
+    let batch = std.mem.take(mut t.ahead)
+    if t.render && batch.is_empty() { batch = render_arrivals(mut t.sink) }
     let pos: u64 = 0
     while true {
         let item = if pos < batch.len() {
             pos += 1
             std.mem.take(mut batch[pos-1])
         } else { arrival(mut t.sink) }
+        assert !item.raw.is_empty()
         let observation = decode(item.raw,MAX_FRAME)
         let kind = observation.text("kind")
         if kind == "done" {
@@ -72,11 +85,13 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             let packet = decode(observation.text("raw"),MAX_FRAME)
             assert !observation.has("value")
             observation = observation.put("value",packet)
-            matched = packet == barrier
+            matched = if terminal { packet.has("motion") && packet.get("motion") == barrier }
+                else { packet == barrier }
             if packet.has("pixels") && packet.text("generation") == t.generation {
                 t.parts.push(packet.text("pixels"))
             }
         }
+        if kind == "effect" { t.parts = "" }
         if kind == "swap" {
             if observation.has("rgbHash") {
                 t.swaps.push(observation.clone())
@@ -88,12 +103,15 @@ pub fn Trial.capture(mut t: Trial, barrier: J) -> Vec<J> needs { OS, std.sys.Fs,
             }
             t.parts = ""
         }
-        if t.render {
-            t.stamps.push(item.at)
-            t.observations.push(observation.clone())
-        } else { t.record_player(observation) }
+        if t.render { t.stamps.push(item.at) } else { t.record_player(observation) }
         seen.push(observation)
-        if kind == "blank" { assert barrier.value.is_null(); break }
+        if kind == "blank" {
+            if t.render && !barrier.value.is_null() {
+                event("render-interrupted",obj().n("observations",seen.len()).n("partialDigits",t.parts.len()).n("blankNs",item.at))
+            }
+            assert barrier.value.is_null()
+            break
+        }
     }
     assert pos == batch.len()
     seen
@@ -106,14 +124,22 @@ pub fn Trial.blank(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env }
     assert t.receiver.finish().code == 0
     seen
 }
-pub fn Trial.attach_receiver(mut t: Trial) needs { OS } {
+pub fn Trial.attach_receiver(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     assert t.receiver.pid <= 0 && !t.routes.is_empty()
     let route = t.routes[0]
     t.routes = t.routes.slice(1,t.routes.len())
     let (sink, child) = pair(true)
     let cmd = command(t.root,[t.lab.clone(),"--receiver"])
     cmd.pass = [route,child]
-    t.receiver = cmd.start()
+    if t.render {
+        // Retain receiver timing even if a blocked observation fails before
+        // its first complete line. The child receives only an open log handle.
+        let .Ok(log) = try std.sys.Fs.open("${env("TRIAL_LOG")}/events.jsonl",.Append) else { assert false; return }
+        cmd.args[1] = "--render-receiver"
+        cmd.bridge = log.borrow().raw_fd()
+        t.receiver = cmd.start()
+        assert (try std.sys.Fs.close(move log)).is_ok()
+    } else { t.receiver = cmd.start() }
     t.receiver.close_in()
     close(route)
     close(child)
@@ -127,18 +153,59 @@ pub fn Trial.start(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     if t.receiver.pid > 0 { assert t.blank() == [blank_event()] }
     t.generation = status.text("generation")
     t.deadline = deadline
+    t.fence = 0
     t.attach_receiver()
     // Wait for Start before sending content. Include the unconsumed lease
     // in the first drain so a slow fork never eats the delivery ACK window.
     let initial = lease(t.generation,t.deadline)
     t.started = t.capture(initial)
-    status
+    assert status.text("mode") == "starting" && status.yes("pending") && status.text("action") == "ready"
+    let ready = t.status()
+    while ready.yes("pending") { assert now() < deadline; ready = t.status() }
+    assert ready == status.s("mode","blank").put("pending",flag(false)).s("action","")
+    ready
+}
+// A readable control socket can still contain only part of a reply. Leave
+// all control bytes in its stream for the normal bounded RPC decoder.
+priv fn observed_first(sink: Stream, mut control: Stream) -> bool needs { OS } {
+    let end = now()+30000
+    let scanned: u64 = 0
+    while true {
+        let n = control.pending.len()
+        if n > MAX_FRAME || std.bytes.find_byte(control.pending,scanned,n,10) < n { return false }
+        if !sink.pending.is_empty() { return true }
+        let start = now()
+        assert start < end
+        let ready = OS.poll([control.fd,sink.fd],(end-start).to_i32())
+        if ready == 2 { return true }
+        assert ready == 1
+        let bytes = chunk(control.fd,65536,end)
+        assert !bytes.is_empty()
+        scanned = n
+        control.pending.push_bytes(bytes)
+    }
+    false
+}
+pub fn Trial.observe_call(mut t: Trial, method: str, params: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = t.control.send_request(method,params,"")
+    // Read ahead once across promotion and its lease barrier. Keep every
+    // arrival and original timestamp until both replies have been checked.
+    if t.render && t.ahead.is_empty() && observed_first(t.sink,mut t.control.reader) {
+        t.ahead = render_arrivals(mut t.sink)
+        // Keep a truncated observation fatal, but record a rejected renewal
+        // too. An aborted write can close the sink before the reply arrives.
+        if t.ahead[t.ahead.len()-1].raw.is_empty() {
+            event("render-truncated",obj().n("lines",t.ahead.len()-1).n("partialBytes",t.sink.pending.len()))
+        }
+    }
+    t.control.response(request,"")
 }
 pub fn Trial.drain(mut t: Trial) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
     t.deadline = std.num.max(now()+4500,t.deadline+1)
     let marker = lease(t.generation,t.deadline)
-    let _ = t.control.call("presenter.renew",marker)
+    let _ = t.observe_call("presenter.renew",marker)
     let result = t.capture(marker)
+    if t.watch_walk { t.interval.append_cloned(result) }
     while t.status().yes("pending") { assert now() < t.deadline }
     result
 }
@@ -149,6 +216,7 @@ pub struct Plane {
     redraw: bool = true,
     width: u64 = 2,
     height: u64 = 2,
+    motion: J = J {},
 }
 priv fn plane(pixels: str, frame: u64) -> Plane { Plane { pixels: pixels.clone(), frame } }
 priv fn header(generation: str, plane: Plane, limit: u64) -> J {
@@ -168,6 +236,7 @@ priv fn check_delivery(events: Vec<J>, generation: str, start: u64, view: Plane)
     let offset: u64 = 0
     while offset < view.pixels.len() {
         let packet = head.n("offset",offset).s("pixels",chunk_at(view.pixels,offset))
+        if !view.motion.value.is_null() { packet = packet.put("motion",view.motion) }
         assert events[i] == wire(packet)
         i += 1
         offset += CHUNK
@@ -176,15 +245,51 @@ priv fn check_delivery(events: Vec<J>, generation: str, start: u64, view: Plane)
         .s("pixels",view.pixels).put("redraw",flag(view.redraw))
     assert events[i] == swap
     let ack = head.only(["generation","frame","digest"])
+    if !view.motion.value.is_null() { ack = ack.put("motion",view.motion) }
     assert events[i+1] == obj().s("kind","ack").s("raw","${ack.raw()}\n")
     i+2
+}
+priv fn fence_reply(generation: str, effect: str, sequence: u64, frame: u64, digest: str) -> J {
+    obj().s("generation",generation).s("fence",effect).n("sequence",sequence).n("frame",frame).s("digest",digest)
+}
+priv fn effect_event(effect: str, redraw: bool) -> J {
+    obj().s("kind","effect").s("effect",effect).put("redraw",flag(redraw))
+}
+priv fn ack_event(reply: J) -> J { obj().s("kind","ack").s("raw","${reply.raw()}\n") }
+priv fn check_ready(events: Vec<J>, generation: str, i: u64) -> u64 {
+    assert events[i] == effect_event("ready",false)
+    assert events[i+1] == ack_event(fence_reply(generation,"ready",0,0,""))
+    i+2
+}
+priv fn check_fence(events: Vec<J>, i: u64, through: u64, reply: J, redraw: bool) -> u64 needs { OS } {
+    let until = events[i].get("value").num("deadline")
+    assert until > 0 && until <= now()+2000
+    let marker = reply.only(["generation","fence","sequence"]).n("through",through).n("deadline",until)
+    assert events[i] == wire(marker)
+    let effect = effect_event(reply.text("fence"),redraw)
+    if redraw && reply.text("fence") != "blank" {
+        let restored = events[i+1].only(["width","height","rgbHash"])
+        assert restored.len() == 3 && restored.text("rgbHash").len() == 64
+        effect = effect.merge(restored)
+    }
+    assert events[i+1] == effect
+    assert events[i+2] == ack_event(reply)
+    i+3
+}
+pub fn Trial.expect_hold(mut t: Trial, frame: u64, digest: str) -> Vec<J> needs { OS, std.sys.Fs, std.sys.Env } {
+    let events = t.drain()
+    t.fence += 1
+    let hold = fence_reply(t.generation,"pause",t.fence,frame,digest)
+    let i = check_fence(events,0,frame,hold,false)
+    assert i+1 == events.len() && events[i] == wire(lease(t.generation,t.deadline))
+    events
 }
 priv fn check_events(events: Vec<J>, generation: str, deadline: u64, initial: u64, view: Plane) needs { OS } {
     assert generation.len() == 32 && lowercase_hex(generation)
     let i: u64 = 0
     if initial > 0 {
         assert initial < deadline && events[i] == wire(lease(generation,initial))
-        i += 1
+        i = check_ready(events,generation,i+1)
     }
     if !view.pixels.is_empty() {
         i = check_delivery(events,generation,i,view)

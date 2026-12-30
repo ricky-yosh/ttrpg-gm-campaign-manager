@@ -72,10 +72,15 @@ priv fn clue_recipe() -> J {
     }
     array([bodies,array(media)])
 }
-pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+priv fn clue_rows(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
     let recipe = clue_recipe()
     for image in recipe.at(1).list() {
         let _ = t.data.call("media.put",obj().put("digest",image.at(0)).put("hex",image.at(1)))
     }
-    t.data.call("campaign.edit",seed_edit(t.binding,"clue-v1",recipe.at(0)))
+    recipe.at(0)
+}
+pub fn Trial.clue(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = clue_rows(mut t)
+    if !t.window_probe { t.ensure_editor() }
+    t.control.call("record.eligibility",seed_edit(t.binding,"clue-v1",rows))
 }

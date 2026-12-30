@@ -56,7 +56,7 @@ test "headless fallback has a bounded printable alphabet and refuses missing gly
 test "native cards accept installed glyphs and refuse missing ones" {
     provide { Native } {
         let probe: Vec<u8> = Vec.filled(WIDTH * HEIGHT, 0)
-        if Native.mask("A", WIDTH, HEIGHT, mut probe) == 1 {
+        if Native.mask("A", WIDTH, HEIGHT, 0, mut probe) == 1 {
             let map = card("橋", "東へ")?
             assert map.rgb.len() == WIDTH * HEIGHT * 3
         }

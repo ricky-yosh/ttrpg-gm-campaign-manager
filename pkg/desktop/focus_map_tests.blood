@@ -1,0 +1,190 @@
+namespace desktop;
+
+priv fn focus_fixture() -> State fails { contract.Problem } {
+    let s = activity_desk(1600.0)?
+    s.height = 1000.0
+    navigate(mut s,.Map)
+    bind_editor(mut s)
+    refresh(mut s)
+    resize(mut s)
+    assert s.tab == .Map && gmmap.selected(s.board) == "map:m"
+    s
+}
+
+test "UX-57 solo Map uses the private canvas and Esc restores the same layout" {
+    let s = focus_fixture()?
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let tree = s.layout.tree.clone()
+    let panel = layout_parent(s.active).child("workspace").child("map").child("panel")
+    let canvas = panel.child("canvas")
+    let exit = ui.key("root").child("toolbar").child("exit")
+    let before = gmmap.bookmark(s.board)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let area = scene.rect_of(canvas)
+    assert area.is_some() && scene.control(query_id()).is_some()
+    scene.input_with(mut s, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { cmd:true, opt:true } }, command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.focus && s.layout.tree == tree && s.layout.maximized == 0
+    let whole = ui.Rect.new(0.0,0.0,s.width,s.height)
+    assert scene.rect_of(canvas) == .Some(whole)
+    assert scene.control(exit).is_some() && scene.a11y.speak(exit).contains("Exit focus mode")
+    let .Some(idle) = scene.rect_of(exit) else { fail mismatch() }
+    assert idle == focus_bounds(s,layout_theme(s)) && idle.h >= 40.0 && idle.w >= 200.0
+    assert scene.rect_of(panel.child("dock")).is_none() && scene.rect_of(panel.child("zoom")).is_none()
+    assert scene.control(query_id()).is_none() && scene.control(cue_id()).is_none()
+    assert scene.rect_of(ui.key("root").child("status")).is_none()
+    scene.input_with(mut s,.Focus(canvas),command_view,command_input)
+    let camera = gmmap.bookmark(s.board)
+    // An offscreen event can add the private cue, never restore chrome.
+    s.ctx.frame.quiet = true
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.control(cue_id()).is_some() && scene.a11y.speak(cue_id()).contains("Recent changes")
+    assert scene.rect_of(canvas) == .Some(whole) && scene.focused() == canvas
+    assert camera == gmmap.bookmark(s.board)
+    scene.input_with(mut s,.Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },command_view,command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.rect_of(canvas) == .Some(whole)
+    let bar = ui.key("root").child("toolbar")
+    assert scene.rect_of(bar.child("identity")).is_none() && scene.rect_of(bar.child("access")).is_none()
+    let .Some(field) = scene.rect_of(query_id()) else { fail mismatch() }
+    let .Some(chip) = scene.rect_of(exit) else { fail mismatch() }
+    let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+    let bounds = focus_bounds(s,layout_theme(s))
+    assert chip == idle
+    assert field.x >= bounds.x && field.right() <= cue.x && cue.right() < chip.x
+    assert chip.right() <= bounds.right()+0.25 && chip.y >= bounds.y && chip.bottom() <= bounds.bottom()
+    scene.input_with(mut s,.Key { key:.Char { ch:'m' } },command_view,command_input)
+    assert s.query.value == "m"
+    scene.input_with(mut s,.Key { key:.Escape },command_view,command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.layout.focus && s.query.value.is_empty() && scene.focused() == canvas
+    scene.input_with(mut s,.Key { key:.Escape },command_view,command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !s.layout.focus && s.layout.tree == tree && s.layout.maximized == 0
+    assert scene.rect_of(canvas) == area && gmmap.bookmark(s.board) == before
+    assert scene.control(query_id()).is_some() && scene.control(exit).is_none()
+    assert scene.focused() == canvas && s.table.current == stopped()
+    assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+}
+
+test "UX-57 cancel the command, a gesture and stale exit before leaving Focus" {
+    let s = focus_fixture()?
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s,.Focus,mut cmds)
+    let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+    let canvas = focus_canvas_id(s)
+    let original = layout_visit(s)
+    let saved = s.layout.tree.clone()
+    let ticket = ticket(s,1,s.active)
+    scene.input_with(mut s,.Focus(canvas),command_view,command_input)
+    scene.input_with(mut s,.Key {key:.Char {ch:'n'}},command_view,command_input)
+    scene.input_with(mut s,.Key {key:.Right},command_view,command_input)
+    assert s.layout.focus && !gmmap.focus_idle(s.board)
+    scene.input_with(mut s,.Key {key:.Escape},command_view,command_input)
+    assert s.layout.focus && gmmap.focus_idle(s.board)
+    // A current Escape should dismiss the open picker. A delayed
+    // Exit from its predecessor must not turn off Focus.
+    layout_update(mut s,.Menu(.Navigation),mut cmds)
+    assert layout_pending(s) && !canvas_focus(s)
+    on(mut s,.Native(ticket,.Placement(original,.Focus)),mut cmds)
+    assert s.layout.focus && layout_pending(s)
+    update(mut s,.Cancel,mut cmds)?
+    assert s.layout.focus && !layout_pending(s)
+    on(mut s,.Native(ticket,.Escape(original)),mut cmds)
+    assert s.layout.focus
+    let before = client.input(s.c,s.active)
+    let input = client.Editor { composition:"なみ",..before.clone() }
+    client.set_input(mut s.c,s.active,input.clone())
+    on(mut s,.Native(ticket,.Escape(layout_visit(s))),mut cmds)
+    assert s.layout.focus && client.input(s.c,s.active) == input
+    assert s.layout.tree == saved && s.table.current == stopped() && s.c.cache.cursor == 1
+    assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+}
+
+test "UX-57 Focus keeps paused Live, reviewed Next, notices and dirty-close actions in reach" {
+    let s = focus_fixture()?
+    s.width = 960.0
+    s.height = 660.0
+    let cmds = ui.Cmds.new<Msg>()
+    s.table.current = frame_test()
+    s.table.current.mode = "paused"
+    s.table.current.stage = "reviewed-private-next"
+    s.table.current.reviewed = true
+    let held = s.table.current.clone()
+    let tree = s.layout.tree.clone()
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("root")
+    let player = root.child("player")
+    for scale in [1.0f32,2.0] {
+        s.hosts.preferences = routing.Preferences { scale, reduced:true }
+        resize(mut s)
+        for _ in 0..2 {
+            layout_update(mut s,.Focus,mut cmds)
+            scene.invalidate()
+            let _ = scene.step_with(s,mut host,ui.OutlineText {},command_view)
+            assert !canvas_focus(s) && scene.control(query_id()).is_some()
+            for name in ["blank","stop"] {
+                let id = player.child(name)
+                assert scene.control(id).is_some()
+                let .Some(bounds) = scene.rect_of(id) else { fail mismatch() }
+                assert bounds.x >= 0.0 && bounds.right() <= s.width && bounds.bottom() <= s.height
+            }
+            assert s.layout.tree == tree && s.table.current == held && s.layout.maximized == 0
+            assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+        }
+    }
+    s.table.current = stopped()
+    layout_update(mut s,.Focus,mut cmds)
+    assert canvas_focus(s)
+    s.notice = "Check the current revision"
+    assert !canvas_focus(s)
+    s.notice = ""
+    s.closeAsked = true
+    assert !canvas_focus(s)
+    s.closeAsked = false
+    s.c.cache.stale = true
+    assert !canvas_focus(s)
+}
+
+test "UX-57 minimum main window retains command entry and a reachable exit at enlarged text" {
+    let s = focus_fixture()?
+    s.width = 940.0
+    s.height = 600.0
+    appearance_changed(mut s,routing.Preferences { scale:2.0, contrast:true, differentiate:true, reduced:true })
+    let cmds = ui.Cmds.new<Msg>()
+    let tree = s.layout.tree.clone()
+    let before = gmmap.bookmark(s.board)
+    let scene = ui.Scene.open<Msg>(4096,s.width,s.height)
+    defer scene.close()
+    scene.prefer(.Reduced)
+    let host = ui.FakeShell {}
+    let exit = ui.key("root").child("toolbar").child("exit")
+    layout_update(mut s,.Focus,mut cmds)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let .Some(idle) = scene.rect_of(exit) else { fail mismatch() }
+    scene.input_with(mut s,.Key { key:.Char { ch:'k' }, mods:ui.Mods { cmd:true } },command_view,command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == query_id() && scene.control(exit).is_some()
+    scene.input_with(mut s,.Key { key:.Char { ch:'m' } },command_view,command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.query.value == "m" && layout_theme(s).scale == 2.0
+    let .Some(field) = scene.rect_of(query_id()) else { fail mismatch() }
+    let .Some(cue) = scene.rect_of(cue_id()) else { fail mismatch() }
+    let .Some(chip) = scene.rect_of(exit) else { fail mismatch() }
+    let bounds = focus_bounds(s,layout_theme(s))
+    assert chip == idle && chip.right() <= s.width && chip.bottom() < s.height
+    assert field.x >= bounds.x && field.w >= 120.0 && field.right() <= cue.x && cue.right() < chip.x
+    assert scene.a11y.speak(exit).contains("Exit focus mode")
+    activity_click(mut s,mut scene,exit)?
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !s.layout.focus && before == gmmap.bookmark(s.board) && s.layout.tree == tree
+    assert s.table.current == stopped() && s.ordinary.is_none() && s.press.is_none() && s.c.cache.cursor == 1
+}

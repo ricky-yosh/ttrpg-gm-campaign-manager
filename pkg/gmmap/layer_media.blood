@@ -1,0 +1,152 @@
+namespace gmmap;
+
+priv struct LayerRequest {
+    id: str = "",
+    version: str = "",
+    digest: str = "",
+    sent: bool = false,
+    size: u64 = 0,
+    bytes: Vec<u8> = [],
+}
+
+@derive(std.Json)
+priv struct SourceRead {
+    id: str,
+    version: str,
+    digest: str,
+    offset: u64,
+}
+
+priv fn interrupt_layers(mut s: State) {
+    if s.sheet.request.id.starts_with("source:") && (s.sheet.request.sent || !s.sheet.request.bytes.is_empty()) {
+        s.sheet.release = s.sheet.request.digest.clone()
+    }
+    s.sheet.request = LayerRequest {}
+}
+
+priv fn layer_media(mut s: State) -> gmview.Effect {
+    if !s.sheet.release.is_empty() && !(s.imported is .Some(pending) && pending.digest == s.sheet.release) {
+        let digest = std.mem.replace(mut s.sheet.release, "")
+        return .Call { method: "media.release", params: "{\"digest\":\"$digest\"}" }
+    }
+    if s.sheet.request.id.is_empty() || s.sheet.request.sent || !s.sheet.error.is_empty() { return .None }
+    s.sheet.request.sent = true
+    let query = s.sheet.request
+    if s.board.art.tiles.get_view(query.id) is .Some(tile) {
+        let req = maps.TileRequest {
+            leaf: tile.leaf.clone(), map: tile.map.clone(), x: tile.x, y: tile.y, version: query.version.clone(),
+        }
+        return .Call { method: "terrain.tile", params: std.json.encode(req) }
+    }
+    let req = SourceRead {
+        id: query.id.clone(), version: query.version.clone(), digest: query.digest.clone(), offset: query.bytes.len(),
+    }
+    .Call { method: "media.getPart", params: std.json.encode(req) }
+}
+
+priv fn usable(b: ArtBoard, sheet: Sheet, id: str) -> bool {
+    let .Some(row) = b.rows.get_view(id) else { return false }
+    if (sheet.checked.get(id) ?? "") != row.version { return false }
+    if b.sources.get_view(id) is .Some(source) { return sheet.assets.contains(source.digest) }
+    if b.tiles.get_view(id) is .Some(tile) { return sheet.assets.contains(tile.digest) }
+    false
+}
+
+priv fn require_asset(b: ArtBoard, mut sheet: Sheet, id: str) -> bool fails { contract.Problem } {
+    if usable(b, sheet, id) { return true }
+    if !sheet.request.id.is_empty() || !sheet.error.is_empty() { return false }
+    let .Some(row) = b.rows.get_view(id) else { fail invalid() }
+    let digest = if b.sources.get_view(id) is .Some(source) { source.digest.clone() }
+        else if b.tiles.get_view(id) is .Some(tile) { tile.digest.clone() }
+        else { fail invalid() }
+    sheet.request = LayerRequest { id: id.clone(), version: row.version.clone(), digest }
+    false
+}
+
+priv const ART_CACHE: u64 = 134217728
+
+/// Source and tile bytes share one desktop allowance. Transfer buffers,
+/// preview pixels and textures belong to the separately bounded active work.
+pub fn bytes(s: State) -> u64 { s.sheet.used }
+
+priv fn make_room(mut sheet: Sheet, incoming: u64) -> bool {
+    if incoming > sheet.limit { return false }
+    while sheet.used > sheet.limit - incoming {
+        let victim = ""
+        for digest in sheet.assets.keys_view() {
+            if !sheet.pinned.contains(digest) && !digest.starts_with("preview:") {
+                victim = digest.clone()
+                break
+            }
+        }
+        if victim.is_empty() { return false }
+        if sheet.assets.remove(victim) is .Some(old) { sheet.used -= old.len() }
+    }
+    true
+}
+
+/// Apply the remaining process allowance before admitting a reply. Idle
+/// editors can release recoverable bytes without losing the camera or draft.
+pub fn budget(mut s: State, bytes: u64) {
+    s.sheet.limit = std.num.min(ART_CACHE, bytes)
+    if s.gesture.active && map_tool(s.tool) { return }
+    let _ = make_room(mut s.sheet, 0)
+}
+
+/// The digest identifies bytes only. Validation of each use also requires a
+/// reply for that record's current version. Pin only an active region's inputs.
+priv fn admit(mut sheet: Sheet, move request: LayerRequest) fails { contract.Problem } {
+    if !sheet.assets.contains(request.digest) {
+        if !make_room(mut sheet, request.bytes.len()) { fail contract.Problem { kind: "limit.exceeded" } }
+        sheet.used += request.bytes.len()
+        sheet.assets.insert(request.digest, move request.bytes)
+    }
+    sheet.checked.insert(request.id, request.version)
+}
+
+priv fn layer_bytes(b: ArtBoard, mut request: LayerRequest, result: gmview.Reply) -> bool fails { contract.Problem } {
+    let .Some(row) = b.rows.get_view(request.id) else { fail invalid() }
+    if row.version != request.version { fail contract.Problem { kind: "conflict.version" } }
+    if !result.error.is_empty() { fail contract.Problem { kind: result.error.clone() } }
+    if b.tiles.get_view(request.id) is .Some(tile) {
+        if result.method != "terrain.tile" || request.digest != tile.digest { fail invalid() }
+        let part = decode<maps.TileReply>(result.value)?
+        if part.hex.len() != 2 * (maps.TILE_HEADER + tile.width * tile.height * 8) { fail invalid() }
+        let bytes = std.text.from_hex(part.hex) catch { std.Malformed { .. } => fail invalid() }
+        if std.enc.hex_32(std.crypto.sha256(bytes)) != request.digest { fail invalid() }
+        maps.validate_tile(tile, bytes)?
+        request.bytes = move bytes
+        return true
+    }
+    let .Some(src) = b.sources.get_view(request.id) else { fail invalid() }
+    if result.method != "media.getPart" || request.digest != src.digest { fail invalid() }
+    if !join_part(request.digest, mut request.size, mut request.bytes, result.value)? { return false }
+    artwork.validate(request.bytes, src.width, src.height)?
+    true
+}
+
+priv fn layer_reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
+    if !s.sheet.request.sent { return }
+    let request = std.mem.replace(mut s.sheet.request, LayerRequest {})
+    request.sent = false
+    let complete = layer_bytes(s.board.art, mut request, result) catch {
+        e => {
+            if request.id.starts_with("source:") { s.sheet.release = request.digest.clone() }
+            s.sheet.error = e.kind.clone()
+            cancel(mut s)
+            fail e
+        }
+    }
+    if !complete {
+        s.sheet.request = move request
+        return
+    }
+    if request.id.starts_with("source:") { s.sheet.release = request.digest.clone() }
+    admit(mut s.sheet, move request) catch {
+        e => {
+            s.sheet.error = e.kind.clone()
+            cancel(mut s)
+            fail e
+        }
+    }
+}

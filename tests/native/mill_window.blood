@@ -1,0 +1,150 @@
+namespace trial;
+
+// Exercise the local regular CLI without a GM data proof or an editor
+// socket. The separate map-art trial checks operation and target grants.
+priv fn mill_cli(t: Trial, method: str, request: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    if method == "source.import" {
+        let c = Cli { root: t.root.clone(), path: t.path.clone() }
+        return c.call(art_alias(method,request,t.root))
+    }
+    t.cli(method,request)
+}
+
+priv fn mill_commit(mut t: Trial, mut versions: J, method: str, key: str, body: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = art_request(t,versions,key,body,[])
+    let head = decimal(t.data.get("state.head").text("revision"))
+    let receipt = mill_cli(t,method,request)
+    assert receipt.yes("undoable") && receipt.text("key") == key && receipt.text("revision") == "${head+1}"
+    assert mill_cli(t,method,request) == receipt
+    assert t.data.call("receipt.get",by_key(key)).get("receipt") == receipt
+    assert decimal(t.data.get("state.head").text("revision")) == head+1
+    event("mill-commit",receipt.s("method",method))
+    versions = versions.merge(receipt.get("versions"))
+}
+
+priv fn mill_source(mut t: Trial, mut versions: J, id: str, image: Asset, w: u64, h: u64)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let path = "${t.root}/${image.digest}.image"
+    write_bytes(path,unhex(image.data))
+    mill_commit(mut t,mut versions,"source.import",id,by_id(id).merge(image.id()).merge(extent(w,h)))
+    remove(path)
+}
+
+priv fn mill_records(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let white = asset(256,128,"ffffff")
+    let base = "${t.root}/base.ppm"
+    write_bytes(base,unhex(white.data))
+    let cli = Cli { root: t.root.clone(), path: t.path.clone() }
+    let imported = cli.call(["media","import",base.clone()])
+    assert imported.text("digest") == white.digest
+    remove(base)
+    let map = extent(256,128).s("name","The mill").s("image",white.digest).n("fogWidth",2).n("fogHeight",2)
+    let pin = point(75,60).s("map","map:mill")
+    let rows = obj().put("session:one",obj().s("name","The crossing")).put("map:mill",map)
+        .put("pin:mill",pin).put("token:mill",pin.n("x",90))
+        .put("fog:mill",obj().s("map","map:mill").s("cells","e"))
+    let versions = t.cli("campaign.edit",seed_edit(t.binding,"town",rows)).get("versions")
+    mill_source(mut t,mut versions,"source:red",asset(16,16,"ff0000"),16,16)
+    mill_source(mut t,mut versions,"source:blue",asset(32,4,"0000ff"),32,4)
+    mill_commit(mut t,mut versions,"layer.create","roads",mill_layer("layer:roads","artwork","Roads"))
+    mill_commit(mut t,mut versions,"layer.create","mill",mill_layer("layer:mill","artwork","Watermill"))
+    let spare = mill_layer("layer:a","artwork","Stalls")
+    mill_commit(mut t,mut versions,"layer.create","left",spare.s("after","layer:roads"))
+    mill_commit(mut t,mut versions,"layer.create","right",spare.s("id","layer:b").s("after","layer:a"))
+    let red = on_mill("placement:red").s("parent","layer:mill").s("source","source:red").merge(point(8,8))
+    let blue = on_mill("placement:blue").s("parent","layer:roads").s("source","source:blue").merge(point(0,12))
+    mill_commit(mut t,mut versions,"placement.place","red",red)
+    mill_commit(mut t,mut versions,"placement.place","blue",blue)
+    mill_commit(mut t,mut versions,"layer.lock","lock",on_mill("layer:roads"))
+    assert t.data.get("state.head").text("revision") == "10"
+    versions
+}
+
+priv fn mill_turn(mut t: Trial, action: str, target: str, revision: str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let method = "history.$action"
+    let key = "$action-order"
+    let request = reversal(t,key,target)
+    let receipt = t.cli(method,request)
+    assert receipt.text("revision") == revision && receipt.text("key") == key
+    history_replay(mut t,method,request,receipt)
+    event("mill-commit",receipt.s("method",method))
+}
+
+// Reorder versions the moved identity as well as its parent. The order
+// in the stack is the only body change, including across both reversals.
+priv fn mill_snapshot(before: J, revision: str, children: J) -> J {
+    let stack = before.get("stack:mill")
+    let order = stack.get("body").put("children",children)
+    before.put("stack:mill",stack.s("version",revision).put("body",order))
+        .put("layer:mill",before.get("layer:mill").s("version",revision))
+}
+
+priv fn mill_frame(mut t: Trial, step: str, revision: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.control.get("window.$step") == obj()
+    let item = obj().s("frame","mill-$step").s("revision",revision).n("pixelWidth",1180).n("pixelHeight",760)
+    event("gm-interaction",gm_frame(item))
+}
+
+// J1-M.10 and J2-M.7. All four appearances are sampled from the actual
+// private Rune frame with the same note open and its input still unsaved.
+priv fn mill_window_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = prepare(root,.Lab,false)
+    t.window_probe = true
+    t.launch()
+    let versions = mill_records(mut t)
+    let before = t.snapshot()
+    let expected = words(["layer:mill","layer:roads","layer:a","layer:b"])
+    assert before.get("stack:mill").get("body").get("children") == expected
+    mill_frame(mut t,"mill","10")
+    let locked = art_request(t,versions,"locked",on_mill("placement:blue").merge(point(1,12)),["layer:roads","source:blue"])
+    let _ = t.refuse("placement.move",locked,"access.denied")
+    assert t.snapshot() == before
+    mill_commit(mut t,mut versions,"layer.reorder","order",on_mill("layer:mill").s("after","layer:roads"))
+    let after = t.snapshot()
+    let changed = words(["layer:roads","layer:mill","layer:a","layer:b"])
+    assert after == mill_snapshot(before,"11",changed)
+    mill_frame(mut t,"order","11")
+    mill_turn(mut t,"undo","order","12")
+    let restored = t.snapshot()
+    assert restored == mill_snapshot(before,"12",expected)
+    mill_frame(mut t,"undo","12")
+    mill_turn(mut t,"redo","undo-order","13")
+    let final = t.snapshot()
+    assert final == mill_snapshot(before,"13",changed)
+    mill_frame(mut t,"redo","13")
+    mill_frame(mut t,"cancel","13")
+    assert t.snapshot() == final
+    mill_frame(mut t,"above","14")
+    assert t.snapshot() == mill_snapshot(before,"14",expected)
+    mill_frame(mut t,"below","15")
+    let below = mill_snapshot(before,"15",changed)
+    assert t.snapshot() == below
+    let layer = below.get("layer:mill")
+    let body = layer.get("body")
+    let saved = below.clone()
+    for step in ["hidden","shown","locked","refused","unlocked"] {
+        let revision = match step {
+            "hidden" => "16"
+            "shown" => "17"
+            "locked" | "refused" => "18"
+            _ => "19"
+        }
+        mill_frame(mut t,step,revision)
+        let state = body.put("shown",flag(step != "hidden")).put("locked",flag(step == "locked" || step == "refused"))
+        saved = below.put("layer:mill",layer.s("version",revision).put("body",state))
+        assert t.snapshot() == saved
+    }
+    mill_frame(mut t,"moved","20")
+    let red = saved.get("placement:red")
+    let moved = saved.put("placement:red",red.s("version","20").put("body",red.get("body").n("x",16)))
+    assert t.snapshot() == moved
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == moved
+    assert t.data.get("history.status") == empty_history()
+    assert t.stop().is_empty()
+}

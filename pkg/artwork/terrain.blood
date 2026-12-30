@@ -1,0 +1,114 @@
+namespace artwork;
+
+@inline
+priv fn mix(t: u64, p: u64, b: u64) -> u64 {
+    (t * b + p * (65535 - b) + 32767) / 65535
+}
+
+@inline
+priv fn repeat_sample(source: Source, texture: [u8], x: u64, y: u64, coverage: u64, p: Linear) -> Linear {
+    let index = (y % source.height) * source.width + x % source.width
+    let at = source.offset + index * source.channels
+    let alpha = if source.channels == 3 { 65535u64 } else { texture[at + 3].to_u64() * 257 }
+    let b = (coverage * alpha + 32767) / 65535
+    // Paint from straight linear RGB. Premultiplying a texel first would
+    // introduce an additional rounding before the final weighted sum.
+    Linear {
+        r: mix(linear(texture[at]), p.r, b),
+        g: mix(linear(texture[at + 1]), p.g, b),
+        b: mix(linear(texture[at + 2]), p.b, b),
+        a: mix(65535, p.a, b),
+    }
+}
+
+priv fn texture_header(brush: maps.PaintStroke, texture: [u8]) -> Option<Source> fails { contract.Problem } {
+    if brush.source.is_empty() != texture.is_empty() { fail invalid() }
+    if texture.is_empty() { return .None }
+    .Some(inspect(texture)?)
+}
+
+priv fn apply_mask(tile: maps.Tile, original: [u8], source: Option<Source>, texture: [u8],
+    mask: Vec<u16>) -> Vec<u8> fails { contract.Problem } {
+    maps.check_extent(tile)?
+    if mask.len() != tile.width * tile.height { fail invalid() }
+    if !original.is_empty() { maps.validate_tile(tile, original)? }
+    let bytes: Vec<u8> = Vec.with_capacity(maps.TILE_HEADER + 8 * mask.len())
+    bytes.push_str(maps.TILE_TAG)
+    bytes.push(tile.width.to_u8())
+    bytes.push(tile.height.to_u8())
+    for i in 0..mask.len() {
+        let p = if original.is_empty() {
+            Linear { r: 0, g: 0, b: 0, a: 0 }
+        } else { tile_pixel(original, i) }
+        let amount = mask[i].to_u64()
+        let pixel = if amount == 0 { p } else if source is .Some(header) {
+            let x = tile.x * maps.TILE_SIDE + i % tile.width
+            let y = tile.y * maps.TILE_SIDE + i / tile.width
+            repeat_sample(header, texture, x, y, amount, p)
+        } else {
+            scale(p, 65535 - amount)
+        }
+        bytes.push_u16_be(pixel.r.to_u16())
+        bytes.push_u16_be(pixel.g.to_u16())
+        bytes.push_u16_be(pixel.b.to_u16())
+        bytes.push_u16_be(pixel.a.to_u16())
+    }
+    bytes
+}
+
+pub fn blend_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], texture: [u8],
+    mask: Vec<u16>) -> Vec<u8> fails { contract.Problem } {
+    apply_mask(tile, original, texture_header(brush, texture)?, texture, mask)?
+}
+
+/// The private GM preview already checked each immutable asset on admission.
+/// Recheck its layout locally without scanning an entire RGBA image per tile.
+pub fn preview_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], texture: [u8],
+    mask: Vec<u16>) -> Vec<u8> fails { contract.Problem } {
+    if texture.len() < 16 || !std.bytes.eq(texture[0..8], contract.RGBA_TAG) {
+        return blend_tile(brush, tile, original, texture, mask)?
+    }
+    if brush.source.is_empty() { fail invalid() }
+    let width = std.bytes.load_u32_be(texture, 8).to_u64()
+    let height = std.bytes.load_u32_be(texture, 12).to_u64()
+    dimensions(width, height)?
+    let source = cached_source(texture, width, height)?
+    apply_mask(tile, original, .Some(source), texture, mask)?
+}
+
+pub fn paint_tile(brush: maps.PaintStroke, tile: maps.Tile, original: [u8], texture: [u8])
+    -> Vec<u8> fails { contract.Problem } {
+    let mask: Vec<u16> = []
+    trace(mut mask, brush, tile, 0)?
+    blend_tile(brush, tile, original, texture, mask)?
+}
+
+/// The owner captures a bounded immutable region. Inspect a possibly
+/// map-sized texture once and return changed tiles only. An empty buffer
+/// marks an actual transition to a transparent tile.
+pub fn paint_tiles(brush: maps.PaintStroke, work: maps.Footprint, originals: Map<str, Vec<u8>>,
+    texture: [u8]) -> Map<str, Vec<u8>> fails { contract.Problem } {
+    let source = texture_header(brush, texture)?
+    let changed: Map<str, Vec<u8>> = Map.new()
+    for tile in work.tiles {
+        let id = maps.tile_id(tile.leaf, tile.x, tile.y)
+        let mask: Vec<u16> = []
+        trace(mut mask, brush, tile, 0)?
+        let .Some(original) = originals.get_view(id) else { fail invalid() }
+        let bytes = apply_mask(tile, original.view_of(), source, texture, mask)?
+        if std.bytes.eq(bytes, original.view_of()) { continue }
+        let painted = false
+        for i in maps.TILE_HEADER..bytes.len() {
+            if bytes[i] != 0 {
+                painted = true
+                break
+            }
+        }
+        if painted {
+            changed.insert(id, move bytes)
+        } else if !original.is_empty() {
+            changed.insert(id, [])
+        }
+    }
+    changed
+}

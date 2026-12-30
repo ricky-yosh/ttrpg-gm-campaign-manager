@@ -1,0 +1,89 @@
+namespace trial;
+
+// Independent golden map. A four-unit grid starts at (1,1). The midpoint
+// tie belongs to x=7. A square radius-one sweep across cells 0..2 on the
+// top edge opens exactly the first eight bits of this 4x4 mask.
+priv fn edge_rows() -> J {
+    let map = extent(16,16).s("name","Bridge").n("gridSize",4).n("originX",1).n("originY",1)
+        .n("fogWidth",4).n("fogHeight",4).put("snap",flag(true))
+    let token = point(3,3).s("map","map:m").s("label","Hero")
+    let fog = obj().s("map","map:m")
+    obj().put("map:m",map).put("token:t",token).put("fog:f",fog)
+}
+
+priv fn edge_observe(mut t: Trial, before: J, target: str, value: J, method: str, revision: u64) -> (J,str)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let after = t.state()
+    let rows = before.get("rows")
+    let prior = rows.get(target)
+    let saved = prior.s("version","$revision").put("body",value)
+    assert after.get("head") == before.get("head").s("revision","$revision")
+    assert after.get("rows") == rows.put(target,saved)
+    let groups = after.get("activity").get("groups").list()
+    let last = groups.len()-1
+    assert array(groups.slice(0,last)) == before.get("activity").get("groups")
+    let entry = groups[last]
+    let key = entry.text("key")
+    assert !key.is_empty() && entry.text("origin") == "gm" && entry.text("actor") == "human"
+    assert entry.text("method") == method && entry.text("revision") == "$revision"
+    let changes = entry.get("changes")
+    assert changes.len() == 1 && changes.at(0).get("before") == prior && changes.at(0).get("after") == saved
+    assert journal_since(mut t,revision-1,revision,false) == array([entry.clone()])
+    t.data.deny("receipt.get",by_key(key),"access.denied")
+    event("edge-owner",entry.only(["origin","method","revision"]).put("saved",saved))
+    (after,key)
+}
+
+priv fn edge_trial(root: str, name: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    let t = start_trial(root,.Lab,false)
+    assert t.cli("campaign.edit",seed_edit(t.binding,"seed",edge_rows())).text("revision") == "1"
+    let initial = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    let start = t.state()
+    assert start.get("rows") == initial && start.get("stacks") == empty_history()
+    let token = initial.get("token:t").get("body")
+    let fog = initial.get("fog:f").get("body")
+    let moved = token.n("x",7)
+    let opened = fog.s("cells","ff00")
+    let steps = ["token","undo-token","redo-token","fog","undo-fog","redo-fog"]
+    let bodies = [moved.clone(),token,moved,opened.clone(),fog,opened]
+    let state = start.clone()
+    let base = ""
+    for i in 0..steps.len() {
+        let stage = steps[i]
+        let result = t.control.get(if i == 0 { "window.$name" } else { "window.edge-$stage" })
+        let first = i < 3
+        let target = if first { "token:t" } else { "fog:f" }
+        let method = if i%3 == 1 { "history.undo" } else if i%3 == 2 { "history.redo" }
+            else if first { "token.move" } else { "fog.edit" }
+        let (after,key) = edge_observe(mut t,state,target,bodies[i],method,i+2)
+        let undo: Vec<str> = []
+        let redo: Vec<str> = []
+        if !first { undo.push(base.clone()) }
+        if i%3 == 1 { redo.push(key.clone()) } else { undo.push(key.clone()) }
+        if i == 2 { base = key.clone() }
+        assert after.get("stacks") == stacks(undo,redo)
+        let frames: Vec<str> = if i == 0 { if name.ends_with("-burst") { ["tie","token"] } else { ["left","tie","token"] } }
+            else if i == 3 { ["brush","fog"] } else { [stage.clone()] }
+        assert result.len() == frames.len()
+        for n in 0..frames.len() {
+            let item = result.at(n)
+            let frame = frames[n]
+            let preview = frame == "left" || frame == "tie" || frame == "brush"
+            assert item.text("frame") == "$name-$frame"
+            assert item.num("cursor") == (if preview { i+1 } else { i+2 })
+            assert item.num("pixelWidth") == 1180 && item.num("pixelHeight") == 760
+            event("gm-interaction",gm_frame(item))
+        }
+        state = move after
+    }
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.state() == state.put("stacks",empty_history())
+    assert t.stop().is_empty()
+}

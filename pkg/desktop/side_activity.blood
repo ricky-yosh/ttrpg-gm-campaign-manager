@@ -1,0 +1,208 @@
+namespace desktop;
+
+// An ordinary private Records or Map editor may invoke its home workspace's
+// inline panel. It never inherits a panel or a query from another workspace.
+priv fn workspace_host(s: State, t: Ticket, space: u64) -> bool {
+    if t.host <= 1 || t.editor == 0 || ticket(s, t.host, t.editor) != t { return false }
+    let .Some(h) = host_at(s.hosts, t.host) else { return false }
+    if h.editor != t.editor || (h.phase != .Mounted && h.phase != .Returning) { return false }
+    for d in s.layout.tree.detached {
+        if d.host == t.host && d.tab.editor == t.editor && d.space == space { return true }
+    }
+    false
+}
+
+// A return can still fail. Keep the original owner until the detached
+// mount actually goes away, including during a pending Save.
+priv fn reconcile_panel(mut s: State) {
+    let owner = s.panelOwner
+    if s.space != s.layout.tree.current || owner.host <= 1 || workspace_host(s, owner, s.space) { return }
+    s.panelOwner = Ticket {}
+    s.hosts.activityFocus = .None
+    if gmactivity.replay_editor(s.activity) == .Some(owner.editor) { end_replay(mut s) }
+}
+
+// Restoring a pruned split checks the destination workspace, including
+// its pinned history if that panel will now share the primary window.
+priv fn returning_panel(s: State, editor: u64) -> bool {
+    for d in s.layout.tree.detached {
+        if d.tab.editor != editor { continue }
+        if d.space == s.space {
+            return s.c.panel.open && (s.panelOwner.editor == editor || !workspace_host(s, s.panelOwner, d.space))
+        }
+        if s.panels.get_view(d.space) is .Some(saved) {
+            return saved.panel.open && (saved.owner.editor == editor || !workspace_host(s, saved.owner, d.space))
+        }
+        return false
+    }
+    panel(s)
+}
+
+priv fn side_commands(s: State, t: Ticket) -> bool {
+    if s.space != s.layout.tree.current || !workspace_host(s, t, s.space) || !accepts(s, t) ||
+        !s.ctrl.trusted || s.c.shielded || s.c.isolated { return false }
+    if t.editor == s.active { return !s.unavailable && (s.tab == .Records || s.tab == .Map) }
+    let .Some(e) = s.editors.get_view(t.editor) else { return false }
+    !e.unavailable && (e.tab == .Records || e.tab == .Map)
+}
+
+// Follow has one command target. A detached editor cannot move or
+// replace the primary query or its cue while the GM writes elsewhere.
+priv fn command_host(s: State) -> u64 {
+    let host = gmlayout.host(s.layout, s.active)
+    if host > 1 && side_commands(s, ticket(s, host, s.active)) { return host }
+    1
+}
+
+priv fn activity_host(s: State) -> u64 {
+    if s.panelOwner.host == 0 { 1 } else { s.panelOwner.host }
+}
+
+priv fn has_panel(s: State, t: Ticket) -> bool {
+    if t.host == 1 { return t.editor == 0 && panel(s) }
+    s.c.panel.open && s.panelOwner == t && side_commands(s, t)
+}
+
+priv fn activity_action(m: gmactivity.Msg) -> bool {
+    m is .Pin(_) || m is .Close || m is .Filter(_) || m is .Inspect { .. } ||
+        m is .Replay { .. } || m is .Dismiss || m is .DismissRecovery { .. } || m is .Back ||
+        m is .Follow(_) || m is .Reduced(_)
+}
+
+// Native focus requests run after dispatch, when Runner and routing are
+// available. Never follow one across a remount or a workspace change.
+@derive(Copy)
+priv struct PanelFocus {
+    space: u64,
+    origin: Ticket,
+    target: Ticket,
+}
+
+priv fn focus_allowed(s: State, request: PanelFocus) -> bool {
+    let origin = request.origin
+    let target = request.target
+    s.safe && s.ctrl.trusted && !s.c.shielded && !s.c.isolated && client.ready(s.c) &&
+        s.space == request.space && s.layout.tree.current == request.space && !layout_composing(s) &&
+        s.table.motion.tool.is_empty() &&
+        origin.host != target.host && accepts(s, origin) && accepts(s, target) && has_panel(s, target) &&
+        ((origin.host == 1 && origin.editor == 0 && s.active == gmlayout.active(s.layout)) ||
+            (s.active == origin.editor && side_commands(s, origin)))
+}
+
+priv fn focus_activity(mut s: State, mut r: ui.app.Runner<u64, Msg>)
+    needs { ui.WindowHost, routing.Native } {
+    let .Some(request) = s.hosts.activityFocus.take() else { return }
+    if !focus_allowed(s, request) || !routing.guard() ||
+        !origin_available(s, request.origin) || !origin_available(s, request.target) { return }
+    focus_verified_panel(mut s, mut r, request.target)
+}
+
+// Both private handles have just been verified as live, visible and
+// contained on GM displays. Require the same mounted Rune scene too.
+priv fn focus_verified_panel(mut s: State, mut r: ui.app.Runner<u64, Msg>, t: Ticket) needs { ui.WindowHost } {
+    if !accepts(s, t) || !has_panel(s, t) { return }
+    let field = gmactivity.focus_id(activity_parent(s.space))
+    let .Some(h) = host_at(s.hosts, t.host) else { return }
+    if h.handle == 0 { return }
+    let .Some(index) = r.find_slot(t.host) else { return }
+    let slot = r.take_slot(index)
+    if move slot is .Some(w) {
+        defer r.restore_slot(index, move w)
+        if w.sh.host_handle() != h.handle || w.session.scene.eph.preedit.is_some() ||
+            w.session.scene.control(field).is_none() { return }
+        // For an already visible standard Rune window this orders it
+        // front and makes it key.
+        w.sh.set_visible(true)
+    } else { return }
+    let _ = r.send(mut s, t.host, .Host(.Focus(field)), on)
+}
+
+priv fn open_activity(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    reconcile_panel(mut s)
+    let t = s.hosts.dispatch
+    let owner = if t.host > 1 { t } else { Ticket {} }
+    s.hosts.activityFocus = .None
+    if s.c.panel.open && s.panelOwner != owner {
+        let target = if s.panelOwner.host == 0 { ticket(s, 1, 0) } else { s.panelOwner }
+        let request = PanelFocus { space:s.space, origin:t, target }
+        if focus_allowed(s, request) { s.hosts.activityFocus = .Some(request) }
+        return
+    }
+    if !client.command(mut s.c, "Agent Activity") { return }
+    if owner != s.panelOwner { gmactivity.stop_replay(mut s.activity) }
+    s.panelOwner = owner
+    cmds.focus(gmactivity.focus_id(activity_parent(s.space)))
+}
+
+priv fn side_command(query: ui.TextField) -> bool {
+    let q = std.text.lower(query.value.trim())
+    !q.is_empty() && "agent activity".contains(q)
+}
+
+priv fn run_side(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    let t = s.hosts.dispatch
+    if !side_commands(s, t) || layout_composing(s) { return }
+    let .Some(query) = s.hosts.queries.get_view(t.editor) else { return }
+    if !side_command(query) { s.notice = "No matching command"; return }
+    let _ = s.hosts.queries.remove(t.editor)
+    open_activity(mut s, mut cmds)
+}
+
+priv fn side_toolbar(s: State, t: Ticket, width: f32, mut v: ui.View<Msg>) {
+    let theme = layout_theme(s)
+    let query = s.hosts.queries.lookup(t.editor) ?? ui.TextField {}
+    let matched = side_command(query)
+    let quiet = s.active == t.editor && s.ctx.frame.quiet
+    v.row("toolbar", ui.Box.row(theme.gap).with_h(.Fixed { pt:chrome_bar(theme) })) { mut row =>
+        row.key(.Char { ch:'k' }, ui.Mods { cmd:true }, .Find)
+        gmstyle.field(mut row, theme, "search", "Find command  ⌘K", query) { move change => .Query(move change) }
+        row.on_key(.Enter, ui.Mods {}, .Run)
+        // Reserve the same slot before, during and after a cue so a new
+        // committed change cannot resize the search field under the caret.
+        let name = command_label(if matched { "Agent Activity" } else { "" }, quiet)
+        let wide = width >= 640.0 * theme.scale
+        let label = if !matched && !quiet { layout_title(s, t.editor) }
+            else if wide { name.clone() } else if matched { "Activity" } else { "Recent" }
+        let slot = if wide { 224.0 * theme.scale } else { 88.0 * theme.scale }
+        gmstyle.action(mut row, theme, "cue", label, gmstyle.Control {
+            role: if quiet { .Active } else { .Command }, w:.Fixed { pt:slot }, h:.Fixed { pt:theme.control }, name,
+        }, if matched { .Run } else if quiet { .Recent } else { .Find })
+        if !(s.arrange.panel is .Dock(editor) && editor == t.editor) { layout_dock_bar(s, t.editor, mut row) }
+    }
+}
+
+@derive(Copy)
+priv struct SideArea {
+    editor: gmlayout.Rect,
+    history: f32 = 0.0,
+    gap: f32 = 0.0,
+}
+
+priv fn side_area(s: State, h: Host) -> SideArea {
+    let owner = ticket(s, h.id, h.editor)
+    let theme = layout_theme(s)
+    let w = std.num.max(1.0, h.info.w - 24.0)
+    let overhead: f32 = 156.0
+    if side_commands(s, owner) {
+        // Root padding, two gaps, safety row and the search/dock toolbar.
+        overhead = 76.0 + chrome_bar(theme)
+        if map_return(s, h.id, h.editor) { overhead += theme.control + 8.0 }
+        if s.arrange.panel is .Dock(editor) && editor == h.editor { overhead += 3.0 * (theme.control + 8.0) }
+        if has_notice(s) { overhead += 34.0 }
+    }
+    let area = SideArea { editor:gmlayout.Rect { w, h:std.num.max(1.0, h.info.h - overhead) } }
+    if has_panel(s, owner) {
+        area.history = std.num.min(346.0 * theme.scale, w * 0.42)
+        area.gap = theme.gap
+        area.editor.w = std.num.max(1.0, w - area.history - area.gap)
+    }
+    area
+}
+
+priv fn side_panel(s: State, side: SideArea, mut layer: ui.View<Msg>) {
+    if side.history == 0.0 { return }
+    let box = ui.Box.fill().with_pad(ui.Insets { left:side.editor.w + side.gap })
+    layer.col_at("history", s.space, box) { mut body =>
+        activity_content(s, mut body)
+    }
+}

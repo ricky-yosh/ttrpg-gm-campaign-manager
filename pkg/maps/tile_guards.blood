@@ -1,0 +1,63 @@
+namespace maps;
+
+pub fn tile_links(row: contract.Row) -> Map<str, Vec<str>> fails { contract.Problem } {
+    let tile = decode<Tile>(row.body)?
+    let links: Map<str, Vec<str>> = Map.new()
+    links.insert("map", [tile.map])
+    links.insert("leaf", [tile.leaf])
+    links.insert("sources", tile.sources)
+    links
+}
+
+/// Row identity is the uniqueness constraint on (leaf, x, y). Require
+/// canonical clipped dimensions and an ordered set of immutable source IDs.
+/// The model checks all links for existence before validating this relation.
+pub fn validate_tiles(rows: Map<str, contract.Row>) fails { contract.Problem } {
+    for row in rows.values_view() {
+        if !row.id.starts_with("tile:") || row.body == "null" { continue }
+        let tile = decode<Tile>(row.body)?
+        check_extent(tile)?
+        let m = geometry(rows, tile.map)?
+        let .Some(target) = rows.get_view(tile.leaf) else { fail invalid() }
+        let leaf = decode<Layer>(target.body)?
+        let x = TILE_SIDE * tile.x
+        let y = TILE_SIDE * tile.y
+        if row.id != tile_id(tile.leaf, tile.x, tile.y) || leaf.kind != "terrain" || leaf.map != tile.map ||
+            x >= m.width || y >= m.height || tile.width != std.num.min(TILE_SIDE, m.width - x) ||
+            tile.height != std.num.min(TILE_SIDE, m.height - y) || tile.digest.len() != 64 ||
+            !std.enc.is_lower_hex(tile.digest) || tile.sources.is_empty() {
+            fail invalid()
+        }
+        for i in 0..tile.sources.len() {
+            if !tile.sources[i].starts_with("source:") ||
+                (i > 0 && std.text.cmp(tile.sources[i - 1], tile.sources[i]) != .Less) { fail invalid() }
+        }
+    }
+}
+
+priv fn guard_source(rows: Map<str, contract.Row>, mut guards: Map<str, str>, id: str) fails { contract.Problem } {
+    if !id.starts_with("source:") { fail invalid() }
+    let .Some(source) = rows.get_view(id) else { fail invalid() }
+    if source.body == "null" { fail invalid() }
+    guards.insert(id.clone(), source.version.clone())
+}
+
+pub fn brush_guards(rows: Map<str, contract.Row>, brush: PaintStroke) -> Map<str, str> fails { contract.Problem } {
+    let guards: Map<str, str> = Map.new()
+    edit_path(rows, brush.map, brush.leaf, "terrain", mut guards)?
+    if !brush.source.is_empty() { guard_source(rows, mut guards, brush.source)? }
+    let m = geometry(rows, brush.map)?
+    let work = footprint(m.width, m.height, brush)?
+    for tile in work.tiles {
+        let id = tile_id(tile.leaf, tile.x, tile.y)
+        if rows.get_view(id) is .Some(row) {
+            guards.insert(id.clone(), row.version.clone())
+            if row.body == "null" { continue }
+            let original = decode<Tile>(row.body)?
+            for source in original.sources { guard_source(rows, mut guards, source)? }
+        } else {
+            guards.insert(id, "0")
+        }
+    }
+    guards
+}

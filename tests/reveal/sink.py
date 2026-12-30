@@ -28,7 +28,7 @@ def wire(packet):
 
 
 def check(events, generation, deadline, pixels=None, frame=0, redraw=True, *,
-          initial=None, width=2, height=2):
+          initial=None, width=2, height=2, hold=None):
     """Only the expected frame (if any) and exact ordered safety leases may occur."""
     assert re.fullmatch("[a-f0-9]{32}", generation)
     index = 0
@@ -47,6 +47,17 @@ def check(events, generation, deadline, pixels=None, frame=0, redraw=True, *,
     if initial is not None:
         assert 0 < initial < deadline
         expect(wire(dict(generation=generation, deadline=initial)))
+        expect(dict(kind="effect", effect="ready", redraw=False))
+        receipt = dict(generation=generation, fence="ready", sequence=0, frame=0, digest="")
+        expect(dict(kind="ack", raw=line(receipt)))
+    if hold is not None:
+        sequence, number, fingerprint = hold
+        limit = events[index]["value"]["deadline"]
+        assert type(limit) is int and 0 < limit <= now() + 2000
+        marker = dict(generation=generation, fence="pause", sequence=sequence)
+        expect(wire(dict(marker, through=number, deadline=limit)))
+        expect(dict(kind="effect", effect="pause", redraw=False))
+        expect(dict(kind="ack", raw=line(dict(marker, frame=number, digest=fingerprint))))
     if pixels is not None:
         assert frame > 0
         fingerprint = digest(pixels, width, height)
@@ -68,9 +79,9 @@ def check(events, generation, deadline, pixels=None, frame=0, redraw=True, *,
     assert len(events) == index, f"{len(events) - index} unexpected player event(s)"
 
 
-def drain(t, pixels=None, frame=0, redraw=True, *, start=False, width=2, height=2):
+def drain(t, pixels=None, frame=0, redraw=True, *, start=False, width=2, height=2, hold=None):
     initial = t.deadline if start else None
     events = t.drain()
     check(events, t.generation, t.deadline, pixels, frame, redraw, initial=initial,
-          width=width, height=height)
+          width=width, height=height, hold=hold)
     return events

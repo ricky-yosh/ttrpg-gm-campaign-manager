@@ -1,0 +1,76 @@
+namespace desktop;
+
+// A visible Mac capture must never pass on a headless surface.
+priv fn walk_surface(w: ui.Window) -> bool { !(w.mode is .Headless) }
+
+priv fn drive_visible(mut driver: ipc.Client, mut channel: ipc.Client, mut link: gmdata.Link, home: str, directory: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let s = initial(home, vault.nonce())
+    let r = ui.app.Runner.open<u64, Msg>()
+    r.font(ui.FACE_USER, gmstyle.document_family(), ui.FACE_BOLD)
+    defer r.close()
+    defer { routing.close() }
+    defer {
+        ipc.abort(mut channel)
+        blank(mut s.table)
+        let _ = r.with_window(1) { mut w =>
+            gmmap.close(mut s.board, mut w)
+            release(mut s.table, mut w)
+        }
+    }
+    r.wake_now()
+    if !r.next(mut s, shell, draw, on) || !r.is_open(1) { fail issue("probe.open") }
+    if !bind_primary(mut s, mut r) || !routing.guard() || routing.target().is_some() { fail issue("probe.private-display") }
+    s.safe = true
+    s.changed = true
+    resize(mut s)
+    let first = wire.parse_request(ipc.read(mut driver, 20000)?)?
+    let phases = if first.method == "window.record-preview" { record_walk() }
+        else if first.method == "window.visit-note" { visit_walk() }
+        else if revising(first.method) { revise_walk(first.method) }
+        else if first.method == "window.group-note" { linked_save_walk() }
+        else if first.method == "window.fields-start" { fields_walk() }
+        else if first.method == "window.notebook-start" { map_note_walk() }
+        else if first.method == "window.history-draft" { reversal_walk() }
+        else if first.method == "window.turn-start" { initiative_walk() }
+        else if first.method == "window.plan-open" { plan_walk() }
+        else if first.method == "window.max-start" { maximize_walk() }
+        else if first.method == "window.space-start" { workspace_walk() }
+        else if first.method == "window.restore-layout" { restart_walk() }
+        else if first.method == "window.art-clean-open" || first.method == "window.art-loss-open" {
+                artwork_walk(first.method == "window.art-loss-open")
+            } else { private_walk() }
+    run_walk(mut driver,mut channel,mut link,mut r,mut s,directory,move first,phases)?
+}
+
+pub fn smoke(path: str) needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native,
+    diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc, std.tasks.Tasks } fails { contract.Problem } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let directory = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? ""
+    if !home.starts_with("/private/tmp/cgm-test-") || !home.contains("/cgm-lab-") ||
+        path != "$home/fixture.campaign" || !directory.contains("/build/evidence/native/run-") {
+        fail issue("cgm_test_gm_visible")
+    }
+    let channel = ipc.channel(3)?
+    defer ipc.close(move channel)
+    let hello = handshake(mut channel)?
+    let driver = ipc.channel(4)?
+    defer ipc.close(move driver)
+    let public = hello.clone()
+    public.proof = ""
+    let id = handshake_step(mut driver, "hello")?
+    ipc.write(mut driver, wire.result(id, std.json.encode(public))?, 1000)?
+    let owner = ipc.sibling("campaign-owner")?
+    gmdata.run(path, owner, hello) { mut link =>
+        drive_visible(mut driver, mut channel, mut link, home, directory) catch {
+            e => {
+                let kind = if e.kind.starts_with("probe.") { e.kind.clone() } else { "probe.failed" }
+                std.sys.write_text("$directory/gm-refusal.txt",kind) catch {
+                    std.sys.IoError { .. } => fail issue("probe.log")
+                }
+                fail e
+            }
+        }
+    }
+}

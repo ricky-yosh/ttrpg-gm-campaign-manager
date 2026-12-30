@@ -88,6 +88,7 @@ priv fn query(mut owner: Owner, session: wire.Session, raw: str) -> str
     needs { vault.Native } fails { contract.Problem } {
     let floor = history.floor(owner.stack, owner.state.cutoff, owner.state.head)
     let current = access(owner.state)?
+    limit_history(mut current, session)
     let page = audit.query(mut owner.registry, raw, query_scope(session), owner.state.journal,
         current, floor, owner.state.head, vault.nonce())?
     std.json.encode(page)
@@ -133,7 +134,14 @@ priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw:
     } else if method == "record.get" || method == "npc.get" {
         let id = decode<Lookup>(raw)?.id
         if method == "npc.get" && !id.starts_with("npc:") { fail contract.Problem { kind: "invalid.params" } }
-        let .Some(row) = owner.state.rows.get_view(id) else { fail contract.Problem { kind: "record.missing" } }
+        check_read(session, owner.state.rows, id, "")?
+        let .Some(row) = owner.state.rows.get_view(id) else {
+            if !wire.full(session) { fail denied() }
+            fail contract.Problem { kind: "record.missing" }
+        }
+        if !wire.full(session) && row.body == "null" { fail denied() }
+        check_links(session, owner.state.rows, row, "")?
+        field_metadata(session, row, "")?
         value = std.json.encode(row)
     }
     if !value.is_empty() && value.len() + sync.ENVELOPE <= owner.streamLimits.frame &&
@@ -145,6 +153,7 @@ priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw:
             .Err(problem) => if problem.kind != "limit.exceeded" { fail problem }
         }
     }
+    if !wire.full(session) { fail contract.Problem { kind: "limit.exceeded" } }
     let stream = owner.streams.remove(session.id) ?? sync.stream()
     // Preserve the connection's serial even after a refused continuation.
     // Reusing it could make an older token valid for a later transfer.
@@ -165,6 +174,11 @@ priv fn read_transfer(mut owner: Owner, session: wire.Session, method: str, raw:
 priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64) -> str
     needs { std.sys.Fs, vault.Native } fails { contract.Problem } {
     if method == "history.query" { return query(mut owner, session, raw)? }
+    if !session.capabilities.contains(contract.operation(method)) { fail denied() }
+    if contract.complete_access(method) && (!wire.full(session) || (method != "roster.get" && !session.capabilities.contains("history.raw"))) {
+        fail denied()
+    }
+    if method == "record.preview" { return preview(owner, session, raw)? }
     if !session.editor || !session.capabilities.contains("state.read") {
         fail contract.Problem { kind: "access.denied" }
     }
@@ -172,20 +186,18 @@ priv fn read(mut owner: Owner, session: wire.Session, method: str, raw: str, now
         "state.watch" | "state.changesSince" | "state.continue" | "state.head" |
         "record.get" | "npc.get" | "activity.list" => read_transfer(mut owner, session, method, raw, nowMs)?,
         "roster.get" => std.json.encode(Roster { members: model.roster(owner.state.rows, decode<Lookup>(raw)?.id)? }),
-        "receipt.get" => {
-            let found = storage.lookup(mut owner.db, decode<ReceiptKey>(raw)?.key)?
-            let receipt: Option<contract.Receipt> = if found is .Some(item) { .Some(item.receipt) } else { .None }
-            std.json.encode(LookupResult { receipt })
-        },
+        "record.version" => row_version(owner, session, raw)?,
+        "record.list" => list_rows(owner, session, raw)?,
+        "record.inspect" => inspect_fields(owner, session, raw)?,
+        "receipt.get" => reconcile(mut owner, session, raw)?,
         "history.status" => {
-            if decode<HistoryFilter>(raw)?.eligibleOnly {
-                return std.json.encode(Stacks {
-                    undo: history.eligible(owner.stack, owner.state.rows, false),
-                    redo: history.eligible(owner.stack, owner.state.rows, true),
-                })
-            }
-            std.json.encode(Stacks { undo: history.keys(owner.stack, false), redo: history.keys(owner.stack, true) })
+            let eligible = decode<HistoryFilter>(raw)?.eligibleOnly
+            std.json.encode(Stacks {
+                undo: visible_stack(owner, session, eligible, false),
+                redo: visible_stack(owner, session, eligible, true),
+            })
         },
+        "media.metadata" => metadata(owner, session, raw)?,
         "media.get" => media_get(owner, raw)?,
         _ => fail contract.Problem { kind: "method.not_found" },
     }

@@ -1,0 +1,52 @@
+namespace contract;
+
+/// For a new local edge only the saved target crosses the socket.
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct PreviewRequest {
+    pub target: str,
+    @std.Json(omit_empty) pub source: str = "",
+    @std.Json(omit_empty) pub relation: str = "",
+    @std.Json(omit_empty) pub expected: str = "",
+}
+
+/// The opaque token has no authority. A full GM watch can also check
+/// its committed cursor. Narrow readers never receive a global revision.
+@derive(std.Json, std.Eq)
+pub struct PreviewValidity {
+    pub token: str,
+    @std.Json(omit_empty) pub revision: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct Preview {
+    pub summary: str = "Record unavailable",
+    pub validity: Option<PreviewValidity> = .None,
+}
+
+pub fn preview_kind(id: str) -> str {
+    let split = id.find(":") ?? 0
+    match id[0..split] {
+        "npc" => "NPC"
+        "faction" => "Faction"
+        "location" => "Location"
+        "item" => "Item"
+        "thread" => "Story thread"
+        "session" => "Session"
+        "note" => "Session note"
+        "encounter" => "Encounter"
+        _ => ""
+    }
+}
+
+pub fn excerpt(text: str, bytes: u64) -> str {
+    if text.len() <= bytes { return text.clone() }
+    if bytes < "…".len() { return "" }
+    let end: u64 = 0
+    while end < text.len() {
+        let next = std.text.next_grapheme(text, end)
+        if next > bytes - "…".len() { break }
+        end = next
+    }
+    "${text[0..end]}…"
+}

@@ -1,0 +1,51 @@
+namespace contract;
+
+/// Only the author and the trusted decision-maker see these receipts.
+@derive(std.Json, std.Eq)
+pub struct ProposalStatus {
+    pub offer: str,
+    pub version: str,
+    pub target: str,
+    pub outcome: str,
+    @std.Json(omit_empty: true) pub key: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProposalSummary {
+    pub offer: str,
+    pub version: str,
+    pub target: str,
+    pub origin: str = "cli",
+    pub actor: str,
+    pub blocked: bool = false,
+}
+
+@derive(std.Json)
+pub struct ProposalPage {
+    pub offers: Vec<ProposalSummary> = [],
+    pub next: str = "",
+}
+
+@derive(std.Json, std.Eq)
+pub struct ProposalField {
+    pub name: str,
+    pub base: str,
+    pub current: str,
+    pub proposed: str,
+    pub result: str,
+    pub shared: bool,
+}
+
+@derive(std.Json)
+pub struct ProposalReview {
+    pub summary: ProposalSummary,
+    pub fields: Vec<ProposalField> = [],
+    pub dependencies: Vec<str> = [],
+    pub effects: Vec<str> = [],
+    pub selected: Vec<str> = [],
+    pub excluded: Vec<str> = [],
+    pub stale: bool = false,
+    pub deleted: bool = false,
+    pub review: str = "",
+    pub digest: str = "",
+}

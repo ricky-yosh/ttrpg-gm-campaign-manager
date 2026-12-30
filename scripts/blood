@@ -6,34 +6,59 @@ unset BLOOD_STD_STORE CDPATH
 # Never let an ambient toolchain override switch compilers after validation.
 export BLOOD_TOOLCHAIN=local
 
-# The v0.0.23 release has a different compiler build for each tested host.
+# Stage 1 omits the build ID on some hosts. Pin the official executable
+# and its complete std-store before invoking even an explicit BLOOD_BIN.
 host=$(uname -sm)
 case "$host" in
-    'Darwin arm64') build=d1b78d0b ;;
-    'Linux aarch64') build=2104e071 ;;
-    'Linux x86_64') build=304e45c1 ;;
+    'Darwin arm64') expected=6eac6e2616b943243f387187e88087b6970b34ff39b8fe3a022da7a678943e4c ;;
+    'Linux aarch64') expected=936ad31d38774c2a0595520ff411731c999f142fa9eb52d14837b4d5b6f400fb ;;
+    'Linux x86_64') expected=3f68acb77e1d9a43b5486577698e82153f030e58bb963581c81e3bb31d1642f6 ;;
     *) echo "No verified Blood build for $host" >&2; exit 1 ;;
 esac
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 compiler=${BLOOD_BIN:-"$root/build/blood/blood"}
 if [ -z "${BLOOD_BIN:-}" ] && [ ! -e "$compiler" ]; then
-    compiler="$HOME/.blood/toolchains/v0.0.23/blood"
+    compiler="$HOME/.blood/toolchains/v0.0.26/blood"
 fi
 case "$compiler" in
     */*) ;;
     *) compiler=$(command -v "$compiler") ;;
 esac
-case "$compiler" in
-    /*) ;;
-    *) compiler="$PWD/$compiler" ;;
-esac
-expected="blood 0.0.23 (#$build, store vintage #ce5d0f30)"
+compiler=$(python3 -I - "$compiler" "$expected" "$host" <<'PYTHON'
+import hashlib
+from pathlib import Path
+import sys
+
+exe = Path(sys.argv[1]).resolve(strict=True)
+root = exe.parent
+store = root / "std-store"
+if store.is_symlink() or not store.is_dir():
+    sys.exit("Expected the bundled Blood std-store")
+# Hash sorted release-relative names, a NUL, then each raw SHA-256.
+manifest = hashlib.sha256()
+files = {"blood": exe}
+for item in store.rglob("*"):
+    if item.is_symlink() or not (item.is_file() or item.is_dir()):
+        sys.exit("Unexpected entry in Blood std-store")
+    if item.is_file():
+        files[item.relative_to(root).as_posix()] = item
+for name, path in sorted(files.items()):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    manifest.update(name.encode() + b"\0" + digest.digest())
+if manifest.hexdigest() != sys.argv[2]:
+    sys.exit(f"Expected the official Blood 0.0.26 compiler and std-store for {sys.argv[3]}")
+print(exe)
+PYTHON
+)
 actual=$("$compiler" --version)
-if [ "$actual" != "$expected" ]; then
-    printf 'Expected %s for %s, got %s\n' "$expected" "$host" "$actual" >&2
-    exit 1
-fi
+case "$actual" in
+    'blood 0.0.26 (store vintage #33f2e756)'|'blood 0.0.26 (#'*', store vintage #33f2e756)') ;;
+    *) echo "Unexpected Blood version for $host: $actual" >&2; exit 1 ;;
+esac
 
 # Trials must fingerprint the same executable this wrapper runs.
 if [ "$#" -eq 1 ] && [ "$1" = --compiler-path ]; then

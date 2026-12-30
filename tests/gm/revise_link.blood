@@ -1,0 +1,69 @@
+namespace desktop;
+
+priv fn revising(method: str) -> bool {
+    method == "window.link-rename" || method == "window.link-unlink" || method == "window.link-delete"
+}
+
+priv fn revise_walk(method: str) -> Vec<WalkPhase> {
+    let name = if method == "window.link-rename" { "link-rename" }
+        else if method == "window.link-unlink" { "link-unlink" } else { "link-delete" }
+    let records = records_root()
+    let body = records.child("session:twelve").child("body")
+    let link = body.child("link/npc:mara").child("record").child("action")
+    [
+        WalkPhase { name:name.clone(), actions:[
+            .Until(1), .Click(records.child("browser").child("index").child("session:twelve").child("action")),
+            .Click(body.child("text").child("line/0")), .Type("Wait here"), .Capture("$name-note"),
+            .Hover(link), .Capture("$name-card"),
+        ] },
+        WalkPhase { name:"link-changed", actions:[
+            .Until(2), .Capture("$name-update"), .Type("."), .Capture("$name-typed"),
+        ] },
+    ]
+}
+
+priv fn revise_card(name: str) -> bool {
+    name.ends_with("-card") || name == "link-rename-update" || name == "link-rename-typed"
+}
+
+priv fn revise_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    let before = name.ends_with("-note") || name.ends_with("-card")
+    let renamed = name.starts_with("link-rename")
+    let typed = name.ends_with("-typed")
+    let body = records_root().child("session:twelve").child("body")
+    let .Some(draft) = client.draft(s.c,4,"session:twelve") else { return false }
+    if !s.typing || sample.focus != body.child("text").child("line/0").bits || !sample.windowFocused ||
+        gmforms.selected(s.forms) != "session:twelve" || s.tab != .Records || s.active != 4 ||
+        sample.draftCount != 1 || sample.player != "stopped" || s.c.cache.cursor != (if before { 1 } else { 2 }) ||
+        draft.base.version != "1" || draft.incoming.is_some() != (!before && !renamed) ||
+        !draft.local.contains(if typed { "Wait here." } else { "Wait here" }) ||
+        sample.caret != (if typed { 10 } else { 9 }) || sample.anchor != sample.caret { return false }
+    if draft.incoming is .Some(row) && (row.version != "2" || row.body.contains("npc:mara")) { return false }
+    if revise_card(name) {
+        let title = if before { "Mara Venn" } else { "Mara River" }
+        return gmforms.card_node(s.forms) == body.child("link/npc:mara").child("record").child("action") &&
+            gmforms.card_text(s.forms,s.c) == "GM only · NPC\n$title\nMiller"
+    }
+    !gmforms.has_preview(s.forms) && gmforms.card_text(s.forms,s.c).is_empty()
+}
+
+priv fn revise_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let body = records_root().child("session:twelve").child("body")
+    let trigger = body.child("link/npc:mara").child("record").child("action")
+    let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+    let text = scene.a11y.speak(trigger)
+    if scene.rect_of(card).is_some() != revise_card(name) { fail issue("probe.summary-$name") }
+    if name.ends_with("-note") || name.ends_with("-card") {
+        if !text.contains("Mara Venn") || scene.control(trigger).is_none() { fail issue("probe.old-$name") }
+    } else if name.starts_with("link-rename") {
+        if text.contains("Venn") || !text.contains("Mara River") || scene.control(trigger).is_none() {
+            fail issue("probe.renamed-$name")
+        }
+    } else {
+        if !text.contains("Record unavailable") || text.contains("Mara") || text.contains("Miller") ||
+            scene.control(trigger).is_some() { fail issue("probe.removed-$name") }
+        let .Some(node) = scene.a11y.node(trigger) else { fail issue("probe.absent-$name") }
+        if (node.flags & ui.DISABLED) == 0 { fail issue("probe.enabled-$name") }
+    }
+}

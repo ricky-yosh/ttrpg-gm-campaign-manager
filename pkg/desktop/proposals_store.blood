@@ -1,0 +1,84 @@
+namespace desktop;
+
+/// A crash can strand a decision on an inherited stream that will never
+/// reconnect. Remember only the receipt query under the private state root.
+/// This file cannot authorize a call, carry review values, or replay a write.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct DecisionMarker {
+    scope: str,
+    key: str,
+    accepted: bool,
+}
+
+priv fn decision_read(dir: std.os.DirFd, name: str, scope: str) -> Option<DecisionMarker>
+    needs { std.os.Libc } fails { std.os.Errno } {
+    let .Some(raw) = marker_read(dir, name)? else { return .None }
+    let bad = std.os.Errno { code: std.os.EINVAL }
+    let marker = std.json.decode<DecisionMarker>(raw) catch { std.json.Bad { .. } => fail bad }
+    if marker.scope != scope || marker.key.is_empty() || marker.key.len() > 128 ||
+        std.json.encode(marker) != raw { fail bad }
+    .Some(move marker)
+}
+
+/// Lock the private directory only while exchanging a small local marker.
+/// A second instance must never replace an outstanding operation's key.
+priv fn decision_exchange(mut s: State, scope: str, initial: bool)
+    needs { std.sys.Env, std.os.Libc, vault.Native } fails { std.os.Errno } {
+    let dir = marker_dir()?
+    defer std.os.DirFd.close_quiet(move dir)
+    let name = "decision-$scope.json"
+    let prior = decision_read(dir, name, scope)?
+    if initial {
+        s.proposals.scope = scope.clone()
+        let .Some(marker) = prior else { return }
+        let command = ProposalCommand { campaign: s.ctx.campaign.clone(), epoch: s.ctx.epoch.clone(),
+            key: marker.key.clone(), offer: "", version: "" }
+        s.proposals.stored = marker.key.clone()
+        s.proposals.pending = .Some(ProposalDecision { command, target: "", dependencies: [],
+            accepted: marker.accepted, phase: .Unconfirmed, lookup: true })
+        s.notice = "Unconfirmed · Checking the previous decision."
+        s.changed = true
+        return
+    }
+    if s.proposals.pending is .Some(d) {
+        if prior.is_some() || d.phase != .Queued { fail std.os.Errno { code: std.os.EINVAL } }
+        marker_write(dir, name, std.json.encode(DecisionMarker {
+            scope: scope.clone(), key: d.command.key.clone(), accepted: d.accepted,
+        }))?
+        s.proposals.stored = d.command.key.clone()
+        return
+    }
+    if prior is .Some(marker) {
+        if marker.key != s.proposals.stored { fail std.os.Errno { code: std.os.EINVAL } }
+        marker_delete(dir, name)?
+    }
+    s.proposals.stored = ""
+}
+
+/// Called after layout_service establishes the authenticated package scope.
+/// installation() includes the OS account. Owner policy is checked independently
+/// on each proposal.receipt call, including after an ordinary data reconnect.
+priv fn proposal_service(mut s: State) needs { std.sys.Env, std.os.Libc, vault.Native, diagnostics.Log } {
+    if !proposal_online(s) || !client.ready(s.c) || s.layoutScope.is_empty() || s.proposals.storeBlocked { return }
+    let initial = s.proposals.scope.is_empty()
+    if !initial && s.proposals.stored.is_empty() == s.proposals.pending.is_none() { return }
+    let scope = if initial {
+        let installation = diagnostics.installation(vault.nonce()) catch {
+            contract.Problem { .. } => { proposal_store_error(mut s); return }
+        }
+        vault.digest(std.json.encode<Vec<str>>([s.layoutScope.clone(), installation, "gm"]))
+    } else { s.proposals.scope.clone() }
+    decision_exchange(mut s, scope, initial) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN && code != std.os.EINTR { proposal_store_error(mut s) }
+        }
+    }
+}
+
+priv fn proposal_store_error(mut s: State) {
+    proposal_close(mut s.proposals)
+    s.proposals.storeBlocked = true
+    s.notice = "Decision recovery unavailable. Reopen before deciding proposals."
+    s.changed = true
+}

@@ -1,0 +1,104 @@
+namespace artwork
+
+priv const PORTRAIT_HEIGHT: u64 = 600
+priv const PORTRAIT_GROUND: [u8; 3] = [16, 40, 35]
+priv const PORTRAIT_INK: [u8; 3] = [255, 244, 222]
+
+/// Centre a complete, single line. Refuse invisible, wrapped or unsupported
+/// text. The mask contains glyph coverage only, never attributed content.
+priv fn caption_line(mut image: Raster, text: str) needs { Native } fails { contract.Problem } {
+    if text.len() > 4096 || text.trim() != text { fail denied() }
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || (c >= 0x2028 && c <= 0x202f) ||
+            (c >= 0x2066 && c <= 0x2069) || c == 0x200e || c == 0x200f { fail denied() }
+    }
+    let mask: Vec<u8> = Vec.filled(WIDTH * HEIGHT, 0)
+    let result = Native.mask(text, WIDTH, HEIGHT, 1, mut mask)
+    if result == -1 {
+        if text.len() > (WIDTH - 96) / 24 { fail limit() }
+        ascii(text, mut mask)?
+    } else if result != 1 { fail denied() }
+    let left = WIDTH
+    let right: u64 = 0
+    let top = HEIGHT
+    let bottom: u64 = 0
+    for i in 0..mask.len() {
+        if mask[i] == 0 { continue }
+        left = std.num.min(left, i % WIDTH)
+        right = std.num.max(right, i % WIDTH + 1)
+        top = std.num.min(top, i / WIDTH)
+        bottom = std.num.max(bottom, i / WIDTH + 1)
+    }
+    if left == WIDTH || top == HEIGHT || bottom - top > 54 { fail denied() }
+    let x0 = (WIDTH - (right - left)) / 2
+    let y0 = PORTRAIT_HEIGHT - 48 - (bottom - top) / 2
+    for y in top..bottom {
+        for x in left..right {
+            let coverage = mask[y * WIDTH + x].to_u64()
+            let pos = 3 * ((y0 + y - top) * WIDTH + x0 + x - left)
+            for ch in 0..3 {
+                let sample = PORTRAIT_GROUND[ch].to_u64() * (255 - coverage) + PORTRAIT_INK[ch].to_u64() * coverage
+                image.rgb[pos + ch] = ((sample + 127) / 255).to_u8()
+            }
+        }
+    }
+}
+
+/// Flatten once, against the same ground on both sides of the image bounds.
+/// The parser rejects hidden RGB and unrecognized container bytes.
+priv fn portrait_source(bytes: [u8]) -> Raster fails { contract.Problem } {
+    let source = inspect(bytes)?
+    Raster { width: source.width, height: source.height, rgb: flat(source, bytes, PORTRAIT_GROUND, false) }
+}
+
+/// Bilinear fit of the complete, already flattened source. No automatic crop
+/// or original image bytes travel with the resulting RGB8 pixels.
+pub fn portrait(bytes: [u8], caption: str) -> Raster needs { Native } fails { contract.Problem } {
+    let src = portrait_source(bytes)?
+    let height = if caption.is_empty() { PORTRAIT_HEIGHT - 32 } else { PORTRAIT_HEIGHT - 112 }
+    let w = std.num.min(WIDTH - 32, std.num.max(1, height * src.width / src.height))
+    let h = std.num.min(height, std.num.max(1, (WIDTH - 32) * src.height / src.width))
+    let x0 = (WIDTH - w) / 2
+    let y0 = 16 + (height - h) / 2
+    let result = Raster { width: WIDTH, height: PORTRAIT_HEIGHT, rgb: Vec.with_capacity(WIDTH * PORTRAIT_HEIGHT * 3) }
+    for _i in 0..WIDTH * PORTRAIT_HEIGHT {
+        result.rgb.push(PORTRAIT_GROUND[0])
+        result.rgb.push(PORTRAIT_GROUND[1])
+        result.rgb.push(PORTRAIT_GROUND[2])
+    }
+    portrait_fit(mut result, src, w, h, x0, y0)
+    if !caption.is_empty() { caption_line(mut result, caption)? }
+    result
+}
+
+/// Used only by the GM's private image worker. Keep the mailbox bounded.
+pub fn thumbnail(bytes: [u8]) -> Raster fails { contract.Problem } {
+    let src = portrait_source(bytes)?
+    let side = std.num.max(256, std.num.max(src.width, src.height))
+    let width = std.num.max(1, 256 * src.width / side)
+    let height = std.num.max(1, 256 * src.height / side)
+    let result = Raster { width, height, rgb: Vec.filled(width * height * 3, 0) }
+    portrait_fit(mut result, src, width, height, 0, 0)
+    result
+}
+
+priv fn portrait_fit(mut result: Raster, src: Raster, w: u64, h: u64, x0: u64, y0: u64) {
+    for y in 0..h {
+        let sy = (src.height - 1) * 256 * y / std.num.max(1, h - 1)
+        let a = sy / 256 * src.width
+        let b = std.num.min(sy / 256 + 1, src.height - 1) * src.width
+        let fy = sy % 256
+        for x in 0..w {
+            let sx = (src.width - 1) * 256 * x / std.num.max(1, w - 1)
+            let l = sx / 256
+            let r = std.num.min(l + 1, src.width - 1)
+            let fx = sx % 256
+            let pos = 3 * ((y0 + y) * result.width + x0 + x)
+            for ch in 0..3 {
+                let upper = src.rgb[(a + l) * 3 + ch].to_u64() * (256 - fx) + src.rgb[(a + r) * 3 + ch].to_u64() * fx
+                let lower = src.rgb[(b + l) * 3 + ch].to_u64() * (256 - fx) + src.rgb[(b + r) * 3 + ch].to_u64() * fx
+                result.rgb[pos + ch] = ((upper * (256 - fy) + lower * fy + 32768) / 65536).to_u8()
+            }
+        }
+    }
+}

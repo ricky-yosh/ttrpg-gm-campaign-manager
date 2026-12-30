@@ -1,7 +1,8 @@
 namespace client;
 
 priv fn full_view() -> View {
-    View { map: "map:m", geometry: "6", left: 0, top: 0, right: 10, bottom: 10, radius: 1 }
+    View { map: "map:m", geometry: "6", left: 0.0, top: 0.0, right: 10.0, bottom: 10.0,
+        beforeRadius: 1.0, afterRadius: 1.0 }
 }
 
 priv fn move_mill(mut state: State, x: u64, y: u64, nowMs: u64) fails { contract.Problem } {
@@ -35,8 +36,8 @@ test "offscreen, clipped and composing cases stay quiet without changing the edi
     for trial in 0..5 {
         let state = fixture()?
         let view = full_view()
-        if trial == 0 { view.right = 6 }
-        if trial == 1 { view.top = 4 }
+        if trial == 0 { view.right = 6.0 }
+        if trial == 1 { view.top = 4.0 }
         if trial == 2 { view.typing = true }
         if trial == 3 { state.editor = typing() }
         if trial == 4 { view.geometry = "old" }
@@ -141,4 +142,50 @@ test "an unreadable new move cannot leave a ghost at a superseded destination" {
     let result = frame(mut state, full_view(), 120)
     assert !result.quiet && result.highlights.is_empty()
     assert committed(state, "pin:mill").body == mill(5, 5)
+}
+
+test "J2-L.8 either badge behind a map tool keeps Follow quiet and preserves authorized replay as text" {
+    for area in [
+        Cover { left: 3.25, top: 3.5, right: 4.0, bottom: 4.0 },
+        Cover { left: 5.0, top: 6.25, right: 6.0, bottom: 7.0 },
+    ] {
+        let state = fixture()?
+        let view = full_view()
+        view.covers.push(area.clone())
+        let before = state.editor.clone()
+        move_mill(mut state, 5, 5, 150)?
+        let next = frame(mut state, view, 150)
+        assert next.quiet && next.highlights.is_empty()
+        assert state.editor == before && !state.panel.open && !state.mapOpen
+        let detail = inspect(mut state, 21, "pin:mill", view)?
+        assert !detail.overlay && detail.movement.is_some()
+        assert inspect(mut state, 21, "pin:mill", full_view())?.overlay
+        assert committed(state, "pin:mill").body == mill(5, 5)
+    }
+    let state = fixture()?
+    let view = full_view()
+    view.covers.push(Cover { left: 3.6, top: 4.75, right: 4.45, bottom: 7.0 })
+    move_mill(mut state, 5, 5, 150)?
+    let clear = frame(mut state, view, 150)
+    assert !clear.quiet && clear.highlights.len() == 1
+    assert inspect(mut state, 21, "pin:mill", view)?.overlay
+}
+
+test "J2-L.8 a client behind a privacy or sync barrier cannot reproject its last viewport" {
+    for reason in ["isolated", "shielded", "stale", "blocked"] {
+        let state = fixture()?
+        move_mill(mut state, 4, 4, 200)?
+        let view = full_view()
+        assert entries(state).len() == 1 && detail_for(state, 21, "pin:mill", view).is_some()
+        assert frame(mut state, view, 201).highlights.len() == 1
+        // Keep the data present. A blocked transport enters stale through disconnect.
+        state.isolated = reason == "isolated"
+        state.shielded = reason == "shielded"
+        if reason == "stale" { state.cache.stale = true }
+        if reason == "blocked" { sync.block(mut state.cache) }
+        assert entries(state).is_empty() && detail_for(state, 21, "pin:mill", view).is_none()
+        let hidden = frame(mut state, view, 202)
+        assert !hidden.quiet && hidden.highlights.is_empty() && hidden.inlineRows.is_empty()
+        assert state.cache.cursor == 21 && committed(state, "pin:mill").body == mill(4, 4)
+    }
 }

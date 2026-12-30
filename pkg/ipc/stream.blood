@@ -45,13 +45,11 @@ priv fn queue_advance(mut q: Queue, amount: u64) {
 }
 
 priv fn queue_ready(mut q: Queue) -> bool {
-    while q.scan < q.bytes.len() {
-        if q.bytes.view_of()[q.scan] == '\n' || q.scan - q.start >= FRAME_LIMIT {
-            return true
-        }
-        q.scan += 1
-    }
-    false
+    // Stop at the first LF or at the byte that must be LF. queue_line
+    // rejects a longer frame even when another line follows in this read.
+    let end = std.num.min(q.bytes.len(), q.start + FRAME_LIMIT)
+    q.scan = std.bytes.find_byte(q.bytes, q.scan, end, 10)
+    q.scan < q.bytes.len()
 }
 
 priv fn queue_line(mut q: Queue) -> str fails { contract.Problem } {

@@ -1,5 +1,8 @@
 Package {
     name: "launchpad"
     caps: [.Fs]
-    deps: [Dep { name: "ui", allow_ffi: true }]
+    deps: [
+        Dep { name: "ui", allow_ffi: true }
+        Dep { name: "gmstyle", allow_ffi: true }
+    ]
 }

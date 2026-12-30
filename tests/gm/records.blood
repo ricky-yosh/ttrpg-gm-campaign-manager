@@ -1,0 +1,517 @@
+namespace desktop;
+
+// A closed sequence for the visible and offscreen probes. The driver can select a
+// sequence but cannot pass node IDs, paths, text, or arbitrary input.
+priv fn record_walk() -> Vec<WalkPhase> {
+    let workspace = layout_parent(4).child("workspace")
+    let records = records_root()
+    let index = records.child("browser").child("index")
+    let body = records.child("session:twelve").child("body")
+    let note = body.child("text").child("line/0")
+    let linked = body.child("link/npc:mara").child("record").child("action")
+    let save = records.child("session:twelve").child("status").child("actions").child("save")
+    let other = records.child("session:dawn").child("body").child("text").child("line/0")
+    let ferry = records.child("session:ferry").child("body")
+    let page = ferry.child("page")
+    let rail = page.child("references")
+    let mill = rail.child("link/location:mill").child("record").child("action")
+    let thread = rail.child("link/thread:missing").child("record").child("action")
+    let prose = page.child("prose").child("notes")
+    let tools = records.child("session:ferry").child("identity").child("tools")
+    let back = tools.child("directory")
+    let review = workspace.child("proposal-bar").child("review")
+    let accept = workspace.child("forms").child("review").child("sheet").child("decide").child("accept")
+    [
+        WalkPhase { name: "record-preview", actions: [
+            .Until(1), .Click(index.child("session:twelve").child("action")), .Click(note), .Type("Meet Mara before dawn."),
+            .Capture("record-writing"), .ReconnectCard(linked),
+            .Hover(note), .Hover(linked), .Capture("record-card"),
+            .VisitCard(linked,false), .VisitCard(linked,true), .Delay(350), .Capture("record-parked"),
+            .Key(27,0), .Capture("record-dismissed"),
+        ] },
+        WalkPhase { name: "record-review", actions: [
+            .Capture("record-arrival"), .Hover(note), .TabTo(linked), .Capture("record-key-card"),
+            .Key(27,0), .Capture("record-key-dismissed"),
+            .Click(index.child("npc:mara").child("action")), .Capture("record-offer"),
+            .Press(review), .Capture("record-overlap"),
+        ] },
+        WalkPhase { name: "record-resolve", actions: [
+            .Click(index.child("session:twelve").child("action")), .Save(save,2), .Capture("record-saved"),
+            .Click(index.child("session:dawn").child("action")), .Click(other), .Type("Check the ferry."),
+            .Capture("record-unrelated"), .Click(index.child("npc:mara").child("action")),
+            .Press(review), .Capture("record-comparison"),
+        ] },
+        WalkPhase { name: "record-accept", actions: [
+            .Confirm(accept,3), .Capture("record-accepted"),
+            .Click(index.child("session:dawn").child("action")), .Capture("record-return"),
+        ] },
+        WalkPhase { name: "record-ferry", actions: [
+            .Click(index.child("session:ferry").child("action")), .Click(ferry.child("mode")),
+            .Hover(prose), .Delay(350), .Capture("record-ferry"),
+            .Hover(mill), .Capture("record-mill"), .VisitCard(mill,false), .VisitCard(mill,true),
+            .Delay(350), .Capture("record-mill-parked"),
+            .Hover(tools.child("mode")), .Delay(350), .Capture("record-left"),
+            .Hover(thread), .Capture("record-thread"), .Key(27,0), .Delay(350), .Capture("record-exit"),
+            .Click(back), .Click(index.child("session:dawn").child("action")), .Capture("record-back"),
+        ] },
+    ]
+}
+
+priv fn ferry_frame(name: str) -> bool {
+    name == "record-ferry" || name == "record-mill" || name == "record-mill-parked" ||
+        name == "record-left" || name == "record-thread" || name == "record-exit"
+}
+
+// Do not substitute a sleep for an owner reply. The ordinary time limit
+// still applies. Observe the scene on a subsequent native turn.
+priv fn record_ready(s: State, name: str) -> bool {
+    if name.starts_with("visit-") { return visit_ready(s,name) }
+    if name.starts_with("fields-") { return fields_ready(s,name) }
+    if name == "seed-cleared" { return s.c.cache.cutoff == 1 && s.privateCall.is_none() && s.ctrl.method.is_empty() }
+    if name.starts_with("art-") { return s.privateCall.is_none() && s.ctrl.method.is_empty() }
+    if (name.starts_with("link-") && revise_card(name)) ||
+        name == "record-mill" || name == "record-mill-parked" || name == "record-thread" ||
+        name == "record-card" || name == "record-parked" || name == "record-key-card" {
+        let text = gmforms.card_text(s.forms, s.c)
+        return !text.is_empty() && text != "Loading"
+    }
+    if name.starts_with("plan-") { return plan_ready(s,name) }
+    if review_frame(name) { return s.reverse is .Some(action) && !action.target.is_empty() }
+    let target = group_target(name)
+    if !target.is_empty() { return gmforms.selected(s.forms) == target }
+    if name.starts_with("group-back") { return gmforms.selected(s.forms) == "session:twelve" }
+    if name == "record-arrival" { return !s.proposals.offers.is_empty() }
+    if name == "record-overlap" {
+        return s.proposals.panel.is_none() && s.notice == "Finish the overlapping draft, then review again."
+    }
+    if name == "record-comparison" {
+        let .Some(p) = s.proposals.panel else { return false }
+        return p.detail.is_some() || !p.message.is_empty()
+    }
+    if name == "record-accepted" {
+        return s.proposals.pending.is_none() && s.proposals.offers.is_empty()
+    }
+    true
+}
+
+priv fn check_record(s: State, observation: WalkObservation) -> bool {
+    let name = observation.frame
+    if s.tab != .Records || !observation.windowFocused || observation.player != "stopped" { return false }
+    let target = gmforms.selected(s.forms)
+    // The original draft guards Mara through the saved link. Acceptance
+    // requires resolving that draft separately and reviewing again.
+    if name == "record-saved" {
+        return target == "session:twelve" && s.c.cache.cursor == 2 && observation.draftCount == 0 &&
+            s.proposals.pending.is_none() && s.proposals.panel.is_none() && s.proposals.offers.len() == 1
+    }
+    let other = s.c.cache.cursor >= 2
+    let id = if other { "session:dawn" } else { "session:twelve" }
+    let text = if other { "Check the ferry." } else { "Meet Mara before dawn." }
+    let .Some(draft) = client.draft(s.c, s.active, id) else { return false }
+    if !draft.local.contains(text) || draft.base.version != "1" ||
+        draft.incoming.is_some() || observation.draftCount != 1 { return false }
+    if ferry_frame(name) {
+        if target != "session:ferry" || s.c.cache.cursor != 3 || s.proposals.panel.is_some() ||
+            !s.proposals.offers.is_empty() || s.table.inspect.is_some() || !s.table.current.stage.is_empty() { return false }
+        let body = gmforms.link_body(s.forms).child("page").child("references")
+        if name == "record-mill" || name == "record-mill-parked" {
+            return gmforms.card_node(s.forms) == body.child("link/location:mill").child("record").child("action") &&
+                gmforms.card_text(s.forms,s.c) == "GM only · Location\nOld Watermill\nMara Venn\nRiver district"
+        }
+        if name == "record-thread" {
+            return gmforms.card_node(s.forms) == body.child("link/thread:missing").child("record").child("action") &&
+                gmforms.card_text(s.forms,s.c) == "GM only · Story thread\nThe missing apprentice\nAt the jetty"
+        }
+        return !gmforms.has_preview(s.forms)
+    }
+    let keyboard = name == "record-key-card" || name == "record-key-dismissed"
+    if name == "record-writing" || name == "record-rejoined" || name == "record-card" || name == "record-parked" || name == "record-dismissed" || name == "record-arrival" || keyboard {
+        if target != "session:twelve" || s.proposals.panel.is_some() { return false }
+        if keyboard {
+            let node = gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action")
+            if observation.focus != node.bits || !observation.focusVisible || observation.focusName.is_empty() ||
+                s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara" { return false }
+        } else if !s.typing { return false }
+        if name == "record-card" || name == "record-parked" || name == "record-key-card" {
+            return gmforms.card_node(s.forms) == gmforms.link_body(s.forms).child("link/npc:mara").child("record").child("action") &&
+                gmforms.card_text(s.forms, s.c) == "GM only · NPC\nMara Venn\nOld Watermill\nMiller"
+        }
+        if name == "record-arrival" && (s.proposals.offers.len() != 1 || s.proposals.offers[0].target != "npc:mara") {
+            return false
+        }
+        return !gmforms.has_preview(s.forms)
+    }
+    if gmforms.has_preview(s.forms) || s.proposals.pending.is_some() { return false }
+    if name == "record-unrelated" { return target == "session:dawn" && s.typing && s.c.cache.cursor == 2 }
+    if name == "record-return" || name == "record-back" { return target == "session:dawn" && s.c.cache.cursor == 3 }
+    if target != "npc:mara" { return false }
+    if name == "record-overlap" {
+        return observation.focus == layout_parent(s.active).child("workspace").child("proposal-bar").child("review").bits &&
+            observation.focusVisible && !observation.focusName.is_empty() &&
+            s.c.cache.cursor == 1 && s.proposals.panel.is_none() && s.proposals.offers.len() == 1 &&
+            s.notice == "Finish the overlapping draft, then review again."
+    }
+    if name == "record-offer" { return s.proposals.panel.is_none() && s.proposals.offers.len() == 1 }
+    if name == "record-comparison" {
+        let .Some(p) = s.proposals.panel else { return false }
+        let .Some(detail) = p.detail else { return false }
+        if !proposal_ready(s, p, true) || detail.fields.len() != 1 || detail.summary.target != target ||
+            observation.focus != layout_parent(s.active).child("workspace").child("proposal-bar").child("close").bits ||
+            !observation.focusVisible || observation.focusName.is_empty() { return false }
+        let f = detail.fields[0]
+        return f.name == "text" && f.base == "Miller" && f.current == "Miller" &&
+            f.proposed == "Head miller" && f.result == "Head miller"
+    }
+    name == "record-accepted" && observation.focusVisible && !observation.focusName.is_empty() &&
+        observation.focus == layout_parent(s.active).child("workspace").child("proposal-bar").child("inbox").bits &&
+        s.c.cache.cursor == 3 && s.proposals.offers.is_empty() &&
+        s.proposals.panel.is_none() && s.notice == "Change accepted · Saved"
+}
+
+// The two saved summaries must follow the pointed link only. The
+// prose deliberately contains both a display name and an ID.
+priv fn check_ferry_card(scene: ui.Scene<Msg>, s: State, name: str) fails { contract.Problem } {
+    let body = gmforms.link_body(s.forms)
+    let page = body.child("page")
+    let prose = page.child("prose").child("notes")
+    let rail = page.child("references")
+    let mill = rail.child("link/location:mill").child("record").child("action")
+    let thread = rail.child("link/thread:missing").child("record").child("action")
+    let location = name == "record-mill" || name == "record-mill-parked"
+    let story = name == "record-thread"
+    let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+    let summary = scene.rect_of(card)
+    let .Some(noteRect) = scene.rect_of(prose) else { fail issue("probe.ferry-notes") }
+    let .Some(railRect) = scene.rect_of(rail) else { fail issue("probe.ferry-links") }
+    if noteRect.right() >= railRect.x || scene.rect_of(body.child("text")).is_some() ||
+        summary.is_some() != (location || story) ||
+        !scene.a11y.speak(mill).contains("Old Watermill") || !scene.a11y.speak(thread).contains("The missing apprentice") ||
+        scene.a11y.speak(mill).contains("Mara Venn") != location ||
+        scene.a11y.speak(mill).contains("At the jetty") || scene.a11y.speak(thread).contains("River district") ||
+        scene.a11y.speak(mill).contains("River district") != location ||
+        scene.a11y.speak(thread).contains("At the jetty") != story { fail issue("probe.ferry-description-$name") }
+    if summary is .Some(panel) {
+        let notes = noteRect
+        if panel.x < notes.right() && panel.right() > notes.x && panel.y < notes.bottom() && panel.bottom() > notes.y {
+            fail issue("probe.prose-overlap-$name")
+        }
+        for node in [mill,thread] {
+            let .Some(link) = scene.rect_of(node) else { fail issue("probe.ferry-link") }
+            if panel.x < link.right() && panel.right() > link.x && panel.y < link.bottom() && panel.bottom() > link.y {
+                fail issue("probe.link-overlap-$name")
+            }
+        }
+    }
+}
+
+// Keep the pointer stationary through the real resubscription and a
+// second dwell. A fresh pointer entry follows in the ordinary walk.
+priv struct CardCut {
+    held: Option<gmdata.WatchGate> = .None,
+    offline: bool = false,
+    released: u64 = 0,
+    editor: u64,
+    focus: ui.Id,
+    input: client.Editor,
+    drafts: Map<str,client.Draft>,
+}
+
+priv fn card_turn(mut cut: CardCut, mut s: State, mut link: gmdata.Link, now: u64)
+    fails { contract.Problem } {
+    if !s.typing || s.focus != cut.focus || s.active != cut.editor || client.input(s.c,s.active) != cut.input ||
+        s.c.drafts != cut.drafts { fail issue("probe.card-draft") }
+    if gmdata.probe_waiting(link) == "record.preview" && cut.held.is_none() {
+        if cut.offline || cut.released != 0 { fail issue("probe.card-refetched") }
+        cut.held = .Some(gmdata.interrupt_card(mut link,s.c)?)
+    }
+    if s.c.cache.stale { cut.offline = true }
+    if !cut.offline { return }
+    if gmforms.has_preview(s.forms) || !s.links.node.is_none() { fail issue("probe.card-reopened") }
+    if cut.released == 0 && gmdata.subscription_idle(link,s.c) {
+        let .Some(saved) = cut.held.take() else { fail issue("probe.card-not-cut") }
+        gmdata.obsolete_card(mut link,mut s.c,move saved,now)?
+        cut.released = now
+    }
+}
+
+// One editor owns both drafts. The link must preview the committed
+// value, open the parked copy on explicit activation and return to the
+// initiating input. Neither visiting nor Back may stage a Save.
+priv fn visit_walk() -> Vec<WalkPhase> {
+    let records = records_root()
+    let index = records.child("browser").child("index")
+    let session = records.child("session:twelve")
+    let note = session.child("body").child("text").child("line/0")
+    let link = session.child("body").child("link/npc:mara").child("record").child("action")
+    let npc = records.child("npc:mara")
+    let back = npc.child("return-link")
+    [
+        WalkPhase { name:"visit-note", actions:[
+            .Until(1), .Click(index.child("npc:mara").child("action")),
+            .Click(npc.child("body").child("text").child("line/0")), .Key('a',1), .Type("Unsent miller"),
+            .Capture("visit-target"),
+            .Click(index.child("session:twelve").child("action")),
+            .Click(note), .Type("Wait here."), .Click(session.child("status").child("actions").child("group")),
+            .Click(note), .Key('a',1), .Capture("visit-writing"),
+            .TabTo(link), .Capture("visit-card"), .Key(13,0), .Capture("visit-open-key"),
+            .Key(9,2), .Key(9,0), .Capture("visit-open-back"), .Key(13,0), .Capture("visit-back-key"),
+        ] },
+        WalkPhase { name:"visit-pointer", actions:[
+            .Click(note), .Key('a',1), .Capture("visit-select"), .Click(link), .Capture("visit-open-click"),
+            .Click(back), .Capture("visit-back-click"),
+        ] },
+    ]
+}
+
+priv fn visit_ready(s: State, name: str) -> bool {
+    if name == "visit-card" {
+        let summary = gmforms.card_text(s.forms,s.c)
+        return !summary.is_empty() && summary != "Loading"
+    }
+    if name.starts_with("visit-open-") {
+        return gmforms.selected(s.forms) == "npc:mara" && !gmforms.opening_link(s.forms)
+    }
+    if name.starts_with("visit-back-") { return gmforms.selected(s.forms) == "session:twelve" }
+    true
+}
+
+priv fn visit_frame(s: State, sample: WalkObservation) -> bool {
+    let name = sample.frame
+    if s.tab != .Records || s.active != 4 || !sample.windowFocused || sample.player != "stopped" ||
+        sample.revision != 1 || s.writing || s.ordinary.is_some() || s.privateCall.is_some() { return false }
+    let binding = gmlayout.binding(s.layout,4)
+    if binding.kind != .Records || binding.target != gmforms.selected(s.forms) { return false }
+    let .Some(npc) = client.draft(s.c,4,"npc:mara") else { return false }
+    if !npc.local.contains("Unsent miller") || !npc.base.body.contains("Miller") ||
+        npc.base.version != "1" || npc.incoming.is_some() { return false }
+    if name == "visit-target" { return gmforms.selected(s.forms) == "npc:mara" && sample.draftCount == 1 }
+    let .Some(note) = client.draft(s.c,4,"session:twelve") else { return false }
+    if !note.local.contains("Wait here.") || note.base.version != "1" || note.incoming.is_some() ||
+        sample.draftCount != 2 { return false }
+    if name.starts_with("visit-open-") {
+        return gmforms.selected(s.forms) == "npc:mara" && !gmforms.has_preview(s.forms)
+    }
+    if gmforms.selected(s.forms) != "session:twelve" || sample.anchor != 0 || sample.caret != 10 {
+        return false
+    }
+    let body = gmforms.link_body(s.forms)
+    let linked = body.child("link/npc:mara").child("record").child("action")
+    if name == "visit-card" {
+        return sample.focus == linked.bits && sample.focusVisible && gmforms.card_node(s.forms) == linked &&
+            gmforms.card_text(s.forms,s.c) == "Saved version\nGM only · NPC\nMara Venn\nOld Watermill\nMiller"
+    }
+    if name == "visit-back-key" { return sample.focus == linked.bits }
+    sample.focus == body.child("text").child("line/0").bits && s.typing
+}
+
+priv fn visit_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let root = records_root()
+    let npc = root.child("npc:mara")
+    let visiting = name.starts_with("visit-open-")
+    let tab = ui.key("root").child("arrangement").child("heading").index(2).child("tabs").child("tab-3")
+    let caption = if visiting || name == "visit-target" { "Mara Venn" } else { "The Midnight Crossing" }
+    if !scene.a11y.speak(tab).contains(caption) { fail issue("probe.visit-tab-$name") }
+    let back = npc.child("return-link")
+    if scene.control(back).is_some() != visiting { fail issue("probe.visit-back-$name") }
+    let card = ui.key("root").child("arrangement").child("link-layer").child("card")
+    if visiting {
+        let trigger = root.child("session:twelve").child("body").child("link/npc:mara").child("record").child("action")
+        if scene.rect_of(card).is_some() || scene.a11y.node(trigger).is_some() {
+            fail issue("probe.visit-stale-$name")
+        }
+        if name == "visit-open-click" && !scene.focused().is_none() { fail issue("probe.visit-click-focus") }
+        if (name == "visit-open-key" || name == "visit-open-back") &&
+            (scene.focused() != back || !scene.focus_visible() ||
+            !scene.a11y.speak(back).contains("Back")) { fail issue("probe.visit-focus") }
+    } else if name == "visit-card" && scene.rect_of(card).is_none() { fail issue("probe.visit-card") }
+    if visiting || name == "visit-target" {
+        let text = npc.child("body").child("text").child("line/0")
+        let .Some(node) = scene.a11y.node(text) else { fail issue("probe.visit-field") }
+        let at = node.value_at.to_u64()
+        let shown = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[at..at+node.value_len.to_u64()]) ?? ""
+        if shown != "Unsent miller" { fail issue("probe.visit-copy-$name") }
+        return
+    }
+    let session = root.child("session:twelve")
+    let group = session.child("status").child("actions").child("group")
+    if !(scene.a11y.node(group) is .Some(node) && (node.flags & ui.CHECKED) != 0) {
+        fail issue("probe.visit-group-$name")
+    }
+    if name == "visit-card" {
+        let link = session.child("body").child("link/npc:mara").child("record").child("action")
+        let text = scene.a11y.speak(link)
+        if !text.contains("Saved version") || !text.contains("Miller") || text.contains("Unsent") {
+            fail issue("probe.visit-summary")
+        }
+    }
+}
+
+// J2-R.2. The two-field comparison uses the native Tab loop and keyboard
+// activation. It starts with a saved target and no dirty editor.
+priv fn fields_walk() -> Vec<WalkPhase> {
+    let w = layout_parent(4).child("workspace")
+    let mara = records_root().child("browser").child("index").child("npc:mara").child("action")
+    let review = w.child("proposal-bar").child("review")
+    let sheet = w.child("forms").child("review").child("sheet")
+    let pick = sheet.child("proposal-panel")
+    let name = pick.child("name").child("choice")
+    let text = pick.child("text").child("choice")
+    let accept = sheet.child("decide").child("accept")
+    [
+        WalkPhase { name:"fields-start", actions:[
+            .Until(1), .Click(mara), .Capture("fields-incoming"),
+            .ReviewTo(review), .Key(13,0), .Capture("fields-both"),
+            .Key(27,0), .Capture("fields-dismissed"),
+        ] },
+        WalkPhase { name:"fields-compare", actions:[
+            // From Review go back to the selected row, then reach
+            // Review again by the shorter reverse path without a click.
+            .ReviewTo(mara), .ReviewBack(review), .Key(13,0), .Capture("fields-reopened"),
+            .ReviewTo(name), .Key(13,0), .Capture("fields-keep-name"),
+            .ReviewTo(text), .Key(13,0), .Capture("fields-none"),
+            .Key(13,0), .Capture("fields-restore-text"),
+            .ReviewTo(accept), .Capture("fields-confirm"),
+        ] },
+        WalkPhase { name:"fields-accept", actions:[
+            .ConfirmKey(accept,2), .Capture("fields-saved"),
+        ] },
+    ]
+}
+
+// A normal Tab through an unedited record can select the next text field.
+// The focus and caret witnesses for parked dirty editors use TabTo instead.
+priv fn review_tab(s: State, previous: client.Editor, sample: WalkObservation) -> bool {
+    let now = client.input(s.c, s.active)
+    if s.active != 4 || s.tab != .Records || gmforms.selected(s.forms) != "npc:mara" ||
+        sample.revision != 1 || sample.player != "stopped" || sample.draftCount != 0 ||
+        !s.c.drafts.is_empty() || s.writing || s.proposals.pending.is_some() ||
+        now.route != previous.route || now.search != previous.search || !now.composition.is_empty() { return false }
+    if now.focus == previous.focus { return now.caret == previous.caret && now.anchor == previous.anchor }
+    (now.focus == "records/search" || now.focus.starts_with("npc:mara/")) &&
+        gmforms.focused(s.forms,s.c).bits == sample.focus
+}
+
+// The sheet is not modal. Reject any Tab stop wholly obscured by it.
+priv fn review_visible(mut r: ui.app.Runner<u64, Msg>) needs { ui.WindowHost } fails { contract.Problem } {
+    let .Some(index) = r.find_slot(1) else { fail issue("probe.host") }
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("probe.slot") }
+    defer r.restore_slot(index, move w)
+    let scene = w.session.scene
+    let sheet = layout_parent(4).child("workspace").child("forms").child("review").child("sheet")
+    let .Some(card) = scene.rect_of(sheet) else { return }
+    let id = scene.focused()
+    let pick = sheet.child("proposal-panel")
+    let decision = sheet.child("decide")
+    if id == pick.child("name").child("choice") || id == pick.child("text").child("choice") ||
+        id == decision.child("reject") || id == decision.child("accept") || id == pick { return }
+    let .Some(box) = scene.rect_of(id) else { fail issue("probe.fields-focus-missing") }
+    if box.x >= card.x && box.right() <= card.right() && box.y >= card.y && box.bottom() <= card.bottom() {
+        fail issue("probe.fields-covered")
+    }
+}
+
+priv fn fields_ready(s: State, name: str) -> bool {
+    if name == "fields-saved" { return s.proposals.pending.is_none() && s.proposals.offers.is_empty() }
+    if name == "fields-incoming" || name == "fields-dismissed" {
+        return s.proposals.panel.is_none() && !s.proposals.offers.is_empty()
+    }
+    let .Some(p) = s.proposals.panel else { return false }
+    p.detail.is_some() || !p.message.is_empty()
+}
+
+priv fn fields_frame(s: State, sample: WalkObservation) -> bool {
+    let frame = sample.frame
+    if s.tab != .Records || gmforms.selected(s.forms) != "npc:mara" || s.active != 4 ||
+        !sample.windowFocused || sample.player != "stopped" || sample.draftCount != 0 ||
+        s.writing || s.proposals.pending.is_some() { return false }
+    let .Some(row) = s.c.cache.rows.get_view("npc:mara") else { return false }
+    if frame == "fields-saved" {
+        return sample.revision == 2 && row.version == "2" && row.body.contains("Head miller") &&
+            row.body.contains("Mara Venn") && !row.body.contains("Mariel Venn") &&
+            s.proposals.offers.is_empty() && s.proposals.panel.is_none() &&
+            s.notice == "Change accepted · Saved" && sample.focusVisible &&
+            sample.focus == layout_parent(4).child("workspace").child("proposal-bar").child("inbox").bits
+    }
+    if sample.revision != 1 || row.version != "1" || row.body.contains("Head miller") ||
+        row.body.contains("Mariel Venn") || s.notice == "Change accepted · Saved" ||
+        s.proposals.offers.len() != 1 { return false }
+    if frame == "fields-incoming" || frame == "fields-dismissed" { return s.proposals.panel.is_none() }
+    let .Some(p) = s.proposals.panel else { return false }
+    let .Some(detail) = p.detail else { return false }
+    let keepName = frame != "fields-both" && frame != "fields-reopened"
+    let keepText = frame == "fields-none"
+    if detail.summary.target != "npc:mara" || detail.stale || detail.deleted || detail.fields.len() != 2 ||
+        detail.excluded.contains("name") != keepName || detail.excluded.contains("text") != keepText ||
+        detail.selected.contains("name") == keepName || detail.selected.contains("text") == keepText ||
+        proposal_ready(s,p,true) == keepText || !proposal_ready(s,p,false) { return false }
+    for f in detail.fields {
+        if f.name == "name" {
+            if f.base != "Mara Venn" || f.current != f.base || f.proposed != "Mariel Venn" ||
+                f.result != (if keepName { f.current } else { f.proposed }) { return false }
+        } else if f.name == "text" {
+            if f.base != "Miller" || f.current != f.base || f.proposed != "Head miller" ||
+                f.result != (if keepText { f.current } else { f.proposed }) { return false }
+        } else { return false }
+    }
+    frame != "fields-confirm" || (sample.focusVisible && sample.focusName.contains("Accept edit"))
+}
+
+priv fn fields_scene(scene: ui.Scene<Msg>, frame: str) fails { contract.Problem } {
+    let w = layout_parent(4).child("workspace")
+    let sheet = w.child("forms").child("review").child("sheet")
+    let accept = sheet.child("decide").child("accept")
+    if frame == "fields-incoming" || frame == "fields-dismissed" || frame == "fields-saved" {
+        let body = sheet.child("proposal-panel")
+        for id in [accept,sheet.child("decide").child("reject"),body.child("name").child("choice"),
+            body.child("text").child("choice"),w.child("proposal-bar").child("close")] {
+            if scene.a11y.node(id).is_some() || scene.control(id).is_some() { fail issue("probe.fields-hidden") }
+        }
+        if frame == "fields-dismissed" && scene.focused() != w.child("proposal-bar").child("review") {
+            fail issue("probe.fields-return")
+        }
+        return
+    }
+    for (key,title) in [("name","Name"),("text","Private notes")] {
+        let held = if key == "name" { frame != "fields-both" && frame != "fields-reopened" }
+            else { frame == "fields-none" }
+        let field = sheet.child("proposal-panel").child(key)
+        let heading = if held { "$title · Keeping current" } else { title.clone() }
+        let verb = if held { "Restore proposal" } else { "Keep current" }
+        let choice = field.child("choice")
+        if accessible(scene,field.child("title")) != heading || accessible(scene,choice) != verb ||
+            !scene.a11y.speak(choice).contains(title) ||
+            scene.a11y.speak(choice).contains("Keeping current") != held { fail issue("probe.fields-status-$key") }
+    }
+    let .Some(node) = scene.a11y.node(accept) else { fail issue("probe.fields-accept") }
+    let disabled = frame == "fields-none"
+    if ((node.flags & ui.DISABLED) != 0) != disabled || scene.control(accept).is_some() == disabled {
+        fail issue("probe.fields-disabled")
+    }
+    if accessible(scene,accept) != "Accept edit" { fail issue("probe.fields-button") }
+    let start = node.value_at.to_u64()
+    let spoken = std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.value_len.to_u64()]) ?? ""
+    let expected = if disabled { "Accept edit · Save 0 · Will reject 2" }
+        else if frame == "fields-both" || frame == "fields-reopened" { "Accept edit" }
+        else { "Accept edit · Save 1 · Will reject 1" }
+    // Access.speak substitutes every non-ASCII byte. Require the exact
+    // UTF-8 value from the semantic tree and both counts from the helper.
+    let voice = scene.a11y.speak(accept)
+    if spoken != expected || !voice.contains("Accept edit") { fail issue("probe.fields-label") }
+    if disabled {
+        if !voice.contains("Save 0") || !voice.contains("Will reject 2") { fail issue("probe.fields-counts") }
+    } else if expected != "Accept edit" {
+        if !voice.contains("Save 1") || !voice.contains("Will reject 1") { fail issue("probe.fields-counts") }
+    }
+    if (frame == "fields-both" || frame == "fields-reopened") && scene.focused() != w.child("proposal-bar").child("close") {
+        fail issue("probe.fields-open")
+    }
+    if frame == "fields-keep-name" || frame == "fields-none" || frame == "fields-restore-text" {
+        let field = if frame == "fields-keep-name" { "name" } else { "text" }
+        let target = sheet.child("proposal-panel").child(field).child("choice")
+        if scene.focused() != target || !scene.focus_visible() || scene.control(target).is_none() {
+            fail issue("probe.fields-choice-$frame")
+        }
+    }
+    if frame == "fields-confirm" && scene.focused() != accept { fail issue("probe.fields-focus") }
+}

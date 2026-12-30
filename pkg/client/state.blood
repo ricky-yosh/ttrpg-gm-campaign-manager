@@ -25,11 +25,15 @@ pub struct State {
     pub editor: Editor = Editor {},
     pub panel: Panel = Panel {},
     pub mapOpen: bool = false,
-    priv returnTo: Option<Editor> = .None,
+    priv inputs: Map<u64, Editor> = Map.new(),
+    priv draftRevisions: Map<u64, u64> = Map.new(),
+    priv draftSerial: u64 = 0,
+    priv returnTo: Map<u64, Editor> = Map.new(),
     pub drafts: Map<str, Draft> = Map.new(),
     pub follow: bool = false,
     pub reduced: bool = false,
     pub isolated: bool = false,
+    pub shielded: bool = false,
     priv binding: sync.Binding,
     priv connected: bool = false,
     priv installed: bool = false,
@@ -114,7 +118,23 @@ pub fn summary(state: State) -> str {
     "Recovered $first–${range.last}"
 }
 
-pub fn dismiss_summary(mut state: State) { state.recovery = .None }
+/// A recovery belongs to one connection, completed watch head and
+/// visible history cutoff. Distinct recoveries can have the same text.
+@derive(Copy, std.Eq)
+pub struct RecoveryKey {
+    priv connection: u64,
+    priv through: u64,
+    priv cutoff: u64,
+}
+
+pub fn recovery_key(state: State) -> RecoveryKey {
+    let through = if state.recovery is .Some(range) { range.last } else { 0u64 }
+    RecoveryKey { connection: state.binding.connection, through, cutoff: state.cache.cutoff }
+}
+
+pub fn dismiss_summary(mut state: State, key: RecoveryKey) {
+    if key.through != 0 && !state.cache.stale && key == recovery_key(state) { state.recovery = .None }
+}
 
 /// Call only for the correlated watch, continuation or changesSince response.
 pub fn accept(mut state: State, binding: sync.Binding, part: sync.Part, nowMs: u64,

@@ -73,3 +73,19 @@ test "media verbs map to ordinary parts without exposing collection" {
     assert request(["media", "release", "{}"])?.method == "media.release"
     assert (try request(["media", "collect", "{}"])).is_err()
 }
+
+test "offer commands expose ordinary operations and keep decisions on GM control" {
+    for word in ["submit", "replace", "withdraw"] {
+        let call = request(["proposal", word.clone(), "{}"])?
+        assert call.method == "proposal.$word" && call.params == "{}"
+    }
+    assert request(["proposal", "get", "id"])?.params == r#"{"offer":"id"}"#
+    assert request(["proposal", "receipt", "k"])?.params == r#"{"key":"k"}"#
+    for word in ["inbox", "review", "reject", "accept"] {
+        assert (try request(["proposal", word.clone(), "{}"])).is_err()
+    }
+    let opts = Options { path: "test.campaign" }
+    let author = help(opts, catalog.available(["state.read", "record.read", "record.propose"]))
+    assert author.contains("proposal submit") && !author.contains("proposal accept") && !author.contains("edit JSON")
+    assert !help(opts, catalog.available(["state.read", "record.read"])).contains("proposal submit")
+}

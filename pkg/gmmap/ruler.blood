@@ -1,0 +1,73 @@
+namespace gmmap;
+
+priv fn covers(a: ui.Rect, b: ui.Rect) -> bool {
+    b.w > 0.0 && a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+}
+
+// Prefer a tag above the token or brush. Keep both the chrome and the
+// actual labels visible. The session status remains in very tight spaces.
+priv fn callout_box<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, p: ui.Rect, w: f32, h: f32, avoid: ui.Rect) -> ui.Rect {
+    callout_space(s,c,t,p,w,h,marker_labels(mut v,s,t,avoid))
+}
+
+priv fn callout_space(s: State, c: client.State, t: Transform, p: ui.Rect, w: f32, h: f32, labels: Vec<ui.Rect>) -> ui.Rect {
+    let cam = s.camera
+    if w > cam.w || p.right() < 0.0 || p.bottom() < 0.0 || p.x >= cam.w || p.y >= cam.h { return ui.Rect.zero() }
+    let x = std.f32.clamp(p.x + (p.w - w) / 2.0, 0.0, cam.w - w)
+    let space = if p.w > 0.0 { s.theme.gap } else { 12.0 + s.theme.gap }
+    let controls = overlay_rects(s, c)
+    for y in [p.y - h - space, p.bottom() + space] {
+        if y < 0.0 || y + h > cam.h { continue }
+        let at = ui.Rect.new(x, y, w, h)
+        if covers(at, controls[0]) || covers(at, controls[1]) || covers(at, controls[2]) { continue }
+        for i in 0..labels.len() {
+            let pos = marker_position(s.board,t,i)
+            if covers(at,badge_box(pos,12.0)) || covers(at,labels[i]) { break }
+        } else { return at }
+    }
+    ui.Rect.zero()
+}
+
+priv fn ruler<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, span: Measurement) -> Vec<ui.Rect> {
+    let a = center(s.board.map, true, span.start)
+    let b = center(s.board.map, true, span.end)
+    let start = box(t, a.x, a.y, 0.0, 0.0)
+    let end = box(t, b.x, b.y, 0.0, 0.0)
+    let tints = gmstyle.appearance(s.theme, .Active)
+    let .Some(ink) = gmstyle.appearance(s.theme, .Text).color else { return marker_labels(mut v,s,t,ui.Rect.zero()) }
+    let .Some(light) = tints.color else { return marker_labels(mut v,s,t,ui.Rect.zero()) }
+    let dx = end.x - start.x
+    let dy = end.y - start.y
+    let len = std.f32.sqrt(dx * dx + dy * dy)
+    // At fit scale the two badges can overlap. Keep the connector on
+    // top, and shorten the insets instead of erasing a small movement.
+    let inset = if len > 0.0 { std.f32.min(0.2, 11.0 / len) } else { 0.0 }
+    let from = ui.canvas.Pt.new(start.x + dx * inset, start.y + dy * inset)
+    let to = ui.canvas.Pt.new(end.x - dx * inset, end.y - dy * inset)
+    let size = ui.Size { w: s.camera.w, h: s.camera.h }
+    v.canvas_static("measure", size) { mut brush =>
+        brush.set_clip(ui.Rect.new(0.0, 0.0, size.w, size.h))
+        brush.line(from, to, ui.canvas.StrokeStyle { width: 5.0, ink: light, caps: ui.CAP_ROUND })
+        brush.line(from, to, ui.canvas.StrokeStyle { width: 2.5, ink, caps: ui.CAP_ROUND })
+    }
+    v.decorative()
+    // Reserve the connector and both badges when placing captions.
+    // Use the same positions here and when drawing the marker names.
+    let margin = HIT_RADIUS.to_f32()
+    let path = ui.Rect.new(std.f32.min(start.x,end.x)-margin, std.f32.min(start.y,end.y)-margin,
+        std.f32.abs(dx)+2.0*margin, std.f32.abs(dy)+2.0*margin)
+    let text = "${span.pixels} px"
+    let width = v.measure_text(text, tints.font) + 3.0 * s.theme.gap
+    let labels = marker_labels(mut v,s,t,path)
+    let at = callout_space(s,c,t,end,width,s.theme.control,labels)
+    if at.w == 0.0 { return labels }
+    let vertical = std.f32.max(0.0, (at.h - 16.0*s.theme.scale) / 2.0)
+    let label = v.style(ui.Style { color: tints.color, font: tints.font,
+        pad: ui.Insets.xy(1.5*s.theme.gap, vertical) })
+    v.stack("distance", anchored(at)) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius: tints.radius })
+        v.text_box("label", text, .Fixed { pt: at.w }, .Fixed { pt: at.h }, label)
+    }
+    v.decorative()
+    labels
+}

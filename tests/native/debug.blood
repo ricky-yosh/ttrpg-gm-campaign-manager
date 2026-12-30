@@ -57,7 +57,7 @@ priv fn large_plane(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let _ = t.control.call("presenter.review",proof)
     let _ = t.control.call("presenter.publish",proof)
     let events = t.expect(view,true)
-    assert events.len() == 10 && t.swaps == [obj().s("kind","swap").n("width",512).n("height",383)
+    assert events.len() == 12 && t.swaps == [obj().s("kind","swap").n("width",512).n("height",383)
         .s("rgbHash",sha(unhex(view.pixels))).put("redraw",flag(true))]
     t.end_view()
 }
@@ -109,7 +109,7 @@ priv fn publish_and_pause(mut t: Trial) -> J needs { OS, std.sys.Fs, std.sys.Env
     t.preview(approval,plane(A,1))
     let _ = t.control.call("presenter.review",approval)
     let _ = t.control.call("presenter.publish",approval)
-    assert t.expect(plane(A,1),true).len() == 5
+    assert t.expect(plane(A,1),true).len() == 7
     t.pause()
     let _ = t.stage_plane("map:b",plane(B,2),false)
     let held = t.status()
@@ -157,7 +157,15 @@ priv fn no_debug(text: str) {
 priv fn ordinary_denial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
     for i in 0..2 {
         let t = start_trial(nested(root,"$i"),if i == 0 { .Lab } else { .Auto },true)
-        let _ = t.clue()
+        // Give both ordinary connections the same private fixture. A
+        // distribution owner has no inherited GM channel for eligibility.
+        let rows = clue_rows(mut t)
+        for id in ["map:a","map:b"] {
+            rows = rows.put(id,rows.get(id).put("publicImage",flag(false)))
+        }
+        let seed = seed_edit(t.binding,"private-clue",rows)
+        assert t.data.call("campaign.edit",seed).text("revision") == "1"
+        for id in ["map:a","map:b"] { assert !t.body(id).yes("publicImage") }
         let params = note(mut t,"k9")
         let methods = t.data.get("catalog.methods")
         no_debug(std.text.lower(command(t.root,[binary(),"--help","--json"]).run().ok()))

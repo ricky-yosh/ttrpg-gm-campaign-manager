@@ -75,8 +75,12 @@ test "native GM panes retain the editor and never schedule player actions on nav
 }
 
 priv fn connected() -> State fails { contract.Problem } {
+    connected_in("e")?
+}
+
+priv fn connected_in(epoch: str) -> State fails { contract.Problem } {
     let s = initial("/", "test")
-    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
+    let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: epoch.clone(), connection: 1 }
     let stream = sync.stream()
     let cursor = client.attach(mut s.c, b, 10)?
     let rows: Map<str, contract.Row> = Map.new()
@@ -84,7 +88,7 @@ priv fn connected() -> State fails { contract.Problem } {
     let part = sync.start(mut stream, sync.Request { binding: b.clone(), allowed: true, nowMs: 10 },
         true, cursor, 1, 0, rows, [], sync.Limits {})?
     let _ = client.accept(mut s.c, b, part, 10, sync.Limits {})?
-    s.ctx = gmview.Context { campaign: "c", epoch: "e", generation: 1, key: "k1" }
+    s.ctx = gmview.Context { campaign: "c", epoch: epoch.clone(), generation: 1, key: "k1" }
     s
 }
 
@@ -135,7 +139,7 @@ test "unused artwork requires a confirmed private Settings action" {
     let .Some(retry) = s.privateCall.take() else { assert false; return }
     reply(mut s, retry.port, gmview.Reply { method: retry.method, value: r#"{"removed":2}"# })?
     assert settings_text(s).contains("Removed 2 unused artwork files.")
-    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && s.clearing == 0
+    assert s.ctx.generation == 2 && s.c.cache.cursor == 1 && s.c.cache.cutoff == 1 && !gmactivity.waiting(s.activity, s.c)
     assert !s.checking && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
 }
 
@@ -162,6 +166,7 @@ test "a late puzzle start is closed without blocking a new private game" {
 
 test "session reversals require a confirmed current key, identity and revision" {
     let s = connected()?
+    s.safe = true
     let status = gmview.Reply { method: "history.status", value: r#"{"undo":["a","b"],"redo":["c"]}"# }
     review(mut s, .Undo)?
     let .Some(read) = s.ordinary.take() else { assert false; return }
@@ -181,11 +186,13 @@ test "session reversals require a confirmed current key, identity and revision" 
     let .Some(call) = s.privateCall.take() else { assert false; return }
     assert call.method == "history.redo" && call.port == .History
     let params = std.json.decode<history.Request>(call.params)?
+    assert params.reviewedHead == "1" && history_ready(s, call)
     assert params.target == "c" && params.campaign == "c" && params.epoch == "e" && params.key == "k1"
 }
 
 test "a filtered Undo confirmation sends the independent key and cannot follow a newer revision" {
     let s = connected()?
+    s.safe = true
     let status = gmview.Reply { method: "history.status", value: r#"{"undo":["prep"],"redo":["undo-b"]}"# }
     review(mut s, .Undo)?
     let _ = s.ordinary.take()
@@ -211,7 +218,8 @@ test "a quiet Follow cue leaves a matched search command usable" {
     assert command_label(command, false) == "Agent Activity"
     assert command_label(command, true) == "Changed · Agent Activity"
     assert s.query.value == "Agent Act" && s.query.selection.anchor == 1 && s.query.selection.caret == 4
-    run_search(mut s)
+    let cmds = ui.Cmds.new<Msg>()
+    run_search(mut s, mut cmds)
     assert s.c.panel.open && s.press.is_none()
 }
 
@@ -233,7 +241,8 @@ test "closing guards pending map writes while ignoring background reads" {
 }
 
 test "Show on Map twice and Back restore private notes, focus and the original board without publication" {
-    let s = connected()?
+    let s = arranged()?
+    s.hosts.entries[0].phase = .Mounted
     let b = sync.Binding { identity: "fixture", nonce: "owner", campaign: "c", epoch: "e", connection: 1 }
     let rows = s.c.cache.rows.clone()
     for id in ["map:a", "map:b"] {
@@ -255,6 +264,11 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     let _ = client.accept(mut s.c, b, part, 20, sync.Limits {})?
     client.refresh(mut s.c, b, [group], "0")?
     assert client.command(mut s.c, "Agent Activity")
+    // Measure the original map in the same paused session as the replay.
+    s.table.current.mode = "paused"
+    s.table.current.frame = 9
+    s.table.current.live = "approved"
+    let live = s.table.current.clone()
     s.notes = true
     navigate(mut s, .Map)
     refresh(mut s)
@@ -267,10 +281,6 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     let editor = s.c.editor.clone()
     client.edit(mut s.c, "note:private", "private notes")?
     let drafts = s.c.drafts.clone()
-    s.table.current.mode = "paused"
-    s.table.current.frame = 9
-    s.table.current.live = "approved"
-    let live = s.table.current.clone()
     update(mut s, .Activity(.Inspect { revision: 2, id: "pin:p" }), mut cmds)?
     assert s.back.is_none() && gmmap.bookmark(s.board) == original
     for _ in 0..2 {
@@ -301,4 +311,97 @@ test "Show on Map twice and Back restore private notes, focus and the original b
     assert s.ctx.map == "map:b" && s.notice == "The original map changed or is unavailable."
     assert s.c.drafts == drafts && s.c.editor == editor && s.c.cache.cursor == 3
     assert s.table.current == live && s.press.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+priv fn command_view(s: State, mut v: ui.View<Msg>) { draw(1, s, mut v) }
+
+priv fn command_input(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    on(mut s, move msg, mut cmds)
+    cmds
+}
+
+test "keyboard search focuses Activity on first mount and reuses the pinned filter" {
+    let scene = ui.Scene.open<Msg>(2048, 1180.0, 760.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let s = mounted_fixture()
+    resize(mut s)
+    s.c.editor.focus = "records/search"
+    s.c.editor.caret = 7
+    s.c.editor.anchor = 3
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    for pass in 0..2 {
+        scene.input_with(mut s, .Key { key: .Char { ch: 107 }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.focused() == query_id()
+        for ch in "  agENT activity ".chars() {
+            scene.input_with(mut s, .Key { key: .Char { ch } }, command_view, command_input)
+        }
+        assert search(s) == "Agent Activity"
+        scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        let pin = gmactivity.focus_id(activity_parent(s.space))
+        assert s.query.value.is_empty() && s.c.panel.open
+        assert scene.focused() == pin && scene.control(pin).is_some()
+        assert scene.a11y.node(pin) is .Some(toggle) && toggle.role is .Switch
+        assert scene.a11y.speak(pin).contains("Pin Activity")
+        if pass == 0 {
+            scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+            let agent = activity_parent(s.space).child("activity").child("actors").child("Agent")
+            scene.input_with(mut s, .Activate(agent), command_view, command_input)
+        }
+        assert s.c.panel.pinned && s.c.panel.actor == "agent"
+        assert s.c.editor.caret == 7 && s.c.editor.anchor == 3 && s.c.editor.focus == "records/search"
+        assert s.press.is_none() && s.privateCall.is_none() && s.ordinary.is_none()
+    }
+    s.query.set("unmatched")
+    s.query.select(2, 5)
+    let cmds = ui.Cmds.new<Msg>()
+    update(mut s, .Recent, mut cmds)?
+    assert s.query.value == "unmatched" && s.query.selection.anchor == 2 && s.query.selection.caret == 5
+}
+
+test "Activity takes keyboard focus beside Notes with and without a stacked Plan" {
+    // Activity owns a separate column at every width. It must not hide
+    // the GM's existing Notes or Plans to open the command result.
+    for size in [(940.0f32, 600.0f32), (940.0f32, 760.0f32), (1180.0f32, 760.0f32),
+        (1380.0f32, 760.0f32), (1700.0f32, 760.0f32)] {
+        let (width, height) = size
+        for plansOpen in [false, true] {
+            let scene = ui.Scene.open<Msg>(2048, width, height)
+            defer scene.close()
+            let host = ui.FakeShell {}
+            let s = activity_desk(width)?
+            s.height = height
+            s.notes = true
+            s.authoring = plansOpen
+            navigate(mut s, .Map)
+            s.query.set("Agent Activity")
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            scene.input_with(mut s, .Key { key: .Char { ch: 107 }, mods: ui.Mods { cmd: true } }, command_view, command_input)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            assert scene.focused() == query_id()
+            scene.input_with(mut s, .Key { key: .Enter }, command_view, command_input)
+            let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+            let pin = gmactivity.focus_id(activity_parent(s.space))
+            let forms = layout_parent(s.active).child("workspace").child("forms")
+            assert s.notes && s.authoring == plansOpen
+            assert scene.rect_of(forms.child("author-map:m")).is_some() == plansOpen
+            let .Some(notesBox) = scene.rect_of(forms.child("records")) else { fail mismatch() }
+            let .Some(button) = scene.rect_of(pin) else { fail mismatch() }
+            assert notesBox.w > 0.0 && notesBox.h > 0.0 && notesBox.right() <= button.x
+            let body = forms.child("records").child("session:s").child("body")
+            let .Some(view) = scene.rect_of(body) else { fail mismatch() }
+            let .Some(line) = scene.rect_of(body.child("text").child("line/0")) else { fail mismatch() }
+            assert line.y >= view.y && line.bottom() <= view.bottom()
+            if plansOpen {
+                let .Some(plan) = scene.rect_of(forms.child("author-map:m")) else { fail mismatch() }
+                assert plan.y >= notesBox.bottom() && plan.right() <= button.x
+                assert scene.control(forms.child("author-map:m").child("tabs").child("Review")).is_some()
+            }
+            assert s.c.panel.open && scene.focused() == pin && scene.control(pin).is_some()
+            scene.input_with(mut s, .Key { key: .Space }, command_view, command_input)
+            assert s.c.panel.pinned && s.ordinary.is_none() && s.press.is_none() && s.privateCall.is_none()
+        }
+    }
 }

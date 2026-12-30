@@ -1,0 +1,84 @@
+namespace engine
+
+test "linked data loss cancels an active preview at the next owner turn without waiting for a release" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("presenter-cancel-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let table = authorize_map(mut owner)?
+        let start = presenter.image(table.player).pixels
+        let req = press(owner, "move", "cancel-link")
+        let _ = control_call(mut owner, table.gm, "live.begin", req)?
+        req.number = 1
+        req.x = 1.5
+        let _ = control_call(mut owner, table.gm, "live.sample", req)?
+        assert apply_output(mut owner, mut table)? != start
+        disconnect(mut owner, table.data)
+        assert !tick(mut owner, 100)
+        let pending = presenter.status(owner.display, owner.state.rows)
+        assert pending.gesture == 0 && pending.action == "cancel" && pending.pending
+        assert owner.motion.data == 0 && apply_output(mut owner, mut table)? == start
+        let replacement = wire.Session { id: 3, ..table.data.clone() }
+        connected(mut owner, replacement)?
+        req.number += 1
+        assert (try control_call(mut owner, table.gm, "live.release", req)).is_err()
+        assert storage.lookup(mut owner.db, "cancel-link")?.is_none()
+        let pause = presenter.Control { generation: req.generation, sequence: pending.sequence+1 }
+        let _ = control_call(mut owner, table.gm, "pause", pause)?
+        assert apply_output(mut owner, mut table)? == start
+        let held = presenter.status(owner.display, owner.state.rows)
+        disconnect(mut owner, replacement)
+        assert !tick(mut owner, 100) && take_output(mut owner).is_empty()
+        assert held.mode == "paused" && presenter.status(owner.display, owner.state.rows) == held
+    }
+}
+
+test "portrait control reads recheck the selected fields after a private data reconnect" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("presenter-access-")?
+        defer tmp.close()?
+        let path = tmp.join("test.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let asset = vault.put(path, "P6\n1 1\n255\nabc")?
+        let npc = model.Prep {
+            name: "PRIVATE", publicAlias: "Fox", portrait: asset.clone(), publicPortrait: asset.clone(),
+        }
+        let id = "npc:n"
+        owner.state.rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: std.json.encode(npc) })
+        let ordinary = test_client(owner)
+        let gm = wire.Session { id: 2, role: "gm", caller: "gm-2", capabilities: ["gm.control"], ..ordinary.clone() }
+        connected(mut owner, gm)?
+        let data = wire.Session {
+            id: 3, role: "gm-data", caller: gm.caller.clone(),
+            capabilities: ["state.read","state.write","record.read","media.read","media.use"], ..ordinary.clone()
+        }
+        data.scope.restricted = true
+        for operation in ["media.read", "media.use", "record.read"] {
+            data.scope.rules.push(wire.Rule { operation: operation.clone(), target: id.clone(), field: "portrait", version: "1" })
+        }
+        data.scope.rules.push(wire.Rule { operation: "record.read", target: id.clone(), field: "publicPortrait", version: "1" })
+        connected(mut owner, data)?
+        let request = presenter.Stage { generation: "", source: id, version: "1", portrait: "image" }
+        let shown = control_call(mut owner, gm, "inspect", request)?
+        let read = std.json.encode(presenter.Read { generation: "", stage: shown.stage, offset: 0 })
+        let part = route(mut owner, gm, "presenter.inspectPart", read, 100) { _key => .None }?
+        assert decode<presenter.Preview>(part)?.digest == shown.digest
+        let named = presenter.Stage { portrait: "alias", ..request.clone() }
+        assert (try control_call(mut owner, gm, "inspect", named)).is_err()
+        disconnect(mut owner, data)
+        data.id = 4
+        data.scope.rules.retain { rule => rule.operation != "media.use" }
+        connected(mut owner, data)?
+        assert (try route(mut owner, gm, "presenter.inspectPart", read, 100) { _key => .None }).is_err()
+        assert take_output(mut owner).is_empty() && revision(owner) == 0
+    }
+}

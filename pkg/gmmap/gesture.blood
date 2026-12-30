@@ -2,7 +2,10 @@ namespace gmmap;
 
 priv struct Gesture {
     active: bool = false,
+    presenting: bool = false,
     keyboard: bool = false,
+    valid: bool = false,
+    stroke: Option<Stroke> = .None,
     id: str = "",
     version: str = "",
     origin: maps.Sample = maps.Sample { x: 0.0, y: 0.0 },
@@ -24,7 +27,7 @@ priv fn matches(c: client.State, id: str, version: str) -> bool {
 }
 
 priv fn current(s: State, c: client.State, ctx: gmview.Context) -> bool {
-    s.generation == ctx.generation && !c.cache.stale && !c.isolated &&
+    s.generation == ctx.generation && !c.cache.stale && !c.isolated && !c.shielded &&
         matches(c, s.board.id, s.board.version) &&
         (s.gesture.id.is_empty() || matches(c, s.gesture.id, s.gesture.version))
 }
@@ -57,10 +60,20 @@ priv fn preview(mut g: Gesture, p: maps.Sample, tool: Tool) fails { contract.Pro
 }
 
 priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample, keyboard: bool) fails { contract.Problem } {
+    begin_gesture(mut s, c, ctx, p, keyboard, .None)?
+}
+
+priv fn begin_gesture(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample,
+    keyboard: bool, approvedCells: Option<maps.Fog>) fails { contract.Problem } {
     cancel(mut s)
     if !inside(s.board.map, p) || !current(s, c, ctx) { return }
+    if s.tool != .Pan && !s.sheet.todo.is_empty() {
+        s.status = "Wait for the visible artwork to load."
+        return
+    }
     if s.tool != .Pan && !client.ready(c) { fail contract.Problem { kind: "conflict.version" } }
     s.status = ""
+    if map_tool(s.tool) { start_art(mut s, c, ctx, p, keyboard)?; return }
     let g = Gesture { active: true, keyboard, origin: p }
     if s.tool == .Move {
         let chosen = if keyboard { find(s.board, s.marker) } else { hit(s.board, p, transform(s.camera, s.board.map)) }
@@ -74,14 +87,22 @@ priv fn begin(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample
         g.grab = maps.Sample { x: at.x - p.x, y: at.y - p.y }
         if token { g.drag = .Some(maps.begin_drag(binding(ctx), c.cache.rows, a.id)?) }
     } else if s.tool == .Reveal || s.tool == .Conceal {
+        if s.fog.failed {
+            s.status = "Fog is unavailable. Reopen the map before painting."
+            return
+        }
         if s.board.fog.is_empty() {
             s.status = "Add a fog layer in Records to use the brush."
             return
         }
         g.id = s.board.fog.clone()
         g.version = s.board.fogVersion.clone()
-        let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
-        g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)
+        if approvedCells is .Some(mask) {
+            g.brush = .Some(maps.begin_reveal(binding(ctx), c.cache.rows, g.id, s.radius, mask)?)
+        } else {
+            let value: u64 = if s.tool == .Reveal { 1 } else { 0 }
+            g.brush = .Some(maps.begin_brush(binding(ctx), c.cache.rows, g.id, value, s.radius)?)
+        }
     }
     preview(mut g, p, s.tool)?
     s.gesture = move g
@@ -95,9 +116,10 @@ priv fn move_call(cmd: maps.Move) -> gmview.Effect {
 /// Take the local gesture before doing anything fallible. A second Up cannot
 /// resubmit it, even if the owner is still reconciling the first operation.
 priv fn release(mut s: State, c: client.State, ctx: gmview.Context, p: maps.Sample) -> gmview.Effect fails { contract.Problem } {
+    if map_tool(s.tool) { return release_art(mut s, c, ctx, p)? }
     let valid = current(s, c, ctx) && inside(s.board.map, p)
     let g = std.mem.replace(mut s.gesture, Gesture {})
-    if !g.active || !valid || s.tool == .Pan { return .None }
+    if !g.active || g.presenting || !valid || s.tool == .Pan { return .None }
     if s.tool == .Author {
         trace(mut g.points, p)
         s.path = move g.points

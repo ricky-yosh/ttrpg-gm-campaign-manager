@@ -1,0 +1,34 @@
+namespace artwork
+
+test "all sRGB transfer entries match independent 60-digit reference calculations" {
+    // Direct CSS Color 4 EOTF and inverse in Decimal with ROUND_HALF_UP.
+    // Hash the 256 big-endian linear words and all 65536 encoded bytes.
+    let forward = std.bytes.Bytes.new()
+    let reverse = std.bytes.Bytes.new()
+    for i in 0..256 {
+        let linear = rgba(i.to_u8(), i.to_u8(), i.to_u8(), 255)
+        assert linear.r == linear.g && linear.g == linear.b && linear.a == 65535
+        assert srgb(linear.r) == i.to_u8()
+        forward.push_u16_be(linear.r.to_u16())
+    }
+    for i in 0..65536 { reverse.push_byte(srgb(i)) }
+    assert std.enc.hex_32(std.crypto.sha256(forward)) == "19e80c12c52c0dc6741aff32701ce91c64a83c2ae7387943c5325258108298e3"
+    assert std.enc.hex_32(std.crypto.sha256(reverse)) == "02387f3d0fb18f89bd923d54abccebc15685f8587ac91b4f4e2ddd8b3e953b83"
+}
+
+test "J1-M.14 linear coverage preserves edges at native scale and through partial brush coverage" {
+    let bytes = std.text.from_hex("43474d5247424131000000030000000100000000ff000080080604ff")?
+    let src = inspect(bytes)?
+    assert src.width == 3 && src.height == 1 && src.offset == 16 && src.channels == 4
+    let blue = rgba(0, 0, 255, 255)
+    let red = sample(src, bytes, 1)
+    assert red == (Linear { r: 32896, g: 0, b: 0, a: 32896 })
+    assert over(sample(src, bytes, 0), blue) == blue
+    assert over(red, blue) == (Linear { r: 32896, g: 0, b: 32639, a: 65535 })
+    assert over(scale(red, 32768), blue) == (Linear { r: 16448, g: 0, b: 49087, a: 65535 })
+    assert over(red, red) == (Linear { r: 49279, g: 0, b: 0, a: 49279 })
+    assert over(sample(src, bytes, 2), blue) == rgba(8, 6, 4, 255)
+    assert std.text.to_hex(preview(bytes, 3, 1, [0, 0, 255])?) == "0000ffffbc00bbff080604ff"
+    assert (try preview(bytes, 1, 3, [0, 0, 255])).is_err()
+    assert std.text.to_hex(decode(bytes)?.rgb) == "000000bc0000080604"
+}

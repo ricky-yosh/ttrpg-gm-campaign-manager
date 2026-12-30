@@ -47,9 +47,20 @@ priv fn guard(cache: Map<str, contract.Row>, expected: Map<str, str>, id: str) f
     if row.body == "null" { fail invalid() }
 }
 
+/// A geometry edit needs a stable set of dependents, including absence.
+/// Pure metadata edits preserve the coordinate and raster systems.
+pub fn recalibrated(before: str, after: str) -> bool fails { contract.Problem } {
+    if before == "null" || after == "null" { return false }
+    let a = decode<MapRecord>(before)?
+    let b = decode<MapRecord>(after)?
+    a.width != b.width || a.height != b.height || a.originX != b.originX || a.originY != b.originY ||
+        a.snap != b.snap || a.gridSize != b.gridSize || a.fogWidth != b.fogWidth || a.fogHeight != b.fogHeight
+}
+
 /// Extra constraints for ordinary campaign.edit. The model guards all writes and
 /// references, then validates the resulting complete state including new records.
 pub fn validate_edit(cache: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
+    guard_art_geometry(cache, edit)?
     let resized: Set<str> = Set.new()
     let deleted: Set<str> = Set.new()
     for put in edit.rows {
@@ -79,7 +90,8 @@ pub fn validate_edit(cache: Map<str, contract.Row>, edit: contract.Edit) fails {
             let old = decode<MapRecord>(prev.body)?
             let next = decode<MapRecord>(put.body)?
             if next.image != old.image { fail invalid() }
-            if next.fogWidth != old.fogWidth || next.fogHeight != old.fogHeight {
+            if next.width != old.width || next.height != old.height ||
+                next.fogWidth != old.fogWidth || next.fogHeight != old.fogHeight {
                 let _ = resized.insert(put.id.clone())
             }
         }
@@ -157,4 +169,22 @@ pub fn edit(method: str, params: str, rows: Map<str, contract.Row>) -> contract.
         campaign: cmd.campaign, epoch: cmd.epoch, key: cmd.key, actor: cmd.actor,
         expected: cmd.expected, rows: [contract.Put { id: cmd.id, body: body }],
     }
+}
+
+/// Only a trusted Save may change the scan's eligibility. Removing and
+/// later recreating an identity cannot recover an old grant.
+pub fn eligibility(cache: Map<str, contract.Row>, edit: contract.Edit) -> bool fails { contract.Problem } {
+    for put in edit.rows {
+        if !put.id.starts_with("map:") { continue }
+        let old = if cache.get_view(put.id) is .Some(previous) && previous.body != "null" {
+            decode<MapRecord>(previous.body)?.publicImage
+        } else { false }
+        let next = if put.body == "null" { false } else {
+            let map = decode<MapRecord>(put.body)?
+            if !old && map.publicImage && map.image.is_empty() { fail invalid() }
+            map.publicImage
+        }
+        if old != next { return true }
+    }
+    false
 }

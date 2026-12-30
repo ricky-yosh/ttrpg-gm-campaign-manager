@@ -23,3 +23,35 @@ test "unsafe encodings, metadata, malformed geometry and incomplete planes fail 
     }
     assert (try validate("", std.u64.MAX, std.u64.MAX)).is_err()
 }
+
+test "CGMRGBA1 rejects wrong tags and dimensions, incomplete pixels, trailing data and hidden color" {
+    let good = std.text.from_hex("43474d5247424131000000010000000100000000")?
+    for n in 0..good.len() {
+        assert (try inspect(good.view_of()[0..n])).is_err()
+    }
+    for i in [0u64, 7, 8, 11, 12, 15, 16, 17, 18] {
+        let bad = good.clone()
+        bad[i] = bad[i] ^ 1
+        assert (try inspect(bad)).is_err()
+    }
+    good.push(0)
+    assert (try inspect(good)).is_err()
+    for body in ["0000100100000001", "0000100000000801", "ffffffffffffffff"] {
+        let bytes = std.text.from_hex("43474d5247424131$body")?
+        let .Err(problem) = try inspect(bytes) else { assert false; return }
+        assert problem.kind == "limit.exceeded"
+    }
+}
+
+test "the largest RGBA source fits one transfer exactly" {
+    let bytes = std.bytes.Bytes.with_capacity(contract.MEDIA_BYTES + 1)
+    bytes.push_str("CGMRGBA1")
+    bytes.push_u32_be(4096)
+    bytes.push_u32_be(2048)
+    bytes.resize(33554448, 255)
+    assert bytes.len() == contract.MEDIA_BYTES
+    validate(bytes, 4096, 2048)?
+    bytes.push_byte(0)
+    let .Err(problem) = try inspect(bytes) else { assert false; return }
+    assert problem.kind == "limit.exceeded"
+}

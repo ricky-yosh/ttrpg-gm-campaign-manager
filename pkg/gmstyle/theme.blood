@@ -1,0 +1,248 @@
+namespace gmstyle;
+
+/// A private GM surface owns its colors, typography and motion. No player,
+/// map content, publication state or other window participates in resolution.
+@derive(Copy, std.Eq)
+pub struct Preferences {
+    pub scale: f32 = 1.0,
+    pub contrast: bool = false,
+    pub reduced: bool = false,
+}
+
+/// Match the full Rune identity, including its editor and row. An
+/// instance can change the shape of an action without restyling every
+/// occurrence of a label, replacing its role or changing its hit area.
+@derive(Copy, std.Eq)
+pub struct ActionRadius {
+    pub id: ui.Id,
+    pub radius: u8,
+}
+
+/// Editable Sea Glass measurements. Kept separate from accessibility
+/// preferences so a palette or text-scale change cannot reset them.
+@derive(Copy, std.Eq)
+pub struct Metrics {
+    pub radius: u8 = 6,
+    pub spacing: u8 = 8,
+    pub local: Option<ActionRadius> = .None,
+}
+
+priv fn radius_pt(radius: u8) -> f32 {
+    std.f32.min(ui.tokens.RADIUS_XL, radius.to_f32())
+}
+
+/// Rune paints the focus ring and native chrome from the host palette.
+/// Keep the private shell in the same light family as the Sea Glass surfaces.
+pub fn window_theme() -> ui.tokens.Theme { .Light }
+
+/// Register this family on the private Runner before it opens any windows.
+/// Rune registers exact family names. A Fontconfig alias silently falls back to sans.
+pub fn document_family() -> str { if std.os.macos() { "Georgia" } else { "DejaVu Serif" } }
+
+@derive(Copy, std.Eq)
+pub enum Role {
+    Chrome, Panel, Active, Splitter, Inset, Rule, Header,
+    Brand, Title, Document, Section, Reading, Text, Difference, Caption, Status, Error, Conflict, Pending,
+    Field, Button, Tab, Command, Confirm, Danger, List, Disabled, Tool, Selected, Link,
+}
+
+pub struct Theme {
+    pub prefs: Preferences,
+    pub metrics: Metrics,
+    pub scale: f32,
+    pub gap: f32,
+    pub control: f32,
+    priv colors: Palette,
+    priv page: f32 = 0.0,
+}
+
+// Rune owns the base colors. The remaining colors describe private GM
+// interactions that need a distinct tone (for example selection vs. submit).
+priv struct Palette {
+    base: ui.Theme,
+    raised: ui.Color,
+    primary: ui.Color,
+    activeHover: ui.Color,
+    hover: ui.Color,
+    focus: ui.Color,
+    warning: ui.Color,
+    danger: ui.Color,
+    tint: ui.Color,
+    line: ui.Color,
+    wash: ui.Color,
+}
+
+priv fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb, 1.0) }
+
+priv fn palette(contrast: bool) -> Palette {
+    if contrast {
+        return Palette {
+            base: ui.Theme {
+                bg: ink(0xe2f6f1), surface: ink(0xffffff), border: ink(0x284b42),
+                text: ink(0x00180f), muted: ink(0x1a4039), subtle: ink(0x244a43), accent: ink(0x004738),
+            },
+            raised: ink(0xffffff), primary: ink(0x004738), activeHover: ink(0x00291f),
+            hover: ink(0xd0f0e8), focus: ink(0x00180f), warning: ink(0x552d00), danger: ink(0x730e1d),
+            tint: ink(0xb5e6da), line: ink(0x284b42), wash: ink(0xe2f6f1),
+        }
+    }
+    Palette {
+        base: ui.Theme {
+            bg: ink(0xe6f2ee), surface: ink(0xfbfdfa), border: ink(0x66877d),
+            text: ink(0x103831), muted: ink(0x406059), subtle: ink(0x4b625c), accent: ink(0x00695e),
+        },
+        raised: ink(0xffffff), primary: ink(0x007968), activeHover: ink(0x004d43),
+        hover: ink(0xe3f4ee), focus: ink(0x003f36), warning: ink(0x743d07), danger: ink(0x952536),
+        tint: ink(0xdaf1e9), line: ink(0xb5ccc6), wash: ink(0xeef5f2),
+    }
+}
+
+pub fn sea_glass(prefs: Preferences) -> Theme { themed(prefs, Metrics {}) }
+
+pub fn themed(prefs: Preferences, metrics: Metrics) -> Theme {
+    let scale = if std.f32.is_finite(prefs.scale) { std.f32.clamp(prefs.scale, 1.0, 2.0) } else { 1.0 }
+    let gap = std.f32.clamp(metrics.spacing.to_f32(), ui.tokens.SPACE_XS, ui.tokens.SPACE_MD)
+    Theme { prefs, metrics, scale, gap, control: 10.0 + 20.0 * scale, colors: palette(prefs.contrast) }
+}
+
+/// Parked editors may have missed a change to either source while hidden.
+pub fn sync(mut current: Theme, source: Theme) {
+    if current.prefs != source.prefs || current.metrics != source.metrics || current.page != source.page {
+        current = source.clone()
+    }
+}
+
+priv fn face(role: Role) -> u8 {
+    match role {
+        .Title | .Brand | .Selected | .Confirm | .Active | .Difference => ui.FACE_SEMIBOLD
+        .Document | .Section => ui.FACE_USER
+        .Link | .Pending | .Command | .Button | .List | .Tab => ui.FACE_MEDIUM
+        _ => ui.FACE_REGULAR
+    }
+}
+
+priv fn foreground(p: Palette, role: Role) -> ui.Color {
+    match role {
+        .Status | .Caption | .Disabled => p.base.muted
+        .Link | .Pending | .Command => p.base.accent
+        .Error | .Danger => p.danger
+        .Conflict => p.warning
+        .Confirm | .Active => p.raised
+        _ => p.base.text
+    }
+}
+
+priv fn background(p: Palette, role: Role) -> ui.Color {
+    match role {
+        .Chrome | .Tab | .Tool | .Disabled => p.base.bg
+        .Selected | .Inset => p.tint
+        .Header => p.wash
+        .Rule => p.line
+        .Field => p.raised
+        .Confirm | .Active => p.primary
+        .Splitter => p.base.border
+        .Panel | .Brand | .Title | .Document | .Section | .Reading | .Text | .Difference | .Caption | .Status
+        | .Error | .Conflict | .Pending | .Button | .Command | .Danger | .List | .Link => p.base.surface
+    }
+}
+
+/// Pair both edges of a historical marker. Neither the dark nor the
+/// light edge alone can distinguish a pin over arbitrary private art.
+pub fn map_outline(t: Theme) -> (ui.Color,ui.Color) {
+    (t.colors.base.text,t.colors.raised)
+}
+
+/// Give both GM fog renderers one pigment. During a Live reveal
+/// cover concealed areas without replacing any map textures.
+pub fn fog_color(t: Theme, live: bool) -> ui.Color {
+    t.colors.base.text.with_alpha(if live { 1.0 } else { 0.56 })
+}
+
+/// A document can spend extra space on type without scaling the controls
+/// or a neighboring editor. Use the available pane, never screen pixels.
+pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
+    let space = std.f32.min((width - 720.0) / 720.0, (height - 440.0) / 360.0)
+    let result = t.clone()
+    result.page = std.f32.clamp(space, 0.0, 1.0)
+    result
+}
+
+/// A fixed-height list on chrome uses the surrounding surface.
+/// Preserve the regular list alignment, selection and contrast palette.
+pub fn chrome_list(t: Theme, large: bool) -> Theme {
+    let result = t.clone()
+    result.colors.base.surface = t.colors.base.bg
+    if large { result.scale = t.scale * (17.0 / 13.0) }
+    result
+}
+
+pub fn page_gap(t: Theme) -> f32 { t.gap * (1.0 + 0.5 * t.page) }
+
+/// Resolve each role locally without mutating the next sibling's appearance.
+pub fn appearance(t: Theme, role: Role) -> ui.Style {
+    let point: f32 = match role {
+        .Document => 28.0 + 24.0 * t.page
+        .Section => 20.0 + 14.0 * t.page
+        .Title => 20.0
+        .Brand => 17.0
+        .Reading => 16.0 + 6.0 * t.page
+        .Link | .Disabled => 13.0 + 7.0 * t.page
+        .Caption => 13.0 + 3.0 * t.page
+        .Text | .Difference | .Field => 14.0
+        _ => 13.0
+    }
+    let font = ui.Font.sized(point * t.scale, face(role))
+    let base = ui.Style {
+        color: .Some(foreground(t.colors, role)), font,
+        transition: if t.prefs.reduced { .Snap } else { .Inherit }, snap_children: t.prefs.reduced,
+    }
+    if role is .Brand | .Title | .Document | .Section | .Reading | .Caption | .Text | .Difference | .Status | .Error | .Conflict | .Pending {
+        return base
+    }
+    let bg = background(t.colors, role)
+    let radius = radius_pt(t.metrics.radius)
+    if role is .Chrome | .Panel | .Rule | .Header { return ui.Style { bg: .Some(bg), ..base } }
+    if role == .Inset { return ui.Style { bg: .Some(bg), radius, ..base } }
+    let solid = role is .Confirm | .Active
+    let hover = if solid { t.colors.activeHover } else { t.colors.hover }
+    let pressed = if solid { t.colors.base.text } else if role == .Selected { bg } else { t.colors.primary }
+    let edge = t.colors.base.border
+    let focus = t.colors.focus
+    let field = role == .Field
+    let quiet = role is .List | .Splitter | .Tab | .Tool | .Link | .Selected
+    ui.Style {
+        bg: .Some(bg), hover_bg: .Some(if field { bg } else { hover }),
+        pressed_bg: .Some(if field { bg } else { pressed }),
+        pressed_color: if solid || field || role == .Selected { base.color } else { .Some(t.colors.raised) },
+        pressed_border: .Some(focus), hover_border: .Some(focus),
+        border: if solid || role == .Command || role == .Danger { if solid { .Some(bg) } else { base.color } } else { .Some(edge) },
+        border_w: if quiet { 0.0 } else if t.prefs.contrast { ui.tokens.BORDER_FOCUS } else { ui.tokens.BORDER_HAIRLINE },
+        radius: if role == .Splitter { 0.0 } else { radius },
+        pad: if role == .Splitter { ui.Insets.zero() } else { ui.Insets.xy(t.gap, ui.tokens.SPACE_XS) },
+        text_align: .Some(if field || role is .List | .Link { .Left } else { .Center }),
+        caret_ink: if field { .Some(focus) } else { .None },
+        ..base
+    }
+}
+
+/// Keep the floating surface common to blocking menus and decisions
+/// that leave the editor mounted for text input.
+pub fn sheet_style(t: Theme) -> ui.Style {
+    let panel = appearance(t, .Panel)
+    let edge = appearance(t, .Button)
+    ui.Style {
+        overlay: true, blocks_input: true, snap_children: true, transition: .Snap,
+        border: if t.prefs.contrast { edge.border } else { appearance(t, .Rule).bg },
+        border_w: edge.border_w, radius: edge.radius * 2.0,
+        shadow_blur: 12.0, shadow_dy: 2.0, shadow_alpha: 0.18, ..panel
+    }
+}
+
+/// A floating sheet occludes pointer input only within its own bounds.
+pub fn floating<M>(mut v: ui.View<M>, t: Theme) -> ui.StyleId {
+    v.style(sheet_style(t))
+}
+
+pub fn style<M>(mut v: ui.View<M>, t: Theme, role: Role) -> ui.StyleId {
+    v.style(appearance(t, role))
+}

@@ -1,0 +1,175 @@
+namespace gmlayout;
+
+@derive(Copy, std.Eq)
+pub struct Rect {
+    pub x: f32 = 0.0,
+    pub y: f32 = 0.0,
+    pub w: f32,
+    pub h: f32,
+}
+
+@derive(std.Eq)
+pub struct Tile {
+    pub id: u64,
+    pub bounds: Rect,
+    pub divider: Option<Split> = .None,
+    pub group: Rect,
+}
+
+@derive(Copy, std.Eq)
+pub struct Resize {
+    pub id: u64 = 0,
+    pub ratio: u64 = 0,
+}
+
+priv const GAP: f32 = 10.0
+
+priv fn minimum(t: Tree, node: u64) -> Rect {
+    for b in t.splits {
+        if b.id != node { continue }
+        let a = minimum(t, b.first)
+        let z = minimum(t, b.second)
+        if b.across { return Rect { w: a.w + GAP + z.w, h: std.num.max(a.h, z.h) } }
+        return Rect { w: std.num.max(a.w, z.w), h: a.h + GAP + z.h }
+    }
+    Rect { w: 236.0, h: 140.0 }
+}
+
+priv fn fits(t: Tree, space: u64, area: Rect) -> bool {
+    for ws in t.spaces {
+        if ws.id == space {
+            let size = minimum(t, ws.root)
+            return std.f32.is_finite(area.w) && std.f32.is_finite(area.h) &&
+                area.w >= size.w && area.h >= size.h
+        }
+    }
+    false
+}
+
+/// Do not borrow room from a different branch just because the whole
+/// workspace is wide enough. Measure after a move has released its source.
+priv fn can_split(t: Tree, target: u64, edge: Edge, area: Rect) -> bool {
+    let size = minimum(t, target)
+    for ws in t.spaces {
+        let tiles: Vec<Tile> = []
+        arrange(t, ws.root, area, Resize {}, mut tiles)
+        for tile in tiles {
+            if tile.id != target || tile.divider.is_some() { continue }
+            if edge == .Left || edge == .Right { return tile.bounds.w >= size.w * 2.0 + GAP }
+            return tile.bounds.h >= size.h * 2.0 + GAP
+        }
+    }
+    false
+}
+
+priv fn span(b: Split, r: Rect) -> f32 { if b.across { r.w } else { r.h } }
+
+priv fn divide(t: Tree, b: Split, area: Rect, ratio: u64) -> f32 {
+    let a = span(b, minimum(t, b.first))
+    let z = span(b, minimum(t, b.second))
+    let room = std.num.max(0.0, span(b, area) - GAP)
+    // A smaller monitor may no longer fit the old minimum. Keep both sides
+    // reachable, retaining the original ratio for the next larger frame.
+    if room < a + z { return room * a / (a + z) }
+    std.num.clamp(room * ratio.to_f32() / 10000.0, a, room - z)
+}
+
+priv fn arrange(t: Tree, node: u64, area: Rect, preview: Resize, mut out: Vec<Tile>) {
+    for b in t.splits {
+        if b.id != node { continue }
+        let ratio = if b.id == preview.id { preview.ratio } else { b.ratio }
+        let first = divide(t, b, area, ratio)
+        let gap = std.num.min(GAP, span(b, area))
+        let a = area
+        let z = area
+        let handle = area
+        if b.across {
+            a.w = first
+            handle.x += first
+            handle.w = gap
+            z.x += first + gap
+            z.w = std.num.max(0.0, area.w - first - gap)
+        } else {
+            a.h = first
+            handle.y += first
+            handle.h = gap
+            z.y += first + gap
+            z.h = std.num.max(0.0, area.h - first - gap)
+        }
+        arrange(t, b.first, a, preview, mut out)
+        out.push(Tile { id: b.id, bounds: handle, divider: .Some(b), group: area })
+        arrange(t, b.second, z, preview, mut out)
+        return
+    }
+    out.push(Tile { id: node, bounds: area, group: area })
+}
+
+/// The original frame remains available while a single pane covers it.
+pub fn measure(s: State, space: u64, area: Rect, preview: Resize) -> Vec<Tile> {
+    let out: Vec<Tile> = []
+    for ws in s.tree.spaces {
+        if ws.id == space { arrange(s.tree, ws.root, area, preview, mut out); break }
+    }
+    out
+}
+
+pub fn visible(s: State, area: Rect, preview: Resize) -> Vec<Tile> {
+    if s.maximized != 0 { return [Tile { id: s.maximized, bounds: area, group: area }] }
+    measure(s, s.tree.current, area, preview)
+}
+
+pub fn adjusted(s: State, tile: Tile, delta: f32) -> Resize {
+    let .Some(b) = tile.divider else { return Resize {} }
+    let room = span(b, tile.group) - GAP
+    if room <= 0.0 || !std.f32.is_finite(delta) { return Resize {} }
+    let start = if b.across { tile.bounds.x - tile.group.x } else { tile.bounds.y - tile.group.y }
+    let ratio = std.num.clamp((start + delta) * 10000.0 / room, 1.0, 9999.0).to_u64()
+    let chosen = divide(s.tree, b, tile.group, ratio)
+    Resize { id: b.id, ratio: std.num.clamp(chosen * 10000.0 / room + 0.5, 1.0, 9999.0).to_u64() }
+}
+
+pub fn resize(mut s: State, request: Resize) -> bool {
+    if request.id == 0 || request.ratio == 0 || request.ratio >= 10000 ||
+        s.maximized != 0 || home(s, request.id) != s.tree.current { return false }
+    for b in mut s.tree.splits {
+        if b.id == request.id {
+            b.ratio = request.ratio
+            touch(mut s)
+            return true
+        }
+    }
+    false
+}
+
+pub fn contains(r: Rect, x: f32, y: f32) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+pub fn neighbor(s: State, area: Rect, edge: Edge) -> u64 {
+    let tiles = visible(s, area, Resize {})
+    let id = current_pane(s)
+    let from = area
+    for tile in tiles { if tile.id == id { from = tile.bounds } }
+    let nearest: f32 = 1e30
+    let choice: u64 = 0
+    for tile in tiles {
+        if tile.id == id || tile.divider.is_some() { continue }
+        let r = tile.bounds
+        let gap = match edge {
+            .Left => from.x - r.x - r.w
+            .Right => r.x - from.x - from.w
+            .Top => from.y - r.y - r.h
+            .Bottom => r.y - from.y - from.h
+        }
+        if gap < 0.0 { continue }
+        let across = edge == .Left || edge == .Right
+        let center = if across { from.y + from.h * 0.5 } else { from.x + from.w * 0.5 }
+        let start = if across { r.y } else { r.x }
+        let end = start + (if across { r.h } else { r.w })
+        let offset = center - std.num.clamp(center, start, end)
+        let score = gap * gap + offset * offset
+        if score < nearest { nearest = score; choice = tile.id }
+    }
+    for p in s.tree.panes { if p.id == choice { return p.active } }
+    0
+}

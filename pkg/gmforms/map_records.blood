@@ -111,14 +111,13 @@ priv fn map_body(f: Form) -> str {
     std.json.encode(Incomplete { invalidNumbers: bad, typed: encoded })
 }
 
-/// Use precisely the selected rows for bounds, gesture restrictions and
-/// encounter links. Other drafts are never part of the prospective map.
-priv fn validate_maps(c: client.State, edit: contract.Edit) fails { contract.Problem } {
+/// Check only the selected drafts against committed data. A parked draft
+/// cannot satisfy an unsaved link, fix a token or clear a deletion blocker.
+priv fn validate_group(c: client.State, edit: contract.Edit) fails { contract.Problem } {
     let affected = for r in edit.rows {
         if map_kind(kind(r.id)) { break true }
     } else { false }
-    if !affected { return }
-    maps.validate_edit(c.cache.rows, edit)?
+    if affected { maps.validate_edit(c.cache.rows, edit)? }
     if c.cache.cursor == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
     let prospective = c.cache.rows.clone()
     for put in edit.rows {
@@ -130,7 +129,13 @@ priv fn validate_maps(c: client.State, edit: contract.Edit) fails { contract.Pro
 /// A replaced image must never inherit the former image's eligibility.
 /// A marker on a different map likewise needs a fresh placement decision.
 priv fn changed_source(f: Form, incoming: contract.Row) -> bool {
-    if incoming.body == "null" || !map_kind(kind(f.base.id)) { return false }
+    if incoming.body == "null" { return kind(f.base.id) == "npc" && !f.publicPortrait.is_empty() }
+    if kind(f.base.id) == "npc" {
+        let .Ok(was) = try decode<model.Prep>(f.base.body) else { return true }
+        let .Ok(next) = try decode<model.Prep>(incoming.body) else { return true }
+        return was.portrait != next.portrait || was.publicPortrait != next.publicPortrait
+    }
+    if !map_kind(kind(f.base.id)) { return false }
     if f.base.body == "null" { return true }
     let .Ok(next) = try load_map(incoming, incoming.body) else { return true }
     f.image != next.image || f.map != next.map

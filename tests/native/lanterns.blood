@@ -43,10 +43,10 @@ priv fn lanterns(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
             t.quiet()
         } else {
             let promoted = t.control.call("presenter.resume",proof)
-            assert promoted.text("live") == fingerprint(cross,24,24)
+            assert promoted.text("pendingDigest") == fingerprint(cross,24,24)
             let _ = t.expect(view,false)
             let _ = t.control.call("puzzle.finish",identity)
-            assert t.status().text("live") == promoted.text("live")
+            assert t.status().text("live") == promoted.text("pendingDigest")
             t.quiet()
         }
     }

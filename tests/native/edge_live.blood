@@ -1,0 +1,143 @@
+namespace trial;
+
+// Hand-calculated RGB for the 16 x 16 Bridge. Each fog cell covers
+// 4 x 4 pixels. Only row 3 can carry the public token or ruler.
+priv fn edge_plane(top: u64, lower: u64, line: str, frame: u64, redraw: bool) -> Plane {
+    let first = "${repeat("O",top)}${repeat("F",16-top)}"
+    let second = "${repeat("O",lower)}${repeat("F",16-lower)}"
+    let fourth = if line.is_empty() { first.clone() } else { line.clone() }
+    assert fourth.len() == 16
+    let shape = "${repeat(first,3)}${fourth}${repeat(second,4)}${repeat("F",128)}"
+    let pixels = shape.replace("O","000000").replace("F","112c2d").replace("T","00665e").replace("W","ffffff")
+    Plane { width:16,height:16,pixels,frame,redraw }
+}
+
+priv fn edge_read(mut t: Trial, image: Plane) needs { OS, std.sys.Fs, std.sys.Env } {
+    let key = fingerprint(image.pixels,16,16)
+    let read = t.token().s("stage","${image.frame}").n("offset",0)
+    let current = t.status()
+    assert current.text("live") == key && current.num("frame") == image.frame
+    assert t.control.call("presenter.live",read) == read.n("width",16).n("height",16).s("digest",key).s("pixels",image.pixels)
+}
+
+priv fn edge_sample(mut t: Trial, before: J, basis: Plane, request: J, view: Plane)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let method = if request.num("number") == 0 { "presenter.live.begin" } else { "presenter.live.sample" }
+    let pending = t.control.call(method,request)
+    assert pending.num("gesture") == request.num("gesture") && pending.num("frame") == 1
+    let _ = t.expect(in_motion(request,view.clone(),false),false)
+    edge_read(mut t,basis)
+    unchanged(mut t,before,request)
+}
+
+priv fn edge_denied(mut t: Trial, start: J, before: J, basis: Plane, through: u64)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let trace = t.drain()
+    t.fence += 1
+    let reply = fence_reply(t.generation,"cancel",t.fence,1,fingerprint(basis.pixels,16,16))
+    let redraw = through > 1
+    let end = check_fence(trace,0,through,reply,redraw)
+    if redraw {
+        assert trace[1].num("width") == 16 && trace[1].num("height") == 16 &&
+            trace[1].text("rgbHash") == sha(unhex(basis.pixels))
+    }
+    assert end+1 == trace.len() && trace[end] == wire(lease(t.generation,t.deadline))
+    assert t.status().num("gesture") == 0
+    edge_read(mut t,basis)
+    unchanged(mut t,before,start)
+}
+
+// No transient sample may enter the journal. Reversal changes only the
+// private rows. The published final frame must remain byte-for-byte intact.
+priv fn edge_history(mut t: Trial, before: J, key: str, reveal: bool, image: Plane)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let id = if reveal { "fog:f" } else { "token:t" }
+    let prior = before.get("rows").get(id).get("body")
+    let saved = if reveal { prior.s("cells","ff00") } else { prior.n("x",7) }
+    let method = if reveal { "fog.edit" } else { "token.move" }
+    let after = one_group(mut t,before,key,method,id,saved,stacks(["edge",key.clone()],[]),.Gm)
+    let targets = [key.clone(),"undo"]
+    let values = [prior,saved]
+    for i in 0..2 {
+        let undo = i == 0
+        let action = if undo { "undo" } else { "redo" }
+        let change = "history.$action"
+        let request = reversal(t,action,targets[i]).s("reviewedHead",after.get("head").text("revision"))
+        let receipt = t.control.call(change,request)
+        let history = if undo { stacks(["edge"],["undo"]) } else { stacks(["edge","redo"],[]) }
+        after = one_group(mut t,after,action,change,id,values[i],history,.Gm)
+        assert t.control.call(change,request) == receipt && t.state() == after
+        t.quiet()
+        edge_read(mut t,image)
+    }
+}
+
+// Same samples as the two mounted zooms. Only Move starts with a
+// public token. Reveal authorizes ground, never the token on that ground.
+priv fn edge_seed(mut t: Trial, reveal: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    let records = edge_rows()
+    if !reveal {
+        records = records.put("token:t",records.get("token:t").put("hidden",flag(false)))
+        records = records.put("fog:f",records.get("fog:f").s("cells","c000"))
+    }
+    assert t.change("edge",records,guards(records.keys(),"0"),true).text("revision") == "2"
+}
+
+priv fn edge_motion(mut t: Trial, reveal: bool, cut: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    edge_seed(mut t,reveal)
+    let before = t.state()
+    t.begin_view()
+    let bounds = if reveal {
+        if cut { "[[0,0,4],[1,0,3]]" } else { "[[0,0,4],[1,0,4]]" }
+    } else if cut { "[[0,0,1]]" } else { "[[0,0,2]]" }
+    let scope = obj().s("map","map:m").s("token",if reveal { "" } else { "token:t" })
+        .put("reveal",flag(reveal)).put("bounds",json(bounds)).raw()
+    let right: u64 = if cut { 4 } else { 8 }
+    let basis = if reveal { edge_plane(0,0,"",1,true) } else {
+        edge_plane(right,0,if cut { "OOOTFFFFFFFFFFFF" } else { "OOOTOOOOFFFFFFFF" },1,true)
+    }
+    let ground = if reveal { edge_plane(16,if cut { 12 } else { 16 },"",1,true) }
+        else { edge_plane(right,0,"",1,true) }
+    let proof = approve_map(mut t,scope,basis,ground,[])
+    assert t.control.call("presenter.publish",proof).yes("pending")
+    let _ = t.expect(basis,false)
+    assert t.status().text("liveScope") == scope
+    edge_read(mut t,basis)
+    let start = t.token().n("gesture",t.control.decision+1).s("host","1.1.7.0").n("frame",1)
+        .s("digest",fingerprint(basis.pixels,16,16)).s("tool",if reveal { "reveal" } else { "move" })
+        .s("key","edge-live").n("radius",if reveal { 1 } else { 0 })
+        .n("x",if reveal { 2 } else { 3 }).n("y",if reveal { 2 } else { 3 })
+    let end = start.n("number",2).n("x",if reveal { 10 } else { 5 })
+    if reveal {
+        edge_sample(mut t,before,basis,start.n("number",0),edge_plane(8,8,"",2,true))
+        edge_sample(mut t,before,basis,start.n("number",1).n("x",6),edge_plane(12,12,"",3,true))
+        if cut {
+            t.control.deny("presenter.live.sample",end,"access.denied")
+            edge_denied(mut t,start,before,basis,3)
+            return
+        }
+        edge_sample(mut t,before,basis,end,edge_plane(16,16,"",4,true))
+    } else {
+        let pressed = t.control.call("presenter.live.begin",start.n("number",0))
+        assert pressed.num("gesture") == start.num("gesture") && !pressed.yes("pending")
+        t.quiet()
+        unchanged(mut t,before,start)
+        let left = start.n("number",1).put("x",json("4.75"))
+        if cut {
+            // The snapped position still fits, but the actual pointer
+            // entered column 1 beyond the approved region.
+            t.control.deny("presenter.live.sample",left,"access.denied")
+            edge_denied(mut t,start,before,basis,1)
+            return
+        }
+        edge_sample(mut t,before,basis,left,edge_plane(8,0,"OOOTOOOOFFFFFFFF",2,false))
+        edge_sample(mut t,before,basis,end,edge_plane(8,0,"OOOWWWWTFFFFFFFF",3,true))
+    }
+    let finish = end.n("number",3)
+    assert t.control.call("presenter.live.release",finish).text("action") == "release"
+    let final = if reveal { edge_plane(16,16,"",5,false) } else { edge_plane(8,0,"OOOOOOOTFFFFFFFF",4,true) }
+    let _ = t.expect(in_motion(finish,final.clone(),true),false)
+    edge_read(mut t,final)
+    t.control.deny("presenter.live.release",finish,"conflict.version")
+    edge_history(mut t,before,start.text("key"),reveal,final)
+}

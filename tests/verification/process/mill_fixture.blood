@@ -1,0 +1,87 @@
+namespace trial;
+
+// Independently evaluated from the terrain and source-art vectors. The
+// first stroke sample is at x=123. Only rows 8–11 differ.
+// Row 32 has two overlapping half-alpha sprites, green in front of red.
+// No pixels, rasterizer or dependencies are borrowed from the application.
+priv fn mill_plane(alpha: bool, open: bool) -> Plane {
+    let blue = repeat("0000ff",128)
+    // The still fixture conceals with opaque blue. Live motion has its own palette.
+    let closed = blue.clone()
+    let edge = if alpha { "0000ff7400ea0403bc0000ff8900e0" } else { "0000ff009fd30000ffbc00bc00bcbc" }
+    let core = if alpha { "0000ff9f00d30806040000ffbc00bb" } else { "8100e500d9970000ffff000000ff00" }
+    let marks = "${repeat("0000ff",8)}bc00bb89bc8800bcbb${repeat("0000ff",117)}"
+    let row = "$blue$closed"
+    let start = repeat("0000ff",123)
+    let edgeEnd = if open { "0403bc0000ff8900e00403bc0000ff0000ff${repeat("0000ff",122)}" } else { closed.clone() }
+    let coreEnd = if open { "0806040000ffbc00bb0806040000ff5d00f2${repeat("0000ff",122)}" } else { closed.clone() }
+    let band = "$start$edge$edgeEnd$start$core$coreEnd$start$core$coreEnd$start$edge$edgeEnd"
+    let pixels = "${repeat(row,8)}$band${repeat(row,20)}$marks$closed${repeat(row,95)}"
+    Plane { width:256, height:128, pixels, frame:2 }
+}
+
+priv fn mill_recipe(alpha: bool, open: bool, twin: bool) -> J {
+    let rgba = "43474d52474241310000000300000001"
+    let brush = if alpha { "${rgba}00000000ff000080080604ff" }
+        else { ppm_plane(3,1,"ff000000ff000000ff").text("hex") }
+    let private = if twin { "ff00ff" } else { "00ffff" }
+    obj().s("under",ppm(3,1,private).text("hex")).s("stripes",brush)
+        .s("red","${rgba}ff000080ff00008000000000").s("green","${rgba}0000000000ff008000ff0080")
+        .s("ground",ppm(256,128,"0000ff").text("digest")).s("fog",if open { "c" } else { "8" })
+}
+
+priv fn mill_edit(mut t: Trial, mut versions: J, method: str, key: str, body: J, refs: Vec<str>)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = art_request(t,versions,key,body,refs)
+    let before = decimal(t.data.get("state.head").text("revision"))
+    event("mill-edit",obj().s("method",method).s("key",key).n("head",before))
+    let receipt = if method == "art.eligibility" { t.control.call(method,request) }
+        else if method == "source.import" { t.gm_data(method,request) }
+        else { t.cli(method,request) }
+    assert receipt.text("key") == key && receipt.text("revision") == "${before+1}"
+    if method != "art.eligibility" && method != "source.import" {
+        assert receipt.yes("undoable") && t.cli(method,request) == receipt
+        assert decimal(t.data.get("state.head").text("revision")) == before+1
+    }
+    versions = versions.merge(receipt.get("versions"))
+}
+
+priv fn mill_seed(mut t: Trial, recipe: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert t.clue().text("revision") == "1"
+    let blue = asset(256,128,"0000ff")
+    assert blue.digest == recipe.text("ground")
+    blue.upload(mut t.data)
+    let map = extent(256,128).s("name","PRIVATE-FORD").s("image",blue.digest).put("publicImage",flag(true))
+        .n("fogWidth",2).n("fogHeight",1)
+    let rows = obj().put("map:mill",map).put("fog:mill",obj().s("map","map:mill").s("cells",recipe.text("fog")))
+    let saved = t.control.call("record.eligibility",seed_edit(t.binding,"mill",rows))
+    let versions = saved.get("versions")
+    for name in ["under","red","green","stripes"] {
+        let id = "source:$name"
+        let bytes = unhex(recipe.text(name))
+        let hash = sha(bytes)
+        let part = by_id(id).s("version","0").s("digest",hash).n("size",bytes.len()).n("offset",0)
+            .s("hex",recipe.text(name))
+        assert t.gm_data("media.putPart",part).yes("complete")
+        let image = by_id(id).s("digest",hash).merge(extent(3,1))
+        mill_edit(mut t,mut versions,"source.import","import-$name",image,[])
+    }
+    for name in ["roads","mill","grass"] {
+        let kind = if name == "grass" { "terrain" } else { "artwork" }
+        mill_edit(mut t,mut versions,"layer.create","layer-$name",mill_layer("layer:$name",kind,"Private $name"),[])
+    }
+    for name in ["under","red","green"] {
+        let id = "placement:$name"
+        let parent = if name == "under" { "layer:mill" } else { "layer:roads" }
+        let place = on_mill(id).s("parent",parent).s("source","source:$name")
+            .merge(if name == "under" { point(125,9) } else { point(8,32) })
+        mill_edit(mut t,mut versions,"placement.place","place-$name",place,[])
+        if name != "under" {
+            let permit = on_mill(id).put("eligible",flag(true))
+            mill_edit(mut t,mut versions,"art.eligibility","share-$name",permit,[parent,"source:$name"])
+        }
+    }
+    let permit = by_id("source:stripes").put("eligible",flag(true))
+    mill_edit(mut t,mut versions,"art.eligibility","texture",permit,[])
+    versions
+}

@@ -1,0 +1,119 @@
+namespace catalog;
+
+priv fn art_methods() -> Vec<str> {
+    [
+        "source.import", "source.reimport", "layer.create", "layer.rename", "layer.group",
+        "layer.ungroup", "layer.reorder", "layer.reparent", "layer.show", "layer.hide",
+        "layer.lock", "layer.unlock", "layer.remove", "placement.place", "placement.duplicate",
+        "placement.move", "placement.transfer", "placement.adopt", "placement.detach",
+    ]
+}
+
+priv fn art_requirements(method: str) -> Vec<str> {
+    let grants: Vec<str> = ["state.read", "state.write", "record.read", method.clone()]
+    if method.starts_with("source.") {
+        grants.push("media.write")
+        grants.push("media.upload")
+    }
+    if method.starts_with("placement.") || method == "source.reimport" { grants.push("media.use") }
+    grants
+}
+
+priv fn art_example(method: str) -> str {
+    let target = if method.starts_with("source.") { "source:s" }
+        else if method.starts_with("placement.") { "placement:p" } else { "layer:a" }
+    let fresh = method == "layer.create" || method == "layer.group" || method == "placement.place" ||
+        method == "placement.duplicate" || method.starts_with("source.")
+    let guards: Vec<str> = ["\"${target}\":\"${if fresh { "0" } else { "1" }}\""]
+    let fields: Vec<str> = ["\"id\":\"$target\""]
+    if method.starts_with("source.") {
+        fields.push(r#""digest":"3aaa77f17582428b99e7f04836135214e7ae36328fb233b7b284da36da2dafb3","width":1,"height":1"#)
+        if method == "source.reimport" {
+            fields.push(r#""source":"source:old""#)
+            guards.push(r#""source:old":"1""#)
+        }
+    } else {
+        fields.push(r#""map":"map:m""#)
+        guards.push(r#""map:m":"1","stack:m":"2""#)
+        if method == "layer.create" { fields.push(r#""kind":"artwork""#) }
+        if method == "layer.create" || method == "layer.group" || method == "layer.rename" {
+            fields.push(r#""name":"Watermill""#)
+        }
+        if method == "layer.group" {
+            fields.push(r#""children":["layer:b","layer:c"]"#)
+            guards.push(r#""layer:b":"1","layer:c":"1""#)
+        } else if method == "layer.ungroup" {
+            guards.push(r#""layer:b":"1""#)
+        } else if method == "layer.reorder" {
+            fields.push(r#""after":"layer:b""#)
+            guards.push(r#""layer:b":"1""#)
+        } else if method == "layer.reparent" {
+            fields.push(r#""parent":"layer:b""#)
+            guards.push(r#""layer:b":"1""#)
+        } else if method.starts_with("placement.") {
+            guards.push(r#""layer:art":"1","source:s":"1""#)
+            if fresh || method == "placement.move" { fields.push(r#""x":8,"y":8"#) }
+            if fresh { fields.push(r#""parent":"layer:art""#) }
+            if method == "placement.place" { fields.push(r#""source":"source:s""#) }
+            if method == "placement.duplicate" {
+                fields.push(r#""source":"placement:first""#)
+                guards.push(r#""placement:first":"1""#)
+            } else if method == "placement.transfer" {
+                fields.push(r#""parent":"layer:other""#)
+                guards.push(r#""layer:other":"1""#)
+            } else if method == "placement.adopt" {
+                fields.push(r#""source":"source:new""#)
+                guards.push(r#""source:new":"2""#)
+            }
+        }
+    }
+    let versions = std.text.join(guards, ",")
+    let body = std.text.join(fields, ",")
+    "{\"campaign\":\"c\",\"epoch\":\"e\",\"key\":\"k\",\"expected\":{$versions},$body}"
+}
+
+priv fn art(method: str) -> Spec {
+    let admission = method.starts_with("source.")
+    let placement = method.starts_with("placement.")
+    let kind = if admission { "source" } else if placement { "placement" } else { "layer" }
+    let fields: Vec<Field> = [field("id", typed_id(kind))]
+    let empty = r#"{"const":""}"#
+    let zero = r#"{"const":0}"#
+    let side = r#"{"type":"integer","minimum":1,"maximum":4096}"#
+    let inserting = method == "layer.create" || method == "layer.reparent"
+    let fresh = method == "placement.place" || method == "placement.duplicate"
+    let named = method == "layer.create" || method == "layer.group" || method == "layer.rename"
+    let source = method == "source.reimport" || method == "placement.place" || method == "placement.adopt"
+    // The typed client emits empty defaults for unused fields. A non-default
+    // argument belongs to its own operation and must never be ignored.
+    fields.push(if admission { optional("map", empty) } else { field("map", typed_id("map")) })
+    fields.push(if inserting { optional("parent", TEXT) }
+        else if fresh || method == "placement.transfer" { field("parent", typed_id("layer")) }
+        else { optional("parent", empty) })
+    fields.push(optional("after", if inserting || method == "layer.reorder" { TEXT } else { empty }))
+    fields.push(if named { field("name", r#"{"type":"string","minLength":1,"maxLength":128}"#) } else { optional("name", empty) })
+    fields.push(if method == "layer.create" { field("kind", r#"{"enum":["artwork","group","terrain"]}"#) }
+        else { optional("kind", empty) })
+    fields.push(if method == "layer.group" { field("children", array(typed_id("layer"))) }
+        else { optional("children", r#"{"const":[]}"#) })
+    fields.push(if source { field("source", typed_id("source")) }
+        else if method == "placement.duplicate" { field("source", typed_id("placement")) }
+        else { optional("source", empty) })
+    for name in ["x", "y"] {
+        fields.push(if fresh || method == "placement.move" { field(name, NUMBER) } else { optional(name, zero) })
+    }
+    for name in ["width", "height"] {
+        fields.push(if admission { field(name, side) } else { optional(name, zero) })
+    }
+    fields.push(if admission { field("digest", DIGEST) } else { optional("digest", empty) })
+    fields.push(optional("eligible", r#"{"const":false}"#))
+    let effect = if admission { "Admit a verified upload under a fresh source ID. On media.upload_required upload on this connection for that ID at version 0 and retry the exact request. Reimport names its predecessor and never updates existing uses." }
+        else if placement { "Change only this private use. Place and duplicate insert at the front. Positions are integer top-left map pixels. Moving, transferring or adopting clears clearance." }
+        else { "Change one tree. Root and front use empty parent and after. Group contiguous siblings front first. Remove only empty layers. Visibility grants no player access." }
+    Spec {
+        params: guarded(fields), result: receipt(), example: art_example(method),
+        guards: "Guard exact versions of the target, map, stack, both paths, carried layers, insertion sibling, placement and old and new sources as applicable. Use 0 for absence. Retry only identical requests in this epoch.",
+        effects: "$method. $effect One reversible private commit.",
+        limits: "128 layers, depth 8, layer suffix 58 bytes, name 128 UTF-8 bytes, 512 placements. Maximum side 4096, area 8388608 px, total 33554432 source pixels.",
+    }
+}

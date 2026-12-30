@@ -100,8 +100,24 @@ test "J2 live edits and rewatch preserve a composing draft and recover lost fina
     commit(mut state, "npc:n7", r#"{"name":"Oak"}"#, "unknown", 5101)?
     assert ready(state) && state.cache.cursor == 24 && frame(mut state, View {}, 5101).quiet
     assert entries(state).len() == 4 && state.drafts == draft && state.editor == typing()
-    dismiss_summary(mut state)
+    let key = recovery_key(state)
+    dismiss_summary(mut state, key)
     assert summary(state).is_empty()
+}
+
+test "editor readiness distinguishes an interrupted data subscription from lost GM access" {
+    let state = fixture()?
+    assert editor_access(state, true) == .Ready && editor_access(state, false) == .Unavailable
+    state.shielded = true
+    assert editor_access(state, true) == .Unavailable
+    state.shielded = false
+    disconnect(mut state, connection(1), false)?
+    assert !state.connected && editor_access(state, true) == .Syncing
+    assert editor_access(state, false) == .Unavailable
+    let other = connection(2)
+    other.epoch = "restored"
+    assert (try attach(mut state, other, 100)).is_err()
+    assert state.isolated && editor_access(state, true) == .Unavailable
 }
 
 test "snapshot gap stays quiet and does not invent history, hidden ranges reveal no head" {

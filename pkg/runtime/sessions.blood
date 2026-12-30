@@ -3,10 +3,18 @@ namespace runtime;
 priv struct Scope {
     priv caller: str,
     priv grants: Vec<str>,
+    priv rules: Vec<wire.Rule> = [],
 }
 
 priv struct Sessions {
     priv owner: wire.Hello,
+    priv installation: str = "",
+    priv policy: str = "1",
+    priv restricted: bool = false,
+    priv evicted: str = "",
+    priv delivering: str = "",
+    priv deliveryPipe: str = "",
+    priv deliveryUntil: u64 = 0,
     priv scopes: Map<str, Scope> = Map.new(),
     priv connections: Map<u64, wire.Session> = Map.new(),
     priv pending: Map<u64, u64> = Map.new(),
@@ -38,14 +46,16 @@ priv fn scoped(mut clients: Sessions, id: u64, proof: str, mut reply: wire.Hello
     needs { vault.Native } fails { contract.Problem } {
     if !proof.is_empty() {
         let .Some(scope) = clients.scopes.get_view(proof) else { fail problem("access.denied") }
+        if scope.caller == clients.delivering { fail problem("access.denied") }
         if !same_grants(scope.grants, reply.capabilities) { fail problem("access.denied") }
         reply.proof = proof.clone()
         return scope.caller.clone()
     }
+    if clients.restricted { return "launch" }
     if same_grants(reply.capabilities, clients.owner.capabilities) { return "local" }
     if clients.scopes.len() >= 1024 {
         let oldest = clients.scopes.keys_view()[0].clone()
-        let _ = clients.scopes.shift_remove(oldest)
+        if clients.scopes.shift_remove(oldest) is .Some(old) { clients.evicted = old.caller }
     }
     reply.proof = vault.nonce()
     let caller = "scope-$id"
@@ -68,6 +78,13 @@ priv fn login(mut clients: Sessions, event: ipc.Event, params: str) -> Login
         wire.trusted_hello(params, owner)?
     } else {
         if role != "data" { fail problem("access.denied") }
+        if clients.restricted && !requested.proof.is_empty() && requested.proof != clients.gmProof &&
+            (requested.campaign.is_empty() || requested.epoch.is_empty()) { fail problem("access.denied") }
+        if clients.restricted && requested.proof.is_empty() {
+            // Opening the GM application must remain possible after restart.
+            // Its inherited socket is distinct from this launch-only caller.
+            owner.capabilities = ["catalog", "gm.launch"]
+        }
         let reply = wire.hello(params, owner)?
         if !clients.gmProof.is_empty() && clients.gmProof == requested.proof {
             if !same_grants(reply.capabilities, owner.capabilities) { fail problem("access.denied") }
@@ -79,8 +96,17 @@ priv fn login(mut clients: Sessions, event: ipc.Event, params: str) -> Login
         }
         reply
     }
+    let scope = wire.Scope {
+        installation: clients.installation.clone(),
+        policy: if role == "data" { clients.policy.clone() } else { "gm" },
+    }
+    if role == "data" && clients.restricted && caller != "launch" {
+        let .Some(grant) = clients.scopes.get_view(requested.proof) else { fail problem("access.denied") }
+        scope.restricted = true
+        scope.rules = grant.rules.clone()
+    }
     let session = wire.Session {
-        id: event.id, role: role.clone(), caller, generation: response.nonce.clone(),
+        id: event.id, role: role.clone(), caller, scope, generation: response.nonce.clone(),
         editor: role == "gm" || response.capabilities.contains("state.read"),
         capabilities: response.capabilities.clone(), packageId: response.packageId.clone(),
         nonce: response.nonce.clone(), campaign: response.campaign.clone(), epoch: response.epoch.clone(),
@@ -99,6 +125,10 @@ priv fn validate_binding(clients: Sessions, session: wire.Session, event: ipc.Ev
     if session.id != event.id || session.packageId != owner.packageId || session.nonce != owner.nonce ||
         session.campaign != owner.campaign || session.epoch != owner.epoch {
         fail problem("binding.mismatch")
+    }
+    if session.role == "data" {
+        if session.scope.policy != clients.policy || session.scope.installation != clients.installation ||
+            (clients.restricted && wire.full(session) && session.caller != "launch") { fail problem("access.denied") }
     }
     if session.role == "gm" {
         if event.role != "gm" || clients.gm != session.id || clients.gmProof.is_empty() {

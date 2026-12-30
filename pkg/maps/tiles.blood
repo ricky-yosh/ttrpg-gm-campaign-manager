@@ -1,0 +1,94 @@
+namespace maps;
+
+/// A tile is private media, never an ordinary source. Its payload is linear
+/// premultiplied RGBA16, high byte first. The header prevents a byte collision
+/// with a P6 or transparent import when the package deduplicates immutable data.
+pub const TILE_TAG: str = "CGMTILE1"
+pub const TILE_HEADER: u64 = 10
+pub const TILE_SIDE: u64 = 128
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct Tile {
+    pub map: str,
+    pub leaf: str,
+    pub x: u64,
+    pub y: u64,
+    pub width: u64,
+    pub height: u64,
+    pub digest: str,
+    pub sources: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct TileRequest {
+    pub map: str,
+    pub leaf: str,
+    pub x: u64,
+    pub y: u64,
+    pub version: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct TileReply { pub hex: str }
+
+/// A layer suffix is at most 58 bytes. The two decimal tile indices are in
+/// 0..31, so even the longest generated suffix fits the 64-byte ID limit.
+pub fn tile_id(leaf: str, x: u64, y: u64) -> str {
+    if !leaf.starts_with("layer:") { return "" }
+    "tile:${leaf[6..leaf.len()]}_${x}_$y"
+}
+
+pub fn tiles(rows: Map<str, contract.Row>, leaf: str) -> Vec<Tile> fails { contract.Problem } {
+    let result: Vec<Tile> = []
+    for row in rows.values_view() {
+        if !row.id.starts_with("tile:") || row.body == "null" { continue }
+        let tile = decode<Tile>(row.body)?
+        if tile.leaf == leaf { result.push(move tile) }
+    }
+    result
+}
+
+pub fn tile_pixels(rows: Map<str, contract.Row>, map: str) -> u64 fails { contract.Problem } {
+    let count: u64 = 0
+    for row in rows.values_view() {
+        if !row.id.starts_with("tile:") || row.body == "null" { continue }
+        let tile = decode<Tile>(row.body)?
+        if tile.map != map { continue }
+        check_extent(tile)?
+        count += tile.width * tile.height
+    }
+    count
+}
+
+pub fn check_extent(tile: Tile) fails { contract.Problem } {
+    if tile.width == 0 || tile.width > TILE_SIDE || tile.height == 0 || tile.height > TILE_SIDE ||
+        tile.x >= 32 || tile.y >= 32 {
+        fail invalid()
+    }
+}
+
+/// The caller first verifies the digest with the package or client media
+/// provider. All-zero results must be tombstones, never stored tile records.
+pub fn validate_tile(tile: Tile, data: [u8]) fails { contract.Problem } {
+    check_extent(tile)?
+    let corrupt = contract.Problem { kind: "storage.corrupt" }
+    if data.len() != TILE_HEADER + 8 * tile.width * tile.height ||
+        !std.bytes.eq(data[0..8], TILE_TAG) || data[8].to_u64() != tile.width ||
+        data[9].to_u64() != tile.height {
+        fail corrupt
+    }
+    let painted = false
+    for i in 0..tile.width * tile.height {
+        let at = TILE_HEADER + i * 8
+        let alpha = std.bytes.load_u16_be(data, at + 6)
+        if std.bytes.load_u16_be(data, at) > alpha || std.bytes.load_u16_be(data, at + 2) > alpha ||
+            std.bytes.load_u16_be(data, at + 4) > alpha {
+            fail corrupt
+        }
+        if alpha != 0 { painted = true }
+    }
+    if !painted { fail corrupt }
+}

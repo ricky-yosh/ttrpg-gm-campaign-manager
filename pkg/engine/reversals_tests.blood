@@ -52,3 +52,49 @@ test "Undo can reach independent work behind a stale edit and never retargets a 
         assert revision(owner) == 7 && take_output(mut owner).is_empty()
     }
 }
+
+test "GM Undo and Redo reject disjoint commits after review but return the exact receipt on retry" {
+    provide { std.sys.Host, vault.Native, ipc.Native, artwork.Native, puzzlerun.Native } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-reviewed-")?
+        defer tmp.close()?
+        let path = tmp.join("session.campaign")?
+        lifecycle.create(path)?
+        let lock = ipc.acquire(path)?
+        defer ipc.release(move lock)
+        let owner = open(lock)?
+        defer close(move owner)?
+        let peer = test_client(owner)
+        let gm = gm_authority(mut owner)?
+        let prep = contract.Put { id: "session:s", body: r#"{"name":"Prep"}"# }
+        let _ = submit(mut owner, peer, test_edit(peer, "prep", [prep]))?
+        for redo in [false, true] {
+            let (method, key, target) = if redo { ("history.redo", "restore", "remove") }
+                else { ("history.undo", "remove", "prep") }
+            let selected = status_keys(mut owner, peer, r#"{"eligibleOnly":true}"#)?
+            assert (if redo { selected.redo } else { selected.undo }).contains(target)
+            let reviewed = revision(owner)
+            let late = contract.Put { id: "npc:n$reviewed", body: r#"{"name":"River"}"# }
+            let _ = submit(mut owner, peer, test_edit(peer, "late-$reviewed", [late]))?
+            let head = revision(owner)
+            assert head == reviewed + 1
+            let params = history.Request { campaign: campaign(owner), epoch: epoch(owner), key, target }
+            for seen in ["", "$reviewed"] {
+                params.reviewedHead = seen.clone()
+                let rejected = try route(mut owner, gm, method, std.json.encode(params), 1) { _key => .None }
+                let .Err(e) = rejected else { assert false; return }
+                assert e.kind == "conflict.version" && revision(owner) == head
+                assert storage.lookup(mut owner.db, params.key)?.is_none()
+                assert history.keys(owner.stack, redo).contains(params.target)
+            }
+            params.reviewedHead = "$head"
+            let raw = std.json.encode(params)
+            let receipt = route(mut owner, gm, method, raw, 2) { _key => .None }?
+            assert decode<contract.Receipt>(receipt)?.revision == "${head + 1}"
+            assert route(mut owner, gm, method, raw, 3) { _key => .None }? == receipt
+            assert revision(owner) == head + 1 && !history.keys(owner.stack, redo).contains(params.target)
+            assert owner.state.rows.get("npc:n$reviewed")?.body.contains("River")
+            assert owner.state.rows.get("session:s")?.body.contains("Prep") == redo
+        }
+        assert revision(owner) == 5 && take_output(mut owner).is_empty()
+    }
+}

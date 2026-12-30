@@ -45,6 +45,22 @@ test "canonical rejects malformed scalar, escape, surrogate, container and trail
     assert canonical(r#""\ud83d\ude00""#)? == "\"😀\""
 }
 
+test "fused tokens fail both RPC parsing and joined reads at every nested boundary" {
+    // Keep a valid request envelope so only the nested JSON can cause rejection.
+    let prefix = r#"{"jsonrpc":"2.0","id":"edit","method":"campaign.edit","params":{"data":"#
+    for src in [r#"[{}x]"#, r#"[[]true]"#, r#"{"body":"name"0}"#, r#"{"body":[{"v":1}null]}"#] {
+        assert json_failure(src) == "parse.error"
+        let .Err(bad) = try parse_request("$prefix$src}}\n") else { assert false; return }
+        assert bad.kind == "parse.error"
+        let .Err(problem) = try joined_read(src) else { assert false; return }
+        assert problem.kind == "parse.error"
+    }
+    let valid = r#"{"body":[{},[],true,"name",0,{"v":1},null]}"#
+    assert canonical(valid)? == valid && joined_read(valid)? == valid
+    let request = parse_request("$prefix$valid}}\n")?
+    assert request.id == "edit" && request.method == "campaign.edit" && request.params == "{\"data\":$valid}"
+}
+
 test "depth, numeric token and collection limits include the last permitted item" {
     let nested = std.text.repeat("[", 32)
     nested.push(std.text.repeat("]", 32))

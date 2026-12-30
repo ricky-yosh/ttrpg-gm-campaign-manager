@@ -31,7 +31,13 @@ priv fn candidate(pixels: str) -> Candidate {
 }
 
 priv fn call(mut h: Trial, action: str, params: str) -> str fails { contract.Problem } {
-    handle(mut h.owner, 7, 100, "presenter.$action", params, "", Candidate {}, h.rows, sha)?
+    let raw = params.replace(",\"sequence\":0", "")
+    if (action == "review" || action == "publish" || action == "resume" || action == "pause" ||
+        action == "blank" || action == "continue" || action == "discard" || action == "return") &&
+        raw.ends_with("}") && !raw.contains("\"sequence\":") {
+        raw = "${raw[0..raw.len()-1]},\"sequence\":${h.owner.sequence + 1}}"
+    }
+    handle(mut h.owner, 7, 100, "presenter.$action", raw, "", Candidate {}, h.rows, sha)?
 }
 
 priv fn rejection(mut h: Trial, action: str, params: str) -> str {
@@ -41,11 +47,17 @@ priv fn rejection(mut h: Trial, action: str, params: str) -> str {
 }
 
 priv fn start(mut h: Trial, generation: str) fails { contract.Problem } {
-    let _ = handle(mut h.owner, 7, 100, "presenter.start", r#"{"deadline":5100}"#, generation, Candidate {}, h.rows, sha)?
+    let now: u64 = if generation == G1 { 100 } else { 101 }
+    let raw = std.json.encode(Start { deadline: now + LEASE_MS })
+    let before = handle(mut h.owner, 7, now, "presenter.start", raw, generation, Candidate {}, h.rows, sha)?
+    assert read<Status>(before)?.mode == "starting"
     let out = take_output(mut h.owner)
     assert out.len() == 1
-    let start = receive(mut h.receiver, out[0], 100, sha)?
-    assert !start.redraw && start.ack.is_empty()
+    let start = receive(mut h.receiver, out[0], now, sha)?
+    assert !start.redraw && start.effect == "ready"
+    applied(mut h.receiver, start.ack, now)?
+    ack(mut h.owner, start.ack, now)?
+    assert status(h.owner, h.rows).mode == "blank"
     assert image(h.receiver).pixels.is_empty()
 }
 
@@ -58,7 +70,7 @@ priv fn running() -> Trial fails { contract.Problem } {
 
 priv fn stage_candidate(mut h: Trial, c: Candidate) -> str fails { contract.Problem } {
     let generation = status(h.owner, h.rows).generation
-    let params = std.json.encode(Stage { generation: generation.clone(), source: "map:m" })
+    let params = std.json.encode(Stage { generation: generation.clone(), source: "map:m", sequence: h.owner.sequence+1 })
     let _ = handle(mut h.owner, 7, 100, "presenter.stage", params, "", c, h.rows, sha)?
     let s = status(h.owner, h.rows)
     std.json.encode(Approval { generation, stage: s.stage, digest: s.digest })
@@ -85,6 +97,7 @@ priv fn swap(mut h: Trial) -> Display fails { contract.Problem } {
     let d = receive(mut h.receiver, out[0], 100, sha)?
     assert !expired(mut h.receiver, 100)
     assert !d.ack.is_empty()
+    applied(mut h.receiver, d.ack, 100)?
     ack(mut h.owner, d.ack, 100)?
     d
 }
@@ -100,6 +113,7 @@ priv fn published() -> Trial fails { contract.Problem } {
 
 priv fn pause(mut h: Trial) fails { contract.Problem } {
     let _ = call(mut h, "pause", std.json.encode(Control { generation: G1 }))?
+    if status(h.owner, h.rows).pending { assert swap(mut h)?.effect == "pause" }
     assert status(h.owner, h.rows).mode == "paused"
 }
 
@@ -110,7 +124,7 @@ test "J3.1 trusted reviewed reveal, unrelated edits and agent denials hold Pause
     let proof = review(mut h, B)?
     let before = status(h.owner, h.rows)
     h.rows.insert("note:private", contract.Row { id: "note:private", version: "2", body: "{}" })
-    for action in ["start", "status", "stage", "preview", "review", "publish", "pause", "continue", "resume", "renew", "stop"] {
+    for action in ["start", "status", "stage", "preview", "review", "publish", "pause", "blank", "discard", "return", "inspect", "inspectPart", "dismiss", "live", "continue", "resume", "renew", "stop"] {
         let result = try handle(mut h.owner, 8, 100, "presenter.$action", proof, G2, candidate(A), h.rows, sha)
         assert (match result { .Err(err) => err.kind, .Ok(_) => "" }) == "access.denied"
         assert status(h.owner, h.rows) == before
@@ -118,8 +132,8 @@ test "J3.1 trusted reviewed reveal, unrelated edits and agent denials hold Pause
         assert take_output(mut h.owner).is_empty()
     }
     let s = std.json.decode<Status>(call(mut h, "resume", proof)?)?
-    assert s.mode == "running" && s.pending && s.frame == 2
-    assert s.live == sha("RGB8/2/2/$B") && s.stage.is_empty()
+    assert s.mode == "pending" && s.pending && s.frame == 1 && s.pendingFrame == 2
+    assert s.live == sha("RGB8/2/2/$A") && s.pendingDigest == sha("RGB8/2/2/$B") && s.stage.is_empty()
     assert image(h.receiver).pixels == A
     assert swap(mut h)?.redraw
     assert !status(h.owner, h.rows).pending && image(h.receiver).pixels == B
@@ -154,7 +168,7 @@ test "J3.3 promotion wins queue order, then dependency edit cannot change enqueu
     let proof = review(mut h, B)?
     let _ = call(mut h, "resume", proof)?
     h.rows.insert("map:m", contract.Row { id: "map:m", version: "3" })
-    for action in ["pause", "stage", "review", "resume", "publish", "continue"] {
+    for action in ["review", "resume", "publish", "continue"] {
         assert rejection(mut h, action, proof) == "presenter.pending"
     }
     assert swap(mut h)?.redraw && image(h.receiver).pixels == B
@@ -182,7 +196,7 @@ test "J3.4 stage identity, exact reviewed pixels, generation and mode gate every
     assert rejection(mut h, "resume", replacement) == "presenter.state"
     let clue = review(mut h, B)?
     assert rejection(mut h, "publish", clue) == "presenter.state"
-    let confirm = std.json.encode(Confirm { generation: G1, digest: sha("RGB8/2/2/$A") })
+    let confirm = std.json.encode(Confirm { generation: G1, frame: 1, digest: sha("RGB8/2/2/$A") })
     assert rejection(mut h, "continue", confirm.replace(G1, G2)) == "conflict.version"
     assert rejection(mut h, "continue", confirm.replace(sha("RGB8/2/2/$A"), "wrong")) == "conflict.version"
     let _ = call(mut h, "continue", confirm)?
@@ -266,6 +280,7 @@ test "J3.6 player reconnect and owner restart never restore a scene or accept an
         let _ = call(mut h, "publish", a)?
         let oldFrame = take_output(mut h.owner)[0]
         let oldAck = receive(mut h.receiver, oldFrame, 100, sha)?.ack
+        applied(mut h.receiver, oldAck, 100)?
         ack(mut h.owner, oldAck, 100)?
         pause(mut h)?
         let b = review(mut h, B)?

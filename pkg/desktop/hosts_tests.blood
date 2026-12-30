@@ -1,0 +1,126 @@
+namespace desktop;
+
+priv fn mounted_fixture() -> State {
+    let s = initial("/", "private-host-test")
+    s.safe = true
+    s.hosts.entries[0].phase = .Mounted
+    s.hosts.entries[0].handle = 100
+    s
+}
+
+test "host tickets bind an editor and fail immediately on removal, return or native ID reuse" {
+    let s = mounted_fixture()
+    let editor = gmlayout.active(s.layout)
+    let primary = ticket(s, 1, editor)
+    assert accepts(s, primary)
+    declare(mut s.hosts, 2, editor, .Opening)
+    let opening = ticket(s, 2, editor)
+    assert !accepts(s, opening)
+    assert gmlayout.host(s.layout, editor) == 1 && accepts(s, primary)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    s.hosts.entries[1].phase = .Mounted
+    remount(mut s.hosts, editor)
+    let pending = ticket(s, 2, editor)
+    assert !accepts(s, opening) && !accepts(s, primary) && accepts(s, pending)
+    let commands = ui.Cmds.new<Msg>()
+    on(mut s, .Host(.Close(pending)), mut commands)
+    assert !accepts(s, pending) && !s.hosts.quit
+    assert gmlayout.restore(mut s.layout, editor, 1180.0, 780.0)
+    s.hosts.entries[1].phase = .Retired
+    remount(mut s.hosts, editor)
+    assert !accepts(s, pending) && !accepts(s, primary) && accepts(s, ticket(s, 1, editor))
+    let _ = s.hosts.entries.pop()?
+    declare(mut s.hosts, 2, editor, .Mounted)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    let replacement = ticket(s, 2, editor)
+    assert accepts(s, replacement) && !accepts(s, pending)
+    let serial = s.serial
+    on(mut s, .Native(pending, .Open(.Settings)), mut commands)
+    on(mut s, .Native(pending, .Host(.Focus(query_id()))), mut commands)
+    on(mut s, .Native(pending, .Close), mut commands)
+    assert commands.is_empty() && s.tab == .Records && s.serial == serial
+    on(mut s, .Host(.Close(pending)), mut commands)
+    assert accepts(s, replacement) && !s.hosts.quit && s.ctrl.trusted
+    assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+    s.safe = false
+    assert !accepts(s, replacement)
+}
+
+test "stamp keeps field replies and button callbacks in the editor that declared them" {
+    let s = mounted_fixture()
+    let editor = gmlayout.active(s.layout)
+    let t = ticket(s, 1, editor)
+    let v = ui.View.empty<Msg>(800.0, 600.0)
+    v.button("outside", "Settings", .Open(.Settings))
+    let first = v.msgs.len()
+    v.button("editor", "Back", .Back)
+    v.reply = .Some(.Notes)
+    stamp(s, 1, editor, first, mut v)
+    stamp(s, 1, 0, 0, mut v)
+    assert v.msgs[0] is .Native(header, .Open(.Settings)) && header.editor == 0
+    assert v.msgs[first] is .Native(inside, .Back) && inside == t
+    assert v.reply is .Some(.Native(field, .Notes)) && field == t
+    let commands = ui.Cmds.new<Msg>()
+    on(mut s, .Native(t, .Native(t, .Close)), mut commands)
+    assert commands.is_empty() && s.serial == 0
+}
+
+test "close requests are collected before a dirty quit and cannot discard a detached draft" {
+    let s = mounted_fixture()
+    let editor = gmlayout.active(s.layout)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    let commands = ui.Cmds.new<Msg>()
+    let main = ticket(s, 1, 0)
+    let side = ticket(s, 2, editor)
+    s.writing = true
+    on(mut s, .Host(.Close(side)), mut commands)
+    on(mut s, .Host(.Close(main)), mut commands)
+    assert s.hosts.quit && gmlayout.host(s.layout, editor) == 2 && s.ctrl.trusted
+    on(mut s, .Close, mut commands)
+    assert commands.is_empty() && s.closeAsked
+    on(mut s, .Cancel, mut commands)
+    assert !s.closeAsked && s.writing && s.ctrl.trusted && s.c.cache.cursor == 0
+}
+
+test "detached focus requests fresh data without resizing the main workspace or accepting retired events" {
+    let s = mounted_fixture()
+    let editor = gmlayout.active(s.layout)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    declare(mut s.hosts, 2, editor, .Mounted)
+    let side = ticket(s, 2, editor)
+    let commands = ui.Cmds.new<Msg>()
+    let width = s.width
+    let height = s.height
+    s.checking = false
+    on(mut s, .Host(.Changed(side, ui.WindowInfo { w:640.0, h:480.0, focused:true })), mut commands)
+    assert s.checking && s.width == width && s.height == height
+    assert s.hosts.entries[1].info.focused && s.hosts.entries[1].info.w == 640.0
+    let serial = s.serial
+    s.checking = false
+    s.hosts.entries[1].phase = .Retired
+    on(mut s, .Host(.Changed(side, ui.WindowInfo {})), mut commands)
+    assert s.serial == serial && !s.checking && s.hosts.entries[1].info.focused
+    assert s.privateCall.is_none() && s.ordinary.is_none() && s.press.is_none()
+}
+
+test "unavailable editor recovery cannot silently dock to a different pane" {
+    let s = mounted_fixture()
+    let editor = gmlayout.active(s.layout)
+    assert gmlayout.detach(mut s.layout, editor, 2)
+    declare(mut s.hosts, 2, editor, .Unavailable)
+    let v = ui.View.empty<Msg>(900.0, 50.0)
+    assert host_recovery(s, mut v)
+    let t = ticket(s, 2, editor)
+    let commands = ui.Cmds.new<Msg>()
+    let target = gmlayout.current_pane(s.layout)
+    let seen = s.layout.generation
+    on(mut s, .Host(.Retry(t, target, seen + 1)), mut commands)
+    assert commands.is_empty() && gmlayout.host(s.layout, editor) == 2
+    on(mut s, .Host(.Retry(t, target + 1, seen)), mut commands)
+    assert commands.is_empty() && gmlayout.host(s.layout, editor) == 2
+    on(mut s, .Host(.Retry(t, 0, seen)), mut commands)
+    let .Some(retry) = host_at(s.hosts, 2) else { assert false; return }
+    assert retry.generation != t.generation && retry.phase == .Restoring && !accepts(s, t)
+    assert s.ordinary.is_none() && s.privateCall.is_none() && s.press.is_none()
+}

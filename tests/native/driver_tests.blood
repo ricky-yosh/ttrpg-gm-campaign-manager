@@ -29,6 +29,15 @@ test "independent schema checks distinguish type, enum, shape, bounds and branch
     assert !matches(r"^(0|[1-9][0-9]{0,19})$","01")
 }
 
+test "a proposal needs at least one property even when its value is empty" {
+    let fields = json(r#"{"type":"object","minProperties":1,"maxProperties":2}"#)
+    assert !valid(fields,obj())
+    let clear = obj().s("text","")
+    assert valid(fields,clear)
+    assert valid(fields,clear.s("name","N"))
+    assert !valid(fields,clear.s("name","N").put("links",array([])))
+}
+
 test "signed offsets respect both bounds and subscriber observations exclude handles" {
     let spec = json(r#"{"type":"integer","minimum":-1048576,"maximum":-2}"#)
     assert valid(spec,json("-1048576")) && valid(spec,json("-2"))
@@ -114,4 +123,46 @@ test "read ahead preserves the render wire, stops at a short line and never cons
         let partial = render_arrivals(mut stop)
         assert partial.len() == 2 && partial[1].raw == blank && utf8(stop.pending) == done
     }
+}
+
+test "observer progress can precede a control reply without consuming or reordering either stream" {
+    provide { OS } {
+        let (reader,writer) = pair(true)
+        let (gm,owner) = pair(true)
+        defer { close(reader); close(writer); close(gm); close(owner) }
+        let sink = Stream { fd: reader }
+        let control = Stream { fd: gm }
+        send(writer,"first\nsecond\n")
+        assert observed_first(sink,mut control)
+        assert sink.line() == "first\n"
+        assert observed_first(sink,mut control)
+        assert sink.line() == "second\n"
+        send(owner,"partial")
+        send(writer,"while-waiting\n")
+        assert observed_first(sink,mut control)
+        assert sink.line() == "while-waiting\n"
+        send(owner," reply\n")
+        assert !observed_first(sink,mut control)
+        assert control.line() == "partial reply\n"
+        control.pending.push_bytes("earlier\n")
+        sink.pending.push_bytes("third\n")
+        assert !observed_first(sink,mut control) && control.line() == "earlier\n"
+        assert observed_first(sink,mut control) && sink.line() == "third\n"
+        send(writer,"truncated")
+        assert OS.shutdown(writer,1) == 0
+        assert observed_first(sink,mut control)
+        let cut = render_arrivals(mut sink)
+        assert cut.len() == 1 && cut[0].raw.is_empty() && utf8(sink.pending) == "truncated"
+        send(owner,"denied\n")
+        assert control.line() == "denied\n"
+    }
+}
+
+test "journey selectors distinguish still and live cases and preserve exact names" {
+    assert selects("reveal","J3.4-identical-resume","J3.4")
+    assert selects("reveal","J3-V.4-release-unswapped","J3-V.4")
+    assert selects("reveal","J3-V.4-release-unswapped","J3-V.4-release-unswapped")
+    assert !selects("reveal","J3-V.4-release-unswapped","J3")
+    assert !selects("reveal","J3-V.4-release-unswapped","J3.4")
+    assert !selects("service","map-art","map")
 }

@@ -1,0 +1,176 @@
+namespace gmdata;
+
+priv fn draft_save(mut f: Fixture, editor: u64, key: str) fails { contract.Problem } {
+    let guards: Map<str, str> = Map.new()
+    guards.insert("npc:n7", "0")
+    let body = r#"{"name":"Ash"}"#
+    client.edit_for(mut f.client, editor, "npc:n7", body)?
+    submit_for(mut f.link, mut f.client, editor, .Save(contract.Edit {
+        campaign: "c", epoch: "e", key: key.clone(), actor: "human", expected: guards,
+        rows: [contract.Put { id: "npc:n7", body }],
+    }))?
+}
+
+test "J2-U.6 a lost reply follows the original editor through rewatch exactly once" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    client.edit_for(mut f.client, 8, "npc:n7", "Other draft")?
+    client.set_input(mut f.client, 8, client.Editor { composition: "森", scroll: 33, caret: 5, anchor: 1 })
+    let frozen = client.input(f.client, 8)
+    draft_save(mut f, 4, "original")?
+    client.edit_for(mut f.client, 4, "npc:n7", "Continuing")?
+    let lost = answer(mut f, "campaign.edit", "", "write.uncertain")
+    assert lost.reply.is_none() && !lost.ready && f.client.cache.stale
+    assert (try client.discard_editor(mut f.client, 4)).is_err()
+    let _ = take(f, "close")
+    f.time = 1600
+    let _ = pump(mut f.link, mut f.client, f.time, false)
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("npc:n7", contract.Row { id: "npc:n7", version: "1", body: r#"{"name":"Ash"}"# })
+    watch(mut f, 1, rows)?
+    let lookup = take(f, "receipt.get")
+    assert lookup.params == r#"{"key":"original"}"# && lookup.generation == 2
+    let value = r#"{"receipt":{"key":"original","revision":"1","versions":{"npc:n7":"1"},"undoable":true}}"#
+    for generation in 1..=2 {
+        assert f.output.try_send(Event { generation, method: "receipt.get", value: value.clone() }).is_ok()
+    }
+    let recovered = pump(mut f.link, mut f.client, 1601, false)
+    assert recovered.editor == 4 && recovered.reply is .Some(gmview.Reply { method: "campaign.edit", error: "", .. })
+    assert !client.pending_for(f.client, 4) && client.input(f.client, 8) == frozen
+    let .Some(a) = client.draft(f.client, 4, "npc:n7") else { assert false; return }
+    assert a.base.version == "1" && a.local == "Continuing" && a.incoming.is_none()
+    let .Some(b) = client.draft(f.client, 8, "npc:n7") else { assert false; return }
+    assert b.base.version == "0" && b.local == "Other draft" && b.incoming == rows.lookup("npc:n7")
+    let next = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    assert next.ready && next.reply.is_none() && f.input.len() == 0
+}
+
+test "a failed read and a refused save return only to the requesting editor" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    draft_save(mut f, 4, "rejected")?
+    let failure = answer(mut f, "campaign.edit", "", "storage.write_failed")
+    assert failure.ready && failure.editor == 4 && failure.reply.is_some()
+    assert client.draft_ids(f.client, 4) == ["npc:n7"] && !client.pending_for(f.client, 4)
+    submit_for(mut f.link, mut f.client, 11, .ImportImage("/private/synthetic/item.png"))?
+    let lost = answer(mut f, "image.import", "", "ipc.closed")
+    assert lost.editor == 11 && lost.reply is .Some(gmview.Reply { method: "image.import", error: "ipc.closed", .. })
+    assert f.client.cache.stale && !f.client.shielded && client.has_draft(f.client, "npc:n7")
+}
+
+test "losing control shields all editors and never retries an uncertain command on ordinary reattach" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    draft_save(mut f, 4, "lost")?
+    client.edit_for(mut f.client, 9, "npc:n7", "Private")?
+    let frozen = f.client.drafts.clone()
+    lost_control(mut f.link)
+    let lost = pump(mut f.link, mut f.client, 1001, false)
+    assert !lost.ready && f.client.shielded && f.client.cache.stale
+    let _ = take(f, "campaign.edit")
+    let _ = take(f, "close")
+    f.time = 1600
+    let _ = pump(mut f.link, mut f.client, f.time, false)
+    watch(mut f, 0, Map.new())?
+    let result = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    assert !result.ready && result.reply.is_none() && f.input.len() == 0
+    assert f.client.shielded && !client.ready(f.client) && f.client.drafts == frozen
+    assert client.pending_for(f.client, 4) && (try client.edit_for(mut f.client, 9, "npc:n7", "change")).is_err()
+}
+
+test "trusted eligibility saves use only the inherited command and the original editor on feed completion" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let id = "map:eligible"
+    let body = r#"{"name":"River","image":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","width":8,"height":8,"publicImage":true}"#
+    let cmd = contract.Edit {
+        campaign: "c", epoch: "e", key: "grant", actor: "human", expected: Map.new(),
+        rows: [contract.Put { id: id.clone(), body: body.clone() }],
+    }
+    cmd.expected.insert(id.clone(), "0")
+    client.edit_for(mut f.client, 6, id, body)?
+    client.edit_for(mut f.client, 7, id, "Private")?
+    assert (try submit_for(mut f.link, mut f.client, 6, .Save(cmd.clone()))).is_err()
+    assert (try submit_for(mut f.link, mut f.client, 6, .Call {
+        method: "record.eligibility", params: std.json.encode(cmd), key: "grant",
+    })).is_err()
+    assert controlled(mut f.link, mut f.client, 6, cmd)? == wire.canonical(std.json.encode(cmd))?
+    assert client.pending_for(f.client, 6) && f.input.len() == 0
+    assert !pump(mut f.link, mut f.client, 1001, false).ready && f.input.len() == 0
+    let result = gmview.Reply { method: "record.eligibility",
+        value: r#"{"key":"grant","revision":"1","versions":{"map:eligible":"1"},"undoable":true}"# }
+    settle_control(mut f.link, mut f.client, result)?
+    assert (try settle_control(mut f.link, mut f.client, result)).is_err()
+    let waiting = pump(mut f.link, mut f.client, 1002, false)
+    assert !waiting.ready && waiting.reply.is_none()
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert(id.clone(), contract.Row { id: id.clone(), version: "1", body: body.clone() })
+    let stream = sync.stream()
+    let request = sync.Request { binding: f.link.state.binding.clone(), allowed: true, nowMs: 1003 }
+    let part = sync.start(mut stream, request, false, sync.Cursor {}, 1, 0, rows, [], sync.Limits {})?
+    let done = answer(mut f, "state.changesSince", std.json.encode(part), "")
+    assert done.editor == 6 && done.reply is .Some(gmview.Reply { method: "campaign.edit", error: "", .. })
+    assert client.can_close_editor(f.client, 6) && !client.can_close_editor(f.client, 7)
+    let .Some(other) = client.draft(f.client, 7, id) else { assert false; return }
+    assert other.local == "Private" && other.incoming == rows.lookup(id)
+}
+
+test "proposal hints at unchanged head notify only the linked current generation" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let value = r#"{"campaign":"c","epoch":"e","revision":"0","cutoff":"0"}"#
+    let notice = Event { generation: 1, method: "state.changed", value: value.clone() }
+    assert f.output.try_send(move notice).is_ok()
+    let hint = pump(mut f.link, mut f.client, 1001, false)
+    assert hint.proposals && !hint.changed && hint.ready && f.client.cache.cursor == 0
+    assert f.output.try_send(Event { generation: 0, method: "state.changed", value: value.clone() }).is_ok()
+    assert !pump(mut f.link, mut f.client, 1002, false).proposals
+    let _ = pump(mut f.link, mut f.client, 1003, true)
+    f.time = 1004
+    let head = answer(mut f, "state.head", value, "")
+    assert head.proposals && !head.changed && head.ready
+    assert !pump(mut f.link, mut f.client, 1005, false).proposals
+}
+
+test "trusted art commands remain owned by their editor until the exact receipt even across data reattach" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let params = r#"{"campaign":"c","epoch":"e","actor":"human","key":"art","expected":{"source:oak":"0"},"id":"source:oak","eligible":true}"#
+    assert (try submit_for(mut f.link, mut f.client, 11, .Call {
+        method: "art.eligibility", params: params.clone(), key: "art",
+    })).is_err()
+    assert (try controlled_art(mut f.link, f.client, 11, params, "mismatch")).is_err()
+    let other = r#"{"campaign":"c","epoch":"e","actor":"agent","key":"art","id":"source:oak","eligible":true}"#
+    assert (try controlled_art(mut f.link, f.client, 11, other, "art")).is_err()
+    assert pending_editor(f.link) == 0 && f.input.len() == 0
+    assert controlled_art(mut f.link, f.client, 11, params, "art")? == wire.canonical(params)?
+    assert pending_for(f.link, 11) && !pending_for(f.link, 4) && pending_editor(f.link) == 11
+    assert (try controlled_art(mut f.link, f.client, 11, params, "art")).is_err()
+    let wrong = gmview.Reply { method: "record.eligibility", error: "owner.busy" }
+    assert (try settle_control(mut f.link, mut f.client, wrong)).is_err()
+    let _ = pump(mut f.link, mut f.client, 1001, true)
+    f.time = 1002
+    let lost = answer(mut f, "state.head", "", "ipc.closed")
+    assert lost.reply.is_none() && pending_editor(f.link) == 11
+    let _ = take(f, "close")
+    let receipt = r#"{"key":"art","revision":"1","versions":{"source:oak":"1"},"undoable":true}"#
+    settle_control(mut f.link, mut f.client, gmview.Reply { method: "art.eligibility", value: receipt.clone() })?
+    f.time = 1600
+    let _ = pump(mut f.link, mut f.client, f.time, false)
+    let rows: Map<str, contract.Row> = Map.new()
+    rows.insert("source:oak", contract.Row { id: "source:oak", version: "1", body: "{}" })
+    watch(mut f, 1, rows)?
+    assert pending_editor(f.link) == 11
+    let value = std.json.encode(Found { receipt: .Some(decode<contract.Receipt>(receipt)?) })
+    let result = answer(mut f, "receipt.get", value, "")
+    assert result.editor == 11 && result.reply is .Some(gmview.Reply { method: "art.eligibility", error: "", .. })
+    assert pending_editor(f.link) == 0 && f.client.cache.cursor == 1 && f.client.drafts.is_empty()
+    let done = answer(mut f, "activity.list", r#"{"groups":[],"cutoff":"0","more":false}"#, "")
+    assert done.ready && done.reply.is_none() && f.input.len() == 0
+}

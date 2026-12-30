@@ -80,16 +80,6 @@ priv fn rpc(mut s: State, c: client.State, ctx: gmview.Context, msg: Msg) -> gmv
             }
             call(mut s, "map.apply", req, ctx.key, .Some(offer))?
         }
-        .Undo | .Redo => {
-            if ctx.key.is_empty() { fail denied() }
-            let undo = msg is .Undo
-            let target = if undo { s.draft.undo.clone() } else { s.draft.redo.clone() }
-            if target.is_empty() { fail denied() }
-            let req = history.Request {
-                campaign: ctx.campaign.clone(), epoch: ctx.epoch.clone(), key: ctx.key.clone(), actor: "human", target,
-            }
-            call(mut s, if undo { "history.undo" } else { "history.redo" }, req, ctx.key, .None)?
-        }
         _ => fail invalid()
     }
 }

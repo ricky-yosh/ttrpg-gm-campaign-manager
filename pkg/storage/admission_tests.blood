@@ -1,6 +1,6 @@
 namespace storage
 
-priv fn transition(path: str, files: Vec<Option<std.sys.Stat>>) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+priv fn transition_files(path: str, files: Vec<Option<std.sys.Stat>>) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
     let db = admitted_writer(path, files)?
     close(move db)?
 }
@@ -11,25 +11,23 @@ test "replacing an admitted main file or WAL invalidates the transition" {
         defer tmp.close()?
         let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
         // The last writer checkpoints and retires the WAL. Snapshot a committed
-        // epoch change before close and replace files only on the detached copy.
+        // policy change before close and replace files only on the detached copy.
         let source = std.sys.Fs.resolve(tmp.join("source.db")?)?
         create(source, "test", "initial")?
         let db = open(source, "test", "initial")?
         defer close(move db)?
-        begin(mut db)?
-        let result = try rebase(mut db, "epoch")
-        complete(mut db, result)?
+        assert set_restricted(mut db, true)? == "2"
         for suffix in ["", "-wal"] {
             let _ = std.sys.Fs.copy_file_with("$source$suffix", "$path$suffix", std.sys.CopyOptions {})?
         }
         for target in [path.clone(), "$path-wal"] {
             let files = inventory(path)?
-            let _ = inspect(path, "test", "epoch")?
+            assert inspect(path, "test", "initial")?.restricted
             let replacement = tmp.join("replacement")?
             let original = std.sys.Fs.read(target)?
             std.sys.Fs.write(replacement, original)?
             std.sys.Fs.rename(replacement, target)?
-            assert (try transition(path, files)).is_err()
+            assert (try transition_files(path, files)).is_err()
             assert std.sys.Fs.read(target)? == original
         }
     }

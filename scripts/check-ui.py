@@ -19,7 +19,7 @@ import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGES = ("abi", "ui", "verify", "contract", "ipc", "vault", "presenter", "sync", "wire")
+PACKAGES = ("abi", "color", "gpu", "motion", "ui", "verify", "contract", "ipc", "vault", "presenter", "sync", "wire")
 UI_MEMBERS = ("app", "authority", "doc", "handoff", "render_plan", "tokens")
 
 

@@ -1,0 +1,143 @@
+namespace gmmap;
+
+// Keep the private dense mask on the GM's own device. Rune replaces a
+// whole image at a time. Bound the number of slots, and replace only
+// tiles whose revealed spans changed since the last upload.
+priv struct FogTile {
+    cells: maps.Stamp,
+    ink: ui.Color,
+    texture: ui.ImageId = ui.ImageId.none(),
+    openings: Vec<maps.Stamp> = [],
+    working: Vec<u8> = [],
+}
+
+priv fn tile_grid(m: maps.MapRecord, ink: ui.Color) -> Vec<FogTile> {
+    let w = std.num.max(128,(m.fogWidth+3)/4)
+    let h = std.num.max(128,(m.fogHeight+3)/4)
+    let tiles: Vec<FogTile> = []
+    let y: u64 = 0
+    while y < m.fogHeight {
+        let x: u64 = 0
+        while x < m.fogWidth {
+            tiles.push(FogTile { ink,cells: maps.Stamp {
+                left:x, top:y, right:std.num.min(x+w,m.fogWidth), bottom:std.num.min(y+h,m.fogHeight),
+            } })
+            x += w
+        }
+        y += h
+    }
+    tiles
+}
+
+priv fn tile_openings(cells: maps.Stamp, cuts: Vec<Vec<u64>>) -> Vec<maps.Stamp> {
+    let spans: Vec<maps.Stamp> = []
+    for row in cuts {
+        if row[0] < cells.top { continue }
+        if row[0] >= cells.bottom { break }
+        let left = std.num.max(cells.left,row[1])
+        let right = std.num.min(cells.right,row[2])
+        if left < right { spans.push(maps.Stamp { left,top:row[0],right,bottom:row[0]+1 }) }
+    }
+    spans
+}
+
+priv fn tile_pixels(b: Board, cells: maps.Stamp, ink: ui.Color) -> Vec<u8> {
+    let width = cells.right - cells.left
+    let pixels: Vec<u8> = Vec.filled(width*(cells.bottom-cells.top)*4,0)
+    let r = ui.linear_to_srgb_u8(ink.r)
+    let g = ui.linear_to_srgb_u8(ink.g)
+    let blue = ui.linear_to_srgb_u8(ink.b)
+    let i: u64 = 0
+    for y in cells.top..cells.bottom {
+        for x in cells.left..cells.right {
+            pixels[i] = r
+            pixels[i+1] = g
+            pixels[i+2] = blue
+            if !maps.revealed(b.map,b.cells,x,y) { pixels[i+3] = 255 }
+            i += 4
+        }
+    }
+    pixels
+}
+
+priv fn paint_alpha(mut bytes: Vec<u8>, cells: maps.Stamp, runs: Vec<maps.Stamp>, alpha: u8) {
+    let width = cells.right - cells.left
+    for span in runs {
+        let offset = (span.top-cells.top)*width
+        for x in span.left..span.right { bytes[4*(offset+x-cells.left)+3] = alpha }
+    }
+}
+
+// The brush only selects concealed cells. Erase just those edits before
+// applying the next set. A new committed basis retires the entire tile.
+priv fn prepare_tile(mut tile: FogTile, b: Board, move openings: Vec<maps.Stamp>) -> bool {
+    if !tile.texture.is_none() && tile.openings == openings { return false }
+    if tile.working.is_empty() {
+        tile.working = tile_pixels(b,tile.cells,tile.ink)
+    } else {
+        paint_alpha(mut tile.working,tile.cells,tile.openings,255)
+    }
+    paint_alpha(mut tile.working,tile.cells,openings,0)
+    tile.openings = move openings
+    true
+}
+
+// A stamp is at most 129 cells wide. Only keep CPU buffers under that
+// stamp (at most four tiles). Idle and parked maps keep GPU images alone.
+priv fn under_cursor(s: State, cells: maps.Stamp) -> bool {
+    if s.tool != .Reveal { return false }
+    let .Some(brush) = s.gesture.brush else { return false }
+    let .Some(stamp) = brush.current_stamp() else { return false }
+    stamp.left < cells.right && stamp.right > cells.left && stamp.top < cells.bottom && stamp.bottom > cells.top
+}
+
+priv fn release_fog(mut f: Shade, mut w: ui.Window) needs { ui.WindowHost } {
+    for tile in f.tiles { w.release_image(tile.texture) }
+    f = Shade {}
+}
+
+priv fn sync_fog(mut s: State, mut w: ui.Window) needs { ui.WindowHost } {
+    let ink = gmstyle.fog_color(s.theme,false)
+    if s.fog.dirty || (!s.fog.tiles.is_empty() && s.fog.tiles[0].ink != ink) {
+        release_fog(mut s.fog,mut w)
+        s.fog.runs = shade_runs(s.board)
+        if s.fog.runs.len() > maps.MAX_RUNS {
+            s.fog.runs = []
+            s.fog.tiles = tile_grid(s.board.map,ink)
+        }
+    }
+    for i in 0..s.fog.tiles.len() {
+        let cells = s.fog.tiles[i].cells
+        let openings = if s.tool == .Reveal { tile_openings(cells,s.gesture.preview) } else { [] }
+        let keep = under_cursor(s,cells)
+        let changed = prepare_tile(mut s.fog.tiles[i],s.board,move openings)
+        if !changed {
+            if !keep && !s.fog.tiles[i].working.is_empty() { s.fog.tiles[i].working = [] }
+            continue
+        }
+        let old = s.fog.tiles[i].texture
+        let image = w.replace_image(old,s.fog.tiles[i].working,cells.right-cells.left,cells.bottom-cells.top)
+        if !keep { s.fog.tiles[i].working = [] }
+        if image.is_none() {
+            // Never keep a partially updated mask or stale GPU handles.
+            release_fog(mut s.fog,mut w)
+            s.fog.failed = true
+            cancel(mut s)
+            s.status = "Fog could not be drawn."
+            return
+        }
+        s.fog.tiles[i].texture = image
+    }
+}
+
+priv fn draw_fog_tiles<M>(mut v: ui.View<M>, s: State, t: Transform) {
+    if s.fog.dirty || s.fog.tiles.is_empty() { return }
+    let opacity = gmstyle.fog_color(s.theme,s.gesture.presenting && s.tool == .Reveal).a
+    let style = v.style(ui.Style { opacity, transition:.Snap })
+    for i in 0..s.fog.tiles.len() {
+        let tile = s.fog.tiles[i]
+        let at = stamp_rect(t,s.board.map,tile.cells)
+        if at.right() <= 0.0 || at.bottom() <= 0.0 || at.x >= s.camera.w || at.y >= s.camera.h { continue }
+        styled_image(mut v,"fog-$i",at,tile.texture,style)
+    }
+}

@@ -96,7 +96,8 @@ priv fn rune_pairs(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     t.end_view()
     let _ = t.reopen(saved,false)
     assert t.control.get("puzzle.status") == puzzle_status("",0,0,false) && t.status().text("mode") == "stopped"
-    assert t.body("note:result") == note && t.data.call("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
+    t.data.deny("receipt.get",by_key("save-result"),"access.denied")
+    assert t.body("note:result") == note && t.gm_data("receipt.get",by_key("save-result")) == obj().put("receipt",receipt)
 }
 
 // Re-run the real registration tools in a disposable source tree while
@@ -169,7 +170,8 @@ priv fn saved_puzzles(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     // The next GM request must see the revocation even before any Presenter call.
     t.control.deny("puzzle.finish",obj().s("session",session),"conflict.version")
     t.control.deny("presenter.resume",proof,"presenter.state")
-    assert t.status() == paused && t.control.get("puzzle.status") == puzzle_status("",0,0,false)
+    assert t.status() == paused.n("sequence",paused.num("sequence")+2)
+    assert t.control.get("puzzle.status") == puzzle_status("",0,0,false)
     t.control.deny("puzzle.start",request,"conflict.version")
     let after = t.state()
     let stale = edit(t.binding,"stale",guard,obj().put("puzzlesetup:one",first))

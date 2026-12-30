@@ -1,0 +1,212 @@
+namespace trial;
+
+priv fn cut_pin(x: u64) -> J {
+    hidden().s("map","map:a").n("x",x).n("y",0).s("label","").s("target","").s("caption","Ferry")
+        .s("publicLabel","").s("publicDescription","").put("hidden",flag(true))
+}
+
+// Use a real ordinary socket and the GM control descriptor. Complete the
+// request on one side or the other of revocation, without a timing race or
+// granting the test access to the owner's in-memory transaction.
+priv fn pin_cut_state(mut t: Trial, rev: u64, x: u64, stack: J, effects: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let head = t.editor.get("state.head")
+    assert head.text("revision") == "$rev"
+    let pin = t.editor.call("record.get",by_id("pin:a"))
+    assert pin.text("version") == "$rev" && pin.get("body") == cut_pin(x)
+    assert t.editor.get("history.status") == stack
+    let audit = t.editor.get("activity.list")
+    assert !audit.yes("more") && audit.get("groups").column("key") == words(effects)
+}
+
+priv fn cut_args(params: J) -> Vec<str> {
+    if params.has("target") {
+        return ["undo",params.text("target"),"--campaign",params.text("campaign"),
+            "--epoch",params.text("epoch"),"--key",params.text("key")]
+    }
+    ["pin","move",params.raw()]
+}
+
+priv fn stale_pin_proof(t: Trial, binding: J, params: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let capabilities = strings(binding.get("capabilities"))
+    let changed = if params.has("target") { params.s("target","other") } else { params.n("y",1) }
+    for candidate in [params.clone(),changed] {
+        let _ = audit_cli(t,cut_args(candidate),binding.raw(),capabilities,"access.denied")
+    }
+    let _ = audit_cli(t,["receipt",params.text("key")],binding.raw(),capabilities,"access.denied")
+}
+
+priv fn revoke_frame(mut t: Trial, grant: J, method: str, params: J, lost: bool) -> u64
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let binding = grant.get("binding")
+    let p = t.ordinary()
+    let _ = p.call("hello",binding)
+    let head = decimal(t.editor.get("state.head").text("revision"))
+    if lost {
+        let _ = p.send_request(method,params,"unread")
+        let until = now()+10000
+        while decimal(t.editor.get("state.head").text("revision")) == head {
+            assert now() < until
+            OS.sleep(1)
+        }
+    } else {
+        // Deliberately leave a prepared frame short of its delimiter.
+        let bytes = frame("partial",method,params).raw()
+        assert !bytes.contains("\n")
+        send(p.fd(),bytes)
+    }
+    let _ = t.control.call("access.revoke",grant.only(["caller"]))
+    if !lost { expect_closed(p,"\n") }
+    p.close()
+    head
+}
+
+priv fn cut_request(mut t: Trial, grant: J, params: J, lost: bool, held: J)
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let binding = grant.get("binding")
+    let inverse = params.has("target")
+    let method = if inverse { "history.undo" } else { "pin.move" }
+    let key = params.text("key")
+    let head = revoke_frame(mut t,grant,method,params,lost)
+    stale_pin_proof(t,binding,params)
+    // A full-scope GM sees an absent key as null, but may never read
+    // another principal's receipt. The original proof is no longer live.
+    if lost { t.editor.deny("receipt.get",by_key(key),"access.denied") }
+    else { assert t.editor.call("receipt.get",by_key(key)) == obj().put("receipt",J {}) }
+    let revision = if lost { head+1 } else { head }
+    assert t.editor.get("state.head").text("revision") == "$revision"
+    assert t.status() == held
+    t.quiet()
+    event("pin-cut",obj().s("method",method).put("committed",flag(lost)).n("before",head).n("after",revision))
+}
+
+priv fn cut_move(binding: J, key: str, revision: str, x: u64) -> J {
+    mutation(binding,key,obj().s("map:a","1").s("pin:a",revision))
+        .s("id","pin:a").s("map","map:a").n("x",x).n("y",0).s("actor","agent")
+}
+
+priv fn pin_cuts(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
+    let rows = clue_rows(mut t).put("pin:a",cut_pin(1))
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("record.eligibility",seed_edit(t.binding,"seed",rows))
+    assert t.control.call("access.restrict",obj().put("restricted",flag(true))).yes("restricted")
+    let staged = publish_and_pause(mut t)
+    let proof = staged.only(["generation","stage","digest"])
+    let held = t.control.call("presenter.review",proof)
+    assert held.yes("reviewed") && !held.yes("stale") && held.text("mode") == "paused"
+    t.quiet()
+    let retries: Vec<J> = []
+    let keys: Vec<str> = ["seed"]
+    pin_cut_state(mut t,1,1,empty_history(),keys)
+    for lost in [false,true] {
+        let grant = t.control.call("access.grant",pin_grant())
+        let key = if lost { "landed" } else { "blocked" }
+        let movePin = cut_move(grant.get("binding"),key,"1",0)
+        cut_request(mut t,grant,movePin,lost,held)
+        retries.push(array([grant.get("binding"),movePin]))
+        if lost {
+            keys.push("landed")
+            pin_cut_state(mut t,2,0,stacks(["landed"],[]),keys)
+        } else { pin_cut_state(mut t,1,1,empty_history(),keys) }
+    }
+    for lost in [false,true] {
+        let grant = t.control.call("access.grant",pin_grant())
+        let binding = grant.get("binding")
+        let rights = strings(binding.get("capabilities"))
+        let key = if lost { "west" } else { "east" }
+        let x: u64 = if lost { 0 } else { 1 }
+        let rev = if lost { "4" } else { "3" }
+        let change = cut_move(binding,key,if lost { "3" } else { "2" },x)
+        let receipt = audit_cli(t,cut_args(change),binding.raw(),rights,"")
+        assert receipt == receipt_expected(key,rev,["pin:a"])
+        assert audit_cli(t,cut_args(change),binding.raw(),rights,"") == receipt
+        let _ = audit_cli(t,cut_args(change.n("y",1)),binding.raw(),rights,"conflict.key")
+        let _ = audit_cli(t,["receipt","landed"],binding.raw(),rights,"access.denied")
+        keys.push(key.clone())
+        let inverse = binding.only(["campaign","epoch"]).s("key","undo-$key").s("target",key)
+        cut_request(mut t,grant,inverse,lost,held)
+        retries.push(array([grant.get("binding"),inverse]))
+        if lost {
+            keys.push("undo-west")
+            pin_cut_state(mut t,5,1,stacks(["landed","east"],["undo-west"]),keys)
+        } else { pin_cut_state(mut t,3,1,stacks(["landed","east"],[]),keys) }
+    }
+    // A new caller with the same rights cannot claim either landed key.
+    let fresh = t.control.call("access.grant",pin_grant()).get("binding")
+    for i in [1u64,3u64] { stale_pin_proof(t,fresh,retries[i].at(1)) }
+    pin_cut_state(mut t,5,1,stacks(["landed","east"],["undo-west"]),keys)
+    assert t.status() == held
+    t.preview(proof,plane(B,2))
+    t.quiet()
+    t.end_view()
+    assert t.stop().is_empty()
+    t.attach_lab()
+    t.ensure_editor()
+    assert t.control.get("access.status").yes("restricted") && t.status().text("mode") == "stopped"
+    for retry in retries { stale_pin_proof(t,retry.at(0),retry.at(1)) }
+    // Owner shutdown also invalidates the still-active grant.
+    let _ = audit_cli(t,["--help"],fresh.raw(),strings(fresh.get("capabilities")),"access.denied")
+    pin_cut_state(mut t,5,1,empty_history(),keys)
+    event("pin-cuts-reopened",obj().n("revision",5).n("effects",keys.len()))
+    pin_epoch(mut t,retries,keys)
+}
+
+// A copy-only restore keeps the pin and its version, but starts a
+// different authority domain. Do not log a grant, proof or raw request.
+priv fn pin_epoch(mut t: Trial, retries: Vec<J>, keys: Vec<str>) needs { OS, std.sys.Fs, std.sys.Env } {
+    let source = t.binding
+    let old = t.control.call("access.grant",pin_grant()).get("binding")
+    let prior = cut_move(old,"next","5",0)
+    assert t.stop().is_empty()
+    let backup = "${t.root}/cut-backup.campaign"
+    let root = nested(t.root,"pin")
+    dir("$root/state")
+    let dest = "$root/fixture.campaign"
+    let original = snapshot_files(t.path)
+    offline(t.root,"backup",[t.path.clone(),backup.clone()],"")
+    let baseline = snapshot_files(backup)
+    separate_copy(original,baseline)
+    offline(t.root,"restore",[backup.clone(),dest.clone()],"")
+    let copy = Trial { root:root.clone(),path:dest.clone(),key:identity(dest),lab:t.lab.clone() }
+    assert copy.valid() && copy.key != t.key
+    let head = check_restricted_reopen(mut copy,old)
+    assert head.text("cutoff") == "5"
+    assert copy.binding.text("epoch") != source.text("epoch") && copy.binding.text("campaign") == source.text("campaign")
+    assert copy.control.get("access.status").yes("restricted") && copy.status().text("mode") == "stopped"
+    pin_cut_state(mut copy,5,1,empty_history(),[])
+    let fresh = copy.control.call("access.grant",pin_grant()).get("binding")
+    let rights = strings(fresh.get("capabilities"))
+    let peer = copy.ordinary()
+    let _ = peer.call("hello",fresh)
+    // Reconnect through the ordinary CLI with the old revoked proofs,
+    // then repeat with a current proof and the prior epoch's requests.
+    stale_pin_proof(copy,old,prior)
+    for retry in retries {
+        let request = retry.at(1)
+        stale_pin_proof(copy,retry.at(0),request)
+        let method = if request.has("target") { "history.undo" } else { "pin.move" }
+        denied(mut peer,method,request)
+        let _ = audit_cli(copy,cut_args(request),fresh.raw(),rights,"access.denied")
+        assert copy.editor.call("receipt.get",by_key(request.text("key"))) == obj().put("receipt",J {})
+    }
+    // Isolate epoch rejection from version conflicts and owner identity.
+    let stale = copy.ordinary()
+    let _ = refused(mut stale,"hello",fresh.s("epoch",source.text("epoch")),"binding.mismatch")
+    stale.close()
+    denied(mut peer,"pin.move",prior)
+    let _ = audit_cli(copy,cut_args(prior),fresh.raw(),rights,"access.denied")
+    pin_cut_state(mut copy,5,1,empty_history(),[])
+    let current = prior.s("epoch",fresh.text("epoch"))
+    let saved = receipt_expected("next","6",["pin:a"])
+    assert audit_cli(copy,cut_args(current),fresh.raw(),rights,"") == saved
+    assert peer.call("pin.move",current) == saved && peer.call("receipt.get",by_key("next")).get("receipt") == saved
+    denied(mut peer,"pin.move",prior)
+    pin_cut_state(mut copy,6,0,stacks(["next"],[]),["next"])
+    peer.close()
+    assert copy.status().text("mode") == "stopped" && copy.stop().is_empty()
+    assert snapshot_files(t.path) == original && snapshot_files(backup) == baseline
+    let _ = check_restricted_reopen(mut t,old)
+    pin_cut_state(mut t,5,1,empty_history(),keys)
+    assert t.editor.call("receipt.get",by_key("next")) == obj().put("receipt",J {})
+    event("pin-epoch",obj().n("original",5).n("restored",6).n("rejected",retries.len()))
+}

@@ -1,0 +1,643 @@
+namespace gmforms;
+
+test "J1-G.2 Save checks only the selected links and names the missing draft without losing input" {
+    let a = fixture()?
+    local(mut a, .New("item"))?
+    local(mut a, type_text("name", "Brass key"))?
+    let item = selected(a.s)
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Use the key at dusk."))?
+    pick(mut a, .Link, item)?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .SaveGroup) else { fail invalid() }
+    assert problem.affected == [item.clone(), "session:s"]
+    assert value(a.s.form, "text") == "Use the key at dusk." && a.c.cache.cursor == 1
+    local(mut a, .Open(item.clone()))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.expected.get(item)? == "0"
+    assert decode<model.Prep>(edit.rows[0].body)?.links == ["npc:ash", item]
+}
+
+test "J1-G.2 unlink and deletion must be in one group even if both drafts exist" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Unlink("npc:ash"))?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, .Delete)?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .Save) else { fail invalid() }
+    assert problem.affected == ["npc:ash", "session:s"]
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.rows[0].body == "null"
+    assert edit.expected.get("linksnpc:ash")? == "0" && edit.expected.get("session:s")? == "1"
+    assert decode<model.Prep>(edit.rows[1].body)?.links.is_empty()
+    assert row(a.c, "npc:ash").body != "null"
+}
+
+test "J1-G.3 Map Notes can reopen a new parked note with the same text and caret" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Private ferry notes"))?
+    let id = selected(a.s)
+    local(mut a, .Open("npc:fern"))?
+    let scene = ui.Scene.open<Msg>(512, 410.0, 520.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    let notes = ui.key("map").child("records")
+    let button = notes.child("other").child(id)
+    assert scene.a11y.speak(button).contains("Draft")
+    scene.input_with(mut a, .Activate(button), map_notes, scene_update)
+    assert selected(a.s) == id && value(a.s.form, "text") == "Private ferry notes"
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, map_notes)
+    let input = notes.child(id).child("body").child("text").child("line/0")
+    scene.input_with(mut a, .Focus(input), map_notes, scene_update)
+    scene.input_with(mut a, .Key { key: .Left }, map_notes, scene_update)
+    scene.input_with(mut a, .Commit { text: "!", composed: false }, map_notes, scene_update)
+    assert value(a.s.form, "text") == "Private ferry note!s"
+    assert !a.sent && row(a.c, id).body == "null"
+    local(mut a, .Open("session:s"))?
+    local(mut a, .Open(id.clone()))?
+    assert decode<model.Note>(command(mut a, .Save)?.rows[0].body)?.text == "Private ferry note!s"
+}
+
+test "D31 Session reading and editing preserve private links, the original selection and the unsent draft" {
+    let a = fixture()?
+    local(mut a, .Open("session:s"))?
+    local(mut a, type_text("text", "Ferry\n雪"))?
+    let scene = ui.Scene.open<Msg>(512, 760.0, 590.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let body = records_root().child("session:s").child("body")
+    let mode = records_root().child("session:s").child("identity").child("tools").child("mode")
+    let text = body.child("text").child("line/0")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut a, .Focus(text), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Left }, scene_draw, scene_update)
+    let draft = a.c.drafts.clone()
+    let previous = a.s.form.fields.get("text")?[0].selection
+    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(mode).contains("Edit session") && scene.rect_of(text).is_none()
+    assert scene.a11y.speak(body.child("page").child("prose").child("notes")).contains("Ferry")
+    assert scene.rect_of(body.child("page").child("references").child("link/npc:ash").child("record").child("action")).is_some()
+    scene.input_with(mut a, .Focus(mode), scene_draw, scene_update)
+    scene.input_with(mut a, .Key { key: .Space }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let edit = body.child("page").child("prose").child("text").child("line/0")
+    assert scene.rect_of(edit).is_some() && !a.sent && a.c.drafts == draft
+    let selection = a.s.form.fields.get("text")?[0].selection
+    assert selection.anchor == previous.anchor && selection.caret == previous.caret
+    assert decode<model.Prep>(command(mut a, .Save)?.rows[0].body)?.text == "Ferry\n雪"
+}
+
+test "J1-G.4 compact initiative advances once and keeps pending conditions with the original actor" {
+    let a = fixture()?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Ferry ambush"))?
+    pick(mut a, .Actor, "npc:ash")?
+    pick(mut a, .Actor, "npc:fern")?
+    local(mut a, type_text("stats/npc:ash", "Private statistic"))?
+    let scene = ui.Scene.open<Msg>(512, 314.0, 610.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 314.0, 610.0)
+    let body = records_root().child(selected(a.s)).child("body")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(body.child("current").child("action")).contains("Ash")
+    assert scene.rect_of(body.child("stats/npc:ash")).is_none()
+    let add = body.child("add/npc:ash")
+    reveal(mut scene, mut a, body, add)?
+    scene.input_with(mut a, .Activate(add), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.focused() == body.child("condition/1").child("line/0")
+    scene.input_with(mut a, .Commit { text: "Slowed", composed: false }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    reveal(mut scene, mut a, body, body.child("next"))?
+    scene.input_with(mut a, .Activate(body.child("next")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(body.child("actor/npc:ash").child("action")).contains("Slowed")
+    assert scene.a11y.speak(body.child("current").child("action")).contains("npc:fern")
+    let held = a.c.drafts.clone()
+    assert a.s.form.page == .Read && !session_page(a.s)
+    reveal(mut scene, mut a, body, body.child("mode"))?
+    scene.input_with(mut a, .Activate(body.child("mode")), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.form.page == .Fields && scene.control(body.child("next")).is_none()
+    assert scene.control(body.child("turn").child("next")).is_some() && a.s.form.turn == 1
+    assert scene.a11y.speak(body.child("current").child("action")).contains("npc:fern")
+    reveal(mut scene, mut a, body, body.child("stats/npc:ash").child("line/0"))?
+    reveal(mut scene, mut a, body, body.child("condition/1").child("line/0"))?
+    assert a.c.drafts == held && !a.sent && a.c.cache.cursor == 1
+    let edit = command(mut a, .Save)?
+    let fight = decode<model.Encounter>(edit.rows[0].body)?
+    assert edit.rows.len() == 1 && fight.turn == 1
+    assert fight.participants[0].conditions == ["Slowed"] && fight.participants[1].conditions.is_empty()
+    assert fight.participants[0].stats == "Private statistic" && fight.shared.is_empty()
+    feed(mut a, "npc:fern", std.json.encode(model.Prep { name: "Fern" }))?
+    assert (try command(mut a, .Save)).is_err()
+    assert a.s.form.turn == 1 && value(a.s.form, "condition/1") == "Slowed"
+}
+
+test "J1-G.4 an excluded token repair cannot authorize a conflicting encounter assignment" {
+    let a = fixture()?
+    feed(mut a, "map:ferry", std.json.encode(maps.MapRecord { name: "Ferry", width: 96, height: 96 }))?
+    feed(mut a, "map:gate", std.json.encode(maps.MapRecord { name: "Gate", width: 96, height: 96 }))?
+    feed(mut a, "token:one", std.json.encode(maps.Token { map: "map:ferry", target: "npc:ash", x: 8, y: 8 }))?
+    local(mut a, .Open("token:one"))?
+    pick(mut a, .MarkerTarget, "npc:fern")?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Pursuit"))?
+    pick(mut a, .Actor, "npc:fern")?
+    pick(mut a, .Map, "map:gate")?
+    let drafts = a.c.drafts.clone()
+    let cursor = a.c.cache.cursor
+    let .Err(wrong) = try pick(mut a, .Token("npc:fern"), "token:one") else { fail invalid() }
+    assert wrong.kind == "conflict.version"
+    assert a.s.form.map == "map:gate" && a.s.form.people[0].token.is_empty()
+    assert a.c.cache.cursor == cursor && a.c.drafts == drafts && !client.pending_for(a.c,a.s.editor)
+    pick(mut a, .Map, "map:ferry")?
+    pick(mut a, .Token("npc:fern"), "token:one")?
+    local(mut a, .Include)?
+    let .Err(problem) = try command(mut a, .SaveGroup) else { fail invalid() }
+    assert problem.affected == [selected(a.s), "token:one"]
+    assert a.s.saveIssue.contains("token:one")
+    local(mut a, .Open("token:one"))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 2 && edit.expected.get("token:one")? == "4"
+    assert edit.expected.get("npc:ash")? == "1" && edit.expected.get("npc:fern")? == "1"
+}
+
+test "Q19 a compact directory or picker cannot claim a hidden name highlight" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences {}), 315.0, 440.0)
+    assert view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Directory)?
+    assert !view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Directory)?
+    local(mut a, .Pick(.Link))?
+    assert !view(a.s, a.c).fields.contains("npc:ash")
+    local(mut a, .Browse)?
+    assert view(a.s, a.c).fields.contains("npc:ash") && !a.sent
+}
+
+test "J1-G.2 link a complete prep group with membership and a private note while excluding another draft" {
+    let a = fixture()?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Unrelated"))?
+    let unrelated = selected(a.s)
+    let links: Vec<str> = ["faction:oak"]
+    for k in ["location", "item", "thread"] {
+        local(mut a, .New(k.clone()))?
+        local(mut a, type_text("name", "Ferry $k"))?
+        links.push(selected(a.s))
+        local(mut a, .Include)?
+    }
+    local(mut a, .Open("session:s"))?
+    for id in links { pick(mut a, .Link, id)? }
+    local(mut a, .Include)?
+    local(mut a, .New("affiliation"))?
+    pick(mut a, .Npc, "npc:ash")?
+    pick(mut a, .Faction, "faction:oak")?
+    local(mut a, .Relation("membership"))?
+    local(mut a, .Include)?
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Only the GM knows."))?
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 6 && !edit.expected.contains(unrelated)
+    assert edit.expected.get("members:oak")? == "0" && edit.expected.get("npc:ash")? == "1"
+    let prospective = a.c.cache.rows.clone()
+    for r in edit.rows {
+        prospective.insert(r.id.clone(), contract.Row { id: r.id.clone(), body: r.body.clone(), version: "2" })
+    }
+    model.validate(prospective)?
+    assert model.roster(prospective, "faction:oak")? == ["npc:ash"]
+    let session = decode<model.Prep>(edit.rows[3].body)?
+    assert session.links == ["npc:ash", "faction:oak", "location:gm1", "item:gm1", "thread:gm1"]
+    let note = decode<model.Note>(edit.rows[5].body)?
+    assert note.session == "session:s" && note.text == "Only the GM knows." && note.visibility == "private"
+    assert a.c.cache.cursor == 1 && a.c.drafts.len() == 7
+}
+
+test "A renamed NPC updates saved affiliation labels without admitting a nonmember or displacing a draft" {
+    let a = fixture()?
+    feed(mut a, "affiliation:tie", std.json.encode(model.Affiliation {
+        npc: "npc:ash", faction: "faction:oak", kind: "friendly", role: "Captain",
+    }))?
+    local(mut a, .Open("faction:oak"))?
+    local(mut a, type_text("name", "Draft "))?
+    assert !entry_label(a.s, a.c, "affiliation:tie", "ash").is_empty()
+    feed(mut a, "npc:ash", std.json.encode(model.Prep { name: "Willow" }))?
+    let tie = entry_label(a.s, a.c, "affiliation:tie", "willow")
+    assert tie.contains("Willow") && tie.contains("friendly") && tie.contains("faction:oak")
+    assert a.s.members.is_empty() && value(a.s.form, "name") == "Draft faction:oak"
+    assert entry_label(a.s, a.c, "faction:oak", "draft faction").contains("Saved as")
+    assert entry_label(a.s, a.c, "faction:oak", "group").is_empty()
+}
+
+test "Q18 compose in one editor without exposing a parked note or losing text to a mode switch" {
+    let a = fixture()?
+    let other = open_for(11)
+    refresh(mut other, a.c, context())
+    local(mut a, .New("note"))?
+    pick(mut a, .Session, "session:s")?
+    local(mut a, type_text("text", "Local note"))?
+    let id = selected(a.s)
+    assert directory_ids(a.s, a.c).contains(id) && !directory_ids(other, a.c).contains(id)
+    assert (try select(mut other, a.c, id)).is_err()
+    local(mut a, .Open("session:s"))?
+    client.set_input(mut a.c, 0, client.Editor { composition: "雪", focus: "session:s/text/0" })
+    assert (try local(mut a, .Document)).is_err()
+    assert a.s.form.page != .Read && client.composing(a.c, 0)
+    select(mut other, a.c, "session:s")?
+    assert update(mut other, mut a.c, context(), .Document)? is .None
+    assert other.form.page == .Read && a.s.form.page != .Read
+    assert client.composing(a.c, 0) && !a.sent
+}
+
+test "UX-29 session reading groups separated hard lines without editing private text" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = "At the mill\nMara waited by the wheel.\n\nWhat changed\nShe heard a cart.\n  \nNext session\nReturn after dark."
+    local(mut a,type_text("text",text))?
+    let scene = ui.Scene.open<Msg>(768,464.0,930.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced: true })
+    configure(mut a.s,t,464.0,930.0)
+    let body = records_root().child("session:s").child("body")
+    let mode = records_root().child("session:s").child("identity").child("tools").child("mode")
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let field = body.child("text").child("line/1")
+    scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+    scene.input_with(mut a,.Key { key: .Left },scene_draw,scene_update)
+    let caret = a.s.form.fields.get("text")?[1].selection
+    let draft = a.c.drafts.clone()
+    scene.input_with(mut a,.Activate(body.child("mode")),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(action) = scene.slab.shown.find(mode) else { fail invalid() }
+    assert scene.slab.shown.style[action].bg == gmstyle.appearance(t,.Command).bg
+    assert scene.slab.shown.style[action].color == gmstyle.appearance(t,.Command).color
+    assert scene.a11y.speak(mode).contains("Edit session")
+    let prose = body.child("page").child("prose")
+    assert scene.a11y.speak(prose.child("section")).contains("Private notes")
+    assert scene.a11y.node(prose.child("public")).is_none() && scene.a11y.node(body.child("public")).is_none()
+    for i in [0u64,3,6] {
+        let title = prose.child(if i == 0 { "notes" } else { "notes/$i" })
+        let detail = prose.child("notes/${i+1}")
+        let .Some(lead) = scene.slab.shown.find(title) else { fail invalid() }
+        let .Some(row) = scene.slab.shown.find(detail) else { fail invalid() }
+        assert scene.slab.shown.style[lead].font == gmstyle.appearance(t,.Section).font
+        assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
+        assert scene.a11y.node(title) is .Some(plain) && plain.role is .Label
+        assert scene.a11y.speak(title).contains(a.s.form.fields.get("text")?[i].value)
+        assert scene.a11y.speak(detail).contains(a.s.form.fields.get("text")?[i+1].value)
+        let .Some(start) = scene.rect_of(title) else { fail invalid() }
+        let .Some(follow) = scene.rect_of(detail) else { fail invalid() }
+        assert follow.y >= start.bottom()
+    }
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let editor = prose.child("text")
+    for i in [0u64,3,6] {
+        let key = editor.child("line/$i")
+        let .Some(first) = scene.slab.shown.find(key) else { fail invalid() }
+        let .Some(row) = scene.slab.shown.find(editor.child("line/${i+1}")) else { fail invalid() }
+        let style = scene.slab.shown.style[first]
+        assert style.font == gmstyle.appearance(t,.Section).font
+        assert style.bg == gmstyle.appearance(t,.Panel).bg && style.border_w == 0.0
+        assert style.hover_bg == gmstyle.appearance(t,.Inset).bg && style.focus_for == key
+        assert scene.slab.shown.style[row].font == gmstyle.appearance(t,.Reading).font
+        assert scene.a11y.speak(key).contains("Private notes")
+    }
+    let blank = editor.child("line/2")
+    let .Some(gap) = scene.slab.shown.find(blank) else { fail invalid() }
+    let hint = scene.slab.shown.style[gap]
+    assert hint.font == gmstyle.appearance(t,.Caption).font && hint.bg == gmstyle.appearance(t,.Panel).bg
+    assert scene.a11y.speak(blank).contains("Note line 3")
+    let space = editor.child("line/5")
+    assert scene.a11y.speak(space).contains("Note line 6")
+    let .Some(clear) = scene.slab.shown.find(space) else { fail invalid() }
+    assert scene.slab.shown.style[clear].font == hint.font
+    assert scene.a11y.speak(editor.child("join/2").child("action")).contains("Join previous line")
+    let now = a.s.form.fields.get("text")?[1].selection
+    assert caret.anchor == now.anchor && caret.caret == now.caret
+    assert !a.sent && a.c.drafts == draft && value(a.s.form,"text") == text
+    assert decode<model.Prep>(command(mut a,.Save)?.rows[0].body)?.text == text
+}
+
+test "UX-29 a scrolled session keeps its reading position across reflow without chasing subsequent scroll" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = ""
+    for n in 0..8 {
+        if n != 0 { text.push("\n\n") }
+        text.push("Scene $n\nThe ferry passed the mill in the night. Ask the gatekeeper about the west road before leaving the inn.")
+    }
+    local(mut a,type_text("text",text))?
+    local(mut a,.Document)?
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.25, contrast: true, reduced: true })
+    let scene = ui.Scene.open<Msg>(768,600.0,560.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let body = body_id(a.s)
+    let target = body.child("page").child("prose").child("notes/9")
+    configure(mut a.s,t,600.0,560.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(view) = scene.rect_of(body) else { fail invalid() }
+    let .Some(start) = scene.rect_of(target) else { fail invalid() }
+    let .Some(limits) = scene.scroll_range(view.x + 32.0, view.y + 32.0) else { fail invalid() }
+    assert limits.key == body.bits
+    assert scene.eph.scroll_by(body,start.y - view.y - 4.0,limits.most,0)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    capture_scroll(mut a.s,mut a.c,scene)
+    let .Some(held) = scene.rect_of(target) else { fail invalid() }
+    let before = held.y - view.y
+    assert before >= 3.0 && before <= 5.0
+    let draft = a.c.drafts.clone()
+    let focus = scene.focused()
+    let initial = scene.scroll_of(body)
+    for width in [328.0f32,600.0] {
+        configure(mut a.s,t,width,560.0)
+        scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)
+        // Match Runner's on_change draw after the host updates pane metrics.
+        // No viewport read in the document may disable native live resize.
+        assert !scene.reads_viewport()
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        let .Some(unadjusted) = scene.rect_of(target) else { fail invalid() }
+        assert std.f32.abs(unadjusted.y - area.y - before) > 20.0
+        assert restore_reading(mut a.s,a.c,mut scene)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        capture_scroll(mut a.s,mut a.c,scene)
+        let .Some(current) = scene.rect_of(target) else { fail invalid() }
+        assert std.f32.abs(current.y - area.y - before) < 1.0
+        assert !restore_reading(mut a.s,a.c,mut scene)
+        assert scene.focused() == focus && a.c.drafts == draft && !a.sent
+    }
+    assert std.f32.abs(scene.scroll_of(body) - initial) < 1.0
+    // Two host sizes can arrive on consecutive frames. Feedback runs
+    // before the corrected scroll target has been presented.
+    for width in [328.0f32,600.0] {
+        configure(mut a.s,t,width,560.0)
+        scene.input_with(mut a,.Resize { width, height: 560.0 },scene_draw,scene_update)
+        assert !scene.reads_viewport()
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert restore_reading(mut a.s,a.c,mut scene)
+        capture_scroll(mut a.s,mut a.c,scene)
+    }
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(steady) = scene.rect_of(target) else { fail invalid() }
+    assert std.f32.abs(steady.y - view.y - before) < 1.0
+    assert std.f32.abs(scene.scroll_of(body) - initial) < 1.0
+    assert a.c.drafts == draft && scene.focused() == focus && !a.sent
+    assert scene.eph.scroll_by(body,19.0,limits.most,0)
+    scene.invalidate()
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert !restore_reading(mut a.s,a.c,mut scene)
+    assert std.f32.abs(scene.scroll_of(body) - initial - 19.0) < 1.0
+    assert a.c.drafts == draft && value(a.s.form,"text") == text && !a.sent
+}
+
+test "D31a session read keeps one typed reference and the same prose through a compact reflow" {
+    for scale in [1.0f32,1.8,2.0] { reading_width(scale)? }
+}
+
+priv fn reading_width(scale: f32) fails { contract.Problem } {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    let text = "At the mill\nAsh was standing in the doorway.\n\nWhat changed\nThe wheel stopped."
+    local(mut a,type_text("text",text))?
+    let draft = a.c.drafts.clone()
+    local(mut a,.Document)?
+    let height = 760.0f32 * scale
+    let scene = ui.Scene.open<Msg>(1536,1180.0*scale,height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast:scale > 1.0, reduced:true })
+    let file = records_root().child("session:s")
+    let back = file.child("identity").child("tools").child("directory")
+    let prose = file.child("body").child("page").child("prose").child("notes")
+    let link = preview_links(a.s)[0].node
+    for width in [1180.0f32*scale,440.0,1500.0*scale,940.0,1680.0] {
+        configure(mut a.s,t,width,height)
+        scene.input_with(mut a,.Resize { width,height },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(left) = scene.rect_of(prose) else { fail invalid() }
+        let .Some(right) = scene.rect_of(link) else { fail invalid() }
+        let .Some(area) = scene.rect_of(link_body(a.s)) else { fail invalid() }
+        if width >= 1180.0*scale || width == 1680.0 || (width == 940.0 && scale == 1.0) {
+            assert left.right() < right.x && left.w > area.w*0.52 && right.w > area.w*0.30
+            assert right.y < left.bottom()+t.control*2.0
+            assert scene.rect_of(records_root().child("browser")).is_none()
+        } else {
+            assert right.y > left.bottom() && right.w > area.w*0.85
+        }
+        assert right.right() <= area.right() && left.x >= area.x
+        assert scene.a11y.speak(back).contains("Back to Records")
+        assert scene.a11y.speak(prose).contains("At the mill") && scene.a11y.speak(link).contains("Ash")
+        assert scene.control(link).is_some() && scene.a11y.node(prose) is .Some(n) && !(n.role is .Button)
+        if width == 1180.0*scale { scene.input_with(mut a,.Focus(link),scene_draw,scene_update) }
+        assert scene.focused() == link && value(a.s.form,"text") == text && a.c.drafts == draft && !a.sent
+    }
+    scene.input_with(mut a,.Activate(back),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.rect_of(records_root().child("browser")).is_some() && scene.rect_of(prose).is_none()
+    assert value(a.s.form,"text") == text && a.c.drafts == draft && !a.sent
+}
+
+test "D31a private reading uses the full page hierarchy on a wide pane without resizing its neighbors" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    local(mut a,type_text("name","The Midnight Crossing"))?
+    local(mut a,type_text("text","At the mill\nMara watched the wheel.\n\nNext session\nAsk about the ferry."))?
+    local(mut a,.Document)?
+    let draft = a.c.drafts.clone()
+    let scene = ui.Scene.open<Msg>(1536,1520.0,840.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true,contrast:true })
+    let file = records_root().child("session:s")
+    let title = file.child("identity").child("title").child("heading")
+    let body = file.child("body")
+    let prose = body.child("page").child("prose")
+    let link = preview_links(a.s)[0].node
+    let label = body.child("page").child("references").child("link/npc:ash").child("record").child("label")
+    for width in [1520.0f32,440.0,1520.0] {
+        configure(mut a.s,t,width,840.0)
+        scene.input_with(mut a,.Resize { width,height:840.0 },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(name) = scene.slab.shown.find(title) else { fail invalid() }
+        let .Some(lead) = scene.slab.shown.find(prose.child("notes")) else { fail invalid() }
+        let .Some(line) = scene.slab.shown.find(prose.child("notes/1")) else { fail invalid() }
+        let .Some(refLabel) = scene.slab.shown.find(label) else { fail invalid() }
+        let .Some(row) = scene.rect_of(link) else { fail invalid() }
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        assert scene.a11y.node(title) is .Some(doc) && doc.role is .Heading
+        assert scene.a11y.node(prose.child("notes")) is .Some(paragraph) && paragraph.role is .Label
+        let size = scene.slab.shown.style[name].font
+        let heading = scene.slab.shown.style[lead].font
+        let text = scene.slab.shown.style[line].font
+        let ink = scene.slab.shown.style[refLabel].font
+        if width > 1000.0 {
+            assert size.size_pt >= 44.0 && size.face == ui.FACE_USER
+            assert heading.size_pt >= 30.0 && heading.face == size.face
+            assert text.size_pt >= 20.0 && text.size_pt < heading.size_pt && ink.size_pt >= 18.0
+            assert scene.a11y.speak(title).contains("The Midnight Crossing")
+        } else {
+            assert text == gmstyle.appearance(t,.Reading).font && heading == gmstyle.appearance(t,.Section).font
+        }
+        assert row.x >= area.x && row.right() <= area.right() && scene.control(link).is_some()
+        assert gmstyle.appearance(t,.Reading).font.size_pt == 16.0 && a.c.drafts == draft && !a.sent
+    }
+}
+
+test "D31b switching to Edit keeps the same private page and scoped controls" {
+    let a = fixture()?
+    local(mut a,.Open("session:s"))?
+    local(mut a,type_text("name","The Midnight Crossing"))?
+    local(mut a,type_text("text","At the mill\nCheck before dawn."))?
+    let draft = a.c.drafts.clone()
+    let file = records_root().child("session:s")
+    let mode = file.child("identity").child("tools").child("mode")
+    let title = file.child("identity").child("title").child("heading")
+    let body = file.child("body")
+    let field = body.child("page").child("prose").child("text").child("line/1")
+    let notes = body.child("page").child("prose").child("notes")
+    let root = records_root().child("browser")
+    let scene = ui.Scene.open<Msg>(1536,1500.0,880.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { reduced:true })
+    configure(mut a.s,t,1500.0,880.0)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(body.child("mode")).is_some()
+    scene.input_with(mut a,.Activate(body.child("mode")),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    let .Some(top) = scene.rect_of(title) else { fail invalid() }
+    let .Some(page) = scene.rect_of(body) else { fail invalid() }
+    let .Some(paragraph) = scene.rect_of(notes) else { fail invalid() }
+    let link = preview_links(a.s)[0].node
+    let .Some(rail) = scene.rect_of(link) else { fail invalid() }
+    assert scene.rect_of(root).is_none() && rail.x > paragraph.right()
+    assert scene.a11y.speak(mode).contains("Edit session")
+    let .Some(action) = scene.rect_of(mode) else { fail invalid() }
+    assert action.bottom() <= top.y && action.right() >= page.right()-2.0
+    assert scene.focused() == mode && top.x == paragraph.x
+    scene.input_with(mut a,.Key { key:.Space },scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.a11y.speak(mode).contains("Read session") && scene.focused() == mode
+    assert scene.rect_of(title) == .Some(top) && scene.rect_of(body) == .Some(page)
+    assert scene.rect_of(root).is_none() && scene.control(field).is_some()
+    let .Some(text) = scene.rect_of(field) else { fail invalid() }
+    let .Some(next) = scene.rect_of(link) else { fail invalid() }
+    assert text.right() < next.x && next.x == rail.x && next.y == rail.y
+    assert scene.control(file.child("status").child("actions").child("save")).is_some()
+    assert scene.control(body.child("page").child("references").child("link")).is_some()
+    assert scene.control(body.child("publicLabel").child("line/0")).is_some()
+    assert scene.control(body.child("delete")).is_some()
+    assert !a.sent && a.c.drafts == draft
+    scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+    scene.input_with(mut a,.Commit { text:" Keep this.",composed:false },scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.focused() == field && value(a.s.form,"text").contains("Keep this.")
+    let _ = capture_input(mut a.s,mut a.c,scene)
+    assert focused(a.s,a.c) == field && client.input(a.c,0).focus == "session:s/text/1"
+    let kept = a.c.drafts.clone()
+    for w in [470.0f32,1500.0] {
+        configure(mut a.s,t,w,880.0)
+        scene.input_with(mut a,.Resize { width:w,height:880.0 },scene_draw,scene_update)
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert scene.focused() == field && scene.control(field).is_some()
+        let .Some(mounted) = scene.rect_of(field) else { fail invalid() }
+        let .Some(other) = scene.rect_of(link) else { fail invalid() }
+        if w < 500.0 { assert other.y > mounted.bottom() }
+        else { assert other.x > mounted.right() }
+        assert a.c.drafts == kept && !a.sent
+    }
+    scene.input_with(mut a,.Activate(mode),scene_draw,scene_update)
+    let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+    assert scene.control(field).is_none() && scene.control(link).is_some()
+    assert scene.rect_of(title) == .Some(top) && scene.rect_of(body) == .Some(page)
+    assert a.c.drafts == kept && !a.sent
+}
+
+test "D31b preserve the page and marked text through a late link, Delete and Cancel" {
+    for width in [450.0f32,1500.0] {
+        let a = fixture()?
+        local(mut a,.Open("session:s"))?
+        local(mut a,type_text("text","Before dawn."))?
+        local(mut a,.Document)?
+        local(mut a,.Document)?
+        let scene = ui.Scene.open<Msg>(1536,width,880.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut a.s,gmstyle.sea_glass(gmstyle.Preferences { reduced:true }),width,880.0)
+        let file = records_root().child("session:s")
+        let body = file.child("body")
+        let title = file.child("identity").child("title").child("heading")
+        let mode = file.child("identity").child("tools").child("mode")
+        let field = field_id(a.s,"session:s","text",0)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        let .Some(heading) = scene.rect_of(title) else { fail invalid() }
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        assert inspecting(mut a,100,"npc:ash",false)
+        let pending = issue_card(mut a)?
+        scene.input_with(mut a,.Focus(field),scene_draw,scene_update)
+        scene.input_with(mut a,.Preedit { text:"ゆき",cursor_start:0,cursor_end:6 },scene_draw,scene_update)
+        let _ = capture_input(mut a.s,mut a.c,scene)
+        let before = client.input(a.c,0)
+        assert before.composition == "ゆき" && scene.focused() == field
+        assert (try local(mut a,.Document)).is_err() && (try local(mut a,.Delete)).is_err()
+        let _ = reply_card(mut a,pending,"Old private preview",200)?
+        assert card_text(a.s,a.c).is_empty() && !has_preview(a.s)
+        assert scene.focused() == field && client.input(a.c,0) == before && !a.s.form.deleting
+        scene.input_with(mut a,.Commit { text:"雪",composed:true },scene_draw,scene_update)
+        let _ = capture_input(mut a.s,mut a.c,scene)
+        assert !client.composing(a.c,0)
+        let notes = value(a.s.form,"text")
+        let localDraft = a.c.drafts.clone()
+        let selection = a.s.form.fields.get("text")?[0].selection
+        assert notes.contains("雪") && notes.contains("Before dawn.")
+        local(mut a,.Delete)?
+        scene.invalidate()
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert a.s.form.deleting && scene.control(mode).is_none() && scene.control(field).is_none()
+        assert scene.rect_of(records_root().child("browser")).is_none()
+        assert scene.rect_of(title) == .Some(heading) && scene.rect_of(body) == .Some(area)
+        assert scene.a11y.speak(body.child("delete")).contains("Cancel deletion")
+        assert (try local(mut a,.Document)).is_err()
+        scene.input_with(mut a,.Activate(body.child("delete")),scene_draw,scene_update)
+        let _ = scene.step_with(a,mut host,ui.OutlineText {},scene_draw)
+        assert !a.s.form.deleting && scene.control(field).is_some() && scene.control(mode).is_some()
+        assert scene.rect_of(title) == .Some(heading) && scene.rect_of(body) == .Some(area)
+        let after = a.s.form.fields.get("text")?[0].selection
+        assert after.caret == selection.caret && after.anchor == selection.anchor
+        assert value(a.s.form,"text") == notes && a.c.drafts == localDraft && !a.sent
+    }
+}

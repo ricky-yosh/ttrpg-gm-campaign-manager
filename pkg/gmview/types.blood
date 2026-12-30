@@ -27,10 +27,21 @@ pub enum Effect {
     Copy(str)
     PickImage
     ImportImage(str)
+    Thumbnail(str)
 }
 
 pub struct Reply {
     pub method: str,
     pub value: str = "",
     pub error: str = "",
+}
+
+/// Verified, opaque RGB8 for the private Records pane. Never a Presenter input.
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+pub struct Thumbnail {
+    pub digest: str,
+    pub width: u64,
+    pub height: u64,
+    pub pixels: str,
 }

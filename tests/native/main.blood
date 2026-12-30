@@ -55,16 +55,27 @@ priv fn cases(suite: str) -> Vec<str> {
         "recovery" => recovery_cases(),
         "debug" => ["one-write","capture","map-rollback","paused-denial","ordinary-denial","unused-arms","disposable","release-artifacts","emitting-build","reopened-graph"],
         "campaign" => campaign_cases(),
+        "proposals" => ["lifecycle","decision","relations","recovery","scope","grants","capacity","player","control-loss","record-review"],
         "history" => ["independent","overlapping-undo","overlapping-redo","controls","count-limits"],
-        "media" => ["transfer","readers","staged","backup"],
+        "media" => ["transfer","readers","staged","backup","png","png-identity","jpeg","ppm","alpha-overlap","asset-uses"],
         "collection" => ["cleanup-and-rollback"],
-        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages"],
+        "service" => ["contract","malformed","watch","faults","tokens","uncertain","cutoff","expired","fog-pages","access","access-cut","read-cut","placement-cut","source-cut","raster-cut","map-art","stroke-pixels","stroke-fork","preview"],
         "audit" => audit_cases(),
         "reveal" => reveal_cases(),
+        "generated" => generated_cases(),
         "puzzle" => if mac() { ["J3-P.2","J3-P.2-pairs","J3-P.2-setups","J3-P.2-rejections",
             "J3-P.2-publish","J3-P.2-faults","J3-P.2-display","J3-P.2-control","J3-P.1-helper"] } else { [] },
-        "render" => ["lanes","fog","cards"],
+        "render" => ["lanes","fog","cards","portraits","offer-label"],
         "gm" => if mac() { ["focus-save"] } else { [] },
+        "gm-offscreen" => if std.os.linux() { ["focus-save-reopen","watermill","portrait-private","portrait-live","portrait-caption","private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","map-setup","history-window","initiative","plan-history","maximize","workspace-path","artwork-clean","artwork-loss","held-edit","held-style",
+            "edge-fit","edge-fit-burst","edge-zoom","edge-zoom-burst",
+            "watch-control","watch-before","watch-race","watch-focus","watch-timer","watch-duplicate","watch-off","watch-gap","watch-save","watch-sibling",
+            "watch-idle","watch-idle-loss","watch-pressure","watch-overflow",
+            "live-move-snap-fit","live-move-snap-zoom","live-reveal-snap-fit","live-reveal-snap-zoom",
+            "live-move-snap-fit-burst","live-move-snap-zoom-burst",
+            "live-reveal-snap-fit-burst","live-reveal-snap-zoom-burst",
+            "live-move","live-escape","live-lost","live-reveal","live-reveal-escape","live-reveal-lost","live-reveal-edge","live-reveal-pause","live-reveal-blank"] } else { [] },
+        "gm-visible" => if mac() { ["private-editing","record-review","record-fields","link-return","link-rename","link-unlink","link-delete","linked-save","map-note","history-window","initiative","plan-history","maximize","workspace-path","artwork-clean","artwork-loss"] } else { [] },
         "player" => if mac() { ["owner","lease","route"] } else { [] },
         "gate-r" => if mac() { ["dev","release"] } else { [] },
         "incident" => if mac() { ["media-denial"] } else { [] },
@@ -85,6 +96,7 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         "recovery" => recovery_trial(root, name),
         "debug" => debug_trial(root,name),
         "campaign" => campaign_trial(root,name),
+        "proposals" => proposal_trial(root,name),
         "history" => history_trial(root,name),
         "media" => media_trial(root,name),
         "collection" => collection_trial(root),
@@ -95,6 +107,53 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
         },
         "render" => render_trial(root,name),
         "gm" => window_trial(root),
+        "gm-offscreen" => match name {
+            "focus-save-reopen" => offscreen_trial(root),
+            "watermill" => mill_window_trial(root),
+            "portrait-private" => portrait_window_trial(root),
+            "portrait-live" => introduction_trial(root,false),
+            "portrait-caption" => introduction_trial(root,true),
+            "private-editing" => private_edit_trial(root,false),
+            "record-review" => record_review_trial(root,.Offscreen),
+            "record-fields" => fields_trial(root,false),
+            "link-return" => visit_trial(root,false),
+            "link-rename" | "link-unlink" | "link-delete" => revise_trial(root,name,false),
+            "linked-save" => linked_save_trial(root,false),
+            "map-note" => map_note_trial(root,false),
+            "map-setup" => map_setup_trial(root),
+            "history-window" => reversal_window_trial(root,false),
+            "initiative" => initiative_trial(root,false),
+            "plan-history" => plan_trial(root,false),
+            "maximize" => maximize_trial(root,false),
+            "workspace-path" => workspace_trial(root,false),
+            "artwork-clean" | "artwork-loss" => artwork_trial(root,false,name == "artwork-loss"),
+            "held-edit" => held_window_trial(root,false),
+            "held-style" => held_window_trial(root,true),
+            "edge-fit" | "edge-fit-burst" | "edge-zoom" | "edge-zoom-burst" => edge_trial(root,name),
+            "watch-control" | "watch-before" | "watch-race" | "watch-focus" | "watch-timer" | "watch-duplicate" | "watch-off" | "watch-gap" => watch_trial(root,name),
+            "watch-save" => uncertain_trial(root),
+            "watch-sibling" => sibling_trial(root),
+            "watch-idle" | "watch-idle-loss" | "watch-pressure" | "watch-overflow" => watch_trial(root,name),
+            "live-move-snap-fit" | "live-move-snap-zoom" | "live-reveal-snap-fit" | "live-reveal-snap-zoom" |
+            "live-move-snap-fit-burst" | "live-move-snap-zoom-burst" |
+            "live-reveal-snap-fit-burst" | "live-reveal-snap-zoom-burst" |
+            "live-move" | "live-escape" | "live-lost" |
+                "live-reveal" | "live-reveal-escape" | "live-reveal-lost" | "live-reveal-edge" | "live-reveal-pause" | "live-reveal-blank" => gesture_trial(root,name),
+            _ => assert false,
+        },
+        "gm-visible" => if name == "record-review" { record_review_trial(root,.Visible) }
+            else if name == "record-fields" { fields_trial(root,true) }
+            else if name == "link-return" { visit_trial(root,true) }
+            else if name == "link-rename" || name == "link-unlink" || name == "link-delete" { revise_trial(root,name,true) }
+            else if name == "linked-save" { linked_save_trial(root,true) }
+            else if name == "map-note" { map_note_trial(root,true) }
+            else if name == "history-window" { reversal_window_trial(root,true) }
+            else if name == "initiative" { initiative_trial(root,true) }
+            else if name == "plan-history" { plan_trial(root,true) }
+            else if name == "maximize" { maximize_trial(root,true) }
+            else if name == "workspace-path" { workspace_trial(root,true) }
+            else if name == "artwork-clean" || name == "artwork-loss" { artwork_trial(root,true,name == "artwork-loss") }
+            else { assert name == "private-editing"; private_edit_trial(root,true) },
         "player" => player_trial(root,name),
         "gate-r" => ui_trial(root,name),
         "incident" => incident_trial(root),
@@ -104,6 +163,14 @@ priv fn exercise(suite: str, name: str, root: str) needs { OS, std.sys.Fs, std.s
     }
 }
 
+priv fn selects(suite: str, name: str, selector: str) -> bool {
+    if name == selector { return true }
+    if suite != "reveal" { return false }
+    let parts = name.split("-")
+    let group = if parts[0] == "J3" { "J3-${parts[1]}" } else { parts[0].clone() }
+    group == selector
+}
+
 priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     if args.is_empty() { return 2 }
     let suite = args[0]
@@ -111,12 +178,18 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     if suite == "render" && args.len() == 2 && args[1] == "--large" { options = ["lanes","fog-large","cards-delivery"] }
     let selected: Vec<str> = []
     let i: u64 = 1
+    let replay = ""
+    if suite == "generated" && args.len() >= 3 && args[1] == "--replay" {
+        if args[2].is_empty() { return 2 }
+        replay = args[2].clone()
+        i = 3
+    }
     if suite == "render" && options.contains("fog-large") { i = 2 }
     while i < args.len() {
         if args[i] != "--case" || i + 1 == args.len() { return 2 }
         let before = selected.len()
         for name in options {
-            if name == args[i+1] || (suite == "reveal" && name.split("-")[0] == args[i+1]) {
+            if selects(suite,name,args[i+1]) {
                 if selected.contains(name) { return 2 }
                 selected.push(name.clone())
             }
@@ -132,12 +205,12 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     assert output.starts_with("/")
     let inputs = obj().s("suite", suite).put("cases", words(selected)).s("compiler", env("TRIAL_BLOOD"))
         .s("platform", env("TRIAL_PLATFORM")).s("revision", env("TRIAL_REVISION"))
-        .s("driverSha256", file_sha(probe("trial")))
+        .s("driverSha256", file_sha(probe(DRIVER)))
         .put("devOverride",flag(!env("TRIAL_DEV").is_empty()))
         .put("releaseOverride",flag(!env("TRIAL_RELEASE").is_empty()))
     let sources = contents("${base()}/tests/native")
     inputs = inputs.put("driverSources",sources).s("workspaceSha256",file_sha("${base()}/tests/workspace.blood"))
-    inputs = inputs.put("adapterSources",trial_sources(suite))
+    inputs = inputs.put("adapterSources",trial_sources(suite,selected))
     let manifest = "${release()}/manifest.json"
     if exists(manifest) {
         inputs = inputs.s("releaseManifestSha256", file_sha(manifest)).put("release", json(read(manifest)))
@@ -145,9 +218,21 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
     let hashes = obj()
     let paths: Vec<str> = ["release/campaign", "release/campaign-owner", "dev/campaign-lab-owner", "dev/campaign-debug", "dev/campaign-owner"]
     if suite == "ipc" || suite == "vault" || suite == "diagnostics" || suite == "service" ||
-       suite == "collection" || suite == "storage" || suite == "gm" || suite == "player" {
+       suite == "collection" || suite == "storage" || suite == "gm" || suite == "gm-visible" || suite == "gm-offscreen" || suite == "player" {
         paths.push("trials/$suite")
         assert stat(probe(suite)).kind == .File
+    }
+    if (suite == "gm-offscreen" || suite == "gm-visible") && selected.contains("artwork-loss") {
+        paths.push("trials/collection")
+        assert stat(probe("collection")).kind == .File
+    }
+    if suite == "service" && selected.contains("raster-cut") {
+        paths.push("trials/raster-owner")
+        assert stat(probe("raster-owner")).kind == .File
+    }
+    if suite == "gm-offscreen" && selected.contains("watch-overflow") {
+        paths.push("trials/pressure-owner")
+        assert stat(probe("pressure-owner")).kind == .File
     }
     if suite == "gate-h" {
         paths.append_cloned(["puzzleprobe","puzzlepreview"])
@@ -162,16 +247,33 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
             paths.push("release/campaign-puzzle")
         }
     }
+    if suite == "generated" {
+        assert inputs.has("release")
+        paths.push("trials/control/campaign-lab-owner")
+        for variant in ["premature","outside","retired"] {
+            paths.append_cloned(["trials/$variant/campaign-lab-owner","trials/$variant/sources.json"])
+        }
+    }
     for path in paths {
         let file = artifact_path(path)
         if exists(file) { hashes = hashes.s(path, file_sha(file)) }
     }
-    if suite == "reveal" || suite == "puzzle" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
+    if suite == "reveal" || suite == "puzzle" || suite == "generated" { inputs = presenter_inputs(inputs,suite == "puzzle",hashes) }
     if suite == "render" {
-        inputs = inputs.put("journeys",words(["J3-M.1","J3-M.2"])).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
+        let journeys: Vec<str> = []
+        for name in selected {
+            if name != "portraits" && name != "offer-label" {
+                journeys.append_cloned(["J3-M.1","J3-M.2"])
+                break
+            }
+        }
+        if selected.contains("offer-label") { journeys.push("J3-R.1") }
+        if selected.contains("portraits") { journeys.push("J3-V.6") }
+        inputs = inputs.put("journeys",words(journeys)).s("scope","headless receiver redraw intent").s("adapter","host-v1").s("protocol","1.0")
             .put("unmeasured",words(["GM pixels","GPU/CPU","physical display","idle benchmark",
                 "real window exposure","draws and presents","energy","other operating systems"]))
     }
+    if suite == "generated" { inputs = generated_inputs(inputs,hashes) }
     let record = inputs.put("artifacts", hashes).put("complete", flag(false))
     let passed: Vec<str> = []
     write("$output/inputs.json", record.raw())
@@ -181,17 +283,19 @@ priv fn run(args: Vec<str>) -> u8 needs { OS, std.sys.Fs, std.sys.Env, std.sys.S
         log_line("RUN $suite $name")
         write("$output/manifest.json", record.s("running", name).put("passed", words(passed)).raw())
         event("begin", word(name))
-        exercise(suite, name, root)
+        if suite == "generated" {
+            generated_trial(root,name,replay,record)
+        } else { exercise(suite,name,root) }
         event("pass", word(name))
         passed.push(name.clone())
         log_line("PASS $suite $name")
     }
     assert passed == selected
-    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe("trial"))
-    assert inputs.get("adapterSources") == trial_sources(suite)
+    assert sources == contents("${base()}/tests/native") && inputs.text("driverSha256") == file_sha(probe(DRIVER))
+    assert inputs.get("adapterSources") == trial_sources(suite,selected)
     for path in hashes.keys() { assert hashes.text(path) == file_sha(artifact_path(path)) }
     if inputs.has("releaseManifestSha256") { assert file_sha(manifest) == inputs.text("releaseManifestSha256") }
-    if suite == "reveal" || suite == "puzzle" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
+    if suite == "reveal" || suite == "puzzle" || suite == "generated" { assert presenter_inputs(inputs,suite == "puzzle",hashes) == inputs }
     write("$output/manifest.json", record.put("passed", words(passed)).put("complete", flag(true))
         .s("traceSha256", file_sha("$output/events.jsonl")).raw())
     0
@@ -217,7 +321,7 @@ pub fn main() -> u8 {
         if args.is_empty() || args[0] != env("TRIAL_SUITE") { return 2 }
         let scratch = env("TRIAL_DIR")
         let output = env("TRIAL_LOG")
-        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "runtime" {
+        let location = if mac() { "/private/tmp" } else if args[0] == "reveal" || args[0] == "generated" || args[0] == "runtime" || args[0] == "proposals" || args[0] == "gm-offscreen" {
             "/tmp"
         } else { "${base()}/build" }
         if !fresh_dir(scratch,"$location/cgm-test-") || !fresh_dir(output,"${base()}/build/evidence/native/run-") { return 2 }

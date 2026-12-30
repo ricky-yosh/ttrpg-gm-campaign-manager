@@ -1,0 +1,56 @@
+namespace gmdata;
+
+test "J2-C.3 the data worker binds one transient preview, discards old replies and never retries on disconnect" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let request = contract.PreviewRequest { target: "npc:n7" }
+    assert preview(mut f.link, f.client, "one", request)
+    assert !preview(mut f.link, f.client, "two", request)
+    assert take_preview(mut f.link).is_none()
+    let reply = contract.Preview {
+        summary: "GM only · NPC\nAsh",
+        validity: .Some(contract.PreviewValidity { token: std.text.repeat("a", 64), revision: "0" }),
+    }
+    let update = answer(mut f, "record.preview", std.json.encode(reply), "")
+    assert !update.changed && update.ready && update.reply.is_none()
+    let .Some(read) = take_preview(mut f.link) else { assert false; return }
+    assert read.ticket == "one" && read.result == reply && read.request == request
+    assert preview(mut f.link, f.client, "three", request)
+    let denied = answer(mut f, "record.preview", "", "access.denied")
+    assert denied.error == "access.denied" && !denied.ready && take_preview(mut f.link).is_none()
+    assert f.client.cache.stale && !preview(mut f.link, f.client, "four", request)
+    let _ = take(f, "close")
+    assert f.input.len() == 0
+}
+
+test "J2-C.3 newer owner preview invalidates the feed without returning future saved text" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let request = contract.PreviewRequest { target: "npc:n7" }
+    assert preview(mut f.link, f.client, "one", request)
+    let response = contract.Preview { summary: "future text",
+        validity: .Some(contract.PreviewValidity { revision: "2", token: std.text.repeat("e", 64) }) }
+    let update = answer(mut f, "record.preview", std.json.encode(response), "")
+    let .Some(read) = take_preview(mut f.link) else { assert false; return }
+    assert !update.ready && read.result == contract.Preview {}
+    assert f.client.cache.latest == 2 && !client.ready(f.client)
+    let _ = take(f, "state.head")
+}
+
+test "J2-C.3 filtered replies without watch authority stay unavailable and leave the worker attached" {
+    let f = fixture()
+    defer finish(move f)
+    connect(mut f)?
+    let request = contract.PreviewRequest { target: "npc:n7" }
+    for summary in ["GM only · NPC\nMara Venn", "GM only · Faction\nMillers’ Guild\nNell"] {
+        assert preview(mut f.link, f.client, "scoped", request)
+        let scoped = contract.Preview { summary: summary.clone(),
+            validity: .Some(contract.PreviewValidity { token: std.text.repeat("d", 64) }) }
+        let update = answer(mut f, "record.preview", std.json.encode(scoped), "")
+        let .Some(read) = take_preview(mut f.link) else { assert false; return }
+        assert read.result == contract.Preview {} && read.result.validity.is_none()
+        assert update.ready && update.error.is_empty() && !update.changed && client.ready(f.client)
+    }
+}

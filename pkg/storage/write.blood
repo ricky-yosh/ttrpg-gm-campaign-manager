@@ -28,9 +28,10 @@ priv fn complete(mut db: Db, result: Result<(), contract.Problem>) needs { std.s
 }
 
 priv fn initialize(mut db: Db, campaign: str, epoch: str) needs { std.sys.Fs } fails { contract.Problem } {
-    for ddl in schema() { execute(mut db, ddl, [])? }
-    execute(mut db, "PRAGMA user_version=1", [])?
-    execute(mut db, "INSERT INTO campaign VALUES (?,?,'0','0','0','0')", [campaign.clone(), epoch.clone()])?
+    for ddl in schema(2) { execute(mut db, ddl, [])? }
+    execute(mut db, "PRAGMA user_version=2", [])?
+    execute(mut db, "INSERT INTO campaign VALUES (?,?,'0','0','0','0','0','1',?,'0')",
+        [campaign.clone(), epoch.clone(), policy_check(campaign, epoch, false, "1")])?
 }
 
 /// Provision only a fresh database in the vault's private staging directory.
@@ -47,27 +48,51 @@ pub fn create(path: str, campaign: str, epoch: str) needs { std.sys.Fs, std.sys.
     let _ = load(mut db)?
 }
 
-priv fn rebase(mut db: Db, epoch: str) needs { std.sys.Fs } fails { contract.Problem } {
-    execute(mut db, "DELETE FROM journal", [])?
-    execute(mut db, "DELETE FROM receipts", [])?
-    execute(mut db, "UPDATE campaign SET epoch=?, baseline=head, pruned=head, cutoff=head", [epoch.clone()])?
+priv fn baseline(mut db: Db, source: State, epoch: str) needs { std.sys.Fs } fails { contract.Problem } {
+    initialize(mut db, source.campaign, epoch)?
+    let mode = if source.restricted { "1" } else { "0" }
+    let check = policy_check(source.campaign, epoch, source.restricted, source.policy)
+    execute(mut db, "UPDATE campaign SET baseline=?1, head=?1, cutoff=?1, pruned=?1, restricted=?2, policy=?3, policy_check=?4",
+        ["${source.head}", mode, source.policy.clone(), check])?
+    for row in source.rows.values_view() {
+        execute(mut db, "INSERT INTO records VALUES (?,?,?)", [row.id.clone(), row.version.clone(), row.body.clone()])?
+    }
 }
 
-/// Only on an independent, uninstalled backup copy under exclusive ownership.
-pub fn restore(path: str, campaign: str, old_epoch: str, new_epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
-    if old_epoch.is_empty() || new_epoch.is_empty() || new_epoch == old_epoch {
+/// Restore an independently admitted snapshot into an unused staging path.
+/// Start with an empty database so deleted private pages cannot be inherited.
+pub fn restore(path: str, source: State, epoch: str) needs { std.sys.Fs, std.sys.Random } fails { contract.Problem } {
+    if source.epoch.is_empty() || epoch.is_empty() || epoch == source.epoch || (source.format != 1 && source.format != 2) {
         fail contract.Problem { kind: "package.invalid" }
     }
-    let db = open(path, campaign, old_epoch)?
+    reserve(path)?
+    let db = writer(path)?
     defer close(move db)?
+    configure(mut db, true)?
     begin(mut db)?
-    let result = try rebase(mut db, new_epoch)
+    let result = try baseline(mut db, source, epoch)
     complete(mut db, result)?
     let state = load(mut db)?
-    valid(state.epoch == new_epoch && state.baseline == state.head)?
+    valid(state.epoch == epoch && state.baseline == source.head && state.rows == source.rows)?
+}
+
+/// Reissuing a policy also invalidates old grants, even with the same mode.
+pub fn set_restricted(mut db: Db, restricted: bool) -> str needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
+    let state = metadata(mut db)?
+    let current = contract.version(state.policy)?
+    if current == std.u64.MAX { fail contract.Problem { kind: "limit.exceeded" } }
+    let policy = "${current + 1}"
+    let mode = if restricted { "1" } else { "0" }
+    let check = policy_check(state.campaign, state.epoch, restricted, policy)
+    begin(mut db)?
+    let result = try execute(mut db, "UPDATE campaign SET restricted=?, policy=?, policy_check=?", [mode.clone(), policy.clone(), check])
+    complete(mut db, result)?
+    policy
 }
 
 pub fn clear_activity(mut db: Db) -> u64 needs { std.sys.Fs } fails { contract.Problem } {
+    if db.phase != .Idle { fail contract.Problem { kind: "storage.unknown" } }
     let head = metadata(mut db)?.head
     begin(mut db)?
     let result = try execute(mut db, "UPDATE campaign SET cutoff=head", [])
@@ -85,30 +110,31 @@ priv fn check_before(mut db: Db, row: contract.Row) needs { std.sys.Fs } fails {
     }
 }
 
-priv fn append_receipt(mut db: Db, digest: str, receipt: contract.Receipt) needs { std.sys.Fs } fails { contract.Problem } {
+priv fn append_receipt(mut db: Db, digest: str, receipt: contract.Receipt, authority: str, accepted: bool) needs { std.sys.Fs } fails { contract.Problem } {
     let params: Vec<bsqlite.OwnedVal> = [
         encoded(receipt.key)?, encoded(receipt.revision)?, encoded(std.json.encode(receipt))?,
-        .Blob(std.bytes.of_str(digest)),
+        .Blob(std.bytes.of_str(digest)), encoded(authority)?, encoded(if accepted { "1" } else { "0" })?,
     ]
-    let _ = db.sql.exec_params("INSERT INTO receipts (op,revision,result,digest) VALUES (?,?,?,?)", params) catch {
+    let _ = db.sql.exec_params("INSERT INTO receipts (op,revision,result,digest,authority,accepted) VALUES (?,?,?,?,?,?)", params) catch {
         _ => fail contract.Problem { kind: "storage.write_failed" }
     }
 }
 
-priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64) needs { std.sys.Fs } fails { contract.Problem } {
+priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64, authority: str) needs { std.sys.Fs } fails { contract.Problem } {
     let state = metadata(mut db)?
     valid(state.head < std.u64.MAX && contract.version(group.revision)? == state.head + 1)?
     let pruned = contract.version(scalar(mut db, "SELECT pruned FROM campaign")?)?
     valid(pruned <= prune_through && prune_through <= state.head + 1)?
     validate_group(group, receipt, state)?
-    valid(valid_digest(digest))?
+    valid(valid_digest(digest) && valid_digest(authority))?
+    if group.method == "proposal.accept" { valid(group.origin == "gm")? }
     for change in group.changes {
         check_before(mut db, change.before)?
         let row = change.after
         validate_body(row.body)?
         execute(mut db, "INSERT OR REPLACE INTO records VALUES (?,?,?)", [row.id.clone(), row.version.clone(), row.body.clone()])?
     }
-    append_receipt(mut db, digest, receipt)?
+    append_receipt(mut db, digest, receipt, authority, group.method == "proposal.accept")?
     if prune_through > pruned {
         // Compare decimal revisions by digit count and then lexicographically.
         execute(mut db, "DELETE FROM journal WHERE length(revision)<length(?1) OR (length(revision)=length(?1) AND revision<=?1)", ["$prune_through"])?
@@ -119,13 +145,22 @@ priv fn stage(mut db: Db, group: contract.Group, digest: str, receipt: contract.
     execute(mut db, "UPDATE campaign SET head=?, pruned=?", [group.revision.clone(), "$prune_through"])?
 }
 
-/// One validated owner edit per transaction. A failed stage can only roll back.
-pub fn write(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64) needs { std.sys.Fs } fails { contract.Problem } {
-    if db.phase != .Started { fail contract.Problem { kind: "storage.write_failed" } }
-    if lookup(mut db, group.key)?.is_some() { fail contract.Problem { kind: "storage.write_failed" } }
+// An invalid second staging attempt must invalidate the first, even when
+// the caller subsequently asks to commit. An uncertain handle stays fenced.
+priv fn writing(mut db: Db, expected: Phase) fails { contract.Problem } {
+    if db.phase == .Uncertain { fail contract.Problem { kind: "storage.unknown" } }
+    if db.phase == .Idle { fail contract.Problem { kind: "storage.write_failed" } }
+    let allowed = db.phase == expected
     db.phase = .Writing
-    stage(mut db, group, digest, receipt, prune_through) catch {
+    if !allowed { fail contract.Problem { kind: "storage.write_failed" } }
+}
+
+/// One validated owner edit per transaction. A failed stage can only roll back.
+pub fn write_authorized(mut db: Db, group: contract.Group, digest: str, receipt: contract.Receipt, prune_through: u64, authority: str) needs { std.sys.Fs } fails { contract.Problem } {
+    writing(mut db, .Started)?
+    if receipt_for(mut db, group.key)?.is_some() { fail contract.Problem { kind: "storage.write_failed" } }
+    stage(mut db, group, digest, receipt, prune_through, authority) catch {
         _ => fail contract.Problem { kind: "storage.write_failed" }
     }
-    db.phase = .Ready
+    db.phase = if group.method == "proposal.accept" { .Accepting } else { .Ready }
 }

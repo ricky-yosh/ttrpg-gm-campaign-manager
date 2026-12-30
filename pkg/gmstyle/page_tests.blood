@@ -1,0 +1,57 @@
+namespace gmstyle;
+
+priv fn pages(s: Sample, mut v: ui.View<u64>) {
+    let panes = v.open_row("panes", ui.Box.fill())
+    defer v.end(move panes)
+    button(mut v, s.theme, "plain", "Top level", 100)
+    for pane in ["left", "right"] {
+        let list = v.open_scroll(pane, ui.Box { w: .Fill, h: .Fill, gap: 4.0 })
+        defer v.end(move list)
+        field(mut v, s.theme, "filter", "Filter", ui.TextField {}) { move _change => 101 }
+        for i in 0..15 {
+            action(mut v, s.theme, "row/$i", "Item $i", Control { role: .List, w: .Fill }, i)
+        }
+    }
+}
+
+test "paging exposes routes only in the focused pane and preserves editing focus" {
+    let s = Sample { theme: sea_glass(Preferences { reduced: true }) }
+    let scene = ui.Scene.open<u64>(256, 680.0, 164.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let root = ui.key("panes")
+    let left = root.child("left")
+    let right = root.child("right")
+    let search = left.child("filter")
+    let target = left.child("row/6")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, pages)
+    assert !page(mut scene, true)
+    scene.input_with(mut s, .Focus(root.child("plain")), pages, record)
+    assert !page(mut scene, true)
+    scene.input_with(mut s, .Focus(search), pages, record)
+    assert !page(mut scene, false)
+    assert scene.control(target).is_none()
+    assert page(mut scene, true)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, pages)
+    assert scene.scroll_of(left) > 0.0 && scene.scroll_of(right) == 0.0
+    assert scene.focused() == search && scene.control(target).is_some() && s.hits.is_empty()
+    assert page(mut scene, false)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, pages)
+    assert scene.scroll_of(left) == 0.0 && scene.focused() == search
+    scene.input_with(mut s, .Focus(right.child("row/1")), pages, record)
+    assert page(mut scene, true)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, pages)
+    assert scene.scroll_of(right) > 0.0 && scene.scroll_of(left) == 0.0
+    let hit = right.child("row/6")
+    for _ in 0..scene.node_count() {
+        if scene.focused() == hit { break }
+        scene.input_with(mut s, .Key { key: .Tab }, pages, record)
+    }
+    assert scene.focused() == hit
+    scene.input_with(mut s, .Key { key: .Space }, pages, record)
+    assert s.hits == [6]
+    let .Some(r) = scene.rect_of(hit) else { assert false; return }
+    scene.input_with(mut s, .Down { x: r.x + 3.0, y: r.y + 3.0 }, pages, record)
+    assert !page(mut scene, false)
+    scene.input_with(mut s, .Cancel, pages, record)
+}

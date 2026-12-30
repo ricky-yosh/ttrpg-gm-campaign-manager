@@ -16,7 +16,7 @@ priv fn ordinary(k: str) -> bool {
 }
 
 priv fn known(k: str) -> bool {
-    ordinary(k) || structure.kind(k)
+    ordinary(k) || structure.kind(k) || maps.art_kind(k) || k == "tile"
 }
 
 priv fn collection(k: str) -> bool {
@@ -32,12 +32,21 @@ priv fn read(row: contract.Row) -> Record fails { contract.Problem } {
     }
     if !known(k) { fail invalid() }
     if row.body == "null" { return Record {} }
+    if maps.art_kind(k) { return Record { body: row.body.clone(), fields: maps.art_links(row)? } }
+    if k == "tile" { return Record { body: row.body.clone(), fields: maps.tile_links(row)? } }
     if structure.kind(k) { return Record { body: row.body.clone(), fields: structure.links(row)? } }
     if map_record(k) { return Record { body: maps.normalize(row)?, fields: maps.links(row)? } }
     let result = Record {}
     if prep(k) {
         let value = decode<Prep>(row.body)?
         if value.name.trim().is_empty() { fail invalid() }
+        if k != "npc" && (!value.portrait.is_empty() || !value.publicPortrait.is_empty() || !value.publicAlias.is_empty()) {
+            fail invalid()
+        }
+        if !value.portrait.is_empty() && (value.portrait.len() != 64 || !std.enc.is_lower_hex(value.portrait)) {
+            fail invalid()
+        }
+        if !value.publicPortrait.is_empty() && value.publicPortrait != value.portrait { fail invalid() }
         check_access(value.visibility, value.shared, ["name", "text", "links", "publicLabel", "publicDescription"])?
         check_links(value.links)?
         result.body = std.json.encode(value)
@@ -142,5 +151,6 @@ pub fn validate(cache: Map<str, contract.Row>) fails { contract.Problem } {
         fail problem
     }
     maps.validate(cache)?
+    maps.validate_tiles(cache)?
     structure.validate(cache)?
 }

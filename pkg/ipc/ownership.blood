@@ -85,6 +85,8 @@ pub linear struct Server {
     pub path: str,
     priv anchor: Anchor,
     priv listener: i32 = -1,
+    priv handoff: i32 = -1,
+    priv pipeName: str = "",
     priv socket: str = "",
     priv peers: Vec<Peer> = [],
     priv children: Vec<i32> = [],
@@ -123,6 +125,7 @@ pub fn verify(server: Server) needs { Native } fails { contract.Problem } {
 pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
     verify(server)?
     if server.listener >= 0 || Native.interrupts() == 0 { fail issue("ipc.unavailable") }
+    Native.retire_stale(server.anchor.runtime, server.identity)
     // Only the double lock winner may retire an abandoned socket.
     if !endpoint(server.identity)?.is_empty() && Native.unlink(server.identity) == 0 {
         fail issue("ipc.identity")
@@ -140,6 +143,7 @@ pub fn listen(mut server: Server) needs { Native } fails { contract.Problem } {
 }
 
 pub fn release(move server: Server) needs { Native } {
+    end_binding(mut server)
     for peer in server.peers { Native.close(peer.fd) }
     for child in server.children { let _ = Native.reap(child) }
     Native.close(server.listener)

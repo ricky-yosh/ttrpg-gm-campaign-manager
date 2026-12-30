@@ -1,0 +1,90 @@
+namespace engine;
+
+@derive(std.Json)
+priv struct SourceField { image: str = "", portrait: str = "", digest: str = "" }
+
+priv fn source_digest(row: contract.Row) -> str {
+    if row.body == "null" { return "" }
+    let body = decode<SourceField>(row.body) catch { contract.Problem { .. } => return "" }
+    if row.id.starts_with("map:") { return body.image }
+    if row.id.starts_with("npc:") { return body.portrait }
+    if row.id.starts_with("source:") { return body.digest }
+    ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct Source {
+    digest: str,
+    id: str = "",
+    version: str = "",
+}
+
+@derive(std.Json)
+priv struct Address {
+    digest: str,
+    id: str = "",
+    version: str = "",
+}
+
+priv fn media_access(owner: Owner, session: wire.Session, method: str, raw: str)
+    fails { contract.Problem } {
+    let requested = decode<Address>(raw)?
+    let writing = method == "media.put" || method == "media.putPart"
+    let operation = contract.operation(method)
+    if !session.capabilities.contains(operation) { fail denied() }
+    if writing && !session.capabilities.contains("media.write") { fail denied() }
+    if !writing && !session.capabilities.contains("state.read") { fail denied() }
+    if requested.id.is_empty() && requested.version.is_empty() && wire.full(session) { return }
+    let id = requested.id
+    let version = requested.version
+    if id.is_empty() || version.is_empty() || version_of(owner.state.rows, id) != version { fail denied() }
+    if writing {
+        if !id.starts_with("source:") && !id.starts_with("map:") && !id.starts_with("npc:") { fail denied() }
+        wire.require_access(session, operation, id, "", version)?
+        return
+    }
+    let field = if id.starts_with("map:") { "image" } else if id.starts_with("npc:") { "portrait" } else { "digest" }
+    wire.require_access(session, operation, id, field, version)?
+    check_read(session, owner.state.rows, id, field)?
+    let .Some(row) = owner.state.rows.get_view(id) else { fail denied() }
+    if requested.digest.is_empty() || source_digest(row) != requested.digest { fail denied() }
+}
+
+priv fn require_upload(transfers: Transfers, connection: u64, id: str, version: str, digest: str)
+    fails { contract.Problem } {
+    let .Some(held) = transfers.destinations.get_view(connection) else { fail denied() }
+    if held.id != id || held.version != version || held.digest != digest ||
+        transfers.installed.lookup(connection) != .Some(digest.clone()) { fail denied() }
+}
+
+priv fn private_tile(data: [u8]) -> bool {
+    data.len() >= 8 && std.enc.hex_str(data[0..8]) == "43474d54494c4531"
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields: true)
+priv struct MetadataRequest { id: str, version: str }
+
+@derive(std.Json)
+priv struct Metadata { id: str, version: str, digest: str, size: u64, width: u64, height: u64 }
+
+/// Inspect only an authorized version. A hash is never its own read grant.
+priv fn metadata(owner: Owner, session: wire.Session, raw: str) -> str
+    needs { vault.Native } fails { contract.Problem } {
+    let request = decode<MetadataRequest>(raw)?
+    let id = request.id
+    let field = if id.starts_with("map:") { "image" } else if id.starts_with("npc:") { "portrait" } else { "digest" }
+    wire.require_access(session, "media.metadata", id, field, request.version)?
+    check_read(session, owner.state.rows, id, field)?
+    let .Some(row) = owner.state.rows.get_view(id) else { fail denied() }
+    if request.version != row.version { fail denied() }
+    let digest = source_digest(row)
+    if digest.is_empty() { fail denied() }
+    let bytes = vault.fetch(owner.path, digest)?
+    if private_tile(bytes) { fail denied() }
+    let image = artwork.inspect(bytes)?
+    std.json.encode(Metadata {
+        id: request.id, version: request.version, digest, size: bytes.len(), width: image.width, height: image.height,
+    })
+}

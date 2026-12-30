@@ -1,0 +1,258 @@
+namespace trial;
+
+// Keep both the original draws and the consumed, strictly decoded tape.
+// The release owner, CLI, and clean and planted laboratory binaries stay
+// fixed for the entire run. Only the choice of laboratory owner varies.
+priv const WALK_SEED: u64 = 4
+priv const SHRINK_BOUND: u64 = 128
+priv fn walk_record(seed: u64, tape: std.Tape, actions: Vec<verification.Action>) -> J {
+    let token = std.tape.replay_token(verification.SUITE,seed,tape.draws)
+    assert verification.replay(token,seed,actions)
+    assert tape.spans.len() == actions.len()
+    let items: Vec<J> = []
+    for i in 0..actions.len() {
+        let span = tape.spans[i]
+        items.push(obj().s("action",std.text.show(actions[i])).n("begin",span.start).n("end",span.end))
+    }
+    obj().n("seed",seed).s("token",token).put("draws",json(std.json.encode(tape.draws))).put("actions",array(items))
+}
+
+priv fn strict_walk(draws: Vec<u64>, seed: u64) -> Option<(std.Tape,Vec<verification.Action>)> {
+    if draws.len() > verification.MAX_ACTIONS+1 { return .None }
+    let tape = std.Tape.replaying_strict(draws)
+    tape.set_draw_limit(verification.MAX_ACTIONS+1)
+    let .Some(actions) = verification.generate(mut tape) else { return .None }
+    let token = std.tape.replay_token(verification.SUITE,seed,draws)
+    if !verification.replay(token,seed,actions) { return .None }
+    .Some((tape,actions))
+}
+priv fn decode_walk(saved: J) -> Option<Vec<verification.Action>> {
+    let seed = saved.num("seed")
+    let record = std.tape.decode_token(saved.text("token")) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if record.seed != seed || record.suite != verification.SUITE { return .None }
+    let .Some((tape,actions)) = strict_walk(record.draws,seed) else { return .None }
+    if walk_record(seed,tape,actions) != saved { return .None }
+    .Some(actions)
+}
+
+priv fn attempt(root: str, name: str, saved: J, planted: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    walk_attempt(root,name,saved,planted,false)
+}
+
+priv fn walk_attempt(root: str, name: str, saved: J, planted: bool, fog: bool) -> J
+    needs { OS, std.sys.Fs, std.sys.Env } {
+    let .Some(actions) = decode_walk(saved) else { assert false; return J {} }
+    event("process-walk",saved.s("attempt",name).put("planted",flag(planted)).put("fog",flag(fog)))
+    let t = prepare(nested(root,name),.Lab,false)
+    t.lab = probe(if planted { "premature/campaign-lab-owner" } else { "control/campaign-lab-owner" })
+    t.launch()
+    assert t.clue().text("revision") == "1"
+    t.begin_view()
+    let _ = t.publish()
+    let result = play_clue(mut t,actions,fog)
+    t.end_view()
+    assert t.stop().is_empty()
+    event("process-result",result.s("attempt",name))
+    result
+}
+
+priv fn reproduce(root: str, reduced: J, difference: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = attempt(root,"replay-1",reduced,true)
+    assert first.get("failure") == difference
+    assert first.get("trace").len() == reduced.get("actions").len()
+    assert attempt(root,"replay-2",reduced,true) == first
+    let clean = attempt(root,"clean",reduced,false)
+    assert clean.get("failure").value.is_null() && clean.get("trace").len() == reduced.get("actions").len()
+    obj().put("planted",first).put("clean",clean)
+}
+
+priv fn locked_leak() -> J {
+    obj().s("case","J3-T.1").s("operation","StageB").s("assertion","stage-silent")
+        .s("class","unapproved-swap").s("expected","").s("actual",B).s("previous",A)
+}
+
+priv fn qualify_leak(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    let tape = std.tape.fresh(WALK_SEED)
+    tape.set_draw_limit(verification.MAX_ACTIONS+1)
+    let .Some(all) = verification.generate(mut tape) else { assert false; return }
+    let original = walk_record(WALK_SEED,tape,all)
+    let found = attempt(root,"original",original,true)
+    let failure = found.get("failure")
+    assert failure == locked_leak()
+    let cursor = std.tape.ShrinkCursor.new(move tape,SHRINK_BOUND)
+    let tried: u64 = 0
+    let rejected: u64 = 0
+    while cursor.next_candidate() is .Some(candidate) {
+        let .Some((consumed,actions)) = strict_walk(candidate.draws,WALK_SEED) else {
+            rejected += 1
+            cursor.record_reject()
+            continue
+        }
+        let saved = walk_record(WALK_SEED,consumed,actions)
+        tried += 1
+        let result = attempt(root,"shrink-$tried",saved,true)
+        if result.get("failure") == failure {
+            let _ = cursor.record_tape(move consumed)
+        } else {
+            cursor.record_reject()
+        }
+    }
+    let stats = cursor.stats()
+    assert stats.accepted > 0 && stats.steps <= SHRINK_BOUND && !stats.exhausted
+    let .Some((best,short)) = strict_walk(cursor.best().draws,WALK_SEED) else { assert false; return }
+    assert short.len() < all.len() && short == [.StageB]
+    let reduced = walk_record(WALK_SEED,best,short)
+    let normalized = reproduce(root,reduced,failure)
+    event("generated-witness",obj().put("original",original).put("reduced",reduced)
+        .put("first",found).put("normalized",normalized).n("attempts",tried).n("rejectedDraws",rejected)
+        .n("steps",stats.steps).n("accepted",stats.accepted).put("exhausted",flag(stats.exhausted)))
+}
+
+// Replay only a completed local trial with identical inputs. Validate the
+// raw event digest and both tapes before launch. Compare normalized traces.
+priv fn replay_inputs(run: str, inputs: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert run.starts_with("run-") && run.len() == 12 && !run.contains("/")
+    let directory = "${base()}/build/evidence/native/$run"
+    assert stat(directory).kind == .Dir && permissions(directory) == 448
+    for name in ["manifest.json","inputs.json","events.jsonl"] { assert stat("$directory/$name").kind == .File }
+    assert json(read("$directory/inputs.json")) == inputs
+    let manifest = json(read("$directory/manifest.json"))
+    let events = read("$directory/events.jsonl")
+    assert manifest == inputs.put("complete",flag(true)).put("passed",inputs.get("cases")).s("traceSha256",sha(events))
+    let archive = obj()
+    let captures = obj()
+    for line in events.lines() {
+        if line.is_empty() { continue }
+        let record = json(line)
+        let kind = record.text("kind")
+        if kind == "render-complete" {
+            let report = record.get("value")
+            let label = report.text("fixture")
+            assert !captures.has(label)
+            captures = captures.put(label,report)
+        }
+        if kind == "generated-witness" || kind == "coverage-witness" || kind == "ferry-witness" ||
+            kind == "mill-witness" || kind == "live-witness" || kind == "outside-witness" || kind == "retired-witness" {
+            assert !archive.has(kind)
+            archive = archive.put(kind,record.get("value"))
+        }
+    }
+    let cases = strings(inputs.get("cases"))
+    if cases.contains("stage-leak") { check_leak(archive.get("generated-witness")) }
+    if cases.contains("ferry") {
+        let traces = archive.get("ferry-witness").get("traces")
+        let plan = inputs.get("ferry")
+        let selected = plan.get("selected")
+        assert plan == ferry_plan() && traces.len() == selected.len()
+        for i in 0..selected.len() {
+            assert traces.at(i).get("entry") == selected.at(i)
+            let .Some(steps) = decode_ferry(selected.at(i).get("walk")) else { assert false; return J {} }
+            let events = traces.at(i).get("trace")
+            assert events.len() == steps.len()
+            for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }
+        }
+    }
+    if cases.contains("watermill") {
+        let traces = archive.get("mill-witness").get("traces")
+        let plan = inputs.get("watermill")
+        let selected = plan.get("selected")
+        assert plan == mill_plan() && traces.len() == selected.len()
+        for i in 0..selected.len() {
+            assert traces.at(i).get("entry") == selected.at(i) && traces.at(i).yes("matched")
+            let .Some(steps) = decode_mill(selected.at(i).get("walk")) else { assert false; return J {} }
+            let events = traces.at(i).get("trace")
+            assert events.len() == steps.len()
+            for j in 0..steps.len() { assert events.at(j).text("action") == std.text.show(steps[j]) }
+        }
+    }
+    for kind in ["outside","retired"] {
+        if cases.contains(kind) {
+            assert inputs.get(kind) == fault_plan(kind)
+            check_fault(kind,archive.get("$kind-witness"))
+        }
+    }
+    if cases.contains("live") {
+        let traces = archive.get("live-witness")
+        let plan = inputs.get("live")
+        let selected = plan.get("selected")
+        assert plan == live_plan() && traces.len() == selected.len() && captures.len() == 2
+        for i in 0..selected.len() {
+            let entry = selected.at(i)
+            let .Some(path) = decode_live(entry.get("walk")) else { assert false; return J {} }
+            assert traces.at(i).text("site") == live_site(path)
+            assert matches_live(path,traces.at(i).get("result"))
+            if path[0] is .Portrait {
+                let label = "live-$i"
+                let file = "$directory/$label.jsonl.gz"
+                let report = captures.get(label)
+                assert stat(file).kind == .File && file_sha(file) == report.text("captureSha256")
+                assert report.get("deliveries") == traces.at(i).get("result").get("deliveries")
+            }
+        }
+    } else { assert captures.len() == 0 }
+    if cases.contains("coverage") {
+        let traces = archive.get("coverage-witness").get("traces")
+        let selected = inputs.get("coverage").get("selected")
+        assert traces.len() == selected.len()
+        for i in 0..selected.len() {
+            assert traces.at(i).get("entry") == selected.at(i)
+            assert decode_walk(selected.at(i).get("walk")).is_some()
+        }
+    }
+    archive
+}
+
+priv fn check_leak(saved: J) {
+    let original = saved.get("original")
+    let reduced = saved.get("reduced")
+    let tape = std.tape.fresh(WALK_SEED)
+    let .Some(actions) = verification.generate(mut tape) else { assert false; return }
+    assert original == walk_record(WALK_SEED,tape,actions) && decode_walk(original).is_some()
+    assert reduced.num("seed") == WALK_SEED && decode_walk(reduced) == .Some([.StageB])
+    let expected = saved.get("first")
+    assert expected.get("failure") == locked_leak()
+}
+
+priv fn replay_leak(root: str, saved: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    let expected = saved.get("first")
+    assert attempt(root,"original",saved.get("original"),true) == expected
+    assert reproduce(root,saved.get("reduced"),locked_leak()) == saved.get("normalized")
+    event("verified-replay",saved)
+}
+
+priv fn pilot_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs } {
+    let deployment = json(read(probe("premature/sources.json")))
+    assert deployment.text("path") == "pkg/presenter/owner.blood"
+    assert deployment.text("clean") == file_sha("${base()}/pkg/presenter/owner.blood")
+    assert deployment.text("planted") != deployment.text("clean")
+    assert deployment.text("cleanBinary") == hashes.text("trials/control/campaign-lab-owner")
+    assert deployment.text("plantedBinary") == hashes.text("trials/premature/campaign-lab-owner")
+    assert deployment.text("compiler") == inputs.text("compilerSha256")
+    assert deployment.text("cleanBinary") != deployment.text("plantedBinary")
+    assert deployment.text("workspace") != deployment.text("variant")
+    assert inputs.text("compiler").starts_with("blood 0.0.26 ")
+    let recipe = ordered(clue_recipe()).raw()
+    let repeatable = obj().s("generator","std.Tape").s("schema",verification.SUITE)
+        .s("fixtureBytes",recipe).s("model","tests/verification/core").s("driver","tests/native")
+        .s("flags","labowner --dev, campaign --release").n("seed",WALK_SEED)
+        .n("maximumActions",verification.MAX_ACTIONS).n("shrinkBudget",SHRINK_BOUND)
+        .put("onlyChange",deployment).s("command","scripts/test.sh --trial generated")
+    let controls = obj()
+    for variant in ["outside","retired"] {
+        let pin = json(read(probe("$variant/sources.json")))
+        assert pin.text("path") == "pkg/presenter/receiver.blood"
+        assert pin.text("clean") == file_sha("${base()}/pkg/presenter/receiver.blood")
+        assert pin.text("planted") != pin.text("clean")
+        for key in ["compiler","flags","cleanBinary","workspace"] {
+            assert pin.get(key) == deployment.get(key)
+        }
+        assert pin.text("plantedBinary") == hashes.text("trials/$variant/campaign-lab-owner")
+        assert pin.text("plantedBinary") != pin.text("cleanBinary") && pin.text("variant") != pin.text("workspace")
+        controls = controls.put(variant,pin)
+    }
+    assert controls.get("outside").text("plantedBinary") != controls.get("retired").text("plantedBinary")
+    inputs.put("generation",repeatable.put("receiverProbes",controls))
+}

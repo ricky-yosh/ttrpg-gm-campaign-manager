@@ -1,0 +1,74 @@
+namespace artwork
+
+test "Q61 an anonymous portrait fits the full image on an opaque ground with no text" {
+    provide { Native } {
+        let image = portrait("P6\n1 1\n255\nabc", "")?
+        assert image.width == 960 && image.height == 600
+        assert image.rgb.len() == image.width * image.height * 3
+        for y in 0..image.height {
+            for x in 0..image.width {
+                let inside = y >= 16 && y < 584 && x >= 196 && x < 764
+                let pos = (y * image.width + x) * 3
+                for ch in 0..3 {
+                    assert image.rgb[pos + ch] == (if inside { "abc".byte(ch) } else { PORTRAIT_GROUND[ch] })
+                }
+            }
+        }
+        for bad in ["", "P6\n1 1\n255\n", "P6\n1 1\n255\nabcSECRET"] {
+            assert (try portrait(bad, "")).is_err()
+        }
+    }
+}
+
+test "Q61 opted-in captions are isolated to one line below the image and never truncated" {
+    provide { Native } {
+        let src = "P6\n1 1\n255\nabc"
+        let name = portrait(src, "Mara Venn")?
+        let alias = portrait(src, "The Miller")?
+        assert name.rgb != alias.rgb
+        for i in 0..WIDTH * 504 * 3 { assert name.rgb[i] == alias.rgb[i] }
+        let sample = Raster { width: WIDTH, height: PORTRAIT_HEIGHT, rgb: Vec.filled(WIDTH * PORTRAIT_HEIGHT * 3, 0) }
+        for text in [" ", "Name\nTitle", "Name\tAlias", "Alias ", std.text.repeat("X", 72), std.text.repeat("A", 4097)] {
+            assert (try caption_line(mut sample, text)).is_err()
+        }
+    }
+}
+
+test "Q61 an eligible portrait never changes the existing NPC card, including its public description" {
+    provide { Native } {
+        let rows = clue()
+        let npc = model.Prep { name: "Private", publicLabel: "Mara", publicDescription: "In the mill" }
+        set_row(mut rows, "npc:m", std.json.encode(npc))
+        let cardOnly = public_card(rows, "npc:m")?
+        npc.portrait = std.text.repeat("a",64)
+        npc.publicPortrait = npc.portrait.clone()
+        npc.publicAlias = "Fox"
+        set_row(mut rows, "npc:m", std.json.encode(npc))
+        assert public_card(rows, "npc:m")?.pixels == cardOnly.pixels
+        npc.publicDescription = "By the gate"
+        set_row(mut rows, "npc:m", std.json.encode(npc))
+        assert public_card(rows, "npc:m")?.pixels != cardOnly.pixels
+    }
+}
+
+test "Q61 private thumbnail limits pixel storage and preserves both source endpoints" {
+    let data = "P6\n1 1024\n255\nabc${std.text.repeat("xyz",1022)}def"
+    let image = thumbnail(data)?
+    assert image.width == 1 && image.height == 256 && image.rgb.len() == 768
+    assert image.rgb[0] == 'a' && image.rgb[767] == 'f'
+    let tiny = thumbnail("P6\n1 1\n255\nabc")?
+    assert tiny.width == 1 && tiny.height == 1 && tiny.rgb.len() == 3
+}
+
+test "Q61 transparent portrait edges share the opaque ground and reject hidden RGB" {
+    let header = "CGMRGBA1\u{0}\u{0}\u{0}\u{1}\u{0}\u{0}\u{0}\u{1}"
+    let clear = "$header\u{0}\u{0}\u{0}\u{0}"
+    let secret = "${header}abc\u{0}"
+    let tiny = thumbnail(clear)?
+    assert tiny.rgb == [16,40,35] && (try thumbnail(secret)).is_err()
+    provide { Native } {
+        let result = portrait(clear, "")?
+        for i in 0..result.rgb.len() { assert result.rgb[i] == PORTRAIT_GROUND[i%3] }
+        assert (try portrait(secret, "")).is_err()
+    }
+}

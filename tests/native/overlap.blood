@@ -1,0 +1,123 @@
+namespace trial;
+
+// J1-M.14. Green covers red at the middle sample. The two transparent
+// samples carry different hidden RGB on disk, both canonicalize to zero.
+priv fn green_sample() -> (Vec<u8>, Vec<u8>) {
+    let png = unhex("89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b4000000154944415478da6338e9e4cbc0f09fa1e1b90a1f03001cee03f12aa503fa0000000049454e44ae426082")
+    let clean = unhex("43474d524742413100000003000000010000000000ff008000000000")
+    (png, clean)
+}
+
+@derive(Copy, std.Eq)
+priv enum PrivateCopy { Above, Below }
+
+priv fn private_pixels(position: PrivateCopy) -> Vec<u8> {
+    unhex(asset(3,1,if position == .Above { "ff00ff" } else { "00ffff" }).data)
+}
+
+priv fn overlap_sources(mut t: Trial, position: PrivateCopy) needs { OS, std.sys.Fs, std.sys.Env } {
+    let blue = asset(3,1,"0000ff")
+    blue.upload(mut t.data)
+    let map = obj().s("name","Crossing").n("width",3).n("height",1).s("image",blue.digest)
+        .put("publicImage",flag(true)).n("fogWidth",1).n("fogHeight",1)
+    let seed = obj().put("map:mill",map).put("fog:f",obj().s("map","map:mill").s("cells","8"))
+    t.ensure_editor()
+    let versions = t.control.call("record.eligibility",seed_edit(t.binding,"crossing",seed)).get("versions")
+    t.disconnect()
+    t.ensure_editor()
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(true)))
+    let (red, first, width) = media_sample("png")
+    let (green, second) = green_sample()
+    let hidden = private_pixels(position)
+    admit_source(mut t,mut versions,"source:red","",red,first,width,1)
+    admit_source(mut t,mut versions,"source:green","",green,second,3,1)
+    admit_source(mut t,mut versions,"source:secret","",hidden,hidden,3,1)
+    let parent = "layer:mill"
+    let label = if position == .Above { "Secret route" } else { "Hidden landing" }
+    art_step(mut t,mut versions,"layer.create","mill",mill_layer(parent,"artwork",label),[])
+    let order: Vec<str> = if position == .Above { ["red","green","secret"] } else { ["secret","red","green"] }
+    for name in order {
+        let placement = on_mill("placement:$name").s("parent",parent).s("source","source:$name").n("x",0).n("y",0)
+        art_step(mut t,mut versions,"placement.place",name,placement,[])
+    }
+    for name in ["red","green"] {
+        let permit = on_mill("placement:$name").put("eligible",flag(true))
+        let request = art_request(t,versions,"permit-$name",permit,[parent.clone(),"source:$name"])
+        let result = t.control.call("art.eligibility",request)
+        versions = versions.merge(result.get("versions"))
+    }
+    if position == .Below {
+        art_step(mut t,mut versions,"layer.hide","hide",on_mill(parent),[])
+        art_step(mut t,mut versions,"layer.lock","lock",on_mill(parent),[])
+    }
+    let _ = t.control.call("access.restrict",obj().put("restricted",flag(false)))
+}
+
+priv fn overlap_pixels(mut t: Trial, position: PrivateCopy, step: str, saved: J) needs { OS, std.sys.Fs, std.sys.Env } {
+    t.ensure_editor()
+    let rows = art_rows(mut t)
+    assert rows == saved
+    let layer = rows.get("layer:mill")
+    let above = position == .Above
+    let order = if above { words(["placement:secret","placement:green","placement:red"]) }
+        else { words(["placement:green","placement:red","placement:secret"]) }
+    assert layer.get("children") == order && layer.yes("shown") == above && layer.yes("locked") != above
+    assert rows.get("placement:red").yes("eligible") && rows.get("placement:green").yes("eligible")
+    assert !rows.get("placement:secret").yes("eligible")
+    let (_,first,_) = media_sample("png")
+    let (_,second) = green_sample()
+    for (name,bytes) in [("red",first),("green",second),("secret",private_pixels(position))] {
+        let digest = rows.get("source:$name").text("digest")
+        assert digest == sha(bytes) && read_bytes("${t.path}/assets/$digest") == bytes
+    }
+    let base = rows.get("map:mill").text("image")
+    assert read_bytes("${t.path}/assets/$base") == unhex(asset(3,1,"0000ff").data)
+    t.begin_view()
+    let hidden = t.token().s("source","map:mill").put("art",words(["placement:secret"]))
+    t.control.deny("presenter.stage",hidden,"access.denied")
+    t.quiet()
+    let single = Plane { width:3,height:1,frame:1,pixels:"0000ffbc00bb080604" }
+    let firstProof = t.stage_art("map:mill",single,true,["placement:red"])
+    let _ = t.show("publish",firstProof,single)
+    // Linear channels a*(1-a), a, (1-a)^2 at a = 128/255.
+    // Apply the sRGB curve once, after composition. The request is
+    // deliberately independent of layer order.
+    let both = Plane { width:3,height:1,frame:2,pixels:"0000ff89bc88080604" }
+    let selection: Vec<str> = if above { ["placement:green","placement:red"] } else { ["placement:red","placement:green"] }
+    let proof = t.stage_art("map:mill",both,true,selection)
+    let _ = t.show("publish",proof,both)
+    t.end_view()
+    assert art_rows(mut t) == saved
+    event("alpha-overlap",obj().s("step",step).s("privateCopy",if above { "above" } else { "below" })
+        .s("single",firstProof.text("digest")).s("both",proof.text("digest")))
+}
+
+priv fn overlap_copy(root: str, position: PrivateCopy) needs { OS, std.sys.Fs, std.sys.Env } {
+    let t = start_trial(root,.Lab,false)
+    overlap_sources(mut t,position)
+    let saved = art_rows(mut t)
+    overlap_pixels(mut t,position,"import",saved)
+    t.restart()
+    overlap_pixels(mut t,position,"reopen",saved)
+    assert t.stop().is_empty()
+    let before = snapshot_files(t.path)
+    let backup = "$root/backup.campaign"
+    offline(root,"backup",[t.path.clone(),backup.clone()],"")
+    let copy = snapshot_files(backup)
+    let child = nested(root,"restored")
+    dir("$child/state")
+    let path = "$child/fixture.campaign"
+    offline(root,"restore",[backup.clone(),path.clone()],"")
+    let restored = Trial { root:child,path:path.clone(),key:identity(path),lab:t.lab.clone(),debug:false }
+    restored.launch()
+    assert restored.binding.text("campaign") == t.binding.text("campaign")
+    assert restored.binding.text("epoch") != t.binding.text("epoch")
+    overlap_pixels(mut restored,position,"restore",saved)
+    assert restored.stop().is_empty()
+    assert snapshot_files(t.path) == before && snapshot_files(backup) == copy
+}
+
+priv fn overlap_trial(root: str) needs { OS, std.sys.Fs, std.sys.Env } {
+    overlap_copy(nested(root,"front"),.Above)
+    overlap_copy(nested(root,"back"),.Below)
+}

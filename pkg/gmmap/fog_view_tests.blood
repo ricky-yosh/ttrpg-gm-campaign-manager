@@ -1,0 +1,140 @@
+namespace gmmap;
+
+test "J2-M.3 subtract a swept reveal from disjoint, clipped and fully covered fog rows" {
+    let m = maps.MapRecord { name:"Cove",width:24,height:10,fogWidth:8,fogHeight:3 }
+    let source: Vec<Vec<u64>> = [[0,0,2],[0,4,8],[1,0,8],[2,1,4]]
+    let cuts: Vec<Vec<u64>> = [[0,0,2],[0,4,5],[0,7,8],[1,1,2],[1,3,5],[1,6,8]]
+    let mask = remaining_fog(m,false,source,cuts)
+    assert mask == [
+        maps.Stamp { left:5,top:0,right:7,bottom:1 },
+        maps.Stamp { left:0,top:1,right:1,bottom:2 },
+        maps.Stamp { left:2,top:1,right:3,bottom:2 },
+        maps.Stamp { left:5,top:1,right:6,bottom:2 },
+        maps.Stamp { left:1,top:2,right:4,bottom:3 },
+    ]
+    assert remaining_fog(m,true,[],[[0,0,8],[1,0,7],[2,0,8]]) ==
+        [maps.Stamp { left:7,top:1,right:8,bottom:2 }]
+    assert remaining_fog(m,false,source,source).is_empty()
+    let rect = stamp_rect(Transform { x:-9.0,y:20.0,scale:1.5 },m,mask[2])
+    assert rect == ui.Rect.new(0.0,25.0,4.5,5.0)
+}
+
+test "UX-77 the held brush has a clipped outline and a private mode label, both removed on cancel" {
+    let f = fixture()?
+    let scene = ui.Scene.open<Msg>(512,560.0,380.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let view = ui.key("panel").child("canvas")
+    let figures = view.child("figures")
+    let mode = figures.child("brush-mode").child("label")
+    let pin = figures.child("pin:p").child("label")
+    let down = live_event(.Down { button:.Left,clicks:1 },377.5,162.5)
+    let saved = f.c.cache.rows.clone()
+    for publicInput in [false,true] {
+        if publicInput {
+            authorize(mut f.s,"reveal")
+            assert contact(mut f.s,f.c,f.ctx,"",[[2,3,4]],down)? is .Begin { .. }
+        } else {
+            assert update(mut f.s,mut f.c,f.ctx,.Choose(.Reveal))? is .None
+            assert update(mut f.s,mut f.c,f.ctx,.Input(down.clone()))? is .None
+        }
+        scene.invalidate()
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        let .Some(canvas) = scene.rect_of(view) else { fail invalid() }
+        let .Some(tag) = scene.rect_of(mode) else { fail invalid() }
+        let .Some(hidden) = scene.rect_of(pin) else { fail invalid() }
+        assert scene.a11y.speak(pin).contains("GM only")
+        let text = if publicInput { "Live reveal" } else { "Private reveal" }
+        assert scene.a11y.speak(mode).contains(text) && scene.control(mode).is_none()
+        let cell = ui.Rect.new(345.0,130.0,65.0,65.0)
+        assert !covers(tag,cell.offset(canvas.x,canvas.y)) && !covers(tag,hidden)
+        let rings: u64 = 0
+        let edges: u64 = 0
+        let tokens: u64 = 0
+        let pins: u64 = 0
+        let labeled = false
+        for mark in scene.slab.v.decl.paints {
+            // The encoder has passed the parent once it reaches a
+            // child paint. Check the pin and token before the callout.
+            let node = scene.slab.v.decl.id[mark.node.to_u64()]
+            if node == figures.child("brush-mode") { labeled = true }
+            // Moat is 8 x 8 at 32.5 pt/unit, with a 150 pt inset.
+            // The clear outer cursor ring is also 18 pt across.
+            if node == figures && mark.mark.at == ui.Rect.new(173.5,23.5,18.0,18.0) {
+                assert !labeled && mark.mark.radius == 9.0 && mark.mark.fill.a == 1.0
+                tokens += 1
+            }
+            if node == figures && mark.mark.at == ui.Rect.new(287.25,137.25,18.0,18.0) {
+                assert !labeled && mark.mark.radius == 3.0 && mark.mark.fill.a == 1.0
+                pins += 1
+            }
+            if scene.slab.v.decl.id[mark.node.to_u64()] == figures &&
+                mark.mark.border_w > 0.0 {
+                if mark.mark.at == cell {
+                    assert mark.mark.radius == 32.5
+                    edges += 1
+                }
+                let r = mark.mark.radius
+                if (r == 8.0 || r == 9.0) && mark.mark.at == ui.Rect.new(377.5-r,162.5-r,2.0*r,2.0*r) {
+                    rings += 1
+                }
+            }
+        }
+        assert gmstyle.fog_color(f.s.theme,publicInput).a == (if publicInput { 1.0 } else { 0.56 })
+        assert labeled && tokens == 1 && pins == 1
+        assert rings == 2
+        assert edges == 2 && f.s.gesture.preview == [[2u64,3,4]]
+        cancel(mut f.s)
+        scene.invalidate()
+        let _ = scene.step_with(f,mut host,ui.OutlineText {},render)
+        assert scene.rect_of(mode).is_none() && f.s.gesture.preview.is_empty()
+        assert f.calls.is_empty() && f.c.cache.rows == saved
+    }
+}
+
+test "UX-77 keep a private caption away from the held brush without losing its pin" {
+    let pin = ui.Rect.new(851.0,468.0,0.0,0.0)
+    let stamp = ui.Rect.new(978.0,468.0,149.0,149.0)
+    let c = Camera { w:1562.0, h:850.0 }
+    let normal = caption_box(c,pin,146.0,22.0,ui.Rect.zero())
+    assert covers(normal,stamp)
+    let aside = caption_box(c,pin,146.0,22.0,stamp)
+    assert !covers(aside,stamp) && aside.right() == pin.x - 12.0 && normal.y == aside.y
+    let narrow = Camera { w:107.0,h:104.0 }
+    for x in [4.0f32,52.0f32,97.0f32] {
+        let dot = ui.Rect.new(x,1.0,0.0,0.0)
+        let tag = caption_box(narrow,dot,195.0,44.0,stamp)
+        assert tag.w > 0.0 && tag.x >= 0.0 && tag.right() <= narrow.w && tag.y == 0.0
+        assert !covers(tag,badge_box(dot,12.0))
+    }
+    assert caption_box(Camera { w:35.0 },ui.Rect.new(18.0,2.0,0.0,0.0),195.0,22.0,stamp).w == 0.0
+}
+
+priv fn joined_rows(scale: f64, mut v: ui.View<Msg>) {
+    let m = maps.MapRecord { name:"Mill",width:1600,height:1000,fogWidth:64,fogHeight:40 }
+    let t = Transform { x:-11.5, y:0.0, scale }
+    let pane = v.open_stack("rows",ui.Box.fill())
+    runs(mut v,m,t,[[9,32,53],[10,32,54]],ui.Color.srgb(13,54,47,0.56))
+    v.end(move pane)
+}
+
+test "adjacent translucent bands share one exact raster edge at fractional and subpixel pitch" {
+    let scene = ui.Scene.open<Msg>(64,1600.0,1000.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    for scale in [0.85f64,0.01,1.375] {
+        scene.invalidate()
+        let _ = scene.step_with(scale,mut host,ui.OutlineText {},joined_rows)
+        let tris = scene.slab.v.decl.tris
+        assert tris.len() == 4
+        let boundary = (250.0 * scale).to_f32()
+        assert std.simd.f32x2.to_array(tris[0].tri.c)[1] == boundary
+        assert std.simd.f32x2.to_array(tris[1].tri.c)[1] == boundary
+        assert std.simd.f32x2.to_array(tris[2].tri.a)[1] == boundary
+        assert std.simd.f32x2.to_array(tris[2].tri.b)[1] == boundary
+        let sharp = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+        for item in tris { assert (std.simd.u32x4.to_array(item.tri.meta)[1] & sharp) == sharp }
+    }
+}

@@ -24,3 +24,17 @@ test "retained player output stays bounded even when lease renewal outpaces read
     assert clients.output[0] == "first"
     assert clients.output[1] == "second"
 }
+
+test "a hold drops unsent image tails and superseded controls but keeps unconsumed leases" {
+    let clients = bindings()
+    let renewed = r#"{"generation":"g","deadline":6}"#
+    assert enqueue(mut clients, [
+        r#"{"generation":"g","deadline":5}"#,
+        r#"{"generation":"g","frame":1,"pixels":"0000ff"}"#,
+        renewed.clone(),
+        r#"{"generation":"g","fence":"pause"}"#,
+    ])
+    clients.sent = 1
+    retire_images(mut clients)
+    assert clients.sent == 0 && clients.output == [renewed]
+}

@@ -1,0 +1,98 @@
+namespace artwork;
+
+/// Half-step threshold k expressed in 1/256 pixel units. With outer and
+/// span measured in hundredths of a half pixel, reducing 128/(100*131070)
+/// gives 16/1638375. Compare squares rather than rounding the distance.
+priv const DEN: u64 = 1638375
+
+@derive(Copy)
+priv struct Feather {
+    outer: u64,
+    span: u64,
+}
+
+@inline
+priv fn reaches(edge: Feather, k: u64, distance: std.u64.Wide, divisor: u64) -> bool {
+    let n = 16 * (131070 * edge.outer - (2 * k - 1) * edge.span)
+    let square = std.u64.mul_wide(n, n)
+    let part = std.u64.mul_wide(square.lo, divisor)
+    let high = part.hi + square.hi * divisor
+    high > distance.hi || (high == distance.hi && part.lo >= distance.lo)
+}
+
+/// Floating point suggests a level only. Both boundaries are settled with
+/// exact rational comparisons, including half steps. At 4096 px each delta
+/// is <2^20. A projected cross product times DEN fits in 62 bits, and the
+/// largest squared threshold times a segment length squared fits in 115.
+@inline
+priv fn coverage(edge: Feather, px: i64, py: i64, dx: i64, dy: i64, length: i64) -> u16 {
+    let dot = px * dx + py * dy
+    let divisor: u64 = 1
+    let distance = std.u64.mul_wide(0, 0)
+    let estimate: f64 = 0.0
+    if dot > 0 && dot < length {
+        let cross = px * dy - py * dx
+        let area = if cross < 0 { (-cross).to_u64() } else { cross.to_u64() }
+        divisor = length.to_u64()
+        distance = std.u64.mul_wide(area * DEN, area * DEN)
+        estimate = area.to_f64() / std.f64.sqrt(divisor.to_f64())
+    } else {
+        let x = if dot > 0 { px - dx } else { px }
+        let y = if dot > 0 { py - dy } else { py }
+        let square = (x * x + y * y).to_u64()
+        distance = std.u64.mul_wide(square, DEN * DEN)
+        estimate = std.f64.sqrt(square.to_f64())
+    }
+    let scaled = (edge.outer.to_f64() - estimate * (100.0 / 128.0)) * 65535.0 / edge.span.to_f64()
+    let k = std.num.min(65535, (scaled + 0.5).to_u64())
+    while k > 0 && !reaches(edge, k, distance, divisor) { k -= 1 }
+    while k < 65535 && reaches(edge, k + 1, distance, divisor) { k += 1 }
+    k.to_u16()
+}
+
+priv fn segment(mut mask: Vec<u16>, brush: maps.PaintStroke, tile: maps.Tile,
+    a: maps.PaintPoint, b: maps.PaintPoint) {
+    let left = maps.TILE_SIDE * tile.x
+    let top = maps.TILE_SIDE * tile.y
+    let xs = maps.paint_span(a.x, b.x, brush.diameter, left + tile.width)
+    let ys = maps.paint_span(a.y, b.y, brush.diameter, top + tile.height)
+    if xs.end <= left || ys.end <= top || xs.start >= xs.end || ys.start >= ys.end { return }
+    let outer = (brush.diameter + 1) * 100
+    let inner = (brush.diameter * (100 - brush.softness)).saturating_sub(100)
+    let edge = Feather { outer, span: outer - inner }
+    let dx = b.x.to_i64() - a.x.to_i64()
+    let dy = b.y.to_i64() - a.y.to_i64()
+    let length = dx * dx + dy * dy
+    for y in std.num.max(top, ys.start)..ys.end {
+        let py = (y * 256 + 128).to_i64() - a.y.to_i64()
+        for x in std.num.max(left, xs.start)..xs.end {
+            let i = (y - top) * tile.width + (x - left)
+            if mask[i] == 65535 { continue }
+            let px = (x * 256 + 128).to_i64() - a.x.to_i64()
+            let level = coverage(edge, px, py, dx, dy, length)
+            if level > mask[i] { mask[i] = level }
+        }
+    }
+}
+
+/// Accumulate a wash, never a sequence of overpainted dabs. A preview
+/// passes the old point count as first, so event batching changes no pixel.
+pub fn trace(mut mask: Vec<u16>, brush: maps.PaintStroke, tile: maps.Tile, first: u64) fails { contract.Problem } {
+    maps.check_extent(tile)?
+    if brush.points.is_empty() || first > brush.points.len() || brush.points.len() > 4096 ||
+        brush.diameter == 0 || brush.diameter > 512 || brush.softness > 100 { fail invalid() }
+    if mask.is_empty() { mask = Vec.filled(tile.width * tile.height, 0) }
+    if mask.len() != tile.width * tile.height { fail invalid() }
+    let start = first.saturating_sub(1)
+    let last = brush.points[start]
+    let dab = first == 0
+    for i in start..brush.points.len() {
+        let point = brush.points[i]
+        if point.x >= 4096 * 256 || point.y >= 4096 * 256 { fail invalid() }
+        if point == last { continue }
+        segment(mut mask, brush, tile, last, point)
+        last = point
+        dab = false
+    }
+    if dab { segment(mut mask, brush, tile, last, last) }
+}

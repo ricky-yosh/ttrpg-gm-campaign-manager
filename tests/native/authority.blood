@@ -2,7 +2,7 @@ namespace trial;
 
 priv fn player_denials(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     for method in ["catalog.methods","history.query"] {
-        let deadline = now()+4500
+        let deadline = now() + if method == "catalog.methods" { 4000 } else { 4500 }
         let status = t.control.call("presenter.start",obj().n("deadline",deadline))
         let incoming = Stream { fd: t.routes[0] }
         t.routes = t.routes.slice(1,t.routes.len())
@@ -59,6 +59,7 @@ priv fn audit_attribution(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     let actual: Vec<J> = []
     for group in result.get("groups").list() { actual.push(words([group.text("origin"),group.text("actor")])) }
     assert actual == expected
+    assert t.editor.call("receipt.get",request.only(["key"])) == obj().put("receipt",receipt)
     let before = t.data.get("state.head")
     assert OS.shutdown(t.control.fd(),2) == 0
     t.editor.reader.eof()
@@ -70,7 +71,7 @@ priv fn audit_attribution(mut t: Trial) needs { OS, std.sys.Fs, std.sys.Env } {
     denied(mut limited,"campaign.edit",request)
     denied(mut limited,"receipt.get",request.only(["key"]))
     assert t.data.get("state.head") == before
-    assert t.data.call("receipt.get",request.only(["key"])) == obj().put("receipt",receipt)
+    t.data.deny("receipt.get",request.only(["key"]),"access.denied")
     limited.close()
     event("J2-S.4 retry",obj().put("declarations",array(expected)).s("revoked","GM control loss").n("duplicateCommits",0))
 }

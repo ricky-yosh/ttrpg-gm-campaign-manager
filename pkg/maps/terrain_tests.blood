@@ -1,0 +1,175 @@
+namespace maps;
+
+priv fn meadow() -> PaintStroke {
+    PaintStroke {
+        campaign: "c", epoch: "e", key: "test", expected: Map.new(), map: "map:town", leaf: "layer:ground",
+        source: "source:grass", diameter: 144, softness: 60, points: [],
+    }
+}
+
+test "terrain counts every center in the 120-sample workload before rasterization" {
+    let brush = meadow()
+    for i in 0..120 {
+        brush.points.push(PaintPoint { x: 256 * 512 + (i * 256 * 1024) / 119, y: 256 * 1024 })
+    }
+    let work = footprint(4096, 2048, brush)?
+    assert work.visits == 2668880
+    assert work.tiles.len() == 20
+}
+
+test "terrain rejects malformed and oversized strokes before allocating any tiles" {
+    let brush = meadow()
+    assert (try footprint(256, 128, brush)).is_err()
+    let start = PaintPoint { x: 128, y: 128 }
+    brush.points = Vec.filled(4096, start)
+    let dab = footprint(256, 128, brush)?
+    assert dab.visits == 73 * 73
+    assert dab.tiles.len() == 1
+    brush.points.push(start)
+    assert (try footprint(256, 128, brush)).is_err()
+    brush.points = [start]
+    assert (try footprint(4096, 2049, brush)).is_err()
+    assert (try footprint(4097, 1, brush)).is_err()
+    brush.diameter = 513
+    assert (try footprint(256, 128, brush)).is_err()
+    brush.diameter = 0
+    assert (try footprint(256, 128, brush)).is_err()
+    brush.diameter = 512
+    brush.softness = 101
+    assert (try footprint(256, 128, brush)).is_err()
+    brush.softness = 100
+    let edge = footprint(129, 131, brush)?
+    assert edge.visits == 129 * 131
+    assert edge.tiles.len() == 4 && edge.tiles[3].width == 1 && edge.tiles[3].height == 3
+    for outside in [PaintPoint { x: 256 * 256, y: 0 }, PaintPoint { x: 0, y: 128 * 256 },
+        PaintPoint { x: std.u64.MAX, y: 0 }] {
+        brush.points = [start, outside]
+        assert (try footprint(256, 128, brush)).is_err()
+    }
+}
+
+test "terrain charges clipped boxes including boundary centers and all retraces" {
+    let brush = meadow()
+    brush.diameter = 1
+    let a = PaintPoint { x: 0, y: 0 }
+    let b = PaintPoint { x: 1024 * 256 - 128, y: 256 * 256 - 128 }
+    brush.points = [a]
+    for _i in 0..128 {
+        brush.points.push(b)
+        brush.points.push(a)
+    }
+    assert footprint(1024, 256, brush)?.visits == 67108864
+    brush.points.push(PaintPoint { x: 1, y: 0 })
+    assert (try footprint(1024, 256, brush)).is_err()
+    brush.points = [a, PaintPoint { x: 8 * 128 * 256 - 256, y: 6 * 128 * 256 - 256 }]
+    assert footprint(4096, 2048, brush)?.tiles.len() == 48
+    brush.points.push(PaintPoint { x: 8 * 128 * 256, y: 6 * 128 * 256 - 256 })
+    assert (try footprint(4096, 2048, brush)).is_err()
+    brush.points = [PaintPoint { x: 256, y: 256 }]
+    let one = footprint(3, 3, brush)?
+    assert one.visits == 4
+}
+
+test "terrain map points quantize down after inverse zoom and outside input cancels" {
+    for zoom in [0.5f64, 2.0] {
+        let p = Sample { x: (125.503 * zoom) / zoom, y: (10.005 * zoom) / zoom }
+        assert paint_point(256, 128, p)? == PaintPoint { x: 125 * 256 + 128, y: 10 * 256 + 1 }
+    }
+    for x in [std.f64.NAN, std.f64.INFINITY, -0.0001, 256.0] {
+        assert (try paint_point(256, 128, Sample { x, y: 0.0 })).is_err()
+    }
+}
+
+test "tile tag, extent and premultiplied samples are independently required" {
+    let tile = Tile {
+        map: "map:m", leaf: "layer:ground", x: 3, y: 2, width: 1, height: 1, digest: "", sources: [],
+    }
+    let data: Vec<u8> = []
+    data.push_str(TILE_TAG)
+    data.push(1)
+    data.push(1)
+    for channel in [1u16, 0, 0, 1] { data.push_u16_be(channel) }
+    validate_tile(tile, data)?
+    assert tile_id(tile.leaf, tile.x, tile.y) == "tile:ground_3_2"
+    data[17] = 0
+    assert (try validate_tile(tile, data)).is_err()
+    data[11] = 0
+    assert (try validate_tile(tile, data)).is_err()
+    data[17] = 255
+    data[8] = 2
+    assert (try validate_tile(tile, data)).is_err()
+    data[8] = 1
+    data[0] = 'P'
+    assert (try validate_tile(tile, data)).is_err()
+    data[0] = 'C'
+    data.push(0)
+    assert (try validate_tile(tile, data)).is_err()
+}
+
+priv fn terrain_record<T: std.Json>(mut rows: Map<str, contract.Row>, id: str, version: str, value: T) {
+    rows.insert(id.clone(), contract.Row { id: id.clone(), version: version.clone(), body: std.json.encode(value) })
+}
+
+priv fn terrain_rows() -> Map<str, contract.Row> {
+    let rows: Map<str, contract.Row> = Map.new()
+    terrain_record(mut rows, "map:town", "1", MapRecord { name: "Town", width: 130, height: 128 })
+    terrain_record(mut rows, "stack:town", "2", Stack { map: "map:town", children: ["layer:group"] })
+    terrain_record(mut rows, "layer:group", "3",
+        Layer { map: "map:town", name: "Group", kind: "group", children: ["layer:ground"] })
+    terrain_record(mut rows, "layer:ground", "4",
+        Layer { map: "map:town", name: "Ground", kind: "terrain" })
+    let texture = Source {
+        digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", width: 1, height: 1,
+    }
+    terrain_record(mut rows, "source:grass", "5", texture)
+    terrain_record(mut rows, "source:stone", "6", texture)
+    terrain_record(mut rows, "tile:ground_1_0", "7", Tile {
+        map: "map:town", leaf: "layer:ground", x: 1, y: 0, width: 2, height: 128, digest: texture.digest,
+        sources: ["source:stone"],
+    })
+    rows
+}
+
+test "terrain protects ancestry, prior and new source IDs, absent and previously cleared tiles" {
+    let rows = terrain_rows()
+    let brush = meadow()
+    brush.points = [PaintPoint { x: 127 * 256, y: 64 * 256 }]
+    let guards = brush_guards(rows, brush)?
+    assert guards.len() == 8
+    assert guards.get("tile:ground_0_0")? == "0" && guards.get("tile:ground_1_0")? == "7"
+    assert guards.get("source:grass")? == "5" && guards.get("source:stone")? == "6"
+    for key in ["map:town", "stack:town", "layer:group", "layer:ground"] { assert guards.contains(key) }
+    brush.source = ""
+    let erase = brush_guards(rows, brush)?
+    assert !erase.contains("source:grass") && erase.contains("source:stone")
+    rows.insert("tile:ground_1_0", contract.Row { id: "tile:ground_1_0", version: "8" })
+    let fresh = brush_guards(rows, brush)?
+    assert !fresh.contains("source:stone") && fresh.get("tile:ground_1_0")? == "8"
+    for locked in [true, false] {
+        terrain_record(mut rows, "layer:group", "9", Layer {
+            map: "map:town", name: "Group", kind: "group", children: ["layer:ground"], locked, shown: locked,
+        })
+        assert (try brush_guards(rows, brush)).is_err()
+    }
+}
+
+test "terrain tile records require the canonical extent, identity and contributing version set" {
+    let rows = terrain_rows()
+    validate_tiles(rows)?
+    assert tile_pixels(rows, "map:town")? == 256
+    let tile = tiles(rows, "layer:ground")?[0]
+    for bad in [
+        Tile { leaf: "layer:group", ..tile.clone() },
+        Tile { width: 1, ..tile.clone() },
+        Tile { x: 0, ..tile.clone() },
+        Tile { x: std.u64.MAX, ..tile.clone() },
+        Tile { sources: [], ..tile.clone() },
+        Tile { sources: ["source:stone", "source:stone"], ..tile.clone() },
+        Tile { sources: ["source:stone", "source:grass"], ..tile.clone() },
+        Tile { sources: ["map:town"], ..tile.clone() },
+        Tile { digest: "", ..tile.clone() },
+    ] {
+        terrain_record(mut rows, "tile:ground_1_0", "8", bad)
+        assert (try validate_tiles(rows)).is_err()
+    }
+}

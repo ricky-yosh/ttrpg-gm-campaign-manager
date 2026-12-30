@@ -1,6 +1,6 @@
 # How can the GM preview a linked record?
 
-[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted, implementation and verification pending.**
+[Q56](matrix.md#q56) · [Acceptance](record-checks.md#preview-a-saved-link) · **Accepted.** [Mounted Linux evidence](../../PROGRESS/review25.md) covers the saved NPC. [The Last Ferry](../../PROGRESS/ferry25.md) adds the location and thread. Mac verification remains open.
 
 While running a session, the GM can check a [linked record](matrix.md#q05)
 without leaving the sentence. In [design 29](../design/README.md#d29),
@@ -85,7 +85,10 @@ Use a bounded read on the GM data connection under the
 [owner's current read policy](rpc.md#private-editing-access). For a saved
 link send source ID, relation, target ID and expected source version.
 The owner resolves the relation at one queue barrier, including its direction
-and membership evidence. For a locally added link request the saved target
+and membership evidence. A note’s parent label requires its saved `session`
+edge. Each encounter actor label, including the current turn, requires
+an NPC in its saved `participants`. Check that field and the target identity
+independently. Keep the session picker separate from Open and Preview. For a locally added link request the saved target
 alone. The client checks the draft link before and after the read. Never
 send the draft or infer a stored relationship. Both paths require independent
 target access. Return only the bounded summary and a validity handle tied to
@@ -116,8 +119,25 @@ stage, approve, publish or resume. Exclude cards from logs, Next and player
 messages. Hide on uncertain routing. [Presenter](presenter.md) still handles
 changed dependencies and safety stops.
 
-**Beta limit.** [Records](../../pkg/gmforms/details.blood) opens links and
-[Read notes](../../pkg/gmforms/view.blood) expands a field. The scoped
-backend summary and native Mac cards still need implementation and
-[interaction checks](verification.md#ui-completion). The ordinary CLI gains
-no card command. Linux stays headless.
+## Implementation and verification
+
+The [owner](../../pkg/engine/preview.blood) resolves `record.preview` for
+the authenticated GM data session. It binds the validity handle to the
+current policy, request, owner and committed revision. Using the whole
+revision also refreshes a card on unrelated commits. The
+[data worker](../../pkg/gmdata/preview.blood) runs one read at a time and
+keeps its local request ticket separate from Save receipts.
+
+[Records](../../pkg/gmforms/details.blood) binds each link to a
+[private host](../../pkg/desktop/preview.blood). A
+[card](../../pkg/gmforms/link_card.blood) and the original
+link’s accessible description use the same saved summary. The
+[VoiceOver action](../../pkg/routing/preview.m) passes only a node ID back
+to that host. [Read notes](../../pkg/gmforms/view.blood) still expands a
+field. The ordinary CLI has no preview command. Linux stays headless.
+
+The [owner tests](../../pkg/engine/preview_tests.blood), [form
+tests](../../pkg/gmforms/preview_tests.blood) and [process
+trial](../../tests/native/preview.blood) cover different parts of the
+contract. Keep the [running Mac comparisons](verification.md#ui-completion)
+and VoiceOver checks separate from headless evidence.

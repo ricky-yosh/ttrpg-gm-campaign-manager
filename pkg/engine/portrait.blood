@@ -1,0 +1,57 @@
+namespace engine
+
+/// Repeat the same field checks before giving out private pixels and
+/// before approval. The anonymous choice needs no access to either caption.
+priv fn portrait_access(data: wire.Session, id: str, version: str, choice: str) -> str fails { contract.Problem } {
+    let field = match choice {
+        "image" => ""
+        "name" => "publicLabel"
+        "alias" => "publicAlias"
+        _ => fail contract.Problem { kind: "access.denied" }
+    }
+    for key in ["portrait", "publicPortrait", field.clone()] {
+        if !key.is_empty() { wire.require_access(data, "record.read", id, key, version)? }
+    }
+    for op in ["media.read", "media.use"] {
+        wire.require_access(data, op, id, "portrait", version)?
+    }
+    field
+}
+
+/// A portrait has no card, relationship or map dependencies. Require the
+/// exact saved NPC version shown by the invoking control, even for inspection.
+priv fn portrait_candidate(owner: Owner, session: wire.Session, request: presenter.Stage, inspectOnly: bool)
+    -> presenter.Candidate
+    needs { vault.Native, artwork.Native } fails { contract.Problem } {
+    let data = linked_data(owner, session)?
+    let id = request.source
+    let denied = contract.Problem { kind: "access.denied" }
+    if !id.starts_with("npc:") || !request.scope.is_empty() || !request.art.is_empty() || request.omitImage {
+        fail denied
+    }
+    let field = portrait_access(data, id, request.version, request.portrait)?
+    let .Some(row) = owner.state.rows.get_view(id) else { fail denied }
+    if row.id != id || row.body == "null" || row.version != request.version || contract.version(row.version)? == 0 {
+        fail contract.Problem { kind: "conflict.version" }
+    }
+    let npc = decode<model.Prep>(row.body)?
+    // The GM may inspect a saved, verified private image without granting
+    // its use for output. Only the trusted dispatch chooses this mode.
+    let previewOnly = npc.publicPortrait.is_empty()
+    if npc.portrait.is_empty() || (previewOnly && !inspectOnly) ||
+        (!previewOnly && npc.publicPortrait != npc.portrait) { fail denied }
+    let caption = match request.portrait {
+        "name" => npc.publicLabel.clone()
+        "alias" => npc.publicAlias.clone()
+        _ => ""
+    }
+    if !field.is_empty() && caption.trim().is_empty() { fail denied }
+    let art = artwork.portrait(vault.read(owner.path, npc.portrait)?, caption)?
+    let output = presenter.Candidate {
+        kind: "portrait", portrait: request.portrait.clone(), previewOnly,
+        width: art.width, height: art.height, pixels: std.enc.hex_str(art.rgb),
+    }
+    output.dependencies.insert(id.clone(), row.version.clone())
+    let _ = output.media.insert(npc.portrait)
+    output
+}

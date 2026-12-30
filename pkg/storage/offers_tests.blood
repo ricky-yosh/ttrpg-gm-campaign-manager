@@ -1,0 +1,185 @@
+namespace storage
+
+priv fn offered(payload: str) -> Event {
+    Event {
+        key: "offer-1", digest: DIGEST, authority: CHANGED, offer: "choice", version: "1", author: "local",
+        target: "npc:hero", actor: "agent", outcome: "pending", access: "{}",
+        change: std.enc.hex_32(std.crypto.sha256(payload)),
+    }
+}
+
+priv fn submit(mut db: Db, item: Event, payload: str) needs { std.sys.Fs } fails { contract.Problem } {
+    begin(mut db)?
+    transition(mut db, item, payload)?
+    finish(mut db, true)?
+}
+
+priv fn pending_offer(mut db: Db) -> Event needs { std.sys.Fs } fails { contract.Problem } {
+    save(mut db, sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch"), 0)?
+    let item = offered(r#"{"text":"Head miller"}"#)
+    submit(mut db, item, r#"{"text":"Head miller"}"#)?
+    item
+}
+
+priv fn start_acceptance(mut db: Db, pending: Event) -> Event needs { std.sys.Fs } fails { contract.Problem } {
+    let next = sample(contract.Row { id: "npc:hero", version: "1", body: "{}" }, r#"{"text":"Head miller"}"#, 2, "epoch")
+    next.method = "proposal.accept"
+    next.origin = "gm"
+    next.key = pending.key.clone()
+    begin(mut db)?
+    write_authorized(mut db, next, DIGEST, receipt(next), 2, CHANGED)?
+    Event { outcome: "accepted", content: "2", selected: ["text"], ..pending.clone() }
+}
+
+test "replacements keep old lifecycle receipts without retaining old payloads or changing content" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let first = pending_offer(mut db)?
+        assert load(mut db)?.offers.get("choice")?.event == first
+        assert latest_event(mut db, first.offer)? == .Some(first.clone())
+        let next = Event { key: "replacement", version: "2", ..offered("{}") }
+        submit(mut db, next, "{}")?
+        assert scalar(mut db, "SELECT payload FROM offers")? == "{}"
+        assert integer(mut db, "SELECT count(*) FROM events WHERE entry LIKE '%Head miller%'")? == 0
+        assert event(mut db, first.key, false)? == .Some(first.clone())
+        assert event(mut db, first.key, true)?.is_none()
+        assert clear_activity(mut db)? == 1
+        let current = load(mut db)?
+        assert current.head == 1 && current.journal.len() == 1 && current.offers.get("choice")?.event == next
+        let stale = Event { key: "withdraw", outcome: "withdrawn", ..first.clone() }
+        begin(mut db)?
+        assert (try transition(mut db, stale, "")).is_err()
+        assert (try finish(mut db, true)).is_err()
+        let closed = Event { key: "withdraw", outcome: "withdrawn", ..next.clone() }
+        submit(mut db, closed, "")?
+        assert load(mut db)?.offers.is_empty()
+        assert latest_event(mut db, first.offer)? == .Some(closed.clone())
+        assert event(mut db, "replacement", false)? == .Some(next.clone())
+        begin(mut db)?
+        assert (try transition(mut db, Event { key: "reuse", ..first.clone() }, "{}")).is_err()
+        finish(mut db, false)?
+    }
+}
+
+test "acceptance and its Save require each other, roll back together and survive journal pruning" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        {
+            let db = open(path, "test", "epoch")?
+            defer close(move db)?
+            let item = pending_offer(mut db)?
+            let prior = load(mut db)?
+            let _ = start_acceptance(mut db, item)?
+            assert (try finish(mut db, true)).is_err()
+            assert load(mut db)? == prior
+            let bad = start_acceptance(mut db, item)?
+            bad.authority = DIGEST
+            assert (try accept(mut db, bad)).is_err()
+            assert (try finish(mut db, true)).is_err()
+            assert load(mut db)? == prior
+            let rolled = start_acceptance(mut db, item)?
+            accept(mut db, rolled)?
+            finish(mut db, false)?
+            assert load(mut db)? == prior && lookup(mut db, item.key)?.is_none()
+            let final = start_acceptance(mut db, item)?
+            accept(mut db, final)?
+            finish(mut db, true)?
+        }
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        let state = load(mut db)?
+        assert state.head == 2 && state.journal.is_empty() && state.offers.is_empty()
+        assert state.rows.get("npc:hero")?.body == r#"{"text":"Head miller"}"#
+        let .Some(stored_op) = lookup(mut db, "offer-1")? else { fail contract.Problem { kind: "missing.receipt" } }
+        assert stored_op.authority == CHANGED && stored_op.receipt.revision == "2"
+        assert event(mut db, "offer-1", false)?.is_some() && event(mut db, "offer-1", true)?.is_some()
+        execute(mut db, "DELETE FROM events WHERE op='save/offer-1'", [])?
+        execute(mut db, "UPDATE campaign SET events='1'", [])?
+        assert (try load(mut db)).is_err()
+    }
+}
+
+test "damaged policy, offer payload, lifecycle or authority is quarantined on independent admission" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-storage-")?
+        defer tmp.close()?
+        let cases: Vec<str> = [
+            "UPDATE campaign SET restricted='0'", "UPDATE campaign SET policy='01'",
+            "UPDATE campaign SET policy='4'", "DELETE FROM events",
+            "UPDATE offers SET payload='{}'", "DELETE FROM offers",
+            "UPDATE events SET entry='{}'", "UPDATE offers SET op='other'",
+            "UPDATE receipts SET authority=''", "UPDATE receipts SET accepted='1'",
+        ]
+        for i in 0..cases.len() {
+            let path = std.sys.Fs.resolve(tmp.join("case-$i.db")?)?
+            create(path, "test", "epoch")?
+            {
+                let db = open(path, "test", "epoch")?
+                defer close(move db)?
+                let _ = pending_offer(mut db)?
+                assert set_restricted(mut db, true)? == "2"
+                assert set_restricted(mut db, true)? == "3"
+                assert load(mut db)?.restricted
+                execute(mut db, cases[i], [])?
+            }
+            let before = std.sys.Fs.read(path)?
+            assert (try inspect(path, "test", "epoch")).is_err()
+            assert before == std.sys.Fs.read(path)?
+        }
+    }
+}
+
+test "quota counts complete payload bytes, authors and the campaign limit" {
+    let quota = Quota {}
+    assert (try reserve_offer(mut quota, "a", 262145)).is_err()
+    for _ in 0..16 { reserve_offer(mut quota, "a", 262144)? }
+    assert (try reserve_offer(mut quota, "a", 1)).is_err()
+    for _ in 0..16 { reserve_offer(mut quota, "b", 262144)? }
+    assert (try reserve_offer(mut quota, "c", 1)).is_err()
+    let empty = Quota {}
+    for i in 0..64 { reserve_offer(mut empty, "$i", 1)? }
+    assert (try reserve_offer(mut empty, "other", 1)).is_err()
+}
+
+test "a full private inbox rejects excess offers but still permits replacement and closure" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("cgm-inbox-")?
+        defer tmp.close()?
+        let path = std.sys.Fs.resolve(tmp.join("campaign.db")?)?
+        create(path, "test", "epoch")?
+        let db = open(path, "test", "epoch")?
+        defer close(move db)?
+        save(mut db, sample(contract.Row { id: "npc:hero" }, "{}", 1, "epoch"), 0)?
+        for i in 0..64 {
+            let entry = Event { key: "k-$i", offer: "o-$i", author: "a-${i / 16}", ..offered("{}") }
+            submit(mut db, entry, "{}")?
+        }
+        let full = load(mut db)?
+        assert full.offers.len() == 64 && full.head == 1 && full.journal.len() == 1
+        begin(mut db)?
+        let .Err(limit) = try transition(mut db, offered("{}"), "{}") else { fail contract.Problem { kind: "missing.limit" } }
+        assert limit.kind == "limit.exceeded"
+        finish(mut db, false)?
+        assert load(mut db)? == full
+        let replace = Event { key: "replace", offer: "o-0", author: "a-0", version: "2", ..offered("{}") }
+        submit(mut db, replace, "{}")?
+        let close_item = Event { key: "reject", outcome: "rejected", ..replace }
+        submit(mut db, close_item, "")?
+        assert load(mut db)?.offers.len() == 63
+        assert latest_event(mut db, "o-0")? == .Some(close_item.clone())
+        begin(mut db)?
+        transition(mut db, offered("{}"), "{}")?
+        assert (try transition(mut db, offered("{}"), "{}")).is_err()
+        assert (try finish(mut db, true)).is_err()
+        assert event(mut db, "offer-1", false)?.is_none()
+        assert load(mut db)?.offers.len() == 63
+    }
+}

@@ -1,0 +1,415 @@
+namespace maps;
+
+@derive(std.Json, std.Eq)
+@std.Json(deny_unknown_fields: true)
+pub struct ArtEdit {
+    pub campaign: str,
+    pub epoch: str,
+    pub key: str,
+    pub actor: str = "unknown",
+    pub expected: Map<str, str> = Map.new(),
+    pub id: str,
+    pub map: str = "",
+    pub parent: str = "",
+    pub after: str = "",
+    pub name: str = "",
+    pub kind: str = "",
+    pub children: Vec<str> = [],
+    pub source: str = "",
+    pub x: u64 = 0,
+    pub y: u64 = 0,
+    pub digest: str = "",
+    pub width: u64 = 0,
+    pub height: u64 = 0,
+    pub eligible: bool = false,
+}
+
+pub fn art_method(method: str) -> bool {
+    method.starts_with("layer.") || method.starts_with("placement.") ||
+        method == "source.import" || method == "source.reimport" || method == "art.eligibility"
+}
+
+priv fn put_art<T: std.Json>(mut edit: contract.Edit, id: str, value: T) {
+    edit.rows.push(contract.Put { id: id.clone(), body: std.json.encode(value) })
+}
+
+priv fn detach_art(mut edit: contract.Edit, id: str) {
+    edit.rows.push(contract.Put { id: id.clone(), body: "null" })
+}
+
+priv fn fresh_art(rows: Map<str, contract.Row>, id: str, prefix: str) fails { contract.Problem } {
+    if !id.starts_with(prefix) || id.len() == prefix.len() || id.len() > prefix.len() + 64 || rows.contains(id) {
+        fail invalid()
+    }
+    for i in prefix.len()..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_digit(c) && !std.text.is_ascii_lower(c) && !(c >= 'A' && c <= 'Z') && c != '-' && c != '_' {
+            fail invalid()
+        }
+    }
+}
+
+priv fn owner_of(tree: Tree, id: str) -> str fails { contract.Problem } {
+    tree.parents.get(id) catch { NotFound {} => fail invalid() }
+}
+
+priv fn child_ids(tree: Tree, parent: str) -> Vec<str> fails { contract.Problem } {
+    if parent.is_empty() { return tree.root.children.clone() }
+    let .Some(item) = tree.layers.get_view(parent) else { fail invalid() }
+    item.children.clone()
+}
+
+priv fn child_index(ids: Vec<str>, id: str) -> u64 fails { contract.Problem } {
+    for i in 0..ids.len() {
+        if ids[i] == id { return i }
+    }
+    fail invalid()
+}
+
+priv fn set_children(mut edit: contract.Edit, tree: Tree, parent: str, move ids: Vec<str>) fails { contract.Problem } {
+    if parent.is_empty() {
+        let id = stack_id(tree.root.map)
+        if ids.is_empty() { detach_art(mut edit, id) }
+        else { put_art(mut edit, id, Stack { map: tree.root.map.clone(), children: move ids }) }
+    } else {
+        let item = tree.layers.get(parent) catch { NotFound {} => fail invalid() }
+        item.children = move ids
+        put_art(mut edit, parent, item)
+    }
+}
+
+priv fn replace_children(mut edit: contract.Edit, tree: Tree, parent: str, first: u64, count: u64,
+    insert: Vec<str>) fails { contract.Problem } {
+    let ids = child_ids(tree, parent)?
+    if first > ids.len() || count > ids.len() - first { fail invalid() }
+    let changed = ids.slice(0, first)
+    for id in insert { changed.push(id.clone()) }
+    for i in first + count..ids.len() { changed.push(ids[i].clone()) }
+    set_children(mut edit, tree, parent, move changed)?
+}
+
+priv fn remove_child(mut edit: contract.Edit, tree: Tree, id: str) fails { contract.Problem } {
+    let parent = owner_of(tree, id)?
+    let first = child_index(child_ids(tree, parent)?, id)?
+    replace_children(mut edit, tree, parent, first, 1, [])?
+}
+
+priv fn source_guard(rows: Map<str, contract.Row>, mut edit: contract.Edit, id: str) -> Source fails { contract.Problem } {
+    if !id.starts_with("source:") { fail invalid() }
+    let source = art_body<Source>(rows, id)?
+    capture_art(rows, mut edit.expected, id)
+    source
+}
+
+priv fn source_change(rows: Map<str, contract.Row>, method: str, cmd: ArtEdit, mut edit: contract.Edit)
+    fails { contract.Problem } {
+    if method == "art.eligibility" {
+        let source = source_guard(rows, mut edit, cmd.id)?
+        if source.eligible == cmd.eligible { fail invalid() }
+        source.eligible = cmd.eligible
+        put_art(mut edit, cmd.id, source)
+        return
+    }
+    fresh_art(rows, cmd.id, "source:")?
+    if method == "source.reimport" { let _ = source_guard(rows, mut edit, cmd.source)? }
+    let source = Source { digest: cmd.digest.clone(), width: cmd.width, height: cmd.height, previous: cmd.source.clone() }
+    check_source(source)?
+    put_art(mut edit, cmd.id, source)
+}
+
+/// Source authorization for a copy is independent of the other users of
+/// the same digest, including another placement on the same leaf.
+priv fn copy_at(rows: Map<str, contract.Row>, tree: Tree, id: str, mut edit: contract.Edit, inspect: bool)
+    -> Placement fails { contract.Problem } {
+    let placed = tree.placements.get(id) catch { NotFound {} => fail invalid() }
+    path(rows, tree, owner_of(tree, id)?, mut edit.expected, !inspect, inspect)?
+    capture_art(rows, mut edit.expected, id)
+    let _ = source_guard(rows, mut edit, placed.source)?
+    placed
+}
+
+priv fn insert_copy(rows: Map<str, contract.Row>, tree: Tree, cmd: ArtEdit, mut edit: contract.Edit)
+    fails { contract.Problem } {
+    let .Some(layer) = tree.layers.get_view(cmd.parent) else { fail invalid() }
+    if layer.kind != "artwork" { fail invalid() }
+    path(rows, tree, cmd.parent, mut edit.expected, true, false)?
+    replace_children(mut edit, tree, cmd.parent, 0, 0, [cmd.id.clone()])?
+}
+
+priv fn placement_change(rows: Map<str, contract.Row>, tree: Tree, method: str, cmd: ArtEdit,
+    mut edit: contract.Edit) fails { contract.Problem } {
+    let m = geometry(rows, cmd.map)?
+    if method == "placement.place" || method == "placement.duplicate" {
+        fresh_art(rows, cmd.id, "placement:")?
+        let source = if method == "placement.place" { cmd.source.clone() }
+            else { copy_at(rows, tree, cmd.source, mut edit, false)?.source }
+        let item = source_guard(rows, mut edit, source)?
+        in_canvas(m, item, cmd.x, cmd.y)?
+        insert_copy(rows, tree, cmd, mut edit)?
+        put_art(mut edit, cmd.id, Placement { source, x: cmd.x, y: cmd.y })
+        return
+    }
+    let placed = copy_at(rows, tree, cmd.id, mut edit, method == "art.eligibility")?
+    if method == "placement.detach" {
+        remove_child(mut edit, tree, cmd.id)?
+        detach_art(mut edit, cmd.id)
+        return
+    }
+    if method == "placement.transfer" {
+        if cmd.parent == owner_of(tree, cmd.id)? { fail invalid() }
+        insert_copy(rows, tree, cmd, mut edit)?
+        remove_child(mut edit, tree, cmd.id)?
+    } else if method == "placement.adopt" {
+        if cmd.source == placed.source { fail invalid() }
+        placed.source = cmd.source.clone()
+    } else if method == "placement.move" {
+        if cmd.x == placed.x && cmd.y == placed.y { fail invalid() }
+        placed.x = cmd.x
+        placed.y = cmd.y
+    } else if method != "art.eligibility" || cmd.eligible == placed.eligible {
+        fail invalid()
+    }
+    let source = source_guard(rows, mut edit, placed.source)?
+    in_canvas(m, source, placed.x, placed.y)?
+    placed.eligible = cmd.eligible
+    put_art(mut edit, cmd.id, placed)
+}
+
+/// Validate all carried descendants even though only the parent orders
+/// are written. Locked siblings may be passed, never carried.
+priv fn movable(rows: Map<str, contract.Row>, tree: Tree, id: str, mut edit: contract.Edit)
+    fails { contract.Problem } {
+    let .Some(item) = tree.layers.get_view(id) else { fail invalid() }
+    if item.locked { fail blocked() }
+    capture_art(rows, mut edit.expected, id)
+    if item.kind == "group" {
+        for child in item.children {
+            let nested = child.clone()
+            movable(rows, tree, nested, mut edit)?
+        }
+    }
+}
+
+priv fn insert_layer(rows: Map<str, contract.Row>, tree: Tree, cmd: ArtEdit, parent: str, reorder: bool,
+    mut edit: contract.Edit) fails { contract.Problem } {
+    path(rows, tree, parent, mut edit.expected, false, false)?
+    let cursor = parent.clone()
+    while !cursor.is_empty() {
+        if cursor == cmd.id { fail invalid() }
+        cursor = owner_of(tree, cursor)?
+    }
+    if !parent.is_empty() {
+        let .Some(dest) = tree.layers.get_view(parent) else { fail invalid() }
+        if dest.kind != "group" { fail invalid() }
+    }
+    let ids = child_ids(tree, parent)?
+    let remaining: Vec<str> = []
+    for id in ids {
+        if !reorder || id != cmd.id { remaining.push(id.clone()) }
+    }
+    let first: u64 = 0
+    if !cmd.after.is_empty() {
+        first = child_index(remaining, cmd.after)? + 1
+        capture_art(rows, mut edit.expected, cmd.after)
+    }
+    let next = remaining.slice(0, first)
+    next.push(cmd.id.clone())
+    for i in first..remaining.len() { next.push(remaining[i].clone()) }
+    if next == ids { fail invalid() }
+    set_children(mut edit, tree, parent, move next)?
+}
+
+priv fn new_layer(rows: Map<str, contract.Row>, tree: Tree, method: str, cmd: ArtEdit,
+    mut edit: contract.Edit) fails { contract.Problem } {
+    fresh_art(rows, cmd.id, "layer:")?
+    check_name(cmd.name)?
+    if tree.layers.len() >= 128 || cmd.id.len() > 64 { fail limit() }
+    let item = Layer { map: cmd.map.clone(), name: cmd.name.clone(), kind: cmd.kind.clone() }
+    if method == "layer.group" {
+        if cmd.children.is_empty() { fail invalid() }
+        let parent = owner_of(tree, cmd.children[0])?
+        path(rows, tree, parent, mut edit.expected, false, false)?
+        let siblings = child_ids(tree, parent)?
+        let first = child_index(siblings, cmd.children[0])?
+        if cmd.children.len() > siblings.len() - first { fail invalid() }
+        for i in 0..cmd.children.len() {
+            if siblings[first + i] != cmd.children[i] { fail invalid() }
+            movable(rows, tree, cmd.children[i], mut edit)?
+        }
+        item.kind = "group"
+        item.children = cmd.children.clone()
+        replace_children(mut edit, tree, parent, first, item.children.len(), [cmd.id.clone()])?
+    } else {
+        if item.kind != "group" && item.kind != "artwork" && item.kind != "terrain" { fail invalid() }
+        insert_layer(rows, tree, cmd, cmd.parent, false, mut edit)?
+    }
+    put_art(mut edit, cmd.id, item)
+}
+
+priv fn terrain_clearance(rows: Map<str, contract.Row>, id: str, eligible: bool, mut edit: contract.Edit)
+    fails { contract.Problem } {
+    let parts = tiles(rows, id)?
+    if eligible && parts.is_empty() { fail invalid() }
+    for tile in parts {
+        capture_art(rows, mut edit.expected, tile_id(id, tile.x, tile.y))
+        for source in tile.sources {
+            let item = source_guard(rows, mut edit, source)?
+            if eligible && !item.eligible { fail blocked() }
+        }
+    }
+}
+
+priv fn layer_change(rows: Map<str, contract.Row>, tree: Tree, method: str, cmd: ArtEdit, mut edit: contract.Edit)
+    fails { contract.Problem } {
+    if method == "layer.create" || method == "layer.group" {
+        new_layer(rows, tree, method, cmd, mut edit)?
+        return
+    }
+    let item = tree.layers.get(cmd.id) catch { NotFound {} => fail invalid() }
+    let parent = owner_of(tree, cmd.id)?
+    let visibility = method == "layer.show" || method == "layer.hide"
+    path(rows, tree, parent, mut edit.expected, false, visibility || method == "art.eligibility")?
+    if item.locked && !visibility && method != "layer.unlock" && method != "art.eligibility" { fail blocked() }
+    if method == "layer.remove" || method == "layer.ungroup" {
+        if method == "layer.remove" {
+            if !item.children.is_empty() || (item.kind == "terrain" && !tiles(rows, cmd.id)?.is_empty()) {
+                fail blocked()
+            }
+            remove_child(mut edit, tree, cmd.id)?
+        } else {
+            if item.kind != "group" || item.children.is_empty() { fail invalid() }
+            movable(rows, tree, cmd.id, mut edit)?
+            let first = child_index(child_ids(tree, parent)?, cmd.id)?
+            replace_children(mut edit, tree, parent, first, 1, item.children)?
+        }
+        detach_art(mut edit, cmd.id)
+        return
+    }
+    if method == "layer.reparent" || method == "layer.reorder" {
+        movable(rows, tree, cmd.id, mut edit)?
+        // Order is stored in the parent. Also version the moved identity
+        // so an inverse retains its exact target even for adjacent swaps.
+        put_art(mut edit, cmd.id, item)
+        if method == "layer.reparent" {
+            if parent == cmd.parent { fail invalid() }
+            insert_layer(rows, tree, cmd, cmd.parent, false, mut edit)?
+            remove_child(mut edit, tree, cmd.id)?
+        } else {
+            insert_layer(rows, tree, cmd, parent, true, mut edit)?
+        }
+        return
+    }
+    if visibility {
+        if item.shown == (method == "layer.show") { fail invalid() }
+        item.shown = !item.shown
+    } else if method == "layer.lock" || method == "layer.unlock" {
+        if item.locked == (method == "layer.lock") { fail invalid() }
+        item.locked = !item.locked
+    } else if method == "layer.rename" {
+        check_name(cmd.name)?
+        if item.name == cmd.name { fail invalid() }
+        item.name = cmd.name.clone()
+    } else if method == "art.eligibility" && item.kind == "terrain" && cmd.eligible != item.eligible {
+        terrain_clearance(rows, cmd.id, cmd.eligible, mut edit)?
+        item.eligible = cmd.eligible
+    } else {
+        fail invalid()
+    }
+    put_art(mut edit, cmd.id, item)
+}
+
+priv fn coordinate_method(method: str) -> bool {
+    method == "placement.place" || method == "placement.duplicate" || method == "placement.move"
+}
+
+priv fn art_fields(method: str, cmd: ArtEdit) fails { contract.Problem } {
+    let admission = method == "source.import" || method == "source.reimport"
+    let place = method == "placement.place" || method == "placement.duplicate"
+    let create = method == "layer.create"
+    let moving = create || method == "layer.reparent"
+    let source = admission || (method == "art.eligibility" && cmd.id.starts_with("source:"))
+    if !art_method(method) || source != cmd.map.is_empty() ||
+        (!source && !cmd.map.starts_with("map:")) ||
+        (!cmd.parent.is_empty() && !(moving || place || method == "placement.transfer")) ||
+        (!cmd.after.is_empty() && !(moving || method == "layer.reorder")) ||
+        (!cmd.name.is_empty() && !(create || method == "layer.rename" || method == "layer.group")) ||
+        (!cmd.kind.is_empty() && !create) || (!cmd.children.is_empty() && method != "layer.group") ||
+        (!cmd.source.is_empty() && !(place || method == "placement.adopt" || method == "source.reimport")) ||
+        ((cmd.x != 0 || cmd.y != 0) && !coordinate_method(method)) ||
+        ((!cmd.digest.is_empty() || cmd.width != 0 || cmd.height != 0) && !admission) ||
+        (cmd.eligible && method != "art.eligibility") {
+        fail invalid()
+    }
+}
+
+priv fn art_plan(method: str, cmd: ArtEdit, rows: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    art_fields(method, cmd)?
+    let edit = contract.Edit { campaign: cmd.campaign.clone(), epoch: cmd.epoch.clone(), key: cmd.key.clone(),
+        actor: cmd.actor.clone(), expected: Map.new(), rows: [] }
+    capture_art(rows, mut edit.expected, cmd.id)
+    if cmd.map.is_empty() {
+        source_change(rows, method, cmd, mut edit)?
+    } else {
+        let m = geometry(rows, cmd.map)?
+        art_bounds(m.width, m.height)?
+        let stack = tree(rows, cmd.map)?
+        if method.starts_with("placement.") || (method == "art.eligibility" && cmd.id.starts_with("placement:")) {
+            placement_change(rows, stack, method, cmd, mut edit)?
+        } else {
+            layer_change(rows, stack, method, cmd, mut edit)?
+        }
+    }
+    edit
+}
+
+/// The submitting client captures this once from its original draft.
+pub fn art_guards(method: str, cmd: ArtEdit, rows: Map<str, contract.Row>) -> Map<str, str> fails { contract.Problem } {
+    art_plan(method, cmd, rows)?.expected
+}
+
+/// Check advertised versions first, so a deleted or newly locked parent
+/// still reports the conflict. Then require the exact recomputed read set.
+pub fn art_edit(method: str, raw: str, rows: Map<str, contract.Row>) -> contract.Edit fails { contract.Problem } {
+    let cmd = decode<ArtEdit>(raw)?
+    envelope(cmd.campaign, cmd.epoch, cmd.key, cmd.actor)?
+    let params = std.json.Cursor.new(raw)
+    if coordinate_method(method) {
+        let _ = params.field("x") catch { std.json.Bad { .. } => fail invalid() }
+        let _ = params.field("y") catch { std.json.Bad { .. } => fail invalid() }
+    }
+    if method == "art.eligibility" {
+        let _ = params.field("eligible") catch { std.json.Bad { .. } => fail invalid() }
+    }
+    let conflict = contract.Problem { kind: "conflict.version" }
+    for id in cmd.expected.keys_view() {
+        let .Some(version) = cmd.expected.get_view(id) else { fail invalid() }
+        let _ = contract.version(version)?
+        let current = if rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+        if current != version { conflict.current.insert(id.clone(), current) }
+    }
+    if !conflict.current.is_empty() { fail conflict }
+    let edit = art_plan(method, cmd, rows)?
+    if edit.expected != cmd.expected { fail invalid() }
+    edit
+}
+
+/// A content reversal restores saved coordinates or pixels with a fresh
+/// version. It cannot reinstate a clearance issued on the old version.
+pub fn privatize_reversal(mut edit: contract.Edit) fails { contract.Problem } {
+    let stroke = false
+    for put in edit.rows {
+        if put.id.starts_with("tile:") { stroke = true }
+    }
+    for put in mut edit.rows {
+        if put.body == "null" { continue }
+        if put.id.starts_with("placement:") {
+            let placed = decode<Placement>(put.body)?
+            placed.eligible = false
+            put.body = std.json.encode(placed)
+        } else if stroke && put.id.starts_with("layer:") {
+            let item = decode<Layer>(put.body)?
+            item.eligible = false
+            put.body = std.json.encode(item)
+        }
+    }
+}

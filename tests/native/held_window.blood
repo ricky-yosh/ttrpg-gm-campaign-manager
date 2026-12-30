@@ -1,0 +1,87 @@
+namespace trial;
+
+// Only the two explicitly reviewed publications may reach the receiver.
+// The three private checkpoints are identified by real renewals, in order:
+// after reviewing A, after privately editing with B approved, after re-review.
+priv fn held_frames(events: Vec<J>, leases: J) needs { OS } {
+    assert events.len() >= 19 && leases.len() == 3
+    let generation = events[0].get("value").text("generation")
+    assert generation.len() == 32 && lowercase_hex(generation)
+    let deadline = events[0].get("value").num("deadline")
+    assert deadline > 0 && events[0] == wire(lease(generation,deadline).s("route",display_route()))
+    let i = check_ready(events,generation,1)
+    let phase: u64 = 0
+    while i + 1 < events.len() {
+        let packet = events[i].get("value")
+        if packet.has("pixels") {
+            if phase == 1 {
+                i = check_delivery(events,generation,i,plane(A,1))
+                phase = 2
+            } else {
+                assert phase == 6
+                i = check_delivery(events,generation,i,plane(B,2))
+                phase = 7
+            }
+        } else if packet.has("fence") {
+            if phase == 2 {
+                i = check_fence(events,i,1,fence_reply(generation,"pause",1,1,frame_digest(A)),false)
+                phase = 3
+            } else {
+                assert phase == 4
+                i = check_fence(events,i,1,fence_reply(generation,"blank",2,0,""),true)
+                phase = 5
+            }
+        } else {
+            let next = packet.num("deadline")
+            assert next > deadline && events[i] == wire(lease(generation,next))
+            deadline = next
+            if deadline == leases.at(0).int() { assert phase == 0; phase = 1 }
+            if deadline == leases.at(1).int() { assert phase == 3; phase = 4 }
+            if deadline == leases.at(2).int() { assert phase == 5; phase = 6 }
+            i += 1
+        }
+    }
+    assert phase == 7 && i+1 == events.len() && events[i] == blank_event()
+}
+
+priv fn held_window_trial(root: str, style: bool) needs { OS, std.sys.Fs, std.sys.Env } {
+    assert std.os.linux()
+    // The fixture GM approves two synthetic public sources. Close that
+    // owner completely before starting the real mounted GM on the same synthetic package.
+    let t = start_trial(root,.Lab,false)
+    assert t.clue().text("revision") == "1"
+    let ford = obj().put("map:ford",extent(300,200).s("name","Ford"))
+        .put("pin:mill",point(60,80).s("map","map:ford").s("label","Mill"))
+    assert t.cli("campaign.edit",seed_edit(t.binding,"ford",ford)).text("revision") == "2"
+    let before = t.snapshot()
+    assert t.stop().is_empty()
+    t.window_probe = true
+    t.launch()
+    assert t.snapshot() == before
+    t.attach_receiver()
+    assert t.control.get(if style { "window.style" } else { "window.hold" }) == obj()
+    let movePin = mutation(t.binding,"move",guards(["pin:mill","map:ford"],"2"))
+        .s("actor","agent").s("id","pin:mill").s("map","map:ford").merge(point(180,120))
+    let receipt = t.cli("pin.move",movePin)
+    assert receipt.text("revision") == "3" && receipt.yes("undoable")
+    let leases = t.control.get("window.republish")
+    held_frames(t.blank(),leases)
+    event("window-review-leases",leases)
+    if style {
+        for step in ["control","shared","instance","local","pin"] {
+            let rev = if step == "pin" { "3" } else { "2" }
+            let item = obj().s("frame","style-$step").s("revision",rev).n("pixelWidth",1180).n("pixelHeight",760)
+            event("gm-interaction",gm_frame(item))
+        }
+    }
+    let final = t.snapshot()
+    let pin = before.get("pin:mill")
+    let moved = pin.s("version","3").put("body",pin.get("body").merge(point(180,120)))
+    assert final == before.put("pin:mill",moved)
+    assert t.stop().is_empty()
+    t.window_probe = false
+    t.mode = .Release
+    t.launch()
+    assert t.snapshot() == final
+    assert t.stop().is_empty()
+}

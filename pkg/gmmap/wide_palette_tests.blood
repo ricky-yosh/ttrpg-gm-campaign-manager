@@ -1,0 +1,77 @@
+namespace gmmap;
+
+test "J2-U.7 wide Map reserves the painted rail including its new gaps and keeps More accessible" {
+    let f = watermill()?
+    let _ = art_action(mut f, .Select("layer:paint"))?
+    let scene = ui.Scene.open<Msg>(2048, 1500.0, 850.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    configure(mut f.s, gmstyle.sea_glass(gmstyle.Preferences {}), 1500.0, 850.0)
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    let root = ui.key("panel")
+    let tools = root.child("dock").child("tools")
+    let more = tools.child("more")
+    let .Some(bar) = scene.rect_of(tools) else { fail invalid() }
+    assert bar == ui.Rect.new(436.0, 768.0, 628.0, 68.0)
+    assert bar == tool_rect(f.s) && zoom_rect(f.s).right() < bar.x
+    let .Some(first) = scene.rect_of(tools.child("Move").child("action")) else { fail invalid() }
+    let .Some(last) = scene.rect_of(more) else { fail invalid() }
+    assert first.w == 56.0 && first.x == bar.x + PAD && last.right() == bar.right() - PAD
+    let gap = live_event(.Move, first.right() + 12.0, first.y + 4.0)
+    assert over_control(f.s, f.c, gap)
+    let pan = tools.child("Pan").child("action")
+    press_control(mut scene, mut f, pan)?
+    let .Some(selected) = scene.a11y.node(pan) else { fail invalid() }
+    assert f.s.tool == .Pan && (selected.flags & ui.SELECTED) != 0
+    assert scene.rect_of(tools.child("Pan").child("mark")).is_some()
+    press_control(mut scene, mut f, more)?
+    let options = root.child("inspector").child("options")
+    let .Some(sheet) = scene.rect_of(options) else { fail invalid() }
+    assert sheet.bottom() < bar.y && sheet == sheet_rect(f.s)
+    let .Some(opened) = scene.a11y.node(more) else { fail invalid() }
+    assert f.s.more && f.s.tool == .Pan && (opened.flags & ui.EXPANDED) != 0
+    let terrain = options.child("picker").child("terrain")
+    reveal(mut scene, mut f, options, terrain)?
+    press_control(mut scene, mut f, terrain)?
+    assert f.s.tool == .Paint && f.s.layers.pane == .Brush && !f.s.more
+    let .Some(previous) = scene.a11y.node(pan) else { fail invalid() }
+    assert (previous.flags & ui.SELECTED) == 0 && scene.rect_of(tools.child("Pan").child("mark")).is_none()
+    assert scene.rect_of(more) == .Some(last)
+    assert scene.rect_of(more.child("mark")).is_some()
+    let .Some(icon) = scene.rect_of(more.child("glyph").child("icon")) else { fail invalid() }
+    let .Some(dots) = scene.rect_of(more.child("glyph").child("more")) else { fail invalid() }
+    assert icon.y >= last.y && icon.bottom() <= dots.y && dots.bottom() <= last.bottom()
+    let .Some(button) = scene.a11y.node(more) else { fail invalid() }
+    assert button.role is .Button && (button.flags & ui.EXPANDED) == 0 && (button.flags & ui.SELECTED) != 0
+    assert scene.a11y.speak(more).contains("More map tools") && scene.a11y.speak(more).contains("Paint active")
+    press_control(mut scene, mut f, more)?
+    let .Some(menu) = scene.a11y.node(more) else { fail invalid() }
+    assert f.s.more && f.s.tool == .Paint && (menu.flags & ui.EXPANDED) != 0 && (menu.flags & ui.SELECTED) != 0
+    event(mut scene, mut f, .Focus(more))
+    event(mut scene, mut f, .Key { key: .Space })
+    assert scene.focused() == more
+    assert !f.s.more && f.s.tool == .Paint
+    let brush = options.child("layers").child("brush")
+    press_control(mut scene, mut f, brush.child("Erase"))?
+    assert f.s.tool == .Erase && scene.a11y.speak(more).contains("Erase active")
+    assert scene.rect_of(more.child("glyph").child("icon")) == .Some(icon)
+    let _ = art_action(mut f, .Select("layer:mill"))?
+    // Out-of-band layer selection must be applied before observing Rune.
+    scene.invalidate()
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+    assert f.s.tool == .Artwork && scene.a11y.speak(more).contains("Artwork active")
+    assert scene.rect_of(more.child("glyph").child("icon")) == .Some(icon)
+}
+
+test "J2-U.7 Map rail sizing follows usable pane dimensions and orientation" {
+    let f = fixture()?
+    let theme = gmstyle.sea_glass(gmstyle.Preferences {})
+    configure(mut f.s, theme, 1280.0, 720.0)
+    assert tool_rect(f.s).w == 508.0
+    configure(mut f.s, theme, 1500.0, 480.0)
+    assert tool_rect(f.s).w == 314.0
+    configure(mut f.s, theme, 1500.0, 850.0)
+    f.s.vertical = true
+    assert tool_rect(f.s).h == 314.0 && tool_rect(f.s).w == 48.0
+}

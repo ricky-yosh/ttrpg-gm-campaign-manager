@@ -1,0 +1,75 @@
+namespace trial;
+
+priv fn repeat_fault(root: str, kind: str, reduced: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let first = fault_attempt(root,"repeat-1",kind,reduced,true)
+    assert first.get("failure") == fault_signature(kind)
+    assert fault_attempt(root,"repeat-2",kind,reduced,true) == first
+    let clean = fault_attempt(root,"control",kind,reduced,false)
+    assert clean.get("failure").value.is_null()
+    obj().put("planted",first).put("clean",clean)
+}
+
+priv fn check_fault(kind: str, witness: J) {
+    let original = witness.get("original")
+    let reduced = witness.get("reduced")
+    assert original == fault_plan(kind).get("original") && decode_fault(kind,original).is_some()
+    assert reduced.num("seed") == original.num("seed") && decode_fault(kind,reduced) == .Some(fault_core(kind))
+    assert original.get("actions").len() > reduced.get("actions").len()
+    assert witness.num("accepted") > 0 && witness.num("steps") <= SHRINK_BOUND && !witness.yes("exhausted")
+    assert witness.get("first").get("failure") == fault_signature(kind)
+    assert witness.get("first").get("trace").len() == original.get("actions").len()
+    let replay = witness.get("normalized")
+    assert replay.get("planted").get("failure") == fault_signature(kind)
+    assert replay.get("clean").get("failure").value.is_null()
+    for build in ["clean","planted"] {
+        let trace = replay.get(build).get("trace")
+        assert trace.len() == reduced.get("actions").len()
+        for i in 0..trace.len() {
+            assert trace.at(i).text("action") == reduced.get("actions").at(i).text("action")
+        }
+    }
+}
+
+priv fn shrink_fault(root: str, kind: str, plan: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let original = plan.get("original")
+    let seed = original.num("seed")
+    let tape = std.tape.fresh(seed)
+    let .Some(steps) = fault_walk(mut tape,kind) else { assert false; return J {} }
+    assert original == fault_record(kind,seed,tape,steps)
+    let first = fault_attempt(root,"original",kind,original,true)
+    assert first.get("failure") == fault_signature(kind)
+    let cursor = std.tape.ShrinkCursor.new(move tape,SHRINK_BOUND)
+    let tried: u64 = 0
+    let rejected: u64 = 0
+    while cursor.next_candidate() is .Some(candidate) {
+        let consumed = std.Tape.replaying_strict(candidate.draws)
+        let .Some(path) = fault_walk(mut consumed,kind) else {
+            rejected += 1
+            cursor.record_reject()
+            continue
+        }
+        let saved = fault_record(kind,seed,consumed,path)
+        tried += 1
+        let result = fault_attempt(root,"shrink-$tried",kind,saved,true)
+        if result.get("failure") == first.get("failure") {
+            let _ = cursor.record_tape(move consumed)
+        } else { cursor.record_reject() }
+    }
+    let stats = cursor.stats()
+    assert stats.accepted > 0 && stats.steps <= SHRINK_BOUND && !stats.exhausted
+    let best = std.Tape.replaying_strict(cursor.best().draws)
+    let .Some(path) = fault_walk(mut best,kind) else { assert false; return J {} }
+    assert path == fault_core(kind) && path.len() < steps.len()
+    let reduced = fault_record(kind,seed,best,path)
+    let paired = repeat_fault(root,kind,reduced)
+    obj().put("original",original).put("reduced",reduced).put("first",first).put("normalized",paired)
+        .n("attempts",tried).n("rejectedDraws",rejected).n("steps",stats.steps)
+        .n("accepted",stats.accepted).put("exhausted",flag(stats.exhausted))
+}
+
+priv fn replay_fault(root: str, kind: str, saved: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    check_fault(kind,saved)
+    assert fault_attempt(root,"original",kind,saved.get("original"),true) == saved.get("first")
+    assert repeat_fault(root,kind,saved.get("reduced")) == saved.get("normalized")
+    saved.clone()
+}

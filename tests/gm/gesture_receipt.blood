@@ -1,0 +1,40 @@
+namespace gmdata;
+
+// Only staged inside the disposable mounted GM. A terminal operation
+// has no other in-flight data call. Read on its existing bound worker,
+// never through an ordinary peer or an exported proof.
+priv fn bound_receipt(mut link: Link, c: client.State, key: str) -> Found fails { contract.Problem } {
+    if !ready(link,c) || link.state.refresh || key.is_empty() { fail problem("gesture.busy") }
+    let request = Work {
+        generation: link.state.binding.connection, method: "receipt.get",
+        params: std.json.encode(Lookup { key: key.clone() }),
+    }
+    if link.input.try_send(move request).is_err() { fail problem("gesture.send") }
+    let .Ok(response) = link.output.recv_timeout(1000000000) else { fail problem("gesture.lookup") }
+    if response.generation != link.state.binding.connection || response.method != "receipt.get" ||
+        !response.error.is_empty() { fail problem("gesture.unbound") }
+    decode<Found>(response.value)?
+}
+
+pub fn group_receipt(mut link: Link, c: client.State, key: str) fails { contract.Problem } {
+    let found = bound_receipt(mut link,c,key)?
+    let .Some(saved) = found.receipt else { fail problem("probe.group-missing") }
+    if saved.key != key || !saved.undoable || saved.revision != "2" || saved.versions.len() != 6 {
+        fail problem("probe.group-receipt")
+    }
+    for id in ["note:gm1","affiliation:river","item:gm1","linkssession:twelve","members:watch","linksitem:gm1"] {
+        if saved.versions.lookup(id) != .Some("2") { fail problem("probe.group-version") }
+    }
+}
+
+pub fn gesture_receipt(mut link: Link, c: client.State, key: str, changed: bool, target: str)
+    fails { contract.Problem } {
+    let found = bound_receipt(mut link,c,key)?
+    if !changed {
+        if found.receipt.is_some() { fail problem("gesture.recorded") }
+        return
+    }
+    let .Some(saved) = found.receipt else { fail problem("gesture.missing") }
+    if saved.key != key || !saved.undoable || saved.revision != "3" || saved.versions.len() != 1 ||
+        saved.versions.lookup(target) != .Some("3") { fail problem("gesture.receipt") }
+}

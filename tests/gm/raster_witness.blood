@@ -1,0 +1,16 @@
+namespace ipc;
+
+// Only copied into the service test's lab owner. The inherited pipes
+// carry fixed synchronization tokens, never requests or campaign data.
+pub fn hold_brush() needs { Native } {
+    assert Native.write(1,"raster\n") == 7
+    let fds: Vec<i32> = [0]
+    let flags: Vec<u8> = [1]
+    assert Native.poll(fds,mut flags.items.slice_mut(0,1),10000) == 1 && (flags[0] & 1) != 0
+    let go: Vec<u8> = [0]
+    assert Native.read(0,mut go.items.slice_mut(0,1)) == 1 && go[0] == 43
+}
+
+pub fn brush_consumed() needs { Native } {
+    assert Native.write(1,"consumed\n") == 9
+}

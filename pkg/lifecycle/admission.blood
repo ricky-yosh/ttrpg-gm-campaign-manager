@@ -1,0 +1,116 @@
+namespace lifecycle
+
+priv fn corrupt() -> contract.Problem { contract.Problem { kind: "storage.corrupt" } }
+
+priv fn decode<T: std.Json>(body: str) -> T fails { contract.Problem } {
+    std.json.decode<T>(body) catch { _ => fail corrupt() }
+}
+
+// A v1 package can only contain the original record vocabulary. Reject even
+// tombstones and collection guards for newer kinds before copying its rows.
+priv fn native_v1(row: contract.Row) fails { contract.Problem } {
+    let id = row.id
+    let key = if id.starts_with("links") { id[5..id.len()].clone() } else { id.clone() }
+    if key.starts_with("stack:") || key.starts_with("layer:") || key.starts_with("placement:") ||
+        key.starts_with("source:") || key.starts_with("tile:") {
+        fail corrupt()
+    }
+    if row.body == "null" { return }
+    let body = std.json.Cursor.new(row.body)
+    if (try body.field("portrait")).is_ok() || (try body.field("publicPortrait")).is_ok() ||
+        (try body.field("publicAlias")).is_ok() { fail corrupt() }
+}
+
+/// Check bytes independently of the row and media inventories. Historical
+/// comparisons alone do not require a replaced image to survive reopening.
+pub fn media(path: str, row: contract.Row, mut sizes: Map<str, u64>) needs { vault.Native } fails { contract.Problem } {
+    required(path, row, mut sizes, false)?
+}
+
+priv fn required(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: bool) needs { vault.Native } fails { contract.Problem } {
+    if row.body == "null" { return }
+    if row.id.starts_with("map:") {
+        let map = decode<maps.MapRecord>(row.body)?
+        if map.image.is_empty() { return }
+        let bytes = vault.read(path, map.image)?
+        let source = artwork.inspect(bytes)?
+        if source.width != map.width || source.height != map.height || (flat && source.channels != 3) { fail corrupt() }
+        sizes.insert(map.image, bytes.len())
+    } else if row.id.starts_with("source:") {
+        let source = decode<maps.Source>(row.body)?
+        let bytes = vault.read(path, source.digest)?
+        artwork.validate(bytes, source.width, source.height)?
+        sizes.insert(source.digest, bytes.len())
+    } else if row.id.starts_with("tile:") {
+        let tile = decode<maps.Tile>(row.body)?
+        let bytes = vault.read(path, tile.digest)?
+        maps.validate_tile(tile, bytes)?
+        sizes.insert(tile.digest, bytes.len())
+    } else if row.id.starts_with("npc:") {
+        let portrait = decode<model.Prep>(row.body)?.portrait
+        if portrait.is_empty() { return }
+        let bytes = vault.read(path, portrait)?
+        let _ = artwork.inspect(bytes)?
+        sizes.insert(portrait, bytes.len())
+    }
+}
+
+// Check every retained grant description, including closed decisions whose
+// original proposal values were discarded. This never grants a new session.
+priv fn valid_decision(item: storage.Event) -> bool {
+    if (try model.validate_proposal_access(item.access, item.target)).is_err() { return false }
+    let scope = decode<model.ProposalAccess>(item.access) catch { contract.Problem { .. } => return false }
+    if item.outcome == "pending" { return scope.decider.is_empty() && item.excluded.is_empty() }
+    if scope.decider.is_empty() || (item.outcome == "withdrawn" && scope.decider != item.author) { return false }
+    if item.selected.len() + item.excluded.len() != scope.units.len() { return false }
+    for unit in scope.units {
+        if item.selected.contains(unit) == item.excluded.contains(unit) { return false }
+    }
+    true
+}
+
+priv fn pending(state: storage.State, offer: storage.Offer) fails { contract.Problem } {
+    let item = offer.event
+    model.validate_offer(offer.payload, item.author, item.target, item.change, state.campaign, state.epoch) {
+        raw => std.enc.hex_32(std.crypto.sha256(raw))
+    }?
+    let data = decode<model.Proposal>(offer.payload)?
+    if data.access != decode<model.ProposalAccess>(item.access)? { fail corrupt() }
+    for id in data.access.expected.keys_view() {
+        let expected = data.access.expected.get(id) ?? ""
+        if state.rows.get_view(id) is .Some(row) {
+            if contract.version(expected)? > contract.version(row.version)? { fail corrupt() }
+            if id == item.target && expected == row.version && row != data.base { fail corrupt() }
+        } else if expected != "0" { fail corrupt() }
+    }
+}
+
+// Terrain retains tile and texture bytes for both sides of the sync journal.
+// A replaced flat underlay remains an optional Activity comparison.
+priv fn historical(path: str, row: contract.Row, mut sizes: Map<str, u64>, flat: bool)
+    needs { vault.Native } fails { contract.Problem } {
+    if flat { native_v1(row)? }
+    let _ = model.links(row) catch { _ => fail corrupt() }
+    if row.id.starts_with("tile:") || row.id.starts_with("source:") {
+        required(path, row, mut sizes, flat) catch { _ => fail corrupt() }
+    }
+}
+
+pub fn validate(path: str, state: storage.State) needs { vault.Native } fails { contract.Problem } {
+    sync.admit(state.rows, sync.Limits {})?
+    model.validate(state.rows) catch { _ => fail corrupt() }
+    for offer in state.offers.values_view() {
+        pending(state, offer) catch { _ => fail corrupt() }
+    }
+    let sizes: Map<str, u64> = Map.new()
+    for row in state.rows.values_view() {
+        if state.format == 1 { native_v1(row)? }
+        required(path, row, mut sizes, state.format == 1) catch { _ => fail corrupt() }
+    }
+    for group in state.journal {
+        for change in group.changes {
+            historical(path, change.before, mut sizes, state.format == 1)?
+            historical(path, change.after, mut sizes, state.format == 1)?
+        }
+    }
+}

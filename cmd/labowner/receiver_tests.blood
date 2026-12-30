@@ -28,13 +28,30 @@ test "the display handoff guard rejects the first instant of frame or lease expi
             generation: token, frame: 1, deadline: 2100, digest: test_digest("RGB8/1/1/0000ff"),
             width: 1, height: 1, offset: 0, pixels: "0000ff",
         }
-        let _ = presenter.receive(mut receiver, "${std.json.encode(lease)}\n", 100, test_digest)?
+        let ready = presenter.receive(mut receiver, "${std.json.encode(lease)}\n", 100, test_digest)?
+        presenter.applied(mut receiver, ready.ack, 100)?
         let show = presenter.receive(mut receiver, "${std.json.encode(chunk)}\n", 100, test_digest)?
         assert !show.ack.is_empty()
         let limit = presenter.deadline(receiver)
         assert limit == std.num.min(until, 2100)
         assert timely(mut receiver, limit, limit - 1)
+        assert presenter.deadline(receiver) == limit
+        presenter.applied(mut receiver, show.ack, limit - 1)?
         assert presenter.deadline(receiver) == until
         assert !timely(mut receiver, limit, limit)
     }
+}
+
+test "a blocked observation leaves a timed boundary without a completed swap or ACK" {
+    let stalled = Handoff { messages: 4, bytes: 197000, readMs: 110, deadlineMs: 2110 }
+    let line = timing("wire-timeout", stalled, 610)
+    let cursor = std.json.Cursor.new(line)
+    assert cursor.field("timeNs")?.as_u64()? == 610000000
+    let value = cursor.field("value")?
+    assert value.field("step")?.as_str()? == "wire-timeout"
+    let detail = value.field("handoff")?
+    assert detail.field("readMs")?.as_u64()? == 110
+    assert detail.field("observedMs")?.as_u64()? == 0
+    assert detail.field("swappedMs")?.as_u64()? == 0
+    assert detail.field("ackMs")?.as_u64()? == 0
 }

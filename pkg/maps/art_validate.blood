@@ -1,0 +1,51 @@
+namespace maps;
+
+/// Every live layer and placement must occur exactly once below a root.
+/// Walk immutable provenance chains once, rejecting dangling and cyclic links.
+priv fn validate_art(rows: Map<str, contract.Row>) fails { contract.Problem } {
+    let members: Set<str> = Set.new()
+    let verified: Set<str> = Set.new()
+    let total: u64 = 0
+    for row in rows.values_view() {
+        if row.body == "null" { continue }
+        if row.id.starts_with("source:") && !verified.contains(row.id) {
+            let chain: Set<str> = Set.new()
+            let id = row.id.clone()
+            while !id.is_empty() && !verified.contains(id) {
+                if !chain.insert(id.clone()) { fail invalid() }
+                let item = art_body<Source>(rows, id)?
+                check_source(item)?
+                id = item.previous
+            }
+            for key in chain.items_view() { let _ = verified.insert(key.clone()) }
+        } else if row.id.starts_with("stack:") {
+            let root = decode<Stack>(row.body)?
+            if row.id != stack_id(root.map) { fail invalid() }
+            let stack = tree(rows, root.map)?
+            if stack.visits + tile_pixels(rows, root.map)? > 33554432 { fail limit() }
+            for id in stack.parents.keys_view() {
+                if !members.insert(id.clone()) { fail invalid() }
+            }
+        } else if row.id.starts_with("layer:") || row.id.starts_with("placement:") {
+            total += 1
+        }
+    }
+    if members.len() != total { fail invalid() }
+}
+
+/// Recheck on reversal too. A flat-map edit can predate the first layer.
+pub fn guard_art_geometry(rows: Map<str, contract.Row>, edit: contract.Edit) fails { contract.Problem } {
+    for put in edit.rows {
+        if !put.id.starts_with("map:") { continue }
+        let .Some(root) = rows.get_view(stack_id(put.id)) else { continue }
+        if root.body == "null" { continue }
+        if put.body == "null" { fail blocked() }
+        let old = geometry(rows, put.id)?
+        let next = decode<MapRecord>(put.body)?
+        if old.width != next.width || old.height != next.height || old.image != next.image ||
+            old.originX != next.originX || old.originY != next.originY || old.gridSize != next.gridSize ||
+            old.snap != next.snap || old.fogWidth != next.fogWidth || old.fogHeight != next.fogHeight {
+            fail blocked()
+        }
+    }
+}

@@ -51,6 +51,7 @@ pub struct Peer {
     input: i32 = -1,
     role: str = "",
     serial: u64 = 0,
+    decision: u64 = 0,
     events: Vec<J> = [],
     immediate: bool = false,
     media_id: str = "",
@@ -82,7 +83,14 @@ pub fn Peer.read(mut p: Peer) -> J needs { OS } {
 pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> str needs { OS, std.sys.Fs, std.sys.Env } {
     p.serial += 1
     let id = if custom.is_empty() { "${p.serial}" } else { custom.clone() }
-    let request = frame(id, method, params)
+    let decides = method == "presenter.stage" || method == "presenter.review" ||
+        method == "presenter.publish" || method == "presenter.resume" || method == "presenter.pause" ||
+        method == "presenter.continue" || method == "presenter.blank" || method == "presenter.return" ||
+        method == "presenter.discard"
+    let body = if p.role == "gm" && decides && !params.has("sequence") {
+        params.n("sequence",p.decision+1)
+    } else { params.clone() }
+    let request = frame(id, method, body)
     let line = "${request.raw()}\n"
     if !env("TRIAL_LOG").is_empty() {
         if method.starts_with("media.") || method == "map.replaceImage" {
@@ -94,7 +102,7 @@ pub fn Peer.send_request(mut p: Peer, method: str, params: J, custom: str) -> st
             // record, private preview plane or arbitrary rejected parameters.
             p.presenter_id = id.clone()
             p.presenter_method = method.clone()
-            let safe = observed_fields(params,["generation","stage","digest","deadline","offset"])
+            let safe = observed_fields(body,["generation","stage","digest","deadline","offset","frame","sequence","gesture","number"])
             event("gm-command",safe.s("method",method).s("id",id))
         }
         event("request", obj().s("channel", p.role).s("method", method).s("id", id).n("bytes", line.len()))
@@ -111,6 +119,12 @@ pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.
             continue
         }
         assert reply.text("id") == id
+        if p.role == "gm" && reply.has("result") {
+            let status = reply.get("result")
+            if status.value.is_object() && status.has("sequence") && status.has("pending") && status.has("generation") {
+                p.decision = status.num("sequence")
+            }
+        }
         let got = if reply.has("error") { error_kind(reply) } else { "" }
         if !env("TRIAL_LOG").is_empty() { event("reply", obj().s("channel",p.role).s("id",id).s("error",got)) }
         if id == p.media_id {
@@ -127,7 +141,8 @@ pub fn Peer.response(mut p: Peer, id: str, error: str) -> J needs { OS, std.sys.
             }
             p.presenter_id = ""
             p.presenter_method = ""
-            let fields: Vec<str> = ["generation","mode","frame","live","pending","stage","digest","width","height","reviewed","stale","offset"]
+            let fields: Vec<str> = ["generation","mode","frame","live","pending","stage","digest","width","height","reviewed","stale","offset",
+                "sequence","pendingFrame","pendingDigest","action","canContinue","canReturn","gesture"]
             event("presenter",observed_fields(reply.or("result",obj()),fields).s("id",id).s("error",got))
         }
         assert got == error

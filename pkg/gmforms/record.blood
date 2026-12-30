@@ -29,6 +29,11 @@ priv struct Person {
     conditions: Vec<str> = [],
 }
 
+// Session and note editors keep the page after the first Read.
+// Encounter initiative returns to the ordinary form.
+@derive(Copy, std.Eq)
+priv enum PageMode { Fields, Read, Edit }
+
 priv struct Form {
     base: contract.Row = contract.Row { id: "" },
     fields: Map<str, Vec<ui.TextField>> = Map.new(),
@@ -39,12 +44,18 @@ priv struct Form {
     relation: str = "unclassified",
     map: str = "",
     image: str = "",
+    portrait: str = "",
+    publicPortrait: str = "",
+    editPortrait: bool = false,
+    expanded: bool = false,
     publicImage: bool = false,
     snap: bool = false,
     target: str = "",
     hidden: bool = true,
     caption: bool = false,
+    page: PageMode = .Fields,
     reading: Vec<str> = [],
+    anchor: Option<ReadingPoint> = .None,
     people: Vec<Person> = [],
     turn: u64 = 0,
     nextCondition: u64 = 0,
@@ -102,6 +113,11 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
         f.fields.insert("text", lines(prep.text))
         f.fields.insert("publicLabel", lines(prep.publicLabel))
         f.fields.insert("publicDescription", lines(prep.publicDescription))
+        if k == "npc" {
+            f.fields.insert("publicAlias", lines(prep.publicAlias))
+            f.portrait = prep.portrait
+            f.publicPortrait = prep.publicPortrait
+        }
         f.links = prep.links
         f.visibility = prep.visibility
         f.shared = prep.shared
@@ -142,6 +158,7 @@ priv fn encode(f: Form) -> str {
     std.json.encode(model.Prep {
         name: value(f, "name"), text: value(f, "text"), links: f.links.clone(),
         publicLabel: value(f, "publicLabel"), publicDescription: value(f, "publicDescription"),
+        portrait: f.portrait.clone(), publicPortrait: f.publicPortrait.clone(), publicAlias: value(f, "publicAlias"),
         visibility: f.visibility.clone(), shared: f.shared.clone(),
     })
 }

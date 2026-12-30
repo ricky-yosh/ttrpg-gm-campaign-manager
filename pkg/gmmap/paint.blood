@@ -1,5 +1,7 @@
 namespace gmmap;
 
+priv const MAP_GROUND: [u8; 3] = [224, 217, 188]
+
 priv fn box(t: Transform, x: f64, y: f64, w: f64, h: f64) -> ui.Rect {
     ui.Rect.new((t.x + x * t.scale).to_f32(), (t.y + y * t.scale).to_f32(),
         (w * t.scale).to_f32(), (h * t.scale).to_f32())
@@ -12,12 +14,16 @@ priv fn fill<M>(mut v: ui.View<M>, at: ui.Rect, color: ui.Color) {
 /// End alignment keeps negative offsets under zoom without modifying the
 /// source texture. The outer canvas clips both image and geometric layers.
 priv fn image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId) {
+    styled_image(mut v,id,at,texture,ui.StyleId.none())
+}
+
+priv fn styled_image<M>(mut v: ui.View<M>, id: str, at: ui.Rect, texture: ui.ImageId, style: ui.StyleId) {
     if texture.is_none() { return }
     let parent = v.open_col(id, ui.Box {
         w: .Fixed { pt: at.right() }, h: .Fixed { pt: at.bottom() },
         align: .End, justify: .End,
     })
-    v.image("raster", ui.Size { w: at.w, h: at.h }, texture)
+    v.image_styled("raster", ui.Size { w: at.w, h: at.h }, texture,style)
     v.end(move parent)
 }
 
@@ -56,11 +62,8 @@ priv fn grid<M>(mut v: ui.View<M>, s: State, t: Transform, at: ui.Rect) {
 }
 
 priv fn runs<M>(mut v: ui.View<M>, m: maps.MapRecord, t: Transform, spans: Vec<Vec<u64>>, ink: ui.Color) {
-    let w = m.width.to_f64() / m.fogWidth.to_f64()
-    let h = m.height.to_f64() / m.fogHeight.to_f64()
     for span in spans {
-        fill(mut v, box(t, span[1].to_f64() * w, span[0].to_f64() * h,
-            (span[2] - span[1]).to_f64() * w, h), ink)
+        fog_band(mut v,t,m,maps.Stamp { left:span[1], top:span[0], right:span[2], bottom:span[0]+1 },ink)
     }
 }
 
@@ -93,72 +96,276 @@ priv fn mark<M>(mut v: ui.View<M>, s: State, t: Transform) {
         }
     } else if s.tool == .Author {
         for p in s.gesture.points { badge(mut v, t, center(s.board.map, false, p), true, ink, selection, 5.0) }
-    } else if s.tool == .Reveal || s.tool == .Conceal {
-        badge(mut v, t, s.gesture.cursor, true, ui.Color.clear(), selection, 6.0)
     }
 }
 
-priv fn caption<M>(mut v: ui.View<M>, c: Camera, at: ui.Rect, key: str, text: str, style: ui.StyleId) {
-    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h { return }
-    let w = std.f32.min(104.0, std.f32.max(42.0, 8.0 + text.len().to_f32() * 7.0))
-    let x = if at.x + w + 12.0 <= c.w { at.x + 12.0 } else { std.f32.max(0.0, at.x - 12.0 - w) }
-    let y = std.f32.max(0.0, std.f32.min(c.h - 18.0, at.y - 9.0))
-    let label = v.open_stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: x, top: y } })
-    // Text nodes paint only the glyphs. Draw the backing on their parent.
-    let _ = v.paint_rect(ui.PaintRect {
-        at: ui.Rect.new(x, y, w, 18.0), fill: ui.Color.srgb(21, 31, 45, 0.92), radius: 4.0,
-    })
-    v.text_box("label", text, .Fixed { pt: w }, .Fixed { pt: 18.0 }, style)
-    v.end(move label)
+priv fn marker_caption(a: Marker) -> str {
+    if a.hidden { "GM only · ${a.name}" } else { a.name.clone() }
 }
 
-priv fn history<M>(mut v: ui.View<M>, s: State, t: Transform, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
-    if path.map != s.board.id || path.geometry != s.board.version || find(s.board, id).is_none() { return }
+// Keep a GM label attached to its own marker. On a tight board, use
+// the longer side with ellipsis instead of covering the marker itself.
+priv fn caption_box(c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> ui.Rect {
+    if at.x < 0.0 || at.y < 0.0 || at.x >= c.w || at.y >= c.h || h > c.h { return ui.Rect.zero() }
+    let left = at.x - 12.0
+    let right = c.w - at.x - 12.0
+    let width = std.f32.min(w, std.f32.max(left, right))
+    if width < 18.0 { return ui.Rect.zero() }
+    let y = std.f32.clamp(at.y - h / 2.0, 0.0, c.h - h)
+    let x = if right >= width { at.x + 12.0 } else { left - width }
+    let normal = ui.Rect.new(x, y, width, h)
+    if !covers(normal, stamp) { return normal }
+    // Avoid obscuring the reveal and its outline. Do not move the pin,
+    // change hit tests or pan to make room.
+    for top in [y, at.y - h - 12.0, at.y + 12.0] {
+        if top < 0.0 || top + h > c.h { continue }
+        for side in [x, left - width] {
+            let label = ui.Rect.new(side, top, width, h)
+            if side >= 0.0 && !covers(label, stamp) { return label }
+        }
+    }
+    normal
+}
+
+priv fn marker_position(b: Board, t: Transform, i: u64) -> ui.Rect {
+    let a = b.markers[i]
+    let p = center(b.map, a.id.starts_with("token:"), a.point)
+    box(t, p.x, p.y, 0.0, 0.0)
+}
+
+// Rasterize badge and caption bounds conservatively in screen space.
+// Four-point cells normally suffice. Cap each axis at 2048 cells even
+// on an oversized canvas. Neither query cost nor storage grows with
+// the number of overlapping badges in a cell.
+priv struct CaptionGrid {
+    pitch: f32,
+    cols: u64,
+    rows: u64,
+    cells: Vec<u8>,
+}
+
+priv fn occupy(mut g: CaptionGrid, r: ui.Rect, write: bool) -> bool {
+    let x0 = std.f32.max(0.0,r.x/g.pitch).to_u64()
+    let y0 = std.f32.max(0.0,r.y/g.pitch).to_u64()
+    let x1 = std.f32.clamp(r.right()/g.pitch,0.0,g.cols.to_f32()).ceil().to_u64()
+    let y1 = std.f32.clamp(r.bottom()/g.pitch,0.0,g.rows.to_f32()).ceil().to_u64()
+    if x0 >= x1 || y0 >= y1 { return false }
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let i = y*g.cols+x
+            if write { g.cells[i] = 1 }
+            else if g.cells[i] != 0 { return false }
+        }
+    }
+    true
+}
+
+priv fn marker_box(mut g: CaptionGrid, c: Camera, at: ui.Rect, w: f32, h: f32, stamp: ui.Rect) -> ui.Rect {
+    let normal = caption_box(c,at,w,h,stamp)
+    if normal.w == 0.0 { return normal }
+    let gap = 12.0 + g.pitch
+    let width = std.f32.min(normal.w,std.f32.max(at.x,c.w-at.x)-gap)
+    if width < 18.0 { return ui.Rect.zero() }
+    let centered = std.f32.clamp(at.x-width/2.0,0.0,c.w-width)
+    for y in [normal.y,at.y-gap-h,at.y+gap,at.y-gap-2.0*h-g.pitch,at.y+gap+h+g.pitch] {
+        if y < 0.0 || y+h > c.h { continue }
+        for x in [at.x+gap,at.x-gap-width,centered] {
+            if x < 0.0 || x+width > c.w { continue }
+            let candidate = ui.Rect.new(x,y,width,h)
+            if !covers(candidate,stamp) && occupy(mut g,candidate,false) {
+                let _ = occupy(mut g,candidate,true)
+                return candidate
+            }
+        }
+    }
+    ui.Rect.zero()
+}
+
+priv fn marker_labels<M>(mut v: ui.View<M>, s: State, t: Transform, stamp: ui.Rect) -> Vec<ui.Rect> {
+    let n = s.board.markers.len()
+    if n == 0 { return [] }
+    let pitch = std.f32.max(4.0,std.f32.max(s.camera.w,s.camera.h)/2048.0)
+    let cols = (s.camera.w/pitch).ceil().to_u64()
+    let rows = (s.camera.h/pitch).ceil().to_u64()
+    let g = CaptionGrid { pitch,cols,rows,cells:Vec.filled<u8>(cols*rows,0) }
+    let labels = Vec.filled<ui.Rect>(n,ui.Rect.zero())
+    for i in 0..n {
+        let _ = occupy(mut g,badge_box(marker_position(s.board,t,i),12.0),true)
+    }
+    // Give selection first choice while retaining board indices for history.
+    let selected = find(s.board,s.marker) ?? 0
+    let font = gmstyle.appearance(s.theme, .Caption).font
+    for k in 0..n {
+        let i = if k == 0 { selected } else if k <= selected { k-1 } else { k }
+        let text = marker_caption(s.board.markers[i])
+        let width = std.f32.min(v.measure_text(text,font)+2.0*s.theme.gap,200.0*s.theme.scale)
+        labels[i] = marker_box(mut g,s.camera,marker_position(s.board,t,i),width,22.0*s.theme.scale,stamp)
+    }
+    labels
+}
+
+priv fn caption<M>(mut v: ui.View<M>, t: gmstyle.Theme, at: ui.Rect, key: str, text: str, style: ui.StyleId, paper: bool) {
+    if at.w == 0.0 { return }
+    let (dark,light) = gmstyle.map_outline(t)
+    let ink = if paper { light } else { dark }
+    let font = gmstyle.appearance(t, .Caption).font
+    let width = std.f32.max(0.0, at.w - 2.0 * t.gap)
+    let shown = gmstyle.fit_caption(mut v, text, font, width)
+    let pad = ui.Insets { left: at.x, top: at.y }
+    v.stack(key, ui.Box { h: .Fill, pad, snap: true }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink.with_alpha(0.95), radius: t.metrics.radius.to_f32(),
+            border_w: if paper { 1.0 } else { 0.0 }, border_color: dark })
+        v.text_box("label", shown, .Fixed { pt: at.w }, .Fixed { pt: at.h }, style)
+        if text != shown { v.describe_label(text) }
+    }
+}
+
+priv fn badge_box(at: ui.Rect, radius: f32) -> ui.Rect {
+    ui.Rect.new(at.x - radius, at.y - radius, 2.0 * radius, 2.0 * radius)
+}
+
+priv fn comparison_space(candidate: ui.Rect, c: Camera, avoid: [ui.Rect; 8]) -> bool {
+    if candidate.x < 0.0 || candidate.y < 0.0 || candidate.right() > c.w || candidate.bottom() > c.h { return false }
+    for r in avoid {
+        if r.w > 0.0 && candidate.x < r.right() + 1.0 && candidate.right() + 1.0 > r.x &&
+            candidate.y < r.bottom() + 1.0 && candidate.bottom() + 1.0 > r.y { return false }
+    }
+    true
+}
+
+// Keep the origin below its badge and destination above it if clear.
+// Move only labels. Preserve placement of the marker and its hit area.
+priv fn comparison_box(at: ui.Rect, c: Camera, w: f32, h: f32, anchor: f32, avoid: [ui.Rect; 8]) -> ui.Rect {
+    if w > c.w || h > c.h { return ui.Rect.zero() }
+    let centered = ui.Rect.new(at.x-w*0.5,anchor,w,h)
+    if comparison_space(centered,c,avoid) { return centered }
+    let middle = std.f32.clamp(at.y-h*0.5,0.0,c.h-h)
+    let side: f32 = if anchor > middle { 1.0 } else { -1.0 }
+    for line in [0.0f32,side,-side,2.0*side,-2.0*side] {
+        let y = middle + line * (h + 2.0)
+        if y < 0.0 || y + h > c.h { continue }
+        for x in [at.x + 16.0, at.x - 16.0 - w] {
+            let candidate = ui.Rect.new(x,y,w,h)
+            if comparison_space(candidate,c,avoid) { return candidate }
+        }
+    }
+    // Last resort for clustered endpoints near an edge. Keep the
+    // text alongside the pin rather than overlapping a map control.
+    let x = std.f32.clamp(centered.x,0.0,c.w-w)
+    for y in [anchor,at.y+16.0,at.y-16.0-h] {
+        let candidate = ui.Rect.new(x,y,w,h)
+        if comparison_space(candidate,c,avoid) { return candidate }
+    }
+    ui.Rect.zero()
+}
+
+priv fn history<M>(mut v: ui.View<M>, s: State, c: client.State, t: Transform, labels: Vec<ui.Rect>, path: client.Movement, id: str, opacity: f32, style: ui.StyleId) {
+    if path.map != s.board.id || path.geometry != s.board.version { return }
+    let .Some(index) = find(s.board, id) else { return }
     let token = id.starts_with("token:")
     let a = center(s.board.map, token, path.before)
     let b = center(s.board.map, token, path.after)
-    let border = ui.Color.srgb(64, 232, 219, 1.0)
+    let marker = s.board.markers[index]
+    let p = center(s.board.map, token, marker.point)
+    let current = box(t, p.x, p.y, 0.0, 0.0)
+    let start = box(t, a.x, a.y, 0.0, 0.0)
+    let end = box(t, b.x, b.y, 0.0, 0.0)
+    let controls = overlay_rects(s, c)
+    let avoid = [
+        badge_box(start, BEFORE_RADIUS.to_f32()), badge_box(end, AFTER_RADIUS.to_f32()),
+        badge_box(current, 12.0), labels[index], ui.Rect.zero(),
+        controls[0], controls[1], controls[2],
+    ]
+    let font = gmstyle.appearance(s.theme,.Caption).font
+    let h = 22.0*s.theme.scale
+    let gap = s.theme.gap
+    avoid[4] = comparison_box(start,s.camera,v.measure_text("Before",font)+2.0*gap,h,
+        start.y+BEFORE_RADIUS.to_f32()+gap,avoid)
+    let after = comparison_box(end,s.camera,v.measure_text("After",font)+2.0*gap,h,
+        end.y-AFTER_RADIUS.to_f32()-gap-h,avoid)
+    // Never paint an ambiguous single endpoint or hide a real marker.
+    // Activity retains the exact coordinates even on a crowded canvas.
+    if avoid[4].w == 0.0 || after.w == 0.0 { return }
+    let (dark,light) = gmstyle.map_outline(s.theme)
     let layer = v.style(ui.Style { opacity })
     let ghost = v.open_stack("comparison-$id", ui.Box.fill().with_style(layer))
-    badge(mut v, t, a, token, border.with_alpha(0.24), border, 10.0)
-    badge(mut v, t, b, token, ui.Color.clear(), border, 13.0)
-    caption(mut v, s.camera, box(t, a.x, a.y, 0.0, 0.0), "before", "Before", style)
-    caption(mut v, s.camera, box(t, b.x, b.y, 0.0, 0.0), "after", "After", style)
+    // Draw both contours inside the radii used by Follow. Neither one
+    // adds a hit target. Keep the destination marker's center clear.
+    badge(mut v,t,a,token,ui.Color.clear(),dark,BEFORE_RADIUS.to_f32())
+    badge(mut v,t,a,token,dark.with_alpha(0.18),light,BEFORE_RADIUS.to_f32()-2.0)
+    badge(mut v,t,b,token,ui.Color.clear(),dark,AFTER_RADIUS.to_f32())
+    badge(mut v,t,b,token,ui.Color.clear(),light,AFTER_RADIUS.to_f32()-2.0)
+    let original = v.style(ui.Style {
+        color: .Some(dark), font,
+        pad: ui.Insets.xy(s.theme.gap,3.0*s.theme.scale),
+    })
+    caption(mut v, s.theme, avoid[4], "before", "Before", original, true)
+    caption(mut v, s.theme, after, "after", "After", style, false)
     v.end(move ghost)
 }
 
-priv fn paint<M>(mut v: ui.View<M>, s: State, ctx: gmview.Context) {
+priv fn paint<M>(mut v: ui.View<M>, s: State, c: client.State, ctx: gmview.Context) {
     let m = s.board.map
-    let t = transform(s.camera, m)
+    let camera = s.camera
+    if s.sheet.preview.isolated { fit(mut camera) }
+    let t = transform(camera, m)
     let at = box(t, 0.0, 0.0, m.width.to_f64(), m.height.to_f64())
-    fill(mut v, at, ui.Color.srgb(224, 217, 188, 1.0))
-    if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
+    fill(mut v, at, ui.Color.srgb(MAP_GROUND[0], MAP_GROUND[1], MAP_GROUND[2], 1.0))
+    if !s.sheet.preview.isolated {
+        if !s.art.dirty { image(mut v, "art", at, s.art.texture) }
+        v.stack("repairs", ui.Box.fill()) { mut v =>
+            if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
+        }
+    }
+    draw_regions(mut v, s, t)
+    if s.sheet.preview.isolated { return }
     let terrain = v.open_stack("terrain", ui.Box.fill())
-    if s.author is .Some(proposal) { parts(mut v, t, proposal) } else { parts(mut v, t, s.board.parts) }
-    let shade = ui.Color.srgb(24, 36, 65, 0.56)
-    if !s.board.fog.is_empty() && s.board.cells.cells.is_empty() { fill(mut v, at, shade) }
-    if !s.fog.dirty { runs(mut v, m, t, s.fog.runs, shade) }
+    fog_plane(mut v, s, t, at)
     v.end(move terrain)
-    if !s.fog.dirty { image(mut v, "fog", at, s.fog.texture) }
+    draw_fog_tiles(mut v, s, t)
     let figures = v.open_stack("figures", ui.Box.fill())
     grid(mut v, s, t, at)
-    let tint = if s.tool == .Reveal { ui.Color.srgb(37, 220, 159, 0.54) } else { ui.Color.srgb(33, 37, 85, 0.7) }
-    runs(mut v, m, t, s.gesture.preview, tint)
+    if s.tool == .Conceal && !s.gesture.preview.is_empty() {
+        if gmstyle.appearance(s.theme, .Text).color is .Some(color) {
+            runs(mut v, m, t, s.gesture.preview, color.with_alpha(0.55))
+        }
+    }
+    let stamp = fog_cursor(mut v, s, t)
     mark(mut v, s, t)
+    fog_label(mut v, s, c, t, stamp)
+    let labels = if measurement(s) is .Some(span) && span.pixels != 0 {
+        ruler(mut v, s, c, t, span)
+    } else { marker_labels(mut v,s,t,stamp) }
     let style = v.style(ui.Style {
-        color: .Some(ui.Color.srgb(255, 255, 255, 1.0)),
-        font: ui.Font.sized(11.0, ui.FACE_REGULAR), pad: ui.Insets.xy(3.0, 0.0),
+        color: gmstyle.appearance(s.theme, .Active).color,
+        font: gmstyle.appearance(s.theme, .Caption).font,
+        pad: ui.Insets.xy(s.theme.gap, 3.0 * s.theme.scale),
     })
-    for a in s.board.markers {
-        let p = center(m, a.id.starts_with("token:"), a.point)
-        caption(mut v, s.camera, box(t, p.x, p.y, 0.0, 0.0), a.id, short(a.name, 14), style)
+    for i in 0..s.board.markers.len() {
+        let a = s.board.markers[i]
+        let name = marker_caption(a)
+        if labels[i].w > 0.0 {
+            caption(mut v,s.theme,labels[i],a.id,name,style,false)
+        } else {
+            // Preserve the private accessible name without drawing over a badge.
+            let at = marker_position(s.board,t,i)
+            if at.x < 0.0 || at.y < 0.0 || at.x >= camera.w || at.y >= camera.h { continue }
+            // Rune retains a named spacer as a noninteractive Group.
+            // Give it the badge footprint without text padding or ink.
+            let badge = badge_box(at,9.0)
+            v.stack(a.id, anchored(badge)) { mut v =>
+                v.spacer("label",.Fixed { pt:badge.w },.Fixed { pt:badge.h })
+                v.describe_label(name)
+            }
+        }
     }
     v.end(move figures)
+    draw_brush(mut v, s, t, at)
     if ctx.detail is .Some(detail) {
-        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, t, path, detail.id, 1.0, style) }
+        if detail.overlay && detail.movement is .Some(path) { history(mut v, s, c, t, labels, path, detail.id, 1.0, style) }
     } else {
         for h in ctx.frame.highlights {
-            if h.movement is .Some(path) { history(mut v, s, t, path, h.id, h.opacity, style) }
+            if h.movement is .Some(path) { history(mut v, s, c, t, labels, path, h.id, h.opacity, style) }
         }
     }
 }

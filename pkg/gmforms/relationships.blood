@@ -18,9 +18,9 @@ priv fn link_kind(k: str) -> bool {
     k != "affiliation" && !map_kind(k) && kinds().contains(k)
 }
 
-priv fn accepts(f: Form, c: client.State, target: Target, id: str) -> bool {
+priv fn accepts(f: Form, c: client.State, editor: u64, target: Target, id: str) -> bool {
     let k = kind(id)
-    if visible(c, id) == "null" { return false }
+    if visible(c, editor, id) == "null" { return false }
     match target {
         .Link => link_kind(k) && id != f.base.id && !f.links.contains(id)
         .Session => k == "session"
@@ -32,14 +32,14 @@ priv fn accepts(f: Form, c: client.State, target: Target, id: str) -> bool {
         .MarkerTarget => marker(f) && (k == "npc" || (kind(f.base.id) == "pin" && link_kind(k)))
         .Token(actor) => {
             if k != "token" || f.map.is_empty() { return false }
-            let .Ok(token) = try decode<maps.Token>(visible(c, id)) else { return false }
+            let .Ok(token) = try decode<maps.Token>(visible(c, editor, id)) else { return false }
             token.map == f.map && token.target == actor
         }
     }
 }
 
-priv fn choose(mut f: Form, c: client.State, target: Target, id: str) fails { contract.Problem } {
-    if !id.is_empty() && !accepts(f, c, target, id) { fail conflict() }
+priv fn choose(mut f: Form, c: client.State, editor: u64, target: Target, id: str) fails { contract.Problem } {
+    if !id.is_empty() && !accepts(f, c, editor, target, id) { fail conflict() }
     if id.is_empty() && !(target is .Map || target is .Token(_) || target is .MarkerTarget) { fail invalid() }
     match target {
         .Link => f.links.push(id.clone())

@@ -16,18 +16,25 @@ test "P6 files keep their identity and never expose a filename on failure" {
     }
 }
 
-test "map photos become metadata-free RGB with transparent pixels composited onto white" {
+test "J1-M.14 PNG preserves straight alpha without hidden RGB and JPEG stays opaque P6" {
     provide { std.sys.MemFs } {
         let rgba = image.Image { w: 3, h: 1, pixels: [21, 13, 5, 0, 255, 0, 0, 128, 8, 6, 4, 255] }
         std.sys.Fs.write("drawing.png", image.png_encode(rgba)?)?
         let drawing = load("drawing.png")?
         assert drawing.width == 3 && drawing.height == 1
-        assert std.enc.hex_str(drawing.bytes) == "50360a3320310a3235350affffffff7f7f080604"
+        assert std.enc.hex_str(drawing.bytes) == "43474d5247424131000000030000000100000000ff000080080604ff"
+        assert drawing.digest == "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"
+        let exported = encode(drawing.bytes.clone())?
+        assert exported.png
+        std.sys.Fs.write("export.ppm", exported.bytes)?
+        assert load("export.ppm")?.bytes == drawing.bytes
         let black = image.Image { w: 1, h: 1, pixels: [0, 0, 0, 255] }
         std.sys.Fs.write("photo.jpg", image.jpeg_encode(black, 95)?)?
         let photo = load("photo.jpg")?
         assert photo.width == 1 && photo.height == 1
         assert std.enc.hex_str(photo.bytes) == "50360a3120310a3235350a000000"
+        let opaque = encode(photo.bytes.clone())?
+        assert !opaque.png && opaque.bytes == photo.bytes
     }
 }
 
@@ -43,4 +50,44 @@ test "malformed, noncanonical and oversized maps cannot be imported" {
             assert problem.kind == "limit.exceeded"
         }
     }
+}
+
+test "zlib level, metadata and invisible colors do not affect identity but coverage, visible color and shape do" {
+    // Independently encoded zlib stored block, tEXt metadata and hidden RGB abcdef.
+    let bytes = std.text.from_hex("89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b40000000e744558747072697661746500534543524554be0b84b400000018494441547801010d00f2ff00abcdef00ff000080080604ff25e704f822d050160000000049454e44ae426082")?
+    let expected = "33f3f922a67680e8f838cd80a1b4f98cce42851e5dc0f31511d07f0554f1cac1"
+    assert convert(bytes.clone())?.digest == expected
+    bytes[49] = 0
+    assert (try convert(move bytes)).is_err()
+    let source = image.Image { w: 3, h: 1, pixels: [21, 13, 5, 0, 255, 0, 0, 128, 8, 6, 4, 255] }
+    for index in [5u64, 7, 8] {
+        source.pixels[index] ^= 1
+        assert convert(image.png_encode(source)?)?.digest != expected
+        source.pixels[index] ^= 1
+    }
+    source.w = 1
+    source.h = 3
+    assert convert(image.png_encode(source)?)?.digest != expected
+}
+
+test "ambiguous animations, unsupported 16-bit precision, trailing bytes and truncated PNG chunks are refused" {
+    for raw in [
+        "89504e470d0a1a0a0000000d49484452000000030000000108060000001be014b4000000086163544c0000000100000000b42de9a0000000154944415478da6310e56565f8cfc0d0c0c1c6f21f000d7b02b83023218c0000000049454e44ae426082",
+        "89504e470d0a1a0a0000000d49484452000000030000000110060000004b70c8f7000000214944415478da631015e3e563656360fcff9f819181b1a19183938d9d85f5ff7f00339a0579012b4e4f0000000049454e44ae426082",
+    ] {
+        assert (try convert(std.text.from_hex(raw)?)) is .Err(.Unsupported)
+    }
+    let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+    for n in 0..png.len() { assert (try convert(png.slice(0, n))).is_err() }
+    png.push(1)
+    assert (try convert(move png)).is_err()
+}
+
+test "synthesized one-component JPEG stays black and export rejects arbitrary encoded or unsanitized bytes" {
+    let jpeg = std.text.from_hex("ffd8ffdb00430008080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808080808ffc0000b080001000101011100ffc40026000100000000000000000000000000000008100100000000000000000000000000000000ffda0008010100003f003fbfffd9")?
+    let photo = convert(jpeg.clone())?
+    assert photo.digest == "3ff6c5463ace13c0f26a735ac1af2bb96ab8a9ba1cb4398359cf2466f63a4d1b"
+    assert (try encode(move jpeg)).is_err()
+    let hidden = std.text.from_hex("43474d52474241310000000100000001aabbcc00")?
+    assert (try encode(move hidden)).is_err()
 }

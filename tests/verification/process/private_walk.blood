@@ -1,0 +1,124 @@
+namespace trial;
+
+// A separate tape domain preserves the meaning of every clue-v1 token.
+// Choose among enabled actions at every step, including the decision and
+// independently arriving edits. Reuse the Presenter oracle for every fence.
+priv const FERRY_SUITE: str = "ferry-v1"
+priv const PRIVATE_LIMIT: u64 = 24
+
+@derive(Copy, Eq, Show)
+priv enum PrivateStep {
+    Readers, Unlink, StaleLink, Grant, Inspect, DeniedCard, Revoke, RetryReader,
+    Run, Pause, Preview, Missing, Deny, Submit, Replace, StaleDecision,
+    Unrelated, Accept, Reject, Direct, Reverse, StalePublication, Reveal,
+}
+
+priv fn enabled_ferry(steps: Vec<PrivateStep>) -> Vec<PrivateStep> {
+    if steps.is_empty() { return [.Run,.Pause] }
+    let choices: Vec<PrivateStep> = []
+    if steps.len() == 1 { choices.push(.Readers) }
+    if steps.contains(.Readers) {
+        for step in [PrivateStep.Preview,.Missing,.Deny] {
+            if !steps.contains(step) { choices.push(step) }
+        }
+        if !choices.is_empty() { return choices }
+        if !steps.contains(.Unlink) { return [.Unlink] }
+        if !steps.contains(.StaleLink) { return [.StaleLink] }
+        if !steps.contains(.Grant) { return [.Grant] }
+        for step in [PrivateStep.Inspect,.DeniedCard] {
+            if !steps.contains(step) { choices.push(step) }
+        }
+        if !choices.is_empty() { return choices }
+        if !steps.contains(.Revoke) { return [.Revoke] }
+        if !steps.contains(.RetryReader) { return [.RetryReader] }
+        if !steps.contains(.Reveal) { return [.Reveal] }
+        return []
+    }
+    for step in [PrivateStep.Preview,.Missing,.Deny,.Unrelated] {
+        if !steps.contains(step) { choices.push(step) }
+    }
+    if !steps.contains(.Submit) { choices.push(.Submit) }
+    else if !steps.contains(.Replace) { choices.push(.Replace) }
+    else if !steps.contains(.StaleDecision) { choices.push(.StaleDecision) }
+    else if choices.is_empty() {
+        if !steps.contains(.Accept) && !steps.contains(.Reject) { return [.Accept,.Reject] }
+        if steps.contains(.Reject) && !steps.contains(.Direct) { return [.Direct] }
+        if !steps.contains(.Reverse) { return [.Reverse] }
+        if !steps.contains(.StalePublication) { return [.StalePublication] }
+        if !steps.contains(.Reveal) { return [.Reveal] }
+    }
+    choices
+}
+
+priv fn ferry_walk(mut tape: std.Tape) -> Option<Vec<PrivateStep>> {
+    tape.set_draw_limit(PRIVATE_LIMIT)
+    let steps: Vec<PrivateStep> = []
+    loop {
+        let choices = enabled_ferry(steps)
+        if choices.is_empty() { break }
+        if tape.draw_limit_hit() || tape.rejected { return .None }
+        let start = tape.at
+        let i = tape.pick(choices.len())
+        if tape.rejected || i >= choices.len() { return .None }
+        tape.mark(0,start)
+        steps.push(choices[i])
+    }
+    if tape.rejected || tape.draw_limit_triggered || std.tape.check_exact(tape).is_some() { return .None }
+    .Some(steps)
+}
+
+priv fn private_record(suite: str, seed: u64, tape: std.Tape, actions: Vec<str>) -> J {
+    assert tape.spans.len() == actions.len()
+    let spans: Vec<J> = []
+    for i in 0..actions.len() {
+        let span = tape.spans[i]
+        spans.push(obj().s("action",actions[i]).n("begin",span.start).n("end",span.end))
+    }
+    let token = std.tape.replay_token(suite,seed,tape.draws)
+    obj().s("token",token).n("seed",seed).put("draws",json(std.json.encode(tape.draws))).put("actions",array(spans))
+}
+
+priv fn ferry_record(seed: u64, tape: std.Tape, steps: Vec<PrivateStep>) -> J {
+    let names: Vec<str> = []
+    for step in steps { names.push(std.text.show(step)) }
+    private_record(FERRY_SUITE,seed,tape,names)
+}
+
+priv fn private_replay(saved: J, suite: str) -> Option<std.Tape> {
+    let token = std.tape.decode_token(saved.text("token")) catch {
+        std.Malformed { .. } => return .None
+        std.Overflow { .. } => return .None
+    }
+    if token.seed != saved.num("seed") || token.suite != suite || token.draws.len() > PRIVATE_LIMIT { return .None }
+    .Some(std.Tape.replaying_strict(token.draws))
+}
+
+priv fn decode_ferry(saved: J) -> Option<Vec<PrivateStep>> {
+    let .Some(tape) = private_replay(saved,FERRY_SUITE) else { return .None }
+    let .Some(steps) = ferry_walk(mut tape) else { return .None }
+    if ferry_record(saved.num("seed"),tape,steps) != saved { return .None }
+    .Some(steps)
+}
+
+priv fn ferry_plan() -> J {
+    let selected: Vec<J> = []
+    let sites: Vec<str> = []
+    let scanned: u64 = 0
+    for seed in 0..SEARCH_BOUND {
+        scanned += 1
+        let tape = std.tape.fresh(seed)
+        let .Some(steps) = ferry_walk(mut tape) else { assert false; return J {} }
+        let mode = if steps.contains(.Pause) { "paused" } else { "running" }
+        let decision = if steps.contains(.Readers) { "reader" } else if steps.contains(.Accept) { "accept" } else { "reject" }
+        let site = "$mode/$decision"
+        if sites.contains(site) { continue }
+        let walk = ferry_record(seed,tape,steps)
+        assert decode_ferry(walk) == .Some(steps)
+        sites.push(site.clone())
+        selected.push(obj().s("site",site).put("walk",walk))
+        if sites.len() == 6 { break }
+    }
+    assert sites.len() == 6
+    obj().s("schema",FERRY_SUITE).s("fixtureSha256",sha(ordered(ferry_rows()).raw()))
+        .n("scanned",scanned).n("filtered",scanned-selected.len()).put("selected",array(selected))
+}

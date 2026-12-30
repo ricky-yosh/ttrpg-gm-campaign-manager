@@ -51,14 +51,19 @@ priv fn prepare(
 ) -> Map<str, str> fails { contract.Problem } {
     let required: Map<str, str> = Map.new()
     let seen: Set<str> = Set.new()
+    let geometry: Set<str> = Set.new()
     for put in mut rows {
         let k = kind(put.id)?
-        if collection(k) || structure.kind(k) { fail contract.Problem { kind: "access.denied" } }
+        if collection(k) || structure.kind(k) || maps.art_kind(k) { fail contract.Problem { kind: "access.denied" } }
         if !ordinary(k) || !seen.insert(put.id.clone()) { fail invalid() }
         required.insert(put.id.clone(), current(cache, put.id))
         let old = before(cache, put.id)?
         let next = read(contract.Row { id: put.id.clone(), body: put.body.clone() })?
-        if next.body == "null" {
+        if k == "map" && maps.recalibrated(old.body, next.body)? {
+            if structure.attached(cache, put.id) { fail contract.Problem { kind: "access.denied" } }
+            let _ = geometry.insert(put.id.clone())
+        }
+        if next.body == "null" || geometry.contains(put.id) {
             if old.body == "null" { fail invalid() }
             let guard = "links${put.id}"
             required.insert(guard.clone(), current(cache, guard))
@@ -69,6 +74,14 @@ priv fn prepare(
         for id in new_ids.items_view() { required.insert(id.clone(), current(cache, id)) }
         for guard in membership(old, next) { required.insert(guard.clone(), current(cache, guard)) }
         put.body = next.body
+    }
+    if !geometry.is_empty() {
+        for row in cache.values_view() {
+            if row.body == "null" || row.id.starts_with("links") || row.id.starts_with("members:") { continue }
+            for target in references(row)? {
+                if geometry.contains(target) { required.insert(row.id.clone(), row.version.clone()) }
+            }
+        }
     }
     required
 }

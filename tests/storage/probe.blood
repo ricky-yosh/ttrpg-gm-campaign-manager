@@ -27,6 +27,8 @@ priv fn digest(revision: u64) -> str {
     }
 }
 
+priv fn authority() -> str { std.enc.hex_32(std.crypto.sha256("probe-user")) }
+
 priv fn receipt(revision: u64) -> contract.Receipt {
     let versions: Map<str, str> = Map.new()
     versions.insert("npc:hero", "$revision")
@@ -63,6 +65,7 @@ pub fn main() -> u8 fails { contract.Problem, std.sys.IoError } {
             verify(storage.load(mut db)?, rev)?
             for i in 1..=rev {
                 let .Some(saved) = storage.lookup(mut db, "op-$i")? else { fail contract.Problem { kind: "missing.receipt" } }
+                expect(saved.authority == authority())?
                 expect(saved.digest == digest(i) && std.json.encode(saved.receipt) == std.json.encode(receipt(i)))?
             }
             expect(storage.lookup(mut db, "op-3")?.is_none())?
@@ -72,7 +75,7 @@ pub fn main() -> u8 fails { contract.Problem, std.sys.IoError } {
         if mode != "seed" && mode != "before" && mode != "after" { return 2 }
         let revision: u64 = if mode == "seed" { 1 } else { 2 }
         storage.begin(mut db)?
-        storage.write(mut db, change(revision), digest(revision), receipt(revision), 0)?
+        storage.write_authorized(mut db, change(revision), digest(revision), receipt(revision), 0, authority())?
         if mode != "before" { storage.finish(mut db, true)? }
         if mode == "seed" { return 0 }
         // The test host owns the pipe. It kills us while blocked here, on a

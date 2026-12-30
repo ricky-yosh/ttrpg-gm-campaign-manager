@@ -1,0 +1,286 @@
+namespace desktop;
+
+// The test computes its own transform from the mounted region. At 2x
+// wheel all the way to the top. Keep the horizontal axis centered.
+@derive(Copy)
+priv struct EdgeCanvas {
+    rect: ui.Rect,
+    scale: f32,
+    left: f32,
+    top: f32,
+}
+
+@derive(std.Json)
+priv struct EdgeFrame {
+    frame: str,
+    cursor: u64,
+    pixelWidth: u64,
+    pixelHeight: u64,
+    canvasX: u64,
+    canvasY: u64,
+    canvasW: u64,
+    canvasH: u64,
+    zoom: u64,
+    atMs: u64,
+}
+
+priv fn edge_canvas(scene: ui.Scene<Msg>, s: State, zoom: u64) -> EdgeCanvas fails { contract.Problem } {
+    let .Some(rect) = scene.rect_of(bridge_canvas(s)) else { fail issue("edge.canvas") }
+    if rect.w <= rect.h || rect.h < 400.0 { fail issue("edge.size") }
+    let scale = rect.h*zoom.to_f32()/16.0
+    EdgeCanvas { rect, scale, left:rect.x+rect.w/2.0-8.0*scale, top:rect.y }
+}
+
+priv fn edge_input(mut r: ui.app.Runner<u64, Msg>, mut s: State, zoom: u64,
+    kind: str, col: f32, row: f32) fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("edge.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("edge.slot") }
+    defer r.restore_slot(index,move w)
+    let board = edge_canvas(w.session.scene,s,zoom)?
+    let x = board.left+board.scale*col
+    let y = board.top+board.scale*row
+    let input: ui.Input = match kind {
+        "down" => .Down { x,y }
+        "move" => .Move { x,y }
+        "up" => .Up { x,y }
+        "top" => .Wheel { x,y,dy:-2.0*board.rect.h }
+        _ => fail issue("edge.input")
+    }
+    w.session.scene.input_with(mut s,input,render,handle)
+}
+
+// Sample synthetic paper away from grid lines, labels, cursor and
+// markers. At 2x the lower rows are off screen. The driver checks all
+// sixteen persisted cells after each edit, Undo and Redo at both zooms.
+priv fn edge_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("edge.pixels") }
+    let clear = phase == "brush" || phase == "fog" || phase == "redo-fog"
+    for row in 0..(4/zoom) {
+        for col in 0..4 {
+            let x = board.left+(col.to_f32()*4.0+2.5)*board.scale
+            let y = board.top+(row.to_f32()*4.0+2.0)*board.scale
+            if x < 0.0 || y < 0.0 || x >= 1180.0 || y >= 760.0 { fail issue("edge.sample") }
+            let rgb = link_rgb(bytes,x.to_u64(),y.to_u64())
+            let red = rgb >> 16
+            let green = (rgb >> 8) & 255
+            let blue = rgb & 255
+            if clear && row < 2 {
+                if red < 222 || red > 226 || green < 215 || green > 219 || blue < 186 || blue > 190 {
+                    fail issue("edge.paper")
+                }
+            } else if red < 150 || red > 160 || green < 150 || green > 160 || blue < 129 || blue > 139 {
+                fail issue("edge.shade")
+            }
+        }
+    }
+    // A declared token can disappear on the GPU when the brush
+    // callout fits. Probe its center against adjacent revealed paper.
+    if phase == "brush" {
+        let x = board.left+7.0*board.scale
+        let y = board.top+3.0*board.scale
+        let bx = board.left+6.5*board.scale
+        let by = board.top+2.0*board.scale
+        if bx < 0.0 || by < 0.0 || x >= 1180.0 || y >= 760.0 ||
+            !ui.tokens.meets_aa(link_rgb(bytes,x.to_u64(),y.to_u64()),link_rgb(bytes,bx.to_u64(),by.to_u64())) {
+            fail issue("edge.token-contrast")
+        }
+    }
+}
+
+priv fn edge_record(mut r: ui.app.Runner<u64, Msg>, s: State, zoom: u64, name: str, phase: str) -> EdgeFrame
+    needs { ui.WindowHost, std.sys.Env, ipc.Native } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail issue("edge.slot")
+    let slot = r.take_slot(index)
+    let .Some(w) = move slot else { fail issue("edge.slot") }
+    defer r.restore_slot(index,move w)
+    let board = edge_canvas(w.session.scene,s,zoom)?
+    let rect = board.rect
+    let expected = phase == "left" || phase == "tie"
+    let count: u64 = 0
+    for paint in w.session.scene.slab.v.decl.paints {
+        let at = paint.mark.at
+        if paint.mark.radius != 11.0 || at.w != 22.0 || at.h != 22.0 ||
+            w.session.scene.slab.v.decl.id[paint.node.to_u64()] != bridge_canvas(s).child("figures") { continue }
+        let x = if phase == "left" { 3.0 } else { 7.0 }
+        if !expected || at.x+11.0 != board.left-rect.x+x*board.scale || at.y+11.0 != 3.0*board.scale {
+            fail issue("edge.snap")
+        }
+        count += 1
+    }
+    if (expected && count != 1) || (!expected && count != 0) { fail issue("edge.ghost") }
+    let dir = std.sys.Env.var("CGM_TEST_GM_FRAMES") ?? fail issue("edge.directory")
+    let frame = "$name-$phase"
+    let size = w.sh.pixel_size()
+    if size.w != 1180 || size.h != 760 || !(w.sh.mode is .Headless) || !w.sh.screenshot("$dir/$frame.png") {
+        fail issue("edge.capture")
+    }
+    edge_pixels(w.sh,board,zoom,phase)?
+    EdgeFrame { frame, cursor:s.c.cache.cursor, pixelWidth:1180, pixelHeight:760,
+        canvasX:rect.x.to_u64(),canvasY:rect.y.to_u64(),canvasW:rect.w.to_u64(),canvasH:rect.h.to_u64(),
+        zoom, atMs:ipc.now_ms() }
+}
+
+// Verify the effect before it leaves the real foreground. Recover each
+// owner result independently in the driver, including the two inverses.
+priv fn edge_queued(s: State, brush: bool) -> str fails { contract.Problem } {
+    let .Some(item) = s.ordinary else { fail issue("edge.queue") }
+    if item.editor != s.active || item.port != .Map { fail issue("edge.origin") }
+    let .Call { method, params, key } = item.effect else { fail issue("edge.call") }
+    if brush {
+        let cmd = std.json.decode<maps.Stroke>(params) catch { std.json.Bad { .. } => fail issue("edge.stroke") }
+        if method != "fog.edit" || cmd.map != "map:m" || cmd.id != "fog:f" || cmd.value != 1 ||
+            cmd.key != key || cmd.runs != [[0u64,0,4],[1,0,4]] { fail issue("edge.spans") }
+    } else {
+        let cmd = std.json.decode<maps.Move>(params) catch { std.json.Bad { .. } => fail issue("edge.move") }
+        if method != "token.move" || cmd.map != "map:m" || cmd.id != "token:t" ||
+            cmd.key != key || cmd.x != 7 || cmd.y != 3 { fail issue("edge.destination") }
+    }
+    if key.is_empty() { fail issue("edge.key") }
+    key.clone()
+}
+
+priv fn edge_turn(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, head: u64, control: ui.Id)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    mounted_step(mut r,mut s,mut channel,mut link,head,control,false)?
+    if s.table.current != stopped() || s.table.route.is_some() || !s.c.drafts.is_empty() ||
+        s.ctx.generation != 1 || gmmap.selected(s.board) != "map:m" { fail issue("edge.private") }
+}
+
+priv fn edge_release(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, zoom: u64, name: str, brush: bool, mut frames: Vec<EdgeFrame>) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let canvas = bridge_canvas(s)
+    let head: u64 = if brush { 4 } else { 1 }
+    if brush && (!r.send(mut s,1,.Board(.Choose(.Reveal)),on) || !r.send(mut s,1,.Board(.Radius(true)),on)) {
+        fail issue("edge.tool")
+    }
+    edge_turn(mut r,mut s,mut channel,mut link,head,canvas)?
+    let before = s.c.cache.rows.clone()
+    let start: f32 = if brush { 2.0 } else { 3.0 }
+    let mid: f32 = if brush { 6.0 } else { 4.75 }
+    let end: f32 = if brush { 10.0 } else { 5.0 }
+    edge_input(mut r,mut s,zoom,"down",start,start)?
+    edge_input(mut r,mut s,zoom,"move",mid,start)?
+    if !name.ends_with("-burst") {
+        edge_turn(mut r,mut s,mut channel,mut link,head,canvas)?
+        if !brush { frames.push(edge_record(mut r,s,zoom,name,"left")?) }
+    }
+    edge_input(mut r,mut s,zoom,"move",end,start)?
+    edge_turn(mut r,mut s,mut channel,mut link,head,canvas)?
+    if s.c.cache.rows != before || s.writing || s.ordinary.is_some() { fail issue("edge.early") }
+    frames.push(edge_record(mut r,s,zoom,name,if brush { "brush" } else { "tie" })?)
+    edge_input(mut r,mut s,zoom,"up",end,start)?
+    let key = edge_queued(s,brush)?
+    edge_turn(mut r,mut s,mut channel,mut link,head+1,canvas)?
+    edge_turn(mut r,mut s,mut channel,mut link,head+1,canvas)?
+    frames.push(edge_record(mut r,s,zoom,name,if brush { "fog" } else { "token" })?)
+    key
+}
+
+priv fn edge_reverse(mut r: ui.app.Runner<u64, Msg>, mut s: State, mut channel: ipc.Client,
+    mut link: gmdata.Link, head: u64, undo: bool, target: str) -> str
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let verb = if undo { "undo" } else { "redo" }
+    let action = ui.key("root").child("toolbar").child("identity").child(verb).child("action")
+    let confirm = ui.key("root").child("status").child("confirm")
+    watch_input(mut r,mut s,.Activate(action))?
+    edge_turn(mut r,mut s,mut channel,mut link,head,confirm)?
+    let .Some(seen) = s.reverse else { fail issue("edge.review") }
+    if seen.target != target || (seen.direction == .Undo) != undo || seen.revision != head {
+        fail issue("edge.key-review")
+    }
+    watch_input(mut r,mut s,.Activate(confirm))?
+    let .Some(submitted) = s.reverse else { fail issue("edge.confirm") }
+    let key = submitted.submitted.clone()
+    if key.is_empty() || key == target { fail issue("edge.inverse") }
+    let canvas = bridge_canvas(s)
+    edge_turn(mut r,mut s,mut channel,mut link,head+1,canvas)?
+    edge_turn(mut r,mut s,mut channel,mut link,head+1,canvas)?
+    key
+}
+
+priv fn edge_window(mut driver: ipc.Client, mut r: ui.app.Runner<u64, Msg>, mut s: State,
+    mut channel: ipc.Client, mut link: gmdata.Link, begin: str, method: str)
+    needs { ui.WindowHost, routing.Native, ipc.Native, vault.Native, diagnostics.Log, std.sys.Fs, std.sys.Env, std.os.Libc }
+    fails { contract.Problem } {
+    let name = method[7..method.len()]
+    let zoom: u64 = if name.starts_with("edge-zoom") { 2 } else { 1 }
+    let reads: u64 = 0
+    settle(mut r,mut s,mut channel,mut link,mut reads,1)?
+    held_map(mut r,mut s,"map:m")?
+    let canvas = bridge_canvas(s)
+    edge_turn(mut r,mut s,mut channel,mut link,1,canvas)?
+    if zoom == 2 {
+        if !r.send(mut s,1,.Board(.Zoom(true)),on) { fail issue("edge.zoom") }
+        edge_turn(mut r,mut s,mut channel,mut link,1,canvas)?
+        edge_input(mut r,mut s,zoom,"top",8.0,4.0)?
+        edge_turn(mut r,mut s,mut channel,mut link,1,canvas)?
+    }
+    let id = begin.clone()
+    for brush in [false,true] {
+        let action = if brush { "fog" } else { "token" }
+        if brush { id = checkpoint(mut driver,"window.edge-fog")? }
+        let frames: Vec<EdgeFrame> = []
+        let target = edge_release(mut r,mut s,mut channel,mut link,zoom,name,brush,mut frames)?
+        ipc.write(mut driver,wire.result(id,std.json.encode(frames))?,1000)?
+        let head: u64 = if brush { 5 } else { 2 }
+        for undo in [true,false] {
+            let phase = if undo { "undo-$action" } else { "redo-$action" }
+            let request = checkpoint(mut driver,"window.edge-$phase")?
+            target = edge_reverse(mut r,mut s,mut channel,mut link,head,undo,target)?
+            head += 1
+            let result = edge_record(mut r,s,zoom,name,phase)?
+            let views: Vec<EdgeFrame> = [result]
+            ipc.write(mut driver,wire.result(request,std.json.encode(views))?,1000)?
+        }
+    }
+}
+
+// Pixel samples are inside the 16 × 16 world. Keep the card, grid
+// and marker rims out of them. The lab bitmap is BGRA8 at scale 1.
+priv fn snap_color(bytes: [u8], board: EdgeCanvas, x: f32, y: f32, expected: u32)
+    fails { contract.Problem } {
+    let sx = board.left+x*board.scale
+    let sy = board.top+y*board.scale
+    if sx < 0.0 || sx >= 1180.0 || sy < 0.0 || sy >= 760.0 { fail issue("edge.live-bounds") }
+    let got = link_rgb(bytes,sx.to_u64(),sy.to_u64())
+    for shift in [0u32,8u32,16u32] {
+        let actual = (got >> shift) & 255
+        let target = (expected >> shift) & 255
+        if actual > target+3 || target > actual+3 { fail issue("edge.live-color") }
+    }
+}
+
+priv fn snap_pixels(w: ui.Window, board: EdgeCanvas, zoom: u64, phase: str, reveal: bool)
+    needs { ui.WindowHost } fails { contract.Problem } {
+    let bytes = Vec.filled<u8>(1180*760*4,0)
+    if w.read_pixels(mut bytes) != bytes.len() { fail issue("edge.live-pixels") }
+    let paper: u32 = 0xe0d9bc
+    if reveal {
+        let count: u64 = if phase == "pressed" { 2 } else if phase == "first" { 3 } else { 4 }
+        let shade: u32 = if phase == "terminal" { 0x9b9b86 } else { 0x103831 }
+        for row in 0..(4/zoom) {
+            for col in 0..4 {
+                let color = if row < 2 && col < count { paper } else { shade }
+                snap_color(bytes,board,col.to_f32()*4.0+2.5,row.to_f32()*4.0+2.0,color)?
+            }
+        }
+        snap_color(bytes,board,3.0,3.0,0x222837)?
+    } else {
+        // First the ghost covers Hero. At the tie it moves and the
+        // original stays until release. The ruler disappears on Up.
+        let hero: u32 = 0x1e66bb
+        let start = if phase == "first" { 0x1ba79f } else if phase == "second" { hero } else { paper }
+        let end = if phase == "first" { paper } else if phase == "second" { 0x7ac09f } else { hero }
+        snap_color(bytes,board,3.0,3.0,start)?
+        snap_color(bytes,board,7.0,3.0,end)?
+        snap_color(bytes,board,5.5,3.0,if phase == "second" { 0x103831 } else { paper })?
+    }
+}

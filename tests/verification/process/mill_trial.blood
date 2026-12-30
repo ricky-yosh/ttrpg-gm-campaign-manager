@@ -1,0 +1,160 @@
+namespace trial;
+
+priv fn mill_selection() -> Vec<str> { ["layer:grass","placement:red","placement:green"] }
+
+priv fn mill_undo(mut t: Trial, mut versions: J, key: str, head: u64) needs { OS, std.sys.Fs, std.sys.Env } {
+    let request = reversal(t,"undo-$key",key)
+    let undone = t.cli("history.undo",request)
+    assert t.cli("history.undo",request) == undone && undone.text("revision") == "${head+1}"
+    versions = versions.merge(undone.get("versions"))
+}
+
+priv fn mill_attempt(root: str, entry: J, twin: bool) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    let .Some(steps) = decode_mill(entry.get("walk")) else { assert false; return J {} }
+    let paused = steps.contains(.Pause)
+    let alpha = !steps.contains(.Opaque)
+    let open = steps.contains(.OpenAlpha)
+    // Only an expected value. Stage sends IDs, then preview reads the actual owner raster.
+    let image = mill_plane(alpha,open)
+    let digest = fingerprint(image.pixels,256,128)
+    let recipe = mill_recipe(alpha,open,twin)
+    assert entry.text("expected") == digest && entry.text(if twin { "twin" } else { "first" }) == sha(ordered(recipe).raw())
+    let t = prepare(root,.Lab,false)
+    t.lab = probe("control/campaign-lab-owner")
+    t.launch()
+    let versions = mill_seed(mut t,recipe)
+    t.begin_view()
+    let _ = t.publish()
+    if paused { t.pause() }
+    let proof = t.stage("map:b",B)
+    let held = t.status()
+    let layer = on_mill("layer:mill")
+    let under = on_mill("placement:under").merge(point(126,9))
+    let path: Vec<str> = ["layer:mill","source:under"]
+    let old = art_request(t,versions,"old",under,path)
+    let stroke = seam_stroke("layer:grass")
+    let tiles: Vec<str> = ["tile:grass_0_0","tile:grass_1_0"]
+    let painted = tiles.clone()
+    painted.push("source:stripes")
+    let initial = obj()
+    let trace: Vec<J> = []
+    let action = if paused { "resume" } else { "publish" }
+    let isMill = false
+    let stale = false
+    let head = decimal(t.data.get("state.head").text("revision"))
+    for step in steps {
+        let name = std.text.show(step)
+        event("watermill-step",word(name))
+        let before = t.status()
+        let commit = false
+        match step {
+            .Run | .Pause | .Opaque | .Alpha | .OpenAlpha => {}
+            .Hide | .Show | .Lock | .Unlock => {
+                let method = match step {
+                    .Hide => "layer.hide", .Show => "layer.show", .Lock => "layer.lock", _ => "layer.unlock",
+                }
+                mill_edit(mut t,mut versions,method,method,layer,[])
+                commit = true
+            }
+            .BlockedMove => {
+                let blocked = art_request(t,versions,"locked",under,path)
+                let _ = t.refuse("placement.move",blocked,"access.denied")
+            }
+            .StaleMove => { let _ = t.refuse("placement.move",old,"conflict.version") }
+            .Paint => {
+                mill_edit(mut t,mut versions,"terrain.paint","paint",stroke.s("source","source:stripes"),tiles)
+                initial = art_rows(mut t).only(tiles)
+                assert initial.len() == 2
+                for id in tiles { assert initial.get(id).get("sources") == words(["source:stripes"]) }
+                commit = true
+            }
+            .Eligible | .Renew => {
+                let key = if step is .Eligible { "permit" } else { "renew" }
+                let attempt = t.token().s("source","map:mill").put("art",words(mill_selection()))
+                t.control.deny("presenter.stage",attempt,"access.denied")
+                t.quiet()
+                let permit = on_mill("layer:grass").put("eligible",flag(true))
+                mill_edit(mut t,mut versions,"art.eligibility",key,permit,painted)
+                commit = true
+            }
+            .Review => {
+                let denied = t.token().s("source","map:mill").put("art",words(["placement:under"]))
+                t.control.deny("presenter.stage",denied,"access.denied")
+                assert t.status() == held
+                t.quiet()
+                proof = t.stage_art("map:mill",image,true,mill_selection())
+                isMill = true
+            }
+            .Move => {
+                mill_edit(mut t,mut versions,"placement.move","move",under,path)
+                assert t.body("placement:under").only(["x","y"]) == point(126,9)
+                t.preview(proof,image)
+                commit = true
+            }
+            .Reorder => {
+                // Unlike the unconsulted mill placement, the root order is captured.
+                // Put both selected sprites in front of the selected painted leaf.
+                mill_edit(mut t,mut versions,"layer.reorder","reorder",on_mill("layer:roads"),[])
+                assert t.body("stack:mill").get("children") == words(["layer:roads","layer:grass","layer:mill"])
+                stale = true
+                commit = true
+            }
+            .RestoreOrder => {
+                mill_undo(mut t,mut versions,"reorder",head)
+                assert t.body("stack:mill").get("children") == words(["layer:grass","layer:mill","layer:roads"])
+                t.control.deny("presenter.$action",proof,"conflict.version")
+                commit = true
+            }
+            .Erase => {
+                let erase = stroke.n("diameter",8).n("softness",0)
+                mill_edit(mut t,mut versions,"terrain.erase","erase",erase,painted)
+                let remaining = art_rows(mut t)
+                for id in tiles { assert !remaining.has(id) }
+                commit = true
+            }
+            .Reverse => {
+                mill_undo(mut t,mut versions,"erase",head)
+                assert art_rows(mut t).only(tiles) == initial
+                commit = true
+            }
+            .StaleReveal => t.control.deny("presenter.$action",proof,"conflict.version"),
+            .Reveal => {
+                proof = t.stage_art("map:mill",image,true,mill_selection())
+                assert proof.text("stage") != before.text("stage")
+                let _ = t.show(action,proof,image)
+            }
+        }
+        if commit { head += 1 }
+        assert t.data.get("state.head").text("revision") == "$head"
+        let after = t.status()
+        if step is .Reveal { assert after.text("live") == digest && after.num("frame") == 2 }
+        else if !isMill { assert after == held }
+        else {
+            assert after.text("mode") == held.text("mode") && after.num("frame") == 1
+            assert after.text("live") == frame_digest(A) && !after.yes("pending")
+            assert after.text("stage") == proof.text("stage") && after.text("digest") == digest
+            assert after.yes("reviewed") != stale && after.yes("stale") == stale
+            if !(step is .Review | .Reorder) { assert after == before }
+        }
+        t.quiet()
+        trace.push(obj().s("action",name).n("revision",head).put("state",after.without(["generation"])))
+    }
+    assert t.status().text("live") == digest && t.status().num("frame") == 2
+    t.end_view()
+    assert t.stop().is_empty()
+    array(trace)
+}
+
+priv fn run_mill(root: str, plan: J) -> J needs { OS, std.sys.Fs, std.sys.Env } {
+    assert plan == mill_plan()
+    let traces: Vec<J> = []
+    for entry in plan.get("selected").list() {
+        let i = traces.len()
+        let first = mill_attempt(nested(root,"site-$i"),entry,false)
+        let twin = mill_attempt(nested(root,"twin-$i"),entry,true)
+        assert first == twin
+        traces.push(obj().put("entry",entry).put("trace",first).put("matched",flag(true)))
+    }
+    assert traces.len() == 6
+    obj().put("traces",array(traces))
+}

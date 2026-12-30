@@ -1,0 +1,126 @@
+namespace maps;
+
+/// Derived from one snapshot. Neither parentage nor effective settings are
+/// independently writable. The path is stable through duplicate labels.
+pub struct Tree {
+    pub root: Stack,
+    pub order: Vec<str> = [],
+    pub layers: Map<str, Layer> = Map.new(),
+    pub placements: Map<str, Placement> = Map.new(),
+    pub parents: Map<str, str> = Map.new(),
+    pub visits: u64 = 0,
+}
+
+priv fn art_body<T: std.Json>(rows: Map<str, contract.Row>, id: str) -> T fails { contract.Problem } {
+    let .Some(row) = rows.get_view(id) else { fail invalid() }
+    if row.id != id || row.body == "null" { fail invalid() }
+    decode<T>(row.body)?
+}
+
+priv fn check_name(name: str) fails { contract.Problem } {
+    if name.len() > 128 { fail limit() }
+    let visible = false
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c <= 159) || c == 0x2028 || c == 0x2029 ||
+            (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { fail invalid() }
+        if c == 32 || c == 160 || c == 0x1680 || (c >= 0x2000 && c <= 0x200f) ||
+            c == 0x202f || c == 0x205f || c == 0x2060 || c == 0x3000 || c == 0xfeff { continue }
+        visible = true
+    }
+    if !visible { fail invalid() }
+}
+
+priv fn art_bounds(width: u64, height: u64) fails { contract.Problem } {
+    if width == 0 || height == 0 { fail invalid() }
+    if width > 4096 || height > 4096 || width * height > 8388608 { fail limit() }
+}
+
+priv fn check_source(source: Source) fails { contract.Problem } {
+    art_bounds(source.width, source.height)?
+    if source.digest.len() != 64 || !std.enc.is_lower_hex(source.digest) { fail invalid() }
+    if !source.previous.is_empty() && !source.previous.starts_with("source:") { fail invalid() }
+}
+
+priv fn in_canvas(map: MapRecord, source: Source, x: u64, y: u64) fails { contract.Problem } {
+    check_source(source)?
+    if x >= map.width || y >= map.height || source.width > map.width - x || source.height > map.height - y {
+        fail invalid()
+    }
+}
+
+priv fn walk_art(rows: Map<str, contract.Row>, map: MapRecord, mut tree: Tree, parent: str,
+    ids: Vec<str>, depth: u64) fails { contract.Problem } {
+    for id in ids {
+        if depth > 8 || tree.layers.len() >= 128 || id.len() > 64 { fail limit() }
+        if !id.starts_with("layer:") || tree.parents.contains(id) { fail invalid() }
+        let item = art_body<Layer>(rows, id)?
+        if item.map != tree.root.map || (item.eligible && item.kind != "terrain") { fail invalid() }
+        check_name(item.name)?
+        tree.parents.insert(id.clone(), parent.clone())
+        tree.order.push(id.clone())
+        tree.layers.insert(id.clone(), item.clone())
+        if item.kind == "group" {
+            walk_art(rows, map, mut tree, id, item.children, depth + 1)?
+        } else if item.kind == "artwork" {
+            for copy in item.children {
+                if tree.placements.len() >= 512 { fail limit() }
+                if !copy.starts_with("placement:") || tree.parents.contains(copy) { fail invalid() }
+                let placed = art_body<Placement>(rows, copy)?
+                if !placed.source.starts_with("source:") { fail invalid() }
+                let source = art_body<Source>(rows, placed.source)?
+                in_canvas(map, source, placed.x, placed.y)?
+                tree.visits += source.width * source.height
+                if tree.visits > 33554432 { fail limit() }
+                tree.parents.insert(copy.clone(), id.clone())
+                tree.placements.insert(copy.clone(), move placed)
+            }
+        } else if item.kind != "terrain" || !item.children.is_empty() {
+            fail invalid()
+        }
+    }
+}
+
+pub fn tree(rows: Map<str, contract.Row>, map: str) -> Tree fails { contract.Problem } {
+    let m = geometry(rows, map)?
+    let root = stack_id(map)
+    let result = Tree { root: Stack { map: map.clone(), children: [] } }
+    if rows.get_view(root) is .Some(row) && row.body != "null" {
+        art_bounds(m.width, m.height)?
+        result.root = decode<Stack>(row.body)?
+        if result.root.map != map || result.root.children.is_empty() { fail invalid() }
+        let children = result.root.children.clone()
+        if !m.image.is_empty() { result.visits = m.width * m.height }
+        walk_art(rows, m, mut result, "", children, 1)?
+    }
+    result
+}
+
+priv fn capture_art(rows: Map<str, contract.Row>, mut expected: Map<str, str>, id: str) {
+    let version = if rows.get_view(id) is .Some(row) { row.version.clone() } else { "0" }
+    expected.insert(id.clone(), version)
+}
+
+priv fn blocked() -> contract.Problem { contract.Problem { kind: "access.denied" } }
+
+/// Guard each ancestor, the root order and geometry. An explicit lock
+/// toggle may change its own row but cannot override a parent lock.
+priv fn path(rows: Map<str, contract.Row>, tree: Tree, id: str, mut expected: Map<str, str>,
+    edit: bool, allowLocked: bool) fails { contract.Problem } {
+    let cursor = id.clone()
+    capture_art(rows, mut expected, tree.root.map)
+    capture_art(rows, mut expected, stack_id(tree.root.map))
+    while !cursor.is_empty() {
+        let .Some(item) = tree.layers.get_view(cursor) else { fail invalid() }
+        if (!allowLocked && item.locked) || (edit && !item.shown) { fail blocked() }
+        capture_art(rows, mut expected, cursor)
+        cursor = tree.parents.get(cursor) catch { NotFound {} => fail invalid() }
+    }
+}
+
+pub fn edit_path(rows: Map<str, contract.Row>, map: str, id: str, kind: str,
+    mut expected: Map<str, str>) fails { contract.Problem } {
+    let stack = tree(rows, map)?
+    let .Some(item) = stack.layers.get_view(id) else { fail invalid() }
+    if item.kind != kind { fail invalid() }
+    path(rows, stack, id, mut expected, true, false)?
+}

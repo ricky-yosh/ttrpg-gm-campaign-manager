@@ -1,0 +1,51 @@
+namespace desktop;
+
+// Use the active private editor in the single-pane test arrangement.
+// The process chooses a fixed walk. It cannot supply paths or events.
+priv fn artwork_root() -> ui.Id {
+    layout_parent(4).child("workspace").child("settings").child("settings")
+}
+
+priv fn artwork_walk(fault: bool) -> Vec<WalkPhase> {
+    let body = artwork_root()
+    let start = body.child("artwork")
+    let prompt = body.child("artwork-confirm")
+    let key = if fault { "art-loss" } else { "art-clean" }
+    [
+        WalkPhase { name:"$key-open", actions:[
+            .Until(1), .Key('k',1), .Type("Settings"), .Key(13,0),
+            .Click(start), .Capture("$key-ask"),
+            .Click(prompt.child("cancel")), .Capture("$key-cancel"),
+        ] },
+        WalkPhase { name:"$key-review", actions:[.Click(start), .Capture("$key-review")] },
+        WalkPhase { name:"$key-changed", actions:[.Until(2), .Capture("$key-stale")] },
+        WalkPhase { name:"$key-remove", actions:[
+            .Click(start), .Capture("$key-ready"),
+            .Click(prompt.child("remove")), .Capture("$key-result"),
+        ] },
+    ]
+}
+
+priv fn artwork_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Problem } {
+    let body = artwork_root()
+    let prompt = body.child("artwork-confirm")
+    let confirm = prompt.child("remove")
+    let open = name.ends_with("-ask") || name.ends_with("-review") || name.ends_with("-ready")
+    if open {
+        if accessible(scene,prompt.child("cancel")) != "Cancel" ||
+            accessible(scene,confirm) != "Permanently remove artwork" ||
+            !accessible(scene,body.child("advice")).contains("undo this removal") {
+            fail issue("probe.art-confirm")
+        }
+    } else if scene.control(confirm).is_some() ||
+        accessible(scene,body.child("artwork")) != "Remove unused artwork" { fail issue("probe.art-choice") }
+    let notice = accessible(scene,body.child("notice"))
+    if name.ends_with("-stale") && notice != "Campaign changed. Review the action again." {
+        fail issue("probe.art-stale")
+    }
+    if name.ends_with("-result") {
+        let expected = if name == "art-loss-result" { "Removal could not be confirmed. Some artwork may already be gone." }
+            else { "Removed 1 unused artwork file." }
+        if notice != expected { fail issue("probe.art-result") }
+    }
+}

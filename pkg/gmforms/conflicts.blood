@@ -1,7 +1,7 @@
 namespace gmforms;
 
 priv fn stale_links(s: State, c: client.State, id: str) -> Vec<str> {
-    if !c.drafts.contains(id) { return [] }
+    if client.draft(c, s.editor, id).is_none() { return [] }
     let .Err(problem) = try guards(s, c, id) else { return [] }
     problem.current.keys_view().to_vec()
 }
@@ -30,87 +30,269 @@ priv fn requirement(f: Form) -> str {
     ""
 }
 
+/// Keep the field origin fixed from first edit through save and reconnect.
+/// A linked Save failure can coexist with a new conflict. Reserve two
+/// lines even when clean. Longer ID lists and very short panes scroll
+/// without displacing the first field or hiding any affected record.
+priv fn status_height(s: State, stacked: bool) -> f32 {
+    let t = s.theme
+    let room = record_controls(s)
+    if s.form.base.id.starts_with("npc:") && !s.form.deleting { room -= portrait_height(s) + t.gap }
+    let lines = ui.FontMetrics.fallback(t.scale).line_h() * 2.0 + 4.0
+    let rows: f32 = if stacked { 2.0 } else { 1.0 }
+    let height = lines + rows * (t.control + 4.0)
+    std.f32.min(height, std.f32.max(t.control, room))
+}
+
+priv fn action_width<M>(mut v: ui.View<M>, t: gmstyle.Theme, role: gmstyle.Role, text: str) -> f32 {
+    let st = gmstyle.appearance(t, role)
+    v.measure_text(text, st.font) + st.pad.left + st.pad.right + 2.0
+}
+
 priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M>, send: |move Msg| -> M) {
-    // Reserve the same space before typing and through save/reconnect.
-    let area = v.open_col("status", ui.Box { h: .Fixed { pt: 74.0 }, gap: 4.0 })
+    let t = s.theme
+    // A remote change can introduce a longer Compare label while the
+    // user is typing. Budget for both states from the first layout.
+    let save = if s.form.deleting { "Save deletion" } else { "Save" }
+    let role: gmstyle.Role = if s.form.deleting { .Danger } else { .Confirm }
+    let group = action_width(mut v, t, .Selected, "✓ Include in group")
+    let fixed = action_width(mut v, t, role, save) + action_width(mut v, t, .Danger, "Discard draft") + 8.0
+    let pair = std.f32.max(action_width(mut v, t, .Button, "Resolve conflict"),
+        action_width(mut v, t, .Command, "Hide comparison"))
+    let width = detail_width(s)
+    let height = status_height(s, width < fixed + group + 4.0 + pair)
+    let area = v.open_scroll("status", ui.Box { h: .Fixed { pt: height }, gap: 4.0 })
     defer v.end(move area)
     let id = selected(s)
-    let .Some(d) = c.drafts.get_view(id) else { v.label("$id · committed v${s.form.base.version}"); return }
+    if !s.saveIssue.is_empty() { gmstyle.text(mut v, t, "issue", s.saveIssue, .Error) }
+    let waiting = client.pending_for(c, s.editor)
+    let composing = client.composing(c, s.editor)
+    let unavailable = s.access == .Unavailable || c.isolated || c.shielded
+    let message = if unavailable { "GM access unavailable. Reopen to save." }
+        else if c.cache.stale { "Reconnecting. Wait for sync." }
+        else if composing { "Finish entering text before saving." }
+        else if waiting { "Save pending. Wait for confirmation." }
+        else if s.access == .Syncing || !client.ready(c) { "Updating records. Wait for sync." } else { "" }
+    let .Some(d) = client.draft(c, s.editor, id) else {
+        if message.is_empty() {
+            let style = gmstyle.appearance(t, .Caption)
+            style.pad = ui.Insets { top: t.gap * 0.5, bottom: t.gap * 2.5 }
+            let kind = record_type(id)
+            let rev = s.form.base.version
+            let version = "$kind   ·   Saved version $rev   ·   $id"
+            if v.measure_text(version, style.font) <= detail_width(s) {
+                v.text_box("version", version, .Fill, .Hug, v.style(style))
+            } else {
+                // Keep the identity and revision together above the field.
+                let summary = "$kind · v$rev"
+                let available = detail_width(s) - 2.0
+                let label = gmstyle.fit_caption(mut v, summary, style.font, available)
+                let code = gmstyle.fit_caption(mut v, id, style.font, available)
+                v.text_box("version", "$label\n$code", .Fill, .Hug, v.style(style))
+                v.describe(0, version)
+            }
+        } else { gmstyle.text(mut v, t, "connection", message, if unavailable { .Error } else { .Pending }) }
+        rule(mut v, t, "divider")
+        return
+    }
     let conflict = d.incoming.is_some() || !stale.is_empty()
     let needed = requirement(s.form)
-    v.row("actions", ui.Box { gap: 5.0 }) { mut v =>
-        if client.ready(c) && !conflict && needed.is_empty() {
-            v.button("save", if s.form.deleting { "Save deletion" } else { "Save" }, send(.Save))
-            v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.Save))
-        }
-        v.button("compare", if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }, send(.Compare))
-        v.button("discard", "Discard draft", send(.Discard))
+    let reason = if !message.is_empty() { message }
+        else if conflict { "Conflict. Compare before saving." }
+        else { needed }
+    if !reason.is_empty() {
+        let role: gmstyle.Role = if unavailable { .Error } else if !message.is_empty() { .Pending }
+            else if conflict { .Conflict } else { .Error }
+        gmstyle.text(mut v, t, "reason", reason, role)
     }
-    v.row("options", ui.Box { gap: 6.0 }) { mut v =>
-        v.toggle_on("group", "Include in group", s.group.contains(id)) { _ => send(.Include) }
-        if !needed.is_empty() { v.label(needed) }
-        else if !client.ready(c) { v.label("Draft retained") }
+    // Reserve enough room for the group switch alongside the commands.
+    // A narrower inspector reflows all four under the same action IDs.
+    let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
+    let required = fixed + action_width(mut v, t, .Button, compare) + (if c.isolated { 0.0 } else { group + 4.0 })
+    let line = width >= required
+    let box = ui.Box { gap: 4.0, align: .Center }
+    let bar = if line { v.open_row("actions", box) }
+        else { v.open_grid("actions", box, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) }
+    defer v.end(move bar)
+    let w: ui.Sizing = if line { .Hug } else { .Fill }
+    gmstyle.action(mut v, t, "save", save, gmstyle.Control {
+        role, w, disabled: !reason.is_empty(), name: reason.clone(),
+    }, send(.Save))
+    if s.shortcuts && reason.is_empty() { v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.Save)) }
+    gmstyle.action(mut v, t, "compare", compare, gmstyle.Control {
+        role: if s.comparing { .Command } else { .Button }, w,
+    }, send(.Compare))
+    if s.comparing { v.describe(ui.EXPANDED, "") }
+    let brief = !line && (width - 4.0) * 0.5 < action_width(mut v, t, .Danger, "Discard draft")
+    gmstyle.action(mut v, t, "discard", if brief { "Discard" } else { "Discard draft" }, gmstyle.Control {
+        role: .Danger, w, disabled: waiting || composing,
+        name: if composing { "Finish entering text" } else if waiting { "Wait for confirmation" } else if brief { "Discard draft" } else { "" },
+    }, send(.Discard))
+    if !c.isolated {
+        let checked = s.group.contains(id)
+        let style = gmstyle.appearance(t, if checked { .Selected } else { .Link }).with_focus_for(v.scope_id().child("group"))
+        let short = !line && (width - 4.0) * 0.5 < group
+        let label = if short { "Group" } else { "Include in group" }
+        let mark = if checked { "✓" } else { "○" }
+        v.button_box("group", "$mark $label", w, .Fixed { pt: t.control }, v.style(style), send(.Include))
+        v.describe_switch(checked)
+        if short { v.describe(0, "Include in group") }
     }
 }
 
-priv fn readout<M>(key: str, text: str, mut v: ui.View<M>) {
-    v.text_box(key, text, .Fill, .Hug, ui.StyleId.none())
+priv fn field_name(key: str) -> str {
+    if key == "text" { return "Private notes" }
+    if key == "publicLabel" { return "Public label" }
+    if key == "publicAlias" { return "Public alias" }
+    if key == "publicDescription" { return "Public description" }
+    capitalized(key)
 }
 
-priv fn snapshot<M>(side: str, id: str, body: str, mut v: ui.View<M>) {
-    if body == "null" { v.label("Absent"); return }
-    let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { v.label("Unavailable"); return }
-    let group = v.open_col(side, ui.Box { gap: 4.0 })
-    defer v.end(move group)
+priv struct VersionHeading {
+    key: str,
+    title: str,
+}
+
+priv struct VersionRows {
+    absent: bool = false,
+    unavailable: bool = false,
+    values: Map<str, str> = Map.new(),
+}
+
+// Compare the fields this editor can actually show, keyed by field or
+// relationship. Preserve their reading order and leave all versions intact.
+priv fn version_rows(id: str, body: str) -> VersionRows {
+    if body == "null" { return VersionRows { absent:true } }
+    let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { return VersionRows { unavailable:true } }
+    let rows = VersionRows {}
     for key in f.fields.keys_view() {
         if key.starts_with("stats/") || key.starts_with("condition/") { continue }
         let text = value(f, key)
-        if !text.is_empty() { readout("field/$key", "$key · $text", mut v) }
+        rows.values.insert("field/$key", if text.is_empty() { "" } else { "${field_name(key)} · $text" })
+    }
+    if kind(id) == "npc" && !f.portrait.is_empty() {
+        rows.values.insert("portrait", "Portrait · ${f.portrait}")
+        rows.values.insert("eligibility", "Eligible for review · ${!f.publicPortrait.is_empty()}")
     }
     if kind(id) == "map" {
-        readout("options", "Snap · ${f.snap} · Image eligible · ${f.publicImage}", mut v)
-        if !f.image.is_empty() { readout("image", "Image · ${f.image}", mut v) }
+        rows.values.insert("options", "Snap · ${f.snap} · Image eligible · ${f.publicImage}")
+        if !f.image.is_empty() { rows.values.insert("image", "Image · ${f.image}") }
     }
     if marker(f) {
-        readout("marker", "Map · ${f.map} · Target · ${f.target}", mut v)
-        v.label("Hidden · ${f.hidden}")
-        if kind(id) == "pin" { v.label("Custom caption · ${f.caption}") }
+        rows.values.insert("marker", "Map · ${f.map} · Target · ${f.target}")
+        rows.values.insert("hidden", "Hidden · ${f.hidden}")
+        if kind(id) == "pin" { rows.values.insert("caption", "Custom caption · ${f.caption}") }
     }
-    for link in f.links { readout("link/$link", "Linked · $link", mut v) }
-    if !f.session.is_empty() { readout("session", "Session · ${f.session}", mut v) }
-    if kind(id) == "affiliation" { readout("tie", "${f.npc} · ${f.relation} · ${f.faction}", mut v) }
+    for link in f.links { rows.values.insert("link/$link", "Linked · $link") }
+    if !f.session.is_empty() { rows.values.insert("session", "Session · ${f.session}") }
+    if kind(id) == "affiliation" { rows.values.insert("tie", "${f.npc} · ${f.relation} · ${f.faction}") }
     if kind(id) == "encounter" {
-        readout("turn", "Turn ${f.turn + 1} · ${f.map}", mut v)
+        rows.values.insert("turn", "Turn ${f.turn + 1} · ${f.map}")
         for p in f.people {
             let text = p.actor.clone()
             if !p.token.is_empty() { text.push("\nToken · ${p.token}") }
             let stats = value(f, "stats/${p.actor}")
             if !stats.is_empty() { text.push("\nGM stats · $stats") }
             for key in p.conditions { text.push("\nCondition · ${value(f, key)}") }
-            readout("actor/${p.actor}", text, mut v)
+            rows.values.insert("actor/${p.actor}", text)
         }
     }
-    readout("history", "History · ${f.visibility} · ${std.text.join(f.shared, ", ")}", mut v)
+    let fields = if f.shared.is_empty() { "" } else { " · ${std.text.join(f.shared, ", ")}" }
+    rows.values.insert("history", "History · ${f.visibility}$fields")
+    rows
+}
+
+// Empty optional fields stay quiet unless another version has a value.
+// Compare raw presence before rendering an empty marker.
+priv fn populated(rows: VersionRows, mut fields: Vec<str>) {
+    for key in rows.values.keys_view() {
+        if key.starts_with("field/") && rows.values.get_view(key) is .Some(text) && !text.is_empty() &&
+            !fields.contains(key) { fields.push(key.clone()) }
+    }
+}
+
+priv fn compared_value(key: str, move raw: str) -> str {
+    if raw.is_empty() && key.starts_with("field/") { "${field_name(key[6..])} · (empty)" } else { move raw }
+}
+
+priv fn snapshot<M>(t: gmstyle.Theme, heading: VersionHeading, base: VersionRows, rows: VersionRows,
+    fields: Vec<str>, mut v: ui.View<M>) {
+    let box = ui.Box { gap: t.gap, pad: ui.Insets.all(t.gap) }
+    let original = heading.key == "original"
+    box.style = gmstyle.style(mut v, t, .Inset)
+    let group = v.open_col(heading.key, box)
+    defer v.end(move group)
+    gmstyle.text(mut v, t, "title", heading.title, .Section)
+    rule(mut v, t, "divider")
+    if rows.absent { gmstyle.text(mut v, t, "absent", "Absent", .Status); return }
+    if rows.unavailable { gmstyle.text(mut v, t, "missing", "Unavailable", .Error); return }
+    for key in rows.values.keys_view() {
+        let .Some(raw) = rows.values.get_view(key) else { continue }
+        if raw.is_empty() && !fields.contains(key) { continue }
+        let text = compared_value(key,raw.to_owned())
+        let label = if original || base.unavailable { "" }
+            else if base.values.get_view(key) is .Some(old) { if raw == old { "" } else { "Changed" } }
+            else { "Added" }
+        if label.is_empty() { gmstyle.text(mut v, t, key, text, .Text) }
+        else { gmstyle.text(mut v, t, key, "$label · $text", .Difference) }
+    }
+    if original { return }
+    for key in base.values.keys_view() {
+        if rows.values.contains(key) { continue }
+        let .Some(previous) = base.values.get_view(key) else { continue }
+        gmstyle.text(mut v, t, key, "Removed · ${compared_value(key,previous.to_owned())}", .Difference)
+    }
 }
 
 priv fn comparison<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M>, send: |move Msg| -> M) {
     let id = selected(s)
-    let .Some(d) = c.drafts.get_view(id) else { return }
-    v.label("Original version ${d.base.version}")
-    snapshot("original", id, d.base.body, mut v)
-    v.label("My draft")
-    snapshot("draft", id, d.local, mut v)
-    if d.incoming is .Some(current) {
-        v.label("Incoming version ${current.version}")
-        snapshot("incoming", id, current.body, mut v)
+    let .Some(d) = client.draft(c, s.editor, id) else { return }
+    {
+        // Show the same versions in reading order in a narrow inspector.
+        // Keep every recovery action outside the responsive comparison.
+        let t = s.theme
+        let columns: f32 = if d.incoming.is_some() { 3.0 } else { 2.0 }
+        let wide = detail_width(s) >= columns * 196.0 * t.scale + (columns - 1.0) * t.gap
+        let box = ui.Box { gap: t.gap }
+        let group = if wide { v.open_row("comparison", box) } else { v.open_col("comparison", box) }
+        defer v.end(move group)
+        let base = version_rows(id,d.base.body)
+        let draft = version_rows(id,d.local)
+        let next = if d.incoming is .Some(row) { version_rows(id,row.body) } else { VersionRows { absent:true } }
+        let fields: Vec<str> = []
+        populated(base,mut fields)
+        populated(draft,mut fields)
+        populated(next,mut fields)
+        let original = VersionHeading { key: "original", title: "Saved base · v${d.base.version}" }
+        snapshot(t, original, base, base, fields, mut v)
+        snapshot(t, VersionHeading { key: "draft", title: "My draft" }, base, draft, fields, mut v)
+        if d.incoming is .Some(current) {
+            let incoming = VersionHeading { key: "incoming", title: "Incoming · v${current.version}" }
+            snapshot(t, incoming, base, next, fields, mut v)
+        }
     }
-    for key in stale { v.label("Changed · ${label(s, c, key)} · v${row(c, key).version}") }
-    if client.ready(c) {
-        if !s.form.deleting { v.button("duplicate", "Save as new draft", send(.SaveAs)) }
-        if d.incoming is .Some(current) && changed_source(s.form, current) {
-            v.label("Map source changed. Discard or save as new.")
-        } else if d.incoming.is_some() || !stale.is_empty() {
-            v.button("rebase", "Keep my draft on latest version", send(.Rebase(c.cache.cursor)))
+    for key in stale { gmstyle.text(mut v, s.theme, "stale/$key", "Changed · ${label(s, c, key)} · v${row(c, key).version}", .Conflict) }
+    if s.access == .Ready && !c.isolated && client.ready(c) && !client.composing(c, s.editor) {
+        let t = s.theme
+        let changed = d.incoming is .Some(current) && changed_source(s.form, current)
+        let keep = !changed && (d.incoming.is_some() || !stale.is_empty())
+        if changed {
+            gmstyle.text(mut v, s.theme, "changed", if kind(id) == "npc" { "Portrait changed. Discard or save as new." } else { "Map source changed. Discard or save as new." }, .Conflict)
+        }
+        if s.form.deleting && !keep { return }
+        let copy = "Save as new draft"
+        let apply = "Keep my draft on latest version"
+        let required = action_width(mut v, t, .Button, copy) + t.gap + action_width(mut v, t, .Command, apply)
+        let line = detail_width(s) >= required
+        let box = ui.Box { gap: t.gap }
+        let group = if line { v.open_row("decisions", box) } else { v.open_col("decisions", box) }
+        defer v.end(move group)
+        let w: ui.Sizing = if line { .Hug } else { .Fill }
+        if !s.form.deleting {
+            gmstyle.action(mut v, t, "duplicate", copy, gmstyle.Control { w }, send(.SaveAs))
+        }
+        if keep {
+            gmstyle.action(mut v, t, "rebase", apply, gmstyle.Control { role: .Command, w }, send(.Rebase(c.cache.cursor)))
         }
     }
 }

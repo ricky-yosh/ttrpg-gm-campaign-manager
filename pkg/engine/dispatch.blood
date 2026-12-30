@@ -5,53 +5,92 @@ priv fn control(mut owner: Owner, session: wire.Session, method: str, raw: str, 
     let candidate = presenter.Candidate {}
     let sources: Set<str> = Set.new()
     let generation = if method == "presenter.start" { vault.nonce() } else { "" }
-    if method == "presenter.stage" {
-        let source = presenter.stage_request(raw)?.source
-        if source.starts_with("puzzle:") {
+    let build = method == "presenter.inspect" || (method == "presenter.stage" && presenter.armed(owner.display) &&
+        presenter.decision(owner.display, method, raw)? != 0)
+    if build {
+        let request = presenter.stage_request(raw)?
+        let source = request.source
+        if !request.portrait.is_empty() {
+            candidate = portrait_candidate(owner, session, request, method == "presenter.inspect")?
+        } else if !request.scope.is_empty() {
+            candidate = live_candidate(owner, session, request)?
+        } else if source.starts_with("puzzle:") {
+            if !request.art.is_empty() || request.omitImage {
+                fail contract.Problem { kind: "invalid.params" }
+            }
             candidate = puzzle_candidate(mut owner, source)?
         } else {
+            let linked = !request.art.is_empty() || request.omitImage
+            if linked {
+                let data = linked_data(owner, session)?
+                if !wire.full(data) || !data.capabilities.contains("record.read") ||
+                    !data.capabilities.contains("media.use") || !data.capabilities.contains("media.read") {
+                    fail contract.Problem { kind: "access.denied" }
+                }
+            }
             let path = owner.path.clone()
-            let art = artwork.build(owner.state.rows, source) { hash =>
+            let art = artwork.stage(owner.state.rows, source, request.art, request.omitImage) { hash =>
                 let _ = sources.insert(hash.clone())
                 try vault.read(path, hash)
             }?
             candidate = presenter.Candidate {
                 width: art.width, height: art.height, pixels: art.pixels, dependencies: art.dependencies,
+                kind: if source.starts_with("map:") || source.starts_with("scene:") { "map" } else { "still" },
+                media: move sources, linked,
             }
         }
     } else {
         sync_puzzle(mut owner)
     }
-    let response = presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
+    let promote = method == "presenter.review" || method == "presenter.publish" ||
+        method == "presenter.resume" || method == "presenter.return"
+    if promote || method == "presenter.preview" || method == "presenter.inspectPart" || method == "presenter.live" {
+        let image = presenter.selected(owner.display, method)
+        if image.linked || !image.scope.is_empty() || image.kind == "portrait" ||
+            (method == "presenter.return" && image.width != 0) {
+            let data = linked_data(owner, session)?
+            if image.kind == "portrait" {
+                for id in image.dependencies.keys_view() {
+                    let _ = portrait_access(data, id, image.dependencies.get(id) ?? "", image.portrait)?
+                }
+            } else if !wire.full(data) || !data.capabilities.contains("record.read") ||
+                (!image.media.is_empty() && (!data.capabilities.contains("media.use") ||
+                    !data.capabilities.contains("media.read"))) {
+                fail contract.Problem { kind: "access.denied" }
+            }
+            if promote && !image.scope.is_empty() {
+                authorize_live(owner, data, image, decode<artwork.Basis>(image.basis)?, "")?
+            }
+        }
+        if promote {
+            for hash in image.media.items_view() { let _ = vault.read(owner.path, hash)? }
+        }
+    }
+    presenter.handle(mut owner.display, session.id, nowMs, method, raw, generation, candidate, owner.state.rows) {
         data => vault.digest(data)
     }?
-    // Only a successful Presenter transition moves the corresponding claims.
-    if method == "presenter.stage" {
-        owner.stagedMedia = move sources
-    } else if method == "presenter.publish" || method == "presenter.resume" {
-        owner.liveMedia = std.mem.replace(mut owner.stagedMedia, Set.new())
-    } else if method == "presenter.continue" {
-        owner.stagedMedia.clear()
-    } else if method == "presenter.start" || method == "presenter.stop" {
-        owner.liveMedia.clear()
-        owner.stagedMedia.clear()
-    }
-    response
 }
 
 priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native } fails { contract.Problem, ConfirmedRollback } {
     if owner.uncertain { fail contract.Problem { kind: "storage.unknown" } }
-    bound(owner, session)?
+    current_access(owner, session)?
     let ctx = context(owner, session)
     if session.role == "gm" && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if session.role == "gm-data" && (method == "history.undo" || method == "history.redo") { fail denied() }
+    if method.starts_with("proposal.") {
+        return proposals(mut owner, session, method, raw, beforeCommit)?
+    }
     if method.starts_with("puzzle.") {
         if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
         return puzzle_control(mut owner, method, raw)?
     }
     if method.starts_with("presenter.") {
         if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+        if method.starts_with("presenter.live.") {
+            return live_control(mut owner, session, method, raw, nowMs, beforeCommit)?
+        }
         return control(mut owner, session, method, raw, nowMs)?
     }
     if method == "history.clearActivity" || method == "history.clearUndo" {
@@ -72,26 +111,41 @@ priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, 
             bytes => vault.digest(bytes)
         }?
     }
+    if method == "terrain.tile" { return read_tile(owner, session, raw)? }
     if method == "media.collect" {
         if !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
         empty(raw)?
         return collect(owner)?
     }
-    if method == "media.putPart" || method == "media.getPart" || method == "media.release" {
+    if method == "media.get" || method == "media.getPart" || method == "media.put" ||
+        method == "media.putPart" || method == "media.exportPart" {
+        media_access(owner, session, method, raw)?
+    }
+    if method == "media.putPart" || method == "media.getPart" || method == "media.exportPart" || method == "media.release" {
         return transfer(mut owner.transfers, owner.path, session, method, raw, nowMs)?
     }
     if method == "media.put" || method == "map.replaceImage" {
         if !session.capabilities.contains("media.write") { fail contract.Problem { kind: "access.denied" } }
-        if method == "media.put" { return media_put(owner, raw)? }
+        if method == "media.put" { return media_put(mut owner, session, raw)? }
     }
-    if method == "map.apply" && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
-    if method == "campaign.edit" || method == "npc.update" || method == "map.replaceImage" ||
-        method == "token.move" || method == "pin.move" || method == "fog.edit" || method == "map.apply" ||
+    if (method == "map.apply" || method == "art.eligibility" || method == "record.eligibility") && !ctx.trusted { fail contract.Problem { kind: "access.denied" } }
+    if maps.art_method(method) || contract.flat_edits().contains(method) || method == "fog.reveal" || method == "fog.conceal" ||
+        method == "record.eligibility" || method == "campaign.edit" || method == "npc.update" || method == "map.replaceImage" ||
+        painting(method) || method == "token.move" || method == "pin.move" || method == "fog.edit" || method == "map.apply" ||
         method == "history.undo" || method == "history.redo" {
         if !ctx.trusted && !(session.editor && session.capabilities.contains("state.write")) {
             fail contract.Problem { kind: "access.denied" }
         }
-        return write(mut owner, session, method, raw, nowMs, beforeCommit)?
+        return write(mut owner, session, method, raw, nowMs, beforeCommit) catch {
+            contract.Problem { kind, current, affected } => {
+                if !wire.full(session) && (!current.is_empty() || !affected.is_empty() ||
+                    kind == "conflict.version" || kind == "record.missing" || kind == "history.expired") {
+                    fail denied()
+                }
+                fail contract.Problem { kind, current, affected }
+            }
+            _ => ?
+        }
     }
     read(mut owner, session, method, raw, nowMs)?
 }
@@ -101,6 +155,7 @@ priv fn perform(mut owner: Owner, session: wire.Session, method: str, raw: str, 
 pub fn dispatch(mut owner: Owner, session: wire.Session, method: str, params: str, nowMs: u64,
     beforeCommit: str -> Option<contract.Problem>) -> str
     needs { std.sys.Fs, vault.Native, artwork.Native, puzzlerun.Native, diagnostics.Log } fails { contract.Problem } {
+    defer { reconcile_motion(mut owner, nowMs) }
     perform(mut owner, session, method, params, nowMs, beforeCommit) catch {
         ConfirmedRollback {} => {
             diagnostics.record(.SaveRollback)

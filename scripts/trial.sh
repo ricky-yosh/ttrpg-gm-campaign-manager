@@ -23,7 +23,12 @@ case ${1:-} in
                 exit 1
             fi
         done ;;
-    gm|player|gate-r|gate-h|puzzle|incident)
+    gm-offscreen)
+        if [ "$(uname -s)" != Linux ]; then
+            echo "Use gm or gm-visible on macOS." >&2
+            exit 2
+        fi ;;
+    gm|gm-visible|player|gate-r|gate-h|puzzle|incident)
         if [ "$(uname -s)" != Darwin ]; then
             echo "This trial requires macOS." >&2
             exit 2
@@ -34,7 +39,7 @@ esac
 # always inspect this checkout's own builds.
 unset TRIAL_DEV TRIAL_RELEASE
 case ${1:-} in
-    history|media|service|audit|reveal|render|gm|puzzle|campaign|recovery|incident|cli|runtime)
+    history|media|service|audit|proposals|reveal|generated|render|gm|gm-visible|gm-offscreen|puzzle|campaign|recovery|incident|cli|runtime)
         suite=$1
         shift
         while [ "${1:-}" = --dev ] || [ "${1:-}" = --release ]; do
@@ -68,17 +73,44 @@ if [ -e .git ]; then
 fi
 export TRIAL_COMPILER TRIAL_PRESENTER_BLOB TRIAL_PUZZLE_BLOB
 export TRIAL_BLOOD TRIAL_PLATFORM TRIAL_REVISION
-(
-    cd tests
-    ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
-)
+if [ "${1:-}" != generated ]; then
+    (
+        cd tests
+        ../scripts/blood build --dev trial.main -o "$TRIAL_BIN/trial"
+    )
+fi
 
 # Build the driver once per invocation. Each suite gets a fresh private
 # root, supervisor, case list and evidence directory.
 mode=${1:-}
 run_trial() (
+    driver="$TRIAL_BIN/trial"
     case ${1:-} in
-        storage|diagnostics|ipc|service|collection|vault|gm|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        service)
+            case " $* " in
+                " service "|*" --case raster-cut "*) scripts/trial-probe.sh raster-owner ;;
+            esac ;;
+        gm-offscreen|gm-visible)
+            case " $* " in
+                " gm-offscreen "|" gm-visible "|*" --case artwork-loss "*) scripts/trial-probe.sh collection ;;
+            esac ;;
+    esac
+    case ${1:-} in
+        gm-offscreen)
+            case " $* " in
+                " gm-offscreen "|*" --case watch-overflow "*) scripts/trial-probe.sh pressure-owner ;;
+            esac
+            scripts/trial-probe.sh "$1" ;;
+        storage|diagnostics|ipc|service|collection|vault|gm|gm-visible|player|gate-r) scripts/trial-probe.sh "$1" ;;
+        generated)
+            driver="$TRIAL_BIN/generated-trial"
+            if [ "${2:-}" = --replay ]; then
+                test -x "$driver"
+                python3 -I tests/verification/probe.py --verify "$TRIAL_BIN"
+            else
+                scripts/trial-probe.sh generated-driver
+                scripts/trial-probe.sh generated
+            fi ;;
         gate-h)
             test -x /usr/bin/sandbox-exec
             python3 -B scripts/puzzles.py --check
@@ -88,7 +120,7 @@ run_trial() (
     scratch="$TRIAL_BASE/build"
     # The private observation sockets must fit sockaddr_un even under a long
     # Actions checkout. Keep storage trials on the checkout's filesystem.
-    case "${1:-}" in runtime|reveal) scratch=/tmp ;; esac
+    case "${1:-}" in runtime|reveal|generated|proposals|gm-offscreen) scratch=/tmp ;; esac
     if [ "$(uname -s)" = Darwin ]; then scratch=/private/tmp; fi
     TRIAL_DIR=$(mktemp -d "$scratch/cgm-test-XXXXXXXX")
     export TRIAL_DIR
@@ -102,7 +134,7 @@ run_trial() (
     cancelled=0
     trap 'cancelled=1' HUP INT TERM
     result=0
-    "$TRIAL_BIN/trial" "$@" || result=$?
+    "$driver" "$@" || result=$?
     if [ "$result" = 125 ]; then
         trap - EXIT
         echo "Could not confirm trial shutdown. Kept isolated fixture $TRIAL_DIR" >&2
@@ -115,15 +147,17 @@ run_trial() (
 
 if [ "$mode" = integration ]; then
     # The native supervisor bounds each suite and reaps detached owners.
-    for suite in driver cli recovery runtime debug reveal campaign audit history media \
+    for suite in driver cli recovery runtime debug reveal campaign proposals audit history media \
         service diagnostics collection ipc vault storage render; do
         run_trial "$suite"
     done
     # The larger run adds card delivery and 2048² fog correctness.
     run_trial render --large
+    run_trial generated
     scripts/blood test --engine native --tag extended pkg/storage/write_tests.blood
     # The ordinary app selection skips the cold reopen of eight 4096² fog masks.
     scripts/blood test --engine native --tag extended pkg/engine/stream_tests.blood --timeout 120
+    scripts/blood test --engine native --tag extended pkg/engine/terrain_fill_tests.blood --timeout 120
     if [ "$(uname -s)" = Darwin ]; then
         run_trial incident
         run_trial puzzle

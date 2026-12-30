@@ -34,7 +34,7 @@ priv fn perform(mut reports: Reports, move request: Request)
 /// the entire inspector, including any queued action and any prior error.
 pub fn service(mut s: State, confirmed: bool) -> bool needs { diagnostics.Log } {
     if !confirmed {
-        let changed = s.reports.open || s.confirm.is_some()
+        let changed = s.access.open || s.reports.open || s.confirm.is_some()
         leave_settings(mut s)
         s.reports.safe = false
         return changed

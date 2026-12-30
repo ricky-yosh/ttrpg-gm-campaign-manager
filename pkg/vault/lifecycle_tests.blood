@@ -25,7 +25,8 @@ test "explicit staging and verified quiescent copies retain WAL and immutable as
         let manifest = inspect(path)?
         assert manifest.campaign == "table"
         assert manifest.database == "campaign.db"
-        assert manifest.format == 1
+        assert manifest.format == 2
+        assert (try prepare_restore(path, manifest)).is_err()
         let clone = copy(path, path)?
         for name in ["campaign.db", "campaign.db-wal", "campaign.db-shm", "campaign.db-journal"] {
             assert std.sys.Fs.read_text("$clone/$name")? == "fixture $name"
@@ -79,7 +80,7 @@ test "missing lock and unsupported manifests never initialize or alter the sourc
         let file = "$path/manifest.json"
         let valid = std.sys.Fs.read_text(file)?
         for invalid in [
-            valid.replace("1", "99"),
+            valid.replace("2", "99"),
             valid.replace("campaign.db", "../campaign.db"),
             valid.replace("campaign.db", "/campaign.db"),
             valid.replace("table", ""),
@@ -92,7 +93,7 @@ test "missing lock and unsupported manifests never initialize or alter the sourc
             assert std.sys.Fs.read_text("$path/campaign.db-wal")? == "fixture campaign.db-wal"
         }
         std.sys.Fs.remove("$path/owner.lock")?
-        for raw in [valid, valid.replace("1", "2")] {
+        for raw in [valid, valid.replace("2", "3")] {
             std.sys.write_text(file, raw)?
             assert (try inspect(path)).is_err()
             assert !std.sys.Fs.exists("$path/owner.lock")?
