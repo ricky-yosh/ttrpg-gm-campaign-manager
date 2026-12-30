@@ -22,6 +22,65 @@ priv fn navigation_reveal(mut scene: ui.Scene<Msg>, mut a: Fixture, body: ui.Id,
     assert after.y >= view.y && after.bottom() <= view.bottom() && scene.control(target).is_some()
 }
 
+test "an empty statblock action stays visible after Name in Edit and before notes in Read" {
+    for width in [344.0f32, 1420.0] {
+        let notes = std.text.repeat("The ferryman keeps a lantern beneath the old bridge. ", 120)
+        let a = fixture()?
+        feed(mut a, "npc:fern", std.json.encode(model.Prep { name: "Fern", text: notes.clone() }))?
+        local(mut a, .Open("npc:fern"))?
+        assert a.s.form.page != .Read
+        let scene = ui.Scene.open<Msg>(1536, width, 680.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 680.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+
+        let body = body_id(a.s)
+        let start = body.child("stat-start")
+        let name = field_id(a.s, "npc:fern", "name", 0)
+        let text = field_id(a.s, "npc:fern", "text", 0)
+        let .Some(area) = scene.rect_of(body) else { fail invalid() }
+        let .Some(action) = scene.rect_of(start) else { fail invalid() }
+        let .Some(name_row) = scene.rect_of(name) else { fail invalid() }
+        let .Some(notes_row) = scene.rect_of(text) else { fail invalid() }
+        assert scene.control(start).is_some() && name_row.bottom() <= action.y && action.bottom() <= notes_row.y
+        assert action.y >= area.y && action.bottom() <= area.bottom()
+        assert scene.a11y.speak(start).contains("Add statblock")
+
+        scene.input_with(mut a, .Activate(start), scene_draw, scene_update)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        assert a.s.form.stats.editing && scene.control(field_id(a.s, "npc:fern", "stat/size", 0)).is_some()
+
+        let read = fixture()?
+        feed(mut read, "npc:fern", std.json.encode(model.Prep { name: "Fern", text: notes }))?
+        local(mut read, .Open("npc:fern"))?
+        local(mut read, .Document)?
+        assert read.s.form.page == .Read
+        let readScene = ui.Scene.open<Msg>(1536, width, 680.0)
+        defer readScene.close()
+        readScene.prefer(.Instant)
+        configure(mut read.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 680.0)
+        let _ = readScene.step_with(read, mut host, ui.OutlineText {}, scene_draw)
+        let readBody = body_id(read.s)
+        let mode = readBody.child("mode")
+        let readStart = readBody.child("stat-start")
+        let heading = readBody.child("section")
+        let paragraph = readBody.child("notes")
+        let .Some(readArea) = readScene.rect_of(readBody) else { fail invalid() }
+        let .Some(readAction) = readScene.rect_of(readStart) else { fail invalid() }
+        let .Some(title) = readScene.rect_of(heading) else { fail invalid() }
+        let .Some(firstNote) = readScene.rect_of(paragraph) else { fail invalid() }
+        assert readScene.control(mode).is_some() && readScene.a11y.speak(mode).contains("Edit record")
+        assert readScene.control(readStart).is_some() && readAction.bottom() <= title.y && title.bottom() <= firstNote.y
+        assert readAction.y >= readArea.y && readAction.bottom() <= readArea.bottom()
+        assert readScene.a11y.speak(readStart).contains("Add statblock")
+        readScene.input_with(mut read, .Activate(readStart), scene_draw, scene_update)
+        let _ = readScene.step_with(read, mut host, ui.OutlineText {}, scene_draw)
+        assert read.s.form.stats.editing && readScene.control(field_id(read.s, "npc:fern", "stat/size", 0)).is_some()
+    }
+}
+
 test "a narrow scrolled stat Edit and Cancel reveal their own target and keep note drafts" {
     let a = fixture()?
     feed(mut a, "npc:ash", navigation_record())?

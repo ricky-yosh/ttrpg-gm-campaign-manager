@@ -17,7 +17,7 @@ priv fn stat_section<M>(s: State, c: client.State, width: f32, mut v: ui.View<M>
     let t = s.theme
     let present = s.form.stats.source.is_some()
     let blocked = s.access != .Ready || c.isolated || c.shielded || client.pending_for(c, s.editor) || client.composing(c, s.editor)
-    if !dossier(s) { gmstyle.divider(mut v, t, "stat-line") }
+    if !dossier(s) && present { gmstyle.divider(mut v, t, "stat-line") }
     if s.form.stats.source is .Some(saved) {
         gmstyle.section(mut v, page_type(s), "stat-title", "Statblock")
         // Name the work below the fold without another toolbar or scroll owner.
