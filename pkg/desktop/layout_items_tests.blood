@@ -498,6 +498,9 @@ test "UX-59 docked close centers one decision, shields pane tools and leaves Sto
         let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
         assert s.askEditor == editor && scene.focused() == field
         assert scene.a11y.node(id) is .Some(dialog) && dialog.role is .Dialog
+        let dialogStyle = shown_style(scene, id)?
+        assert dialogStyle.overlay && !dialogStyle.blocks_input
+        assert dialogStyle.shadow_blur == gmstyle.surface(layout_theme(s), .Dialog).shadow_blur
         let .Some(sheet) = scene.rect_of(id) else { fail mismatch() }
         assert scene.rect_of(arrangement) == .Some(area) && sheet.w < area.w && sheet.h < area.h
         assert std.f32.abs(sheet.x + sheet.w * 0.5 - area.x - area.w * 0.5) < 1.0
