@@ -1,0 +1,70 @@
+namespace gmforms;
+
+/// Keep a departed combatant's widget IDs reserved while this editor is
+/// mounted, even if a sibling later submits the same persisted instance.
+priv fn mount_person(mut f: Form, member: model.Participant, previous: Form) {
+    let id = model.participant_key(member.actor, member.instance)
+    let key = if f.usedKeys.contains(id) { "$id//${f.usedKeys.len()}" } else { id.clone() }
+    let conditions: Vec<str> = []
+    for old in previous.people {
+        if old.actor != member.actor || old.instance != member.instance { continue }
+        key = old.key.clone()
+        conditions = old.conditions.clone()
+        break
+    }
+    let _ = f.usedKeys.insert(key.clone())
+    let p = Person { key: key.clone(), actor: member.actor.clone(), instance: member.instance.clone(),
+        token: member.token.clone(), starting: member.starting.clone() }
+    f.fields.insert("stats/$key", lines(member.stats))
+    f.fields.insert("hp/$key", lines(member.hp))
+    f.fields.insert("initiative/$key", lines(member.initiative))
+    // A reordered row may retain its condition editor. Never attach a
+    // pending input event to a different combatant by list position.
+    for text in member.conditions {
+        let matchKey = ""
+        for old in conditions {
+            if value(previous, old) == text { matchKey = old.clone(); break }
+        }
+        if matchKey.is_empty() { p.conditions.push(new_condition(mut f, text)) }
+        else {
+            f.fields.insert(matchKey.clone(), lines(text))
+            p.conditions.push(matchKey)
+        }
+    }
+    f.people.push(p)
+}
+
+/// Use the saved template once. An uncommitted NPC in a linked group
+/// can still participate, but contributes no private draft values.
+priv fn add_participant(mut f: Form, npc: contract.Row) fails { contract.Problem } {
+    let member = model.Participant { actor: npc.id.clone() }
+    // A reopened encounter may contain #2 without the original entry.
+    let repeated = f.usedKeys.contains(npc.id)
+    for p in f.people {
+        if p.actor == npc.id { repeated = true; break }
+    }
+    if repeated {
+        let n: u64 = 2
+        while f.usedKeys.contains("${npc.id}/$n") { n += 1 }
+        member.instance = "$n"
+    }
+    if npc.body != "null" {
+        let prep = decode<model.Prep>(npc.body)?
+        if prep.statblock is .Some(block) {
+            member.hp = block.values.lookup("hp") ?? ""
+            member.initiative = block.values.lookup("initiative") ?? ""
+            member.starting = .Some(block)
+        }
+    }
+    mount_person(mut f, member, Form {})
+}
+
+priv fn participant(f: Form, p: Person) -> model.Participant {
+    let conditions: Vec<str> = []
+    for key in p.conditions { conditions.push(value(f, key)) }
+    model.Participant {
+        actor: p.actor.clone(), instance: p.instance.clone(), token: p.token.clone(), conditions,
+        stats: value(f, "stats/${p.key}"), hp: value(f, "hp/${p.key}"),
+        initiative: value(f, "initiative/${p.key}"), starting: p.starting.clone(),
+    }
+}

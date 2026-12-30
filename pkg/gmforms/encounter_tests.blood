@@ -1,0 +1,185 @@
+namespace gmforms;
+
+priv fn watchman(hp: str) -> str {
+    let block = model.new_statblock()
+    block.values.insert("hp", hp.clone())
+    block.values.insert("initiative", "+2")
+    block.features.push(model.Feature { group: "Actions", name: "Signal", description: "Ring the bell." })
+    std.json.encode(model.Prep { name: "Watchman", statblock: .Some(block) })
+}
+
+priv fn watch(mut a: Fixture) fails { contract.Problem } {
+    feed(mut a, "npc:ash", watchman("16"))?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Night watch"))?
+    pick(mut a, .Actor, "npc:ash")?
+    pick(mut a, .Actor, "npc:ash")?
+}
+
+test "J1-G.4 repeated participants save their own values and reopen on the original starting stats" {
+    let a = fixture()?
+    watch(mut a)?
+    assert (try local(mut a, .Share("participants"))).is_err()
+    let key = "npc:ash/2"
+    local(mut a, .Turn(key.clone()))?
+    local(mut a, .Move { actor: key.clone(), up: true })?
+    assert a.s.form.turn == 0 && a.s.form.people[0].key == key
+    replace_text(mut a, "hp/$key", "5 + ward")?
+    replace_text(mut a, "initiative/$key", "late")?
+    local(mut a, .AddCondition(key.clone()))?
+    local(mut a, type_text("condition/1", "Dazed"))?
+    local(mut a, type_text("stats/$key", "Guard the door"))?
+    local(mut a, .Next)?
+    assert a.s.form.people[a.s.form.turn].key == "npc:ash"
+    let edit = command(mut a, .Save)?
+    assert edit.rows.len() == 1 && edit.expected.get("npc:ash")? == "2"
+    let saved = edit.rows[0]
+    let rows = version_rows(saved.id, saved.body)
+    assert rows.values.get("actor/$key")?.contains("5 + ward")
+    assert rows.values.get("actor/$key")?.contains("Signal")
+    assert !rows.values.get("actor/npc:ash")?.contains("Dazed")
+    let b = fixture()?
+    feed(mut b, "npc:ash", watchman("99"))?
+    feed(mut b, saved.id, saved.body)?
+    local(mut b, .Open(saved.id.clone()))?
+    assert encode(b.s.form) == saved.body
+    let fight = decode<model.Encounter>(encode(b.s.form))?
+    let second = fight.participants[0]
+    let first = fight.participants[1]
+    assert fight.turn == 1 && first.actor == second.actor && first.instance.is_empty() && second.instance == "2"
+    assert first.hp == "16" && first.initiative == "+2" && first.conditions.is_empty() && first.stats.is_empty()
+    assert second.hp == "5 + ward" && second.initiative == "late" && second.conditions == ["Dazed"]
+    assert second.stats == "Guard the door"
+    let .Some(start) = second.starting else { fail invalid() }
+    assert start.values.get("hp")? == "16" && start.features[0].name == "Signal"
+    client.edit_for(mut b.c, b.s.editor, "npc:ash", watchman("draft"))?
+    pick(mut b, .Actor, "npc:ash")?
+    assert value(b.s.form, "hp/npc:ash/3") == "99" && value(b.s.form, "hp/$key") == "5 + ward"
+    assert row(b.c, "npc:ash").body == watchman("99")
+}
+
+test "J1-G.4 removal retires live editors and frees only the removed token" {
+    let a = fixture()?
+    watch(mut a)?
+    feed(mut a, "map:gate", std.json.encode(maps.MapRecord { name: "Gate", width: 96, height: 96 }))?
+    feed(mut a, "token:guard", std.json.encode(maps.Token { map: "map:gate", target: "npc:ash", x: 8, y: 8 }))?
+    pick(mut a, .Map, "map:gate")?
+    pick(mut a, .Token("npc:ash/2"), "token:guard")?
+    assert (try pick(mut a, .Token("npc:ash"), "token:guard")).is_err()
+    local(mut a, .AddCondition("npc:ash/2"))?
+    local(mut a, .RemoveActor("npc:ash/2"))?
+    pick(mut a, .Actor, "npc:ash")?
+    assert a.s.form.people[1].key == "npc:ash/3"
+    for key in ["hp/npc:ash/2", "initiative/npc:ash/2", "stats/npc:ash/2", "condition/1"] {
+        assert (try local(mut a, type_text(key, "late"))).is_err()
+    }
+    pick(mut a, .Token("npc:ash/3"), "token:guard")?
+    local(mut a, .RemoveActor("npc:ash"))?
+    assert a.s.form.turn == 0 && a.s.form.people[0].token == "token:guard"
+    pick(mut a, .Actor, "npc:ash")?
+    assert a.s.form.people[1].key == "npc:ash/4"
+    let reopened = load(a.s.form.base, encode(a.s.form))?
+    add_participant(mut reopened, row(a.c, "npc:ash"))?
+    assert reopened.people[2].key == "npc:ash/2"
+}
+
+test "J1-G.4 sibling reorder preserves condition identity and external re-add rejects stale HP" {
+    let a = fixture()?
+    watch(mut a)?
+    for key in ["npc:ash", "npc:ash/2"] {
+        local(mut a, .AddCondition(key.clone()))?
+        local(mut a, type_text("condition/${a.s.form.nextCondition}", "Dazed"))?
+    }
+    let id = selected(a.s)
+    let fight = decode<model.Encounter>(encode(a.s.form))?
+    fight.participants.swap(0, 1)
+    let reordered = reload(a.s.form, contract.Row { id: id.clone(), body: std.json.encode(fight) })?
+    assert reordered.people[0].conditions == ["condition/2"] && reordered.people[1].conditions == ["condition/1"]
+    let .Some(departed) = fight.participants.try_remove(0) else { fail invalid() }
+    let reduced = reload(reordered, contract.Row { id: id.clone(), body: std.json.encode(fight) })?
+    fight.participants.push(departed)
+    let restored = reload(reduced, contract.Row { id, body: std.json.encode(fight) })?
+    assert !restored.fields.contains("hp/npc:ash/2") && !restored.fields.contains("condition/2")
+    assert restored.people[1].conditions == ["condition/3"] && encode(restored) == std.json.encode(fight)
+}
+
+test "J1-G.4 compact initiative routes each entry to the NPC and edits only the active instance" {
+    let a = fixture()?
+    watch(mut a)?
+    local(mut a, .Turn("npc:ash/2"))?
+    local(mut a, .Document)?
+    let scene = ui.Scene.open<Msg>(1024, 314.0, 610.0)
+    scene.prefer(.Instant)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), 314.0, 610.0)
+    let body = records_root().child(selected(a.s)).child("body")
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let actor = body.child("actor/npc:ash/2").child("action")
+    assert scene.a11y.speak(actor).contains("Watchman #2") && scene.a11y.speak(actor).contains("Init +2")
+    assert scene.a11y.speak(body.child("current").child("action")).contains("Watchman #2")
+    assert scene.rect_of(body.child("statblock")).is_some()
+    let link = Link { source: selected(a.s), relation: "participants", target: "npc:ash", node: actor }
+    assert preview_links(a.s).contains(link)
+    let .Some(request) = link_request(a.s, a.c, link) else { fail invalid() }
+    assert request.target == "npc:ash"
+    let hp = body.child("live/npc:ash/2").child("hp/npc:ash/2").child("line/0")
+    reveal(mut scene, mut a, body, hp)?
+    scene.input_with(mut a, .Focus(hp), scene_draw, scene_update)
+    scene.input_with(mut a, .Commit { text: "!", composed: false }, scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert scene.a11y.speak(actor).contains("HP 16!") && value(a.s.form, "hp/npc:ash") == "16"
+    assert !a.sent && a.c.cache.cursor == 2
+}
+
+test "J1-G.4 a live statistic revokes shared participants even without a template" {
+    for key in ["hp/npc:ash", "initiative/npc:ash"] {
+        let a = fixture()?
+        local(mut a, .New("encounter"))?
+        pick(mut a, .Actor, "npc:ash")?
+        local(mut a, .Share("participants"))?
+        assert a.s.form.shared.contains("participants")
+        local(mut a, type_text(key, "at dusk"))?
+        assert !a.s.form.shared.contains("participants")
+        assert (try local(mut a, .Share("participants"))).is_err()
+    }
+}
+
+test "J1-G.4 the active HP field keeps the same focus target as its columns stack" {
+    let a = fixture()?
+    watch(mut a)?
+    local(mut a, .Document)?
+    local(mut a, .Turn("npc:ash/2"))?
+    replace_text(mut a, "hp/npc:ash/2", "nine")?
+    let hp = focused(a.s, a.c)
+    let score = field_id(a.s, selected(a.s), "initiative/npc:ash/2", 0)
+    for width in [314.0f32, 1240.0] {
+        let scene = ui.Scene.open<Msg>(1024, width, 840.0)
+        scene.prefer(.Instant)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true, scale: 1.6 }), width, 840.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let .Some(left) = scene.rect_of(hp) else { fail invalid() }
+        let .Some(right) = scene.rect_of(score) else { fail invalid() }
+        assert left.w > 0.0 && right.w > 0.0 && left.x >= 0.0 && right.x + right.w <= width
+        if width < 400.0 { assert left.y + left.h <= right.y }
+        else { assert left.x + left.w <= right.x && left.y == right.y }
+    }
+}
+
+test "J1-G.4 adding a template to a previously shared roster closes sharing before save" {
+    let a = fixture()?
+    feed(mut a, "npc:ash", watchman("16"))?
+    local(mut a, .New("encounter"))?
+    local(mut a, type_text("name", "Evening patrol"))?
+    pick(mut a, .Actor, "npc:fern")?
+    local(mut a, .Share("participants"))?
+    assert a.s.form.shared.contains("participants")
+    pick(mut a, .Actor, "npc:ash")?
+    assert !a.s.form.shared.contains("participants")
+    let edit = command(mut a, .Save)?
+    let saved = decode<model.Encounter>(edit.rows[0].body)?
+    assert !saved.shared.contains("participants") && saved.participants[1].starting.is_some()
+    assert saved.participants[1].hp == "16"
+}
