@@ -1,0 +1,20 @@
+namespace gmforms;
+
+test "J1-G.4 active statblock Save returns to Read after the owner's typed round trip" {
+    let a = fixture()?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, .Stats(.Edit))?
+    local(mut a, type_text("stat/size", "Small"))?
+    local(mut a, type_text("stat/hp", "16"))?
+    let .Save(edit) = update(mut a.s, mut a.c, context(), .Save)? else { fail invalid() }
+    client.submit(mut a.c, edit)?
+    let params = wire.canonical(std.json.encode(edit))?
+    let saved = model.edit(params, a.c.cache.rows)?
+    assert saved.rows[0].body == edit.rows[0].body
+    confirm_stat_edit(mut a, saved)?
+    assert a.c.drafts.is_empty() && !client.pending_for(a.c, a.s.editor)
+    assert a.s.form.base.version == "2"
+    assert !a.s.form.stats.editing && dossier(a.s)
+    let .Some(block) = a.s.form.stats.source else { fail invalid() }
+    assert block.values.get("hp")? == "16" && block.values.get("size")? == "Small"
+}
