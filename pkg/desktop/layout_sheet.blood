@@ -88,7 +88,7 @@ priv fn tools_height(s: State, t: gmstyle.Theme, editor: u64, row: f32) -> f32 {
 
 priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
     let rows: u64 = match s.arrange.panel {
-        .Navigation => s.layout.tree.spaces.len() + 5
+        .Navigation => s.layout.tree.spaces.len() + 4
         .Tools(id) => return tools_height(s, t, id, t.control)
         .Tabs(id) => {
             let count: u64 = 0
@@ -101,10 +101,6 @@ priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
     }
     // Reserve a stationary Cancel outside the scrolling list.
     38.0 * t.scale + t.control + t.gap * 6.0 + rows.to_f32() * (t.control + menu_gap(s, t))
-}
-
-priv fn edge_label(edge: gmlayout.Edge) -> str {
-    match edge { .Left => "Left", .Right => "Right", .Top => "Top", .Bottom => "Bottom" }
 }
 
 priv fn workspace_icons(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
@@ -133,44 +129,8 @@ priv fn workspace_icons(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<M
     }
 }
 
-priv fn edge_tile(mut v: ui.View<Msg>, t: gmstyle.Theme, edge: gmlayout.Edge, selected: bool, width: f32) {
-    let label = edge_label(edge)
-    let h = t.control * 2.0 + t.gap
-    let layer = v.open_stack(label, ui.Box.fixed(width, h))
-    defer v.end(move layer)
-    gmstyle.illustrated_choice(mut v, t, label, selected, h, .Layout(.Edge(edge)))
-    let accent = gmstyle.appearance(t, .Active).bg
-    let line = gmstyle.appearance(t, .Rule).bg
-    // The edge diagram is an ornament on the one named position button.
-    let glyph = v.open_col("edge", ui.Box.fill())
-    defer v.end(move glyph)
-    v.decorative()
-    let w = std.num.min(width - 2.0 * t.gap, t.control * 1.8)
-    let r = ui.Rect.new((width - w) * 0.5, t.gap, w, t.control)
-    let _ = v.paint_rect(ui.PaintRect {
-        at: r, radius: 2.0, fill: gmstyle.appearance(t, .Header).bg ?? ui.Color.clear(),
-        border_w: 1.0, border_color: line ?? ui.Color.clear(),
-    })
-    let thick = t.control * 0.24
-    let strip = match edge {
-        .Left => ui.Rect.new(r.x, r.y, thick, r.h)
-        .Right => ui.Rect.new(r.right() - thick, r.y, thick, r.h)
-        .Top => ui.Rect.new(r.x, r.y, r.w, thick)
-        .Bottom => ui.Rect.new(r.x, r.bottom() - thick, r.w, thick)
-    }
-    let color = if selected { accent } else { gmstyle.appearance(t, .Caption).color }
-    let _ = v.paint_rect(ui.PaintRect { at: strip, radius: 1.0, fill: color ?? ui.Color.clear() })
-}
-
 priv fn layout_switcher(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<Msg>) {
     gmstyle.text(mut v, t, "title", "Workspace navigation", .Document)
-    gmstyle.text(mut v, t, "position", "Navigation position", .Caption)
-    v.row("edge", ui.Box.row(t.gap)) { mut row =>
-        let cell = (width - 3.0 * t.gap) * 0.25
-        for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
-            edge_tile(mut row, t, edge, s.layout.tree.edge == edge, cell)
-        }
-    }
     gmstyle.divider(mut v, t, "separator")
     for ws in s.layout.tree.spaces {
         let name = workspace_caption(s, ws)
@@ -182,6 +142,7 @@ priv fn layout_switcher(s: State, t: gmstyle.Theme, width: f32, mut v: ui.View<M
         }, .Layout(.Switch(ws.id)))
         v.end(move box)
     }
+    layout_action(mut v, t, "sidebar", if s.layout.tree.expanded { "Collapse campaign sidebar" } else { "Expand campaign sidebar" }, .Retract)
     layout_action(mut v, t, "create", "New workspace", .Menu(.Create))
 }
 
@@ -189,7 +150,7 @@ priv fn menu_focus(s: State, mut cmds: ui.Cmds<Msg>) {
     let root = ui.key("root").child("arrangement")
     let list = root.child("choices").child("list")
     let field = match s.arrange.panel {
-        .Navigation => list.child("edge").child(edge_label(s.layout.tree.edge)).child("action")
+        .Navigation => list.child("sidebar")
         .Create => list.child("name")
         .Tools(_) => list.child("max")
         .NewTab(_) => list.child("Records")

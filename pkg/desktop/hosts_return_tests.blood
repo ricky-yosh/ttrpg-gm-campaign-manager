@@ -106,11 +106,12 @@ test "J2-U.4 pinned Activity follows a completed return but stays with dirty wor
                 assert client.pending_for(s.c, copy)
             }
             if route == "narrow" {
-                // 940pt can fit this split only by ignoring the returning panel.
+                // Even compact navigation cannot fit this split with the returning panel.
                 gmlayout.navigation(mut s.layout, .Left, true)
-                on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:940.0, h:600.0 })), mut cmds)
+                on(mut s, .Host(.Changed(primary, ui.WindowInfo { w:760.0, h:600.0 })), mut cmds)
                 let width = layout_area(s).w
-                assert width >= 482.0 && width - activity_width(s) - layout_theme(s).gap < 482.0
+                let (returning, _) = workspace_regions(s, layout_theme(s), true)
+                assert width >= 482.0 && returning.w < 482.0
             }
             if route == "away" {
                 assert gmlayout.create(mut s.layout, "Prep", .Book)

@@ -153,13 +153,12 @@ test "a long named workspace keeps its chosen icon and overflow selects the exis
     layout_update(mut s, .Select(id), mut cmds)
     assert gmlayout.active(s.layout) == id && gmlayout.editors(s.layout).len() == count && !layout_pending(s)
     assert layout_short(name, 142.0, 1.0).ends_with("…")
-    for edge in [gmlayout.Edge.Left, .Right, .Top, .Bottom] {
-        layout_update(mut s, .Edge(edge), mut cmds)
-        let (area, rail) = layout_regions(s, layout_theme(s))
+    for expanded in [true, false] {
+        if s.layout.tree.expanded != expanded { layout_update(mut s, .Retract, mut cmds) }
+        let (area, strip) = layout_regions(s, layout_theme(s))
         let frame = layout_frame(s)
-        if edge == .Left || edge == .Right {
-            assert area.w + rail.w == frame.w && area.h == frame.h && rail.h == frame.h
-        } else { assert area.h + rail.h == frame.h && area.w == frame.w && rail.w == frame.w }
+        assert area.w + area.x == frame.w && area.h + strip.h == frame.h
+        assert strip.w == frame.w && area.y == strip.h && strip.h > 0.0
     }
 }
 
@@ -170,11 +169,13 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     scene.prefer(.Instant)
     let sh = ui.FakeShell {}
     let root = ui.key("root").child("arrangement")
-    let rail = root.child("nav-frame").child("navigation")
+    let rail = root.child("nav-frame").child("navigation").child("destinations")
     let editor = layout_parent(4)
     let first = root.child("heading").index(2).child("tabs").child("tab-3")
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
-    assert scene.a11y.speak(rail.child("space-1").child("action")).contains("World")
+    assert scene.rect_of(root.child("workspaces")).is_none()
+    assert scene.a11y.speak(rail.child("Records").child("action")).contains("Records")
+    assert s.layout.tree.expanded
     assert scene.a11y.speak(first).contains("Records") && scene.rect_of(editor).is_some()
     let .Some(frame) = scene.rect_of(editor) else { assert false; return }
     let .Some(bounds) = layout_bounds(s, 4) else { assert false; return }
@@ -182,11 +183,11 @@ test "Rune layout uses the measured hit bounds, accessible rail, stable fields a
     assert frame.x == bounds.x + workspace.x && frame.y == bounds.y + workspace.y
     assert frame.w == bounds.w && frame.h == bounds.h
     scene.input_with(mut s, .Activate(rail.child("rail").child("action")), layout_pass, layout_input)
-    assert s.layout.tree.expanded
+    assert !s.layout.tree.expanded
     let _ = scene.step_with(s, mut sh, ui.OutlineText {}, layout_pass)
-    assert scene.a11y.speak(rail.child("space-1").child("icon").child("action")).contains("World")
+    assert scene.a11y.speak(rail.child("NPCs").child("action")).contains("NPCs")
     let .Some(retracted) = scene.rect_of(editor) else { assert false; return }
-    assert retracted.w < frame.w
+    assert retracted.w > frame.w
     let area = layout_area(s)
     assert gmlayout.split(mut s.layout, 2, .Right, gmlayout.Binding {}, area)
     scene.invalidate()

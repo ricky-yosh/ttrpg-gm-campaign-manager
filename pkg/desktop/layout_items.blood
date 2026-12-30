@@ -27,7 +27,7 @@ priv fn item_face(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, item: LayoutI
     let st = gmstyle.appearance(t, if item.selected { .Selected } else { .Tab })
     let inset = std.num.min(t.gap, item.width * 0.10)
     let icon = gmstyle.icon_size(t.control)
-    let gap = t.gap * 0.75
+    let gap = gmstyle.space(.Related)
     let dot = if item.dirty { 5.0 + 2.0 * t.scale } else { 0.0 }
     let edge = gmstyle.appearance(t, .Active).bg ?? ui.Color.clear()
     let room = item.width - inset * 2.0 - (if item.dirty { dot + gap } else { 0.0 })
@@ -95,7 +95,7 @@ priv fn saved_caption(s: State, editor: u64, b: gmlayout.Binding) -> str {
 
 priv fn tab_item(s: State, editor: u64, width: f32, selected: bool, current: bool) -> LayoutItem {
     let binding = gmlayout.binding(s.layout, editor)
-    let kind = layout_kind_name(binding.kind)
+    let kind = if binding.kind == .Records { directory_caption(s, editor) } else { layout_kind_name(binding.kind) }
     let blocked = layout_title(s, editor) == "Unavailable"
     let saved = saved_caption(s, editor, binding)
     let name = if blocked { "Unavailable" } else if saved.is_empty() { kind.clone() } else { saved.clone() }

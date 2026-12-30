@@ -123,6 +123,7 @@ priv fn paint(_id: u64, s: State, mut v: ui.View<Msg>) {
     }
     let from = v.msgs.len()
     toolbar(s, mut v)
+    if s.arrange.panel is .Navigation | .Create { cover_menu_background(mut v) }
     stamp(s, 1, 0, from, mut v)
     gmstyle.divider(mut v, t, "header-edge")
     if session_bar(s) { table_bar(s, mut v) }

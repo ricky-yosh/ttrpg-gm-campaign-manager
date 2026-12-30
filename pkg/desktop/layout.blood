@@ -40,7 +40,9 @@ priv enum LayoutMsg {
     Icon(gmlayout.Icon)
     Create
     Switch(u64)
-    Edge(gmlayout.Edge)
+    Destination(str)
+    SidebarDrag(ui.DragEvent)
+    SidebarStep(f32)
     Retract
     Select(u64)
     Add { pane: u64, kind: gmlayout.Kind }
@@ -91,6 +93,7 @@ priv struct Arrangement {
     icon: gmlayout.Icon = .Book,
     focus: ui.Id = ui.Id.none(),
     preview: Option<Preview> = .None,
+    sidebar: u64 = 0,
     resize: gmlayout.Resize = gmlayout.Resize {},
 }
 
@@ -135,7 +138,7 @@ priv fn layout_run(mut s: State, name: str, mut cmds: ui.Cmds<Msg>) -> bool {
 }
 
 priv fn layout_pending(s: State) -> bool {
-    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0
+    !(s.arrange.panel is .Closed) || s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0
 }
 
 priv fn layout_lost(mut s: State) {
@@ -143,7 +146,7 @@ priv fn layout_lost(mut s: State) {
     // awaiting an IME sample. Keep the open sheet and its draft name.
     s.layoutVisit += 1
     s.arrange.submit = .None
-    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 {
+    if s.arrange.preview.is_some() || s.arrange.resize.id != 0 || s.arrange.sidebar != 0 {
         s.arrange = Arrangement {}
         s.changed = true
     }
@@ -363,7 +366,6 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
     let generation = s.layout.generation
     let divider: u64 = 0
     let expanded = s.layout.tree.expanded
-    let currentEdge = s.layout.tree.edge
     let focus = s.layout.focus
     match move m {
         .Dismiss => { let _ = layout_cancel(mut s, mut cmds); return }
@@ -411,8 +413,32 @@ priv fn layout_update(mut s: State, move m: LayoutMsg, mut cmds: ui.Cmds<Msg>) {
                 s.notice = "Enter a short workspace name."
             }
         }
-        .Edge(edge) => gmlayout.navigation(mut s.layout, edge, expanded)
-        .Retract => gmlayout.navigation(mut s.layout, currentEdge, !expanded)
+        .Destination(name) => {
+            if !layout_pending(s) { open_destination(mut s, name, mut cmds) }
+            return
+        }
+        .Retract => {
+            if !s.arrange.focus.is_none() { cmds.focus(s.arrange.focus) }
+            gmlayout.navigation(mut s.layout, .Top, !expanded)
+        }
+        .SidebarStep(delta) => {
+            let width = sidebar_adjust(s, delta)
+            gmlayout.resize_sidebar(mut s.layout, width)
+        }
+        .SidebarDrag(event) => {
+            if event.kind is .Start {
+                if layout_pending(s) { return }
+                s.arrange.generation = s.layout.generation
+                s.arrange.sidebar = s.layout.tree.sidebarWidth
+            }
+            if s.arrange.sidebar == 0 { return }
+            let width = sidebar_adjust(s, event.dx)
+            if event.kind is .End | .Cancel {
+                s.arrange = Arrangement {}
+                if event.kind is .End { gmlayout.resize_sidebar(mut s.layout, width) }
+            } else { s.arrange.sidebar = width }
+            resize(mut s)
+        }
         .Switch(id) => if gmlayout.switch_to(mut s.layout, id) { s.arrange = Arrangement {} }
         .Select(id) => {
             let pane = gmlayout.pane(s.layout, id)

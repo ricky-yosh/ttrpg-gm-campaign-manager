@@ -1,0 +1,131 @@
+namespace desktop;
+
+priv fn destination_fixture() -> State fails { contract.Problem } {
+    let s = connected()?
+    s.safe = true
+    s.layoutIdentity = "destination-fixture"
+    s
+}
+
+test "destination commands reuse exact current-pane tabs and keep NPC and note views distinct" {
+    let s = destination_fixture()?
+    let cmds = ui.Cmds.new<Msg>()
+    let original = gmlayout.active(s.layout)
+    open_destination(mut s, "NPCs", mut cmds)
+    let npc = gmlayout.active(s.layout)
+    assert npc != original && directory_caption(s, npc) == "NPCs"
+    assert gmlayout.editors(s.layout).len() == 2 && current_destination(s) == "NPCs"
+    open_destination(mut s, "NPCs", mut cmds)
+    assert gmlayout.active(s.layout) == npc && gmlayout.editors(s.layout).len() == 2
+    open_destination(mut s, "Notes", mut cmds)
+    let note = gmlayout.active(s.layout)
+    assert note != npc && directory_caption(s, note) == "Notes"
+    assert directory_caption(s, npc) == "NPCs" && gmlayout.editors(s.layout).len() == 3
+    open_destination(mut s, "NPCs", mut cmds)
+    assert gmlayout.active(s.layout) == npc && current_destination(s) == "NPCs"
+    assert gmlayout.editors(s.layout).len() == 3
+}
+
+test "destination commands create one tab per kind and preserve parallel editor state" {
+    let s = destination_fixture()?
+    let cmds = ui.Cmds.new<Msg>()
+    open_destination(mut s, "Maps", mut cmds)
+    let map = gmlayout.active(s.layout)
+    assert gmlayout.binding(s.layout, map).kind == .Map
+    open_destination(mut s, "Maps", mut cmds)
+    assert gmlayout.active(s.layout) == map && gmlayout.editors(s.layout).len() == 2
+    open_destination(mut s, "Puzzles", mut cmds)
+    let puzzle = gmlayout.active(s.layout)
+    assert gmlayout.binding(s.layout, puzzle).kind == .Puzzle
+    open_destination(mut s, "Presenter", mut cmds)
+    assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Table
+    open_destination(mut s, "Settings", mut cmds)
+    assert gmlayout.binding(s.layout, gmlayout.active(s.layout)).kind == .Settings
+    assert directory_caption(s, map) == "Map" && directory_caption(s, puzzle) == "Puzzles"
+}
+
+test "private layout reload restores directory scopes and sidebar width without creating duplicate editors" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "destinations")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("private")?
+        let key = layout_scope("fixture", "campaign", "epoch")
+        let s = destination_fixture()?
+        let cmds = ui.Cmds.new<Msg>()
+        layout_update(mut s, .Destination("NPCs"), mut cmds)
+        let npc = s.active
+        gmlayout.bind(mut s.layout, npc, .Records, "")
+        layout_update(mut s, .Destination("Notes"), mut cmds)
+        layout_update(mut s, .SidebarStep(16.0), mut cmds)
+        layout_save(root, key, s.layout.tree)?
+        let after = destination_fixture()?
+        after.layout = layout_read(root, key)?
+        layout_loaded(mut after)
+        assert after.layout.tree.sidebarWidth == 224 && after.forms.directoryKind == "note"
+        layout_update(mut after, .Destination("NPCs"), mut cmds)
+        assert after.active == npc && after.forms.directoryKind == "npc"
+        assert gmlayout.editors(after.layout).len() == 3
+    }
+}
+
+test "workspace overflow keeps the current tab and the selected sidebar shortcut reachable" {
+    let s = chrome_fixture(940.0, 600.0, 1.0)?
+    for i in 1..12 { assert gmlayout.create(mut s.layout, "Session $i", .Book) }
+    materialize(mut s)
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let root = ui.key("root").child("arrangement")
+    let tabs = root.child("workspaces").child("navigation")
+    let side = root.child("nav-frame").child("navigation").child("destinations")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let selected = tabs.child("space-${s.layout.tree.current}").child("icon").child("action")
+    assert scene.a11y.speak(selected).contains("Session 11")
+    assert scene.control(tabs.child("options").child("action")).is_some()
+    let npc = side.child("NPCs").child("action")
+    let held = s.table.current.clone()
+    scene.input_with(mut s, .Activate(npc), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert s.forms.directoryKind == "npc" && scene.a11y.speak(npc).contains("selected")
+    assert s.table.current == held && s.c.cache.cursor == 1
+}
+
+test "sidebar resizing previews without saving, cancels and preserves its width through narrow windows" {
+    let s = chrome_fixture(1180.0, 760.0, 1.0)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let nav = ui.key("root").child("arrangement").child("nav-frame").child("navigation")
+    let handle = nav.child("resize")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    let .Some(r) = scene.rect_of(handle) else { fail mismatch() }
+    let x = r.x + 4.0
+    let y = r.y + 16.0
+    let saved = s.layout.tree.clone()
+    for accept in [false, true] {
+        scene.input_with(mut s, .Down { x, y }, layout_pass, layout_input)
+        scene.input_with(mut s, .Move { x: x + 32.0, y }, layout_pass, layout_input)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+        assert scene.is_dragging() && layout_area(s).x == 240.0 && s.layout.tree == saved
+        if accept {
+            scene.input_with(mut s, .Up { x: x + 32.0, y }, layout_pass, layout_input)
+            assert s.layout.tree.sidebarWidth == 240
+        } else {
+            scene.input_with(mut s, .Cancel, layout_pass, layout_input)
+            assert s.layout.tree == saved && layout_area(s).x == 208.0
+        }
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, layout_pass)
+    }
+    scene.input_with(mut s, .Focus(handle), layout_pass, layout_input)
+    scene.input_with(mut s, .Key { key: .Left }, layout_pass, layout_input)
+    assert s.layout.tree.sidebarWidth == 224 && scene.focused() == handle
+    s.width = 600.0
+    resize(mut s)
+    assert layout_area(s).x == 40.0 && s.layout.tree.expanded
+    s.width = 1180.0
+    resize(mut s)
+    assert layout_area(s).x == 224.0
+}
