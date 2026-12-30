@@ -15,6 +15,33 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Blood 0.0.28 port
+
+**Mac development and release builds passed.** On macOS 27.3.1 arm64, build
+90890170 used the working copy over `7cb0b523`, source SHA-256
+`ccc7c197a2085d37937bab5d6cd0ab9c0b0c3c7d5db8444176cf1c0031301dc1`.
+Release manifest SHA-256
+`7327293956bc18f346dd30bfabbdcc7a50cfd412696b377f787516f297c99a31`.
+The [pinned compiler](../docs/builds.md#development-checkout) was
+`43475fb3`, store `b6a0044a`, with packages from `c3b7430d145e`.
+
+- `scripts/check-blood.sh` passed both starter profiles. Application, planner,
+  driver and probe locks verified offline. The migration scan flagged four
+  wheel-input test sites and proposed no rewrites.
+- Uncached `BLOOD_JOBS=3 scripts/test.sh` passed 2 planner, 1,043 application
+  and 11 driver tests. Lint reported 17 advisory findings.
+- `scripts/verify-models.sh` passed 8/8. The generated driver built and
+  passed 6/6 walk tests. These checks do not qualify full process replay.
+- `scripts/build.sh dev` and `scripts/build.sh release` passed. The Mac bundle
+  passed strict deep signature verification. `scripts/test.sh --smoke` passed
+  13/13 with synthetic fixtures. Local runs under `build/evidence/native/`
+  were `run-hX9qLRST`, `run-W5t5jTqq`, `run-GDFhUPK7`, `run-tx6p0GLQ`
+  and `run-EgIbfdLu`.
+
+The Linux release archives matched their published hashes. Linux execution,
+[Q50](queue.md#q50), full integration and visible Mac behavior including
+wheel scrolling remain unqualified on this build.
+
 ## Blood 0.0.27 port
 
 **Local Mac builds and 13 smoke cases passed.** On macOS 27.3.1 arm64,
