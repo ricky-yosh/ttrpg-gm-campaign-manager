@@ -1,0 +1,87 @@
+namespace gmmap;
+
+priv fn linked_token() -> Fixture fails { contract.Problem } {
+    let f = fixture()?
+    put(mut f.c.cache.rows, "token:t", maps.Token { map: "map:m", x: 1, y: 1, label: "Hero", target: "npc:a" })
+    f.c.cache.rows.insert("npc:a", contract.Row { id: "npc:a", version: "2", body: "{\"name\":\"Hero\"}" })
+    refresh(mut f.s, f.c, f.ctx)
+    f.s.marker = "token:t"
+    f
+}
+
+test "Inspect NPC opens only private Records by pointer and keyboard in small and floating Map controls" {
+    for wide in [false, true] {
+        let f = linked_token()?
+        let w: f32 = if wide { 1100.0 } else { 320.0 }
+        let h: f32 = if wide { 760.0 } else { 280.0 }
+        resize(mut f.s, w, h)
+        let before = bookmark(f.s)
+        let scene = ui.Scene.open<Msg>(2048, w, h)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let root = ui.key("panel")
+        if wide { press_control(mut scene, mut f, root.child("dock").child("tools").child("more"))? }
+        let options = if wide { root.child("inspector").child("options") } else { root.child("options") }
+        let id = options.child("inspect/1/token:t/1/npc:a/2")
+        let .Some(button) = scene.rect_of(id) else { fail invalid() }
+        let .Some(panel) = scene.rect_of(options) else { fail invalid() }
+        assert button.x >= panel.x && button.right() <= panel.right()
+        assert button.y >= panel.y && button.bottom() <= panel.bottom()
+        assert scene.a11y.speak(id).contains("statblock") && scene.a11y.speak(id).contains("Hero")
+        let x = button.x + button.w * 0.5
+        let y = button.y + button.h * 0.5
+        event(mut scene, mut f, .Down { x, y })
+        assert f.calls.is_empty() && !f.s.gesture.active
+        event(mut scene, mut f, .Up { x, y })
+        assert f.calls.len() == 1 && f.calls[0] is .Select("npc:a")
+        event(mut scene, mut f, .Focus(id))
+        assert scene.focused() == id
+        event(mut scene, mut f, .Key { key: .Space })
+        assert f.calls.len() == 2 && f.calls[1] is .Select("npc:a")
+        assert f.errors.is_empty() && bookmark(f.s) == before && f.c.drafts.is_empty()
+    }
+}
+
+test "Only saved linked tokens can inspect and stale Map actions cannot redirect to another NPC" {
+    let empty = fixture()?
+    for marker in ["", "pin:p", "token:t"] {
+        empty.s.marker = marker.clone()
+        assert token_link(empty.s, empty.c, empty.ctx).is_none()
+    }
+    for change in ["selection", "version", "target", "deleted", "missing", "npcVersion", "epoch", "sync", "access", "preview"] {
+        let f = linked_token()?
+        let .Some(link) = token_link(f.s, f.c, f.ctx) else { fail invalid() }
+        match change {
+            "selection" => f.s.marker = "pin:p"
+            "version" => {
+                let row = f.c.cache.rows.get("token:t")?
+                row.version = "3"
+                f.c.cache.rows.insert("token:t", move row)
+            }
+            "target" => {
+                f.c.cache.rows.insert("npc:b", contract.Row { id: "npc:b", version: "2", body: "{}" })
+                put(mut f.c.cache.rows, "token:t", maps.Token { map: "map:m", x: 1, y: 1, target: "npc:b" })
+            }
+            "deleted" => {
+                let row = f.c.cache.rows.get("npc:a")?
+                row.body = "null"
+                f.c.cache.rows.insert("npc:a", move row)
+            }
+            "missing" => { let _ = f.c.cache.rows.remove("npc:a") }
+            "npcVersion" => {
+                let row = f.c.cache.rows.get("npc:a")?
+                row.version = "4"
+                f.c.cache.rows.insert("npc:a", move row)
+            }
+            "epoch" => f.ctx.epoch = "new"
+            "sync" => f.c.cache.stale = true
+            "access" => f.s.access = .Unavailable
+            _ => f.s.gesture.active = true
+        }
+        let before = bookmark(f.s)
+        let effect = update(mut f.s, mut f.c, f.ctx, .Inspect(link))?
+        assert effect is .None && bookmark(f.s) == before
+    }
+}
