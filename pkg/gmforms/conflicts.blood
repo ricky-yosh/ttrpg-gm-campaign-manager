@@ -91,8 +91,10 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }
     let conflict = d.incoming.is_some() || !stale.is_empty()
     let needed = requirement(s.form)
+    let tooLarge = d.local.len() >= wire.MAX_FRAME && kind(id) == "encounter"
     let reason = if !message.is_empty() { message }
         else if conflict { "Conflict. Compare before saving." }
+        else if tooLarge { "Encounter is too large. Remove a participant or shorten its text." }
         else { needed }
     if !reason.is_empty() {
         let role: gmstyle.Role = if unavailable { .Error } else if !message.is_empty() { .Pending }
