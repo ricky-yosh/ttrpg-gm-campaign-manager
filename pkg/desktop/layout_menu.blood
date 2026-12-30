@@ -38,28 +38,34 @@ priv fn layout_menu(s: State, t: gmstyle.Theme, mut v: ui.View<Msg>) {
                 let label = gmstyle.fit_caption(mut v, title, gmstyle.appearance(t, .Brand).font, width)
                 gmstyle.text(mut v, t, "title", label, .Brand)
                 v.describe_heading()
-                if card.h + t.gap * 2.0 < menu_height(s, t) {
+                // Match ui.kit menu rows when the regular actions would
+                // overflow. Never shrink the large-text controls.
+                let rows = t.clone()
+                if card.h < menu_height(s, t) {
+                    rows.control = std.f32.min(t.control, 28.0 * t.scale)
+                }
+                if card.h < tools_height(s, t, editor, rows.control) {
                     gmstyle.text(mut v, t, "more", "Scroll for more actions", .Caption)
                 }
                 let max = s.layout.maximized != 0
-                layout_action(mut v, t, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
-                layout_action(mut v, t, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
+                layout_action(mut v, rows, "max", if max { "Restore Layout" } else { "Maximize" }, .Maximize(!max))
+                layout_action(mut v, rows, "focus", if s.layout.focus { "Exit Focus mode" } else { "Focus mode" }, .Focus)
                 chrome_rule(mut v, t, "work")
                 let pane = gmlayout.current_pane(s.layout)
-                layout_action(mut v, t, "new", "New tab", .Menu(.NewTab(pane)))
+                layout_action(mut v, rows, "new", "New tab", .Menu(.NewTab(pane)))
                 if editor != 0 {
-                    layout_action(mut v, t, "tabs", "All tabs", .Menu(.Tabs(pane)))
-                    layout_action(mut v, t, "duplicate", "Open another view", .Duplicate(editor))
+                    layout_action(mut v, rows, "tabs", "All tabs", .Menu(.Tabs(pane)))
+                    layout_action(mut v, rows, "duplicate", "Open another view", .Duplicate(editor))
                     if !max {
                         chrome_rule(mut v, t, "split")
-                        layout_action(mut v, t, "right", "Split right", .Split(.Right))
-                        layout_action(mut v, t, "below", "Split below", .Split(.Bottom))
-                        layout_action(mut v, t, "move", "Move tab", .Move { editor, whole: false })
-                        layout_action(mut v, t, "pane", "Move pane with tabs", .Move { editor, whole: true })
+                        layout_action(mut v, rows, "right", "Split right", .Split(.Right))
+                        layout_action(mut v, rows, "below", "Split below", .Split(.Bottom))
+                        layout_action(mut v, rows, "move", "Move tab", .Move { editor, whole: false })
+                        layout_action(mut v, rows, "pane", "Move pane with tabs", .Move { editor, whole: true })
                     }
                     chrome_rule(mut v, t, "window")
-                    layout_action(mut v, t, "detach", "Detach tab", .Detach(editor))
-                    layout_action(mut v, t, "close", "Close tab", .Close(editor))
+                    layout_action(mut v, rows, "detach", "Detach tab", .Detach(editor))
+                    layout_action(mut v, rows, "close", "Close tab", .Close(editor))
                 }
             }
             .Tabs(id) => {
