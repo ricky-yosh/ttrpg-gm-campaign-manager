@@ -15,6 +15,32 @@ and [build instructions](../docs/builds.md#reproduce-the-checks).
 See the [Linux and Mac comparisons](native-tests.md) for the driver port.
 Earlier Mac results do not qualify the replacement drivers.
 
+## Blood 0.0.27 port
+
+**Local Mac builds and 13 smoke cases passed.** On macOS 27.3.1 arm64,
+build 61579401 used the working copy over `e7df6a0f`, source SHA-256
+`b7dbdee48e125c431b25503469da9fbe38ea40255763a92bc7ae68c211e83be9`.
+The release manifest SHA-256 was
+`1a264499c16b7ffe189b3f1114ae0e02eace5596d7a9f3a04ba32a19b9fb3aa9`.
+The [locked setup](../docs/builds.md#development-checkout) used compiler
+`fcb6d629`, store `b6a0044a`, and packages from `635fdfc3b31d`.
+
+- `scripts/check-blood.sh` passed both starter profiles. The application,
+  test and planner locks verified offline. All three isolated probe locks
+  passed `scripts/trial-probe.sh --check-locks`.
+- Uncached `BLOOD_JOBS=2 scripts/test.sh` passed 2 planner, 1,043 application
+  and 11 driver tests. Lint reported 17 advisory findings.
+- `scripts/verify-models.sh` passed 8/8 and the generated driver built
+  with 6/6 walk tests. This does not qualify full process replay.
+- `BLOOD_JOBS=2 scripts/build.sh release` and the corresponding dev build
+  passed. The bundle passed strict deep signature verification.
+  `scripts/test.sh --smoke` used disposable fixtures. Local evidence under
+  `build/evidence/native/` includes `run-OPMMxQt8`, `run-TWi8YgU6`,
+  `run-jP7NUFzn`, `run-L0Pg5ztV` and `run-KegbowrX`.
+
+Linux archives were checked against published hashes only. Linux execution,
+[Q50](queue.md#q50), full integration and visible Mac qualification remain open.
+
 ## Sea Glass and private NPC statblocks
 
 [Controls, encounters and measured results](dossier26.md) track Q05, Q58 and the expanded J1-G.4 check from `732db88` through `1b93c47`. [Side-by-side comparisons](controls26.md) cover the Linux renderer. Native Mac visual review remains open.
