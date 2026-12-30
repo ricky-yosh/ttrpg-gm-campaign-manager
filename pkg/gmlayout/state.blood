@@ -90,8 +90,9 @@ pub struct Tree {
     pub splits: Vec<Split> = [],
     pub detached: Vec<Detached> = [],
     pub main: Placement = Placement {},
-    pub edge: Edge = .Left,
-    pub expanded: bool = false,
+    pub edge: Edge = .Top,
+    pub expanded: bool = true,
+    pub sidebarWidth: u64 = 208,
 }
 
 pub struct State {
@@ -215,9 +216,16 @@ pub fn activate(mut s: State, editor: u64) -> bool {
     true
 }
 
-pub fn navigation(mut s: State, edge: Edge, expanded: bool) {
-    s.tree.edge = edge
+pub fn navigation(mut s: State, _edge: Edge, expanded: bool) {
+    s.tree.edge = .Top
     s.tree.expanded = expanded
+    touch(mut s)
+}
+
+pub fn resize_sidebar(mut s: State, width: u64) {
+    let next = std.num.max(160, std.num.min(320, width))
+    if s.tree.sidebarWidth == next { return }
+    s.tree.sidebarWidth = next
     touch(mut s)
 }
 

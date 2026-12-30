@@ -12,6 +12,7 @@ priv fn nested() -> State {
 
 test "workspace tabs have distinct identities, a stable focus and no shared pins" {
     let s = open()
+    assert s.tree.edge == .Top && s.tree.expanded && s.tree.sidebarWidth == 208
     let epoch = s.generation
     bind(mut s, 4, .Records, "npc:mara")
     let same = binding(s, 4)
@@ -25,8 +26,9 @@ test "workspace tabs have distinct identities, a stable focus and no shared pins
     let other = active(s)
     for edge in [Edge.Top, Edge.Bottom, Edge.Right, Edge.Left] {
         navigation(mut s, edge, true)
-        assert s.tree.edge == edge && s.tree.expanded
+        assert s.tree.edge == .Top && s.tree.expanded
         navigation(mut s, edge, false)
+        assert s.tree.edge == .Top && !s.tree.expanded
         assert switch_to(mut s, world) && active(s) == 4 && valid(s.tree)
         assert switch_to(mut s, prep) && active(s) == other
     }
@@ -40,6 +42,24 @@ test "workspace tabs have distinct identities, a stable focus and no shared pins
     assert active(s) == second && pane(s, second) == destination && editors(s).len() == 3
     assert switch_to(mut s, world) && active(s) == 4
     assert !create(mut s, "  ", .Map)
+}
+
+test "sidebar width is bounded and legacy trees decode at the default width" {
+    let s = open()
+    resize_sidebar(mut s, 120)
+    assert s.tree.sidebarWidth == 160
+    resize_sidebar(mut s, 280)
+    assert s.tree.sidebarWidth == 280
+    resize_sidebar(mut s, 900)
+    assert s.tree.sidebarWidth == 320
+    let invalid = s.tree.clone()
+    invalid.sidebarWidth = 321
+    assert !valid(invalid)
+    let encoded = std.json.encode(s.tree)
+    assert std.json.decode<Tree>(encoded)? == s.tree
+    let prior = encoded.replace(r#","sidebarWidth":320"#, "")
+    let legacy = std.json.decode<Tree>(prior)?
+    assert legacy.sidebarWidth == 208 && legacy.edge == .Top && legacy.expanded
 }
 
 test "maximizing and focus preserve exact split geometry and the saved tree during resize" {

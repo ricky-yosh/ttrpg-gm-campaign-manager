@@ -57,6 +57,7 @@ priv fn visit(t: Tree, node: u64, depth: u64, mut used: Set<u64>) -> bool {
 pub fn valid(t: Tree) -> bool {
     if t.next > 1_000_000_000 || t.spaces.is_empty() || t.spaces.len() > 64 ||
         t.panes.len() > 256 || t.splits.len() > 255 || t.detached.len() > 64 ||
+        t.sidebarWidth < 160 || t.sidebarWidth > 320 ||
         !valid_position(t.main) { return false }
     let ids: Set<u64> = Set.new()
     let leaves: Set<u64> = Set.new()

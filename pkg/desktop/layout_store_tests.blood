@@ -38,6 +38,28 @@ test "private layouts restore only persisted bindings, split proportions and det
     }
 }
 
+test "legacy private layouts keep sidebar visibility and normalize navigation edge" {
+    provide { std.sys.Host, std.os.Libc, vault.Native } {
+        let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }
+        let temp = std.r#test.TempDir.new_in(base, "legacy-layout")?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.join("state")?
+        let scope = layout_scope("fixture", "campaign", "epoch")
+        let tree = gmlayout.open().tree
+        tree.edge = .Right
+        tree.expanded = false
+        layout_save(root, scope, tree)?
+        let file = layout_file(scope)?
+        let current = std.sys.Fs.read_text("$root/$file")?
+        let legacy = current.replace(r#","sidebarWidth":208"#, "")
+        assert legacy != current && !legacy.contains("sidebarWidth")
+        std.sys.write_text("$root/$file", legacy)?
+        let restored = layout_read(root, scope)?
+        assert restored.tree.edge == .Top && !restored.tree.expanded
+        assert restored.tree.sidebarWidth == 208 && gmlayout.valid(restored.tree)
+    }
+}
+
 test "layout writes refuse campaign paths, traversal, bad scopes and non-private destinations" {
     provide { std.sys.Host, std.os.Libc, vault.Native } {
         let base = if std.os.linux() { "/tmp" } else { "/private/tmp" }

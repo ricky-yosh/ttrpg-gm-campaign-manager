@@ -58,9 +58,18 @@ priv fn layout_read(root: str, scope: str) -> gmlayout.State
     if count != size { fail bad }
     let raw = std.text.from_utf8_slice(bytes[0..size]) catch { std.Malformed { .. } => fail bad }
     let saved = std.json.decode<SavedLayout>(raw) catch { std.json.Bad { .. } => fail bad }
+    let canonical = std.json.encode(saved)
+    // The prior tree schema did not include sidebarWidth. Accept its exact
+    // canonical bytes when decoding supplies the new default; keep rejecting
+    // every other non-canonical representation.
+    let legacyCanonical = canonical.replace(r#","sidebarWidth":208"#, "")
     if saved.format != 1 || saved.scope != scope || !gmlayout.valid(saved.tree) ||
-        std.json.encode(saved) != raw { fail bad }
-    gmlayout.State { tree: move saved.tree }
+        (canonical != raw && legacyCanonical != raw) { fail bad }
+    let tree = move saved.tree
+    // Older saved arrangements supported four navigation edges. Keep the
+    // expanded/collapsed choice while keeping workspace navigation at Top.
+    tree.edge = .Top
+    gmlayout.State { tree }
 }
 
 priv fn layout_save(root: str, scope: str, tree: gmlayout.Tree)
