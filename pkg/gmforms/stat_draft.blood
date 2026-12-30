@@ -47,9 +47,15 @@ priv fn stat_value(f: Form) -> Option<model.Statblock> {
     if !f.stats.editing { return f.stats.source.clone() }
     if f.stats.removing { return .None }
     let block = model.new_statblock()
-    for field in model.stat_fields() {
-        let raw = value(f, "stat/${field.key}")
-        if !raw.is_empty() { block.values.insert(field.key.clone(), move raw) }
+    // Put.body is embedded JSON. The wire orders object keys, and the
+    // owner preserves that order when encoding this string map. Match it
+    // before submission so receipt checks can remain byte-exact.
+    let keys: Vec<str> = []
+    for field in model.stat_fields() { keys.push(field.key.clone()) }
+    keys.sort()
+    for key in keys {
+        let raw = value(f, "stat/$key")
+        if !raw.is_empty() { block.values.insert(key.clone(), move raw) }
     }
     for feature in f.stats.features {
         let key = "feature/${feature.slot}"

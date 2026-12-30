@@ -116,9 +116,11 @@ test "J1-G.4 save confirmation does not close newer typing or restore stale stat
     replace_text(mut a, "stat/hp", "20")?
     let edit = command(mut a, .Save)?
     client.submit(mut a.c, edit)?
+    let saved = model.edit(wire.canonical(std.json.encode(edit))?, a.c.cache.rows)?
+    assert saved.rows[0].body == edit.rows[0].body
     replace_text(mut a, "stat/hp", "21")?
     local(mut a, .Open("npc:fern"))?
-    confirm_stat_edit(mut a, edit)?
+    confirm_stat_edit(mut a, saved)?
     local(mut a, .Open(id.clone()))?
     assert value(a.s.form, "stat/hp") == "21" && a.s.form.stats.editing
     local(mut a, .Stats(.Cancel))?
