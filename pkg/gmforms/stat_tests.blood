@@ -176,3 +176,48 @@ test "J1-G.4 keyboard editing and sparse stat labels reflow in place without emp
         assert dossier(a.s) && a.c.drafts.is_empty()
     }
 }
+
+test "J1-G.4 a long private statblock scrolls through every feature in narrow and wide Records" {
+    for width in [510.0f32, 1420.0] {
+        let block = model.new_statblock()
+        block.values.insert("type", "Giant")
+        block.values.insert("size", "Huge")
+        for i in 0..10 {
+            block.features.push(model.Feature {
+                group: "Actions", name: "Boss action $i",
+                description: std.text.repeat("The creature crosses the flooded hall and strikes at the wheel. ", 5),
+            })
+        }
+        let body = std.json.encode(model.Prep { name: "Flooded boss", text: "", statblock: .Some(block) })
+        let a = fixture()?
+        feed(mut a, "npc:boss", body)?
+        local(mut a, .Open("npc:boss"))?
+        let scene = ui.Scene.open<Msg>(1536, width, 760.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 760.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let scroll = body_id(a.s)
+        let .Some(area) = scene.rect_of(scroll) else { fail invalid() }
+        let .Some(range) = scene.scroll_range(area.x + area.w * 0.5, area.y + area.h * 0.5) else { fail invalid() }
+        assert range.key == scroll.bits && range.most > 0.0
+        let refs = scroll.child("dossier").child("references")
+        assert scene.a11y.speak(refs.child("rules")).contains("10 features")
+        let blockRoot = refs.child("statblock")
+        assert scene.scroll_of(scroll) == 0.0
+        for i in 0..10 {
+            let key = blockRoot.child("feature/$i")
+            let .Some(row) = scene.rect_of(key) else { fail invalid() }
+            if row.bottom() > area.bottom() {
+                scene.input_with(mut a, .Wheel { x:area.x+8.0, y:area.y+8.0, dy:row.y-area.y },
+                    scene_draw, scene_update)
+                let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+            }
+            let .Some(shown) = scene.rect_of(key) else { fail invalid() }
+            assert shown.y >= area.y - 1.0 && shown.bottom() <= area.bottom() + 1.0
+            assert scene.a11y.speak(key.child("name")).contains("Boss action $i")
+        }
+        assert scene.scroll_of(scroll) > 0.0 && a.c.drafts.is_empty()
+    }
+}
