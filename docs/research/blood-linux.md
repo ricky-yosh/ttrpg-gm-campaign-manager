@@ -70,7 +70,7 @@ The commands create and clean up a disposable package outside the checkout.
 At `c372a696` the [wrapper](../../scripts/blood) found neither
 `build/blood/blood` nor its fallback `~/.blood/toolchains/v0.0.23/blood`.
 That failure occurred before any compiler ran. The existing shared install
-was older. Leave it alone. Use the [project bootstrap and preparation](../builds.md#development-checkout)
+was older. Leave it alone. Use the [project bootstrap and package fetch](../builds.md#development-checkout)
 in an unprepared checkout with no stale `BLOOD_BIN`. Repeat from verified
 archive cache on a fresh checkout. If the home cache is read-only, Blood
 can fall back to temporary storage. A private writable `XDG_CACHE_HOME`
@@ -78,7 +78,7 @@ also worked here.
 
 The [upstream sums](https://github.com/anomalyco/blood/releases/download/v0.0.23/SHA256SUMS.txt)
 matched all three pinned host digests. Only the Linux x86-64 archive ran.
-The [compiler](../../scripts/bootstrap-blood.sh) and [SDK source](../../scripts/blood-sources.sh)
+The [compiler](../../scripts/bootstrap-blood.sh) and then-current SDK archive
 passed their separate SHA-256 checks. Keep the binary and its standard store
 together. See the [exact hashes and runner results](../../PROGRESS/log.md#linux-toolchain-and-race-controls).
 

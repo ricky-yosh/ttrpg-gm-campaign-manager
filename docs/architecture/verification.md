@@ -5,7 +5,7 @@
 - Start with [focused package or file checks](../builds.md#focused-checks). For approval or blanking use `scripts/test.sh pkg/presenter`.
 - With dev and release built, use `scripts/test.sh --smoke` periodically or select one [process suite](../../tests/native/README.md) such as `scripts/test.sh --trial campaign` or `scripts/test.sh --trial reveal --case J3.1`. Keep CLI edits, GM controls and ordered player observations separate. Use disposable synthetic data. See [Linux comparisons and Mac limits](../../PROGRESS/native-tests.md).
 - Run the [documentation checks](../builds.md#reproduce-the-checks) separately. [CI](../../.github/workflows/campaign.yml) checks links and coverage before the native tests.
-- Reserve independent Luna review for significant architecture or high-risk changes, including authority, storage, concurrency and private output. Routine work needs no review.
+- Follow the [implementer and parent workflow](../../AGENTS.md#development-loop). For authority, storage, concurrency and private output, ask Luna to review the affected boundaries explicitly.
 
 [CI profiles](../builds.md#choose-a-run) select existing checks. The full profile includes the [bounded Presenter suite](../../tests/verification/README.md), automated process trials and verification of downloaded packages. It does not settle the [stack gates](gates.md).
 

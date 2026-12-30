@@ -26,9 +26,15 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only appr
 - [Safety stops](docs/architecture/presenter.md#idle-and-reconnect) override Pause and delivery. Clear the audience surface independently, revoke the generation and discard Live, Next and approvals. Reconnect stays blank until trusted Start, fresh staging, review and Publish.
 - Deny [Debug](docs/architecture/debug.md) on ordinary endpoints. Exclude lab tools, hooks, fixtures, models and verification tools from distribution.
 
+## Development loop
+
+- **Implementer** — Edit → Check affected code → Focused cached tests → Fix → Independent Luna review → Commit when authorized.
+- **Parent** — Integrate → Full uncached verification → Resolve failures → Release qualification.
+- Fetch once with `scripts/blood pkg fetch` and `scripts/verify-models.sh --fetch`. Use `scripts/test.sh pkg/contract` with the affected path for eligible cached checks. Use `BLOOD_NO_VERDICT_CACHE=1 scripts/test.sh pkg/contract` for fresh native results. Full `scripts/test.sh` disables reuse. Keep [release gates](docs/builds.md#reproduce-the-checks) separate from iteration.
+
 ## Verify and hand off
 
-- Use Blood v0.0.26 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Use `scripts/test.sh` for [focused app checks](docs/builds.md#focused-checks). Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
+- Use Blood v0.0.26 only. Follow [setup](docs/builds.md#development-checkout) and [Blood editing rules](docs/builds.md#edit-blood) first. Build changed targets. Use matching dev and release builds for [process trials](tests/native/README.md).
 - For UI work, [compare running screenshots and test interactions](docs/architecture/verification.md#ui-completion). Keep the [Mac comparisons](tests/native/mac-comparison.md) until agreement is documented.
 - Keep stable IDs, one contract per decision and the [matrix](docs/architecture/matrix.md), [journeys](docs/architecture/journeys.md), milestones and queue in sync. [Record evidence](PROGRESS/README.md#updating-a-result) per target. Reopen affected dependents. Separate scope, implementation and verification.
 - Run `python3 scripts/check-coverage.py`, `python3 scripts/check-doc-links.py` and `python3 -B scripts/test-coverage.py`. These give no runtime credit.
