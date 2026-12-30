@@ -85,7 +85,7 @@ priv fn offline_report(root: str, records: J) needs { OS, std.sys.Env } {
     assert json(incident_call(c,args,0)) == obj().s("text",expected)
 }
 priv fn incident_trial(directory: str) needs { OS, std.sys.Fs, std.sys.Env } {
-    assert mac() && OS.uid() != 0
+    assert mac() && effective_uid() != 0
     let root = nested(directory,"incident")
     let t = prepare(root,.Release,false)
     let renamed = "$root/private-filename.campaign"

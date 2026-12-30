@@ -130,7 +130,7 @@ priv fn ipc_replace(t: SocketFixture, target: str) needs { OS, std.sys.Fs, std.s
         "peer" => {
             let ad = read(t.gate).trim().split(" ")
             assert ad.len() == 4
-            overwrite(t.gate, "${ad[0]} ${OS.pid()} ${ad[2]} ${ad[3]}")
+            overwrite(t.gate, "${ad[0]} ${std.os.current_pid()} ${ad[2]} ${ad[3]}")
         },
         _ => { assert false },
     }

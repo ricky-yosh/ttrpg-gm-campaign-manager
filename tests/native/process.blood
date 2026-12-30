@@ -3,8 +3,6 @@ namespace trial;
 pub shareable extern service OS {
     fn ns() -> u64 = "cgm_test_ns"
     fn sleep(ms: u64) = "cgm_test_sleep"
-    fn uid() -> i32 = "cgm_test_uid"
-    fn pid() -> i32 = "cgm_test_pid"
     fn suspend(pid: i32) -> i32 = "cgm_test_suspend"
     fn resume(pid: i32) -> i32 = "cgm_test_resume"
     fn xfsz() -> i32 = "cgm_test_xfsz"
@@ -67,11 +65,16 @@ priv fn packed(v: Vec<str>) -> str {
     result
 }
 priv fn chmod(path: str, mode: i32) needs { OS } { assert OS.chmod(z(path), mode) == 0 }
+priv fn effective_uid() -> u32 {
+    let uid = std.os.current_euid()
+    assert uid.is_some()
+    uid.unwrap_or(0)
+}
 // The production rendezvous directory is fixed. Use only the entry keyed by
 // the dev/inode of the newly created fixture and check the serving PID.
-priv fn runtime() -> str needs { OS } {
+priv fn runtime() -> str {
     let tmp = if mac() { "/private/tmp" } else { "/tmp" }
-    "$tmp/cgm-${OS.uid()}"
+    "$tmp/cgm-${effective_uid()}"
 }
 priv fn connect(path: str) -> i32 needs { OS } {
     let fd = OS.socket(z(path), 0)
@@ -208,7 +211,7 @@ pub fn Command.start(c: Command) -> Job needs { OS } {
     let (out_read, out_write) = pair(false)
     // The sandbox probe needs three real pipes. It sets RLIMIT_FSIZE=0.
     let (errors, err_write) = if c.session { pair(false) } else {
-        let fd = OS.capture(z("${c.root}/.stderr-${OS.pid()}-${OS.ns()}"))
+        let fd = OS.capture(z("${c.root}/.stderr-${std.os.current_pid()}-${OS.ns()}"))
         (fd,fd)
     }
     assert errors >= 0

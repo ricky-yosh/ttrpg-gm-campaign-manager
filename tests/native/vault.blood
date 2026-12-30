@@ -194,7 +194,7 @@ priv fn vault_trial(root: str, name: str) needs { OS, std.sys.Env, std.sys.Fs } 
             let kind = command(root, ["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--target", root.clone()]).run().ok().trim()
             event("filesystem", word(kind))
             assert command(root, ["/usr/bin/findmnt", "-n", "-o", "FSTYPE", "--target", "/dev/shm"]).run().ok().trim() == "tmpfs"
-            let tmpfs = "/dev/shm/cgm-vault-${OS.pid()}-${OS.ns()}"
+            let tmpfs = "/dev/shm/cgm-vault-${std.os.current_pid()}-${OS.ns()}"
             dir(tmpfs)
             vault_fail(root, .Stage, "$tmpfs/volatile.campaign", "tmpfs", "", 1, "package.invalid")
             assert names(tmpfs).is_empty()

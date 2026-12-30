@@ -38,8 +38,6 @@ void cgm_test_sleep(uint64_t ms) {
     struct timespec t = { (time_t)(ms / 1000), (long)(ms % 1000) * 1000000 };
     while (nanosleep(&t, &t) && errno == EINTR) {}
 }
-int cgm_test_uid(void) { return (int)geteuid(); }
-int cgm_test_pid(void) { return getpid(); }
 int cgm_test_xfsz(void) { return SIGXFSZ; }
 int cgm_test_suspend(int pid) {
     if (pid <= 0 || kill(pid, SIGSTOP)) return -1;

@@ -185,7 +185,7 @@ priv fn offline_diagnostics(root: str, name: str) needs { OS, std.sys.Fs, std.sy
             unavailable(c, ["list"])
             close(lock)
             assert listing(c) == prior
-            if OS.uid() != 0 {
+            if effective_uid() != 0 {
                 chmod(log, 320)
                 let _ = incident(c, "media")
                 chmod(log, 448)
