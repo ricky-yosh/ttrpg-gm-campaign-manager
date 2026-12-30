@@ -4,6 +4,6 @@ Package {
     test_caps: [.Env]
     deps: [
         Dep { name: "contract" }
-        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
     ]
 }

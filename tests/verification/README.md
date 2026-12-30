@@ -1,7 +1,7 @@
 # Presenter model checks
 
 Use focused privacy regressions for routine changes. Fetch the
-[Blood v0.0.26 verifier](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify)
+[Blood v0.0.28 verifier](https://github.com/anomalyco/blood/tree/c3b7430d145ebedb7248e0b92a86780d14c8c211/pkg/verify)
 once per package cache or lock change. Then run offline with the same cache.
 
 ```sh

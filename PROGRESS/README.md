@@ -4,7 +4,7 @@
 
 ## Where to resume
 
-Start with [Sea Glass and statblocks](dossier26.md), the [combined Linux run](finish26.md), [Sea Glass gallery](gallery26.md) and [remaining work](scope26.md).
+Start with the [Blood 0.0.28 port](log.md#blood-0028-port), [Sea Glass and statblocks](dossier26.md), the [combined Linux run](finish26.md), [Sea Glass gallery](gallery26.md) and [remaining work](scope26.md).
 
 For earlier results see [Blood 0.0.26](blood26.md), [private views](frames26.md), [private workflows](arrival26.md), [Map comparisons](inspectors26.md), [earlier joined results](joined26.md), [mounted checks](mounted26.md), [proposal choices](fields26.md), [tab docking](docking26.md), [window recovery](restore26.md), and [visual comparisons](sea-glass26.md). Earlier runs include the [0.0.25 checkpoint](inspect29.md), [Debian and Ubuntu results](joined25.md), [Sea Glass retakes](sea-glass25.md) and [workspace results](windows25.md). The [previous Linux integration](dev-linux.md#combined-run) and [editor and process results](dev-interactions.md) cover earlier builds.
 

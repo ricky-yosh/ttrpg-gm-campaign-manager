@@ -30,7 +30,7 @@ Campaign GM is an offline Mac app. The GM works privately. Players see only appr
 
 **Edit → Check affected code → Focused cached tests → Fix → Independent Luna review → Commit when authorized.**
 
-- Use Blood v0.0.26 only. Follow [setup](docs/builds.md#development-checkout) and [editing rules](docs/builds.md#edit-blood). Fetch once per cache or lock change with `scripts/blood pkg fetch` and, for models, `scripts/verify-models.sh --fetch`.
+- Use Blood v0.0.28 only. Follow [setup](docs/builds.md#development-checkout) and [editing rules](docs/builds.md#edit-blood). Fetch once per cache or lock change with `scripts/blood pkg fetch` and, for models, `scripts/verify-models.sh --fetch`.
 - Default to `scripts/test.sh pkg/contract` with the affected package or test file. It already runs focused `scripts/blood check` and `scripts/blood lint`, then dev-mode tests with eligible verdict reuse. Run those static commands separately only when stopping before tests. After fixes, rerun affected checks.
 - Assign each check to one agent. Share the revision, target, command and result. Reviewers inspect the diff and existing evidence first. Repeat only for changed inputs, failures or coverage gaps. Build during iteration only when the change needs a running binary.
 

@@ -2,7 +2,7 @@
 
 [Progress and evidence rules](README.md#updating-a-result) · [Matrix rows](#requirements) · [Acceptance cases](#save-and-reopen) · [Verification](#blood-verification) · [Open choices](#open-choices)
 
-Start with [Sea Glass and statblocks](dossier26.md), the [combined Linux run](finish26.md), [Sea Glass gallery](gallery26.md) and [remaining checks](scope26.md).
+Start with the [Blood 0.0.28 port](log.md#blood-0028-port), [Sea Glass and statblocks](dossier26.md), the [combined Linux run](finish26.md), [Sea Glass gallery](gallery26.md) and [remaining checks](scope26.md).
 
 For earlier changes see [Blood 0.0.26](blood26.md), [private views](frames26.md), [private workflows](arrival26.md) and [Map](inspectors26.md). Earlier runs include the [0.0.25 checkpoint](inspect29.md), [two Linux targets](joined25.md) and [visual comparisons](sea-glass25.md).
 [The prior Linux run](dev-linux.md#combined-run) and the
@@ -182,7 +182,7 @@ dependency for outstanding work on the target you need.
 
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
-| Q50 | <a name="q50"></a>[Released runner and library](../docs/architecture/matrix.md#q50) | accepted | runner-mac runner-linux | manual | [Released Linux runner](blood26.md#released-runner). Mac and CI open for 0.0.26. |
+| Q50 | <a name="q50"></a>[Released runner and library](../docs/architecture/matrix.md#q50) | accepted | runner-mac runner-linux | manual | [Released Linux runner](blood26.md#released-runner). Repeat on Mac and Linux with 0.0.28. |
 | Q51 | <a name="q51"></a>[Input properties and differential checks](../docs/architecture/matrix.md#q51) | proposed | wire-properties fog-properties | manual | [Sampled properties](log.md#native-package-and-owner) · [Fog grid](../pkg/maps/oracle_tests.blood). Extended differential checks deferred |
 | Q52 | <a name="q52"></a>[Presenter state space and implementation conformance](../docs/architecture/matrix.md#q52) | proposed | model conform walks | manual | [Still fixture on Linux x86-64](linux-native.md#checks-per-target) · Extended model and history analysis · [Deferred checks](log.md#deferred-and-manual-checks) |
 | Q53 | <a name="q53"></a>[Schedule exploration and recorded histories](../docs/architecture/matrix.md#q53) | proposed | schedules histories | manual | [Replacement ACK](replacement25.md) · [Two-order controls](log.md#linux-toolchain-and-race-controls) · [History analysis deferred](log.md#deferred-and-manual-checks) |
@@ -444,7 +444,7 @@ Keep exhaustive, sampled and incomplete observations separate.
 | ID | Work | Scope | Needs | State | Evidence or blocker |
 | --- | --- | --- | --- | --- | --- |
 | runner-mac | Qualify the released runner, library and child probe on macOS arm64 | accepted | - | manual | [Historical 0.0.23 result](log.md#blood-v0023). Repeat [the current probes](blood26.md#released-runner) on Apple Silicon. |
-| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | implemented | [Debian 0.0.26 runner, child and library](blood26.md#released-runner). Matching CI open. |
+| runner-linux | Repeat runner, library and child probes on Linux | accepted | - | implemented | [Debian 0.0.26 runner, child and library](blood26.md#released-runner). Repeat with 0.0.28 in CI. |
 | model | Explore finite Presenter states, including denial replies, silence and progress | proposed | - | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | conform | Compare observed replies and complete output intervals after reset | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
 | walks | Exercise alternate model histories and mandatory generated paths | proposed | model | implemented | [Native model and adapter](../tests/verification/README.md) · [Separate evidence](log.md#separate-evidence-streams) |
