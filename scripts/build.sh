@@ -17,6 +17,7 @@ for dir in build pkg; do
         exit 1
     fi
 done
+mkdir -p build
 scripts/blood --frozen pkg fetch --offline
 python3 -I scripts/puzzles.py --check
 compiler=$(scripts/blood --version)
