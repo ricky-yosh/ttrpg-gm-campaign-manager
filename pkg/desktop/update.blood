@@ -164,6 +164,8 @@ priv fn update(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) fails { cont
             act(mut s, .Records, move effect, mut cmds)?
         }
         .Board(m) => {
+            // A queued private lookup must never interrupt a Live gesture.
+            if m is .Inspect(_) && (s.tab != .Map || !s.table.motion.tool.is_empty()) { return }
             if m is .Input(e) && canvas_focus(s) &&
                 e.kind is .Down { .. } | .Move | .Up { .. } | .Wheel { .. } &&
                 focus_bounds(s,layout_theme(s)).contains(e.x,e.y) {

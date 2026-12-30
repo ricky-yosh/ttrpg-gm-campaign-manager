@@ -1,0 +1,93 @@
+namespace desktop;
+
+priv struct InspectDesk {
+    desk: State,
+    queued: Option<gmmap.TokenLink> = .None,
+}
+
+priv fn inspect_board(f: InspectDesk, mut v: ui.View<gmmap.Msg>) {
+    gmmap.draw(f.desk.board, f.desk.c, f.desk.ctx, mut v, { move m => move m })
+}
+
+priv fn queue_inspect(mut f: InspectDesk, move msg: gmmap.Msg, move cmds: ui.Cmds<gmmap.Msg>) -> ui.Cmds<gmmap.Msg> {
+    if move msg is .Inspect(link) { f.queued = .Some(move link) }
+    cmds
+}
+
+// Obtain the opaque link from the saved token's actual keyboard action.
+priv fn inspect_desk() -> InspectDesk fails { contract.Problem } {
+    let s = editor_pair()?
+    s.c.cache.rows.insert("map:m", contract.Row { id:"map:m", version:"1",
+        body:r#"{"name":"Mill","width":8,"height":8,"fogWidth":4,"fogHeight":4}"# })
+    s.c.cache.rows.insert("fog:f", contract.Row { id:"fog:f", version:"1", body:r#"{"map":"map:m","cells":"ffff"}"# })
+    s.c.cache.rows.insert("npc:mara", contract.Row { id:"npc:mara", version:"2", body:r#"{"name":"Mara"}"# })
+    s.c.cache.rows.insert("token:t", contract.Row { id:"token:t", version:"1",
+        body:std.json.encode(maps.Token { map:"map:m", x:4, y:4, label:"Hero", target:"npc:mara", hidden:false }) })
+    let board = gmlayout.editors(s.layout)[1]
+    let cmds = ui.Cmds.new<Msg>()
+    layout_update(mut s, .Select(board), mut cmds)
+    refresh(mut s)
+    s.hosts.dispatch = ticket(s, 1, board)
+    assert s.active == board && s.tab == .Map && gmmap.live_token(s.board) == "token:t"
+    gmmap.resize(mut s.board, 320.0, 280.0)
+    let f = InspectDesk { desk:move s }
+    let scene = ui.Scene.open<gmmap.Msg>(2048, 320.0, 280.0)
+    defer scene.close()
+    let host = ui.FakeShell {}
+    let _ = scene.step_with(f, mut host, ui.OutlineText {}, inspect_board)
+    let id = ui.key("panel").child("options").child("inspect/1/token:t/1/npc:mara/2")
+    assert scene.control(id).is_some()
+    scene.input_with(mut f, .Focus(id), inspect_board, queue_inspect)
+    scene.input_with(mut f, .Key { key:.Space }, inspect_board, queue_inspect)
+    assert f.queued.is_some()
+    resize(mut f.desk)
+    f
+}
+
+test "Inspect NPC opens private Records in the Map editor and preserves both drafts and reviewed pixels" {
+    let f = inspect_desk()?
+    let .Some(link) = f.queued.take() else { fail mismatch() }
+    let s = move f.desk
+    let editor = s.active
+    let sibling = gmlayout.editors(s.layout)[0]
+    let cmds = ui.Cmds.new<Msg>()
+    gmforms.select(mut s.forms, s.c, "session:s")?
+    client.edit_for(mut s.c, editor, "session:s", r#"{"name":"Map notes"}"#)?
+    client.edit_for(mut s.c, sibling, "session:s", r#"{"name":"Sibling notes"}"#)?
+    let drafts = s.c.drafts.clone()
+    let input = client.input(s.c, sibling)
+    let held = hold_display(mut s)?
+    resize(mut s)
+    update(mut s, .Board(.Zoom(true)), mut cmds)?
+    let camera = gmmap.bookmark(s.board)
+    let expected = gmlayout.State { tree:s.layout.tree.clone() }
+    gmlayout.bind(mut expected, editor, .Records, "npc:mara")
+    update(mut s, .Board(.Inspect(move link)), mut cmds)?
+    assert s.active == editor && s.tab == .Records && gmforms.selected(s.forms) == "npc:mara"
+    assert s.layout.tree == expected.tree && s.c.drafts == drafts && client.input(s.c, sibling) == input
+    assert s.editors.get_view(sibling) is .Some(e) && e.tab == .Records && gmforms.selected(e.forms) == "session:s"
+    assert_held(s, mut held)
+    update(mut s, .Open(.Map), mut cmds)?
+    assert gmmap.bookmark(s.board) == camera && s.c.drafts == drafts && s.c.cache.cursor == 1
+    assert_held(s, mut held)
+}
+
+test "a queued Inspect NPC cannot cancel an armed or streaming Live gesture" {
+    let f = inspect_desk()?
+    let .Some(link) = f.queued.take() else { fail mismatch() }
+    let s = move f.desk
+    let cmds = ui.Cmds.new<Msg>()
+    s.table.current = frame_test()
+    s.table.current.liveScope = std.json.encode(presenter.LiveScope { map:"map:m", reveal:true })
+    arm(mut s, "reveal")?
+    update(mut s, .Board(.Inspect(link.clone())), mut cmds)?
+    assert s.tab == .Map && s.table.motion.tool == "reveal" && same_map(s) && s.notice == LIVE_INSTRUCTION
+    update(mut s, .Board(reveal_event(.Down { button:.Left, clicks:1 }, 280.0, 130.0)), mut cmds)?
+    assert stream(mut s) is .Some(req) && req.method == "presenter.live.begin"
+    s.table.current.gesture = s.table.current.sequence + 1
+    let status = s.table.current.clone()
+    let packet = std.json.encode(s.table.motion.packet)
+    update(mut s, .Board(.Inspect(move link)), mut cmds)?
+    assert s.tab == .Map && gmmap.capturing(s.board) && same_map(s) && !s.table.motion.cancelled
+    assert s.table.current == status && stream(mut s).is_none() && std.json.encode(s.table.motion.packet) == packet
+}
