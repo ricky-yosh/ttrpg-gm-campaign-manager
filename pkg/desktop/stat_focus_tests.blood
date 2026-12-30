@@ -1,0 +1,117 @@
+namespace desktop;
+
+// A command that replaces its own focused node can leave the next field
+// offscreen. Drive a real runner, including its slot lease and focus queue.
+priv fn step_stats(mut s: State, mut r: ui.app.Runner<u64,Msg>, event: ui.Input)
+    needs { ui.WindowHost, routing.Native } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail mismatch()
+    let .Some(w) = r.take_slot(index) else { fail mismatch() }
+    w.session.scene.input_with(mut s, event, command_view, command_input)
+    r.restore_slot(index, move w)
+    for _ in 0..4 {
+        sibling_frame(mut s, mut r)
+        feedback(mut s, mut r, 145)
+        if s.controlVisit.take() is .Some(step) { control_focus(mut s, mut r, move step) }
+    }
+}
+
+priv fn reach_stat(mut s: State, mut r: ui.app.Runner<u64,Msg>, target: ui.Id)
+    needs { ui.WindowHost, routing.Native } fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail mismatch()
+    let .Some(w) = r.take_slot(index) else { fail mismatch() }
+    let view = w.session.scene.rect_of(gmforms.link_body(s.forms)) ?? fail mismatch()
+    let row = w.session.scene.rect_of(target) ?? fail mismatch()
+    r.restore_slot(index, move w)
+    step_stats(mut s, mut r, .Wheel { x:view.x+8.0, y:view.y+8.0, dy:row.y-view.y-32.0 })?
+    step_stats(mut s, mut r, .Focus(target))?
+}
+
+priv fn visible_stat(s: State, mut r: ui.app.Runner<u64,Msg>, target: ui.Id) fails { contract.Problem } {
+    let index = r.find_slot(1) ?? fail mismatch()
+    let .Some(w) = r.take_slot(index) else { fail mismatch() }
+    defer r.restore_slot(index, move w)
+    let scene = w.session.scene
+    let view = scene.rect_of(gmforms.link_body(s.forms)) ?? fail mismatch()
+    let row = scene.rect_of(target) ?? fail mismatch()
+    assert scene.focused().bits == target.bits
+    assert scene.control(target).is_some() && scene.focus_visible()
+    assert row.y >= view.y && row.bottom() <= view.bottom()
+    assert s.controlVisit.is_none() && s.ordinary.is_none() && s.privateCall.is_none()
+}
+
+test "keyboard Edit and Cancel cross long NPC notes in a mounted narrow GM window" {
+    provide { ui.WindowHost, routing.Native } {
+        let s = arranged()?
+        let block = model.new_statblock()
+        block.values.insert("hp", "16")
+        let body = std.json.encode(model.Prep { name:"Ash", statblock:.Some(block),
+            text:std.text.repeat("The ferry is late and the tide is rising. ", 90) })
+        s.c.cache.rows.insert("npc:ash", contract.Row { id:"npc:ash", version:"1", body:body.clone() })
+        refresh(mut s)
+        navigate(mut s, .Records)
+        gmforms.select(mut s.forms, s.c, "npc:ash")?
+        bind_editor(mut s)
+        s.hosts.entries[0].phase = .Mounted
+        s.hosts.preferences.scale = 1.5
+        resize(mut s)
+        let r = ui.app.Runner.open_headless<u64,Msg>(.Scale1x)
+        defer r.close()
+        r.set_idle_wait_ms(0)
+        sibling_frame(mut s, mut r)
+        s.hosts.entries[0].handle = r.window_handle(1)
+        assert r.with_window(1) { mut w => assert w.post_event(ui.engine.EV_FOCUS,0,0,0) }
+        sibling_resize(mut s, mut r, ticket(s,1,s.active),940,680)?
+        let page = gmforms.link_body(s.forms)
+        let edit = page.child("dossier").child("references").child("stat-start")
+        let editor = page.child("stat-editor")
+        let size = editor.child("Identity").child("stat/size").child("line/0")
+        let cancel = editor.child("header").child("cancel")
+        reach_stat(mut s, mut r, edit)?
+        visible_stat(s, mut r, edit)?
+        step_stats(mut s, mut r, .Key { key:.Enter })?
+        visible_stat(s, mut r, size)?
+        step_stats(mut s, mut r, .Commit { text:"Small", composed:false })?
+        assert client.draft(s.c, s.active, "npc:ash") is .Some(d) && d.local.contains("Small")
+        let add = editor.child("add/Actions")
+        reach_stat(mut s, mut r, add)?
+        visible_stat(s, mut r, add)?
+        step_stats(mut s, mut r, .Key { key:.Space })?
+        let name = editor.child("feature/1/name").child("line/0")
+        visible_stat(s, mut r, name)?
+        step_stats(mut s, mut r, .Commit { text:"Lantern", composed:false })?
+        // The user has moved on. A delayed, otherwise valid reveal from
+        // another record, composition or an earlier version cannot move it.
+        for guard in ["record", "mount", "host", "revision", "trust", "composition", "focus"] {
+            let step = ControlVisit { origin:ticket(s,1,s.active), recordBody:page, source:name, target:cancel,
+                generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) }
+            if guard == "record" { step.recordBody = page.child("other") }
+            if guard == "mount" { step.origin.mount += 1 }
+            if guard == "host" { s.hosts.entries[0].info.focused = false }
+            if guard == "revision" { step.revision += 1 }
+            if guard == "trust" { s.ctrl.trusted = false }
+            if guard == "composition" { s.query.marked_line = "あ" }
+            if guard == "focus" { step.source = add }
+            control_focus(mut s, mut r, move step)
+            s.query.marked_line = ""
+            s.hosts.entries[0].info.focused = true
+            s.ctrl.trusted = true
+            sibling_frame(mut s, mut r)
+            visible_stat(s, mut r, name)?
+        }
+        // A later explicit focus clear before the revealed draw must win.
+        control_focus(mut s, mut r, ControlVisit { origin:ticket(s,1,s.active), recordBody:page,
+            source:name, target:cancel, generation:s.ctx.generation, revision:client.draft_revision(s.c,s.active) })
+        assert s.controlVisit.is_none()
+        step_stats(mut s, mut r, .Focus(ui.Id.none()))?
+        let slot = r.find_slot(1) ?? fail mismatch()
+        let .Some(check) = r.take_slot(slot) else { fail mismatch() }
+        assert check.session.scene.focused().is_none()
+        r.restore_slot(slot, move check)
+        reach_stat(mut s, mut r, cancel)?
+        visible_stat(s, mut r, cancel)?
+        step_stats(mut s, mut r, .Key { key:.Space })?
+        visible_stat(s, mut r, edit)?
+        assert client.draft(s.c, s.active, "npc:ash").is_none()
+        assert s.c.cache.rows.get_view("npc:ash") is .Some(row) && row.body == body
+    }
+}
