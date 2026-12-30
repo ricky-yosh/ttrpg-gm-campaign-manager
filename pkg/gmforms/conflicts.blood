@@ -76,21 +76,14 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     let .Some(d) = client.draft(c, s.editor, id) else {
         if message.is_empty() {
             let style = gmstyle.appearance(t, .Caption)
-            style.pad = ui.Insets { top: t.gap * 0.5, bottom: t.gap * 2.5 }
+            style.pad = ui.Insets { top: gmstyle.space(.Tight), bottom: t.gap }
             let kind = record_type(id)
             let rev = s.form.base.version
             let version = "$kind   ·   Saved version $rev   ·   $id"
-            if v.measure_text(version, style.font) <= detail_width(s) {
-                v.text_box("version", version, .Fill, .Hug, v.style(style))
-            } else {
-                // Keep the identity and revision together above the field.
-                let summary = "$kind · v$rev"
-                let available = detail_width(s) - 2.0
-                let label = gmstyle.fit_caption(mut v, summary, style.font, available)
-                let code = gmstyle.fit_caption(mut v, id, style.font, available)
-                v.text_box("version", "$label\n$code", .Fill, .Hug, v.style(style))
-                v.describe(0, version)
-            }
+            let summary = if s.catalog.ambiguous.contains(id) { "$kind  ·  Saved  ·  $id" } else { "$kind  ·  Saved v$rev" }
+            let label = gmstyle.fit_caption(mut v, summary, style.font, detail_width(s) - 2.0)
+            v.text_box("version", label, .Fill, .Hug, v.style(style))
+            v.describe_label(version)
         } else { gmstyle.text(mut v, t, "connection", message, if unavailable { .Error } else { .Pending }) }
         rule(mut v, t, "divider")
         return
@@ -108,7 +101,9 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     // Reserve enough room for the group switch alongside the commands.
     // A narrower inspector reflows all four under the same action IDs.
     let compare = if s.comparing { "Hide comparison" } else if conflict { "Resolve conflict" } else { "Compare" }
-    let required = fixed + action_width(mut v, t, .Button, compare) + (if c.isolated { 0.0 } else { group + 4.0 })
+    // Size for the longest state before the first click. Compare should
+    // never move Save, Discard or the text under a stationary pointer.
+    let required = fixed + pair + (if c.isolated { 0.0 } else { group + gmstyle.space(.Tight) })
     let line = width >= required
     let box = ui.Box { gap: 4.0, align: .Center }
     let bar = if line { v.open_row("actions", box) }
@@ -120,7 +115,7 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }, send(.Save))
     if s.shortcuts && reason.is_empty() { v.key(.Char { ch: 's' }, ui.Mods { cmd: true }, send(.Save)) }
     gmstyle.action(mut v, t, "compare", compare, gmstyle.Control {
-        role: if s.comparing { .Command } else { .Button }, w,
+        role: if s.comparing { .Command } else { .Button }, w: if line { .Fixed { pt: pair } } else { w },
     }, send(.Compare))
     if s.comparing { v.describe(ui.EXPANDED, "") }
     let brief = !line && (width - 4.0) * 0.5 < action_width(mut v, t, .Danger, "Discard draft")
@@ -130,12 +125,9 @@ priv fn controls<M>(s: State, c: client.State, stale: Vec<str>, mut v: ui.View<M
     }, send(.Discard))
     if !c.isolated {
         let checked = s.group.contains(id)
-        let style = gmstyle.appearance(t, if checked { .Selected } else { .Link }).with_focus_for(v.scope_id().child("group"))
         let short = !line && (width - 4.0) * 0.5 < group
         let label = if short { "Group" } else { "Include in group" }
-        let mark = if checked { "✓" } else { "○" }
-        v.button_box("group", "$mark $label", w, .Fixed { pt: t.control }, v.style(style), send(.Include))
-        v.describe_switch(checked)
+        gmstyle.switch_control(mut v, t, "group", label, checked, if line { .Inline } else { .Quiet }, send(.Include))
         if short { v.describe(0, "Include in group") }
     }
 }

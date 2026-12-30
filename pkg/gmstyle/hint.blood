@@ -63,11 +63,10 @@ pub fn hint_overlay<M>(mut v: ui.View<M>, t: Theme, hint: Hint, area: ui.Rect) {
     let below = std.num.max(0.0, a.bottom() - area.y) + gap
     let y = if below + h + gap <= height { below } else { a.y - area.y - gap - h }
     if y < gap { return }
-    let surface = sheet_style(t)
-    surface.blocks_input = false
+    let cardStyle = surface(t, .Tooltip)
     let pad = ui.Insets { top: y, left: x }
     v.col("icon-help", ui.Box.fill().with_pad(pad)) { mut layer =>
-        layer.row("card", ui.Box.fixed(w, h).with_style(layer.style(surface))) { mut card =>
+        layer.row("card", ui.Box.fixed(w, h).with_style(layer.style(cardStyle))) { mut card =>
             let _ = card.paint_text(label, ui.PaintText {
                 at: ui.Rect.new(gap, 0.0, w - 2.0 * gap, h),
                 font: ink.font, color: t.colors.base.text, trim_cap: true,

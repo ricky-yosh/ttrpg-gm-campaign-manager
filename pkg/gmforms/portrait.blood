@@ -122,21 +122,23 @@ priv fn portrait_height(s: State) -> f32 {
 // upload completion, expansion, access or the presence of a draft.
 priv fn portrait_header(s: State) -> bool {
     let t = s.theme
-    !s.form.portrait.is_empty() && detail_width(s) >= 354.0 * t.scale &&
-        portrait_height(s) >= 3.0 * t.control + 2.0 * t.gap
+    // At desktop width attach the image action to the name even before
+    // an image exists. Do not leave a vacant photo column.
+    if s.form.portrait.is_empty() { return !compact(s) && detail_width(s) >= 640.0 * t.scale }
+    detail_width(s) >= 354.0 * t.scale && portrait_height(s) >= 3.0 * t.control + 2.0 * t.gap
 }
 
 priv fn portrait_intro<M>(s: State, title: str, mark: f32, width: f32,
     mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let intro = v.open_col("intro", ui.Box {
-        h:.Fill, justify:.Center, gap:t.gap*0.5,
+        h:.Fill, justify:.Center, gap:gmstyle.space(.Tight),
     })
     defer v.end(move intro)
     heading(s,title,mark,false,width,mut v,send)
     let alias = value(s.form,"publicAlias")
     if !alias.trim().is_empty() && alias != title {
-        let style = gmstyle.appearance(t,.Caption)
+        let style = gmstyle.appearance(page_type(s),.Caption)
         let label = gmstyle.fit_caption(mut v,alias,style.font,width-2.0)
         v.text_box("alias",label,.Fill,.Hug,v.style(style))
         v.describe(0,"Public alias · $alias")
@@ -172,7 +174,7 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     let loaded = ready_picture(s)
     let inline = portrait_header(s)
     let height = portrait_height(s) + (if inline { title_height(s) + t.gap } else { 0.0 })
-    let gap = if inline { 1.5*t.gap } else { t.gap }
+    let gap = if inline { gmstyle.space(.Group) } else { t.gap }
     let pane = v.open_row("portrait",ui.Box { h:.Fixed { pt:height },gap,align:.Center })
     defer v.end(move pane)
     let width = detail_width(s)
@@ -181,12 +183,12 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     // leave the title and action positions identical at fractional widths.
     // Reserve a portrait-shaped slot before the image dimensions arrive.
     // Fit the full texture inside that slot in either orientation.
-    let reserved = std.f32.min(height * 0.75,column)
+    let reserved = if has { std.f32.min(height * 0.75,column) } else { 0.0 }
     if loaded {
         let extent = std.num.max(s.thumb.width,s.thumb.height).to_f32()
         let proportion = s.thumb.width.to_f32() / extent
         let available = std.f32.min(height,reserved / proportion)
-        let inset = std.f32.min(available * 0.34, 1.5 * t.control)
+        let inset = std.f32.min(available * 0.24, gmstyle.space(.Margin) * t.scale)
         let side = if f.expanded || f.editPortrait { available } else { available - inset }
         let scale = side / extent
         let frame = v.open_col("frame",ui.Box {
@@ -200,7 +202,7 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
     }
     let layout = ui.Box { h:.Fill,gap:t.gap }
     if inline {
-        let actions = 142.0 * t.scale
+        let actions = (if has { 144.0 } else { 224.0 }) * t.scale
         portrait_intro(s,title,mark,width-reserved-actions-2.0*gap,mut v,send)
         layout.w = .Fixed { pt:actions }
         layout.justify = .Center
@@ -213,7 +215,7 @@ priv fn portrait_fields<M>(s: State, c: client.State, title: str, mark: f32,
         else { gmstyle.text(mut v, t, "loading", "Loading portrait…", .Pending) }
     }
     if f.editPortrait {
-        let group = if has && (inline || narrow(s)) { v.open_col("edit", ui.Box { gap: t.gap*0.5 }) }
+        let group = if has && (inline || narrow(s)) { v.open_col("edit", ui.Box { gap: gmstyle.space(.Tight) }) }
             else { v.open_row("edit", ui.Box { gap: t.gap }) }
         if s.access == .Ready && client.ready(c) {
             gmstyle.button(mut v, t, "select", if has { "Replace" } else { "Choose image" }, send(.PickPortrait))

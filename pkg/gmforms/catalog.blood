@@ -7,6 +7,8 @@ priv struct Catalog {
     ids: Vec<str> = [],
     names: Map<str, str> = Map.new(),
     incoming: Map<str, Vec<str>> = Map.new(),
+    ambiguous: Set<str> = Set.new(),
+    affiliations: Map<str, str> = Map.new(),
 }
 
 priv fn endpoint(c: client.State, id: str) -> str {
@@ -38,13 +40,20 @@ priv fn title(c: client.State, id: str, body: str) -> str fails { contract.Probl
 priv fn catalog(c: client.State) -> Catalog {
     let result = Catalog { cursor: c.cache.cursor }
     let supported = kinds()
+    let seen: Map<str, str> = Map.new()
     for r in c.cache.rows.values_view() {
         if r.body == "null" { continue }
         let k = kind(r.id)
         if k == "members" || k == "fog" || k.starts_with("links") { continue }
         if supported.contains(k) {
             result.ids.push(r.id.clone())
-            result.names.insert(r.id.clone(), title(c, r.id, r.body) ?? "")
+            let name = title(c, r.id, r.body) ?? ""
+            let folded = std.text.lower(name)
+            if seen.get_view(folded) is .Some(first) {
+                let _ = result.ambiguous.insert(first.to_owned())
+                let _ = result.ambiguous.insert(r.id.clone())
+            } else { seen.insert(folded, r.id.clone()) }
+            result.names.insert(r.id.clone(), name)
         }
         for target in (model.references(r) ?? []) {
             if !supported.contains(kind(target)) { continue }
@@ -53,8 +62,24 @@ priv fn catalog(c: client.State) -> Catalog {
             result.incoming.insert(target.clone(), sources)
         }
     }
+    // Keep endpoint IDs searchable, but show them only when two saved
+    // names collide. Resolve both ends once, after indexing the batch.
+    for id in result.ids {
+        if !id.starts_with("affiliation:") { continue }
+        let .Some(saved) = c.cache.rows.get_view(id) else { continue }
+        let .Ok(tie) = try decode<model.Affiliation>(saved.body) else { continue }
+        let left = endpoint_title(result, tie.npc)
+        let right = endpoint_title(result, tie.faction)
+        result.affiliations.insert(id.clone(), "$left · ${tie.kind} · $right")
+    }
     result.ids.sort()
     result
+}
+
+priv fn endpoint_title(index: Catalog, id: str) -> str {
+    let name = index.names.lookup(id) ?? ""
+    if name.is_empty() { return id.clone() }
+    if index.ambiguous.contains(id) { "$name ($id)" } else { name }
 }
 
 /// A private tab may use the latest saved name while its editor has a
@@ -116,6 +141,8 @@ priv fn entry_label(s: State, c: client.State, id: str, search: str) -> str {
         }
     }
     if !search.is_empty() && !std.text.lower("$name · $id").contains(search) { return "" }
+    if search.is_empty() && client.draft(c, s.editor, id).is_none() &&
+        s.catalog.affiliations.get_view(id) is .Some(brief) { return brief.to_owned() }
     if name.is_empty() { id.clone() } else { name }
 }
 
@@ -196,7 +223,8 @@ priv fn directory_row<M>(s: State, c: client.State, item: DirectoryRow, page: gm
     let copy = v.open_col("label", ui.Box { gap: gmstyle.space(.Tight), pad: ui.Insets.all(t.gap) })
     defer v.end(move copy)
     v.decorative()
-    gmstyle.text(mut v, t, "name", if active { "✓ $title" } else { title }, .Reading)
+    if active { gmstyle.selected_edge(mut v, t) }
+    gmstyle.text(mut v, t, "name", title, .Reading)
     gmstyle.text(mut v, t, "info", info, .Caption)
 }
 

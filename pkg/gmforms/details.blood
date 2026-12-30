@@ -31,9 +31,15 @@ priv fn reference_label<M>(s: State, c: client.State, key: str, id: str, relatio
     let disabled = inspectable && (revoked || !s.catalog.names.contains(id) || c.cache.stale || c.cache.blocked ||
         c.shielded || c.isolated ||
         (s.inspect.deniedAt == c.cache.cursor && s.inspect.denied.contains(node)))
+    // The name is the navigation affordance. Preserve the stable target
+    // in speech, and on screen when the name cannot identify it uniquely.
+    let simple = (relation == "links" || relation == "incoming" || relation == "member") &&
+        s.catalog.names.contains(id) && !s.catalog.ambiguous.contains(id)
+    let caption = if simple { endpoint_title(s.catalog, id) } else { text.clone() }
     let spec = gmstyle.Control { role, w: .Fill, name: description, disabled }
     let action = if inspectable { Msg.Follow(link) } else { Msg.Open(id.clone()) }
-    gmstyle.reference_action(mut v, page_type(s), key, if disabled { "Record unavailable" } else { text }, spec, send(action))
+    gmstyle.reference_action(mut v, page_type(s), key, if disabled { "Record unavailable" } else { caption }, spec,
+        if disabled { "" } else { text }, send(action))
 }
 
 priv fn linked<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {

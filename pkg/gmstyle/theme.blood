@@ -167,6 +167,15 @@ pub fn page_theme(t: Theme, width: f32, height: f32) -> Theme {
     result
 }
 
+/// A dossier keeps short lines beside the directory. Let the portrait,
+/// title and prose grow together, without inflating tools or tiny panes.
+pub fn dossier_theme(t: Theme, width: f32, height: f32) -> Theme {
+    let result = t.clone()
+    let range = std.f32.min((width / t.scale - 440.0) / 384.0, (height / t.scale - 440.0) / 360.0)
+    result.page = 0.5 * std.f32.clamp(range, 0.0, 1.0)
+    result
+}
+
 /// A fixed-height list on chrome uses the surrounding surface.
 /// Preserve the regular list alignment, selection and contrast palette.
 pub fn chrome_list(t: Theme, large: bool) -> Theme {

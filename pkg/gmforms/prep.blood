@@ -27,7 +27,7 @@ priv fn note_parent<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move
 }
 
 priv fn read_prose<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let t = gmstyle.page_theme(s.theme, detail_width(s), s.height)
+    let t = page_type(s)
     let k = kind(s.form.base.id)
     if k == "note" { note_parent(s, c, mut v, send) }
     gmstyle.text(mut v, t, "section", "Private notes", if k == "npc" { .Section } else { .Caption })

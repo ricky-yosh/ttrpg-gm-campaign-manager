@@ -215,6 +215,9 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     let returned = client.input(s.c, editor)
     let left = shown_style(scene, save)?
     let right = shown_style(scene, actions.child("discard"))?
+    let saveBounds = scene.rect_of(save)
+    let compareBounds = scene.rect_of(compare)
+    let discardBounds = scene.rect_of(actions.child("discard"))
     let mapStyle = shown_style(scene, more)?
     let nav = ui.key("root").child("arrangement").child("nav-frame").child("navigation")
     let rail = scene.rect_of(nav)
@@ -230,6 +233,8 @@ test "J2-U.1 mounted Records and Map share Sea Glass while dirty input and exact
     assert local.color == gmstyle.appearance(layout_theme(s), .Command).color && local.color != original.color
     assert local.radius == 10.0 && left.radius == 10.0 && mapStyle.radius == 10.0
     assert shown_style(scene, save)? == left && shown_style(scene, actions.child("discard"))? == right
+    assert scene.rect_of(save) == saveBounds && scene.rect_of(compare) == compareBounds
+    assert scene.rect_of(actions.child("discard")) == discardBounds
     assert shown_style(scene, more)? == mapStyle && rail.is_some() && scene.rect_of(nav) == rail
     // Keep the expanded command role. Change just this mounted action
     // across both palettes, then clear it independently of the role.
