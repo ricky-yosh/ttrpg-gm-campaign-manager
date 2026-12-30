@@ -71,7 +71,7 @@ test "the shared chooser refuses package interiors even from a supplied starting
     }
 }
 
-priv fn large_images(s: Browser, mut v: ui.View<Msg>) {
+priv fn large_chooser(s: Browser, mut v: ui.View<Msg>) {
     let t = gmstyle.sea_glass(gmstyle.Preferences { contrast: true, scale: 2.0, reduced: true })
     draw_themed(s, t, mut v, { move m => move m })
 }
@@ -86,7 +86,7 @@ test "Q09 a narrow image picker leaves room for filename, folder and paging acti
         defer scene.close()
         scene.prefer(.Instant)
         let host = ui.FakeShell {}
-        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_images)
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_chooser)
         let root = ui.key("files-/GM-0")
         for part in ["home", "up", "refresh"] {
             let action = root.child("folders").child(part).child("action")
@@ -104,10 +104,33 @@ test "Q09 a narrow image picker leaves room for filename, folder and paging acti
         assert label.w >= 72.0 && label.right() <= edge.x && edge.right() <= 212.0
         assert update(mut browser, .Next).is_none()
         scene.invalidate()
-        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_images)
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_chooser)
         assert scene.control(one).is_none()
         let last = ui.key("files-/GM-24")
         assert scene.control(last.child("file-24")).is_some()
         assert scene.control(last.child("pages").child("next").child("action")).is_none()
+    }
+}
+
+test "Q58 the campaign directory names its folder and keeps one open target per row" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/GM/Tables/Briar Glen.campaign")?
+        let browser = open("/GM/Tables", false)
+        load(mut browser)
+        let scene = ui.Scene.open<Msg>(256, 500.0, 360.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(browser, mut host, ui.OutlineText {}, large_chooser)
+        let root = ui.key("files-/GM/Tables-0")
+        let spoken = scene.a11y.speak(root.child("folder"))
+        assert spoken.starts_with("Folder ") && spoken.contains("/GM/Tables")
+        let file = root.child("file-0")
+        assert scene.a11y.speak(file).contains("Briar Glen.campaign")
+        assert scene.control(file).is_some() && scene.control(file.child("next")).is_none()
+        assert scene.a11y.node(root.child("line-0")).is_none()
+        let .Some(nav) = scene.rect_of(root.child("folders").child("refresh")) else { assert false; return }
+        let .Some(row) = scene.rect_of(file) else { assert false; return }
+        assert nav.right() <= 500.0 && nav.bottom() <= row.y && row.bottom() <= 360.0
     }
 }
