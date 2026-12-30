@@ -254,7 +254,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             match try save(s, c, ctx, ids) {
                 .Ok(effect) => return effect
                 .Err(problem) => {
-                    if !problem.affected.is_empty() {
+                    if group && problem.kind == "limit.exceeded" && command_too_large(c, s.editor, ids) {
+                        s.saveIssue = "Group too large. Shorten the records or select fewer changes."
+                    } else if !problem.affected.is_empty() {
                         let ids = std.text.join(problem.affected, ", ")
                         s.saveIssue = "Save together · $ids"
                     }

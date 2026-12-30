@@ -1,0 +1,99 @@
+namespace gmforms;
+
+priv fn boss_snapshot() -> model.Statblock {
+    let block = model.new_statblock()
+    for i in 0..8 {
+        block.features.push(model.Feature {
+            group: "Actions", name: "Synthetic feature $i",
+            description: std.text.repeat("x", 15000),
+        })
+    }
+    block
+}
+
+priv fn encounter_with_repeats(count: u64, block: model.Statblock) -> model.Encounter {
+    let people: Vec<model.Participant> = []
+    for i in 0..count {
+        people.push(model.Participant {
+            actor: "npc:ash",
+            instance: if i == 0 { "" } else { "${i + 1}" },
+            starting: .Some(block.clone()),
+        })
+    }
+    model.Encounter { name: "Synthetic budget", participants: people, turn: 0 }
+}
+
+priv fn replace_encounter(mut a: Fixture, fight: model.Encounter) fails { contract.Problem } {
+    let id = selected(a.s)
+    let body = std.json.encode(fight)
+    a.s.form = load(a.s.form.base, body)?
+    client.edit_from(mut a.c, a.s.editor, a.s.form.base, body)?
+    a.s.started.insert(id, a.c.cache.cursor)
+}
+
+test "repeated encounter bodies fit below the frame and oversized drafts stay recoverable" {
+    let a = fixture()?
+    local(mut a, .New("encounter"))?
+    let block = boss_snapshot()
+    assert model.stat_issue(block).is_empty()
+    replace_encounter(mut a, encounter_with_repeats(8, block))?
+    assert !command_too_large(a.c, a.s.editor, [selected(a.s)])
+    let .Save(under) = update(mut a.s, mut a.c, context(), .Save)? else { fail invalid() }
+    assert under.rows.len() == 1 && under.rows[0].body.len() < wire.MAX_FRAME
+    let frame = wire.request("r", "campaign.edit", std.json.encode(under))?
+    assert frame.len() <= wire.MAX_FRAME
+
+    let b = fixture()?
+    local(mut b, .New("encounter"))?
+    replace_encounter(mut b, encounter_with_repeats(9, block))?
+    let id = selected(b.s)
+    let .Some(before) = client.draft(b.c, b.s.editor, id) else { fail invalid() }
+    let body = before.local.clone()
+    let over = contract.Edit {
+        campaign: "c", epoch: "e", key: "key", actor: "human", expected: Map.new(),
+        rows: [contract.Put { id: id.clone(), body: body.clone() }],
+    }
+    let .Err(frameProblem) = try wire.request("r", "campaign.edit", std.json.encode(over)) else { fail invalid() }
+    assert frameProblem.kind == "limit.exceeded"
+    assert command_too_large(b.c, b.s.editor, [id.clone()])
+    let .Err(problem) = try update(mut b.s, mut b.c, context(), .Save) else { fail invalid() }
+    assert problem.kind == "limit.exceeded"
+    assert (try save_all(b.s, b.c, context())).is_err()
+    b.s.group = [id.clone()]
+    assert (try update(mut b.s, mut b.c, context(), .SaveGroup)).is_err()
+    assert !client.pending_for(b.c, b.s.editor)
+    assert client.draft(b.c, b.s.editor, id) is .Some(d) && d.local == body
+
+    let screen = ui.Scene.open<Msg>(2048, 720.0, 520.0)
+    defer screen.close()
+    let host = ui.FakeShell {}
+    let status = records_root().child(id).child("status")
+    let save = status.child("actions").child("save")
+    let _ = screen.step_with(b, mut host, ui.OutlineText {}, scene_draw)
+    assert screen.a11y.speak(status.child("reason")).contains("Encounter is too large")
+    let .Some(item) = screen.a11y.node(save) else { fail invalid() }
+    assert (item.flags & ui.DISABLED) != 0
+
+    local(mut b, .RemoveActor("npc:ash/9"))?
+    assert !command_too_large(b.c, b.s.editor, [id])
+    let .Save(recovered) = update(mut b.s, mut b.c, context(), .Save)? else { fail invalid() }
+    assert recovered.rows.len() == 1 && recovered.rows[0].body.len() < wire.MAX_FRAME
+}
+
+test "two valid encounter drafts that exceed one group stay available separately" {
+    let a = fixture()?
+    let block = boss_snapshot()
+    for count in [5u64, 4u64] {
+        local(mut a, .New("encounter"))?
+        replace_encounter(mut a, encounter_with_repeats(count, block))?
+        local(mut a, .Include)?
+        assert !command_too_large(a.c, a.s.editor, [selected(a.s)])
+    }
+    assert a.s.group.len() == 2
+    let .Err(problem) = try update(mut a.s, mut a.c, context(), .SaveGroup) else { fail invalid() }
+    assert problem.kind == "limit.exceeded" && a.s.saveIssue.contains("Group too large")
+    assert !client.pending_for(a.c, a.s.editor) && client.draft_ids(a.c, a.s.editor).len() == 2
+    local(mut a, .Include)?
+    let edit = command(mut a, .SaveGroup)?
+    assert edit.rows.len() == 1 && a.s.saveIssue.is_empty()
+}
