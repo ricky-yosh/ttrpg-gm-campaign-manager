@@ -1,0 +1,49 @@
+namespace gmforms;
+
+test "J1-G.4 initiative identifies the instance and retains the NPC ID in speech" {
+    let a = fixture()?
+    watch(mut a)?
+    local(mut a, .Turn("npc:ash/2"))?
+    local(mut a, .AddCondition("npc:ash/2"))?
+    local(mut a, type_text("condition/1", "Slowed"))?
+    local(mut a, .Document)?
+    let p = a.s.form.people[1].clone()
+    assert participant_caption(a.s, a.c, p) == "Watchman #2"
+    for width in [314.0f32, 1240.0] {
+        let scene = ui.Scene.open<Msg>(1024, width, 900.0)
+        scene.prefer(.Instant)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        configure(mut a.s, gmstyle.sea_glass(gmstyle.Preferences { reduced: true }), width, 900.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let body = records_root().child(selected(a.s)).child("body")
+        let actor = body.child("actor/npc:ash/2")
+        let spoken = card_label(scene, actor.child("action"))
+        assert spoken == "2 · Watchman #2 · npc:ash · Current · HP 16 · Init +2 · Slowed"
+        let face = actor.child("label")
+        let .Some(name) = scene.rect_of(face.child("actor")) else { fail invalid() }
+        let .Some(stats) = scene.rect_of(face.child("stats")) else { fail invalid() }
+        if width < 400.0 { assert name.y + name.h <= stats.y }
+        else { assert name.x + name.w <= stats.x }
+        let action = actor.child("action")
+        let .Some(node) = scene.a11y.node(action) else { fail invalid() }
+        assert node.role is .Button && (node.flags & ui.SELECTED) != 0
+        assert scene.a11y.node(face.child("actor").child("name")).is_none()
+        assert scene.a11y.node(face.child("stats")).is_none()
+        let input = preview_input(a, 1)
+        let _ = inspect_links(mut a.s, a.c, input)
+        let drafts = a.c.drafts.clone()
+        reveal(mut scene, mut a, body, action)?
+        scene.input_with(mut a, .Focus(action), scene_draw, scene_update)
+        scene.input_with(mut a, .Key { key:.Space }, scene_draw, scene_update)
+        assert opening_link(a.s) && a.c.drafts == drafts && !a.sent
+        input.focus = action
+        input.now = 2
+        let _ = inspect_links(mut a.s, a.c, input)
+        let read = issue_card(mut a)?
+        assert read.request.target == "npc:ash"
+        assert dismiss_preview(mut a.s)
+    }
+    let _ = a.s.catalog.ambiguous.insert("npc:ash")
+    assert participant_caption(a.s, a.c, p) == "Watchman #2 · npc:ash"
+}
