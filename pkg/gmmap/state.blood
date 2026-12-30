@@ -11,6 +11,7 @@ pub enum Msg {
     Marker(bool)
     EditMap
     EditMarker
+    Inspect(TokenLink)
     Zoom(bool)
     Fit
     Grid
@@ -320,4 +321,35 @@ pub fn reply(mut s: State, result: gmview.Reply) fails { contract.Problem } {
     } else {
         s.status = "Map edit was not confirmed. ${result.error}"
     }
+}
+
+/// Capture the saved link, never the private NPC body. A delayed activation
+/// must still resolve the same selection in the same editor and connection.
+@derive(std.Eq)
+pub struct TokenLink {
+    priv context: maps.Context,
+    priv editor: u64,
+    priv map: str,
+    priv mapVersion: str,
+    priv marker: str,
+    priv version: str,
+    priv target: str,
+    priv targetVersion: str,
+}
+
+priv fn token_link(s: State, c: client.State, ctx: gmview.Context) -> Option<TokenLink> {
+    if !s.marker.starts_with("token:") || s.access != .Ready || !client.ready(c) || !current(s, c, ctx) ||
+        s.gesture.active || s.gesture.keyboard || s.layers.pane != .Closed || s.imported.is_some() ||
+        !(s.tool is .Move | .Pan) || (over_map(s) && !s.more) { return .None }
+    let .Some(i) = find(s.board, s.marker) else { return .None }
+    let .Some(row) = c.cache.rows.get_view(s.marker) else { return .None }
+    if row.id != s.marker || row.version != s.board.markers[i].version { return .None }
+    let token = decode<maps.Token>(row.body) catch { contract.Problem { .. } => return .None }
+    if token.map != s.board.id || !token.target.starts_with("npc:") { return .None }
+    let .Some(npc) = c.cache.rows.get_view(token.target) else { return .None }
+    if npc.id != token.target || npc.body == "null" { return .None }
+    .Some(TokenLink {
+        context: binding(ctx), editor: s.editor, map: s.board.id.clone(), mapVersion: s.board.version.clone(),
+        marker: row.id.clone(), version: row.version.clone(), target: npc.id.clone(), targetVersion: npc.version.clone(),
+    })
 }

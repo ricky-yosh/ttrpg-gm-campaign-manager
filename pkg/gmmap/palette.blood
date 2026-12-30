@@ -183,7 +183,7 @@ priv fn palette<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg
     }
 }
 
-priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move Msg| -> M) {
+priv fn map_controls<M>(s: State, c: client.State, ctx: gmview.Context, mut v: ui.View<M>, send: |move Msg| -> M) {
     let t = s.theme
     let private = s.access == .Ready && !c.isolated && !c.shielded
     if private && !s.quietCanvas { palette(s, c, mut v, send) }
@@ -198,7 +198,7 @@ priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
                 w: .Fixed { pt: sheet.w }, h: .Fixed { pt: sheet.h },
                 gap: t.gap, pad: ui.Insets.all(INSET * t.scale),
                 style: v.style(surface), snap: true,
-            }) { mut v => details(s, c, mut v, send) }
+            }) { mut v => details(s, c, ctx, mut v, send) }
         }
         return
     }
