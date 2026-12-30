@@ -76,12 +76,20 @@ priv fn menu_gap(s: State, t: gmstyle.Theme) -> f32 {
     }
 }
 
+// Reserve a title and stationary Cancel, four inset gaps and the
+// footer gap. Each action and one-point rule follows a list gap.
+priv fn tools_height(s: State, t: gmstyle.Theme, editor: u64, row: f32) -> f32 {
+    let split = s.layout.maximized == 0
+    let actions: f32 = if editor == 0 { 3.0 } else if split { 11.0 } else { 7.0 }
+    let rules: f32 = if editor == 0 { 1.0 } else if split { 3.0 } else { 2.0 }
+    let gap = menu_gap(s, t)
+    2.0 * t.control + 5.0 * t.gap + actions * (row + gap) + rules * (1.0 + gap)
+}
+
 priv fn menu_height(s: State, t: gmstyle.Theme) -> f32 {
     let rows: u64 = match s.arrange.panel {
         .Navigation => s.layout.tree.spaces.len() + 5
-        // Maximize, Focus and New are always present. Tabs, Duplicate,
-        // Detach and Close need an editor. Four more actions need room to split.
-        .Tools(id) => if id == 0 { 3 } else if s.layout.maximized == 0 { 11 } else { 7 }
+        .Tools(id) => return tools_height(s, t, id, t.control)
         .Tabs(id) => {
             let count: u64 = 0
             for p in s.layout.tree.panes { if p.id == id { count = p.tabs.len() } }
