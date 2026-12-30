@@ -158,7 +158,8 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
     let .Ok(f) = try load(contract.Row { id: id.clone() }, body) else { return VersionRows { unavailable:true } }
     let rows = VersionRows {}
     for key in f.fields.keys_view() {
-        if key.starts_with("stats/") || key.starts_with("condition/") { continue }
+        if key.starts_with("stats/") || key.starts_with("condition/") ||
+            key.starts_with("hp/") || key.starts_with("initiative/") { continue }
         let text = value(f, key)
         rows.values.insert("field/$key", if text.is_empty() { "" } else { "${field_name(key)} · $text" })
     }
@@ -180,13 +181,19 @@ priv fn version_rows(id: str, body: str) -> VersionRows {
     if kind(id) == "affiliation" { rows.values.insert("tie", "${f.npc} · ${f.relation} · ${f.faction}") }
     if kind(id) == "encounter" {
         rows.values.insert("turn", "Turn ${f.turn + 1} · ${f.map}")
-        for p in f.people {
-            let text = p.actor.clone()
+        for i in 0..f.people.len() {
+            let p = f.people[i]
+            let text = "${i+1} · ${p.key}"
             if !p.token.is_empty() { text.push("\nToken · ${p.token}") }
-            let stats = value(f, "stats/${p.actor}")
+            let hp = value(f, "hp/${p.key}")
+            let score = value(f, "initiative/${p.key}")
+            if !hp.is_empty() { text.push("\nHP · $hp") }
+            if !score.is_empty() { text.push("\nInitiative · $score") }
+            let stats = value(f, "stats/${p.key}")
             if !stats.is_empty() { text.push("\nGM stats · $stats") }
             for key in p.conditions { text.push("\nCondition · ${value(f, key)}") }
-            rows.values.insert("actor/${p.actor}", text)
+            if p.starting is .Some(block) { text.push("\nStarting stats · ${stat_summary(block)}") }
+            rows.values.insert("actor/${p.key}", text)
         }
     }
     let fields = if f.shared.is_empty() { "" } else { " · ${std.text.join(f.shared, ", ")}" }

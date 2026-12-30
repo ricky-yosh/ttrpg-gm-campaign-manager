@@ -77,13 +77,14 @@ pub fn preview_links(s: State) -> Vec<Link> {
         }
         if source.starts_with("encounter:") {
             for i in 0..s.form.people.len() {
-                let id = s.form.people[i].actor
+                let person = s.form.people[i]
+                let id = person.actor
                 if i == s.form.turn {
                     links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
                         node: body.child("current").child("action") })
                 }
                 links.push(Link { source: source.clone(), relation: "participants", target: id.clone(),
-                    node: body.child("actor/$id").child("action") })
+                    node: body.child("actor/${person.key}").child("action") })
             }
         }
         for target in s.form.links {

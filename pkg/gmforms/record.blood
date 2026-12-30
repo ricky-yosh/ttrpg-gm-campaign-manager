@@ -24,7 +24,10 @@ priv fn row(c: client.State, id: str) -> contract.Row {
 /// Identifiers, never names or list offsets, are the editable relationships.
 /// Condition keys are local to the editor. Only their text reaches the owner.
 priv struct Person {
+    key: str,
     actor: str,
+    instance: str,
+    starting: Option<model.Statblock>,
     token: str = "",
     conditions: Vec<str> = [],
 }
@@ -57,6 +60,7 @@ priv struct Form {
     reading: Vec<str> = [],
     anchor: Option<ReadingPoint> = .None,
     people: Vec<Person> = [],
+    usedKeys: Set<str> = Set.new(),
     turn: u64 = 0,
     nextCondition: u64 = 0,
     visibility: str = "private",
@@ -72,6 +76,10 @@ priv fn new_condition(mut f: Form, value: str) -> str {
 }
 
 priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
+    load_previous(base, body, Form {})?
+}
+
+priv fn load_previous(base: contract.Row, body: str, previous: Form) -> Form fails { contract.Problem } {
     let f = Form { base: base.clone() }
     let k = kind(base.id)
     if !kinds().contains(k) { fail invalid() }
@@ -92,12 +100,9 @@ priv fn load(base: contract.Row, body: str) -> Form fails { contract.Problem } {
         f.fields.insert("name", lines(fight.name))
         f.map = fight.map
         f.turn = fight.turn
-        for member in fight.participants {
-            let p = Person { actor: member.actor.clone(), token: member.token.clone() }
-            f.fields.insert("stats/${p.actor}", lines(member.stats))
-            for value in member.conditions { p.conditions.push(new_condition(mut f, value)) }
-            f.people.push(p)
-        }
+        f.usedKeys = previous.usedKeys.clone()
+        f.nextCondition = previous.nextCondition
+        for member in fight.participants { mount_person(mut f, member, previous) }
         f.visibility = fight.visibility
         f.shared = fight.shared
     } else if k == "note" {
@@ -137,13 +142,7 @@ priv fn encode(f: Form) -> str {
     }
     if k == "encounter" {
         let participants: Vec<model.Participant> = []
-        for p in f.people {
-            let conditions: Vec<str> = []
-            for key in p.conditions { conditions.push(value(f, key)) }
-            participants.push(model.Participant {
-                actor: p.actor.clone(), token: p.token.clone(), conditions, stats: value(f, "stats/${p.actor}"),
-            })
-        }
+        for p in f.people { participants.push(participant(f, p)) }
         return std.json.encode(model.Encounter {
             name: value(f, "name"), map: f.map.clone(), participants, turn: f.turn,
             visibility: f.visibility.clone(), shared: f.shared.clone(),
@@ -178,7 +177,7 @@ priv fn shareable(f: Form) -> Vec<str> {
     if k == "note" { return ["session", "text", "links"] }
     if k == "encounter" {
         for p in f.people {
-            if !value(f, "stats/${p.actor}").is_empty() { return ["name", "map", "turn"] }
+            if model.private_stats(participant(f, p)) { return ["name", "map", "turn"] }
         }
         return ["name", "map", "turn", "participants"]
     }

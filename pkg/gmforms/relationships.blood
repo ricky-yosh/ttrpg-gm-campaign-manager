@@ -9,7 +9,7 @@ priv fn toggle(mut values: Vec<str>, id: str) {
 
 priv fn person(f: Form, actor: str) -> u64 fails { contract.Problem } {
     for i in 0..f.people.len() {
-        if f.people[i].actor == actor { return i }
+        if f.people[i].key == actor { return i }
     }
     fail invalid()
 }
@@ -26,14 +26,16 @@ priv fn accepts(f: Form, c: client.State, editor: u64, target: Target, id: str) 
         .Session => k == "session"
         .Npc => k == "npc"
         .Faction => k == "faction"
-        .Actor => k == "npc" && (try person(f, id)).is_err()
+        .Actor => k == "npc" && kind(f.base.id) == "encounter"
         .Map => kind(f.base.id) == "encounter" && k == "map"
         .MarkerMap => marker(f) && f.base.body == "null" && k == "map"
         .MarkerTarget => marker(f) && (k == "npc" || (kind(f.base.id) == "pin" && link_kind(k)))
         .Token(actor) => {
             if k != "token" || f.map.is_empty() { return false }
             let .Ok(token) = try decode<maps.Token>(visible(c, editor, id)) else { return false }
-            token.map == f.map && token.target == actor
+            let .Ok(i) = try person(f, actor) else { return false }
+            for p in f.people { if p.key != actor && p.token == id { return false } }
+            token.map == f.map && token.target == f.people[i].actor
         }
     }
 }
@@ -46,10 +48,7 @@ priv fn choose(mut f: Form, c: client.State, editor: u64, target: Target, id: st
         .Session => f.session = id.clone()
         .Npc => f.npc = id.clone()
         .Faction => f.faction = id.clone()
-        .Actor => {
-            f.people.push(Person { actor: id.clone() })
-            f.fields.insert("stats/$id", lines(""))
-        }
+        .Actor => add_participant(mut f, row(c, id))?
         .MarkerMap => f.map = id.clone()
         .MarkerTarget => f.target = id.clone()
         .Map => {
@@ -79,7 +78,7 @@ priv fn move_actor(mut f: Form, actor: str, up: bool) fails { contract.Problem }
 priv fn remove_actor(mut f: Form, actor: str) fails { contract.Problem } {
     let i = person(f, actor)?
     let .Some(p) = f.people.try_remove(i) else { fail invalid() }
-    let _ = f.fields.remove("stats/$actor")
+    for field in ["stats", "hp", "initiative"] { let _ = f.fields.remove("$field/$actor") }
     for key in p.conditions { let _ = f.fields.remove(key) }
     if i < f.turn { f.turn -= 1 }
     if f.turn == f.people.len() { f.turn = 0 }
