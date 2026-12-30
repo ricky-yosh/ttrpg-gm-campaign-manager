@@ -307,6 +307,14 @@ test "J2-U.7 a short Map shows the private review instead of half a marker instr
     reveal(mut scene, mut f, options, marker)?
     assert scene.a11y.speak(marker).contains("Add pins and tokens in Records.")
     assert scene.control(options.child("picker").child("layers")).is_some()
+    let layers = options.child("picker").child("layers")
+    let .Some(edge) = scene.rect_of(layers) else { fail invalid() }
+    assert edge.bottom() - view.y >= edge.h * 0.5
+    reveal(mut scene, mut f, options, layers)?
+    let .Some(button) = scene.rect_of(layers) else { fail invalid() }
+    assert button.y >= view.y && button.bottom() <= view.bottom()
+    event(mut scene, mut f, .Focus(layers))
+    assert scene.focused() == layers
     assert scene.rect_of(root.child("canvas")) == bounds
     assert f.calls.is_empty() && f.errors.is_empty()
     f.s.gesture.keyboard = true
