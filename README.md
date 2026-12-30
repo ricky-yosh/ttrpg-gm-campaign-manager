@@ -37,6 +37,5 @@ Save, then reopen the campaign to find him again.
 
 ## Contributing
 
-Use disposable campaigns with made-up data. Run a focused check such as
-`scripts/test.sh pkg/presenter` and see the [native trials](tests/native/README.md)
-for integration checks. Keep private campaign content out of public reports.
+Found a bug or have an idea? [Open an issue](https://github.com/ricky-yosh/ttrpg-gm-campaign-manager/issues/new).
+We don’t accept outside pull requests. See [how to report an issue](CONTRIBUTING.md).
