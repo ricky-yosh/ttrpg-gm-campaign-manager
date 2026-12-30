@@ -16,6 +16,8 @@
 
 ## Reuse roles across screens
 
+See the [native component guide](../design/components.md) for kit choices, type, spacing, icons and elevation.
+
 Use slim pale green chrome, light reading surfaces, dark pine text, teal primary actions, quiet separators, serif document headings and compact sans controls. Keep selection distinct from confirmation. Show context by the work it describes. Group secondary commands into reachable menus and inspectors. Preserve space for the canvas or document across resizes. Exact fonts, metrics and transition timing can vary for platform support and legibility. Record differences against the [current references](../design/revisions.md). A sample field or decorative affordance adds no data requirement. Compare [adaptive records](../design/ux-editors.md#ux25) and [narrow layout](../design/ux-editors.md#ux32) rather than tracing a fixed raster.
 
 Define semantic roles for color, typography, spacing, radii and motion. Reuse field, command, button, list, tab, splitter, status and confirmation behavior. Allow role, content and [local overrides](../../PROGRESS/style25.md#one-action) without changing other instances. Cover default, hover, focus, pressed, selected, disabled, pending, error and conflict as applicable. Respect text scaling, keyboard traversal, VoiceOver names and actions, contrast, non-color cues and reduced motion. Hide decorative elements from assistive traversal. No theme change may alter authority, focus, geometry needed for safe input or reviewed player pixels.

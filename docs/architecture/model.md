@@ -7,7 +7,7 @@
 | NPC, faction, NPC affiliation edges | Unique NPC/faction pairs. Derive the roster only from edges classified as membership. No second writable roster. |
 | Location, item, story thread, session prep, session note | Typed references connect people, places, possessions, open threads and sessions. Renames keep IDs. Validate both ends. |
 | Map, optional immutable underlay, grid origin/scale, pins, token placement, fog cells | Bind pins to stable IDs, map and coordinates. Guard moves by geometry version. Commit [batched fog edits](map-edits.md) privately. Transient public motion uses [separate authority](live-play.md). Exclude hidden tokens and pins from [player frames](presenter.md#private-construction). |
-| Encounter, participants, turn order, current turn, conditions | Reference actors and optional tokens. Advance turn and update conditions atomically. Keep GM statistics private. |
+| Encounter, participants, turn order, current turn, conditions | Reference NPCs and optional tokens. Store [private starting stats](statblocks.md) separately from current HP, initiative and conditions. Commit encounter changes atomically. |
 | [Private puzzle setup](puzzles.md#private-play) | A `puzzlesetup` row binds a name, package ID, version, digest, preset, clue and answer to one local ID. It has no links or public fields. A missing package prevents launch but leaves the row valid. Game state stays in the helper. Saving a result creates a separate private session note. |
 | Explicit public labels, descriptions and approved media candidates | Everything else defaults private. A link grants no visibility to its target. Public eligibility alone never publishes. |
 
