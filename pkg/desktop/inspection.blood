@@ -105,7 +105,7 @@ priv fn portrait_slot(s: State, editor: u64, area: gmlayout.Rect) -> Option<gmla
         else { std.num.min(wide,available) }
     let extra = std.f32.max(0.0,w-344.0*t.scale)*0.625
     let h = std.num.min(458.0*t.scale+extra, area.h-2.0*inset)
-    if w <= 24.0 || h <= 24.0 { return .None }
+    if w <= 2.0 * gmstyle.space(.Group) || h <= 2.0 * gmstyle.space(.Group) { return .None }
     .Some(gmlayout.Rect { x:area.x+area.w-w-inset, y:area.y+inset, w,h })
 }
 
@@ -124,10 +124,11 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     let t = s.table
     if !s.safe || !s.ctrl.trusted || (!t.check && t.inspect.is_none()) { return }
     let theme = layout_theme(s)
+    let inset = gmstyle.space(.Group)
     let width = std.num.min(s.width - 60.0, 344.0 * theme.scale)
     let height = std.num.min(s.height - 196.0, (if t.check { 274.0 } else { 458.0 }) * theme.scale)
     let left = std.num.max(0.0, s.width - width - 44.0)
-    let box = gmlayout.Rect { x:left, y:12.0, w:width, h:height }
+    let box = gmlayout.Rect { x:left, y:inset, w:width, h:height }
     let editor = inspecting_editor(s)
     let coversRecord = false
     if editor != 0 {
@@ -140,21 +141,19 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
     }
     let place = v.open_col("preview", layout_place(box))
     defer v.end(move place)
-    let base = gmstyle.appearance(theme, .Panel)
     let short = editor != 0 && height < 320.0*theme.scale
     let surface = ui.Box { style: v.style(ui.Style {
         // The dock leaves other work usable. On a narrow tile the
         // portrait replaces the form until dismissed. Do not click
         // through its pixels to a covered command or input.
-        overlay: true, blocks_input: coversRecord, clip_children: true,
-        shadow_blur: 18.0, shadow_dy: 3.0, shadow_alpha: 0.24, radius: 10.0, ..base
-    }), h: .Fill, gap: 6.0, pad: ui.Insets.all(12.0) }
+        blocks_input: coversRecord, clip_children: true, ..gmstyle.surface(theme, .Inspector)
+    }), h: .Fill, gap: inset / 2.0, pad: ui.Insets.all(inset) }
     // In short stacked panes, scroll the whole card as a single unit.
     // Keep the same control IDs when crossing the height threshold.
     let card = if short { v.open_scroll("card",surface) } else { v.open_col("card",surface) }
     defer v.end(move card)
     gmstyle.button(mut v, theme, "close", "Close preview  ·  Esc", press(t, .Dismiss))
-    let room = width - 24.0
+    let room = width - 2.0 * inset
     if t.check {
         gmstyle.text(mut v, theme, "title", "Last publication · Frame ${t.current.frame}", .Pending)
         if t.live.id.is_none() { gmstyle.text(mut v, theme, "loading", "Checking pixels…", .Status) }
@@ -188,8 +187,8 @@ priv fn preview_overlay(s: State, mut v: ui.View<Msg>) {
         gmstyle.text(mut v, theme, "private", "Private only · Allow review and save first.", .Status)
         return
     }
-    let options = if short { v.open_col("options",ui.Box { h:.Hug, gap:4.0 }) }
-        else { v.open_scroll("options",ui.Box.fill().with_gap(4.0)) }
+    let options = if short { v.open_col("options",ui.Box { h:.Hug, gap:gmstyle.space(.Tight) }) }
+        else { v.open_scroll("options",ui.Box.fill().with_gap(gmstyle.space(.Tight))) }
     if portraitChoice { portrait_options(s, theme, i.source, waiting, mut v) }
     if i.source.source.starts_with("map:") && s.tab == .Map { map_options(s, theme, i.source, mut v) }
     v.end(move options)
