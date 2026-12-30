@@ -18,8 +18,8 @@ priv struct RailMetrics {
 priv fn rail_metrics(s: State) -> RailMetrics {
     let scale = s.theme.scale
     if s.vertical || s.width < 1200.0 * scale || s.height < 680.0 * scale { return RailMetrics {} }
-    if s.width < 1400.0 * scale { return RailMetrics { side: 48.0, gap: 16.0 } }
-    RailMetrics { side: 56.0, gap: 24.0 }
+    if s.width < 1400.0 * scale { return RailMetrics { side: 48.0, gap: gmstyle.space(.Inset) } }
+    RailMetrics { side: 56.0, gap: gmstyle.space(.Section) }
 }
 
 priv fn tool_rect(s: State) -> ui.Rect {
@@ -75,7 +75,8 @@ priv fn sheet_rect(s: State) -> ui.Rect {
         if s.layers.drag.valid || !s.status.is_empty() || waiting_for_map(s) ||
             !s.sheet.error.is_empty() || !s.art.error.is_empty() { extra += 88.0 }
         let title: f32 = if inspector_width(s) < 180.0 * scale { 32.0 } else { 0.0 }
-        let content = 2.0 * pad + 17.0 + (1.0 + rows) * stack_step(s) + (extra + title) * scale
+        let frame = 4.0 * gmstyle.space(.Tight) + 1.0
+        let content = 2.0 * pad + frame + (1.0 + rows) * stack_step(s) + (extra + title) * scale
         return ui.Rect.new(right - width, pad, width, std.f32.min(height, content))
     }
     if popup(s) {
