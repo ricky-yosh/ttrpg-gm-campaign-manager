@@ -109,7 +109,7 @@ priv fn wide_layers(s: State) -> bool { s.layers.pane == .Stack && wide_inspecto
 // Drag offsets, row hit areas and the floating sheet use one stride.
 priv fn stack_step(s: State) -> f32 {
     if wide_layers(s) { return 51.0 * s.theme.scale }
-    s.theme.control + 8.0 * s.theme.scale
+    s.theme.control + gmstyle.space(.Related) * s.theme.scale
 }
 
 priv fn art_header<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -132,7 +132,7 @@ priv fn art_header<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
             role: .Tab, name: "Close $title", w: .Fixed { pt: side }, h: .Fixed { pt: side },
         }, send(.Art(.Pane(.Closed))))
     }
-    v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: gmstyle.style(mut v, t, .Rule) })
+    gmstyle.divider(mut v, t, "rule")
 }
 
 priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
@@ -154,7 +154,8 @@ priv fn art_tabs<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
 }
 
 priv fn art_panel<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
-    let section = v.open_col("layers", ui.Box { gap: 4.0, pad: ui.Insets.all(4.0) })
+    let gap = gmstyle.space(.Tight)
+    let section = v.open_col("layers", ui.Box { gap, pad: ui.Insets.all(gap) })
     defer v.end(move section)
     if s.layers.form.method.is_empty() {
         if s.layers.pane is .Stack | .Brush {

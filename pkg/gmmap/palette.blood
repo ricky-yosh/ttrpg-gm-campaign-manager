@@ -189,7 +189,9 @@ priv fn map_controls<M>(s: State, c: client.State, mut v: ui.View<M>, send: |mov
     if private && !s.quietCanvas { palette(s, c, mut v, send) }
     if private && has_inspector(s) {
         let sheet = sheet_rect(s)
-        let surface = gmstyle.sheet_style(t)
+        // Forms stay in this scrolling inspector. A modal scrim would
+        // intercept the canvas and change Escape and dismissal behavior.
+        let surface = gmstyle.surface(t, if popup(s) { .Menu } else { .Inspector })
         if s.layers.pane is .Stack | .Brush { surface.bg = gmstyle.appearance(t, .Chrome).bg }
         v.col("inspector", anchored(sheet)) { mut v =>
             v.scroll("options", ui.Box {
