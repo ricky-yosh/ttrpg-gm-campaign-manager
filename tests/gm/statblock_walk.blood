@@ -53,6 +53,13 @@ priv fn statblock_scene(scene: ui.Scene<Msg>, name: str) fails { contract.Proble
         !scene.a11y.speak(stats.child("Combat").child("hp").child("value")).contains("16") {
         fail issue("probe.dossier-$name")
     }
+    if name == "stat-restored" {
+        let start = refs.child("stat-start")
+        let .Some(bodyRect) = scene.rect_of(body) else { fail issue("probe.stat-body") }
+        let .Some(startRect) = scene.rect_of(start) else { fail issue("probe.stat-start") }
+        if scene.focused() != start || scene.control(start).is_none() || startRect.y < bodyRect.y ||
+            startRect.bottom() > bodyRect.bottom() { fail issue("probe.stat-return-focus") }
+    }
 }
 
 priv fn statblock_frame(s: State, sample: WalkObservation) -> bool {
