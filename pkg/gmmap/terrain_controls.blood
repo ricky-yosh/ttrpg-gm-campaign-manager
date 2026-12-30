@@ -45,7 +45,7 @@ priv fn terrain_texture<M>(s: State, mut v: ui.View<M>, send: |move Msg| -> M) {
             }
         }
     }
-    v.col("description", ui.Box { gap: 2.0 }) { mut v =>
+    v.col("description", ui.Box { gap: gmstyle.space(.Tight) }) { mut v =>
         gmstyle.text(mut v, t, "title", title, .Text)
         if s.layers.choosingTexture && !detail.is_empty() { gmstyle.text(mut v, t, "source", detail, .Caption) }
     }
