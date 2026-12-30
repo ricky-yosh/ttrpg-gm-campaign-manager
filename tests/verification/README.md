@@ -1,24 +1,25 @@
 # Presenter model checks
 
-Use focused privacy regressions for routine changes. Preparation supplies the [Blood v0.0.26 source](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d).
+Use focused privacy regressions for routine changes. Fetch the
+[Blood v0.0.26 verifier](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d/pkg/verify)
+once per package cache or lock change. Then run offline with the same cache.
 
 ```sh
+scripts/verify-models.sh --fetch
 scripts/verify-models.sh --focused
 ```
 
-This is the [PR selection](../../docs/builds.md#choose-a-run) after preparation.
-It runs the two-order schedules, bounded model walks and strict shrink/replay
-control. Omit `--focused` for all eight native checks, including exact
-exploration and implementation conformance on the small fixture.
+The [PR selection](../../docs/builds.md#choose-a-run) runs the two-order
+schedules, bounded model walks and strict shrink/replay control. Omit
+`--focused` for all eight native checks, including exact exploration and
+implementation conformance on the small fixture.
 
-The script uses `build/blood-src` unless `BLOOD_SRC` selects another copy of
-the same release. It checks the [pinned compiler](../../scripts/blood) and the SHA-256
-of every copied upstream file, disables verdict caches and runs a temporary
-workspace. The [pin list](verify.sha256) includes the SDK test sources
-required by the native `pkg/verify` batch. Keep `internal/lib.blood` under
-`internal/` when copying the package. Only `pkg/verification` supplies
-Campaign GM model cases. Production manifests have no dependency on the tests or
-`pkg/verify`. Retain its output with the commit under test.
+The script uses the [pinned compiler](../../scripts/blood) in a disposable
+workspace with its own [manifest](package.blood) and [lock](package.lock).
+Blood verifies the locked verifier package offline before checking, linting
+and testing with verdict caching disabled. Production manifests have no
+dependency on the model or `pkg/verify`. Retain the printed compiler, lock,
+workspace and source hashes with the test results and commit under test.
 
 ## Process witness
 
