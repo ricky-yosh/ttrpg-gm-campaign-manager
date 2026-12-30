@@ -240,19 +240,15 @@ priv fn pane_tools(mut v: ui.View<Msg>, t: gmstyle.Theme, key: str, active: u64,
     let stack = v.open_stack(key, ui.Box.fixed(t.control, t.control))
     defer v.end(move stack)
     let name = if current { "Active pane actions and move" } else { "Pane actions and move" }
-    let st = gmstyle.appearance(t, .Tool)
-    st.focus_for = v.scope_id().child("action")
-    st.bg = .Some(ui.Color.clear())
-    st.pressed_bg = st.hover_bg
-    st.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
-    st.pad = ui.Insets.zero()
-    v.button_box("action", name, .Fill, .Fill, v.style(st), .Layout(.Menu(.Tools(active))))
+    gmstyle.target(mut v, t, "action", name, gmstyle.Control {
+        role: .Tool, w: .Fill, h: .Fill,
+    }, .Layout(.Menu(.Tools(active))))
     if active != 0 {
         v.on_drag { event => .Some(.Layout(.TabDrag { editor: active, whole: true, event })) }
     }
     v.row("face", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut row =>
         row.decorative()
-        gmstyle.symbol(mut row, "icon", "ellipsis", t.control * 0.55, st.color ?? ui.Color.clear())
+        gmstyle.symbol(mut row, "icon", "ellipsis", t.control * 0.55, gmstyle.appearance(t, .Tool).color ?? ui.Color.clear())
     }
 }
 
@@ -384,10 +380,10 @@ priv fn layout_splitter(t: gmstyle.Theme, tile: gmlayout.Tile, b: gmlayout.Split
     style.hover_bg = gmstyle.appearance(t, .Inset).bg
     style.pressed_bg = if active { style.bg } else { style.hover_bg }
     style.focus_for = v.scope_id().child("resize")
-    style.font = ui.Font.sized(0.0, ui.FACE_REGULAR)
     let name = if b.across { "Resize panes left or right" } else { "Resize panes up or down" }
     let percent = (if active { drag.ratio } else { b.ratio }) / 100
-    v.button_box("resize", name, .Fill, .Fill, v.style(style), .Layout(.Menu(.Divider(id))))
+    v.button_box("resize", "", .Fill, .Fill, v.style(style), .Layout(.Menu(.Divider(id))))
+    v.describe_label(name)
     v.describe(0, "$percent%")
     v.on_drag { event => .Some(.Layout(.DividerDrag { id, event })) }
     v.on_key(if b.across { .Left } else { .Up }, ui.Mods {}, .Layout(.Nudge { id, delta: -20.0 }))
