@@ -1,0 +1,105 @@
+namespace model;
+
+test "Q05 private NPC statblocks retain ordered features and literal field values" {
+    let block = new_statblock()
+    assert block.fieldSet == "dnd-2024" && block.version == 1
+    assert stat_fields().len() == 23
+    assert stat_groups() == ["Traits", "Actions", "Bonus actions", "Reactions", "Legendary actions"]
+    block.values.insert("hp", "12 (3d6 + 2)")
+    block.values.insert("initiative", "+3")
+    for group in stat_groups() {
+        block.features.push(Feature {
+            group: group.clone(), name: "Echo", description: std.text.repeat("Listen.\n\nRepeat.\n", 512),
+        })
+    }
+    let tooLarge = block.clone()
+    for _ in 0..8 {
+        tooLarge.features.push(Feature { group: "Actions", name: "Mists", description: std.text.repeat("x", 16384) })
+    }
+    assert !stat_issue(tooLarge).is_empty()
+    let npc = Prep { name: "Wren", statblock: .Some(block), visibility: "shared", shared: ["name"] }
+    let row = contract.Row { id: "npc:wren", body: std.json.encode(npc) }
+    assert read(row)?.body == row.body
+    assert references(row)?.is_empty()
+    assert (try read(contract.Row { id: "item:wren", ..row.clone() })).is_err()
+    npc.shared.push("statblock")
+    assert (try read(contract.Row { id: "npc:wren", body: std.json.encode(npc) })).is_err()
+    for bad in [
+        row.body.replace("dnd-2024", "other"),
+        row.body.replace(r#""version":1"#, r#""version":2"#),
+        row.body.replace(r#""hp""#, r#""custom""#),
+        row.body.replace(r#""features":"#, r#""secret":true,"features":"#),
+        row.body.replace(r#""group":"#, r#""secret":true,"group":"#),
+    ] {
+        assert (try read(contract.Row { id: "npc:wren", body: bad.clone() })).is_err()
+    }
+}
+
+test "Q05 abilities are optional integers and features can stand alone" {
+    let block = new_statblock()
+    assert !stat_issue(block).is_empty()
+    for key in ["str", "dex", "con", "int", "wis", "cha"] {
+        for value in ["", "0", "-1", "31", "1.5", "9x", " "] {
+            block.values.insert(key.clone(), value.clone())
+            assert !stat_issue(block).is_empty()
+        }
+        for value in ["1", "30"] {
+            block.values.insert(key.clone(), value.clone())
+            assert stat_issue(block).is_empty()
+        }
+    }
+    block = new_statblock()
+    let feature = Feature { group: "Traits", name: "Echo", description: "Listen.\n\nRepeat." }
+    block.features = [feature.clone()]
+    assert stat_issue(block).is_empty()
+    for bad in [
+        Feature { group: "Unknown", ..feature.clone() },
+        Feature { name: " ", ..feature.clone() },
+        Feature { description: " ", ..feature.clone() },
+        Feature { description: std.text.repeat("x", 16385), ..feature.clone() },
+    ] {
+        block.features = [bad.clone()]
+        assert !stat_issue(block).is_empty()
+    }
+}
+
+test "Q05 independent instances keep one actor reference and cannot reuse a token" {
+    let legacy = r#"{"actor":"npc:w","token":"","conditions":[],"stats":"old"}"#
+    assert std.json.encode(decode<Participant>(legacy)?) == legacy
+    assert participant_key("npc:w", "") == "npc:w"
+    assert participant_key("npc:w", "2") == "npc:w/2"
+    let fight = Encounter {
+        name: "Gate", turn: 1, map: "map:g", participants: [
+            Participant { actor: "npc:w", instance: "1", token: "token:a" },
+            Participant { actor: "npc:w", instance: "2", token: "token:b" },
+        ],
+    }
+    let row = contract.Row { id: "encounter:g", body: std.json.encode(fight) }
+    assert references(row)? == ["map:g", "npc:w", "token:a", "token:b"]
+    for bad in ["1", "a/b", "a:b", "a b", std.text.repeat("a", 65)] {
+        fight.participants[1].instance = bad.clone()
+        assert (try encounter(std.json.encode(fight))).is_err()
+    }
+    fight.participants[1].instance = "2"
+    fight.participants[1].token = "token:a"
+    assert (try encounter(std.json.encode(fight))).is_err()
+}
+
+test "Q05 copied and current encounter values independently prevent whole-field sharing" {
+    let block = new_statblock()
+    block.values.insert("hp", "10")
+    for actor in [
+        Participant { actor: "npc:w", starting: .Some(block) },
+        Participant { actor: "npc:w", instance: "2" },
+        Participant { actor: "npc:w", hp: "8" },
+        Participant { actor: "npc:w", initiative: "12" },
+    ] {
+        let fight = Encounter { name: "Gate", participants: [actor.clone()], turn: 0, visibility: "shared", shared: ["turn"] }
+        assert std.json.encode(encounter(std.json.encode(fight))?) == std.json.encode(fight)
+        fight.shared.push("participants")
+        assert (try encounter(std.json.encode(fight))).is_err()
+    }
+    let invalid_copy = Participant { actor: "npc:w", starting: .Some(new_statblock()) }
+    let fight = Encounter { name: "Gate", participants: [invalid_copy], turn: 0 }
+    assert (try encounter(std.json.encode(fight))).is_err()
+}
