@@ -1,0 +1,131 @@
+namespace desktop;
+
+test "Q58 private hover leaves the held frame, focus and workspace fixed and cancels on press" {
+    provide { ui.WindowHost, routing.Native } {
+        let s = activity_desk(1180.0)?
+        let r = ui.app.Runner.open_headless<u64, Msg>(.Scale1x)
+        defer r.close()
+        let _ = shield_pair(mut s, mut r)?
+        let held = hold_display(mut s)?
+        s.changed = true
+        sibling_frame(mut s, mut r)
+        s.hosts.entries[0].info.focused = true
+        let area = ui.key("root").child("arrangement")
+        let card = area.child("icon-help").child("card")
+        let undo = ui.key("root").child("toolbar").child("identity").child("undo").child("action")
+        let home = r.find_slot(1) ?? fail mismatch()
+        let slot = r.take_slot(home)
+        let .Some(w) = move slot else { fail mismatch() }
+        w.session.scene.prefer(.Instant)
+        let button = w.session.scene.rect_of(undo) ?? fail mismatch()
+        let workspace = w.session.scene.rect_of(area) ?? fail mismatch()
+        let focus = w.session.scene.focused()
+        let x = button.x + button.w * 0.5
+        let y = button.y + button.h * 0.5
+        w.session.scene.input_with(mut s, .Move { x, y }, command_view, command_input)
+        assert w.session.scene.hovered() == undo
+        r.restore_slot(home, move w)
+        feedback(mut s, mut r, 100)
+        feedback(mut s, mut r, 549)
+        let cold = r.take_slot(home)
+        let .Some(waiting) = move cold else { fail mismatch() }
+        assert waiting.session.scene.rect_of(card).is_none() && s.hint.target == undo
+        r.restore_slot(home, move waiting)
+        feedback(mut s, mut r, 550)
+        sibling_frame(mut s, mut r)
+        let hot = r.take_slot(home)
+        let .Some(active) = move hot else { fail mismatch() }
+        let tip = active.session.scene.rect_of(card) ?? fail mismatch()
+        assert tip.w > 0.0 && tip.x >= workspace.x && tip.right() <= workspace.right()
+        assert tip.y >= workspace.y && tip.bottom() <= workspace.bottom()
+        assert active.session.scene.a11y.node(card).is_none() && active.session.scene.a11y.speak(undo).contains("Undo")
+        assert active.session.scene.focused() == focus && active.session.scene.rect_of(undo) == .Some(button)
+        assert active.session.scene.rect_of(area) == .Some(workspace)
+        assert !hint_feedback(mut s, active.session.scene, true, 1000)
+        active.session.scene.input_with(mut s, .Down { x, y }, command_view, command_input)
+        assert active.session.scene.pressed() == undo
+        r.restore_slot(home, move active)
+        feedback(mut s, mut r, 1001)
+        sibling_frame(mut s, mut r)
+        let end = r.take_slot(home)
+        let .Some(cancelled) = move end else { fail mismatch() }
+        assert cancelled.session.scene.rect_of(card).is_none()
+        r.restore_slot(home, move cancelled)
+        assert_held(s, mut held)
+    }
+}
+
+test "Q58 private keyboard help follows a pane control and never enters the tab order" {
+    let s = chrome_fixture(940.0, 600.0, 1.5)?
+    let scene = ui.Scene.open<Msg>(4096, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let area = ui.key("root").child("arrangement")
+    let card = area.child("icon-help").child("card")
+    let target = area.child("heading").index(gmlayout.pane(s.layout, s.active)).child("tabs").child("new").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    scene.input_with(mut s, .Focus(target), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == target && scene.focus_visible()
+    assert !hint_feedback(mut s, scene, true, 20)
+    assert hint_feedback(mut s, scene, true, 470)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.focused() == target && scene.rect_of(card).is_some() && scene.control(card).is_none()
+    scene.input_with(mut s, .Key { key: .Tab }, command_view, command_input)
+    assert scene.focused() != target && scene.focused() != card
+    assert hint_feedback(mut s, scene, false, 480)
+    assert !hint_feedback(mut s, scene, false, 10000)
+    let grip = area.child("heading").index(gmlayout.current_pane(s.layout)).child("tabs").child("tools").child("action")
+    scene.input_with(mut s, .Focus(grip), command_view, command_input)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert !hint_feedback(mut s, scene, true, 10001)
+    assert hint_feedback(mut s, scene, true, 10451)
+    assert s.hint.label == "Active pane actions and move" && s.hint.label == replay_label(scene, grip)
+    assert !hint_target(s, query_id())
+}
+
+test "Q58 hover over the Map palette flips help above the lower edge and leaves the camera alone" {
+    let s = panned_notes()?
+    let scene = ui.Scene.open<Msg>(8192, s.width, s.height)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let area = ui.key("root").child("arrangement")
+    let card = area.child("icon-help").child("card")
+    let panel = layout_parent(s.active).child("workspace").child("map").child("panel")
+    let target = panel.child("dock").child("tools").child("Pan").child("action")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let camera = gmmap.view(s.board, s.c)
+    let canvas = scene.rect_of(panel.child("canvas")) ?? fail mismatch()
+    let button = scene.rect_of(target) ?? fail mismatch()
+    scene.input_with(mut s, .Move { x: button.x + 6.0, y: button.y + 6.0 }, command_view, command_input)
+    assert scene.hovered() == target && !hint_feedback(mut s, scene, true, 1)
+    assert hint_feedback(mut s, scene, true, 451)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    let tip = scene.rect_of(card) ?? fail mismatch()
+    assert tip.bottom() <= button.y && tip.y >= canvas.y
+    assert scene.rect_of(panel.child("canvas")) == .Some(canvas)
+    scene.input_with(mut s, .Move { x: tip.x + 4.0, y: tip.y + 4.0 }, command_view, command_input)
+    assert hint_feedback(mut s, scene, true, 452)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+    assert scene.rect_of(card).is_none() && !hint_feedback(mut s, scene, true, 800)
+    let zoom = panel.child("zoom").child("actions")
+    for key in ["in", "fit", "out"] {
+        let id = zoom.child(key).child("action")
+        let rect = scene.rect_of(id) ?? fail mismatch()
+        scene.input_with(mut s, .Move { x: rect.x + 6.0, y: rect.y + 6.0 }, command_view, command_input)
+        assert scene.hovered() == id
+        if key == "in" { assert !hint_feedback(mut s, scene, true, 801) }
+        assert hint_feedback(mut s, scene, true, 1251)
+        let expected = if key == "in" { "Zoom in" } else if key == "fit" { "Fit map" } else { "Zoom out" }
+        assert s.hint.label == expected && s.hint.label == replay_label(scene, id)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, command_view)
+        assert scene.rect_of(card).is_some() && scene.rect_of(panel.child("canvas")) == .Some(canvas)
+    }
+    same_framing(camera, gmmap.view(s.board, s.c))
+}

@@ -135,6 +135,7 @@ priv fn feedback(mut s: State, mut r: ui.app.Runner<u64, Msg>, now: u64) needs {
             let scene = w.session.scene
             if capture_fields(mut s, host, scene, now) { update = true }
             if host.id == command_host(s) { active = scene.hovered() == cue_id() || scene.focused() == cue_id() }
+            if host.id == 1 && hint_feedback(mut s, scene, host.info.focused, now) { w.session.invalidate() }
         }
     }
     if update { refresh(mut s) }
@@ -213,6 +214,7 @@ priv fn guard(mut s: State, mut link: gmdata.Link, mut channel: ipc.Client)
     let ok = routing.guard()
     if s.safe != ok { s.safe = ok; s.changed = true }
     if !ok {
+        s.hint = gmstyle.Hint.new()
         s.copy = ""
         s.press = .None
         let _ = cancel_reversal(mut s)
