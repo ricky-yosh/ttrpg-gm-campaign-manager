@@ -228,7 +228,9 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
             return .None
         }
         .Read(key) => {
-            if key != "text" && key != "publicDescription" { fail invalid() }
+            let feature = s.form.stats.editing && !s.form.stats.removing && key.starts_with("feature/") &&
+                key.ends_with("/description") && s.form.fields.contains(key)
+            if key != "text" && key != "publicDescription" && !feature { fail invalid() }
             toggle(mut s.form.reading, key)
             return .None
         }

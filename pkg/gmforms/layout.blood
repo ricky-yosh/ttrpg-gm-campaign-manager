@@ -58,7 +58,8 @@ priv fn detail_space(s: State) -> f32 {
 // a wide Records pane. Preserve the same field width without an image.
 priv fn detail_padding(s: State) -> f32 {
     let pad = record_padding(s)
-    if !s.form.base.id.starts_with("npc:") { return pad }
+    if dossier(s) { return gmstyle.spread_inset(s.theme, detail_space(s), pad) }
+    if !s.form.base.id.starts_with("npc:") && !s.form.base.id.starts_with("encounter:") { return pad }
     gmstyle.page_inset(s.theme, detail_space(s), pad)
 }
 

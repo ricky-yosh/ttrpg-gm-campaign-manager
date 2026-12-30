@@ -17,20 +17,34 @@ priv fn stat_columns<M>(mut v: ui.View<M>, key: str, box: ui.Box, count: u64) ->
     v.open_grid(key, box, columns)
 }
 
+priv fn stat_label(field: model.StatField) -> str {
+    if field.key == "ac" { "AC" } else if field.key == "hp" { "HP" } else { field.label.clone() }
+}
+
 priv fn stat_metrics<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statblock,
     fields: Vec<model.StatField>, width: f32, section: str) {
+    let abilities = section == "Abilities"
     let count: u64 = 0
+    let cell = t.control
+    let number = gmstyle.typeface(t, if abilities { .Brand } else { .Title })
+    let label = gmstyle.typeface(t, .Caption)
     for field in fields {
-        if field.section == section && block.values.contains(field.key) { count += 1 }
+        if field.section != section { continue }
+        let .Some(raw) = block.values.get_view(field.key) else { continue }
+        count += 1
+        cell = std.f32.max(cell, v.measure_text(raw, number))
+        cell = std.f32.max(cell, v.measure_text(stat_label(field), label))
     }
     if count == 0 { return }
-    let abilities = section == "Abilities"
     let inset = if abilities { gmstyle.space(.Tight) } else { t.gap }
-    let usable = (width - inset * 2.0) / t.scale
-    let fit: u64 = if abilities {
-        if usable >= 320.0 { 6 } else if usable >= 164.0 { 3 } else { 2 }
-    } else if usable >= 460.0 { 4 } else if usable >= 324.0 && count == 3 { 3 }
-        else if usable >= 210.0 { 2 } else { 1 }
+    // Measure the actual longest label/value pair. Do not split a
+    // damage expression or speed over two lines just to keep four columns.
+    let usable = width - inset * 2.0 + t.gap
+    let stride = cell + t.gap + gmstyle.space(.Tight)
+    let fit: u64 = if usable >= count.to_f32() * stride { count }
+        else if abilities && usable >= 3.0 * stride { 3 }
+        else if usable >= 2.0 * stride || (!abilities && usable >= 240.0 * t.scale) { 2 }
+        else { 1 }
     let grid = stat_columns(mut v, section, ui.Box {
         pad: ui.Insets.all(inset), gap: t.gap, style: gmstyle.style(mut v, t, if abilities { .Panel } else { .Inset }),
     }, std.num.min(count, fit))
@@ -38,7 +52,7 @@ priv fn stat_metrics<M>(mut v: ui.View<M>, t: gmstyle.Theme, block: model.Statbl
     for field in fields {
         if field.section != section { continue }
         let .Some(raw) = block.values.get_view(field.key) else { continue }
-        let label = if field.key == "ac" { "AC" } else if field.key == "hp" { "HP" } else { field.label.clone() }
+        let label = stat_label(field)
         let cell = v.open_col(field.key, ui.Box { gap: gmstyle.space(.Tight) })
         defer v.end(move cell)
         let head = gmstyle.appearance(t, .Caption)

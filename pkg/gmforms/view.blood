@@ -46,9 +46,12 @@ priv fn input<M>(s: State, key: str, caption: str, mut v: ui.View<M>, send: |mov
         } else if notes { gmstyle.note_field(mut v, t, "line/$i", items[i].value.is_empty()) }
         else { gmstyle.field_spec(mut v, s.theme, "line/$i") }
         let name = if gap { "Note line ${i+1}" } else { "$caption · ${i+1}" }
-        v.text_field("line/$i", name, items[i], spec) { move change =>
+        // The caption already names this control. Rune uses a field's
+        // input label as placeholder ink, so give it a separate spoken name.
+        v.text_field("line/$i", "", items[i], spec) { move change =>
             send(.Edit { key: key.clone(), line: i, change: move change })
         }
+        v.describe_label(name)
         if !numeric(key) { v.on_key(.Enter, ui.Mods {}, send(.Split { key: key.clone(), line: i })) }
         if i > 0 { join_action(mut v, s.theme, "join/$i", notes && !page, send(.Join { key: key.clone(), line: i })) }
         else if multiple { v.spacer("first", .Fill, .Hug) }

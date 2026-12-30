@@ -39,6 +39,7 @@ priv fn end_stats(mut f: Form, move source: Option<model.Statblock>) {
             if key.starts_with("stat/") || key.starts_with("feature/") { let _ = f.fields.remove(key) }
         }
     }
+    f.reading.retain { key => !key.starts_with("feature/") }
     f.stats = StatDraft { source: move source, next: f.stats.next }
 }
 
@@ -111,6 +112,7 @@ priv fn change_stats(mut s: State, mut c: client.State, move action: StatAction)
         if count == s.form.stats.features.len() { fail invalid() }
         let _ = s.form.fields.remove("feature/$slot/name")
         let _ = s.form.fields.remove("feature/$slot/description")
+        s.form.reading.retain { key => key != "feature/$slot/description" }
     }
     remember(mut s, mut c)?
 }

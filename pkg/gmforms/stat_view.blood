@@ -97,6 +97,12 @@ priv fn stat_editor<M>(s: State, c: client.State, mut v: ui.View<M>, send: |move
                 input(s, "$key/name", "Name", mut v, send)
                 let title = value(s.form, "$key/name")
                 input(s, "$key/description", if title.trim().is_empty() { "Description" } else { "$title · Description" }, mut v, send)
+                let description = "$key/description"
+                let lines = s.form.fields.get_view(description)
+                if lines is .Some(parts) && (parts.len() > 1 ||
+                    v.measure_text(parts[0].value, gmstyle.typeface(t, .Field)) + t.gap * 2.0 > detail_width(s)) {
+                    reading(s, description, "description", mut v, send)
+                }
                 gmstyle.action(mut v, t, "drop/$key", "Remove feature", gmstyle.Control {
                     role: .Danger, disabled: blocked, name: title.clone(),
                 }, send(.Stats(.Drop(feature.slot))))
