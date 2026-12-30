@@ -554,3 +554,27 @@ test "a missing release still allows private inspection of the exact saved row w
     assert (try update(mut f.s, mut f.c, context(), .Inspect(saved()))).is_err()
     assert !dirty(f.s) && !busy(f.s) && selected(f.s).is_empty() && f.calls.is_empty() && f.c.drafts.is_empty()
 }
+
+test "library keeps actions beside their preset on a wide page and stacks them in a split" {
+    let f = Fixture { c: connected()? }
+    refresh(mut f.s, f.c, context())
+    let row = ui.key("library").child(puzzle.classic().digest).index(0)
+    for width in [1600.0f32, 320.0f32] {
+        let scene = ui.Scene.open<Msg>(256, width, 1000.0)
+        defer scene.close()
+        let host = ui.FakeShell {}
+        let _ = scene.step_with(f, mut host, ui.OutlineText {}, render)
+        let .Some(name) = scene.rect_of(row.child("preset")) else { assert false; return }
+        let .Some(start) = scene.rect_of(row.child("start")) else { assert false; return }
+        let .Some(setup) = scene.rect_of(row.child("new")) else { assert false; return }
+        assert scene.a11y.speak(row.child("start")).contains("Classic")
+        if width > 1000.0 {
+            assert name.x > 200.0 && setup.right() < width - 200.0
+            assert name.right() < start.x && start.right() < setup.x
+        } else {
+            assert name.bottom() < start.y && start.bottom() < setup.y
+            assert start.x > 0.0 && setup.right() < width
+        }
+    }
+    assert f.calls.is_empty()
+}
