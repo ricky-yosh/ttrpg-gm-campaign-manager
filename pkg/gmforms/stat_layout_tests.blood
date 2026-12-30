@@ -1,0 +1,119 @@
+namespace gmforms;
+
+priv fn measured_stats() -> str {
+    let block = model.new_statblock()
+    block.values.insert("type", "Fey")
+    block.values.insert("ac", "17")
+    block.values.insert("hp", "128 (17d10 + 34)")
+    block.values.insert("speed", "30 ft., fly 60 ft.")
+    block.values.insert("initiative", "+8 (18)")
+    let description = std.text.repeat("A ribbon of ash curls around the target. ", 37)
+    description.push("夜")
+    block.features.push(model.Feature {
+        group: "Actions", name: "Cinder Veil", description,
+    })
+    std.json.encode(model.Prep { name: "Ash", statblock: .Some(block) })
+}
+
+priv fn stat_layout_lints(scene: ui.Scene<Msg>) {
+    let findings = ui.lint_layout(scene, ui.LayoutLintConfig { theme: .Light, ..ui.LayoutLintConfig.strict() })
+    assert findings.is_empty()
+    ui.lint_contrast(scene, ui.ContrastConfig { theme: .Light }, mut findings)
+    assert findings.is_empty()
+}
+
+priv fn stat_accessible_name(scene: ui.Scene<Msg>, id: ui.Id) -> str {
+    let .Some(node) = scene.a11y.node(id) else { return "" }
+    let start = node.label_at.to_u64()
+    std.text.from_utf8_slice(scene.a11y.curr.name_bytes()[start..start+node.label_len.to_u64()]) ?? ""
+}
+
+test "measured stat grid keeps AC HP speed and initiative readable across dossier widths and text scale" {
+    for index in 0..4 {
+        let width = if index == 1 { 1040.0 } else if index == 2 { 390.0 } else { 510.0 }
+        let scale = if index == 3 { 1.5 } else { 1.0 }
+        let a = fixture()?
+        feed(mut a, "npc:ash", measured_stats())?
+        local(mut a, .Open("npc:ash"))?
+        let scene = ui.Scene.open<Msg>(1536, width, 860.0)
+        defer scene.close()
+        scene.prefer(.Instant)
+        let host = ui.FakeShell {}
+        let t = gmstyle.sea_glass(gmstyle.Preferences { scale, contrast: true, reduced: true })
+        configure(mut a.s, t, width, 860.0)
+        let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+        let body = body_id(a.s)
+        let stats = body.child("dossier").child("references").child("statblock")
+        let combat = stats.child("Combat")
+        let ids = [combat.child("ac"), combat.child("hp"), combat.child("speed"), combat.child("initiative")]
+        for id in ids { assert scene.rect_of(id).is_some() }
+        assert scene.a11y.speak(combat.child("ac").child("label")).contains("Armor class")
+        assert scene.a11y.speak(combat.child("hp").child("label")).contains("Hit points")
+        let rendered = std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of())
+        assert rendered.contains("17") && rendered.contains("128 (17d10 + 34)")
+        assert rendered.contains("30 ft., fly 60 ft.") && rendered.contains("+8 (18)")
+        for id in ids {
+            let .Some(rect) = scene.rect_of(id) else { fail invalid() }
+            assert rect.w > 0.0 && rect.h > 0.0
+        }
+        let .Some(ac) = scene.rect_of(ids[0]) else { fail invalid() }
+        let .Some(hp) = scene.rect_of(ids[1]) else { fail invalid() }
+        let .Some(speed) = scene.rect_of(ids[2]) else { fail invalid() }
+        let .Some(initiative) = scene.rect_of(ids[3]) else { fail invalid() }
+        assert ac.y == hp.y && speed.y == initiative.y
+        assert hp.x >= ac.right() && initiative.x >= speed.right()
+        let feature_body = stats.child("feature/0").child("body")
+        assert scene.rect_of(feature_body).is_some()
+        stat_layout_lints(scene)
+    }
+}
+
+test "stat editor fields have distinct spoken labels, multiline preview and removal controls" {
+    let a = fixture()?
+    feed(mut a, "npc:ash", measured_stats())?
+    local(mut a, .Open("npc:ash"))?
+    local(mut a, .Stats(.Edit))?
+    let scene = ui.Scene.open<Msg>(1536, 510.0, 900.0)
+    defer scene.close()
+    scene.prefer(.Instant)
+    let host = ui.FakeShell {}
+    let t = gmstyle.sea_glass(gmstyle.Preferences { scale: 1.5, contrast: true, reduced: true })
+    configure(mut a.s, t, 510.0, 900.0)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let body = body_id(a.s)
+    let editor = body.child("stat-editor")
+    let empty = field_id(a.s, "npc:ash", "stat/alignment", 0)
+    let hp = field_id(a.s, "npc:ash", "stat/hp", 0)
+    let description = field_id(a.s, "npc:ash", "feature/1/description", 0)
+    let preview = editor.child("read/feature/1/description")
+    let remove = editor.child("remove")
+    for id in [empty, hp, description, preview, remove] { assert scene.rect_of(id).is_some() }
+    assert scene.a11y.speak(empty).contains("Alignment")
+    assert scene.a11y.speak(hp).contains("Hit points")
+    reveal(mut scene, mut a, body, description)?
+    let spoken_description = stat_accessible_name(scene, description)
+    assert spoken_description.contains("Cinder Veil") && spoken_description.contains("Description")
+    assert spoken_description.split("Description").len() == 2
+    reveal(mut scene, mut a, body, preview)?
+    assert scene.a11y.speak(preview).contains("Read description")
+    assert scene.a11y.speak(remove).contains("Remove statblock")
+    let .Some(empty_node) = scene.a11y.node(empty) else { fail invalid() }
+    let .Some(hp_node) = scene.a11y.node(hp) else { fail invalid() }
+    assert empty_node.label_len > 0 && hp_node.label_len > 0
+    assert empty_node.role is .TextField && hp_node.role is .TextField
+    let .Some(e) = scene.rect_of(empty) else { fail invalid() }
+    let .Some(h) = scene.rect_of(hp) else { fail invalid() }
+    assert e.h >= gmstyle.field_height(t) && h.h >= gmstyle.field_height(t)
+    scene.input_with(mut a, .Activate(preview), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    let passage = value(a.s.form, "feature/1/description")
+    assert passage.contains("A ribbon of ash") && passage.ends_with("夜")
+    assert std.text.from_utf8_lossy(scene.slab.v.decl.bytes.view_of()).contains("夜")
+    stat_layout_lints(scene)
+    reveal(mut scene, mut a, body, remove)?
+    scene.input_with(mut a, .Activate(remove), scene_draw, scene_update)
+    let _ = scene.step_with(a, mut host, ui.OutlineText {}, scene_draw)
+    assert a.s.form.stats.removing && scene.a11y.speak(editor.child("remove")).contains("Keep statblock")
+    assert scene.a11y.speak(editor.child("removing")).contains("Save to remove")
+    assert !a.sent && a.c.cache.cursor == 2
+}
