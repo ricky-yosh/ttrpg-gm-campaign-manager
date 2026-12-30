@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# == 2 && $1 == --root ]]; then
+    root=$(cd "$2" && pwd -P)
+elif [[ $# == 0 ]]; then
+    root=$(cd "$(dirname "$0")/.." && pwd -P)
+else
+    echo "Usage: $0 [--root DIRECTORY]" >&2
+    exit 2
+fi
+
+files=()
+if [[ -e "$root/.git" ]]; then
+    while IFS= read -r -d '' file; do files+=("$file"); done < <(git -C "$root" ls-files -z -- '*.md')
+else
+    while IFS= read -r -d '' file; do files+=("$file"); done < <(find "$root" -type f -iname '*.md' -print0)
+fi
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+anchor_file="$scratch/anchors"
+heading_file="$scratch/headings"
+: >"$anchor_file"
+: >"$heading_file"
+failures=0
+anchor_pattern='<a[[:space:]]name="([a-z][a-z0-9-]*)"></a>'
+fence_pattern='^[[:space:]]{0,3}(`{3,}|~{3,})'
+link_pattern='\[[^]]+\]\(([^[:space:]\)]+)([[:space:]]+"[^"]*")?\)'
+
+collect_anchors() {
+    local relative=$1 line marker='' fence='' heading slug count anchor
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ $line =~ $fence_pattern ]]; then
+            marker=${BASH_REMATCH[1]}
+            if [[ -z $fence ]]; then fence=$marker
+            elif [[ ${marker:0:1} == "${fence:0:1}" && ${#marker} -ge ${#fence} ]]; then fence=''
+            fi
+            continue
+        fi
+        [[ -z $fence ]] || continue
+        if [[ $line == '|'* ]]; then
+            while [[ $line =~ $anchor_pattern ]]; do
+                anchor=${BASH_REMATCH[1]}
+                printf '%s#%s\n' "$relative" "$anchor" >>"$anchor_file"
+                line=${line#*"${BASH_REMATCH[0]}"}
+            done
+        fi
+        if [[ $line =~ ^#{1,6}[[:space:]]+(.*)$ ]]; then
+            heading=${BASH_REMATCH[1]}
+            heading=${heading%${heading##*[![:space:]]}}
+            while [[ $heading == *\# ]]; do heading=${heading%\#}; done
+            heading=$(printf '%s' "$heading" | LC_ALL=C tr 'A-Z' 'a-z')
+            slug=$(printf '%s' "$heading" | LC_ALL=C tr -cd 'a-z0-9_ -' | tr ' ' '-')
+            count=$(grep -Fxc -- "$relative#$slug" "$heading_file" || true)
+            printf '%s#%s\n' "$relative" "$slug" >>"$heading_file"
+            if (( count > 0 )); then slug+="-$count"; fi
+            printf '%s#%s\n' "$relative" "$slug" >>"$anchor_file"
+        fi
+    done <"$root/$relative"
+}
+
+uri_decode() {
+    local input=$1 output='' prefix hex character
+    while [[ $input == *%* ]]; do
+        prefix=${input%%\%*}
+        output+=$prefix
+        input=${input#*\%}
+        if [[ $input =~ ^([0-9a-fA-F]{2})(.*)$ ]]; then
+            hex=${BASH_REMATCH[1]}
+            input=${BASH_REMATCH[2]}
+            printf -v character '%b' "\\x$hex"
+            output+=$character
+        else
+            output+='%'
+        fi
+    done
+    printf '%s%s' "$output" "$input"
+}
+
+for file in "${files[@]}"; do
+    relative=${file#"$root"/}
+    collect_anchors "$relative"
+done
+
+check_file() {
+    local relative=$1 line marker='' fence='' raw matched path fragment dest canonical rest
+    local row_ids=' '
+    local line_number=0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        ((line_number += 1))
+        if [[ $line =~ $fence_pattern ]]; then
+            marker=${BASH_REMATCH[1]}
+            if [[ -z $fence ]]; then fence=$marker
+            elif [[ ${marker:0:1} == "${fence:0:1}" && ${#marker} -ge ${#fence} ]]; then fence=''
+            fi
+            continue
+        fi
+        [[ -z $fence ]] || continue
+        if [[ $line == '|'* ]]; then
+            rest=$line
+            while [[ $rest =~ $anchor_pattern ]]; do
+                raw=${BASH_REMATCH[1]}
+                if [[ $row_ids == *" $raw "* ]]; then
+                    printf '%s:%s: duplicate row anchor: #%s\n' "$relative" "$line_number" "$raw"
+                    ((failures += 1))
+                fi
+                row_ids+="$raw "
+                rest=${rest#*"${BASH_REMATCH[0]}"}
+            done
+        fi
+        rest=$line
+        while [[ $rest =~ $link_pattern ]]; do
+            matched=${BASH_REMATCH[0]}
+            raw=${BASH_REMATCH[1]}
+            rest=${rest#*"$matched"}
+            if [[ $raw == /* || $raw == [Ff][Ii][Ll][Ee]:* ]]; then
+                printf '%s:%s: absolute local path: %s\n' "$relative" "$line_number" "$raw"
+                ((failures += 1))
+                continue
+            fi
+            if [[ $raw =~ ^[a-zA-Z][a-zA-Z0-9+.-]*: || $raw == //* ]]; then continue; fi
+            path=${raw%%\#*}
+            fragment=''
+            if [[ $raw == *\#* ]]; then fragment=${raw#*\#}; fi
+            path=${path%%\?*}
+            path=$(uri_decode "$path")
+            fragment=$(uri_decode "$fragment")
+            if [[ -z $path ]]; then dest="$root/$relative"
+            else dest="$(dirname "$root/$relative")/$path"
+            fi
+            if [[ ! -e $dest ]]; then
+                printf '%s:%s: missing or outside repository: %s\n' "$relative" "$line_number" "$raw"
+                ((failures += 1))
+                continue
+            fi
+            canonical=$(cd "$(dirname "$dest")" && pwd -P)/$(basename "$dest")
+            if [[ $canonical != "$root" && $canonical != "$root"/* ]]; then
+                printf '%s:%s: missing or outside repository: %s\n' "$relative" "$line_number" "$raw"
+                ((failures += 1))
+                continue
+            fi
+            if [[ -n $fragment && $dest == *.md && -f $dest ]]; then
+                local destination_relative=${canonical#"$root"/}
+                if ! grep -Fxq -- "$destination_relative#$fragment" "$anchor_file"; then
+                    printf '%s:%s: missing heading or row anchor: %s\n' "$relative" "$line_number" "$raw"
+                    ((failures += 1))
+                fi
+            fi
+        done
+    done <"$root/$relative"
+}
+
+for file in "${files[@]}"; do
+    check_file "${file#"$root"/}"
+done
+if (( failures )); then exit 1; fi
+printf 'Checked local Markdown links and fragments in %s documents.\n' "${#files[@]}"
