@@ -1,0 +1,148 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$(pwd -P)
+work=$(mktemp -d /private/tmp/cgm-puzzles.XXXXXXXX 2>/dev/null || mktemp -d /tmp/cgm-puzzles.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+scripts/puzzles --build "$work/run"
+
+source_dir=$work/gamelanterns
+target=pkg/gamelanterns
+catalog=pkg/puzzle/catalog.blood
+registry=pkg/puzzlehost/registry.blood
+lock=scripts/puzzles.lock.json
+fixture() {
+    cd "$work"
+    rm -rf checkout gamelanterns
+    cp -R "$root/pkg/gamelanterns" gamelanterns
+    mkdir -p checkout/{scripts,pkg/puzzle,pkg/puzzlehost}
+    cd checkout
+    echo '{}' > "$lock"
+}
+run() { "$work/run" "$@"; }
+snapshot() {
+    find scripts pkg -type f -exec ls -id {} + | LC_ALL=C sort
+    find scripts pkg -type f -exec shasum -a 256 {} + | LC_ALL=C sort
+}
+reject() {
+    snapshot > "$work/before"
+    result=0
+    run "$@" > "$work/out" 2>&1 || result=$?
+    if [[ $result != 2 ]]; then
+        cat "$work/out" >&2
+        echo "Expected rejection for $* (exit $result)" >&2
+        exit 1
+    fi
+    snapshot | diff - "$work/before"
+}
+variant() {
+    mkdir "$1"
+    for path in "$source_dir"/*.blood; do sed "s/gamelanterns/${1##*/}/g" "$path" > "$1/${path##*/}"; done
+    jq --arg id "$2" --argjson version "$3" '.id=$id | .version=$version' "$source_dir/puzzle.json" > "$1/puzzle.json"
+}
+definitions() { sed -n 's/^.*r#"\(.*\)"#$/\1/p' "$catalog"; }
+
+fixture
+run --install "$source_dir"
+snapshot > "$work/installed"
+run --check
+run --install "$source_dir"
+run --refresh
+snapshot | diff - "$work/installed"
+cp "$catalog" "$work/catalog"
+cp "$registry" "$work/registry"
+echo stale > "$catalog"
+rm "$registry"
+reject --check
+run --refresh
+run --check
+cmp "$catalog" "$work/catalog"
+cmp "$registry" "$work/registry"
+variant "$work/gamealias" nine-lanterns 1
+reject --install "$work/gamealias"
+for path in "$source_dir/game.blood" "$target/game.blood" "$target/puzzle.json"; do
+    cp "$path" "$work/original"
+    echo >> "$path"
+    reject --install "$source_dir"
+    if [[ $path == pkg/* ]]; then reject --check; reject --refresh; fi
+    cp "$work/original" "$path"
+done
+echo >> "$target/game_tests.blood"
+run --check
+reject --install "$source_dir"
+
+fixture
+cp -R "$source_dir" "$target"
+run --install "$PWD/$target"
+variant "$work/gamelanterns2" nine-lanterns 2
+run --install "$work/gamelanterns2"
+variant pkg/gamefirst a-game 1
+reject --check
+reject --refresh
+run --install "$PWD/pkg/gamefirst"
+run --check
+definitions | jq -e 'map([.id,.version]) == [["nine-lanterns",1],["a-game",1],["nine-lanterns",2]] and (map(.digest)|unique|length)==3' >/dev/null
+
+fixture
+metadata=$source_dir/puzzle.json
+jq '.title="\"# pub fn main() { $x } //" | .tiles[0].glyph=[range(6)|"######"]' "$root/pkg/gamelanterns/puzzle.json" > "$metadata"
+run --install "$source_dir"
+definitions | jq -e --slurpfile original "$metadata" 'length==1 and (.[0].digest|test("^[a-f0-9]{64}$")) and (.[0]|del(.digest))==$original[0]' >/dev/null
+if grep -q 'pub fn main' "$registry" || grep -q gamelanterns "$catalog"; then exit 1; fi
+
+fixture
+for change in '.api=true' '.api=2' '.id="../game"' '.id="x"*49' '.version=65536' '.title="bad\nname"' \
+    '.button=" "' '.instructions="é"*129' '.columns=5' '.rows=0' '.tiles=[.tiles[0]]' '.tiles[1]=.tiles[0]' \
+    '.unknown=1' '.tiles[0].glyph=[range(6)|"#"]' '.tiles[0].color="ZZZZZZ"' '.settings=[]' \
+    '.settings=[.settings[0],.settings[0]]' '.settings[0].goal=512' '.settings[0].initial=false' '.settings[0].goal=0'; do
+    jq "$change" "$root/pkg/gamelanterns/puzzle.json" > "$metadata"
+    reject --install "$source_dir"
+done
+for edit in 's/"version": 1/"version": 1.0/' 's/"goal":/"goal": 42, "goal":/'; do
+    sed "$edit" "$root/pkg/gamelanterns/puzzle.json" > "$metadata"
+    reject --install "$source_dir"
+done
+
+fixture
+for change in 'package.blood:ffi: Ffi {}' 'game.blood:namespace puzzle' 'game_tests.blood:extern service Host {}'; do
+    path=$source_dir/${change%%:*}
+    echo "${change#*:}" >> "$path"
+    reject --install "$source_dir"
+    cp "$root/pkg/gamelanterns/${change%%:*}" "$path"
+done
+touch "$source_dir/extra.c"
+reject --install "$source_dir"
+echo '{"nine-lanterns@1":{"name":"../../gamelanterns","digest":"x"}}' > "$lock"
+reject --refresh
+fixture
+dd if=/dev/zero bs=1048576 count=1 2>/dev/null | tr '\000' ' ' >> "$source_dir/game.blood"
+reject --install "$source_dir"
+
+fixture
+ln -s "$source_dir" "$target"
+reject --install "$source_dir"
+rm "$target"
+ln -s "$work" "$work/alias"
+reject --install "$work/alias/gamelanterns"
+path=$source_dir/game.blood
+mv "$path" "$work/outside"
+ln -s "$work/outside" "$path"
+reject --install "$source_dir"
+rm "$path"
+ln "$work/outside" "$path"
+reject --install "$source_dir"
+rm "$path"
+mv "$work/outside" "$path"
+echo preserve > "$work/outside"
+ln -s "$work/outside" "$registry"
+reject --install "$source_dir"
+rm "$registry"
+ln -s "$work/missing" "$registry"
+reject --install "$source_dir"
+[[ -L $registry ]]
+rm "$registry"
+rmdir pkg/puzzlehost
+ln -s "$work" pkg/puzzlehost
+reject --install "$source_dir"
+[[ $(cat "$work/outside") == preserve && ! -e $work/registry.blood ]]
+echo 'Puzzle registration checks passed.'

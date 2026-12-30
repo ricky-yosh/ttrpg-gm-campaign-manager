@@ -18,7 +18,7 @@ for target do
             puzzles=true ;;
     esac
 done
-if [ "$puzzles" = true ]; then python3 -I scripts/puzzles.py --check; fi
+if [ "$puzzles" = true ]; then scripts/puzzles --check; fi
 case ${BLOOD_BIN:-} in
     */*) case "$BLOOD_BIN" in /*) ;; *) export BLOOD_BIN="$PWD/$BLOOD_BIN" ;; esac ;;
 esac
