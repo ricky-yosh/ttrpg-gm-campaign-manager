@@ -96,6 +96,12 @@ pub fn update(mut s: State, mut c: client.State, ctx: gmview.Context,
         .CancelLink => { let _ = dismiss_preview(mut s); return .None }
         .Open(record) => { select(mut s, c, record)?; return .None }
         .Directory => { s.directory = !s.directory; return .None }
+        .DirectoryKind(k) => {
+            if k != "" && k != "npc" && k != "note" { fail invalid() }
+            s.directoryKind = k
+            s.directory = true
+            return .None
+        }
         .Menu => { browse(mut s); s.newMenu = true; return .None }
         .Browse => { browse(mut s); return .None }
         .Filter(change) => {
