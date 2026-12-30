@@ -41,7 +41,7 @@ native_checks() {
         echo "Type and lint checks only. No *_tests.blood files under the selected packages."
         return
     fi
-    # An explicit engine disables Blood 0.0.27 verdict reuse.
+    # An explicit engine disables Blood 0.0.28 verdict reuse.
     if [ "${BLOOD_NO_VERDICT_CACHE:-}" = 1 ]; then set -- --engine native "$@"; fi
     scripts/blood test --skip-tag extended "$@"
 }

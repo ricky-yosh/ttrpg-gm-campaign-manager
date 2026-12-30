@@ -43,7 +43,7 @@ done
 cp "$root"/tests/verification/*.blood "$work/pkg/verification/"
 cp "$root"/tests/verification/core/still.blood "$root"/tests/verification/core/walk.blood "$work/pkg/verification/"
 cd "$work"
-echo 'Workspace { toolchain: "0.0.27", members: ["pkg/*"] }' > workspace.blood
+echo 'Workspace { toolchain: "0.0.28", members: ["pkg/*"] }' > workspace.blood
 if [ "$count" -eq 0 ]; then
     "$blood" pkg fetch
     cmp "$root/tests/verification/package.lock" package.lock

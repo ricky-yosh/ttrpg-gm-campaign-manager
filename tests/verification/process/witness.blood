@@ -233,7 +233,7 @@ priv fn pilot_inputs(inputs: J, hashes: J) -> J needs { std.sys.Env, std.sys.Fs 
     assert deployment.text("compiler") == inputs.text("compilerSha256")
     assert deployment.text("cleanBinary") != deployment.text("plantedBinary")
     assert deployment.text("workspace") != deployment.text("variant")
-    assert inputs.text("compiler").starts_with("blood 0.0.27 ")
+    assert inputs.text("compiler").starts_with("blood 0.0.28 ")
     let recipe = ordered(clue_recipe()).raw()
     let repeatable = obj().s("generator","std.Tape").s("schema",verification.SUITE)
         .s("fixtureBytes",recipe).s("model","tests/verification/core").s("driver","tests/native")
