@@ -1,6 +1,6 @@
 ![Campaign GM](docs/campaign-gm.svg)
 
-<p align="center"><strong>An offline tabletop RPG campaign manager for macOS</strong></p>
+<p align="center"><strong>A private workspace for game masters with a built-in presenter view for players</strong></p>
 
 <p align="center">
   <a href="#build-from-source">Get started</a> ·
@@ -10,9 +10,14 @@
   <a href="LICENSE">Apache 2.0</a>
 </p>
 
-Keep your NPCs, maps, notes and puzzles together on your Mac. When the party
-reaches a hidden passage, preview the reveal and publish it to a separate,
-read-only player display. Pause the view while you prepare what comes next.
+Campaign GM brings your notes, NPCs, maps and puzzles together in one private
+workspace where you can prepare and run tabletop RPG sessions offline.
+Use the built-in presenter view to show players exactly what you choose
+to share in a separate, read-only window.
+
+When the party discovers a hidden passage, preview the reveal and publish
+it to the player window. Pause the view to keep the map on screen while
+you look up what’s waiting on the other side.
 
 ## Build from source
 
