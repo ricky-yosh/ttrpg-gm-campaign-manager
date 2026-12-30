@@ -10,9 +10,9 @@ export BLOOD_TOOLCHAIN=local
 # and its complete std-store before invoking even an explicit BLOOD_BIN.
 host=$(uname -sm)
 case "$host" in
-    'Darwin arm64') expected=592857f797d78d7118814e1d352b8cf30fecf80815b4f7f4a70e183d671eaccc ;;
-    'Linux aarch64') expected=6065c8d53af9a7710aa4600dd3de9f9eafa74945847bed897d3599a511274341 ;;
-    'Linux x86_64') expected=47cafbdb64da42a659de364abb4aa3625af0e4e6cbaed50d52b8048951b917fd ;;
+    'Darwin arm64') expected=41d0bdf92f24bcac8fc8d7a5343ba66173e81026de7a1d6474d62d566900e746 ;;
+    'Linux aarch64') expected=d3cb1e0eb6030b949aa1a714db9419c712630dd70b569e06d88d07408ccb9dd2 ;;
+    'Linux x86_64') expected=8a187e242f9b9b5d27f989d07b0d8561b0f81929a6eddbd29ea2a8506f18e81c ;;
     *) echo "No verified Blood build for $host" >&2; exit 1 ;;
 esac
 
@@ -26,7 +26,7 @@ for package in abi bsqlite color gpu image motion ui verify; do
 done
 compiler=${BLOOD_BIN:-"$root/build/blood/blood"}
 if [ -z "${BLOOD_BIN:-}" ] && [ ! -e "$compiler" ]; then
-    compiler="$HOME/.blood/toolchains/v0.0.27/blood"
+    compiler="$HOME/.blood/toolchains/v0.0.28/blood"
 fi
 case "$compiler" in
     */*) ;;
@@ -57,13 +57,13 @@ for name, path in sorted(files.items()):
             digest.update(chunk)
     manifest.update(name.encode() + b"\0" + digest.digest())
 if manifest.hexdigest() != sys.argv[2]:
-    sys.exit(f"Expected the official Blood 0.0.27 compiler and std-store for {sys.argv[3]}")
+    sys.exit(f"Expected the official Blood 0.0.28 compiler and std-store for {sys.argv[3]}")
 print(exe)
 PYTHON
 )
 actual=$("$compiler" --version)
 case "$actual" in
-    'blood 0.0.27 (store vintage #b6a0044a)'|'blood 0.0.27 (#'*', store vintage #b6a0044a)') ;;
+    'blood 0.0.28 (store vintage #b6a0044a)'|'blood 0.0.28 (#'*', store vintage #b6a0044a)') ;;
     *) echo "Unexpected Blood version for $host: $actual" >&2; exit 1 ;;
 esac
 
